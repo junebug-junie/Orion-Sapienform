@@ -101,7 +101,7 @@ def test_the_route_and_the_cutoff_ship_with_the_service():
         assert re.search(rf"^{key}=", example, re.M), key
         assert f"{key}=${{{key}:-" in compose, key
         assert key in aliases, key
-    assert re.search(r"^BODY_CHANGE_REVIEW_BRIEF_ENABLED=false$", example, re.M)
+    assert re.search(r"^BODY_CHANGE_REVIEW_BRIEF_ENABLED=true$", example, re.M)
     assert f"BODY_CHANGE_REVIEW_NOT_BEFORE={REVIEWS_BEGAN_AT}" in example
     assert f"BODY_CHANGE_REVIEW_NOT_BEFORE=${{BODY_CHANGE_REVIEW_NOT_BEFORE:-{REVIEWS_BEGAN_AT}}}" in compose
     assert "ORION_DIG_NOW_ROOT_HOST=" in example

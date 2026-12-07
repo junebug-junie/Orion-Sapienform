@@ -2766,7 +2766,8 @@ def test_the_flag_off_still_peels_and_submits_nothing(monkeypatch):
     run("fake", monkeypatch, scenario)
 
 
-def test_review_brief_flag_defaults_off_and_hub_does_not_import_body_atlas():
+def test_review_brief_flag_example_on_code_defaults_off_and_hub_does_not_import_body_atlas():
+    """Live example is on after Patch 1 verify; unset compose/settings still fail closed."""
     import inspect
 
     example = (HUB_ROOT / ".env_example").read_text(encoding="utf-8")
@@ -2775,7 +2776,7 @@ def test_review_brief_flag_defaults_off_and_hub_does_not_import_body_atlas():
     loop = (HUB_ROOT / "scripts" / "session_roundup_loop.py").read_text(encoding="utf-8")
     client = (HUB_ROOT / "scripts" / "orion_day_order.py").read_text(encoding="utf-8")
     settings = (HUB_ROOT / "app" / "settings.py").read_text(encoding="utf-8")
-    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=false" in example
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=true" in example
     assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=${BODY_CHANGE_REVIEW_BRIEF_ENABLED:-false}" in compose
     assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED: bool = Field(default=False)" in settings
     assert "review_brief_enabled=settings.BODY_CHANGE_REVIEW_BRIEF_ENABLED" in main

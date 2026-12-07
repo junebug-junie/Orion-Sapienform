@@ -145,7 +145,9 @@ class TownSimBridge:
                         "kind": "quest",
                         "purpose": "quest_step",
                         "legal": ["success"],
-                        "deadline": __import__("time").time() * 1000 + 30000,
+                        # 3 min: poll is 5 s and cortex forecast gets 15 s; 30 s
+                        # expired before a slow/refused attempt could submit.
+                        "deadline": __import__("time").time() * 1000 + 180_000,
                     },
                 },
             )
@@ -221,6 +223,29 @@ class TownSimBridge:
             {"targetId": row["targetId"], "probabilities": probabilities},
         )
 
+    def _proposal_state_brief(self) -> dict[str, Any]:
+        """Compact town facts for town_add_event (entity rule needs real names)."""
+        snap = aitown_client.convex_query("sim/state:snapshot", {"events": 5}) or {}
+        state = snap.get("state") or {}
+        characters = state.get("characters") or {}
+        places = list((state.get("places") or {}).keys())[:20]
+        stock = state.get("stock") or {}
+        stock_keys = list(stock.keys())[:30] if isinstance(stock, dict) else []
+        events = snap.get("events") or []
+        recent = [
+            {"kind": e.get("kind"), "title": e.get("title"), "place": e.get("place")}
+            for e in events[:5]
+            if isinstance(e, dict)
+        ]
+        return {
+            "note": "propose one modest town event from this state only",
+            "people": sorted(characters.keys()) if isinstance(characters, dict) else [],
+            "places": places,
+            "stock_keys": stock_keys,
+            "recent_events": recent,
+            "minute": state.get("minute"),
+        }
+
     async def propose_event(self) -> None:
         """Background path: ask cortex for one town_add_event proposal (design default)."""
         from orion.cognition.plan_loader import build_plan_for_verb
@@ -229,6 +254,7 @@ class TownSimBridge:
         if self._count("orion") >= int(getattr(self.settings, "town_orion_events_per_day", 5)):
             return
         correlation = str(uuid4())
+        brief = await asyncio.to_thread(self._proposal_state_brief)
         req = PlanExecutionRequest(
             plan=build_plan_for_verb("town_add_event", mode="quick"),
             args=PlanExecutionArgs(
@@ -237,7 +263,7 @@ class TownSimBridge:
                 extra={"llm_route": "quick_background"},
             ),
             context={
-                "user_message": json.dumps({"note": "propose one modest town event"}),
+                "user_message": json.dumps(brief),
                 "town_world_id": self.worker._world_id or "default",
                 "town_request_id": f"background:{self._game_day()}:{correlation}",
                 "metadata": {"surface": "aitown", "simulation": True},
@@ -262,6 +288,8 @@ class TownSimBridge:
             payload = model.model_validate(row["payload"]).model_dump(mode="json")
             await self._emit(channel, row["kind"], payload)
             # Ack only after sql-writer confirms (STORED). Publish alone does not retire.
+        # Terminal-expire open forecasts past deadline so they do not sit forever.
+        await asyncio.to_thread(aitown_client.convex_mutation, "sim/predict:expireOverdue", {})
         opens = await asyncio.to_thread(aitown_client.convex_query, "sim/predict:openList", {})
         for row in opens or []:
             try:

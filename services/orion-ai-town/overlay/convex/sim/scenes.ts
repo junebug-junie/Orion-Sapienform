@@ -21,6 +21,7 @@ import {
   validateLiveResults,
   validateScene,
 } from './core';
+import { scoreSubmittedPrediction } from './predict';
 import { defaultWorldId, ensureState, loadState, saveState } from './store';
 
 async function sceneRow(ctx: { db: any }, worldId: any, conversationId: string) {
@@ -212,14 +213,20 @@ async function commitScene(ctx: any, worldId: any, row: any) {
       payload: resolvedPayload,
       acknowledged: false,
     });
-    // Score a submitted forecast for this scene if one exists.
+    // Score a submitted forecast for this scene if one exists (shared helper —
+    // mutations cannot ctx.runMutation another mutation).
     const pred = await ctx.db
       .query('simPredictions')
       .withIndex('target', (q: any) => q.eq('worldId', worldId).eq('targetId', row.conversationId))
       .unique();
     if (pred?.status === 'submitted') {
-      // Inline score call via shared helpers would recurse; mark for poller.
-      // Embodiment's poll path can call predict.score after seeing the outbox.
+      await scoreSubmittedPrediction(ctx, {
+        worldId,
+        targetId: row.conversationId,
+        chosen: scene.results,
+        // N=3 resample generation is not wired yet; brier_resample stays null.
+        samples: [],
+      });
     }
     return { status: 'resolved', version: next.version };
   } catch (err) {

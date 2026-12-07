@@ -3210,8 +3210,10 @@ channels:
 
   - name: "orion:causal_geometry:snapshot"
     kind: "event"
-    schema_id: "CausalGeometrySnapshotV1"
-    message_kind: "causal.geometry.snapshot.v1"
+    schema_id: "CausalGeometrySnapshotV2"
+    message_kind: "causal.geometry.snapshot.v2"
+    # Live producer publishes V2 (Patch 3, issue #3291). Same channel as V1; sql-writer
+    # still routes causal.geometry.snapshot.v1 onto the same table for rollback.
     # orion-field-digester publishes (orion/substrate/causal_geometry_bus_publish.py,
     # called from causal_geometry_producer.py's scheduled cycle). orion-sql-writer
     # consumes it via the standard MODEL_MAP/DEFAULT_ROUTE_MAP routing

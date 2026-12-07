@@ -3,9 +3,9 @@
   "metric_count": 745,
   "_last_change": {
     "change_count": 1,
-    "high_severity_count": 0,
+    "high_severity_count": 1,
     "changes": [
-      "medium added metric://bus_channel/orion-harness-governor/orion:dig:project"
+      "high   semantics_changed metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot (schema_id: CausalGeometrySnapshotV1 -> CausalGeometrySnapshotV2)"
     ]
   },
   "definitions": {
@@ -1673,7 +1673,7 @@
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot": {
-      "schema_id": "CausalGeometrySnapshotV1",
+      "schema_id": "CausalGeometrySnapshotV2",
       "all_producers": [
         "orion-field-digester"
       ],

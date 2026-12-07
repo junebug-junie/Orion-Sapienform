@@ -46,6 +46,7 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "energy.importer.status.v1": "EnergyImporterStatusSQL",
     "biometrics.induction.v1": "BiometricsInductionSQL",
     "causal.geometry.snapshot.v1": "CausalGeometrySnapshotSQL",
+    "causal.geometry.snapshot.v2": "CausalGeometrySnapshotV2SQL",
     "bus.traffic.rollup.v1": "BusTrafficRollupSQL",
     "heartbeat.seat.rollup.v1": "HeartbeatSeatRollupSQL",
     "memory.field_goals.proposed.v1": "FieldGoalEpisodeSQL",

@@ -6,14 +6,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from orion.schemas.causal_geometry import CausalGeometrySnapshotV1
+from orion.schemas.causal_geometry import CausalGeometrySnapshotV2
 from orion.substrate import causal_geometry_bus_publish as publish_module
 
 BASE_TS = datetime(2026, 7, 16, tzinfo=timezone.utc)
 
 
-def _snapshot() -> CausalGeometrySnapshotV1:
-    return CausalGeometrySnapshotV1(
+def _snapshot() -> CausalGeometrySnapshotV2:
+    return CausalGeometrySnapshotV2(
         snapshot_id="snap-1",
         generated_at=BASE_TS,
         window_start=BASE_TS,

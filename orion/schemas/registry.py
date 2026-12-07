@@ -810,7 +810,9 @@ from orion.schemas.self_signal_outcome import SelfSignalHourV1, SelfSignalOutcom
 from orion.schemas.causal_geometry import (
     CausalGeometryDivergenceEntryV1,
     CausalGeometryEdgeV1,
+    CausalGeometryEdgeV2,
     CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
 )
 from orion.schemas.bus_traffic import BusTrafficHopV1, BusTrafficRollupV1
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
@@ -1582,8 +1584,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "OrganUseV1": OrganUseV1,
     "SubstrateBrainFrameV1": SubstrateBrainFrameV1,
     "CausalGeometryEdgeV1": CausalGeometryEdgeV1,
+    "CausalGeometryEdgeV2": CausalGeometryEdgeV2,
     "CausalGeometryDivergenceEntryV1": CausalGeometryDivergenceEntryV1,
     "CausalGeometrySnapshotV1": CausalGeometrySnapshotV1,
+    "CausalGeometrySnapshotV2": CausalGeometrySnapshotV2,
     "BusTrafficHopV1": BusTrafficHopV1,
     "BusTrafficRollupV1": BusTrafficRollupV1,
     "HeartbeatSeatRollupV1": HeartbeatSeatRollupV1,
@@ -2134,6 +2138,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "CausalGeometrySnapshotV1": SchemaRegistration(
         model=CausalGeometrySnapshotV1,
         kind="causal.geometry.snapshot.v1",
+    ),
+    "CausalGeometrySnapshotV2": SchemaRegistration(
+        model=CausalGeometrySnapshotV2,
+        kind="causal.geometry.snapshot.v2",
     ),
     "BusTrafficRollupV1": SchemaRegistration(
         model=BusTrafficRollupV1,

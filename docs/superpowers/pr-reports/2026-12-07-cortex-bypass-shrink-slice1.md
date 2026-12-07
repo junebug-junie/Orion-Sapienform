@@ -130,6 +130,10 @@ scripts/safe_docker_build.sh orion-topic-foundry up -d --build
 - Concern: partial deploy breaks both callers (unknown verb).
 - Mitigation: the restart block above is one set.
 
+- Severity: medium
+- Concern: merge order. This branch and three open PRs edit the same files. PR #4624 (graph-compression summaries) edits `cortex_routing.yaml`, `families.yaml`, and `executor.py`. PR #4620 (gateway verb on usage) edits `executor.py`. PR #4618 (HTTP caller names) edits `cortex_routing.yaml` and the audit note.
+- Mitigation: rebase this branch onto whichever of those three lands first. The registry edits are in different rows.
+
 ## PR link
 
-Draft PR opened from `feat/cortex-bypass-shrink-slice1`. The URL is in the GitHub reply on this branch.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4625

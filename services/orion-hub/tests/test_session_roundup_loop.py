@@ -2694,12 +2694,14 @@ def test_a_preview_without_files_is_not_a_calm_empty_map(monkeypatch):
         w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
         await w.loop.tick()
         prompt = w.durable.submits[-1]["prompt"]
-        assert "atlas unavailable" in prompt
+        assert "Hub could not read a body map" in prompt
+        assert "atlas unavailable" not in prompt
         assert "The map was built and this pull request touches no organ" not in prompt
         assert "use only these" not in prompt
         row = w.store.review_briefs[-1]
         assert row["prompt_files"] is None
-        assert row["atlas_unavailable"] is True
+        assert row["prompt_organ_ids"] is None
+        assert row["atlas_unavailable"] is False
 
     run("fake", monkeypatch, missing, review_brief_enabled=True)
 
@@ -2717,11 +2719,13 @@ def test_a_preview_without_files_is_not_a_calm_empty_map(monkeypatch):
         w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
         await w.loop.tick()
         prompt = w.durable.submits[-1]["prompt"]
-        assert "atlas unavailable" in prompt
+        assert "Hub could not read a body map" in prompt
+        assert "atlas unavailable" not in prompt
         assert "The map was built and this pull request touches no organ" not in prompt
         row = w.store.review_briefs[-1]
         assert row["prompt_files"] is None
-        assert row["atlas_unavailable"] is True
+        assert row["prompt_organ_ids"] is None
+        assert row["atlas_unavailable"] is False
 
     run("fake", monkeypatch, empty, review_brief_enabled=True)
 

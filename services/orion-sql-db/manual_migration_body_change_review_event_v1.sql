@@ -12,8 +12,12 @@
 --   prompt_body_map / prompt_organ_ids / prompt_files / mapped_head_sha: the map and the
 --     file list Hub showed Orion, frozen at prompt time. Fence organs and pr_diff refs are
 --     judged against that snapshot, not a later push.
---   atlas_unavailable: the live atlas could not be read. (none) organs is not "touches nothing."
+--   atlas_unavailable: the atlas read failed for a file list that was shown.
+--     A missing file list leaves this false and prompt_files null. It is not a refused brief.
 --   reason: why a row failed, or why a written brief kept impact null (fence or claim check).
+--     denylist_unreadable is the personal-terms file. review_brief_refused is the brief text.
+--     prompt_files_empty is an empty fetch. No DELETE. A review before
+--     2026-12-06T00:00:00+00:00 is not inserted. Absence before that is the ledger start.
 --   fence_json: the peeled body_change block. payload_json: the completed brief mirror.
 --   occurred_at: when the round-up answer happened. written_at: when the brief landed.
 --

@@ -110,6 +110,25 @@ def _prompt_files(stored: Any) -> list[str] | None:
     return files or None
 
 
+def review_denylist(root: str) -> set[str]:
+    """The personal-terms hashes, or raise with the absolute path.
+
+    ``privacy_denylist`` returns None for a missing file, a bad line, and an empty
+    file. Those are the same failure here: the check cannot run. The path is the
+    message, so a mount change is not stored as a personal-term hit.
+    """
+    from pathlib import Path
+
+    from orion.dig.body_map import privacy_denylist
+    from orion.privacy.personal_terms import DENYLIST_REL
+
+    path = Path(root) / DENYLIST_REL
+    hashes = privacy_denylist(root)
+    if hashes is None:
+        raise FileNotFoundError(str(path))
+    return hashes
+
+
 def _failed(message: str) -> dict:
     return {"status": "failed", "last_error": message[:500], "outcome": None, "brief_id": None, "created": False}
 
@@ -174,9 +193,8 @@ async def write_brief(state: dict, deps: ReviewBriefDeps) -> dict:
         write_map = await asyncio.to_thread(deps.map_paths, files)
     except Exception as exc:
         return await _fail_loaded(deps, brief.turn_id, f"body_map_failed: {type(exc).__name__}: {exc}")
-    # A shown list keeps the prompt-time atlas flag. A fetched list uses the write-time
-    # read: the prompt flag was set because the file list was missing, not because the
-    # atlas read failed.
+    # A shown list keeps the prompt-time atlas flag. A missing list is not an atlas
+    # failure, so a fetched list uses the write-time read only.
     atlas_unavailable = bool(getattr(write_map, "atlas_unavailable", False))
     if shown is not None:
         atlas_unavailable = atlas_unavailable or bool(row.get("atlas_unavailable"))
@@ -184,6 +202,10 @@ async def write_brief(state: dict, deps: ReviewBriefDeps) -> dict:
         denylist = deps.denylist()
     except Exception as exc:
         return await _fail_loaded(deps, brief.turn_id, f"denylist_unreadable: {type(exc).__name__}: {exc}")
+    if denylist is None:
+        # None is the loader's "could not read," not a personal-term hit.
+        return await _fail_loaded(
+            deps, brief.turn_id, "denylist_unreadable: the personal-terms list could not be read")
     box: dict[str, Any] = {}
 
     def mirror(brief_id: str, payload: dict, written_at: str) -> None:
@@ -234,7 +256,7 @@ def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
     from app.pr_review_brief_ledger import ReviewBriefLedger
     from app.pr_review_brief_preview import files_and_head, publish_atlas_env
     from app.pr_review_brief_store import load_pending, mark_failed, mark_written
-    from orion.dig.body_map import map_changed_paths, privacy_denylist
+    from orion.dig.body_map import map_changed_paths
 
     root = getattr(settings, "review_brief_now_root", "/mnt/scripts/Orion-Sapienform")
     repo = getattr(settings, "field_note_github_repo", "junebug-junie/Orion-Sapienform")
@@ -259,7 +281,7 @@ def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
         mark_failed=lambda turn_id, reason: mark_failed(pool, turn_id, reason),
         fetch_files=fetch,
         map_paths=map_one,
-        denylist=lambda: privacy_denylist(root),
+        denylist=lambda: review_denylist(root),
     )
 
 

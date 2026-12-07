@@ -1412,6 +1412,20 @@ def _review_rows(pr: int | None) -> tuple[list, int]:
     return rows, skipped
 
 
+def _reviews_began_line() -> str:
+    """The first line of every review-brief read.
+
+    The ledger has no row before this instant. That absence is the start of the
+    record. It is not a claim that nothing in the body changed, and it is not a prune.
+    """
+    from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
+
+    return (
+        f"recorded from {REVIEWS_BEGAN_AT}; "
+        "no brief before that is the ledger start, not a claim that nothing in my body changed"
+    )
+
+
 def _review_count_line(n: int, pr: int | None) -> str:
     if n == 0:
         return "no live review briefs" if pr is None else f"no live review brief for #{pr}"
@@ -1488,7 +1502,15 @@ def _brief_lines(rec, *, current: bool = False) -> list[str]:
 
 
 def _review_payload(rows, skipped: int, pr: int | None) -> dict:
-    return {"pr": pr, "skipped": skipped, "briefs": [json.loads(r.model_dump_json()) for r in rows]}
+    from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
+
+    return {
+        "reviews_began_at": REVIEWS_BEGAN_AT,
+        "before_cutoff": "no brief before reviews_began_at was written; the ledger had not started",
+        "pr": pr,
+        "skipped": skipped,
+        "briefs": [json.loads(r.model_dump_json()) for r in rows],
+    }
 
 
 def _skip_line(skipped: int) -> str | None:
@@ -1501,7 +1523,7 @@ def cmd_review_briefs(pr: int | None, out: Out) -> str:
     """Read-only: live review briefs, oldest first. ``pr`` keeps one PR."""
     rows, skipped = _review_rows(pr)
     path = out.write("review-briefs" if pr is None else f"review-briefs-{pr}", _review_payload(rows, skipped, pr))
-    lines = [_review_count_line(len(rows), pr)]
+    lines = [_reviews_began_line(), _review_count_line(len(rows), pr)]
     skip = _skip_line(skipped)
     if skip:
         lines.append(skip)
@@ -1530,7 +1552,7 @@ def cmd_review_brief(key: str, out: Out) -> str:
         current = _current_ids(rows)
         name = f"review-brief-{pr}"
     path = out.write(name, _review_payload(rows, skipped, pr))
-    lines: list[str] = []
+    lines: list[str] = [_reviews_began_line()]
     if not key.startswith("rb:"):
         lines.append(_review_count_line(len(rows), pr))
     for rec in rows:

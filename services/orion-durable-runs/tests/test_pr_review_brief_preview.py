@@ -56,14 +56,24 @@ def test_a_github_failure_returns_empty_organ_ids():
     out = preview_pr(7, repo="o/r", enabled=True, github=gh, mapper=lambda files: [{"organ_id": "organ:0123456789"}])
     assert out["organ_ids"] == [] and out["files"] == [] and out["mapped_head_sha"] == ""
     assert out["error"] and "github down" in out["error"]
-    assert out["atlas_unavailable"] is True
+    assert out["atlas_unavailable"] is False
 
 
-def test_an_empty_file_list_is_not_a_calm_atlas():
+def test_an_empty_file_list_is_not_an_atlas_failure():
     gh = GitHub({1: []})
     out = preview_pr(7, repo="o/r", enabled=True, github=gh, mapper=lambda files: [])
     assert out["files"] == [] and out["organ_ids"] == [] and out["error"] is None
-    assert out["atlas_unavailable"] is True
+    assert out["atlas_unavailable"] is False
+
+
+def test_atlas_unavailable_stays_the_atlas_read_when_files_exist():
+    class Mapped(list):
+        atlas_unavailable = True
+
+    gh = GitHub({1: [{"filename": "services/hub/app/main.py"}]})
+    out = preview_pr(7, repo="o/r", enabled=True, github=gh, mapper=lambda files: Mapped())
+    assert out["files"] == ["services/hub/app/main.py"]
+    assert out["atlas_unavailable"] is True and out["error"] is None
 
 
 def test_the_kill_switch_does_not_call_github():

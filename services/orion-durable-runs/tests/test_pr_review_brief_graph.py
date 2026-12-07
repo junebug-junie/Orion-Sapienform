@@ -218,10 +218,40 @@ def test_a_denylist_miss_marks_the_pending_row_failed(tmp_path):
     deps, _fetched = _deps(tmp_path, row=_row(), mark_failed=mark_failed)
     deps.denylist = lambda: None
     result, admission = _run(tmp_path, deps)
-    assert result["status"] == "failed" and result["last_error"].startswith("review_brief_refused")
+    assert result["status"] == "failed" and result["last_error"].startswith("denylist_unreadable")
     assert "personal-terms" in result["last_error"]
+    assert not result["last_error"].startswith("review_brief_refused")
     assert failed == [("turn-1", result["last_error"])]
     assert deps.ledger.live_count("turn-1") == 0 and admission.reasons == ["failed"]
+
+
+def test_a_personal_term_is_refused_and_a_missing_list_names_its_path(tmp_path):
+    import hashlib
+
+    from app.pr_review_brief_graph import review_denylist
+
+    word = "zzprivatenametest"
+    failed: list[tuple[str, str]] = []
+
+    async def mark_failed(turn_id, reason):
+        failed.append((turn_id, reason))
+
+    deps, _fetched = _deps(
+        tmp_path,
+        row=_row(fence_json={"organs": [], "impact": None, "live_checks": [word]}),
+        mark_failed=mark_failed,
+    )
+    deps.denylist = lambda: {hashlib.sha256(word.encode()).hexdigest()}
+    result, admission = _run(tmp_path, deps, thread="run-term")
+    assert result["status"] == "failed" and result["last_error"].startswith("review_brief_refused")
+    assert "personal term" in result["last_error"] and "denylist_unreadable" not in result["last_error"]
+    assert failed == [("turn-1", result["last_error"])] and admission.reasons == ["failed"]
+    assert deps.ledger.live_count("turn-1") == 0
+
+    root = tmp_path / "missing-root"
+    with pytest.raises(FileNotFoundError) as exc:
+        review_denylist(str(root))
+    assert str(exc.value) == str(root / "config" / "privacy" / "personal_terms.sha256")
 
 
 def test_a_skip_does_not_mark_the_row_failed(tmp_path):

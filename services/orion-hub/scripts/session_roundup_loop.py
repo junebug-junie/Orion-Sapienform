@@ -1613,11 +1613,14 @@ class SessionRoundupLoop:
                 files = shown
                 atlas_down = bool(preview.get("atlas_unavailable"))
             else:
-                # Missing or empty is not a list Orion was shown. NULL, so the writer
-                # fetches. atlas_unavailable, so the prompt does not say the pull
-                # request touches nothing.
+                # No file list Orion was shown. NULL, so the writer fetches.
+                # This is not an atlas failure. Drop organ ids from a map that was
+                # not built against a diff. organs None tells Orion the map could
+                # not be read, which is not "touches nothing" and not "atlas down."
                 files = None
-                atlas_down = True
+                organs = None
+                body_map = []
+                atlas_down = False
         try:
             await upsert_review_brief_pending(
                 pool, turn_id=_new_id(), pr_number=pr, thread_id=tid, roundup_id=roundup_id,

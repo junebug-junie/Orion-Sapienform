@@ -80,11 +80,12 @@ def publish_atlas_env(uri: str | None = None, graph: str | None = None) -> None:
 
 
 def _empty(error: str) -> dict:
-    # A failure has no file list. atlas_unavailable stays true so this payload is not
-    # a calm "touches nothing" map if a caller looks past ``error``.
+    # A failed call has no file list. ``error`` is that failure. ``atlas_unavailable``
+    # stays false: this was not an atlas read. A caller that looks past ``error``
+    # still has an empty file list, which Hub does not treat as "touches nothing."
     return {
         "files": [], "mapped_head_sha": "", "body_map": [], "organ_ids": [],
-        "atlas_unavailable": True, "error": error,
+        "atlas_unavailable": False, "error": error,
     }
 
 
@@ -117,8 +118,9 @@ def preview_pr(
         else:
             mapped = mapper(files)
         body = [_dump(entry) for entry in mapped]
-        # No files: the map was not built against a diff. Do not report a calm atlas.
-        atlas_down = bool(getattr(mapped, "atlas_unavailable", False)) or not files
+        # Empty files are not an atlas failure. Hub sees files [] and does not say
+        # the atlas is down, and it does not say the pull request touches nothing.
+        atlas_down = bool(getattr(mapped, "atlas_unavailable", False))
         return {
             "files": files,
             "mapped_head_sha": sha,

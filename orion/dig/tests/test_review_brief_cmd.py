@@ -11,6 +11,10 @@ from orion.dig.tests.test_dig import run, world  # noqa: F401  (fixture)
 
 HUB = "organ:aaaaaaaaaa"
 HUB_FILE = "services/orion-hub/app/loop.py"
+LEDGER_START = (
+    f"recorded from {rb.REVIEWS_BEGAN_AT}; "
+    "no brief before that is the ledger start, not a claim that nothing in my body changed"
+)
 GOOD = (
     f"[pr_diff {HUB_FILE}] The hub peels the fence before it posts the comment. "
     "[review_answer] I read that file in the diff."
@@ -58,10 +62,11 @@ def _file(out: str) -> dict:
 def test_an_empty_ledger_lists_nothing_and_does_not_create_it(world, capsys):  # noqa: F811
     code, out, err = run(capsys, "review-briefs")
     assert code == 0, err
-    assert out.startswith("no live review briefs\n")
+    assert out.startswith(LEDGER_START + "\nno live review briefs\n")
     assert "full result: " in out
     assert not dig.review_briefs_path().exists()
-    assert _file(out)["briefs"] == []
+    saved = _file(out)
+    assert saved["briefs"] == [] and saved["reviews_began_at"] == rb.REVIEWS_BEGAN_AT
 
 
 def test_list_is_oldest_first_and_a_pr_filter_keeps_that_pr(world, capsys):  # noqa: F811
@@ -74,7 +79,7 @@ def test_list_is_oldest_first_and_a_pr_filter_keeps_that_pr(world, capsys):  # n
     _save(newer, older, code_rec)  # file order is not age order
     code, out, err = run(capsys, "review-briefs")
     assert code == 0, err
-    assert out.startswith("3 live review briefs, oldest first\n")
+    assert out.startswith(LEDGER_START + "\n3 live review briefs, oldest first\n")
     lines = [ln for ln in out.splitlines() if ln.startswith("rb:")]
     assert [ln.split()[0] for ln in lines] == [older.brief_id, newer.brief_id, code_rec.brief_id]
     assert not lines[0].endswith(" current")
@@ -85,10 +90,10 @@ def test_list_is_oldest_first_and_a_pr_filter_keeps_that_pr(world, capsys):  # n
     assert f"{code_rec.brief_id}  #8  round 0  flags: no_body_impact, docs_only  code record" in out
     code, out, err = run(capsys, "review-briefs", "#12")
     assert code == 0, err
-    assert out.startswith("2 live review briefs for #12, oldest first\n")
+    assert out.startswith(LEDGER_START + "\n2 live review briefs for #12, oldest first\n")
     assert code_rec.brief_id not in out and older.brief_id in out and newer.brief_id in out
     code, out, _ = run(capsys, "review-briefs", "99")
-    assert code == 0 and out.startswith("no live review brief for #99\n")
+    assert code == 0 and out.startswith(LEDGER_START + "\nno live review brief for #99\n")
 
 
 def test_review_brief_shows_one_by_id_and_every_live_brief_for_a_pr(world, capsys):  # noqa: F811
@@ -114,7 +119,7 @@ def test_review_brief_shows_one_by_id_and_every_live_brief_for_a_pr(world, capsy
     assert "The hub peels the fence" in full["briefs"][0]["impact"]
     code, out, err = run(capsys, "review-brief", "12")
     assert code == 0, err
-    assert out.startswith("2 live review briefs for #12, oldest first\n")
+    assert out.startswith(LEDGER_START + "\n2 live review briefs for #12, oldest first\n")
     assert out.index(older.brief_id) < out.index(newer.brief_id)
     assert f"written {newer.written_at}  current" in out
     assert f"written {older.written_at}  current" not in out
@@ -127,7 +132,7 @@ def test_a_second_append_of_the_same_turn_stays_one_live_row(world, capsys):  # 
     assert dig.review_briefs_path().read_text(encoding="utf-8").count("\n") == 1
     code, out, err = run(capsys, "review-briefs")
     assert code == 0, err
-    assert out.startswith("1 live review brief\n")
+    assert out.startswith(LEDGER_START + "\n1 live review brief\n")
     assert out.count(rec.brief_id) == 1
 
 

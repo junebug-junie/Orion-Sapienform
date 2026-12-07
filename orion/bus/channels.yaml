@@ -3889,7 +3889,7 @@ channels:
     consumer_services: ["*"]
     stability: "experimental"
     since: "2026-12-06"
-    description: "Thin PhysicalBodyStateV1 from Hermes orion-body-runtime. Phase 1 registers the contract; live heartbeat publish and Hub/Cortex/sql-writer readers are Phase 2/3. Silence is not calm — Athena marks stale from last observed_at."
+    description: "Thin PhysicalBodyStateV1 from Hermes orion-body-runtime. Phase 1 registers the contract only; live heartbeat publish and named Hub/Cortex/sql-writer subscribers are Phase 2/3. Until then silence means absent/never-published — not calm, and Athena has no staleness rule for this channel yet (do not invent one from this string)."
 
   # --- Self-study semantic enrichment (dev-tooling-adjacent, not yet a live
   # consumer-facing cognition capability) ---

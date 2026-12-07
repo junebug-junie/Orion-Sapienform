@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PHYSICAL_BODY_STATE_KIND = "physical_body.state.v1"
 PHYSICAL_BODY_ACTION_REQUEST_KIND = "physical_body.action_request.v1"
@@ -81,6 +81,13 @@ class PhysicalBodyLeafV1(BaseModel):
     source: str = Field(min_length=1)
     reason: Optional[str] = None
     value: Optional[Any] = None
+
+    @model_validator(mode="after")
+    def _observed_requires_timestamp(self) -> PhysicalBodyLeafV1:
+        # "observed" without when is unenforceable for later staleness rules.
+        if self.availability == "observed" and self.observed_at is None:
+            raise ValueError("availability=observed requires observed_at")
+        return self
 
 
 class PhysicalBodyStateV1(BaseModel):

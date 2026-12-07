@@ -26,7 +26,7 @@ from orion.schemas.physical_body import (
     PhysicalBodyLeafV1,
     PhysicalBodyOutcomeV1,
     PhysicalBodyStateV1,
-)
+)  # PhysicalBodyLeafV1 used by observed_at contract tests
 from orion.schemas.registry import SCHEMA_REGISTRY, resolve
 
 
@@ -147,3 +147,41 @@ def test_orion_command_only_when_sole_owner() -> None:
     assert owner.owner == "orion_cortex"
     assert owner.orion_action_id == "a1"
     assert orion_may_issue_command(owner) is True
+
+
+def test_empty_inputs_are_fail_closed_for_orion() -> None:
+    owner = resolve_control_owner(ControlInputs())
+    assert owner.mode == "SAFE_IDLE"
+    assert owner.owner == "none"
+    assert orion_may_issue_command(owner) is False
+
+
+def test_observed_leaf_requires_observed_at() -> None:
+    with pytest.raises(ValidationError):
+        PhysicalBodyLeafV1(availability="observed", source="test")
+    ok = PhysicalBodyLeafV1(
+        availability="observed", source="test", observed_at=_now()
+    )
+    assert ok.observed_at == _now()
+
+
+def test_precedence_table_order_is_the_resolve_order() -> None:
+    from orion.embodiment.physical_body_control import _PRECEDENCE
+
+    keys = [row[0] for row in _PRECEDENCE]
+    assert keys == [
+        "e_stop",
+        "firmware_fault",
+        "rc_teach",
+        "rc_active",
+        "hub_lease",
+        "orion_autonomous",
+        "orion_command",
+        "idle",
+    ]
+    # First matching predicate wins: e_stop beats an otherwise-live Orion goal.
+    owner = resolve_control_owner(
+        ControlInputs(e_stop_latched=True, orion_command_live=True, orion_action_id="a1")
+    )
+    assert owner.mode == _PRECEDENCE[0][2]
+    assert owner.owner == _PRECEDENCE[0][3]

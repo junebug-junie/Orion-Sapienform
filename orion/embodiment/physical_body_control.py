@@ -8,13 +8,19 @@ I/O, no Hub lease minting, no Orion motion admit. Phase 2 runtime will call
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Callable
 
 from orion.schemas.physical_body import CommandOwner, ControlMode, PhysicalBodyControlOwnerV1
 
 
 @dataclass(frozen=True)
 class ControlInputs:
-    """Observed facts that select the single motor owner."""
+    """Observed facts that select the single motor owner.
+
+    Silence is fail-closed for Orion motion: all-false defaults resolve to
+    SAFE_IDLE / owner none, and ``orion_may_issue_command`` is False until a
+    live ``orion_command_live`` (or autonomous) fact is set.
+    """
 
     e_stop_latched: bool = False
     firmware_fault: bool = False
@@ -27,16 +33,65 @@ class ControlInputs:
     orion_action_id: str | None = None
 
 
-# Precedence (highest first): E_STOP → firmware fault stop → RC → Hub → Orion → idle.
-_PRECEDENCE: tuple[tuple[str, ControlMode, CommandOwner], ...] = (
-    ("e_stop", "E_STOP", "hardware_estop"),
-    ("firmware_fault", "SAFE_IDLE", "none"),
-    ("rc_teach", "RC_TEACH", "physical_rc"),
-    ("rc_active", "RC_CONTROL", "physical_rc"),
-    ("hub_lease", "HUB_MANUAL", "hub_lease"),
-    ("orion_autonomous", "ORION_AUTONOMOUS", "orion_cortex"),
-    ("orion_command", "ORION_COMMAND", "orion_cortex"),
-    ("idle", "SAFE_IDLE", "none"),
+# Precedence (highest first). ``resolve_control_owner`` walks this table only —
+# do not restate the order in a separate if/elif chain.
+_PRECEDENCE: tuple[tuple[str, Callable[[ControlInputs], bool], ControlMode, CommandOwner, str], ...] = (
+    (
+        "e_stop",
+        lambda i: i.e_stop_latched,
+        "E_STOP",
+        "hardware_estop",
+        "hardware E_STOP latched; drive inhibited pending local clear",
+    ),
+    (
+        "firmware_fault",
+        lambda i: i.firmware_fault,
+        "SAFE_IDLE",
+        "none",
+        "firmware fault/watchdog; motors held neutral",
+    ),
+    (
+        "rc_teach",
+        lambda i: i.rc_teach,
+        "RC_TEACH",
+        "physical_rc",
+        "RC_TEACH active; recording demonstration",
+    ),
+    (
+        "rc_active",
+        lambda i: i.rc_active,
+        "RC_CONTROL",
+        "physical_rc",
+        "physical RC sticks active; Orion/Hub leases revoked for motors",
+    ),
+    (
+        "hub_lease",
+        lambda i: i.hub_lease_live,
+        "HUB_MANUAL",
+        "hub_lease",
+        "Hub manual lease live",
+    ),
+    (
+        "orion_autonomous",
+        lambda i: i.orion_autonomous_enabled and i.orion_command_live,
+        "ORION_AUTONOMOUS",
+        "orion_cortex",
+        "operator-enabled autonomous lease with live goal",
+    ),
+    (
+        "orion_command",
+        lambda i: i.orion_command_live,
+        "ORION_COMMAND",
+        "orion_cortex",
+        "bounded Orion command live",
+    ),
+    (
+        "idle",
+        lambda i: True,
+        "SAFE_IDLE",
+        "none",
+        "no higher owner; motors neutral",
+    ),
 )
 
 
@@ -47,31 +102,13 @@ def resolve_control_owner(
 ) -> PhysicalBodyControlOwnerV1:
     """Return exactly one mode/owner. Orion cannot clear E_STOP or outrank RC."""
 
-    if inputs.e_stop_latched:
-        mode: ControlMode = "E_STOP"
-        owner: CommandOwner = "hardware_estop"
-        reason = "hardware E_STOP latched; drive inhibited pending local clear"
-    elif inputs.firmware_fault:
-        mode, owner = "SAFE_IDLE", "none"
-        reason = "firmware fault/watchdog; motors held neutral"
-    elif inputs.rc_teach:
-        mode, owner = "RC_TEACH", "physical_rc"
-        reason = "RC_TEACH active; recording demonstration"
-    elif inputs.rc_active:
-        mode, owner = "RC_CONTROL", "physical_rc"
-        reason = "physical RC sticks active; Orion/Hub leases revoked for motors"
-    elif inputs.hub_lease_live:
-        mode, owner = "HUB_MANUAL", "hub_lease"
-        reason = "Hub manual lease live"
-    elif inputs.orion_autonomous_enabled and inputs.orion_command_live:
-        mode, owner = "ORION_AUTONOMOUS", "orion_cortex"
-        reason = "operator-enabled autonomous lease with live goal"
-    elif inputs.orion_command_live:
-        mode, owner = "ORION_COMMAND", "orion_cortex"
-        reason = "bounded Orion command live"
-    else:
-        mode, owner = "SAFE_IDLE", "none"
-        reason = "no higher owner; motors neutral"
+    mode: ControlMode = "SAFE_IDLE"
+    owner: CommandOwner = "none"
+    reason = "no higher owner; motors neutral"
+    for _key, pred, cand_mode, cand_owner, cand_reason in _PRECEDENCE:
+        if pred(inputs):
+            mode, owner, reason = cand_mode, cand_owner, cand_reason
+            break
 
     return PhysicalBodyControlOwnerV1(
         body_id=body_id,

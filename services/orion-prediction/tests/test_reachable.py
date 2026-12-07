@@ -352,31 +352,33 @@ def test_a_silent_hub_sensor_gives_counts_not_a_verdict():
 
 
 def test_silent_tracker_counts_message_hours_without_attention_minutes():
-    # Issue #3926: message in [h-15m, h) + no hub_attention_minute in that window = silent hour.
+    # Issue #3926: message in [h-15m, h-5m) + no hub_attention_minute in that window = silent hour.
     hub_since = T0
     h1 = T0 + timedelta(days=1, hours=3)
     h2 = T0 + timedelta(days=1, hours=5)
     h3 = T0 + timedelta(days=1, hours=7)
     msgs = [
-        h1 - timedelta(minutes=8),   # silent: message, no minute
-        h2 - timedelta(minutes=4),   # ok: message + minute in window
-        h3 - timedelta(minutes=20),  # outside [h-15m, h); not a message_hour
+        h1 - timedelta(minutes=8),   # silent: message in [h-15,h-5), no minute
+        h2 - timedelta(minutes=8),   # ok: message + minute in window
+        h2 - timedelta(minutes=2),   # inside last 5 min: compose spill, not a message_hour
+        h3 - timedelta(minutes=20),  # outside [h-15m, h-5m); not a message_hour
     ]
     hub = [h2 - timedelta(minutes=10)]
     until = h3 + timedelta(minutes=30)
     out = R.count_silent_tracker_hours(msgs, hub, until=until, hub_since=hub_since, lookback_days=2)
     assert out["message_hours"] == 2
     assert out["silent_hours"] == 1
+    assert out["silent_rate"] == 0.5
     assert out["status"] == "silent_tracker"
     assert out["window"] == R.SILENT_TRACKER_WINDOW
-    # Healthy: every message hour also has a minute
+    # Healthy: every message hour also has a minute — status must be ok, not a loose membership check
     ok = R.count_silent_tracker_hours(
-        msgs, hub + [h1 - timedelta(minutes=5)], until=until, hub_since=hub_since, lookback_days=2)
-    assert ok["silent_hours"] == 0 and ok["status"] == "ok"
+        msgs, hub + [h1 - timedelta(minutes=9)], until=until, hub_since=hub_since, lookback_days=2)
+    assert ok["silent_hours"] == 0 and ok["status"] == "ok" and ok["silent_rate"] == 0.0
     # No sensor yet: nothing to flag
     none = R.count_silent_tracker_hours(msgs, hub, until=until, hub_since=None)
-    assert none["silent_hours"] == 0 and none["status"] == "no_sensor"
-    # Hours whose [h-15m, h) starts before the sensor do not count
+    assert none["silent_hours"] == 0 and none["status"] == "no_sensor" and none["silent_rate"] is None
+    # Hours whose [h-15m, h-5m) starts before the sensor do not count
     before_sensor = R.count_silent_tracker_hours(
         [T0 + timedelta(hours=3, minutes=52)], [], until=T0 + timedelta(hours=4),
         hub_since=T0 + timedelta(hours=5), lookback_days=2)
@@ -522,6 +524,10 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     assert "silent_tracker" in live
     assert live["silent_tracker"]["window"] == R.SILENT_TRACKER_WINDOW
     assert live["silent_tracker"]["status"] in ("ok", "silent_tracker", "no_hours", "no_sensor")
+    assert "silent_rate" in live["silent_tracker"]
+    # Fixture store is healthy for the origins under test: pin ok (not a membership-only assert).
+    assert live["silent_tracker"]["status"] == "ok"
+    assert live["silent_tracker"]["silent_hours"] == 0
 
 
 def test_tick_stamps_the_model_whose_p_the_row_holds(monkeypatch):

@@ -44,7 +44,9 @@ LEFT JOIN LATERAL (
   LIMIT 1
 ) m ON true
 WHERE h.source = 'hub_orion'
-  AND h.created_at >= $1 AND h.created_at < $2
+  -- chat_history_log.created_at is timestamp without time zone; bind naive UTC
+  -- ($1/$2). Aware datetimes make asyncpg raise DataError (live 2026-12-03/07).
+  AND h.created_at >= $1::timestamp AND h.created_at < $2::timestamp
   AND coalesce(btrim(h.response), '') <> ''
 ORDER BY h.created_at DESC
 """
@@ -94,13 +96,17 @@ async def read_voice_readout(
             "no_database_pool", choices=choices, failed_at=anchor.date().isoformat()
         )
     start = anchor - timedelta(days=window_days)
+    # Column is timestamp without time zone; asyncpg encodes aware datetimes as timestamptz
+    # and then fails the bind. Pass naive UTC wall times.
+    start_naive = start.astimezone(timezone.utc).replace(tzinfo=None)
+    anchor_naive = anchor.astimezone(timezone.utc).replace(tzinfo=None)
     try:
         async def _read() -> list:
             async with pool.acquire() as conn:
                 # The server stops the query too, so a timed-out read does not keep running.
                 async with conn.transaction():
                     await conn.execute(f"SET LOCAL statement_timeout = {int(timeout_sec * 1000)}")
-                    return await conn.fetch(READOUT_SQL, start, anchor)
+                    return await conn.fetch(READOUT_SQL, start_naive, anchor_naive)
 
         rows = await asyncio.wait_for(_read(), timeout=timeout_sec)
     except Exception as exc:  # noqa: BLE001

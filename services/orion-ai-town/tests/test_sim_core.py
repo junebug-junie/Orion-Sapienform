@@ -94,7 +94,8 @@ def test_invalid_effects_are_rejected_whole(report):
     assert "number, string or boolean" in r["object_value"]
     # New stock keys only for items that owner kind already holds.
     assert "unknown item in diner.cash" in r["new_key_wrong_kind"]
-    assert "unknown item in cam_lin.parts" in r["resident_place_item"]
+    assert r["resident_parts_ok"] == 1
+    assert "unknown item in cam_lin.unicorns" in r["resident_unknown_item"]
     assert r["place_item_ok"] == 2
     assert "is reserved" in r["reserved_fact"]
     assert "unknown pair constructor" in r["proto_trust"]
@@ -116,13 +117,14 @@ def test_malformed_quest_input_is_a_sim_error(report):
 
 
 def test_stored_shapes_match_the_simevents_validator(report):
-    # schema.ts: simEffect = v.object({op, target, value}); a strict validator.
+    # schema.ts: simEffect allows optional source (belief_set only).
     schema = (_SIM / "schema.ts").read_text(encoding="utf-8")
-    fields = re.search(r"simEffect = v\.object\(\{(.*?)\}\)", schema).group(1)
-    effect_keys = sorted(re.findall(r"(\w+):", fields))
+    block = re.search(r"simEffect = v\.object\(\{(.*?)\}\);", schema, re.S).group(1)
+    assert "op:" in block and "target:" in block and "value:" in block
+    assert "source:" in block and "v.optional" in block
     sh = report["shapes"]
-    assert effect_keys == ["op", "target", "value"]
-    assert sh["event_effect"] == effect_keys and sh["reward"] == effect_keys
+    # Non-belief effects still serialize as exactly {op, target, value}.
+    assert sh["event_effect"] == ["op", "target", "value"] and sh["reward"] == ["op", "target", "value"]
     assert sh["goal"] == ["cmp", "kind", "target", "value"]
     assert sh["resolved_effects"] == ["op,target,value"] * 2
 

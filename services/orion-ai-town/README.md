@@ -22,6 +22,16 @@ The daily compaction cron (`scripts/compact_convex_data.sh`, see "Maintenance" b
 
 All three services use `restart: unless-stopped` so a Circe host reboot (or Docker daemon restart) brings town back without a manual `compose up`. A deliberate `docker compose stop` still stays stopped.
 
+## Living world: scenes
+
+NPC↔NPC chats are one **scene** (living-world design §4, PR 3): code picks a purpose and the legal results list from the sim state, one `quick_background` call writes 3–6 lines plus 0–2 result ids, checks run (JSON, speakers, entity rule, partner echo, affordable results), and the sim applies the results. Failures retry once, then fall back to a breeze scene with no results. Lines post into the existing conversation at a readable pace.
+
+Live chats with Orion or Juniper stay turn-by-turn. When the conversation ends, `sim/scenes:resolveLive` picks 0–2 results from the same frozen legal list.
+
+Overlay: `convex/sim/scenes.ts`, `hooks.ts`; tables: `simScenes`. Hook patch: `patches/orion-sim-scene-hooks.patch` (after `orion-sim-core-hooks.patch`). Beliefs live in the `simState` document (`belief_set` effect). Tests: `tests/test_sim_scenes.py` (A2–A4 unit halves). Eval: `evals/scene_writer_eval.py` (A5 stub lane; set `SIM_SCENE_EVAL_LLM_URL` for a live lane comparison).
+
+Prediction scoring and Orion's outside event tool arrive in PR 4. The world-pulse mirror arrives in PR 5.
+
 ## Bootstrap (mesh node)
 
 ### 1. Clone upstream

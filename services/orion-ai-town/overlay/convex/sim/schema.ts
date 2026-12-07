@@ -9,7 +9,13 @@ import { defineTable } from 'convex/server';
 import { v } from 'convex/values';
 
 export const simValue = v.union(v.number(), v.string(), v.boolean());
-export const simEffect = v.object({ op: v.string(), target: v.string(), value: simValue });
+export const simEffect = v.object({
+  op: v.string(),
+  target: v.string(),
+  value: simValue,
+  // Optional: belief_set records who taught the belief.
+  source: v.optional(v.string()),
+});
 
 export const simTables = {
   simState: defineTable({
@@ -39,4 +45,22 @@ export const simTables = {
   })
     .index('worldMinute', ['worldId', 'minute'])
     .index('worldSource', ['worldId', 'source', 'minute']),
+  // One row per conversation. NPC↔NPC scenes are generated whole; live chats
+  // (Orion/Juniper) pick results after the transcript ends.
+  simScenes: defineTable({
+    worldId: v.id('worlds'),
+    conversationId: v.string(),
+    status: v.string(), // pending | generating | ready | resolved | rejected | stale
+    purpose: v.string(),
+    participants: v.array(v.string()), // character ids
+    legal: v.any(),
+    snapshotVersion: v.number(),
+    snapshot: v.any(),
+    scene: v.union(v.any(), v.null()),
+    posted: v.number(),
+    live: v.boolean(),
+    error: v.union(v.string(), v.null()),
+  })
+    .index('conversation', ['worldId', 'conversationId'])
+    .index('status', ['worldId', 'status']),
 };

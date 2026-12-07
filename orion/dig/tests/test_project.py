@@ -751,6 +751,11 @@ def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_r
     assert again.step_id == step.step_id and again.produced == 1
 
 
+def test_require_aware_refuses_naive_closed_at() -> None:
+    with pytest.raises(pr.ProjectError, match="timezone-aware"):
+        pr._require_aware(datetime(2026, 12, 6, 19, 52, 12))
+
+
 def test_psql_store_closes_connection_on_query_error() -> None:
     class BoomCursor(_FakeCursor):
         def execute(self, sql: str, params: object = None) -> None:

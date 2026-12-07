@@ -106,8 +106,8 @@ scripts/safe_docker_build.sh orion-thought up
 - Severity: low
 - Concern: body_change can see many sandbox commits/day; picker takes one least-recent kind’s first unspent SHA.
 - Mitigation: spent_refs + 14-day lapse; optional lookback days already 3.
-- Issues opened: see Orion round-1 reply (compose bind, pool growth, anatomy share intent, verify-live).
-- Issues left open for Juniper: #3984 (acceptance verdict) plus any `needs-juniper` tickets from Orion round 1.
+- Issues opened from Orion round 1: #4586 (compose git+sandbox bind), #4587 (pool age/cap), #4588 (anatomy share intent, needs-juniper), #4589 (verify-live after deploy).
+- Issues left open for Juniper: #3984 (acceptance verdict), #4588.
 - Issues closed: none (do not close #3984).
 
 ## PR link

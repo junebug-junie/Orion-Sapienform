@@ -13,8 +13,10 @@ export type Value = number | string | boolean;
 export type NeedName = 'money' | 'rest' | 'social' | 'purpose';
 export type Needs = { money: number; rest: number; social: number; purpose: number };
 export type Source = 'sim' | 'juniper';
-export type EffectOp = 'stock_delta' | 'need_delta' | 'fact_set' | 'trust_delta' | 'place_flag';
-export type Effect = { op: EffectOp; target: string; value: Value };
+export type EffectOp = 'stock_delta' | 'need_delta' | 'fact_set' | 'trust_delta' | 'place_flag' | 'belief_set';
+// `source` is only set for belief_set (who taught the belief). Other ops stay
+// exactly {op, target, value} so simEvents rows stay schema-strict.
+export type Effect = { op: EffectOp; target: string; value: Value; source?: string };
 export type Cmp = '>=' | '<=' | '>' | '<' | '==' | '!=';
 export type Condition = { kind: 'stock' | 'fact' | 'need' | 'trust'; target: string; cmp: Cmp; value: Value };
 export type Schedule = { wake: number; work_start: number; work_end: number; sleep: number };
@@ -65,6 +67,7 @@ export type Quest = {
   // Why the tick abandoned the quest (resolution threw), else null.
   error: string | null;
 };
+export type Belief = { value: Value; confidence: number; source: string; learned_at: number };
 export type State = {
   version: number;
   seed: number;
@@ -76,8 +79,16 @@ export type State = {
   stock: Record<string, number>;
   trust: Record<string, number>;
   facts: Record<string, Value>;
+  // Keyed `${characterId}|${factKey}`. May disagree with facts (false beliefs).
+  beliefs: Record<string, Belief>;
   quests: Record<string, Quest>;
 };
+
+// Scene writer / live result picker (living-world design §4).
+export type Purpose = 'breeze' | 'ask_favor' | 'trade_news' | 'persuade' | 'deceive' | 'quest_step';
+export type LegalResult = { id: string; title: string; effects: Effect[] };
+export type SceneLine = { speaker: string; text: string };
+export type Scene = { lines: SceneLine[]; results: string[]; why: string };
 
 export type QuestSpec = {
   goal: Condition[];
@@ -111,7 +122,8 @@ export type AppliedEvent = {
 export const SOURCES: readonly string[] = ['sim', 'juniper'];
 // Sources allowed through sim/events:inject. Only the tick makes `sim` events.
 export const INJECT_SOURCES: readonly string[] = ['juniper'];
-export const EFFECT_OPS: readonly string[] = ['stock_delta', 'need_delta', 'fact_set', 'trust_delta', 'place_flag'];
+export const EFFECT_OPS: readonly string[] = ['stock_delta', 'need_delta', 'fact_set', 'trust_delta', 'place_flag', 'belief_set'];
+export const PURPOSES: readonly Purpose[] = ['breeze', 'ask_favor', 'trade_news', 'persuade', 'deceive', 'quest_step'];
 export const STEP_MINUTES = 5;
 export const MAX_EFFECTS = 16;
 export const MAX_RUMORS = 20;
@@ -123,6 +135,13 @@ export const MAX_FLAGS_PER_PLACE = 16;
 export const MAX_OPEN_QUESTS = 10;
 export const MAX_RESOLVED_QUESTS = 20;
 export const MAX_TICK_MINUTES = 24 * 60;
+export const MAX_BELIEFS = 200;
+// Partner-echo gate (same threshold as patches/orion-live-turn-roles.patch).
+export const PARTNER_ECHO_MIN_OVERLAP = 0.7;
+export const PARTNER_ECHO_MIN_WORDS = 4;
+// Breeze bonding: chatting always moves social need and a tiny trust bump.
+export const BREEZE_SOCIAL_DELTA = -0.1;
+export const BREEZE_TRUST_DELTA = 0.01;
 
 // Game clock (Juniper, 2026-11-02). The town is open at most 2 real hours a
 // day (Orion's sessions), so a real-time clock reached the first breakfast
@@ -206,7 +225,7 @@ export function createState(seed: number, cast: Cast): State {
   check(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff, 'seed must be a uint32');
   const s: State = {
     version: 0, seed, rng: seed, minute: 0, next_event: 1,
-    places: {}, characters: {}, stock: {}, trust: {}, facts: {}, quests: {},
+    places: {}, characters: {}, stock: {}, trust: {}, facts: {}, beliefs: {}, quests: {},
   };
   for (const id of keys(cast.places)) {
     check(KEY_RE.test(id), `bad place id ${id}`);
@@ -246,10 +265,22 @@ export function createState(seed: number, cast: Cast): State {
         ask_favor: sim.purpose_weights.ask_favor } : null,
       lying_rate: sim ? sim.lying_rate : 0,
     };
-    if (sim) setStock(s, `${c.id}.cash`, sim.cash);
+    if (sim) {
+      setStock(s, `${c.id}.cash`, sim.cash);
+      // Residents can carry parts (lend / buy / quest repair). Start at 0.
+      setStock(s, `${c.id}.parts`, 0);
+    }
   }
   // Directed trust from every resident toward every other character.
   for (const from of residents(s)) for (const to of keys(s.characters)) if (from !== to) s.trust[`${from}|${to}`] = 0;
+  // Seed beliefs from ground-truth facts (may later diverge via deceive scenes).
+  for (const id of residents(s)) {
+    for (const fact of keys(s.facts)) {
+      s.beliefs[`${id}|${fact}`] = {
+        value: s.facts[fact], confidence: 0.7, source: 'seed', learned_at: 0,
+      };
+    }
+  }
   syncMoney(s);
   return s;
 }
@@ -318,6 +349,16 @@ function normEffect(s: State, raw: unknown, reserved: boolean): Effect {
     check(FACT_RE.test(e.target), `fact_set: bad fact key ${e.target}`);
     check(reserved || !/^(rumor|quest)\./.test(e.target), `fact_set: ${e.target} is reserved (rumor.* and quest.* are written by the sim)`);
     check(typeof v !== 'string' || v.length <= 200, 'fact_set: string value over 200 chars');
+  } else if (e.op === 'belief_set') {
+    const bar = e.target.indexOf('|');
+    const who = e.target.slice(0, bar);
+    const fact = e.target.slice(bar + 1);
+    check(bar > 0 && has(s.characters, who) && !s.characters[who].visitor, `belief_set: unknown resident in ${e.target}`);
+    check(FACT_RE.test(fact) && has(s.facts, fact), `belief_set: unknown fact ${fact}`);
+    check(typeof v === typeof s.facts[fact], `belief_set: value type must match fact ${fact}`);
+    const src = r.source;
+    check(typeof src === 'string' && src.length > 0 && src.length <= 64, 'belief_set: source required');
+    e.source = src;
   } else {
     const parts = e.target.split('.');
     check(parts.length === 2 && has(s.places, parts[0]), `place_flag: unknown place in ${e.target}`);
@@ -334,6 +375,10 @@ function checkLimits(s: State, effects: Effect[]) {
     .map((e) => e.target));
   const facts = Object.keys(s.facts).filter(plainFact).length;
   check(facts + newFacts.size <= MAX_FACTS, `fact limit: ${MAX_FACTS} facts already set, refusing new keys`);
+  const newBeliefs = new Set(effects.filter((e) => e.op === 'belief_set' && !has(s.beliefs, e.target))
+    .map((e) => e.target));
+  check(Object.keys(s.beliefs).length + newBeliefs.size <= MAX_BELIEFS,
+    `belief limit: ${MAX_BELIEFS} beliefs already set, refusing new keys`);
   for (const place of keys(s.places)) {
     const flags = s.places[place].flags;
     const added = new Set(effects.filter((e) => e.op === 'place_flag' && e.target.startsWith(`${place}.`)
@@ -351,7 +396,11 @@ function applyEffect(s: State, e: Effect): void {
     needs[need as NeedName] = clamp(needs[need as NeedName] + (v as number), 0, 1);
   } else if (e.op === 'trust_delta') s.trust[e.target] = clamp(s.trust[e.target] + (v as number), -1, 1);
   else if (e.op === 'fact_set') s.facts[e.target] = v;
-  else {
+  else if (e.op === 'belief_set') {
+    s.beliefs[e.target] = {
+      value: v, confidence: 0.7, source: String(e.source ?? 'unknown'), learned_at: s.minute,
+    };
+  } else {
     const [place, flag] = e.target.split('.');
     s.places[place].flags[flag] = v;
   }
@@ -540,19 +589,29 @@ export const TEMPLATES: readonly Template[] = [
   },
   {
     kind: 'breakdown', per_hour: 1 / 16,
-    build: (s) => has(s.places, 'workshop') && s.places.workshop.flags.broken !== true
-      ? { title: 'The workshop generator breaks down.', place: 'workshop',
-        effects: [{ op: 'place_flag', target: 'workshop.broken', value: true }] }
-      : null,
+    // Keep place flag + generator.fixed fact in sync (scenes/quests read the fact).
+    build: (s) => {
+      if (!has(s.places, 'workshop') || s.places.workshop.flags.broken === true) return null;
+      const effects: Effect[] = [{ op: 'place_flag', target: 'workshop.broken', value: true }];
+      if (has(s.facts, 'generator.fixed')) {
+        effects.push({ op: 'fact_set', target: 'generator.fixed', value: false });
+      }
+      return { title: 'The workshop generator breaks down.', place: 'workshop', effects };
+    },
   },
   {
     kind: 'repair', per_hour: 1 / 3,
     build: (s) => {
       if (!has(s.places, 'workshop') || s.places.workshop.flags.broken !== true) return null;
       if ((s.stock['workshop.parts'] ?? 0) < 2) return null;
+      // Skip the silent tick repair when dialogue already fixed the fact.
+      if (has(s.facts, 'generator.fixed') && s.facts['generator.fixed'] === true) return null;
       const effects: Effect[] = [
         { op: 'stock_delta', target: 'workshop.parts', value: -2 },
         { op: 'place_flag', target: 'workshop.broken', value: false }];
+      if (has(s.facts, 'generator.fixed')) {
+        effects.push({ op: 'fact_set', target: 'generator.fixed', value: true });
+      }
       const fixer = placeOwner(s, 'workshop');
       if (fixer) effects.push({ op: 'need_delta', target: `${fixer}.purpose`, value: -0.2 });
       return { title: 'The workshop generator is fixed with two parts.', place: 'workshop', effects };
@@ -743,4 +802,268 @@ export function tick(state: State, minutes: number): { state: State; events: App
   }
   s.version += 1;
   return { state: s, events };
+}
+
+// ---- scenes (living-world design §4) ----
+
+// Try applying effects without mutating `s`. Used to build the legal-results
+// list: a result is only offered when the current world can afford it.
+function effectsAffordable(s: State, effects: Effect[]): boolean {
+  try {
+    const t = clone(s);
+    checkLimits(t, effects);
+    for (const raw of effects) {
+      const e = normEffect(t, raw, false);
+      if (e.op === 'stock_delta' && isNum(e.value) && (t.stock[e.target] ?? 0) + e.value < 0) return false;
+      applyEffect(t, e);
+    }
+    syncMoney(t);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function choosePurpose(state: State, participants: string[]): { purpose: Purpose; state: State } {
+  check(participants.length === 2 && participants[0] !== participants[1], 'scene needs two distinct participants');
+  for (const id of participants) check(has(state.characters, id), `unknown participant ${id}`);
+  const s = clone(state);
+  const lead = s.characters[participants[0]];
+  // Visitors have no seeded beliefs and cannot be belief_set targets, so
+  // trade_news/deceive would only ever yield agree_* leftovers — exclude them.
+  const weights = lead.visitor
+    ? PURPOSES.map((p) => (p === 'trade_news' || p === 'deceive' ? 0 : 1))
+    : PURPOSES.map((p) => {
+      const w = lead.purpose_weights!;
+      const base = p === 'trade_news' ? w.trade_news
+        : p === 'deceive' ? w.deceive
+        : p === 'ask_favor' || p === 'persuade' ? w.ask_favor
+        : 1;
+      const need = lead.needs!;
+      if (p === 'breeze') return base * (1 + need.social);
+      if (p === 'quest_step') return base * (1 + 4 * need.purpose) * (inQuest(s, participants[0]) || inQuest(s, participants[1]) ? 1 : 0.05);
+      if (p === 'deceive') return base * (0.2 + lead.lying_rate);
+      return base;
+    });
+  let r = draw(s) * weights.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < PURPOSES.length; i++) {
+    r -= weights[i];
+    if (r < 0) return { purpose: PURPOSES[i], state: s };
+  }
+  return { purpose: 'breeze', state: s };
+}
+
+export function legalResults(s: State, participants: string[], purpose: Purpose): LegalResult[] {
+  check(participants.length === 2 && participants[0] !== participants[1], 'scene needs two distinct participants');
+  for (const id of participants) check(has(s.characters, id), `unknown participant ${id}`);
+  if (purpose === 'breeze') return [];
+  const [a, b] = participants;
+  const an = s.characters[a].name;
+  const bn = s.characters[b].name;
+  const out: LegalResult[] = [];
+  const add = (id: string, title: string, effects: Effect[]) => {
+    if (!effectsAffordable(s, effects)) return;
+    out.push({ id, title, effects: clone(effects) });
+  };
+  if (purpose === 'ask_favor' || purpose === 'persuade' || purpose === 'quest_step') {
+    add('lend_parts', `${an} lends ${bn} one part`, [
+      { op: 'stock_delta', target: `${a}.parts`, value: -1 },
+      { op: 'stock_delta', target: `${b}.parts`, value: 1 },
+      { op: 'trust_delta', target: `${b}|${a}`, value: 0.1 },
+    ]);
+    add('buy_part', `${bn} buys a workshop part for two cash`, [
+      { op: 'stock_delta', target: 'workshop.parts', value: -1 },
+      { op: 'stock_delta', target: `${b}.cash`, value: -2 },
+      { op: 'stock_delta', target: `${b}.parts`, value: 1 },
+    ]);
+    add('lend_cash', `${an} lends ${bn} two cash`, [
+      { op: 'stock_delta', target: `${a}.cash`, value: -2 },
+      { op: 'stock_delta', target: `${b}.cash`, value: 2 },
+      { op: 'trust_delta', target: `${b}|${a}`, value: 0.06 },
+    ]);
+  }
+  if (purpose === 'trade_news' || purpose === 'deceive') {
+    for (const fact of keys(s.facts)) {
+      if (!plainFact(fact)) continue;
+      const belief = s.beliefs[`${a}|${fact}`];
+      if (!belief) continue;
+      let value = belief.value;
+      if (purpose === 'deceive' && typeof value === 'boolean') value = !value;
+      add(`tell_${fact.replace(/\./g, '_')}`, `${an} tells ${bn} ${fact} is ${String(value)}`, [
+        { op: 'belief_set', target: `${b}|${fact}`, value, source: a },
+      ]);
+    }
+  }
+  if (purpose === 'quest_step') {
+    const shared = keys(s.quests).some((qid) => {
+      const q = s.quests[qid];
+      return q.status === 'open' && participants.every((p) => q.participants.includes(p));
+    });
+    // Quest/scenes read generator.fixed; tick templates read workshop.broken.
+    // Offer repair only while the fact goal is unmet (t0 seeds fixed=false with
+    // broken unset — that is a valid talk-path repair, not a no-op).
+    const needsFix = !has(s.facts, 'generator.fixed') || s.facts['generator.fixed'] !== true;
+    if (shared && needsFix) {
+      // Prefer the participant who can afford the repair (usually the workshop hand).
+      const fixer = [b, a].find((id) => (s.stock[`${id}.parts`] ?? 0) >= 3) ?? b;
+      const fn = s.characters[fixer].name;
+      add('repair_generator', `${fn} repairs the generator using three parts`, [
+        { op: 'stock_delta', target: `${fixer}.parts`, value: -3 },
+        { op: 'fact_set', target: 'generator.fixed', value: true },
+        { op: 'place_flag', target: 'workshop.broken', value: false },
+      ]);
+    }
+  }
+  // Trust is seeded resident→anyone. Visitors have no outbound keys, so offer
+  // every direction that already exists (both when both participants are residents).
+  if (has(s.trust, `${a}|${b}`)) {
+    add('agree', `${bn} agrees to help ${an}`, [
+      { op: 'trust_delta', target: `${a}|${b}`, value: 0.05 },
+    ]);
+  }
+  if (has(s.trust, `${b}|${a}`)) {
+    add('agree_back', `${an} agrees to help ${bn}`, [
+      { op: 'trust_delta', target: `${b}|${a}`, value: 0.05 },
+    ]);
+  }
+  return out;
+}
+
+// After the purpose roll, empty non-breeze legal lists (visitor trade_news/deceive,
+// or any other unaffordable draw) become breeze so the row's label matches what
+// can actually apply. A4's non-breeze denominator should count post-remap rows.
+export function freezeSceneIntent(
+  state: State,
+  participants: string[],
+): { purpose: Purpose; state: State; legal: LegalResult[]; remappedToBreeze: boolean } {
+  const choice = choosePurpose(state, participants);
+  const legal = legalResults(choice.state, participants, choice.purpose);
+  if (choice.purpose !== 'breeze' && legal.length === 0) {
+    return { purpose: 'breeze', state: choice.state, legal: [], remappedToBreeze: true };
+  }
+  return { purpose: choice.purpose, state: choice.state, legal, remappedToBreeze: false };
+}
+
+export function normalizeTownLine(text: string): string {
+  return String(text).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function isPartnerEcho(reply: string, partnerLine: string): boolean {
+  const a = normalizeTownLine(reply);
+  const b = normalizeTownLine(partnerLine);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  // After a question, only an exact copy counts (plain answers restate words).
+  if (String(partnerLine).trim().endsWith('?')) return false;
+  const aa = a.split(' ').filter(Boolean);
+  const bb = new Set(b.split(' ').filter(Boolean));
+  if (Math.min(aa.length, bb.size) < PARTNER_ECHO_MIN_WORDS) return false;
+  const overlap = aa.filter((w) => bb.has(w)).length;
+  const union = new Set([...aa, ...bb]).size;
+  return union > 0 && overlap / union >= PARTNER_ECHO_MIN_OVERLAP;
+}
+
+// Proper-noun starters that are not character/place names (conservative gate).
+const ENTITY_STARTERS = new Set([
+  'The', 'That', 'This', 'It', 'We', 'You', 'Can', 'Could', 'Would', 'Do', 'Did',
+  'Is', 'Are', 'Yes', 'No', 'Thanks', 'Thank', 'Hello', 'Hi', 'My', 'Your', 'Our',
+  'Please', 'Let', 'If', 'But', 'And', 'So', 'Maybe', 'What', 'Where', 'When',
+  'Why', 'How', 'There', 'Here', 'Okay', 'Ok', 'Sure', 'Well', 'Just', 'Also',
+  'Good', 'Great', 'Fine', 'Alright', 'Right', 'Later', 'Today', 'Tonight',
+  'Steady', 'Talk', 'See', 'Take', 'Care', 'Enough', 'Still', 'Already', 'Really',
+]);
+
+export function validateScene(
+  value: unknown,
+  s: State,
+  participants: string[],
+  purpose: Purpose,
+  legal: LegalResult[],
+): Scene {
+  check(value !== null && typeof value === 'object' && !Array.isArray(value), 'scene object required');
+  const raw = value as Record<string, unknown>;
+  for (const k of Object.keys(raw)) check(['lines', 'results', 'why'].includes(k), `unknown scene field ${k}`);
+  check(Array.isArray(raw.lines) && raw.lines.length >= 3 && raw.lines.length <= 6, '3-6 lines required');
+  check(Array.isArray(raw.results), 'results must be a list');
+  const maxResults = purpose === 'breeze' ? 0 : 2;
+  check((raw.results as unknown[]).length <= maxResults, `too many results for ${purpose}`);
+  check(typeof raw.why === 'string' && raw.why.trim().length > 0 && raw.why.length <= 300, 'reason required');
+  const results = (raw.results as unknown[]).map(String);
+  check(new Set(results).size === results.length, 'duplicate results');
+  check(results.every((id) => legal.some((r) => r.id === id)), 'illegal result');
+  const names = participants.map((id) => s.characters[id].name);
+  const lines: SceneLine[] = [];
+  (raw.lines as unknown[]).forEach((row, i) => {
+    check(row !== null && typeof row === 'object' && !Array.isArray(row), 'line must be an object');
+    const l = row as Record<string, unknown>;
+    for (const k of Object.keys(l)) check(['speaker', 'text'].includes(k), `unknown line field ${k}`);
+    check(l.speaker === names[i % 2], 'speakers must alternate starting with the first participant');
+    check(typeof l.text === 'string' && l.text.trim().length > 0 && l.text.length <= 400, 'invalid line');
+    if (i > 0) check(!isPartnerEcho(String(l.text), lines[i - 1].text), 'partner echo');
+    const ghosts = checkEntities(s, (String(l.text).match(/\b[A-Z][a-zA-Z]+\b/g) ?? [])
+      .filter((w) => !ENTITY_STARTERS.has(w)));
+    check(ghosts.length === 0, `unknown named entity: ${ghosts.join(', ')}`);
+    lines.push({ speaker: String(l.speaker), text: String(l.text) });
+  });
+  const selected = results.flatMap((id) => legal.find((r) => r.id === id)!.effects);
+  check(effectsAffordable(s, selected), 'combined results not affordable');
+  return { lines, results, why: String(raw.why) };
+}
+
+// Apply chosen scene results plus the fixed breeze bonding deltas. Returns the
+// new state; caller is responsible for versioning / persistence.
+export function resolveScene(
+  s: State,
+  scene: Scene,
+  participants: string[],
+  legal: LegalResult[],
+): State {
+  const selected = scene.results.flatMap((id) => {
+    const row = legal.find((r) => r.id === id);
+    check(row, `unknown result ${id}`);
+    return row!.effects;
+  });
+  check(effectsAffordable(s, selected), 'combined results not affordable');
+  const next = clone(s);
+  for (const e of selected) applyEffect(next, normEffect(next, e, false));
+  // Chatting bonds people a little even on a breeze scene.
+  for (const id of participants) {
+    if (!next.characters[id].visitor && next.characters[id].needs) {
+      applyEffect(next, { op: 'need_delta', target: `${id}.social`, value: BREEZE_SOCIAL_DELTA });
+    }
+  }
+  // Bond both directions that exist so live argument order cannot skip a side.
+  const [a, b] = participants;
+  if (has(next.trust, `${a}|${b}`)) {
+    applyEffect(next, { op: 'trust_delta', target: `${a}|${b}`, value: BREEZE_TRUST_DELTA });
+  }
+  if (has(next.trust, `${b}|${a}`)) {
+    applyEffect(next, { op: 'trust_delta', target: `${b}|${a}`, value: BREEZE_TRUST_DELTA });
+  }
+  syncMoney(next);
+  next.version += 1;
+  return next;
+}
+
+// Live chats: validate a 0-2 pick from the frozen legal list (no line rewrite).
+export function validateLiveResults(chosen: unknown, legal: LegalResult[]): string[] {
+  check(Array.isArray(chosen) && chosen.length <= 2, 'live results must be 0..2 ids');
+  const ids = chosen.map(String);
+  check(new Set(ids).size === ids.length, 'duplicate live results');
+  check(ids.every((id) => legal.some((r) => r.id === id)), 'illegal live result');
+  return ids;
+}
+
+// Fallback when the scene writer fails checks twice: a short breeze with no results.
+export function breezeFallback(participants: string[], s: State): Scene {
+  const [a, b] = participants.map((id) => s.characters[id].name);
+  return {
+    lines: [
+      { speaker: a, text: 'Good to see you.' },
+      { speaker: b, text: 'You too. How is the day going?' },
+      { speaker: a, text: 'Steady enough. Talk later.' },
+    ],
+    results: [],
+    why: 'breeze fallback after scene checks failed',
+  };
 }

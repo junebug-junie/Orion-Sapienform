@@ -83,7 +83,9 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
     fractional_stock: err(() => applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'diner.coffee', value: 0.5 }] }))),
     object_value: err(() => applyEvent(s0, juniper({ effects: [{ op: 'fact_set', target: 'x.y', value: { a: 1 } }] }))),
     new_key_wrong_kind: err(() => applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'diner.cash', value: 1 }] }))),
-    resident_place_item: err(() => applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'cam_lin.parts', value: 1 }] }))),
+    // Residents start with parts:0, so cam_lin.parts is a legal stock key now.
+    resident_parts_ok: applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'cam_lin.parts', value: 1 }] })).state.stock['cam_lin.parts'],
+    resident_unknown_item: err(() => applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'cam_lin.unicorns', value: 1 }] }))),
     place_item_ok: applyEvent(s0, juniper({ effects: [{ op: 'stock_delta', target: 'workshop.coffee', value: 2 }] })).state.stock['workshop.coffee'],
     reserved_fact: err(() => applyEvent(s0, juniper({ effects: [{ op: 'fact_set', target: 'quest.e1', value: 'succeeded' }] }))),
     proto_trust: err(() => applyEvent(s0, juniper({ effects: [{ op: 'trust_delta', target: 'constructor', value: 1 }] }))),

@@ -369,20 +369,66 @@ def test_silent_tracker_counts_message_hours_without_attention_minutes():
     assert out["message_hours"] == 2
     assert out["silent_hours"] == 1
     assert out["silent_rate"] == 0.5
-    assert out["status"] == "silent_tracker"
+    # n=2 is under the sample floor: the rate is real, the alarm is not
+    assert out["status"] == "thin_sample"
+    assert out["min_message_hours"] == R.SILENT_TRACKER_MIN_MESSAGE_HOURS
+    assert out["attention_minutes"] == 1
     assert out["window"] == R.SILENT_TRACKER_WINDOW
-    # Healthy: every message hour also has a minute — status must be ok, not a loose membership check
-    ok = R.count_silent_tracker_hours(
+    (origin,) = out["silent_origins"]
+    assert origin["origin"] == h1.isoformat()
+    assert origin["messages"] == 1 and origin["attention_minutes"] == 0
+    assert origin["window_start"] == (h1 - R.SILENT_TRACKER_LOOK).isoformat()
+    assert origin["window_end"] == (h1 - R.SILENT_TRACKER_END).isoformat()
+    # Both message hours have a minute, but n is still too small to call the tracker healthy
+    matched = R.count_silent_tracker_hours(
         msgs, hub + [h1 - timedelta(minutes=9)], until=until, hub_since=hub_since, lookback_days=2)
-    assert ok["silent_hours"] == 0 and ok["status"] == "ok" and ok["silent_rate"] == 0.0
+    assert matched["silent_hours"] == 0 and matched["status"] == "thin_sample" and matched["silent_rate"] == 0.0
+    assert matched["silent_origins"] == []
     # No sensor yet: nothing to flag
     none = R.count_silent_tracker_hours(msgs, hub, until=until, hub_since=None)
     assert none["silent_hours"] == 0 and none["status"] == "no_sensor" and none["silent_rate"] is None
+    assert none["attention_minutes"] == 0 and none["silent_origins"] == []
     # Hours whose [h-15m, h-5m) starts before the sensor do not count
     before_sensor = R.count_silent_tracker_hours(
         [T0 + timedelta(hours=3, minutes=52)], [], until=T0 + timedelta(hours=4),
         hub_since=T0 + timedelta(hours=5), lookback_days=2)
     assert before_sensor["checked_hours"] == 0 and before_sensor["status"] == "no_hours"
+
+
+def _planted_message_hours(n: int, silent_n: int, until: datetime):
+    """n message hours ending at ``until``'s hour, the newest ``silent_n`` of them with no minute."""
+    last = R.hour_floor(until)
+    msgs, hub = [], []
+    for i in range(n):
+        h = last - timedelta(hours=i)
+        msgs.append(h - timedelta(minutes=8))
+        if i >= silent_n:
+            hub.append(h - timedelta(minutes=10))
+            hub.append(h - timedelta(minutes=12))
+    return msgs, hub
+
+
+def test_silent_tracker_speaks_only_past_the_sample_and_rate_floors():
+    # Live shape, 2026-12-07: 21 message hours, 1 structural miss. That must stay ok.
+    until = T0 + timedelta(days=2)
+    msgs, hub = _planted_message_hours(21, 1, until)
+    one = R.count_silent_tracker_hours(msgs, hub, until=until, hub_since=T0, lookback_days=2)
+    assert one["message_hours"] == 21 and one["silent_hours"] == 1
+    assert one["silent_rate"] < R.SILENT_TRACKER_RATE_FLOOR
+    assert one["status"] == "ok"
+    assert one["attention_minutes"] == 40  # two minutes on each of the 20 matched hours
+    assert len(one["silent_origins"]) == 1
+    assert one["silent_origins"][0]["attention_minutes"] == 0
+    assert one["silent_origins"][0]["messages"] == 1
+    # 2/20 = 0.10 stays under 0.15. 3/20 = 0.15 is the first rate that speaks.
+    msgs_under, hub_under = _planted_message_hours(20, 2, until)
+    low = R.count_silent_tracker_hours(msgs_under, hub_under, until=until, hub_since=T0, lookback_days=2)
+    assert low["silent_hours"] == 2 and low["silent_rate"] == 0.1 and low["status"] == "ok"
+    msgs_at, hub_at = _planted_message_hours(20, 3, until)
+    at = R.count_silent_tracker_hours(msgs_at, hub_at, until=until, hub_since=T0, lookback_days=2)
+    assert at["silent_hours"] == 3 and at["silent_rate"] == 0.15 and at["status"] == "silent_tracker"
+    assert len(at["silent_origins"]) == 3
+    assert all(o["attention_minutes"] == 0 and o["messages"] == 1 for o in at["silent_origins"])
 
 
 def test_fallback_hours_are_counted_as_ties_and_the_row_says_why():
@@ -523,11 +569,18 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     # o-3m (inside current hour, not that window). Integrity field must still be present.
     assert "silent_tracker" in live
     assert live["silent_tracker"]["window"] == R.SILENT_TRACKER_WINDOW
-    assert live["silent_tracker"]["status"] in ("ok", "silent_tracker", "no_hours", "no_sensor")
+    assert live["silent_tracker"]["status"] in (
+        "ok", "silent_tracker", "thin_sample", "no_hours", "no_sensor")
     assert "silent_rate" in live["silent_tracker"]
-    # Fixture store is healthy for the origins under test: pin ok (not a membership-only assert).
+    assert "attention_minutes" in live["silent_tracker"]
+    assert "message_hours" in live["silent_tracker"]
+    # Fixture has no message inside a check window: nothing to alarm on.
     assert live["silent_tracker"]["status"] == "ok"
     assert live["silent_tracker"]["silent_hours"] == 0
+    assert live["silent_tracker"]["message_hours"] == 0
+    # The hourly loop, not only GET /reachable, carries the same count.
+    assert rc.last_pass["silent_tracker"]["message_hours"] == live["silent_tracker"]["message_hours"]
+    assert "attention_minutes" in rc.last_pass["silent_tracker"]
 
 
 def test_tick_stamps_the_model_whose_p_the_row_holds(monkeypatch):

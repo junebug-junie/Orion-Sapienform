@@ -971,7 +971,9 @@ async def get_act_chain() -> dict[str, Any]:
 async def get_reachable() -> dict[str, Any]:
     """Juniper reachable: the current hour's forecast and the live grade vs the base rate, overall and
     for cold hours (no message in the prior 3 h). Also ``silent_tracker`` (#3926): hours with a Hub
-    chat_message in [h-15m, h-5m) but no hub_attention_minute (healthy ≈ 0). Spec
+    chat_message in [h-15m, h-5m) but no hub_attention_minute. The alarm speaks only with at least
+    20 message hours and a silent share of 0.15 or more. The same count is refreshed once an hour
+    on the reachable loop and shown under ``/health`` → ``reachable.last_pass.silent_tracker``. Spec
     2026-11-10-juniper-reachable-forecast-design.md."""
     if reachable is None:
         raise HTTPException(503, "starting")

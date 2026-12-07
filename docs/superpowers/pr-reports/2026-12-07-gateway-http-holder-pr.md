@@ -65,7 +65,7 @@ Bus calls already set `holder` from the caller's `source.name`. HTTP calls used 
   services/orion-llm-gateway/tests/test_operator_holder_header.py \
   services/orion-llm-gateway/tests/test_openai_passthrough.py \
   services/orion-llm-gateway/tests/test_anthropic_passthrough.py -q
-61 passed (then 23 passed on the holder file after one more case)
+62 passed, 1 warning in 2.59s
 
 python3 scripts/check_cortex_routing.py
 check_cortex_routing: ok (24 direct model callers, all registered; merge base 0035c68174)

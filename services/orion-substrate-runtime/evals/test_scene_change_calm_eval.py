@@ -97,3 +97,4 @@ def test_the_eval_sql_reads_v2_rows_only():
     assert "scale = 'v2'" in ev.ROWS_SQL
     assert "scale IN ('v2','v2_partial')" in ev.CUTOVER_SQL
     assert ev.KNOWN_CUTOVER.year == 2026
+    assert ev.KNOWN_CUTOVER_SUNSET > ev.KNOWN_CUTOVER

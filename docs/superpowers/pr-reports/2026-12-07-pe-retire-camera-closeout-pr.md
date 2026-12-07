@@ -66,6 +66,30 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. POSTGRES_URI=...@localhost:55432 \
 → exit 0 (all PASS; see issue #3850 comment)
 ```
 
+### Gate tables (issue #3850)
+
+Failed run (2026-12-03, before retired-node skip + attributable drop):
+
+```text
+FAIL  displacement worst drop: 1.0000  (node:substrate.execution source:attention_open_loop)
+```
+
+Pass run (2026-12-07, tip of this PR):
+
+```text
+INFO  earliest history row 2026-11-29T23:41Z after known deploy; using KNOWN_CUTOVER 2026-11-26T03:27:22Z
+window 2026-11-30T00:32Z .. 2026-12-07T00:32Z; first retained v2 row 2026-11-29T23:41:26Z
+PASS  perception exact-zero 0.6301 (n=1887); >2 nats 0.0519; max 4.6490
+PASS  walkway exact-zero 0.6489 (n=1880); >2 nats 0.0479; max 4.6490
+PASS  perception seed share 0.0416; walkway 0.0408; camera seeds 196 (<=250)
+PASS  displacement worst camera-attributable: 0.1069
+      (node:prediction.room source:prediction_error, raw_drop=0.263)
+INFO  control: 7/7 eligible before-sources had n_before_nc>=10 (185 camera-free full sets)
+```
+
+Dawn/dusk (issue #3806): reproducible via
+`evals/run_camera_light_dominance_check.py` (committed in Orion round-1 reply).
+
 ## Docker/build/smoke checks
 
 ```text

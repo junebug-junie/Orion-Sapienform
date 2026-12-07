@@ -56,9 +56,14 @@ MAX_DISPLACEMENT = 0.20
 MIN_BEFORE_SEEDS = 10
 # Killed PE nodes (PR #3809 / RETIRED_PREDICTION_ERROR_NODE_IDS) drop to zero because
 # they were retired, not because cameras displaced them. Skip them in the gate.
+# Membership is the shared retired set (config), not re-derived from the before-window:
+# a quiet-for-other-reasons node is only excused if it is on that list.
 # First live scale=v2 row (issue #3850 / 2026-12-03 calm run). History retention can age
 # this out; auto-cutover then falls back here so the before-window stays pre-deploy.
 KNOWN_CUTOVER = datetime(2026, 11, 26, 3, 27, 22, tzinfo=timezone.utc)
+# After this date the cutover fallback is no longer honest (retention will have eaten the
+# pre-deploy before-window and candidate sets). Exit 3 instead of a false pass/fail.
+KNOWN_CUTOVER_SUNSET = datetime(2027, 2, 26, 0, 0, 0, tzinfo=timezone.utc)
 
 # Every read of a camera's signal rows names its scale (scripts/check_pe_alarm_readers.py).
 CUTOVER_SQL = (
@@ -156,12 +161,16 @@ def curiosity_checks(after_sets: Sequence[object], before_sets: Sequence[object]
         full_counts(after_sets, camera_free=True),
     )
     worst = None
+    n_eligible = 0
+    n_with_control = 0
     for key, n_before in before.items():
         if n_before < MIN_BEFORE_SEEDS:
             continue
+        n_eligible += 1
         drop = 1.0 - after.get(key, 0) / n_before
         n_before_nc = before_nocam.get(key, 0)
         if n_before_nc >= MIN_BEFORE_SEEDS:
+            n_with_control += 1
             drop_nc = 1.0 - after_nocam.get(key, 0) / n_before_nc
             # Camera-attributable: how much worse than the same source's camera-free drop.
             attributable = drop - max(0.0, drop_nc)
@@ -177,7 +186,8 @@ def curiosity_checks(after_sets: Sequence[object], before_sets: Sequence[object]
             "displacement in full sets (worst camera-attributable drop)",
             worst[1],
             worst[1] <= MAX_DISPLACEMENT,
-            f"{worst[0][0]} {worst[0][1]}, raw_drop={worst[2]:.3f}, <= {MAX_DISPLACEMENT}",
+            f"{worst[0][0]} {worst[0][1]}, raw_drop={worst[2]:.3f}, "
+            f"control_sources={n_with_control}/{n_eligible}, <= {MAX_DISPLACEMENT}",
         ))
     return checks
 
@@ -202,6 +212,13 @@ def main(argv: list[str] | None = None) -> int:
     import psycopg2
 
     now = datetime.now(timezone.utc)
+    if now >= KNOWN_CUTOVER_SUNSET and not args.cutover:
+        print(
+            f"INSUFFICIENT: past KNOWN_CUTOVER_SUNSET {KNOWN_CUTOVER_SUNSET:%Y-%m-%d}; "
+            "pass --cutover explicitly or delete this eval with the legacy path it guarded",
+            file=sys.stderr,
+        )
+        return 3
     start = now - timedelta(days=args.days)
     with psycopg2.connect(uri) as conn, conn.cursor() as cur:
         cur.execute("SET TRANSACTION READ ONLY")

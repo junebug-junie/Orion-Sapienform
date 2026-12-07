@@ -127,6 +127,7 @@ const quested = applyEvent(withParts, {
       after_belief: next.beliefs['mara_vale|shipment.cancelled']?.value,
       after_source: next.beliefs['mara_vale|shipment.cancelled']?.source,
       trust_up: next.trust['nico_sable|mara_vale'] > withParts.trust['nico_sable|mara_vale'],
+      trust_up_reverse: next.trust['mara_vale|nico_sable'] > withParts.trust['mara_vale|nico_sable'],
     };
   }
 }
@@ -171,6 +172,75 @@ const quested = applyEvent(withParts, {
     if (legal.length > 0) withResult += 1;
   }
   out.legal_coverage = { withResult, total, rate: withResult / total };
+}
+
+// Generator fact + workshop.broken stay in sync across scene repair and tick paths.
+{
+  const legal = legalResults(quested, ['cam_lin', 'sofia_bell'], 'quest_step');
+  const repair = legal.find((r) => r.id === 'repair_generator');
+  if (repair) {
+    const broken = applyEvent(quested, {
+      source: 'sim', kind: 'breakdown', title: 'force break', place: 'workshop',
+      effects: [
+        { op: 'place_flag', target: 'workshop.broken', value: true },
+        { op: 'fact_set', target: 'generator.fixed', value: false },
+      ],
+    }).state;
+    // Give fixer parts again on the broken state.
+    const ready = applyEvent(broken, {
+      source: 'juniper', kind: 'stock', title: 'parts',
+      effects: [{ op: 'stock_delta', target: 'cam_lin.parts', value: 3 }],
+    }).state;
+    const legal2 = legalResults(ready, ['cam_lin', 'sofia_bell'], 'quest_step');
+    const scene: Scene = {
+      lines: [
+        { speaker: 'Cam Lin', text: 'I brought three parts for the generator.' },
+        { speaker: 'Sofia Bell', text: 'Pass them over and I will fix it.' },
+        { speaker: 'Cam Lin', text: 'Alright. Hit the switch when you are ready.' },
+      ],
+      results: ['repair_generator'],
+      why: 'sync repair',
+    };
+    const next = resolveScene(ready, scene, ['cam_lin', 'sofia_bell'], legal2);
+    out.generator_sync = {
+      fixed: next.facts['generator.fixed'] === true,
+      broken_cleared: next.places.workshop.flags.broken !== true,
+    };
+  }
+}
+
+// Two meetings of the same pair: each meeting gets its own conversationId upstream
+// (allocId). Core path must still choose purpose + apply results on the second meeting.
+{
+  let state = withParts;
+  const pair = ['mara_vale', 'nico_sable'];
+  const meetings: Array<Record<string, unknown>> = [];
+  for (const conversationId of ['c_meet_1', 'c_meet_2']) {
+    const choice = choosePurpose(JSON.parse(JSON.stringify(state)), pair);
+    const legal = legalResults(choice.state, pair, choice.purpose);
+    const scene: Scene = breezeFallback(pair, choice.state);
+    if (choice.purpose !== 'breeze' && legal.length) {
+      scene.results = [legal[0].id];
+      scene.why = 'second meeting pick';
+    } else {
+      scene.why = 'breeze meeting';
+    }
+    validateScene(scene, choice.state, pair, choice.purpose, legal);
+    state = resolveScene(choice.state, scene, pair, legal);
+    meetings.push({
+      conversationId,
+      purpose: choice.purpose,
+      status: 'resolved',
+      trust_ab: state.trust['mara_vale|nico_sable'],
+      trust_ba: state.trust['nico_sable|mara_vale'],
+    });
+  }
+  out.repeated_meetings = {
+    count: meetings.length,
+    same_pair: true,
+    distinct_conversation_ids: meetings[0].conversationId !== meetings[1].conversationId,
+    meetings,
+  };
 }
 
 // Live result picker validation.

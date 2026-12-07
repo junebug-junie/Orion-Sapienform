@@ -45,6 +45,12 @@ export async function townNpcMessage(
     });
   }
   if (!row || row.status !== 'ready' || !row.scene) {
+    if (row && row.status === 'ready') {
+      await ctx.runMutation(refs.abandonIncomplete, {
+        worldId: args.worldId,
+        conversationId: args.conversationId,
+      });
+    }
     return { text: '', leave: true, index: -1 };
   }
   const line = row.scene.lines[row.posted];

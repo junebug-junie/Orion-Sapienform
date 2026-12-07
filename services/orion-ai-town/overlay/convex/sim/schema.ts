@@ -50,7 +50,7 @@ export const simTables = {
   simScenes: defineTable({
     worldId: v.id('worlds'),
     conversationId: v.string(),
-    status: v.string(), // pending | generating | ready | resolved | rejected | stale
+    status: v.string(), // pending | generating | ready | resolved | rejected | stale | abandoned
     purpose: v.string(),
     participants: v.array(v.string()), // character ids
     legal: v.any(),

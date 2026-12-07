@@ -898,9 +898,18 @@ export function legalResults(s: State, participants: string[], purpose: Purpose)
       ]);
     }
   }
-  add('agree', `${bn} agrees to help ${an}`, [
-    { op: 'trust_delta', target: `${a}|${b}`, value: 0.05 },
-  ]);
+  // Trust is seeded resident→anyone. Visitors have no outbound keys, so offer
+  // every direction that already exists (both when both participants are residents).
+  if (has(s.trust, `${a}|${b}`)) {
+    add('agree', `${bn} agrees to help ${an}`, [
+      { op: 'trust_delta', target: `${a}|${b}`, value: 0.05 },
+    ]);
+  }
+  if (has(s.trust, `${b}|${a}`)) {
+    add('agree_back', `${an} agrees to help ${bn}`, [
+      { op: 'trust_delta', target: `${b}|${a}`, value: 0.05 },
+    ]);
+  }
   return out;
 }
 

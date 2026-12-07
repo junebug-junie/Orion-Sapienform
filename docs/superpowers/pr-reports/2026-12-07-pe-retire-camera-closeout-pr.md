@@ -4,6 +4,11 @@
 - Ran the dawn/dusk/lights-on hour-of-day check (issue #3806): mild concentration on the room camera at dawn and ~18:00 local, not dominant; walkway not light-led.
 - Deleted the cameras' legacy clipped-z path and `SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER` (issue #3851). Live path is rank_v2 only; rollback is a git revert.
 
+
+## Known leftover (not fixed here)
+
+This PR freezes the in-memory `surprise` EWMA and still writes that frozen constant into every `substrate_perception_embedding_baseline` row (`surprise=baseline.surprise` in `orion/substrate/prediction_error.py`). No reader of that sub-object is treated as a live measurement today after the clipped-z path delete. **Issue #4568** is what stops or marks that write so the baseline table does not keep looking like a live surprise stream.
+
 ## Outcome moved
 
 Camera PE retirement close-out: calm eval exits 0 on live data, light-dominance check written, legacy scorer removed so the new scene-change path is the only writer.

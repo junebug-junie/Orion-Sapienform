@@ -126,7 +126,36 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 - **Locked 2026-12-05 (Juniper):** attended-only `m` until E_STOP; reflash in-repo firmware (v1.2+) when the serial contract changes.
 - **Locked 2026-12-06 (Juniper):** decided Hermes `host_reach` for `/dev/ttyUSB0` (issue #4485); Docker serial bring-up allowed on Hermes only. Still no unattended `m`.
 - **Code gate:** `python -m app.cli nudge` requires `--i-am-present` or it refuses. Each accepted nudge appends one JSON line to `ORION_BODY_DRIVE_LOG` (default `~/.orion/body_drive_log.jsonl`) with who/when/host/speeds/ttl/correlation_id. That log is **host-local** — not yet a bus/`embodied_body_event` Orion can read. Phase 2 must publish an attributable drive record into Orion-readable state.
-- Preferred future interlock: cut **drive**, keep Pi + outbox powered (spec round-3). Choice not recorded as fitted yet — only preferred.
+
+### E_STOP proposed latch (draft — needs Juniper, issue #4449)
+
+**Fitted today:** none. Soft stop ≠ Phase 0 E_STOP exit.
+
+**Recommended smallest latch (Option A):** a normally-closed mushroom/button that, when pressed, **opens the TB6612 `STBY` (Uno pin 3) path to LOW / open** so the motor driver cannot energize PWM outputs, while:
+
+| Rail | On E_STOP engage | Evidence |
+|---|---|---|
+| Car pack → shield/Uno/RC (drive side) | **Stays powered** (RC receiver + Uno logic stay up) | Observe-era unplug: RC+drive survived Pi loss; STBY cut is drive-only by TB6612 design — **circuit not fitted, UNVERIFIED live** |
+| Pi + USB CH340 + outbox path | **Stays powered** (separate Pi supply) | Wiring §3: Pi supply ≠ car pack for drive |
+| Motors | **Disabled** via STBY | Firmware holds `PIN_Motor_STBY` HIGH today; latch must override that electrically, not only in software |
+
+**Local clear (no Hub):** twist-release (or dual-action) the physical button; motors stay off until an explicit operator re-enable (firmware must require a clear edge / `estop_clear` serial ack — Phase 2). Orion must not self-clear.
+
+**Option B (interim waiver only):** keep attended-only `m`; document RC-local stop (stick out of deadzone clears Pi TTL ≤ ~70 ms code bound) as the **human** stop, and write a dated waiver that Phase 0 E_STOP exit is deferred until Option A parts are bought. Does **not** unlock unattended drive.
+
+**Option C (reject):** cut whole car pack on E_STOP. Breaks RC-without-power-path and strands mid-goal bookkeeping unless Pi hold-up is proven — worse fit for round-3 drive-vs-Pi cut.
+
+**Decision points for Juniper:** (1) A vs B vs C; (2) if A, approve STBY-cut parts list / who buys; (3) whether RC-local clear alone may ever count as Phase 0 exit (recommendation: **no** — latch required for exit, B only defers).
+
+### Drive-vs-Pi cut semantics (bookkeeping)
+
+Locked goal (spec round-3): E_STOP cuts **drive**, leaves **Pi + outbox** powered so an open act can still emit / settle.
+
+| Case | What happens | Act settlement |
+|---|---|---|
+| Preferred (Option A fitted) | STBY/drive inhibited; Pi USB serial stays up | Runtime can publish state + close act (resolver or interrupted) — **UNVERIFIED until latch fitted + Phase 2** |
+| Pi killed mid-TTL, TX off (v1.1/v1.2) | Car-side RC+drive still powered (observe-era PASS); Pi command TTL dies with host | **NOT DONE — UNVERIFIED** re-test on v1.2 (wiring §8 item 9) |
+| Design that also drops Pi power | Outbox must survive (hold-up / flush-before-cut) **or** Athena marks unreachable and act settles `not_graded`/censored on recovery | Not chosen; do not implement silent orphan or graded 0 |
 
 ### Soft-stop worst case (computed, not stopwatch-measured)
 
@@ -155,13 +184,39 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 
 - State: **`not_fitted`**
 - Spec default: optional exploration without battery telemetry is **false** unless Juniper grants an allowance.
-- This doc records `not_fitted`. Allowance decision: **needs Juniper** (issue #4448).
+- Exact pack / Pi voltages: **UNVERIFIED — no meter** (do not invent numbers).
+- Rails known without a meter: Pi supply is separate from car drivetrain pack for drive (observe-era RC-without-Pi PASS); shared-rail claim for drive is **false**.
+
+### Fit checklist (if Juniper chooses hardware later)
+
+Do not mark fitted until each row has a part + measured evidence in this doc:
+
+1. Sense point named (car pack vs Pi pack vs both).
+2. Sensor part (INA219 / voltage divider / etc.) + who owns the I2C/ADC path (Uno vs Pi).
+3. Safe wiring sketch (no invented full-scale voltages — measure after fit).
+4. Freshness field in `PhysicalBodyStateV1.battery` (`observed` vs `stale` vs `not_fitted`).
+5. Cost recorded here.
+
+### Draft allowance text (Option B — for Juniper to approve or rewrite)
+
+> **Draft, not in force until Juniper dates and accepts it on issue #4448 or in this section.**  
+> Battery telemetry remains `not_fitted`. Optional exploration / situated curiosity (Phase 7) **stays blocked** without battery telemetry (architecture v2 §18.2 default). Observe, RC, and attended lab `m` / bounded Orion command phases may proceed under the existing attended-only and E_STOP rules. Wh learning and soft-reserve gating wait on fitted sensing. This allowance does **not** unlock unattended drive.
+
+### Decision points for Juniper (issue #4448)
+
+| Option | Meaning |
+|---|---|
+| A — Fit later | Keep `not_fitted`; no allowance; Phase 0 battery exit stays open until sense hardware is fitted and recorded |
+| B — Sign draft above | Phase 0 battery exit closes with dated allowance; exploration without telemetry stays false |
+| C — Wider waiver | Allow optional exploration without battery telemetry (not recommended; contradicts locked default) |
+
+Recommendation: **B** (honest default preserved; Phase 0 can exit battery gate without a meter).
 
 ## 8. Still open (do not pretend closed)
 
 1. ~~Meter pack/Pi voltages~~ — **deferred** (no meter). Stay UNVERIFIED.
-2. Fit or formally waive physical E_STOP latch + clear procedure (issue #4449). **Blocks unattended `m`.**
-3. Juniper battery-telemetry allowance **or** fit sense hardware (issue #4448).
+2. Fit or formally waive physical E_STOP latch + clear procedure (issue #4449). **Blocks unattended `m`.** Draft latch (STBY drive-cut, Pi powered) + decision options are in §5; not fitted and not approved yet.
+3. Juniper battery-telemetry allowance **or** fit sense hardware (issue #4448). Draft allowance + fit checklist are in §7; draft is **not in force** until Juniper dates it.
 4. Confirm shield silk (TB6612 vs DRV8835; gyro present/absent) with a photo; firmware assumes TB6612.
 5. ~~Flash Pi-command firmware~~ — **done** (v1.1 lab smoke 2026-12-05; **v1.2** reflash 2026-12-06 with range reject / min TTL 100).
 6. ~~ModemManager CH340 ignore udev~~ — **installed** on Hermes; add a check that host rule matches repo copy.

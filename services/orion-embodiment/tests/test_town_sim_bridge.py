@@ -126,7 +126,8 @@ async def test_publish_does_not_ack_storage(monkeypatch):
     monkeypatch.setattr(aitown_client, "convex_mutation", lambda path, args: calls.append(path))
     await b.poll_once()
     assert b._emit.await_count == 1
-    assert calls == []
+    # Publish alone still does not ack; expireOverdue runs each poll.
+    assert calls == ["sim/predict:expireOverdue"]
 
 
 @pytest.mark.asyncio
@@ -192,3 +193,80 @@ def test_a8_wall_channels_are_not_chat_or_memory():
     migration = Path("services/orion-sql-db/manual_migration_town_sim_v1.sql").read_text()
     assert "orion_readonly must not SELECT" in migration
     assert not any(line.strip().upper().startswith("GRANT ") for line in migration.splitlines())
+
+
+@pytest.mark.asyncio
+async def test_ack_uses_bare_scene_id_not_composite_payload_id(monkeypatch):
+    """Regression for Orion PR #4560 r1: outbox eventId is bare conversationId."""
+    from orion.embodiment import aitown_client
+    from orion.schemas.town_sim import TownSimSceneResolvedV1, TownSimStoredV1
+
+    scene = TownSimSceneResolvedV1(
+        id="world:scene-1",
+        world_id="world",
+        scene_id="scene-1",
+        participants=["a", "b"],
+        purpose="breeze",
+        legal_results=[],
+        chosen_results=[],
+        effects_applied=[],
+        seed=1,
+        status="resolved",
+    )
+    row = scene.model_dump(mode="json")
+    # Mirror sql-writer ack selection.
+    event_id = str(row.get("scene_id") or "")
+    assert event_id == "scene-1"
+    assert event_id != row["id"]
+    stored = TownSimStoredV1(
+        world_id=row["world_id"],
+        event_id=event_id,
+        record_kind="town.sim.scene.resolved.v1",
+    )
+    b = _bridge()
+    calls = []
+    monkeypatch.setattr(aitown_client, "convex_mutation", lambda *a, **k: calls.append(a))
+    env = BaseEnvelope(
+        kind="town.sim.stored.v1",
+        source=ServiceRef(name="orion-sql-writer"),
+        payload=stored.model_dump(mode="json"),
+    )
+    await b.stored({"data": b.bus.codec.encode(env)})
+    assert calls == [
+        ("sim/predict:acknowledge", {"eventId": "scene-1", "kind": "town.sim.scene.resolved.v1"})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_propose_event_includes_town_state_brief(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    b = _bridge(town_orion_propose_enabled=True)
+    seen = {}
+
+    def query(path, args):
+        assert path == "sim/state:snapshot"
+        return {
+            "state": {
+                "minute": 12,
+                "characters": {"cam_lin": {}, "sofia_bell": {}},
+                "places": {"diner": {}, "workshop": {}},
+                "stock": {"workshop.parts": 3},
+            },
+            "events": [{"kind": "delivery", "title": "Parts", "place": "workshop"}],
+        }
+
+    async def rpc_request(channel, env, reply_channel=None, timeout_sec=None):
+        seen["payload"] = env.payload
+        return {"data": b.bus.codec.encode(BaseEnvelope(kind="x", source=ServiceRef(name="cortex"), payload={}))}
+
+    monkeypatch.setattr(aitown_client, "convex_query", query)
+    b.bus.rpc_request = rpc_request
+    b.settings.cortex_request_channel = "orion:cortex:exec:request"
+    b.settings.cortex_result_prefix = "orion:cortex:exec:result"
+    await b.propose_event()
+    ctx = seen["payload"]["context"]
+    brief = __import__("json").loads(ctx["user_message"])
+    assert "cam_lin" in brief["people"]
+    assert "diner" in brief["places"]
+    assert "workshop.parts" in brief["stock_keys"]

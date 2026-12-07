@@ -2786,6 +2786,14 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
         row = schema_cls.model_validate(payload).model_dump(mode="json")
         await _write(sql_model, schema_cls, row, {}, kind=env.kind)
         if bus is not None:
+            # Outbox keys on bare scene_id/target_id (not worldId:id).
+            # Acking with payload.id would never match and residual rows
+            # would crowd pendingOutbox forever (Orion PR #4560 r1).
+            event_id = (
+                str(row.get("scene_id") or "")
+                if env.kind == "town.sim.scene.resolved.v1"
+                else str(row.get("target_id") or "")
+            )
             await bus.publish(
                 "orion:town:sim:stored",
                 BaseEnvelope(
@@ -2793,7 +2801,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                     source=ServiceRef(name="orion-sql-writer"),
                     payload=TownSimStoredV1(
                         world_id=str(row.get("world_id") or ""),
-                        event_id=str(row.get("id") or ""),
+                        event_id=event_id,
                         record_kind=env.kind,  # type: ignore[arg-type]
                     ).model_dump(mode="json"),
                 ),

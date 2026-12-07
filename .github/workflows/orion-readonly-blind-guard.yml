@@ -17,6 +17,8 @@ on:
       - 'scripts/check_orion_readonly_blind_live.py'
       - 'scripts/check_orion_readonly_view_live.py'
       - 'tests/test_orion_readonly_view_deploy_pg.py'
+      - 'tests/test_cortex_routing_census_view_pg.py'
+      - 'scripts/sql/2026-12-07_cortex_routing_census_7d.sql'
       - '.github/workflows/orion-readonly-blind-guard.yml'
   workflow_dispatch:
 permissions:
@@ -64,3 +66,7 @@ jobs:
       # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py
+      # Cortex-routing traffic census (issue #4261). The view is hand-applied; this checks the
+      # share against a hand count on a throwaway database, as orion_readonly.
+      - name: Cortex routing census view against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_cortex_routing_census_view_pg.py

@@ -1,0 +1,52 @@
+"""Shape pins for the 7-day cortex-routing census view (issue #4261).
+
+The throwaway-Postgres check is tests/test_cortex_routing_census_view_pg.py. This file stays
+free of a database so the static-gates job can run it.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from orion.sql_migration_drift import auto_apply_refusals
+
+REPO = Path(__file__).resolve().parents[1]
+SQL = (REPO / "scripts/sql/2026-12-07_cortex_routing_census_7d.sql").read_text()
+BODY = "\n".join(line.split("--", 1)[0] for line in SQL.splitlines())
+AUDIT = (REPO / "docs/reports/2026-12-01-cortex-routing-audit.md").read_text()
+
+
+def test_view_recomputes_the_audit_grouping():
+    assert "CREATE OR REPLACE VIEW public.cortex_routing_census_7d" in BODY
+    assert "security_invoker = true" in BODY
+    assert "WHERE recorded_at > now() - interval '7 days'" in BODY
+    assert "count(*) FILTER (WHERE verb <> '') AS calls_with_verb" in BODY
+    assert "sum(prompt_tokens + completion_tokens) AS tokens" in BODY
+    assert "holder = 'cortex-exec'" in BODY
+    assert "AS call_share" in BODY
+    assert "AS cortex_exec_call_share" in BODY
+    assert "AS window_start" in BODY
+    # bigint / bigint is integer division and would pin the share at 0.
+    assert "calls::numeric / nullif(sum(calls) OVER (), 0)" in BODY
+    assert "recorder" not in BODY.split("FROM public.llm_call_usage", 1)[1].split("GROUP BY", 1)[0]
+
+
+def test_grants_the_view_and_reuses_the_table_grant():
+    assert "GRANT SELECT ON public.cortex_routing_census_7d TO orion_readonly;" in BODY
+    assert "GRANT SELECT ON public.llm_call_usage" not in BODY
+    assert "2026-12-02_grant_orion_readonly_llm_call_usage.sql" in SQL
+    assert "Not a migration" in SQL
+
+
+def test_file_is_one_transaction_and_off_the_auto_apply_allowlist():
+    assert BODY.strip().startswith("BEGIN;") and BODY.strip().endswith("COMMIT;")
+    assert "SET LOCAL lock_timeout = '10s';" in BODY
+    reasons = auto_apply_refusals(SQL)
+    assert reasons, "a view with a SELECT must not auto-apply"
+    assert any("SELECT" in reason for reason in reasons)
+
+
+def test_audit_points_at_the_view_instead_of_a_stale_gap():
+    assert "public.cortex_routing_census_7d" in AUDIT
+    assert "scripts/sql/2026-12-07_cortex_routing_census_7d.sql" in AUDIT
+    assert "FROM cortex_routing_census_7d" in AUDIT
+    assert "Nothing recomputes them yet" not in AUDIT

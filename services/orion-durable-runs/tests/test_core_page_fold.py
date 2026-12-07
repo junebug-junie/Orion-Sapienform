@@ -247,7 +247,7 @@ def test_refused_fold_health_and_logs_hold_error_kinds_not_page_sentences():
 def test_sanitized_fold_strips_exception_reprs_and_keeps_check_kinds_separate():
     """Orion PR #4540 r1: exception fields and nested check must not re-derive from outer errors."""
     result = FoldResult(
-        concept_id="page:juniper", decision="rejected",
+        at="2026-12-07T00:00:00+00:00", decision="rejected", page="page:juniper",
         errors=["vetoed_claim_returned: 1"],
         check={"ok": True, "errors": [], "word_count": 10},
         attempt_error="IntegrityError: duplicate key value with Boston",
@@ -261,7 +261,8 @@ def test_sanitized_fold_strips_exception_reprs_and_keeps_check_kinds_separate():
     assert out["guard_error"] == "RuntimeError"
     assert out["error"] == "ValueError"
     assert "Boston" not in json.dumps(out)
-    assert out["error_kinds"] == ["vetoed_claim_returned"]
+    # her_words_error adds her_words_unreadable at the top level only
+    assert out["error_kinds"] == ["her_words_unreadable", "vetoed_claim_returned"]
     assert out["check"]["error_kinds"] == []          # check's own errors, not outer
     assert out["check"]["ok"] is True
 

@@ -67,19 +67,19 @@ TEMPLATES: dict[str, tuple[str, str, list[dict[str, Any]]]] = {
 
 WEATHER_EFFECTS = {
     "hot": [
-        {"op": "place_flag", "target": "square|hot", "value": True},
+        {"op": "place_flag", "target": "square.hot", "value": True},
         {"op": "stock_delta", "target": "diner.coffee", "value": -1},
     ],
     "cold": [
-        {"op": "place_flag", "target": "square|cold", "value": True},
+        {"op": "place_flag", "target": "square.cold", "value": True},
         {"op": "need_delta", "target": "cam_lin.rest", "value": -0.05},
     ],
     "storm": [
-        {"op": "place_flag", "target": "square|storm", "value": True},
+        {"op": "place_flag", "target": "square.storm", "value": True},
         {"op": "need_delta", "target": "sofia_bell.social", "value": -0.05},
     ],
     "smoke": [
-        {"op": "place_flag", "target": "square|smoke", "value": True},
+        {"op": "place_flag", "target": "square.smoke", "value": True},
         {"op": "need_delta", "target": "mara_vale.rest", "value": -0.05},
     ],
 }

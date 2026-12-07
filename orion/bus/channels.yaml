@@ -2707,7 +2707,7 @@ channels:
     schema_id: "DailyWorldPulseItemV1"
     message_kind: "world.pulse.digest.item.v1"
     producer_services: ["orion-world-pulse"]
-    consumer_services: ["orion-sql-writer", "*"]
+    consumer_services: ["orion-sql-writer", "orion-embodiment", "*"]
     stability: "experimental"
     since: "2026-04-27"
 

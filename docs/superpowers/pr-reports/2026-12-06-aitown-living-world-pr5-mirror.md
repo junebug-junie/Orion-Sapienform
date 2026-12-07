@@ -76,12 +76,15 @@ Not run. Operator deploy after PR 3–5 merge.
 
 ## Review findings fixed
 
-- Finding: `place_flag` targets used `|` (trust syntax) instead of `.`
-  - Fix: `square.hot` etc.
-  - Evidence: core.ts place_flag split on `.`
+- Finding: Orion R1 Q1 — `place_flag` targets still used `|` at head `88c0c8cb1c` (report claimed fixed earlier; code was not)
+  - Fix: `square.hot` / `square.cold` / `square.storm` / `square.smoke` in `WEATHER_EFFECTS`
+  - Evidence: `test_weather_place_flag_targets_use_dot_not_pipe`; core.ts splits place_flag on `.`
 - Finding: `load_denylist` requires path
   - Fix: pass `config/privacy/personal_terms.sha256`
   - Evidence: mirror tests pass
+- Finding: Orion R1 Q2 — digest consumer list omitted embodiment
+  - Fix: add `orion-embodiment` to `orion:world_pulse:digest:item` consumers
+  - Evidence: `orion/bus/channels.yaml`
 
 ## Restart required
 
@@ -99,7 +102,7 @@ Same stack as PR 4 after merge:
 - Severity: low–medium
 - Concern: LLM paraphrase of mirror titles deferred (fixed titles only); weather live rail UNVERIFIED
 - Mitigation: fixed titles always clear personal-terms; issue #4561 tracks provider choice
-- Issues filed: #4561
+- Issues filed: #4561; mirror daily cap is in-memory and resets on embodiment restart (filed from Orion R1 Q4)
 
 ## PR link
 

@@ -45,6 +45,22 @@ def test_weather_provenance_excludes_arbitrary_provider_fields():
     assert weather_request({"condition": "hot"}, "world", "https://weather.example", "town") is None
 
 
+def test_weather_place_flag_targets_use_dot_not_pipe():
+    """place_flag splits on '.' in core.ts; '|' is trust_delta / belief_set syntax."""
+    from orion.embodiment import town_mirror
+
+    for condition, effects in town_mirror.WEATHER_EFFECTS.items():
+        flags = [e for e in effects if e.get("op") == "place_flag"]
+        assert flags, condition
+        for effect in flags:
+            target = effect["target"]
+            assert "|" not in target, target
+            assert target.count(".") == 1, target
+            place, flag = target.split(".")
+            assert place == "square"
+            assert flag == condition
+
+
 def test_weather_disabled_without_provider_or_region():
     observation = {
         "observed_at": datetime.now(timezone.utc).isoformat(),

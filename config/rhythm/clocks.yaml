@@ -886,9 +886,5 @@ exemptions:
   temporal_kind:office_session: "office visit close, event-driven, not a period loop"
   temporal_kind:experiment_result: "one finished experiment run; the check poll is not a standing mind clock"
   temporal_kind:intention_close: "intention close event when a make act ends, not a period loop"
-<<<<<<< HEAD
   temporal_kind:rhythm_measure: "the daily measure pass is the census of the other clocks, not a loop of its own; one experience per Denver day is written from rhythm_clock_measure"
   temporal_kind:project_step: "one closed project step; not a period loop. The experience is the step row, not a scheduler tick"
-=======
-  temporal_kind:project_step: "closed project step experience event; not a period loop"
->>>>>>> origin/main

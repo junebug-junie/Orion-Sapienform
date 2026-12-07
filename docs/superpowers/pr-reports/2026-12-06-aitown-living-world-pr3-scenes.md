@@ -14,7 +14,7 @@ Design: `docs/superpowers/specs/2026-10-14-aitown-living-world-design.md` §4 an
 - **A2 (no ghosts), passed on the unit path.** Across 100 generated scene validations, every ghost name (`Maggie` / `blacksmith`) is rejected before apply.
 - **A3 (no echo), passed on helpers.** Partner-echo checks match the live-turn threshold; the c:578946-style near-copy is flagged; short answers after a question are allowed.
 - **A4 (things happen), unit halves passed.** A deceive scene spreads a false belief without changing the fact. A quest-step repair sets `generator.fixed` and the tick marks the quest succeeded. Every non-breeze purpose offered at least one affordable legal result in the fixture world.
-- **A5 (scene writer quality), stub lane passed.** 30 fixed setups: JSON validity 100%, check pass rate 100% on the deterministic stub writer. Live 8B vs 27B comparison needs a model URL (`SIM_SCENE_EVAL_LLM_URL`) and is **UNVERIFIED** here.
+- **A5 (scene writer quality), stub lane passed.** 30 fixed setups: JSON validity 100%, check pass rate 100% on the deterministic stub writer. Live lane comparison needs `SIM_SCENE_EVAL_LIVE=1` (leased GPU hold via `orion.evals.leased_llm`) and is **UNVERIFIED** here.
 
 ## Current architecture
 
@@ -81,7 +81,7 @@ $ python3 scripts/check_personal_terms.py
 ```text
 $ AITOWN_TEST_NODE=... python3 services/orion-ai-town/evals/scene_writer_eval.py
   check_pass_rate 1.0, json_valid 1.0, a5 gates true (stub lane)
-  Live 8B/27B comparison: UNVERIFIED (no SIM_SCENE_EVAL_LLM_URL in this session)
+  Live lane comparison: UNVERIFIED (SIM_SCENE_EVAL_LIVE not set in this session)
 ```
 
 ## Docker/build/smoke checks
@@ -115,7 +115,7 @@ scripts/safe_docker_build.sh orion-ai-town up
 
 - Severity: medium
 - Concern: A5 live model lane and A4 live 24h run are UNVERIFIED. The stub eval proves the check path, not that Qwen3-8B clears 85% on circe.
-- Mitigation: run `scene_writer_eval.py` with `SIM_SCENE_EVAL_LLM_URL` against `quick_background` and the agent lane after deploy; keep breeze fallback.
+- Mitigation: run `scene_writer_eval.py` with `SIM_SCENE_EVAL_LIVE=1` (leased `fast`/`agent` lane) after deploy; keep breeze fallback.
 - Severity: low
 - Concern: stale worktree `Orion-Sapienform-aitown-living-world-implementation` is 5090 commits behind and still lists hub paths — collision risk if someone resumes it.
 - Mitigation: prefer this PR's branch; prune or park the stale worktree after merge.

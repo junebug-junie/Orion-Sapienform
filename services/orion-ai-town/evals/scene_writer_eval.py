@@ -2,12 +2,12 @@
 """A5 scene-writer quality eval (living-world design §9 / acceptance A5).
 
 Runs 30 fixed scene setups through validateScene with a deterministic stub
-writer (no live LLM). Records JSON validity and check-pass rates. When
-SIM_SCENE_EVAL_LLM_URL is set, also calls the configured lane and compares.
+writer (no live LLM). Records JSON validity and check-pass rates. Optional
+live lane uses orion.evals.leased_llm (GPU pool hold + gateway only).
 
 Usage:
   python3 services/orion-ai-town/evals/scene_writer_eval.py
-  SIM_SCENE_EVAL_LLM_URL=http://... SIM_SCENE_EVAL_MODEL=quick_background \\
+  SIM_SCENE_EVAL_LIVE=1 SIM_SCENE_EVAL_LANE=fast \
     python3 services/orion-ai-town/evals/scene_writer_eval.py
 """
 
@@ -19,13 +19,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 _SERVICE = Path(__file__).resolve().parents[1]
 _SIM = _SERVICE / "overlay" / "convex" / "sim"
 _SETUPS = 30
+_HOLDER = "operator:aitown-scene-writer-eval"
 
 
 def _node() -> str:
@@ -90,21 +89,17 @@ def run_stub() -> dict:
         return json.loads(run.stdout)
 
 
-def call_llm(prompt: str, model: str, url: str) -> str:
-    body = json.dumps({
-        "model": model,
+def call_llm(prompt: str, *, lane_name: str) -> str:
+    """Optional live lane: one leased gateway call (never a bare model URL)."""
+    from orion.evals.leased_llm import operator_lane_sync
+
+    body = {
         "messages": [{"role": "system", "content": prompt}],
         "max_tokens": 900,
         "temperature": 0.7,
-    }).encode()
-    req = urllib.request.Request(
-        url.rstrip("/") + "/v1/chat/completions",
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode())
+    }
+    with operator_lane_sync(lane_name, holder=_HOLDER) as lane:
+        data = lane.chat(body)
     return str(data["choices"][0]["message"]["content"])
 
 
@@ -117,10 +112,11 @@ def main() -> int:
     report = {
         "lane": "stub",
         "n": _SETUPS,
-        "json_valid": 1.0,  # stub always emits structured scenes
-        "check_pass_rate": rate,
-        "a5_json_gate": True,
-        "a5_check_gate": rate >= 0.85,
+        # Stub builds scenes via breezeFallback + legal[0]; this is a structural
+        # smoke of validateScene wiring, not a model-quality A5 measurement.
+        "stub_validate_pass_rate": rate,
+        "a5_stub_structural_gate": rate >= 0.85,
+        "a5_model_quality": "UNVERIFIED",
         "by_purpose": {},
     }
     for s in setups:
@@ -128,9 +124,9 @@ def main() -> int:
         bucket["n"] += 1
         bucket["ok"] += int(s["ok"])
 
-    llm_url = os.environ.get("SIM_SCENE_EVAL_LLM_URL", "").strip()
-    model = os.environ.get("SIM_SCENE_EVAL_MODEL", "quick_background").strip()
-    if llm_url:
+    live = os.environ.get("SIM_SCENE_EVAL_LIVE", "").strip() in {"1", "true", "yes"}
+    lane_name = os.environ.get("SIM_SCENE_EVAL_LANE", "fast").strip() or "fast"
+    if live:
         # Live lane comparison is optional; failures are recorded, not fatal here.
         live_ok = 0
         live_json = 0
@@ -142,21 +138,23 @@ def main() -> int:
                 f'Payload: {json.dumps({"purpose": s["purpose"], "pair": s["pair"], "legal": s["legal"]})}'
             )
             try:
-                raw = call_llm(prompt, model, llm_url)
+                raw = call_llm(prompt, lane_name=lane_name)
                 live_json += 1 if "{" in raw and "}" in raw else 0
                 # Structural re-check happens in Convex at runtime; here we only
                 # score JSON shape presence for the lane comparison record.
                 live_ok += 1 if '"lines"' in raw and '"results"' in raw else 0
-            except (urllib.error.URLError, TimeoutError, KeyError, IndexError) as exc:
+            except Exception as exc:  # noqa: BLE001 -- live lane is best-effort record
                 report.setdefault("live_errors", []).append(str(exc))
         report["live_lane"] = {
-            "model": model,
-            "json_valid": live_json / _SETUPS,
+            "lane": lane_name,
+            "note": "substring shape only; does not run validateScene or the runtime scenePrompt",
+            "json_shape_rate": live_json / _SETUPS,
             "structured_rate": live_ok / _SETUPS,
+            "a5_model_quality": "UNVERIFIED",
         }
 
     print(json.dumps(report, indent=2, sort_keys=True))
-    if not report["a5_json_gate"] or not report["a5_check_gate"]:
+    if not report["a5_stub_structural_gate"]:
         return 1
     return 0
 

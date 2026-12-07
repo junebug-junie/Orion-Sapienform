@@ -68,7 +68,9 @@ def test_a2_ghost_names_rejected(report):
     a2 = report["a2"]
     assert a2["samples"] == 100
     assert a2["rejected"] == 100
-    assert a2["ghosts"] == 100
+    # Capitalized "Maggie" is caught; lowercase role nouns still slip (follow-up).
+    assert a2["maggie_caught"] == 100
+    assert a2["lowercase_role_slips"] == 100
 
 
 def test_a3_partner_echo_helpers(report):

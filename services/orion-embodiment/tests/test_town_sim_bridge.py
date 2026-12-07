@@ -272,3 +272,105 @@ async def test_propose_event_includes_town_state_brief(monkeypatch):
     assert "cam_lin" in brief["people"]
     assert "diner" in brief["places"]
     assert "workshop.parts" in brief["stock_keys"]
+
+
+@pytest.mark.asyncio
+async def test_forecast_includes_town_state_and_legal_meanings(monkeypatch):
+    """Orion PR #4560 r2: town_forecast must not see only the bare open request."""
+    from orion.embodiment import aitown_client
+
+    b = _bridge()
+    seen = {}
+    submit = []
+
+    def query(path, args):
+        assert path == "sim/state:snapshot"
+        return {
+            "state": {
+                "minute": 40,
+                "characters": {
+                    "cam_lin": {"beliefs": {"sofia_owes_parts": True}},
+                    "sofia_bell": {},
+                },
+                "places": {"workshop": {}},
+                "stock": {"workshop.parts": 1},
+            },
+            "events": [],
+        }
+
+    def mutation(path, args):
+        submit.append((path, args))
+        return {"ok": True}
+
+    async def rpc_request(channel, env, reply_channel=None, timeout_sec=None):
+        seen["payload"] = env.payload
+        # Cortex returns legal+none probabilities as JSON text in result.
+        body = {"result": {"text": '{"success": 0.6, "none": 0.4}'}}
+        return {
+            "data": b.bus.codec.encode(
+                BaseEnvelope(kind="x", source=ServiceRef(name="cortex"), payload=body)
+            )
+        }
+
+    monkeypatch.setattr(aitown_client, "convex_query", query)
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    b.bus.rpc_request = rpc_request
+    b.settings.cortex_request_channel = "orion:cortex:exec:request"
+    b.settings.cortex_result_prefix = "orion:cortex:exec:result"
+    await b.forecast(
+        {
+            "targetId": "quest-1",
+            "request": {
+                "kind": "quest",
+                "purpose": "quest_step",
+                "legal": ["success"],
+                "legal_meanings": {
+                    "success": "quest goal conditions hold before deadline",
+                    "none": "quest fails",
+                },
+                "participants": ["cam_lin", "sofia_bell"],
+                "title": "Fetch parts",
+            },
+        }
+    )
+    brief = __import__("json").loads(seen["payload"]["context"]["user_message"])
+    assert brief["request"]["legal"] == ["success"]
+    assert "success" in brief["request"]["legal_meanings"]
+    assert "none" in brief["request"]["legal_meanings"]
+    assert "cam_lin" in brief["people"]
+    assert brief["beliefs"][0]["who"] == "cam_lin"
+    assert submit == [
+        ("sim/predict:submit", {"targetId": "quest-1", "probabilities": {"success": 0.6, "none": 0.4}})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_quest_open_stores_participants_and_meanings(monkeypatch):
+    from orion.embodiment import aitown_client
+    from orion.schemas.town_sim import TownConditionV1, TownQuestSpecV1
+
+    opens = []
+
+    def mutation(path, args):
+        if path == "sim/events:inject":
+            return {"accepted": True, "eventId": "ev-quest"}
+        if path == "sim/predict:open":
+            opens.append(args)
+            return {"ok": True}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    quest = TownQuestSpecV1(
+        goal=[TownConditionV1(kind="stock", target="workshop.parts", cmp=">=", value=5)],
+        participants=["cam_lin", "sofia_bell"],
+        deadline_in_minutes=60,
+    )
+    await _bridge().inject(
+        _request(source="orion", kind="quest", title="Parts run", quest=quest),
+        "orion-cortex-exec",
+    )
+    assert opens and opens[0]["targetId"] == "ev-quest"
+    req = opens[0]["request"]
+    assert req["participants"] == ["cam_lin", "sofia_bell"]
+    assert req["legal_meanings"]["success"]
+    assert req["goal"][0]["target"] == "workshop.parts"

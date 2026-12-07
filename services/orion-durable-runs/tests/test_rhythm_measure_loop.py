@@ -245,6 +245,64 @@ def test_bad_timestamps_on_one_clock_do_not_block_later_clocks(caplog):
     assert "measure_failed" in caplog.text
 
 
+def test_query_timeout_skip_is_distinct(caplog):
+    """statement_timeout is query_timeout, not unverified_source or measure_failed."""
+    import asyncio
+    import logging
+
+    from psycopg.errors import QueryCanceled
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    timed_out = ClockEntry(
+        id="orion-vision-window.scene_inventory",
+        organ="vision",
+        band=0,
+        configured_sec=4.0,
+        configured_from="const:test",
+        source=MeasureSource(table="vision_scene_inventory", time_column="observed_at"),
+    )
+    good = ClockEntry(
+        id="orion-mind.prime_tick",
+        organ="prime",
+        band=3,
+        configured_sec=90.0,
+        configured_from="const:test",
+        source=MeasureSource(
+            table="temporal_self_event",
+            time_column="occurred_at",
+            tick_key="source_ref",
+        ),
+    )
+    registry = ClockRegistry(clocks={timed_out.id: timed_out, good.id: good}, exemptions={})
+
+    class Conn(FakeConn):
+        async def execute(self, sql, params=None):
+            if "vision_scene_inventory" in str(sql) and "INSERT" not in str(sql):
+                raise QueryCanceled("canceling statement due to statement timeout")
+            return await FakeConn.execute(self, sql, params)
+
+    caplog.set_level(logging.WARNING)
+    conn = Conn(
+        by_table={
+            "temporal_self_event": [
+                {"occurred_at": NOW - timedelta(days=2), "source_ref": "a"},
+                {"occurred_at": NOW - timedelta(days=1), "source_ref": "b"},
+            ],
+        }
+    )
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+    assert result.written == 1
+    assert result.skipped_reasons[timed_out.id] == "query_timeout"
+    assert timed_out.id in result.skipped
+    assert conn.inserts[0]["skip_reason"] == "query_timeout"
+    assert "query_timeout" in caplog.text
+    assert "unverified_source" not in result.skipped_reasons.get(timed_out.id, "")
+    assert result.skipped_reasons.get(good.id) is None
+
+
 def _band_clock(clock_id: str, band: int, *, configured_sec: float | None = 90.0):
     from orion.rhythm.registry import ClockEntry, MeasureSource
 

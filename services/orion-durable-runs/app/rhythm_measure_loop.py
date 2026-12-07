@@ -34,7 +34,7 @@ null and still writes the clock rows. A clock whose source table is
 ``UNVERIFIED``, or whose table is not in this database, is skipped. The pass
 still upserts that window: tick_count 0, burst, null periods, and
 ``skip_reason`` set to ``unverified_source``, ``missing_table``,
-``measure_failed``, or ``upsert_failed``. A later pass that measures the
+``query_timeout``, ``measure_failed``, or ``upsert_failed``. A later pass that measures the
 clock writes ``skip_reason`` null on the same window. A clock that raises
 (bad timestamps, a query error, a failed insert) is logged and skipped.
 Later clocks in the same pass still run. The checkpointer pool is
@@ -65,7 +65,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import yaml
-from psycopg.errors import UndefinedTable
+from psycopg.errors import QueryCanceled, UndefinedTable
 
 from orion.rhythm.bands import BAND_MAX_SEC, BAND_MIN_SEC
 from orion.rhythm.measure import DENVER, measure_from_aggregate
@@ -247,6 +247,16 @@ FROM ord
 
 def _missing_table(exc: BaseException) -> bool:
     return isinstance(exc, UndefinedTable) or getattr(exc, "sqlstate", None) == "42P01"
+
+
+def _query_timeout(exc: BaseException) -> bool:
+    """True when Postgres cancelled the statement for ``statement_timeout``.
+
+    Distinct from ``unverified_source`` and from a generic ``measure_failed``,
+    so a cold ``vision_scene_inventory`` scan that burns the 120s budget is
+    visible in the census (Orion r2 on PR #4528).
+    """
+    return isinstance(exc, QueryCanceled) or getattr(exc, "sqlstate", None) == "57014"
 
 
 def _missing_column(exc: BaseException) -> bool:
@@ -534,6 +544,14 @@ async def run_rhythm_measure_once(
                     "rhythm_measure_skip clock=%s reason=missing_table table=%s",
                     entry.id,
                     entry.source.table,
+                )
+            elif _query_timeout(exc):
+                reasons[entry.id] = "query_timeout"
+                logger.warning(
+                    "rhythm_measure_skip clock=%s reason=query_timeout table=%s timeout=%s",
+                    entry.id,
+                    entry.source.table,
+                    CLOCK_STATEMENT_TIMEOUT,
                 )
             else:
                 reasons[entry.id] = "measure_failed"

@@ -133,3 +133,11 @@ Add `experience_edge` (from ref, to ref, kind, weight, evidence ref, who wrote i
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4528
+
+## Orion round 2 (PR #4528)
+
+- `query_timeout` is now its own `skip_reason` when Postgres cancels on `statement_timeout` (distinct from `unverified_source` / `measure_failed`).
+- Phase is stored only when `spread < 0.9` and median gap ≥ 60s (sub-minute clocks and near-1.0 flip-flops stay null).
+- `organs.yaml` `exempt_read` now says measure rows already exist; the wait is now-reader rebuilds.
+- Still open as follow-ups: `vision_scene_inventory(observed_at)` index under load, a separate emit-into-now flag, and storing source coverage (`min(tick_at)`) on the measure row.
+

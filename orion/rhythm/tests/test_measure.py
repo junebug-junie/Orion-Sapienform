@@ -111,18 +111,18 @@ def test_last_event_phase_uses_the_median_gap_not_the_mean_rate():
     from orion.rhythm.measure import PHASE_EPOCH, phase_of_last
 
     # 7 s past midnight, so the window start is not on the same grid as the
-    # Unix epoch. One gap is 30 s. The mean rate is the 100 s window over two
-    # ticks (50 s). Phase uses the median gap.
+    # Unix epoch. One gap is 120 s (above PHASE_MIN_PERIOD_SEC). The mean rate
+    # is the 400 s window over two ticks (200 s). Phase uses the median gap.
     start = START + timedelta(seconds=7)
-    end = start + timedelta(seconds=100)
-    last = start + timedelta(seconds=40)
-    result = measure_ticks([start + timedelta(seconds=10), last], start, end)
+    end = start + timedelta(seconds=400)
+    last = start + timedelta(seconds=160)
+    result = measure_ticks([start + timedelta(seconds=40), last], start, end)
     assert result.spread == pytest.approx(0.0)
-    assert result.rate_period_sec == pytest.approx(50.0)
-    assert result.median_tick_gap_sec == pytest.approx(30.0)
-    assert result.last_event_phase == pytest.approx(phase_of_last(last, 30.0))
+    assert result.rate_period_sec == pytest.approx(200.0)
+    assert result.median_tick_gap_sec == pytest.approx(120.0)
+    assert result.last_event_phase == pytest.approx(phase_of_last(last, 120.0))
     assert result.last_event_phase != pytest.approx(phase_of_last(last, result.rate_period_sec))
-    sliding = ((last - start).total_seconds() % 30.0) / 30.0
+    sliding = ((last - start).total_seconds() % 120.0) / 120.0
     assert PHASE_EPOCH == datetime(1970, 1, 1, tzinfo=UTC)
     assert result.last_event_phase != pytest.approx(sliding)
 
@@ -211,6 +211,32 @@ def test_last_event_phase_is_null_when_spread_is_at_least_one():
     assert result.last_event_phase is None
 
 
+def test_last_event_phase_is_null_when_spread_is_near_one():
+    """Spread just under 1.0 used to flip phase day to day at the old gate."""
+    from orion.rhythm.measure import PHASE_SPREAD_MAX
+
+    start, end = _window(2000)
+    # Gaps 120, 120, 760 → population CV ~0.905, above PHASE_SPREAD_MAX and below 1.
+    result = measure_ticks(_at(0, 120, 240, 1000), start, end)
+    assert result.burst is False
+    assert result.spread is not None
+    assert PHASE_SPREAD_MAX <= result.spread < 1
+    assert result.last_event_phase is None
+
+
+def test_last_event_phase_is_null_when_median_gap_is_sub_minute():
+    from orion.rhythm.measure import PHASE_MIN_PERIOD_SEC
+
+    start, end = _window(200)
+    # Steady 4 s gaps: usable CV, unusable period (scene_inventory-like).
+    result = measure_ticks(_at(0, 4, 8, 12, 16, 20), start, end)
+    assert result.burst is False
+    assert result.spread is not None and result.spread < 1
+    assert result.median_tick_gap_sec == pytest.approx(4.0)
+    assert result.median_tick_gap_sec < PHASE_MIN_PERIOD_SEC
+    assert result.last_event_phase is None
+
+
 def test_collapse_merges_same_time_or_same_tick_key():
     t1 = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
     t2 = datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
@@ -233,8 +259,8 @@ def test_zero_ticks_have_an_empty_daily_shape():
 def test_measure_model_round_trip_and_burst_contract():
     from orion.schemas.rhythm import RhythmClockMeasureV1
 
-    start, end = _window(90)
-    result = measure_ticks(_at(0, 30, 60), start, end)
+    start, end = _window(360)
+    result = measure_ticks(_at(0, 120, 240), start, end)
     row = RhythmClockMeasureV1(
         clock_id="orion-mind.prime_tick",
         window_start=result.window_start,

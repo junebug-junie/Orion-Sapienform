@@ -74,10 +74,14 @@ class RhythmClockMeasureV1(BaseModel):
             raise ValueError("median tick gap must be positive when the clock is not burst")
         if self.spread is None or self.spread < 0:
             raise ValueError("spread must be set when the clock is not burst")
-        if self.spread < 1:
+        # Match orion.rhythm.measure.PHASE_SPREAD_MAX / PHASE_MIN_PERIOD_SEC.
+        phase_ok = self.spread < 0.9 and self.median_tick_gap_sec >= 60.0
+        if phase_ok:
             phase = self.last_event_phase
             if phase is None or phase < 0 or phase >= 1:
                 raise ValueError("a regular clock stores last_event_phase in [0, 1)")
         elif self.last_event_phase is not None:
-            raise ValueError("phase is stored only when spread is below 1")
+            raise ValueError(
+                "phase is stored only when spread is below 0.9 and median gap is at least 60s"
+            )
         return self

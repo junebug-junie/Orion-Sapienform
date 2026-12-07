@@ -6,8 +6,10 @@ uses the median tick gap as its period, so a missed tick does not move the phase
 The spread is the population coefficient of variation of the gaps between ticks
 (``pstdev / mean``), so a Poisson clock sits at 1. Fewer than two ticks, or a
 median gap of 0, stores null periods and ``burst`` — never 0. A clock whose
-spread is at least 1 (event-driven, not a steady period) stores a null phase
-on purpose (R11).
+spread is at least ``PHASE_SPREAD_MAX`` (0.9; event-driven, not a steady
+period) stores a null phase on purpose (R11). A median gap below
+``PHASE_MIN_PERIOD_SEC`` (60 s) also stores a null phase, so sub-minute
+sampling jitter does not invent a usable period (#4528 Orion r2).
 """
 
 from __future__ import annotations
@@ -23,6 +25,12 @@ DENVER = ZoneInfo("America/Denver")
 # Phase is counted from this instant, not from the sliding window start (#4502).
 # Two Denver days of the same rhythm then share a phase a listen can use.
 PHASE_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# Phase needs a steady period. Spread at or above this is event-driven (R11).
+# 0.9 leaves headroom under 1.0 so a clock that sits near 1.0 does not flip
+# phase on and off day to day (Orion r2 on PR #4528).
+PHASE_SPREAD_MAX = 0.9
+# Gaps shorter than this are sampling jitter, not a period a listen can use.
+PHASE_MIN_PERIOD_SEC = 60.0
 
 
 @dataclass(frozen=True)
@@ -113,8 +121,9 @@ def measure_ticks(
     counted from ``PHASE_EPOCH`` (Unix epoch). The mean rate (window length over
     tick count) stays on ``rate_period_sec`` and is not the phase period: that
     mean jumps when one tick is missed. Phase is stored only when the clock is
-    not a burst and the spread is below 1. Event-driven clocks (spread at least
-    1) get a null phase on purpose (R11). A sliding window start is not the
+    not a burst, the spread is below PHASE_SPREAD_MAX, and the median gap is at
+    least PHASE_MIN_PERIOD_SEC. Event-driven or sub-minute clocks get a null
+    phase on purpose (R11; Orion r2 on PR #4528). A sliding window start is not the
     origin: that origin moves every Denver day (#4502).
     """
 
@@ -138,7 +147,7 @@ def measure_ticks(
         gap_out = float(gap_median)
         gap_mean = mean(gaps)
         spread = pstdev(gaps) / gap_mean
-        if spread < 1 and gap_out > 0:
+        if spread < PHASE_SPREAD_MAX and gap_out >= PHASE_MIN_PERIOD_SEC:
             phase = phase_of_last(inside[-1], gap_out)
         else:
             phase = None
@@ -165,7 +174,8 @@ def phase_of_last(last_tick: datetime | str, period_sec: float) -> float:
     The result is in ``[0, 1)``. Callers pass the median tick gap. The mean rate
     (window length over tick count) is stored on ``rate_period_sec`` and is not
     this period: it jumps when one tick is missed. A burst, or a clock whose
-    spread is at least 1, does not call this. Those store a null phase on
+    spread is at least PHASE_SPREAD_MAX, or whose median gap is below
+    PHASE_MIN_PERIOD_SEC, does not call this. Those store a null phase on
     purpose (R11).
     """
 
@@ -239,7 +249,11 @@ def measure_from_aggregate(
             phase = None
         else:
             spread = gap_sd / gap_mean
-            if spread < 1 and median_gap > 0 and isinstance(last, (datetime, str)):
+            if (
+                spread < PHASE_SPREAD_MAX
+                and median_gap >= PHASE_MIN_PERIOD_SEC
+                and isinstance(last, (datetime, str))
+            ):
                 phase = phase_of_last(last, median_gap)
             else:
                 phase = None

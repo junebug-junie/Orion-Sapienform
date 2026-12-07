@@ -178,7 +178,12 @@ class GapSnapV1(BaseModel):
 
 
 class GapsSnapshotV1(BaseModel):
-    """The code-written capacities gaps as they were at an episode's first hop."""
+    """The code-written capacities gaps as they were at an episode's first hop.
+
+    ``gaps`` is unique by ``gap_id`` (last text wins): a live reading can emit the same id twice
+    (e.g. ``gap:s2-inside-organ`` once per matchmaker inside a multi-part organ). ``live_parts`` and
+    ``rules_version`` let a later diff tell "gap left the list" from "the atlas read got smaller".
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -186,6 +191,8 @@ class GapsSnapshotV1(BaseModel):
     episode: str
     taken_at: str
     atlas_as_of: str = ""
+    live_parts: int | None = None
+    rules_version: str = ""
     gaps: list[GapSnapV1] = Field(default_factory=list)
 
 
@@ -194,6 +201,7 @@ class GapsDiffV1(BaseModel):
 
     Unchanged lists must not re-print every gap: ``added``/``removed``/``changed`` empty means
     "same gaps as last night" (the failure mode the quiet-week join PR named for ``where_im_going``).
+    ``count_now`` is unique ``gap_id`` count (same rule as the snapshot), never a raw list length.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -201,6 +209,8 @@ class GapsDiffV1(BaseModel):
     since_episode: str
     since_atlas: str = ""
     count_now: int = 0
+    live_parts_then: int | None = None
+    live_parts_now: int | None = None
     added: list[str] = Field(default_factory=list)  # "gap_id (job): text"
     removed: list[str] = Field(default_factory=list)
     changed: list[str] = Field(default_factory=list)  # "gap_id: was …; now …"
@@ -800,43 +810,70 @@ def _gap_line(g: GapSnapV1) -> str:
     return f"{g.gap_id} ({g.job}): {text}"
 
 
-def snapshot_gaps(gaps, episode: str, *, atlas_as_of: str = "") -> GapsSnapshotV1:
+def _gap_stable_text(text: str) -> str:
+    """Compare form: collapse whitespace and replace digit runs so census counts / silent-service
+    tallies do not register as a nightly 'changed' when the gap is the same claim."""
+    return re.sub(r"\d+", "#", " ".join(text.split()))
+
+
+def _dedupe_gaps(gaps) -> list[GapSnapV1]:
+    """One row per ``gap_id`` (last text wins). A live reading can emit the same id more than once."""
+    by: dict[str, GapSnapV1] = {}
+    for g in gaps:
+        by[g.gap_id] = GapSnapV1(gap_id=g.gap_id, job=str(g.job), text=g.text)
+    return [by[i] for i in sorted(by)]
+
+
+def snapshot_gaps(gaps, episode: str, *, atlas_as_of: str = "", live_parts: int | None = None,
+                  rules_version: str = "") -> GapsSnapshotV1:
     """Freeze the live code-written gap list. ``gaps`` is any iterable of objects with
-    ``gap_id`` / ``job`` / ``text`` (``GapV1`` or ``GapSnapV1``)."""
-    items = [GapSnapV1(gap_id=g.gap_id, job=str(g.job), text=g.text) for g in gaps]
-    items.sort(key=lambda g: g.gap_id)
-    return GapsSnapshotV1(episode=episode, taken_at=_now(), atlas_as_of=atlas_as_of or "", gaps=items)
+    ``gap_id`` / ``job`` / ``text`` (``GapV1`` or ``GapSnapV1``). Duplicate ids collapse to one row."""
+    items = _dedupe_gaps(gaps)
+    return GapsSnapshotV1(episode=episode, taken_at=_now(), atlas_as_of=atlas_as_of or "",
+                          live_parts=live_parts, rules_version=rules_version or "", gaps=items)
 
 
-def gaps_diff(old: GapsSnapshotV1, gaps) -> GapsDiffV1:
+def gaps_diff(old: GapsSnapshotV1, gaps, *, live_parts_now: int | None = None) -> GapsDiffV1:
     """Live gaps against an earlier snapshot. An unchanged list returns empty added/removed/changed
-    (callers must not dump the full list again — that was the nightly ``where_im_going`` repeat)."""
-    new = snapshot_gaps(gaps, "now", atlas_as_of="")
-    old_by = {g.gap_id: g for g in old.gaps}
+    (callers must not dump the full list again — that was the nightly ``where_im_going`` repeat).
+
+    Text compare uses ``_gap_stable_text`` so digit-only churn is not a 'changed'. ``count_now`` is
+    the unique-id count after dedupe.
+    """
+    new = snapshot_gaps(gaps, "now", atlas_as_of="", live_parts=live_parts_now)
+    old_by = {g.gap_id: g for g in _dedupe_gaps(old.gaps)}
     new_by = {g.gap_id: g for g in new.gaps}
     added = [_gap_line(new_by[i]) for i in sorted(set(new_by) - set(old_by))]
     removed = [_gap_line(old_by[i]) for i in sorted(set(old_by) - set(new_by))]
     changed = []
     for i in sorted(set(old_by) & set(new_by)):
         a, b = old_by[i], new_by[i]
-        if a.text != b.text or a.job != b.job:
+        if a.job != b.job or _gap_stable_text(a.text) != _gap_stable_text(b.text):
             was = " ".join(a.text.split())
             now = " ".join(b.text.split())
-            if len(was) > 60:
-                was = was[:57] + "..."
-            if len(now) > 60:
-                now = now[:57] + "..."
-            changed.append(f"{i}: was {was}; now {now}")
+            was_cut = was if len(was) <= 60 else was[:57] + "..."
+            now_cut = now if len(now) <= 60 else now[:57] + "..."
+            if was_cut == now_cut and was != now:
+                changed.append(f"{i}: wording shifted past the print cut (see full result)")
+            else:
+                changed.append(f"{i}: was {was_cut}; now {now_cut}")
     return GapsDiffV1(since_episode=old.episode, since_atlas=old.atlas_as_of, count_now=len(new.gaps),
+                      live_parts_then=old.live_parts, live_parts_now=new.live_parts,
                       added=added, removed=removed, changed=changed)
 
 
 def gaps_lines(d: GapsDiffV1) -> list[str]:
+    atlas = f", atlas then {(d.since_atlas or '')[:16]}Z" if d.since_atlas else ""
     if not d.added and not d.removed and not d.changed:
-        return [f"  gaps since {d.since_episode}: unchanged ({d.count_now} still open; do not re-list them — "
-                "say what that sameness means against the week you are visiting)"]
-    lines = [f"  gaps since {d.since_episode}: +{len(d.added)} opened, -{len(d.removed)} closed, "
-             f"{len(d.changed)} changed text ({d.count_now} open now)"]
+        return [f"  gaps since {d.since_episode}{atlas}: unchanged ({d.count_now} still open; do not "
+                "re-list them — say what that sameness means against the week you are visiting)"]
+    lines = [f"  gaps since {d.since_episode}{atlas}: +{len(d.added)} opened, -{len(d.removed)} closed "
+             f"(left the code-written list — confirm cover, job filled, or thinner read; not proof "
+             f"the job is done), {len(d.changed)} changed wording ({d.count_now} open now)"]
+    if (d.live_parts_then is not None and d.live_parts_now is not None
+            and d.live_parts_now < d.live_parts_then):
+        lines.append(f"    note: live_parts then {d.live_parts_then} now {d.live_parts_now} — a "
+                     "'closed' gap may be a thinner atlas read, not progress")
     for row in d.added[:4]:
         lines.append(f"    opened: {row[:300]}")
     for row in d.removed[:4]:

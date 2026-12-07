@@ -1614,7 +1614,8 @@ def _rm_since(records, episode: str, body: _LiveBody):
         out.body_note = "no earlier snapshot; the body diff starts with the next reminiscence"
     gap_snaps = [s for s in rm.load_gaps(reminiscence_gaps_path())[0] if s.episode < episode]
     if gap_snaps:
-        out.gaps = rm.gaps_diff(max(gap_snaps, key=lambda s: s.episode), reading.gaps)
+        out.gaps = rm.gaps_diff(max(gap_snaps, key=lambda s: s.episode), reading.gaps,
+                               live_parts_now=reading.live_parts)
     else:
         out.gaps_note = "no earlier gap snapshot; the gap diff starts with the next reminiscence (until then: dig capacities gaps)"
     return out
@@ -1697,7 +1698,9 @@ def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out
                     parts.append("body")
                 if need_gaps:
                     rm.append(reminiscence_gaps_path(),
-                              rm.snapshot_gaps(reading.gaps, rec.episode, atlas_as_of=reading.atlas_as_of))
+                              rm.snapshot_gaps(reading.gaps, rec.episode, atlas_as_of=reading.atlas_as_of,
+                                               live_parts=reading.live_parts,
+                                               rules_version=reading.rules_version))
                     parts.append("gap")
                 snap = f"\n{' and '.join(parts)} snapshot{'s' if len(parts) > 1 else ''} saved for this reminiscence"
     extra = f" (supersedes {rec.supersedes}; the old line is kept)" if rec.supersedes else ""

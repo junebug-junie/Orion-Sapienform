@@ -134,18 +134,42 @@ def test_the_gap_diff_reads_against_an_earlier_snapshot_and_unchanged_does_not_r
     # earlier night missed one gap that is open now
     thinner = [g for g in reading.gaps if g.gap_id != "gap:s2-none"]
     rm.append(dig.reminiscence_gaps_path(),
-              rm.snapshot_gaps(thinner, "2026-01-01", atlas_as_of=reading.atlas_as_of))
+              rm.snapshot_gaps(thinner, "2026-01-01", atlas_as_of=reading.atlas_as_of,
+                               live_parts=reading.live_parts, rules_version=reading.rules_version))
     _, out, _ = run(capsys, "reminisce")
-    assert "gaps since 2026-01-01:" in out and "opened: gap:s2-none" in out
+    assert "gaps since 2026-01-01" in out and "opened: gap:s2-none" in out
     assert "do not re-list them" not in out  # something changed; the dump is the delta, not the full list
     # same list again: unchanged line, never the full capacities-gaps dump
     rm.append(dig.reminiscence_gaps_path(),
-              rm.snapshot_gaps(reading.gaps, "2026-01-02", atlas_as_of=reading.atlas_as_of))
+              rm.snapshot_gaps(reading.gaps, "2026-01-02", atlas_as_of=reading.atlas_as_of,
+                               live_parts=reading.live_parts, rules_version=reading.rules_version))
     _, out2, _ = run(capsys, "reminisce")
-    assert "gaps since 2026-01-02: unchanged" in out2 and "do not re-list them" in out2
+    assert "gaps since 2026-01-02" in out2 and "unchanged" in out2 and "do not re-list them" in out2
     for g in reading.gaps:
         assert g.text not in out2  # the failure mode: same full gap dump every night
     assert "where_im_going: not written. read: the gap-diff in the since block" in out2
+
+
+def test_five_hops_plus_gap_diff_still_fit_the_print_cap(past, capsys):
+    """Orion Q8: gap lines must not push the hop page past MAX_LINES / MAX_CHARS without a cut note."""
+    reading, _, _ = dig._capacity_reading()
+    thinner = [g for g in reading.gaps if g.gap_id != "gap:s2-none"]
+    rm.append(dig.reminiscence_gaps_path(),
+              rm.snapshot_gaps(thinner, "2026-01-01", atlas_as_of=reading.atlas_as_of,
+                               live_parts=reading.live_parts))
+    long = " ".join(["word"] * 190)
+    notes = {"what_it_was": f"[code_then README.md] {long}", "what_it_was_like": f"[pr_text README.md] {long}",
+             "where_i_am_now": f"[now part:orion-hub] {long}", "where_im_going": f"[now cap:s1] {long}",
+             "otherwise": f"[reflection] {long}"}
+    for hop, note in notes.items():
+        code, _, err = run(capsys, "reminisce", "write", hop, note, "because", "README.md" if hop != "otherwise" else "")
+        assert code == 0, (hop, err)
+    code, out, _ = run(capsys, "reminisce")
+    assert code == 0
+    assert len(out.splitlines()) <= dig.MAX_LINES and len(out) <= dig.MAX_CHARS
+    assert "gaps since 2026-01-01" in out and "opened: gap:s2-none" in out
+    assert "all five hops written" in out
+    assert out.strip().splitlines()[-1].startswith("full result: ")
 
 
 def test_a_past_day_with_no_reminiscence_says_so(past, capsys):

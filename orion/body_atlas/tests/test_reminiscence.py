@@ -383,6 +383,8 @@ def test_gaps_diff_names_opened_closed_and_changed_and_unchanged_does_not_relist
     assert [x.split()[0] for x in opened.added] == ["gap:algedonic-none"]
     assert [x.split()[0] for x in opened.removed] == ["gap:s2-none"]
     assert opened.changed == [] and opened.count_now == 2
+    closed_lines = "\n".join(rm.gaps_lines(opened))
+    assert "left the code-written list" in closed_lines and "not proof the job is done" in closed_lines
     changed = rm.gaps_diff(old, [a, c])
     assert changed.added == [] and changed.removed == [] and len(changed.changed) == 1
     assert "gap:s5-unread:" in changed.changed[0] and "was " in changed.changed[0]
@@ -395,6 +397,41 @@ def test_gaps_diff_names_opened_closed_and_changed_and_unchanged_does_not_relist
                         added=[f"gap:x{i} (S2): opened {i}" for i in range(10)])
     fat_lines = rm.gaps_lines(fat)
     assert any("+6 more in the full result file" in ln for ln in fat_lines)  # 10 - 4, not 10 - 12
+
+
+def test_gaps_snapshot_dedupes_duplicate_ids_and_count_matches():
+    """capacities can emit gap:s2-inside-organ once per matchmaker; dict collapse must match count_now."""
+    a = rm.GapSnapV1(gap_id="gap:s2-inside-organ", job="S2", text="gpu-pool coordinates from inside organ cortex")
+    b = rm.GapSnapV1(gap_id="gap:s2-inside-organ", job="S2", text="lane-door coordinates from inside organ cortex")
+    c = rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="no running part sets policy")
+    snap = rm.snapshot_gaps([a, b, c], "2026-12-06")
+    assert [g.gap_id for g in snap.gaps] == ["gap:s2-inside-organ", "gap:s5-unread"]
+    assert snap.gaps[0].text == b.text  # last wins
+    d = rm.gaps_diff(snap, [a, b, c])
+    assert d.count_now == 2 and d.added == d.removed == d.changed == []
+
+
+def test_gaps_diff_ignores_digit_only_churn_and_flags_print_cut():
+    old = rm.snapshot_gaps([rm.GapSnapV1(gap_id="gap:s3-unseen", job="S3",
+                                        text="I cannot see my own control: 11 live services show no bus traffic")],
+                           "2026-12-01")
+    digit = rm.gaps_diff(old, [rm.GapSnapV1(gap_id="gap:s3-unseen", job="S3",
+                                           text="I cannot see my own control: 16 live services show no bus traffic")])
+    assert digit.changed == []  # census count moved; same claim
+    long_a = "word " * 40 + "ALPHA_UNIQUE_TAIL"
+    long_b = "word " * 40 + "BETA_UNIQUE_TAIL"
+    old2 = rm.snapshot_gaps([rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text=long_a)], "2026-12-01")
+    cut = rm.gaps_diff(old2, [rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text=long_b)])
+    assert cut.changed == ["gap:s5-unread: wording shifted past the print cut (see full result)"]
+
+
+def test_gaps_lines_warns_when_live_parts_shrank():
+    d = rm.GapsDiffV1(since_episode="2026-12-01", since_atlas="2026-12-01T03:00:00+00:00", count_now=1,
+                      live_parts_then=200, live_parts_now=50,
+                      removed=["gap:s2-none (S2): no part keeps the workers from fighting"])
+    lines = "\n".join(rm.gaps_lines(d))
+    assert "live_parts then 200 now 50" in lines and "thinner atlas read" in lines
+    assert "atlas then 2026-12-01T03:00Z" in lines
 
 
 def test_since_window_starts_at_the_last_episode_or_seven_days():

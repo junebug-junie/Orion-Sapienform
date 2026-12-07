@@ -2,9 +2,10 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 746,
   "_last_change": {
-    "change_count": 1,
-    "high_severity_count": 0,
+    "change_count": 2,
+    "high_severity_count": 1,
     "changes": [
+      "high   semantics_changed metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot (schema_id: CausalGeometrySnapshotV1 -> CausalGeometrySnapshotV2)",
       "medium added metric://bus_channel/orion-body-runtime/orion:physical_body:state"
     ]
   },
@@ -1684,7 +1685,7 @@
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot": {
-      "schema_id": "CausalGeometrySnapshotV1",
+      "schema_id": "CausalGeometrySnapshotV2",
       "all_producers": [
         "orion-field-digester"
       ],

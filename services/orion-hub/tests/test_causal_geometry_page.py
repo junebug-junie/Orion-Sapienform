@@ -62,7 +62,15 @@ def test_causal_geometry_js_renders_real_tables_not_raw_json_dumps() -> None:
     assert 'createElement(\'table\')' in script
     assert "function renderEdgesTable(" in script
     assert "function renderDivergenceTable(" in script
+    assert "'P(real)'" in script or '"P(real)"' in script
+    assert "legacy p-value" in script
+    assert "score_kind" in script
+    assert "function snapshotIsV2(" in script
+    assert "BH q" in script
+    assert "claim_kind" in script
     assert "function renderHistory(" in script
+    assert "Stale snapshot" in script
+    assert "Pre-V2" in script
 
     # Divergence rows must carry a status-derived class for visual highlighting.
     assert "status-both" in script

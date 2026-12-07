@@ -206,7 +206,7 @@ from orion.schemas.telemetry.biometrics import (
     BiometricsInductionV1,
     BiometricsClusterV1,
 )
-from orion.schemas.causal_geometry import CausalGeometrySnapshotV1
+from orion.schemas.causal_geometry import CausalGeometrySnapshotV1, CausalGeometrySnapshotV2
 from orion.schemas.bus_traffic import BusTrafficRollupV1
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
@@ -561,6 +561,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "EnergyImporterStatusSQL": (EnergyImporterStatusSQL, EnergyImporterStatusV1),
     "BiometricsInductionSQL": (BiometricsInductionSQL, BiometricsInductionV1),
     "CausalGeometrySnapshotSQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV1),
+    "CausalGeometrySnapshotV2SQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV2),
     "BusTrafficRollupSQL": (BusTrafficRollupSQL, BusTrafficRollupV1),
     "HeartbeatSeatRollupSQL": (HeartbeatSeatRollupSQL, HeartbeatSeatRollupV1),
     # Not a generic _write_row model: folded into episodes by app/field_goal_episode.py.
@@ -2051,6 +2052,27 @@ def _write_row(sql_model_cls, data: dict) -> bool:
             try:
                 sess.add(sql_model_cls(**filtered_data))
                 sess.commit()
+                if sql_model_cls is CausalGeometrySnapshotSQL:
+                    try:
+                        from app.models.causal_geometry_snapshot import (
+                            SNAPSHOT_RETENTION_KEEP,
+                            prune_old_snapshots,
+                        )
+
+                        deleted = prune_old_snapshots(sess)
+                        if deleted:
+                            sess.commit()
+                            logger.info(
+                                "causal_geometry_snapshots_pruned deleted=%s keep=%s",
+                                deleted,
+                                SNAPSHOT_RETENTION_KEEP,
+                            )
+                    except Exception:
+                        sess.rollback()
+                        logger.warning(
+                            "causal_geometry_snapshots_prune_failed",
+                            exc_info=True,
+                        )
                 return True
             except IntegrityError as e:
                 sess.rollback()

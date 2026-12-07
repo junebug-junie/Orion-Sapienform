@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import secrets
@@ -16,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 from orion.dig.record import SOCKET_PATHS, _is_socket
 from orion.schemas.orion_project import ORION_PROJECT_CHANNEL, ORION_PROJECT_KIND, OrionProjectV1
@@ -437,7 +440,9 @@ class StepRow:
     produced: int
     artifact: Optional[str] = None
     note: Optional[str] = None
-    closed_at: Optional[str] = None
+    # Aware UTC. asyncpg (and every future writer) binds this as timestamptz — keep datetime here
+    # so call sites cannot reintroduce ISO-string binds.
+    closed_at: Optional[datetime] = None
     workdir: Optional[str] = None
 
 
@@ -519,6 +524,41 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _now_dt() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _require_aware(value: Any, *, field: str = "closed_at") -> datetime:
+    """Refuse naive datetimes — guessing UTC hides a 7h off-by-tz (Orion PR #4526 Q4)."""
+    if not isinstance(value, datetime):
+        raise ProjectError(f"{field} must be datetime, got {type(value).__name__}")
+    if value.tzinfo is None:
+        raise ProjectError(f"{field} must be timezone-aware (refusing naive)")
+    return value
+
+
+def _closed_at_from_db(value: Any) -> Optional[datetime]:
+    """Read path: keep the row usable. Naive values get UTC with a warning (exports strip offsets).
+
+    The write path still uses ``_require_aware`` and refuses naive — that is where a wrong hour
+    would be persisted as confident truth.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            logger.warning(
+                "project_step_closed_at_naive_coerced_utc value=%r", value.isoformat())
+            return value.replace(tzinfo=timezone.utc)
+        return value
+    text = str(value).strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        logger.warning("project_step_closed_at_naive_coerced_utc value=%r", text)
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
 def _assign_slot(active_n: int, used: set[Optional[int]]) -> int:
     """Lowest free slot in 1..3, or refuse when the cap or the slots are full."""
     free = [s for s in ACTIVE_SLOTS if s not in used]
@@ -551,7 +591,7 @@ def _new_step_row(project_id: str, correlation_id: str, produced: int,
         produced=produced,
         artifact=artifact_s if produced == 1 else None,
         note=note_s,
-        closed_at=_now(),
+        closed_at=_now_dt(),
         workdir=folder,
     )
 
@@ -864,11 +904,6 @@ _PROJECT_EXISTS_SQL = "SELECT 1 FROM orion_project WHERE project_id = %s"
 
 
 def _step_from_tuple(r: Any) -> StepRow:
-    closed = r[6]
-    if hasattr(closed, "isoformat"):
-        closed_at = closed.isoformat()
-    else:
-        closed_at = str(closed) if closed is not None else None
     workdir = None
     if len(r) > 7 and r[7] is not None:
         workdir = str(r[7])
@@ -876,7 +911,7 @@ def _step_from_tuple(r: Any) -> StepRow:
         step_id=str(r[0]), project_id=str(r[1]), correlation_id=str(r[2]), produced=int(r[3]),
         artifact=str(r[4]) if r[4] is not None else None,
         note=str(r[5]) if r[5] is not None else None,
-        closed_at=closed_at,
+        closed_at=_closed_at_from_db(r[6]),
         workdir=workdir,
     )
 
@@ -1051,11 +1086,6 @@ class PsqlStore:
 
 def _step_from_row(row: Any) -> StepRow:
     if isinstance(row, Mapping):
-        closed = row.get("closed_at")
-        if hasattr(closed, "isoformat"):
-            closed_at = closed.isoformat()
-        else:
-            closed_at = str(closed) if closed is not None else None
         workdir = row.get("workdir")
         artifact = row.get("artifact")
         note = row.get("note")
@@ -1066,7 +1096,7 @@ def _step_from_row(row: Any) -> StepRow:
             produced=int(row.get("produced") or 0),
             artifact=str(artifact) if artifact is not None else None,
             note=str(note) if note is not None else None,
-            closed_at=closed_at,
+            closed_at=_closed_at_from_db(row.get("closed_at")),
             workdir=str(workdir) if workdir is not None else None,
         )
     return _step_from_tuple(row)
@@ -1129,7 +1159,8 @@ class AsyncpgProjectStore:
                     await conn.execute(
                         _INSERT_STEP_ASYNC,
                         step.step_id, step.project_id, step.correlation_id, step.produced,
-                        step.artifact, step.note, step.closed_at, step.workdir,
+                        step.artifact, step.note,
+                        _require_aware(step.closed_at), step.workdir,
                     )
                     await conn.execute(_LAST_STEP_ASYNC, correlation_id, project_id)
             return step

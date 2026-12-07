@@ -1,6 +1,7 @@
-from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
 # services/orion-sql-writer/app/worker.py
 from __future__ import annotations
+
+from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
 
 import asyncio
 import concurrent.futures

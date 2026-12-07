@@ -183,14 +183,16 @@ def test_a8_wall_channels_are_not_chat_or_memory():
     """Structural A8: town sim bus kinds never share chat/crystallization rails."""
     from pathlib import Path
 
-    channels = Path("orion/bus/channels.yaml").read_text()
+    # CI runs pytest with cwd=services/orion-embodiment; resolve from this file.
+    repo_root = Path(__file__).resolve().parents[3]
+    channels = (repo_root / "orion" / "bus" / "channels.yaml").read_text()
     assert "orion:town:sim:scene:resolved" in channels
     assert "orion:town:sim:prediction:scored" in channels
     # Town sim traffic must not land on social/chat turn channels.
     block = channels[channels.index("orion:town:sim:event:request") : channels.index("orion:town:sim:stored") + 200]
     assert "orion:chat:social:turn" not in block
     assert "memory_crystallizations" not in block
-    migration = Path("services/orion-sql-db/manual_migration_town_sim_v1.sql").read_text()
+    migration = (repo_root / "services" / "orion-sql-db" / "manual_migration_town_sim_v1.sql").read_text()
     assert "orion_readonly must not SELECT" in migration
     assert not any(line.strip().upper().startswith("GRANT ") for line in migration.splitlines())
 

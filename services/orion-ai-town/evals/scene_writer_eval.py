@@ -112,10 +112,11 @@ def main() -> int:
     report = {
         "lane": "stub",
         "n": _SETUPS,
-        "json_valid": 1.0,  # stub always emits structured scenes
-        "check_pass_rate": rate,
-        "a5_json_gate": True,
-        "a5_check_gate": rate >= 0.85,
+        # Stub builds scenes via breezeFallback + legal[0]; this is a structural
+        # smoke of validateScene wiring, not a model-quality A5 measurement.
+        "stub_validate_pass_rate": rate,
+        "a5_stub_structural_gate": rate >= 0.85,
+        "a5_model_quality": "UNVERIFIED",
         "by_purpose": {},
     }
     for s in setups:
@@ -146,12 +147,14 @@ def main() -> int:
                 report.setdefault("live_errors", []).append(str(exc))
         report["live_lane"] = {
             "lane": lane_name,
-            "json_valid": live_json / _SETUPS,
+            "note": "substring shape only; does not run validateScene or the runtime scenePrompt",
+            "json_shape_rate": live_json / _SETUPS,
             "structured_rate": live_ok / _SETUPS,
+            "a5_model_quality": "UNVERIFIED",
         }
 
     print(json.dumps(report, indent=2, sort_keys=True))
-    if not report["a5_json_gate"] or not report["a5_check_gate"]:
+    if not report["a5_stub_structural_gate"]:
         return 1
     return 0
 

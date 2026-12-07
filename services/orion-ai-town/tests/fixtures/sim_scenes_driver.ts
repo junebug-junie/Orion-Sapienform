@@ -44,6 +44,7 @@ const quested = applyEvent(withParts, {
 {
   let rejected = 0;
   let ghosts = 0;
+  let lowerSlips = 0;
   const purposes: Purpose[] = ['breeze', 'ask_favor', 'trade_news', 'persuade', 'deceive', 'quest_step'];
   for (let i = 0; i < 100; i++) {
     const pair = i % 2 === 0 ? ['mara_vale', 'nico_sable'] : ['cam_lin', 'sofia_bell'];
@@ -68,11 +69,21 @@ const quested = applyEvent(withParts, {
     const g = err(() => validateScene(ghosted, choice.state, pair, choice.purpose === 'breeze' ? 'breeze' : choice.purpose, legal));
     if (g) {
       rejected += 1;
-      if (g.includes('Maggie') || g.includes('blacksmith')) ghosts += 1;
+      if (g.includes('Maggie')) ghosts += 1;
     }
+    // Lowercase role nouns still slip past the capitalized extractor today.
+    const lower = {
+      ...good,
+      lines: [
+        { speaker: good.lines[0].speaker, text: 'ask the blacksmith about the baker already paid.' },
+        ...good.lines.slice(1),
+      ],
+    };
+    const lowerErr = err(() => validateScene(lower, choice.state, pair, choice.purpose === 'breeze' ? 'breeze' : choice.purpose, legal));
+    if (lowerErr === null) lowerSlips += 1;
     void purposes;
   }
-  out.a2 = { rejected, ghosts, samples: 100 };
+  out.a2 = { rejected, ghosts, samples: 100, maggie_caught: ghosts, lowercase_role_slips: lowerSlips };
 }
 
 // A3: partner-echo helpers flag the real c:578946 pattern; short answers allowed.

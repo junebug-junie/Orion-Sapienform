@@ -134,6 +134,22 @@ export async function applyPosted(
   return await commitScene(ctx, args.worldId, row);
 }
 
+// Conversation ended before every line posted: keep the row for census, no effects.
+export const abandonIncomplete = internalMutation({
+  args: { worldId: v.id('worlds'), conversationId: v.string() },
+  handler: async (ctx, args) => {
+    const row = await sceneRow(ctx, args.worldId, args.conversationId);
+    if (!row || row.status !== 'ready') return { status: row?.status ?? 'missing' };
+    const total = row.scene?.lines?.length ?? 0;
+    if (row.posted >= total) return { status: 'complete' };
+    await ctx.db.patch(row._id, {
+      status: 'abandoned',
+      error: `incomplete: posted ${row.posted}/${total}`,
+    });
+    return { status: 'abandoned', posted: row.posted };
+  },
+});
+
 // Advance the posted line cursor; on the last line, commit effects once.
 export const recordPosted = internalMutation({
   args: {

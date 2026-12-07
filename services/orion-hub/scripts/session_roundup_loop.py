@@ -911,7 +911,7 @@ class SessionRoundupLoop:
         max_concurrent: int = 3,
         diff_reader: Any = None,
         finalize_reserve_sec: float = 330.0,
-        review_brief_enabled: bool = True,
+        review_brief_enabled: bool = False,
     ) -> None:
         self.enabled = enabled
         # The most rounds in flight at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT). Each round holds one agent-class
@@ -1607,8 +1607,17 @@ class SessionRoundupLoop:
             organs = [str(item) for item in (preview.get("organ_ids") or []) if item]
             body_map = preview.get("body_map") or []
             sha = str(preview.get("mapped_head_sha") or "") or None
-            files = preview.get("files") if isinstance(preview.get("files"), list) else []
-            atlas_down = bool(preview.get("atlas_unavailable"))
+            raw_files = preview.get("files")
+            shown = [str(path) for path in raw_files if str(path or "")] if isinstance(raw_files, list) else []
+            if shown:
+                files = shown
+                atlas_down = bool(preview.get("atlas_unavailable"))
+            else:
+                # Missing or empty is not a list Orion was shown. NULL, so the writer
+                # fetches. atlas_unavailable, so the prompt does not say the pull
+                # request touches nothing.
+                files = None
+                atlas_down = True
         try:
             await upsert_review_brief_pending(
                 pool, turn_id=_new_id(), pr_number=pr, thread_id=tid, roundup_id=roundup_id,

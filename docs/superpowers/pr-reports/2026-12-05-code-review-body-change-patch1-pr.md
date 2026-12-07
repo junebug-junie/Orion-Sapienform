@@ -54,6 +54,7 @@ Orion already answered the body-change question on every pull request that carri
 
 - Added keys (durable-runs): `BODY_CHANGE_REVIEW_BRIEF_ENABLED`, `BODY_CHANGE_REVIEW_NOT_BEFORE`, `BODY_CHANGE_REVIEW_LEDGER_DIR`, `ORION_DIG_NOW_ROOT_HOST`, `ORION_DIG_NOW_ROOT`.
 - Added keys (Hub): `BODY_CHANGE_REVIEW_BRIEF_ENABLED`.
+- `BODY_CHANGE_REVIEW_BRIEF_ENABLED` now defaults to false in both services (code, compose fallback, `.env_example`). It stays off until the migration is applied and one live round shows the preview log, one written brief, and one dig line.
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: yes, both services.
@@ -155,7 +156,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 
 - Severity: high
 - Concern: migration `manual_migration_body_change_review_event_v1.sql` is not applied live. Hub upsert and durable-runs completion writes need that table.
-- Mitigation: do not deploy Hub or durable-runs from this branch until the migration is applied. The wrapper refuses `up` while it is missing.
+- Mitigation: the flag defaults to false, so a deploy does not write the table. Do not set it true until the migration is applied. The wrapper refuses `up` while the migration is missing. An empty or missing file list is not stored as `[]` and is not a `claims_refused` brief. The writer fetches, and a still-empty list fails the row as `prompt_files_empty`.
 
 - Severity: high
 - Concern: Hub SQL upsert and the live durable-runs submit are UNVERIFIED. Tests use fakes.

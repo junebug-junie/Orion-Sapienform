@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.pr_review_brief_preview import files_and_head, preview_pr
 from app.settings import Settings
+from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,6 +56,14 @@ def test_a_github_failure_returns_empty_organ_ids():
     out = preview_pr(7, repo="o/r", enabled=True, github=gh, mapper=lambda files: [{"organ_id": "organ:0123456789"}])
     assert out["organ_ids"] == [] and out["files"] == [] and out["mapped_head_sha"] == ""
     assert out["error"] and "github down" in out["error"]
+    assert out["atlas_unavailable"] is True
+
+
+def test_an_empty_file_list_is_not_a_calm_atlas():
+    gh = GitHub({1: []})
+    out = preview_pr(7, repo="o/r", enabled=True, github=gh, mapper=lambda files: [])
+    assert out["files"] == [] and out["organ_ids"] == [] and out["error"] is None
+    assert out["atlas_unavailable"] is True
 
 
 def test_the_kill_switch_does_not_call_github():
@@ -82,11 +91,11 @@ def test_the_route_and_the_cutoff_ship_with_the_service():
         assert re.search(rf"^{key}=", example, re.M), key
         assert f"{key}=${{{key}:-" in compose, key
         assert key in aliases, key
-    assert re.search(r"^BODY_CHANGE_REVIEW_BRIEF_ENABLED=true$", example, re.M)
-    assert "BODY_CHANGE_REVIEW_NOT_BEFORE=2026-12-06T00:00:00+00:00" in example
-    assert "BODY_CHANGE_REVIEW_NOT_BEFORE=${BODY_CHANGE_REVIEW_NOT_BEFORE:-2026-12-06T00:00:00+00:00}" in compose
+    assert re.search(r"^BODY_CHANGE_REVIEW_BRIEF_ENABLED=false$", example, re.M)
+    assert f"BODY_CHANGE_REVIEW_NOT_BEFORE={REVIEWS_BEGAN_AT}" in example
+    assert f"BODY_CHANGE_REVIEW_NOT_BEFORE=${{BODY_CHANGE_REVIEW_NOT_BEFORE:-{REVIEWS_BEGAN_AT}}}" in compose
     assert "ORION_DIG_NOW_ROOT_HOST=" in example
     assert "${ORION_DIG_NOW_ROOT_HOST:-/mnt/scripts/Orion-Sapienform}:${ORION_DIG_NOW_ROOT:-/mnt/scripts/Orion-Sapienform}:ro" in compose
-    assert Settings.model_fields["review_brief_enabled"].default is True
-    assert Settings.model_fields["review_brief_not_before"].default.isoformat() == "2026-12-06T00:00:00+00:00"
+    assert Settings.model_fields["review_brief_enabled"].default is False
+    assert Settings.model_fields["review_brief_not_before"].default.isoformat() == REVIEWS_BEGAN_AT
     assert "ORION_DIG_NOW_ROOT_HOST" not in aliases

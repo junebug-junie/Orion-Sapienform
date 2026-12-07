@@ -50,7 +50,9 @@ from orion.body_atlas import review_briefs as rb  # noqa: E402
 from orion.body_atlas.field_notes import BodyMapEntryV1  # noqa: E402
 from orion.session_threads import core  # noqa: E402
 
-# Same stand-in the unit tests use: the hash of a name that is not in these sentences.
+# Stand-in hash. A real private word cannot be a fixture: the CI gate scans every
+# tracked file, so the word would be published and the file would fail. The public
+# Juniper sentence is checked against the real hash file below. Juniper is not a hit.
 DENY = {hashlib.sha256(b"zorblax").hexdigest()}
 HUB = "organ:aaaaaaaaaa"
 FOREIGN = "organ:deadbeef"  # fence list; the writer rejects it even though it is short of 10 hex
@@ -367,6 +369,17 @@ def run_cases() -> int:
             and sum(1 for r in rb.load(path)[0] if r.turn_id == "turn-twice") == 1,
             f"live turns {sorted(live)}",
         )
+
+    from orion.dig.body_map import privacy_denylist
+    from orion.privacy.personal_terms import line_hits
+
+    hashes = privacy_denylist(_REPO)
+    public = f"[pr_diff {HUB_FILE}] This is how I show Juniper the hub route changed in this diff."
+    ok &= _check(
+        "public juniper sentence survives the real denylist",
+        hashes is not None and not line_hits(public, hashes),
+        "whole-word match against the hash file; a private word is not stored in this eval",
+    )
 
     print(f"briefs judged: {len(judged)}")
     for label in ("pr_diff", "review_answer"):

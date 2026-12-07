@@ -152,6 +152,11 @@ services:
   services/orion-curiosity-peer/docker-compose.yml:curiosity-peer:
     data:/home/athena/.claude/projects: {status: unreviewed, why: Read-only bind of Claude session files. Those sessions hold prompts and tool output.}
   services/orion-durable-runs/docker-compose.yml:durable-runs:
+    # Read-only checkout bind (ORION_DIG_NOW_ROOT, :ro, PR #4495, 2026-12-06): kept.
+    # .env files in that tree are readable. The door does not emit a reason for a
+    # read-only code checkout, so this file has no key for it. A key the door does
+    # not emit fails the gate as stale. Only Juniper marks an entry decided. The
+    # compose comment on that volume is the record.
     data:/mnt/orion-fcc/repo: {status: unreviewed, why: 'Read-only bind of the FCC sandbox repo. A memory folder, so the registry names it.'}
   services/orion-hardware-watch/docker-compose.yml:hardware-watch:
     docker_root:/mnt/docker: {status: decided, why: Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}

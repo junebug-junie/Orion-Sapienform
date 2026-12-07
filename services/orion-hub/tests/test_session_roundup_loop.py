@@ -2673,6 +2673,52 @@ def test_atlas_unavailable_is_named_and_a_built_empty_map_is_not(monkeypatch):
     run("fake", monkeypatch, calm, review_brief_enabled=True)
 
 
+def test_a_preview_without_files_is_not_a_calm_empty_map(monkeypatch):
+    async def missing(w):
+        w.durable.previews[77] = {
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [{"organ_id": _ORGAN, "service": "orion-hub"}],
+            "organ_ids": [_ORGAN],
+            "atlas_unavailable": False,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "atlas unavailable" in prompt
+        assert "The map was built and this pull request touches no organ" not in prompt
+        assert "use only these" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["prompt_files"] is None
+        assert row["atlas_unavailable"] is True
+
+    run("fake", monkeypatch, missing, review_brief_enabled=True)
+
+    async def empty(w):
+        w.durable.previews[77] = {
+            "files": [],
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [],
+            "organ_ids": [],
+            "atlas_unavailable": False,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "atlas unavailable" in prompt
+        assert "The map was built and this pull request touches no organ" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["prompt_files"] is None
+        assert row["atlas_unavailable"] is True
+
+    run("fake", monkeypatch, empty, review_brief_enabled=True)
+
+
 def test_a_bad_fence_keeps_a_failed_row_and_the_next_prompt_says_why(monkeypatch):
     async def scenario(w):
         w.durable.previews[77] = _preview()
@@ -2709,13 +2755,18 @@ def test_the_flag_off_still_peels_and_submits_nothing(monkeypatch):
     run("fake", monkeypatch, scenario)
 
 
-def test_review_brief_flag_is_on_in_hub_config_and_hub_does_not_import_body_atlas():
+def test_review_brief_flag_defaults_off_and_hub_does_not_import_body_atlas():
+    import inspect
+
     example = (HUB_ROOT / ".env_example").read_text(encoding="utf-8")
     compose = (HUB_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     main = (HUB_ROOT / "scripts" / "main.py").read_text(encoding="utf-8")
     loop = (HUB_ROOT / "scripts" / "session_roundup_loop.py").read_text(encoding="utf-8")
     client = (HUB_ROOT / "scripts" / "orion_day_order.py").read_text(encoding="utf-8")
-    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=true" in example
-    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=" in compose
+    settings = (HUB_ROOT / "app" / "settings.py").read_text(encoding="utf-8")
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=false" in example
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=${BODY_CHANGE_REVIEW_BRIEF_ENABLED:-false}" in compose
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED: bool = Field(default=False)" in settings
     assert "review_brief_enabled=settings.BODY_CHANGE_REVIEW_BRIEF_ENABLED" in main
+    assert inspect.signature(srl.SessionRoundupLoop.__init__).parameters["review_brief_enabled"].default is False
     assert "body_atlas" not in loop and "body_atlas" not in client

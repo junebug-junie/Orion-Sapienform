@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -213,6 +214,22 @@ def test_personal_term_is_refused():
             organs=[HUB],
             impact=f"[pr_diff {HUB_FILE}] Zorblax moved the hub loop in this diff.",
         ))
+
+
+def test_the_juniper_sentence_is_not_on_the_real_denylist():
+    """A public sentence checked against the real hash file.
+
+    A refusing word cannot be a fixture. The CI gate scans every tracked file,
+    so writing one would publish it and fail the gate. This sentence is the
+    shape that has to survive. ``zorblax`` above is the stand-in for a hit.
+    """
+    from orion.dig.body_map import privacy_denylist
+    from orion.privacy.personal_terms import line_hits
+
+    hashes = privacy_denylist(Path(__file__).resolve().parents[3])
+    assert hashes
+    sentence = f"[pr_diff {HUB_FILE}] This is how I show Juniper the hub route changed."
+    assert line_hits(sentence, hashes) == set()
 
 
 def test_double_append_same_turn_id_one_live(tmp_path):

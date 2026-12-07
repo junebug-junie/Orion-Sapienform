@@ -475,9 +475,11 @@ class Settings(BaseSettings):
     field_note_turn_timeout_sec: float = Field(900.0, ge=60.0, le=3600.0, alias="PR_FIELD_NOTES_TURN_TIMEOUT_SEC")
     # Code-review body-change briefs, Patch 1. Hub submits pr.review_brief after a parsed answer.
     # false -> the preview route answers empty and the run writes nothing (rollback: set false, restart).
-    # NOT_BEFORE matches REVIEWS_BEGAN_AT in the brief module. The ledger dir is the same
-    # self mount as the field notes (compose does not add a second mount).
-    review_brief_enabled: bool = Field(True, alias="BODY_CHANGE_REVIEW_BRIEF_ENABLED")
+    # Default false until the migration is applied and one live round shows the preview log,
+    # one written brief, and one dig line. The writer cutoff is the later of NOT_BEFORE and
+    # REVIEWS_BEGAN_AT (review_cutoff). An earlier env does not backfill. The ledger dir is
+    # the same self mount as the field notes (compose does not add a second mount).
+    review_brief_enabled: bool = Field(False, alias="BODY_CHANGE_REVIEW_BRIEF_ENABLED")
     review_brief_not_before: datetime = Field(datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc),
                                               alias="BODY_CHANGE_REVIEW_NOT_BEFORE")
     review_brief_ledger_dir: str = Field("/mnt/orion-fcc/self", alias="BODY_CHANGE_REVIEW_LEDGER_DIR")

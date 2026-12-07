@@ -34,8 +34,10 @@ log = logging.getLogger(__name__)
 
 # Patch 1 cutoff (decision 11). A review turn before this instant is not owed a brief,
 # same role as field notes' NOTES_BEGAN_AT. 2026-12-06 is the morning after the design
-# lock, so nothing already in the session log is backfilled. When the durable-runs env
-# BODY_CHANGE_REVIEW_NOT_BEFORE lands, it must use this same instant.
+# lock, so nothing already in the session log is backfilled. The writer does not read
+# this constant alone. It uses the later of this instant and BODY_CHANGE_REVIEW_NOT_BEFORE
+# (review_cutoff in the durable-runs graph). An earlier env does not backfill. A later
+# env wins. The preview test pins the default, the compose fallback, and this constant.
 REVIEWS_BEGAN_AT = "2026-12-06T00:00:00+00:00"
 
 LEDGER_FILE = "pr_review_briefs.jsonl"  # under $ORION_DIG_HOME/self/

@@ -75,6 +75,41 @@ def _before_cutoff(occurred: Any, cutoff: datetime) -> bool:
     return when < start
 
 
+def review_cutoff(configured: Any) -> datetime:
+    """The later of the env instant and ``REVIEWS_BEGAN_AT``.
+
+    The writer uses this. The constant is not read on its own. An earlier env
+    does not backfill a review from before the constant. A later env wins.
+    """
+    from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
+
+    floor = _aware(REVIEWS_BEGAN_AT)
+    when = _aware(configured)
+    if floor is None:
+        return when
+    if when is None:
+        return floor
+    return max(when, floor)
+
+
+def _prompt_files(stored: Any) -> list[str] | None:
+    """The non-empty file list Orion was shown, or None.
+
+    A missing list and an empty list are the same here. Neither means the pull
+    request changes nothing. The writer fetches. A fetch that is also empty
+    fails the row as ``prompt_files_empty`` and does not store a refusal.
+    """
+    if isinstance(stored, str):
+        try:
+            stored = json.loads(stored) if stored.strip() else None
+        except ValueError:
+            return None
+    if not isinstance(stored, list):
+        return None
+    files = [str(path) for path in stored if str(path or "")]
+    return files or None
+
+
 def _failed(message: str) -> dict:
     return {"status": "failed", "last_error": message[:500], "outcome": None, "brief_id": None, "created": False}
 
@@ -113,30 +148,38 @@ async def write_brief(state: dict, deps: ReviewBriefDeps) -> dict:
         return await _fail_loaded(deps, brief.turn_id, f"not_before_unreadable: {type(exc).__name__}: {exc}")
     if _before_cutoff(row.get("occurred_at"), cutoff):
         return _skipped("before_cutoff")
-    stored_files = row.get("prompt_files")
-    if isinstance(stored_files, str):
-        try:
-            stored_files = json.loads(stored_files) if stored_files.strip() else None
-        except ValueError:
-            stored_files = None
-    if isinstance(stored_files, list):
+    shown = _prompt_files(row.get("prompt_files"))
+    if shown is not None:
         # The list Orion was shown. A later push must not drop a path they cited from it.
-        files = [str(path) for path in stored_files if str(path or "")]
+        files = shown
         logger.info(
             "review_brief_files_from_prompt pr=%s turn_id=%s files=%s",
             brief.pr_number, brief.turn_id, len(files),
         )
     else:
+        if isinstance(row.get("prompt_files"), list):
+            logger.warning(
+                "review_brief_prompt_files_empty pr=%s turn_id=%s",
+                brief.pr_number, brief.turn_id,
+            )
         try:
-            files, _head = await asyncio.to_thread(deps.fetch_files, brief.pr_number)
+            fetched, _head = await asyncio.to_thread(deps.fetch_files, brief.pr_number)
         except Exception as exc:
             return await _fail_loaded(deps, brief.turn_id, f"github_files_failed: {type(exc).__name__}: {exc}")
+        files = [str(path) for path in (fetched or []) if str(path or "")]
+        if not files:
+            # Not claims_refused. An empty list never becomes "Orion's cite was wrong."
+            return await _fail_loaded(deps, brief.turn_id, "prompt_files_empty")
     try:
         write_map = await asyncio.to_thread(deps.map_paths, files)
     except Exception as exc:
         return await _fail_loaded(deps, brief.turn_id, f"body_map_failed: {type(exc).__name__}: {exc}")
-    atlas_unavailable = bool(row.get("atlas_unavailable")) or bool(
-        getattr(write_map, "atlas_unavailable", False))
+    # A shown list keeps the prompt-time atlas flag. A fetched list uses the write-time
+    # read: the prompt flag was set because the file list was missing, not because the
+    # atlas read failed.
+    atlas_unavailable = bool(getattr(write_map, "atlas_unavailable", False))
+    if shown is not None:
+        atlas_unavailable = atlas_unavailable or bool(row.get("atlas_unavailable"))
     try:
         denylist = deps.denylist()
     except Exception as exc:
@@ -208,8 +251,8 @@ def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
 
     return ReviewBriefDeps(
         ledger=ReviewBriefLedger(getattr(settings, "review_brief_ledger_dir", "/mnt/orion-fcc/self")),
-        enabled=lambda: bool(getattr(settings, "review_brief_enabled", True)),
-        not_before=lambda: getattr(settings, "review_brief_not_before"),
+        enabled=lambda: bool(getattr(settings, "review_brief_enabled", False)),
+        not_before=lambda: review_cutoff(getattr(settings, "review_brief_not_before", None)),
         load_pending=lambda turn_id: load_pending(pool, turn_id),
         mark_written=lambda turn_id, brief_id, payload, written_at: mark_written(
             pool, turn_id, brief_id, payload, written_at),

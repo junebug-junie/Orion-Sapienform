@@ -14,7 +14,9 @@ pytest.importorskip("langgraph")
 
 from langgraph.checkpoint.memory import InMemorySaver
 
-from app.pr_review_brief_graph import ReviewBriefDeps, build_pr_review_brief_graph, finish_detail, runtime_deps
+from app.pr_review_brief_graph import (
+    ReviewBriefDeps, build_pr_review_brief_graph, finish_detail, review_cutoff, runtime_deps,
+)
 from app.pr_review_brief_ledger import ReviewBriefLedger
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW, run_id_for
@@ -56,8 +58,9 @@ def _row(**over):
     return row
 
 
-def _deps(tmp_path, *, enabled=True, row=None, mark=None, mark_failed=None, ledger=None):
+def _deps(tmp_path, *, enabled=True, row=None, mark=None, mark_failed=None, ledger=None, files=None):
     fetched = {"n": 0}
+    payload = ["services/hub/app/main.py", "services/hub/app/extra.py"] if files is None else list(files)
 
     async def load(turn_id):
         if row is None:
@@ -66,7 +69,7 @@ def _deps(tmp_path, *, enabled=True, row=None, mark=None, mark_failed=None, ledg
 
     def fetch(_pr):
         fetched["n"] += 1
-        return (["services/hub/app/main.py", "services/hub/app/extra.py"], "writesha")
+        return (list(payload), "writesha")
 
     return ReviewBriefDeps(
         ledger=ledger if ledger is not None else ReviewBriefLedger(tmp_path),
@@ -259,6 +262,59 @@ def test_stored_prompt_files_skip_github_and_a_bad_ref_is_still_written(tmp_path
     assert records[0].impact is None and records[0].flags.claims_refused
     assert records[0].files == ["services/hub/app/main.py"]
     assert admission.reasons == ["completed"]
+
+
+def test_an_empty_stored_file_list_fetches_and_keeps_a_real_cite(tmp_path):
+    from orion.body_atlas import review_briefs as rb
+
+    row = _row(
+        prompt_files=[],
+        atlas_unavailable=True,
+        fence_json={
+            "organs": ["organ:0123456789"],
+            "impact": "[pr_diff services/hub/app/main.py] The hub route changed.",
+        },
+    )
+    deps, fetched = _deps(tmp_path, row=row)
+    result, admission = _run(tmp_path, deps)
+    assert fetched["n"] == 1
+    assert result["outcome"] == "written" and result["created"] is True
+    records, skipped = rb.load(deps.ledger.path)
+    assert skipped == 0 and len(records) == 1
+    assert records[0].flags.claims_refused is False and records[0].impact is not None
+    assert "services/hub/app/main.py" in records[0].files
+    assert records[0].flags.atlas_unavailable is False
+    assert admission.reasons == ["completed"]
+
+
+def test_an_empty_fetch_fails_as_prompt_files_empty_and_writes_nothing(tmp_path):
+    failed: list[tuple[str, str]] = []
+
+    async def mark_failed(turn_id, reason):
+        failed.append((turn_id, reason))
+
+    row = _row(
+        prompt_files=[],
+        fence_json={
+            "organs": [],
+            "impact": "[pr_diff services/hub/app/main.py] The hub route changed.",
+        },
+    )
+    deps, fetched = _deps(tmp_path, row=row, mark_failed=mark_failed, files=[], ledger=LedgerBoom())
+    result, admission = _run(tmp_path, deps)
+    assert fetched["n"] == 1
+    assert result["status"] == "failed" and result["last_error"] == "prompt_files_empty"
+    assert failed == [("turn-1", "prompt_files_empty")]
+    assert admission.reasons == ["failed"]
+
+
+def test_an_earlier_env_cutoff_does_not_pass_the_constant():
+    floor = datetime(2026, 12, 6, tzinfo=timezone.utc)
+    assert review_cutoff(datetime(2026, 12, 5, tzinfo=timezone.utc)) == floor
+    later = datetime(2026, 12, 7, tzinfo=timezone.utc)
+    assert review_cutoff(later) == later
+    assert review_cutoff(floor) == floor
+    assert review_cutoff(None) == floor
 
 
 def test_mark_failed_sql_updates_only_a_pending_row():

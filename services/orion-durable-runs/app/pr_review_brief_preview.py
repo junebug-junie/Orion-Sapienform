@@ -80,9 +80,11 @@ def publish_atlas_env(uri: str | None = None, graph: str | None = None) -> None:
 
 
 def _empty(error: str) -> dict:
+    # A failure has no file list. atlas_unavailable stays true so this payload is not
+    # a calm "touches nothing" map if a caller looks past ``error``.
     return {
         "files": [], "mapped_head_sha": "", "body_map": [], "organ_ids": [],
-        "atlas_unavailable": False, "error": error,
+        "atlas_unavailable": True, "error": error,
     }
 
 
@@ -115,12 +117,14 @@ def preview_pr(
         else:
             mapped = mapper(files)
         body = [_dump(entry) for entry in mapped]
+        # No files: the map was not built against a diff. Do not report a calm atlas.
+        atlas_down = bool(getattr(mapped, "atlas_unavailable", False)) or not files
         return {
             "files": files,
             "mapped_head_sha": sha,
             "body_map": body,
             "organ_ids": _organ_ids(body),
-            "atlas_unavailable": bool(getattr(mapped, "atlas_unavailable", False)),
+            "atlas_unavailable": atlas_down,
             "error": None,
         }
     except Exception as exc:

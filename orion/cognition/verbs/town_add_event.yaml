@@ -23,3 +23,9 @@ plan:
     requires_gpu: false
     requires_memory: false
 safety_rules: []
+
+physiology:
+  tier: 0
+  family: turn
+  lanes: [chat, fast]
+  deferrable_window_s: 0

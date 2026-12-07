@@ -1,7 +1,7 @@
 ## Summary
 
 - Patch 2 closes the “reveries that ask” seed set: **rehearse** (open thread with Juniper) goes to the focus slot; **body_change** and **contradiction** mint into the self-question pool.
-- Backlog pause: when ≥ `ORION_REVERIE_WAITING_BACKLOG_MAX` (default 3) questions are already `waiting`, the quiet gate skips minting (no model call). Waiting re-offers still run.
+- Backlog pause: when ≥ `ORION_REVERIE_WAITING_BACKLOG_MAX` (default 3) **focus-kind** questions are already `waiting`, only focus-bound seeds pause (pool kinds still mint). Waiting re-offers still run.
 - Acceptance sample for issue #3984 written and commented; issue left open for Juniper’s lame/not verdict.
 - Design doc Recommended next patch updated; inquiry ledger #3442 noted as out of scope for this close-out.
 
@@ -89,6 +89,14 @@ No deploy from this PR.
   - Fix: skip when `is_near_duplicate(definition, track)`.
 - Finding (Orion round 1): `FOCUS_SEED_KINDS` had no runtime consumer.
   - Fix: route via positive FOCUS set (unknown kinds refuse); partition assert in tests.
+- Finding (Orion round 2): waiting backlog paused *all* minting, including pool kinds that never wait.
+  - Fix: count only `FOCUS_SEED_KINDS`; pause only those readers/threads; pool kinds keep minting.
+- Finding (Orion round 2): `mint_reverie_self_question` returned success on `ON CONFLICT DO NOTHING` and stamped sent.
+  - Fix: named `INSERT_HELD_SQL_NAMED` + rowcount → `minted` / `already` / `failed`; offer_status=sent only on minted.
+- Finding (Orion round 2): Jaccard 0.6 missed short-cue restatements inside a long definition.
+  - Fix: containment ≥ 0.85 near-duplicate guard; semantic disagreement still follow-up #4600.
+- Finding (Orion round 2): body_change lookback used host/`date.today()` (UTC in the container) vs Denver author dates; silent `-n` truncation.
+  - Fix: `today_iso_in_tz(ORION_REVERIE_TIMEZONE)` + `reverie_body_change_log_truncated` warning.
 
 ## Restart required
 
@@ -107,7 +115,8 @@ scripts/safe_docker_build.sh orion-thought up
 - Concern: body_change can see many sandbox commits/day; picker takes one least-recent kind’s first unspent SHA.
 - Mitigation: spent_refs + 14-day lapse; optional lookback days already 3.
 - Issues opened from Orion round 1: #4586 (compose git+sandbox bind), #4587 (pool age/cap), #4588 (anatomy share intent, needs-juniper), #4589 (verify-live after deploy).
-- Issues left open for Juniper: #3984 (acceptance verdict), #4588.
+- Issues opened from Orion round 2: #4600 (contradiction disagreement check), #4598 (rehearse vs owed-intent, needs-juniper), #4599 (postgres mint/waiting integration test).
+- Issues left open for Juniper: #3984 (acceptance verdict), #4588, #4598.
 - Issues closed: none (do not close #3984).
 
 ## PR link

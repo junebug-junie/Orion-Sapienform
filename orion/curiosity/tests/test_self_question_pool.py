@@ -143,3 +143,7 @@ def test_every_orion_write_is_held_and_never_rewrites_juniper() -> None:
     # A demoted question stays demoted on a re-mint; new text is held again.
     assert "THEN 'demoted'" in UPSERT_MINT_SQL and "IS DISTINCT FROM EXCLUDED.text THEN 'held'" in UPSERT_MINT_SQL
     assert "'held'" in INSERT_HELD_SQL and "'orion'" in INSERT_HELD_SQL and "DO NOTHING" in INSERT_HELD_SQL
+    from orion.curiosity.self_question_pool import INSERT_HELD_SQL_NAMED
+
+    assert ":qid" in INSERT_HELD_SQL_NAMED and ":text" in INSERT_HELD_SQL_NAMED and ":family" in INSERT_HELD_SQL_NAMED
+    assert "DO NOTHING" in INSERT_HELD_SQL_NAMED

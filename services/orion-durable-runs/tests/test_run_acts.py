@@ -63,6 +63,7 @@ def test_want_families_map_to_their_fixed_verb(workflow, line, actor, verb):
     _state("reading.turn", None), _state("reverie.visual", None), _state("dream.carry", None),
     _state("memory.episode_distill", None), _state("curiosity.compaction", None),
     _state("compactor.digest", None), _state("orion_day.letter", None),
+    _state("pr.review_brief", None),
     _state("curiosity.investigate", "some_new_line"),
 ])
 def test_non_want_runs_have_no_family(state):

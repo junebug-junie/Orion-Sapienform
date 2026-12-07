@@ -43,3 +43,23 @@ def test_cancel_unknown_run_is_false_and_errors_raise(monkeypatch):
     assert asyncio.run(_client(monkeypatch, lambda r: httpx.Response(404)).cancel("x")) is False
     with pytest.raises(odo.DurableUnavailable):
         asyncio.run(_client(monkeypatch, lambda r: httpx.Response(500)).cancel("x"))
+
+
+def test_body_map_preview_gets_the_pr_route(monkeypatch):
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path))
+        return httpx.Response(200, json={
+            "files": ["a.py"], "mapped_head_sha": "abc", "body_map": [],
+            "organ_ids": ["organ:aabbccddee"], "error": None,
+        })
+
+    data = asyncio.run(_client(monkeypatch, handler).body_map_preview(12))
+    assert seen == [("GET", "/body-map-preview/12")]
+    assert data["organ_ids"] == ["organ:aabbccddee"]
+
+
+def test_body_map_preview_http_error_is_unavailable(monkeypatch):
+    with pytest.raises(odo.DurableUnavailable):
+        asyncio.run(_client(monkeypatch, lambda r: httpx.Response(503)).body_map_preview(12))

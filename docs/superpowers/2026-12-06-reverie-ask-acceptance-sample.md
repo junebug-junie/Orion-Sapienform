@@ -25,11 +25,11 @@ Please read these and say **lame or not**, and what to change. Leave the issue o
 **What curiosity found.** Operational. Continue: which code reads episode_memory.due_after for follow_up rows? 129 of 131 sit past due and nothing closes them.
 
 ### 5. Far memory — 2026-12-03 — dug, operational
-**Question.** Did Juniper report any specific follow-up tasks or support needs regarding Amanda's surgery after my check-in on December 2nd?
+**Question.** Did Juniper report any specific follow-up tasks or support needs regarding [spouse]'s surgery after my check-in on December 2nd?
 **What curiosity found.** Operational. Continue: still owed to ask how the surgery went (follow_up row came due and nothing flagged it).
 
 ### 6. Absence — 2026-12-03 — dug, operational
-**Question.** Which specific visual features from the 10 detected frames on 2026-12-02 differ most from Addy's standard baseline, suggesting a likely identity or an unknown person?
+**Question.** Which specific visual features from the 10 detected frames on 2026-12-02 differ most from [walkway regular]'s standard baseline, suggesting a likely identity or an unknown person?
 **What curiosity found.** Operational. The unknown-person signal lives in name_withheld on published tracks, not in features.
 
 ### 7. Far memory — 2026-12-02 — dug, explored
@@ -37,8 +37,8 @@ Please read these and say **lame or not**, and what to change. Leave the issue o
 **What curiosity found.** Explored. Continue: Inner Sky shows lifetime hop totals on a 24h-selected population and no daily rate at all.
 
 ### 8. Absence — 2026-11-29 — dug, operational
-**Question.** Do the two unrecognised frames from 2026-11-28 show a person whose appearance, clothing, or gait matches Addy's usual walkway presence, despite the failed recognition?
-**What curiosity found.** Operational. Addy's individual stopped being sighted after 11-27 after a stretch of expected arrivals.
+**Question.** Do the two unrecognised frames from 2026-11-28 show a person whose appearance, clothing, or gait matches [walkway regular]'s usual walkway presence, despite the failed recognition?
+**What curiosity found.** Operational. [walkway regular]'s individual stopped being sighted after 11-27 after a stretch of expected arrivals.
 
 ### 9. Far memory — 2026-11-28 — dug, operational
 **Question.** Which node was meant to stay online to fire the magic IP packets for Juniper's wake-up attempt on 2026-08-11, and what prevented it from firing?

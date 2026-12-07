@@ -119,7 +119,7 @@ Decisions for Juniper (plain English, one recommendation each):
 
 4. **Which referents are blocked from birth?**
    - Rec: block `person:juniper`, `person:orion`, any key already covered by a core page, keys with fewer than **2** distinct source memories, and a small denylist of meta/status keys (`concept:grounding-status`, `concept:reading-status`, `concept:meta-discussion`, and similar).
-   - **Who writes the denylist:** checked-in config (YAML under `orion/memory/pages/` or adjacent), edited by hand when the weekly dry-run shows a bad key. Rule-shaped entries (prefix patterns) are allowed; one-off keys are fine. No automatic weekly rewrite of the file.
+   - **Who writes the denylist:** checked-in config (YAML under `orion/memory/pages/` or adjacent). **Juniper (or a coding session acting on her ask) edits it** when the weekly dry-run shows a bad key. Orion's own session does **not** add keys — the birth gate must not edit itself. Rule-shaped entries (prefix patterns) are allowed; one-off keys are fine. No automatic weekly rewrite of the file.
    - **Where the weekly dry-run lives:** durable-runs writes a SELECT-able table (working name `memory_page_birth_dry_run`) that `orion_readonly` can read — ids and counts only. Optional copy under `/mnt/orion-fcc/notes` for humans; Orion's path is the table.
 
 5. **Do served memories count as survival, or only explicit `dig page` opens?**
@@ -314,7 +314,7 @@ Short map from Orion's twelve questions to this doc (edited in place):
 
 1. Turn set → Juniper-spoke (`chat_history_log` ∩ cockpit); dry-run prints both numbers.
 2. ≥3 bar → keep fixed 3 for v1; print post-≥2-memory (~95) and post-denylist; relative bar deferred.
-3. Denylist → hand-edited checked-in config; weekly dry-run is a SELECT-able table (+ optional FCC copy).
+3. Denylist → Juniper / coding session on her ask edits checked-in config; Orion session must not; weekly dry-run is a SELECT-able table (+ optional FCC copy).
 4. Archive → not terminal; `dig page` reads archived and restores `active`.
 5. Visibility → prompt title index + `dig pages` in Patch 2.0, before archive 2.2; 30d provisional.
 6. Survival kind → `dig.page` only.

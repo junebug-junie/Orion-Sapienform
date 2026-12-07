@@ -324,14 +324,15 @@ def test_boot_does_not_wait_on_a_slow_personality_read():
 def test_a_stuck_worker_is_killed_and_the_next_replay_gets_a_new_one(monkeypatch):
     import concurrent.futures
 
+    # Freeze the module clock so weights key and history snapshot cannot drift by a wall
+    # second during reconcile (issue #4158: CI saw _weights[0][0] and _cache.at 1 s apart).
+    # Always return tick — never fall through to a real clock for an unexpected tz.
     tick = datetime(2026, 4, 1, 10, 0, 0, tzinfo=timezone.utc)
 
     class _FixedDatetime(datetime):
         @classmethod
         def now(cls, tz=None):
-            if tz is None or tz is timezone.utc:
-                return tick
-            return datetime.now(tz)
+            return tick if tz is None else tick.astimezone(tz)
 
     monkeypatch.setattr(pm, "datetime", _FixedDatetime)
 

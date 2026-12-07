@@ -1028,3 +1028,46 @@ async def test_run_artifact_carries_the_requests_workflow_label() -> None:
     bare = req.model_copy(update={"workflow": None})
     run = await bus_listener.handle_harness_run_request(bus, bare, reply_to="orion:harness:run:result:c-wf")
     assert run.workflow is None
+
+
+@pytest.mark.asyncio
+async def test_run_artifact_stamps_self_report_scope() -> None:
+    """A scoped chat stamps the door on the published artifact. Another workflow does not."""
+    from app import bus_listener
+
+    from orion.fcc.self_report_tool_hook import self_report_allowed_tools
+    from orion.schemas.thought import StanceHarnessSliceV1
+
+    thought = make_thought(
+        disposition="defer",
+        stance_harness_slice=StanceHarnessSliceV1(
+            task_mode="identity_dialogue",
+            conversation_frame="reflective",
+            interaction_regime="relational",
+            answer_strategy="direct",
+            needs_self_model_check=True,
+        ),
+    ).model_copy(update={"grounding_capsule": make_grounding_capsule()})
+    req = HarnessRunRequestV1(
+        correlation_id="c-scope",
+        thought_event=thought,
+        user_message="what can't you do right now",
+        permissions=ContextExecPermissionV1(),
+        answer_contract=AnswerContract(),
+        utterance_origin="juniper",
+        workflow="chat",
+    )
+    bus = AsyncMock()
+    run = await bus_listener.handle_harness_run_request(bus, req, reply_to="orion:harness:run:result:c-scope")
+    assert run.self_report_tool_scope is True
+    assert run.self_report_allowed_tool_count == len(self_report_allowed_tools())
+    artifacts = [call.args[1] for call in bus.publish.await_args_list
+                 if call.args[0] == bus_listener.settings.channel_harness_run_artifact]
+    assert artifacts[0].payload["self_report_tool_scope"] is True
+    assert artifacts[0].payload["self_report_allowed_tool_count"] == len(self_report_allowed_tools())
+
+    quiet = req.model_copy(update={"workflow": "orion_day_letter", "utterance_origin": "orion"})
+    bus = AsyncMock()
+    run = await bus_listener.handle_harness_run_request(bus, quiet, reply_to="orion:harness:run:result:c-scope")
+    assert run.self_report_tool_scope is None
+    assert run.self_report_allowed_tool_count is None

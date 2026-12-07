@@ -12,6 +12,7 @@ import io
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock
 
@@ -33,7 +34,12 @@ from orion.harness.operator_brief import (
     is_self_report_stance,
 )
 from orion.harness.reading_receipts import SELF_MODEL_INTROSPECT_TOOLS, self_model_bash_only
-from orion.harness.runner import HarnessRunner
+from orion.harness.runner import (
+    HarnessRunner,
+    is_gh_read_only_request,
+    self_report_artifact_fields,
+    self_report_scope_applies,
+)
 from orion.harness.tests.fixtures import make_thought
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.context_exec import ContextExecPermissionV1
@@ -103,6 +109,7 @@ def test_relational_self_report_uses_the_third_discipline() -> None:
     assert "do NOT use GitHub" not in instruction
     assert "self_concept_history" in instruction
     assert "self_sense_eval_log" in instruction
+    assert 'psql "$ORION_CURIOSITY_PG_DSN" -At -c \'SELECT ...\'' in instruction
     assert "$ORION_CURIOSITY_PG_DSN" in instruction
     assert "orion_readonly" in instruction
     assert "episode_memory" in instruction
@@ -216,6 +223,48 @@ def test_hook_main_fails_closed_on_unreadable_stdin(monkeypatch: pytest.MonkeyPa
     assert hook_main() == 2
 
 
+_CANON = (
+    'psql "$ORION_CURIOSITY_PG_DSN" -At -c '
+    "'SELECT 1 FROM self_concept_history LIMIT 1'"
+)
+
+
+@pytest.mark.parametrize("command", [
+    _CANON,
+    'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT 1 FROM self_concept_history LIMIT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -Atc "SELECT 1 FROM self_concept_history LIMIT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -X -t -A -q -c "SELECT 1 FROM self_concept_history LIMIT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT \'\\y\' FROM self_concept_history LIMIT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT E\'\\n\' FROM self_concept_history LIMIT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1;"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "select 1 from self_concept_history limit 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "WITH s AS (SELECT 1) SELECT * FROM s"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT \';\' FROM self_concept_history LIMIT 1"',
+])
+def test_hook_allows_the_canonical_psql_and_readonly_sql(command: str) -> None:
+    assert self_model_bash_only(command) is True
+    assert decide({"tool_name": "Bash", "tool_input": {"command": command}}) is None
+
+
+@pytest.mark.parametrize("command", [
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "DELETE FROM self_concept_history"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -At -c "DELETE FROM self_concept_history"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1; DELETE FROM self_concept_history"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1; SELECT 2"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT pg_sleep(1)"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT PG_SLEEP(1)"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT pg_cancel_backend(1)"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT pg_terminate_backend(1)"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT set_config(\'a\', \'b\', false)"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "UPDATE self_concept_history SET note = \'x\'"',
+    'psql "$ORION_CURIOSITY_PG_DSN" \\y',
+])
+def test_hook_refuses_writes_multi_statement_and_session_control(command: str) -> None:
+    assert self_model_bash_only(command) is False
+    refused = decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert refused is not None and BLOCK_MARKER in refused
+
+
 def test_hook_main_allows_the_exact_psql(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
         "tool_name": "Bash",
@@ -294,8 +343,60 @@ async def test_runner_does_not_scope_orion_origin_turns() -> None:
 
 @pytest.mark.asyncio
 async def test_runner_session_roundup_with_the_flag_does_not_scope() -> None:
+    # Real shapes: source tag from _session_roundup_step, a parallel slot, a
+    # durable re-send (same tag), and the durable workflow name.
+    for workflow in (
+        "session_roundup:session-roundup-20261202T1000",
+        "session_roundup:session-roundup-20261202T1000-r2",
+        "session_roundup.orion_turn",
+    ):
+        seen = await _scope_kwargs(_request(
+            regime="relational", task_mode="identity_dialogue", flag=True,
+            origin="juniper", workflow=workflow, message="round up",
+        ))
+        assert "self_report_tool_scope" not in seen
+        assert is_gh_read_only_request(SimpleNamespace(workflow=workflow)) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflow,origin", [
+    ("consult_orion_turn:t1", "orion"),
+    ("pr_field_note", "orion"),
+    ("orion_day_letter", "orion"),
+    ("retro", "juniper"),
+    ("consult_orion_turn:t1", "juniper"),
+    ("pr_field_note", "juniper"),
+    ("orion_day_letter", "juniper"),
+])
+async def test_runner_does_not_scope_non_chat_workflows(workflow: str, origin: str) -> None:
     seen = await _scope_kwargs(_request(
         regime="relational", task_mode="identity_dialogue", flag=True,
-        origin="juniper", workflow="session_roundup:abc", message="round up",
+        origin=origin, workflow=workflow, message="what can't you do right now",
     ))
     assert "self_report_tool_scope" not in seen
+
+
+@pytest.mark.asyncio
+async def test_runner_scopes_an_unlabeled_chat_workflow() -> None:
+    for workflow in (None, "", "chat"):
+        seen = await _scope_kwargs(_request(
+            regime="relational", task_mode="identity_dialogue", flag=True,
+            origin="juniper", workflow=workflow, message="what can't you do right now",
+        ))
+        assert seen.get("self_report_tool_scope") is True
+
+
+def test_artifact_fields_stamp_only_a_scoped_chat() -> None:
+    scoped = _request(
+        regime="relational", task_mode="identity_dialogue", flag=True,
+        origin="juniper", workflow="chat", message="what can't you do right now",
+    )
+    fields = self_report_artifact_fields(scoped)
+    assert fields["self_report_tool_scope"] is True
+    assert fields["self_report_allowed_tool_count"] == len(self_report_allowed_tools())
+    assert self_report_scope_applies(scoped) is True
+    quiet = _request(
+        regime="relational", task_mode="identity_dialogue", flag=True,
+        origin="orion", workflow="orion_day_letter", message="letter",
+    )
+    assert self_report_artifact_fields(quiet) == {}

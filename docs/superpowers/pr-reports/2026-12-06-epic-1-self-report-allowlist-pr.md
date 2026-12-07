@@ -47,12 +47,13 @@ Patch A (the 2026-09-10 self-report design) already tells every harness turn tha
 
 ## Env/config changes
 
-- Added keys: none in `.env_example`. The spawn sets `ORION_FCC_SELF_REPORT_TOOL_SCOPE=1` on that turn's process only. The hook does not read it. Installing the hook is the gate.
+- Added keys: none. `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` was already in the governor `.env_example` (default false). This round only extends that comment. The governor logs `harness_internal_source_fetches_enabled=true|false` at boot.
 - Removed keys: none
 - Renamed keys: none
-- `.env_example` updated: no
-- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not required
+- `.env_example` updated: comment only, on the existing key. The value is still false.
+- local `.env` synced: not required. No key was added or renamed.
 - skipped keys requiring operator action: none
+- Do not treat `harness_grounding_status=grounded` as Epic 1 success. A scoped turn can finish with zero self-model queries. Grounded only means the reading-receipt gate did not rewrite the draft.
 
 ## Tests run
 
@@ -107,6 +108,21 @@ PYTHONPATH=<worktree> /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
 
 The same scope file plus orion/fcc/tests/ with -k 'self_report or mesh_edge_refusal'
 → 29 passed, 481 deselected
+
+Orion round 2:
+PYTHONPATH=<worktree> /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
+  orion/harness/tests/test_self_report_tool_scope.py \
+  orion/harness/tests/test_reading_receipts.py \
+  tests/test_roundup_github_read_only_contract.py \
+  -q
+→ 123 passed
+
+PYTHONPATH=<worktree>:services/orion-harness-governor ... pytest \
+  services/orion-harness-governor/tests/test_harness_governor_rpc.py::test_run_artifact_stamps_self_report_scope \
+  services/orion-harness-governor/tests/test_harness_governor_rpc.py::test_run_artifact_carries_the_requests_workflow_label \
+  orion/harness/tests/test_fcc_motor_self_report_refusal_log.py \
+  -q
+→ 4 passed
 ```
 
 ## Evals run
@@ -145,6 +161,15 @@ Not run. No image build. No restart. No deploy.
 - Finding (Orion, Q11): unreadable hook stdin exited 0.
   - Fix: non-JSON or non-dict stdin exits 2.
   - Evidence: `test_hook_main_fails_closed_on_unreadable_stdin`.
+- Finding (Orion, PR #4533 round 2, Q1): `-At`, `-Atc`, and a backslash inside the SQL were refused, so the door the discipline names would not open.
+  - Fix: bundled shorts are only `-X -t -A -q`, and `-c` may be the last letter (`-Atc`). A backslash is refused outside the quoted `-c` / `--command` string. Inside it, `\y` and `E'\n'` are allowed. The SQL must start with SELECT or WITH. A second statement is refused, as are `pg_sleep`, `pg_cancel_backend`, `pg_terminate_backend`, and `set_config`.
+  - Evidence: `test_hook_allows_the_canonical_psql_and_readonly_sql` and `test_hook_refuses_writes_multi_statement_and_session_control`. The discipline names `psql "$ORION_CURIOSITY_PG_DSN" -At -c 'SELECT ...'`.
+- Finding (Orion, Q5): a scoped turn was not visible on the run artifact.
+  - Fix: when the scope applies, the published artifact sets `self_report_tool_scope` true and `self_report_allowed_tool_count` to the allowlist length.
+  - Evidence: `test_run_artifact_stamps_self_report_scope` and `test_artifact_fields_stamp_only_a_scoped_chat`.
+- Finding (Orion, Q6–Q7): round-up variants and non-chat workflows could be scoped if the origin were Juniper.
+  - Fix: the live round-up label is `session_roundup:<roundup_id>` (a re-send uses the same tag; a parallel round is `...-rN`). The durable name `session_roundup.orion_turn` is read-only too. Scope also requires the workflow to be `chat`, empty, or missing. `pr_field_note` and `orion_day_letter` are `utterance_origin=orion`. A guest on the game page is not Juniper. A Juniper game-page turn is stored as workflow `chat`, so this allowlist does not split it from Hub chat.
+  - Evidence: `test_runner_does_not_scope_non_chat_workflows` and `test_layer1_roundup_workflows_are_marked_read_only`.
 
 ## Restart required
 
@@ -152,6 +177,40 @@ Not run. No image build. No restart. No deploy.
 No restart from this agent. Do not deploy from this PR until it is marked ready.
 On the later deploy, sql-writer FIRST, so its boot ALTER adds needs_self_model_check before anyone sends the key. Then cortex-exec and harness-governor. ChatStanceBeliefLogV1 is extra=forbid, so an unknown key is not dropped. A writer without the column fails the insert. There is no separate product restart for the project_step clock exemption beyond the normal deploy.
 ```
+
+## What this epic bounds
+
+This PR bounds tools. It does not bound tables. `orion_readonly` can SELECT `episode_memory` and other tables the role can read. The discipline names the tables this turn is for: `self_concept_history` and `self_sense_eval_log`. A table ACL is not in this PR. That is a follow-up if Juniper wants it.
+
+## How to count it after deploy
+
+The denominator is chat turns that were actually scoped. After this governor is live, that is `harness_turn_trace.run_artifact->>'self_report_tool_scope' = 'true'`, one row per correlation id. Until that stamp is on the running image, the fallback is `chat_stance_belief_log` rows with `needs_self_model_check` true, joined to traces on correlation id. Do not use the raw self-model census as the denominator.
+
+`raw_interaction_regime` and `raw_task_mode` being empty live is an Epic 0a gap. This PR does not cause it and does not fix it.
+
+The flag on the belief row is the value the classifier wrote. The tool gate reads `needs_self_model_check` on the thought slice after stance enforce. If enforce changes the slice, the belief row and the gate can disagree. That gap is known and is not closed here.
+
+## Post-deploy check
+
+```text
+-- column exists
+SELECT column_name FROM information_schema.columns
+ WHERE table_name = 'chat_stance_belief_log' AND column_name = 'needs_self_model_check';
+
+-- one chat row, flag not null, by correlation id
+SELECT correlation_id, needs_self_model_check
+  FROM chat_stance_belief_log
+ WHERE correlation_id = '<id>';
+
+-- scoped artifact, with or without a self_model receipt
+SELECT correlation_id,
+       run_artifact->>'self_report_tool_scope' AS scoped,
+       run_artifact->>'self_report_allowed_tool_count' AS tools
+  FROM harness_turn_trace
+ WHERE correlation_id = '<id>';
+```
+
+A scoped turn with zero self-model queries can still complete. Do not cite `grounding_status=grounded` alone as Epic 1 success.
 
 ## Risks / concerns
 

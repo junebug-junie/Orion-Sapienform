@@ -113,6 +113,7 @@ HARNESS_SELF_REPORT_TOOL_DISCIPLINE = """\
 Relational turn about your own capabilities, continuity, behavior, or self-record.
 Before you answer that claim, check self_concept_history and self_sense_eval_log
 via psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool.
+The command is: psql "$ORION_CURIOSITY_PG_DSN" -At -c 'SELECT ...'
 That variable is the orion_readonly role and can only SELECT. If Postgres denies
 a table, say the role cannot read it. Do not invent another reason.
 Dig and episode_memory are not on this door. If the allowed tables do not cover

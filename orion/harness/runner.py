@@ -58,7 +58,7 @@ from orion.harness.reading_receipts import (
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
-from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
+from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW
 from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
 from orion.harness.task_anchor import build_focus_anchor, build_task_anchor, compose_task_anchor
@@ -217,14 +217,75 @@ def is_chat_reply_request(request: Any) -> bool:
     return str(getattr(request, "utterance_origin", None) or "").strip().lower() == "juniper"
 
 
-def is_gh_read_only_request(request: Any) -> bool:
-    """True for a session round-up turn (workflow "session_roundup:<roundup_id>").
+# Hub chat replies are labeled "chat" (turn_workflow_label). None and "" are an
+# older Hub that did not send a label. Anything else is another workflow.
+_SELF_REPORT_CHAT_WORKFLOWS = frozenset({"", "chat"})
 
-    Those turns may not write to GitHub: durable-runs may re-send one (#4127), so a write could
-    land twice, and Hub posts the round-up answer itself (session_roundup_loop._apply).
+
+def is_gh_read_only_request(request: Any) -> bool:
+    """True for a session round-up turn.
+
+    The harness workflow is Hub's source tag ``session_roundup:<roundup_id>``
+    (``_session_roundup_step``). A durable re-send (#4127) uses that same tag.
+    A parallel round is ``session_roundup:session-roundup-<bucket>-rN``. The
+    durable workflow name ``session_roundup.orion_turn`` is the same turn if a
+    caller copies it onto the request. Those turns may not write to GitHub:
+    durable-runs may re-send one (#4127), so a write could land twice, and Hub
+    posts the round-up answer itself (session_roundup_loop._apply).
     """
     workflow = str(getattr(request, "workflow", None) or "").strip()
-    return workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":")
+    if not workflow:
+        return False
+    if workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":"):
+        return True
+    return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
+
+
+def self_report_chat_workflow(request: Any) -> bool:
+    """True when this request is a Hub chat reply, not another workflow.
+
+    ``None`` and ``""`` are an older Hub. ``chat`` is what ``turn_workflow_label``
+    stores for a Juniper turn. ``pr_field_note``, ``orion_day_letter``, consult,
+    and a round-up are not in this set.
+    """
+    raw = getattr(request, "workflow", None)
+    if raw is None:
+        return True
+    return str(raw).strip().lower() in _SELF_REPORT_CHAT_WORKFLOWS
+
+
+def self_report_scope_applies(request: Any) -> bool:
+    """True when this turn's tools should narrow to the self-report door.
+
+    Juniper chat reply, relational stance, the flag, not a round-up, and a
+    chat-shaped workflow. Curiosity, day letter, field notes, consult, retro
+    guests, and round-ups stay on today's tools.
+    """
+    thought = getattr(request, "thought_event", None)
+    if thought is None:
+        return False
+    return (
+        applies_self_report_tool_scope(thought)
+        and is_chat_reply_request(request)
+        and not is_gh_read_only_request(request)
+        and self_report_chat_workflow(request)
+    )
+
+
+def self_report_artifact_fields(request: Any) -> dict[str, Any]:
+    """Keys to stamp on the run artifact when this turn is scoped.
+
+    Empty when the turn is not scoped. The count is the allowlist length the
+    spawn pre-approves, so a later query can see the door by correlation_id.
+    """
+    if not self_report_scope_applies(request):
+        return {}
+    from orion.fcc.self_report_tool_hook import self_report_allowed_tools
+
+    return {
+        "self_report_tool_scope": True,
+        "self_report_allowed_tool_count": len(self_report_allowed_tools()),
+    }
 
 
 def _draft_hash(text: str) -> str:
@@ -693,14 +754,9 @@ class HarnessRunner:
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
                 # Self-report turns spawn with a narrowed tool list. Passed only
                 # when true, so older custom fcc_runner callables keep working.
-                # Scope is the discipline (relational and the flag) plus a
-                # Juniper chat reply that is not a session round-up. Curiosity,
-                # self-inquiry, world pulse, and round-up keep today's tools.
-                **({"self_report_tool_scope": True} if (
-                    applies_self_report_tool_scope(thought)
-                    and is_chat_reply_request(request)
-                    and not is_gh_read_only_request(request)
-                ) else {}),
+                # Scope is a Juniper chat reply, relational, the flag, not a
+                # round-up, and a chat-shaped workflow.
+                **({"self_report_tool_scope": True} if self_report_scope_applies(request) else {}),
                 # Project-step cwd. Passed only when set, so older custom runners keep working.
                 **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,

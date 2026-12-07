@@ -156,6 +156,12 @@ _ALLOWED_PSQL_FLAGS = frozenset({
 _QUERY_FLAGS = frozenset({"-c", "--command"})
 _CONN_LONG = frozenset({"--host", "--port", "--dbname", "--username"})
 _CONN_SHORT = frozenset({"-h", "-H", "-p", "-d", "-U"})
+# Short flags that may be bundled: -At, -XAtq. -c may sit at the end (-Atc).
+_ALLOWED_SHORT_LETTERS = frozenset("XtAq")
+_SQL_LEAD = re.compile(r"(?is)\A(?:select|with)\b")
+_SQL_BLOCKED = re.compile(
+    r"(?i)\b(?:pg_sleep|pg_cancel_backend|pg_terminate_backend|set_config)\b"
+)
 
 
 def _clip_query(raw: str) -> str:
@@ -265,6 +271,113 @@ def _forbidden_conn_flag(token: str) -> bool:
     )
 
 
+def _psql_flag_kind(tok: str) -> str | None:
+    """``query`` takes the next argv as SQL. ``plain`` is a format flag.
+
+    Bundled shorts are allowed only from ``-X -t -A -q``. ``-c`` may be the
+    last letter of that bundle (``-Atc``), because it consumes the next argv.
+    """
+    if tok in _QUERY_FLAGS:
+        return "query"
+    if tok in _ALLOWED_PSQL_FLAGS:
+        return "plain"
+    if len(tok) < 2 or not tok.startswith("-") or tok.startswith("--"):
+        return None
+    letters = tok[1:]
+    if not letters.isalpha():
+        return None
+    if letters[-1] == "c" and all(ch in _ALLOWED_SHORT_LETTERS for ch in letters[:-1]):
+        return "query"
+    if all(ch in _ALLOWED_SHORT_LETTERS for ch in letters):
+        return "plain"
+    return None
+
+
+def _sql_without_literals(text: str) -> str:
+    """Blank out quoted spans so a semicolon inside a string is not a second statement."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"":
+            quote = c
+            i += 1
+            while i < n:
+                if quote == "'" and text[i] == "'" and i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            out.append(" ")
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _sql_is_readonly(query: str) -> bool:
+    """One SELECT or WITH. No second statement. No session-control functions."""
+    text = query.strip()
+    if text.endswith(";"):
+        text = text[:-1].rstrip()
+    if not text or _SQL_LEAD.match(text) is None:
+        return False
+    body = _sql_without_literals(text)
+    if ";" in body or "$$" in body:
+        return False
+    if _SQL_BLOCKED.search(text):
+        return False
+    return True
+
+
+def _backslash_outside_sql(command: str) -> bool:
+    """True when ``\\`` sits outside a quoted ``-c`` / ``--command`` argument.
+
+    ``\\y`` and ``E'\\n'`` inside that SQL string are the query. A backslash
+    anywhere else is a shell escape or a psql meta-command, and refuses.
+    An unclosed quote refuses.
+    """
+    i = 0
+    n = len(command)
+    expect_query = False
+    while i < n:
+        c = command[i]
+        if c.isspace():
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            in_query = expect_query
+            expect_query = False
+            i += 1
+            closed = False
+            while i < n:
+                if command[i] == "\\":
+                    if not in_query:
+                        return True
+                    i += 2 if quote == '"' and i + 1 < n else 1
+                    continue
+                if command[i] == quote:
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return True
+            continue
+        start = i
+        while i < n and not command[i].isspace() and command[i] not in "'\"":
+            if command[i] == "\\":
+                return True
+            i += 1
+        token = command[start:i]
+        expect_query = _psql_flag_kind(token) == "query"
+    return False
+
+
 def _psql_argv_ok(argv: list[str]) -> bool:
     """One psql argv: exact DSN token, one or more ``-c`` queries, read-only flags."""
     if not argv or not _PSQL_RE.fullmatch(argv[0]):
@@ -282,18 +395,19 @@ def _psql_argv_ok(argv: list[str]) -> bool:
             saw_dsn = True
             i += 1
             continue
-        if tok in _QUERY_FLAGS:
+        kind = _psql_flag_kind(tok)
+        if kind == "query":
             if i + 1 >= len(argv):
                 return False
             query = argv[i + 1]
             if not query.strip() or query.startswith("-") or query == _EXACT_DSN_TOKEN:
                 return False
-            if "\\" in query or "`" in query or "$(" in query or "${" in query:
+            if "`" in query or "$(" in query or "${" in query or not _sql_is_readonly(query):
                 return False
             saw_query = True
             i += 2
             continue
-        if tok in _ALLOWED_PSQL_FLAGS:
+        if kind == "plain":
             i += 1
             continue
         return False
@@ -309,12 +423,17 @@ def self_model_bash_only(command: Any) -> bool:
     against exactly ``$ORION_CURIOSITY_PG_DSN`` (bare, or single- or
     double-quoted — the shell lex strips the quotes).
 
-    Refused anywhere in the raw text: a backtick, ``$(``, ``${``, a
-    backslash (psql ``\\!`` and the other meta-commands), or a longer env
-    name that merely contains the DSN token. Refused outside quotes: ``>``,
-    ``>>``, ``<``, and ``|``. Also refused: ``-h`` ``-H`` ``-p`` ``-d``
-    ``-U`` and ``--host`` ``--port`` ``--dbname`` ``--username``, attached
-    or with ``=``. Unbalanced quotes refuse.
+    Refused anywhere in the raw text: a backtick, ``$(``, ``${``, or a
+    longer env name that merely contains the DSN token. A backslash is
+    refused outside the quoted ``-c`` / ``--command`` SQL. Inside that SQL,
+    ``\\y`` and ``E'\\n'`` are allowed. The SQL, after trim, must start with
+    SELECT or WITH. A second statement (a ``;`` that is not only trailing)
+    is refused, as are ``pg_sleep``, ``pg_cancel_backend``,
+    ``pg_terminate_backend``, and ``set_config``. Refused outside quotes:
+    ``>``, ``>>``, ``<``, and ``|``. Also refused: ``-h`` ``-H`` ``-p``
+    ``-d`` ``-U`` and ``--host`` ``--port`` ``--dbname`` ``--username``,
+    attached or with ``=``. Bundled shorts are allowed only from
+    ``-X -t -A -q``, including ``-At`` and ``-Atc``. Unbalanced quotes refuse.
     """
     if not isinstance(command, str) or not command.strip():
         return False
@@ -322,7 +441,7 @@ def self_model_bash_only(command: Any) -> bool:
         "`" in command
         or "$(" in command
         or "${" in command
-        or "\\" in command
+        or _backslash_outside_sql(command)
         or _LONGER_DSN_RE.search(command) is not None
         or _EXACT_DSN_RE.search(command) is None
         or _unquoted_shell_metachar(command)

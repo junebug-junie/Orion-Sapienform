@@ -399,39 +399,71 @@ def test_gaps_diff_names_opened_closed_and_changed_and_unchanged_does_not_relist
     assert any("+6 more in the full result file" in ln for ln in fat_lines)  # 10 - 4, not 10 - 12
 
 
-def test_gaps_snapshot_dedupes_duplicate_ids_and_count_matches():
-    """capacities can emit gap:s2-inside-organ once per matchmaker; dict collapse must match count_now."""
-    a = rm.GapSnapV1(gap_id="gap:s2-inside-organ", job="S2", text="gpu-pool coordinates from inside organ cortex")
-    b = rm.GapSnapV1(gap_id="gap:s2-inside-organ", job="S2", text="lane-door coordinates from inside organ cortex")
+def test_gaps_snapshot_keeps_per_matchmaker_s2_inside_organ_ids():
+    """capacities emits gap:s2-inside-organ:<bare> once per matchmaker — two facts, two rows."""
+    a = rm.GapSnapV1(gap_id="gap:s2-inside-organ:gpu-pool", job="S2",
+                     text="gpu-pool coordinates from inside organ cortex (4 parts): jobs do not follow organ lines")
+    b = rm.GapSnapV1(gap_id="gap:s2-inside-organ:lane-door", job="S2",
+                     text="lane-door coordinates from inside organ cortex (3 parts): jobs do not follow organ lines")
     c = rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="no running part sets policy")
     snap = rm.snapshot_gaps([a, b, c], "2026-12-06")
-    assert [g.gap_id for g in snap.gaps] == ["gap:s2-inside-organ", "gap:s5-unread"]
-    assert snap.gaps[0].text == b.text  # last wins
+    assert [g.gap_id for g in snap.gaps] == [
+        "gap:s2-inside-organ:gpu-pool", "gap:s2-inside-organ:lane-door", "gap:s5-unread"]
     d = rm.gaps_diff(snap, [a, b, c])
-    assert d.count_now == 2 and d.added == d.removed == d.changed == []
+    assert d.count_now == 3 and d.added == d.removed == d.changed == []
+    # one matchmaker leaves: that id closes; the other stays (not a wording collapse)
+    swapped = rm.gaps_diff(snap, [a, c,
+                                  rm.GapSnapV1(gap_id="gap:s2-inside-organ:new-mm", job="S2",
+                                               text="new-mm coordinates from inside organ cortex (2 parts): x")])
+    assert [x.split()[0] for x in swapped.removed] == ["gap:s2-inside-organ:lane-door"]
+    assert [x.split()[0] for x in swapped.added] == ["gap:s2-inside-organ:new-mm"]
 
 
-def test_gaps_diff_ignores_digit_only_churn_and_flags_print_cut():
+def test_gaps_diff_ignores_digit_only_churn_on_census_gaps_only_and_flags_print_cut():
     old = rm.snapshot_gaps([rm.GapSnapV1(gap_id="gap:s3-unseen", job="S3",
                                         text="I cannot see my own control: 11 live services show no bus traffic")],
                            "2026-12-01")
     digit = rm.gaps_diff(old, [rm.GapSnapV1(gap_id="gap:s3-unseen", job="S3",
                                            text="I cannot see my own control: 16 live services show no bus traffic")])
-    assert digit.changed == []  # census count moved; same claim
+    assert digit.changed == []  # silent-census count moved; same claim
+    # claim-counts must still register as changed (s2 organ size, s3* candidates, algedonic broadcasts)
+    for gap_id, was, now in (
+        ("gap:s2-inside-organ:gpu-pool",
+         "gpu-pool coordinates from inside organ cortex (3 parts): jobs do not follow organ lines",
+         "gpu-pool coordinates from inside organ cortex (9 parts): jobs do not follow organ lines"),
+        ("gap:s3star-unconfirmed",
+         "no confirmed audit: 2 part(s) listen to the whole body, none is shown to sample work and report back",
+         "no confirmed audit: 5 part(s) listen to the whole body, none is shown to sample work and report back"),
+        ("gap:algedonic-none",
+         "no part is shown to be my pain/pleasure line: 1 Redis keys reach many parts past the bus, and which one carries pain is a claim",
+         "no part is shown to be my pain/pleasure line: 4 Redis keys reach many parts past the bus, and which one carries pain is a claim"),
+    ):
+        o = rm.snapshot_gaps([rm.GapSnapV1(gap_id=gap_id, job="S2", text=was)], "2026-12-01")
+        ch = rm.gaps_diff(o, [rm.GapSnapV1(gap_id=gap_id, job="S2", text=now)])
+        assert ch.changed and gap_id in ch.changed[0], gap_id
     long_a = "word " * 40 + "ALPHA_UNIQUE_TAIL"
     long_b = "word " * 40 + "BETA_UNIQUE_TAIL"
     old2 = rm.snapshot_gaps([rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text=long_a)], "2026-12-01")
     cut = rm.gaps_diff(old2, [rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text=long_b)])
     assert cut.changed == ["gap:s5-unread: wording shifted past the print cut (see full result)"]
+    # changed-line cut tracks GAP_TEXT_SHOWN (half), not a hard-coded 60
+    assert len(rm._gap_half_cut("x" * 200)) == max(20, rm.GAP_TEXT_SHOWN // 2)
 
 
-def test_gaps_lines_warns_when_live_parts_shrank():
+def test_gaps_lines_warns_when_live_parts_or_wires_shrank_and_names_baseline_age():
     d = rm.GapsDiffV1(since_episode="2026-12-01", since_atlas="2026-12-01T03:00:00+00:00", count_now=1,
                       live_parts_then=200, live_parts_now=50,
+                      wires_read_then=True, wires_read_now=False,
+                      broadcast_keys_then=4, broadcast_keys_now=1,
                       removed=["gap:s2-none (S2): no part keeps the workers from fighting"])
-    lines = "\n".join(rm.gaps_lines(d))
+    lines = "\n".join(rm.gaps_lines(d, now=datetime(2026, 12, 6, 3, tzinfo=timezone.utc)))
     assert "live_parts then 200 now 50" in lines and "thinner atlas read" in lines
-    assert "atlas then 2026-12-01T03:00Z" in lines
+    assert "wires.read then True now False" in lines
+    assert "broadcast_keys then 4 now 1" in lines
+    assert "atlas then 2026-12-01T03:00Z" in lines and "baseline 5 days old" in lines
+    same = rm.GapsDiffV1(since_episode="2026-12-05", since_atlas="2026-12-05T12:00:00+00:00", count_now=2)
+    unchanged = "\n".join(rm.gaps_lines(same, now=datetime(2026, 12, 6, tzinfo=timezone.utc)))
+    assert "unchanged" in unchanged and "dig result file" in unchanged and "baseline <1 day old" in unchanged
 
 
 def test_since_window_starts_at_the_last_episode_or_seven_days():

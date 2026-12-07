@@ -700,7 +700,9 @@ def read_capacities(atlas: BodyAtlasV1, *, second_set: bool = True,
     for r in s2:
         o = organ_of.get(r.part_id)
         if o is not None and len(o.members) > 1:
-            gaps.append(GapV1(gap_id="gap:s2-inside-organ", job="S2", text=(
+            # One id per matchmaker: two matchmakers in two organs are two facts (not one
+            # last-wins collapse). Reminiscence gap-diff keys by gap_id.
+            gaps.append(GapV1(gap_id=f"gap:s2-inside-organ:{_bare(r.part_id)}", job="S2", text=(
                 f"{_bare(r.part_id)} coordinates from inside organ {o.name or o.organ_id} ({len(o.members)} parts): "
                 "jobs do not follow organ lines")))
 

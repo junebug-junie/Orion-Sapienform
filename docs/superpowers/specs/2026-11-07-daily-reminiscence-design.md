@@ -125,6 +125,14 @@ body snapshot). The since block prints what opened, closed, or changed wording s
 an unchanged list prints `gaps since <day>: unchanged (N still open; do not re-list them)` and never
 re-dumps the full text. The overnight hop prompt follows that material.
 
+Gap rows key by `gap_id`. Capacities emits each id at most once; the only multi-row family is
+`gap:s2-inside-organ:<bare>` (one id per matchmaker inside a multi-part organ). Digit-only text
+churn is ignored only for `gap:s3-unseen` (silent-service census count); other counts are the claim.
+The snapshot also stores `live_parts`, `wires_read`, and `broadcast_keys` so a thinner read can be
+named next to a "closed" line. The printed header names how many days old the baseline atlas clock
+is. There is no `gap:` ref kind: on an unchanged night cite the dig result file (or another live
+`[now]` / `[pr_text]` ref); dig-file recheck is existence only.
+
 - **Cross-read:** every `dig reminisce` read prints the hops already written that day. A hop is
   revised with `reminisce rewrite <hop> ...`. The old line stays, and the new one names it in
   `supersedes` (the field-notes rule).
@@ -149,8 +157,10 @@ body diff starts with the next episode". If the body cannot be read at write tim
 saved and the receipt says the snapshot was skipped (the next hop that day tries again).
 
 **The gap snapshot** is smaller still: the same first-hop write also appends one line to
-`self/reminiscence_gaps.jsonl` (`gap_id` → job and text from code's gap list). With no earlier gap
-snapshot the since block says so and points at `dig capacities gaps` for that night only.
+`self/reminiscence_gaps.jsonl` (`gap_id` → job and text from code's gap list, plus `live_parts` /
+`wires_read` / `broadcast_keys` / `rules_version`). With no earlier gap snapshot the since block says
+so and points at `dig capacities gaps` for that night only. An UNREAD live body skips the diff and
+names the age of the last gap snapshot it would have compared against.
 
 ### 3. The ledger: `$ORION_DIG_HOME/self/reminiscence.jsonl`
 

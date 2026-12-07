@@ -84,7 +84,11 @@ BODY_FILE = "reminiscence_body.jsonl"
 GAPS_FILE = "reminiscence_gaps.jsonl"
 LOCK_FILE = ".reminiscence.lock"
 LOCK_WAIT_S = 180  # a write builds the live atlas and may ask GitHub; a stuck one must not block forever
-GAP_TEXT_SHOWN = 120  # one gap line in the since-block printout
+GAP_TEXT_SHOWN = 120  # one gap line in the since-block printout (added/removed and each "was"/"now" half)
+# Digit runs masked only for these ids: the number is a census/silent-service tally that churns
+# nightly without the claim changing. Other gaps (s2-inside-organ part count, s3* candidate count,
+# algedonic broadcast count) treat the number as the claim itself.
+_DIGIT_NOISE_GAP_IDS = frozenset({"gap:s3-unseen"})
 
 
 class ReminiscenceError(ValueError):
@@ -180,9 +184,10 @@ class GapSnapV1(BaseModel):
 class GapsSnapshotV1(BaseModel):
     """The code-written capacities gaps as they were at an episode's first hop.
 
-    ``gaps`` is unique by ``gap_id`` (last text wins): a live reading can emit the same id twice
-    (e.g. ``gap:s2-inside-organ`` once per matchmaker inside a multi-part organ). ``live_parts`` and
-    ``rules_version`` let a later diff tell "gap left the list" from "the atlas read got smaller".
+    ``gaps`` is unique by ``gap_id`` (last text wins as a safety net). Capacities emits each id at
+    most once today: the only former repeater was ``gap:s2-inside-organ``, now one id per matchmaker
+    (``gap:s2-inside-organ:<bare>``). ``live_parts``, ``wires_read``, ``broadcast_keys``, and
+    ``rules_version`` let a later diff tell "gap left the list" from "the read got thinner".
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -192,6 +197,8 @@ class GapsSnapshotV1(BaseModel):
     taken_at: str
     atlas_as_of: str = ""
     live_parts: int | None = None
+    wires_read: bool | None = None  # CapacityReadingV1.wires.read (False when the atlas is bus-only)
+    broadcast_keys: int | None = None  # len(wires.broadcast) when wires_read else 0
     rules_version: str = ""
     gaps: list[GapSnapV1] = Field(default_factory=list)
 
@@ -211,6 +218,10 @@ class GapsDiffV1(BaseModel):
     count_now: int = 0
     live_parts_then: int | None = None
     live_parts_now: int | None = None
+    wires_read_then: bool | None = None
+    wires_read_now: bool | None = None
+    broadcast_keys_then: int | None = None
+    broadcast_keys_now: int | None = None
     added: list[str] = Field(default_factory=list)  # "gap_id (job): text"
     removed: list[str] = Field(default_factory=list)
     changed: list[str] = Field(default_factory=list)  # "gap_id: was …; now …"
@@ -810,14 +821,17 @@ def _gap_line(g: GapSnapV1) -> str:
     return f"{g.gap_id} ({g.job}): {text}"
 
 
-def _gap_stable_text(text: str) -> str:
-    """Compare form: collapse whitespace and replace digit runs so census counts / silent-service
-    tallies do not register as a nightly 'changed' when the gap is the same claim."""
-    return re.sub(r"\d+", "#", " ".join(text.split()))
+def _gap_stable_text(text: str, gap_id: str = "") -> str:
+    """Compare form: collapse whitespace; for silent-census gaps only, replace digit runs so a
+    tally move is not a nightly 'changed'. Other gaps keep their numbers (the count is the claim)."""
+    collapsed = " ".join(text.split())
+    if gap_id in _DIGIT_NOISE_GAP_IDS:
+        return re.sub(r"\d+", "#", collapsed)
+    return collapsed
 
 
 def _dedupe_gaps(gaps) -> list[GapSnapV1]:
-    """One row per ``gap_id`` (last text wins). A live reading can emit the same id more than once."""
+    """One row per ``gap_id`` (last text wins). Safety net only — capacities emits unique ids now."""
     by: dict[str, GapSnapV1] = {}
     for g in gaps:
         by[g.gap_id] = GapSnapV1(gap_id=g.gap_id, job=str(g.job), text=g.text)
@@ -825,22 +839,34 @@ def _dedupe_gaps(gaps) -> list[GapSnapV1]:
 
 
 def snapshot_gaps(gaps, episode: str, *, atlas_as_of: str = "", live_parts: int | None = None,
+                  wires_read: bool | None = None, broadcast_keys: int | None = None,
                   rules_version: str = "") -> GapsSnapshotV1:
     """Freeze the live code-written gap list. ``gaps`` is any iterable of objects with
     ``gap_id`` / ``job`` / ``text`` (``GapV1`` or ``GapSnapV1``). Duplicate ids collapse to one row."""
     items = _dedupe_gaps(gaps)
     return GapsSnapshotV1(episode=episode, taken_at=_now(), atlas_as_of=atlas_as_of or "",
-                          live_parts=live_parts, rules_version=rules_version or "", gaps=items)
+                          live_parts=live_parts, wires_read=wires_read,
+                          broadcast_keys=broadcast_keys, rules_version=rules_version or "",
+                          gaps=items)
 
 
-def gaps_diff(old: GapsSnapshotV1, gaps, *, live_parts_now: int | None = None) -> GapsDiffV1:
+def _gap_half_cut(text: str) -> str:
+    """Half of GAP_TEXT_SHOWN so a 'was …; now …' line stays near one full gap line."""
+    half = max(20, GAP_TEXT_SHOWN // 2)
+    return text if len(text) <= half else text[: half - 3] + "..."
+
+
+def gaps_diff(old: GapsSnapshotV1, gaps, *, live_parts_now: int | None = None,
+              wires_read_now: bool | None = None,
+              broadcast_keys_now: int | None = None) -> GapsDiffV1:
     """Live gaps against an earlier snapshot. An unchanged list returns empty added/removed/changed
     (callers must not dump the full list again — that was the nightly ``where_im_going`` repeat).
 
-    Text compare uses ``_gap_stable_text`` so digit-only churn is not a 'changed'. ``count_now`` is
+    Text compare uses ``_gap_stable_text`` (digit noise only for silent-census ids). ``count_now`` is
     the unique-id count after dedupe.
     """
-    new = snapshot_gaps(gaps, "now", atlas_as_of="", live_parts=live_parts_now)
+    new = snapshot_gaps(gaps, "now", atlas_as_of="", live_parts=live_parts_now,
+                        wires_read=wires_read_now, broadcast_keys=broadcast_keys_now)
     old_by = {g.gap_id: g for g in _dedupe_gaps(old.gaps)}
     new_by = {g.gap_id: g for g in new.gaps}
     added = [_gap_line(new_by[i]) for i in sorted(set(new_by) - set(old_by))]
@@ -848,32 +874,58 @@ def gaps_diff(old: GapsSnapshotV1, gaps, *, live_parts_now: int | None = None) -
     changed = []
     for i in sorted(set(old_by) & set(new_by)):
         a, b = old_by[i], new_by[i]
-        if a.job != b.job or _gap_stable_text(a.text) != _gap_stable_text(b.text):
+        if a.job != b.job or _gap_stable_text(a.text, i) != _gap_stable_text(b.text, i):
             was = " ".join(a.text.split())
             now = " ".join(b.text.split())
-            was_cut = was if len(was) <= 60 else was[:57] + "..."
-            now_cut = now if len(now) <= 60 else now[:57] + "..."
+            was_cut, now_cut = _gap_half_cut(was), _gap_half_cut(now)
             if was_cut == now_cut and was != now:
                 changed.append(f"{i}: wording shifted past the print cut (see full result)")
             else:
                 changed.append(f"{i}: was {was_cut}; now {now_cut}")
     return GapsDiffV1(since_episode=old.episode, since_atlas=old.atlas_as_of, count_now=len(new.gaps),
                       live_parts_then=old.live_parts, live_parts_now=new.live_parts,
+                      wires_read_then=old.wires_read, wires_read_now=new.wires_read,
+                      broadcast_keys_then=old.broadcast_keys, broadcast_keys_now=new.broadcast_keys,
                       added=added, removed=removed, changed=changed)
 
 
-def gaps_lines(d: GapsDiffV1) -> list[str]:
+def _baseline_age_phrase(since_atlas: str, *, now: datetime | None = None) -> str:
+    """How old the baseline atlas clock is, for the printed gap header / UNREAD note."""
+    if not since_atlas:
+        return ""
+    try:
+        then = utc(since_atlas)
+    except ValueError:
+        return ""
+    days = max(0, ((now or datetime.now(timezone.utc)) - then).days)
+    if days == 0:
+        return "baseline <1 day old"
+    return f"baseline {days} day{'s' if days != 1 else ''} old"
+
+
+def gaps_lines(d: GapsDiffV1, *, now: datetime | None = None) -> list[str]:
     atlas = f", atlas then {(d.since_atlas or '')[:16]}Z" if d.since_atlas else ""
+    age = _baseline_age_phrase(d.since_atlas, now=now)
+    age_bit = f"; {age}" if age else ""
     if not d.added and not d.removed and not d.changed:
-        return [f"  gaps since {d.since_episode}{atlas}: unchanged ({d.count_now} still open; do not "
-                "re-list them — say what that sameness means against the week you are visiting)"]
-    lines = [f"  gaps since {d.since_episode}{atlas}: +{len(d.added)} opened, -{len(d.removed)} closed "
+        return [f"  gaps since {d.since_episode}{atlas}{age_bit}: unchanged ({d.count_now} still open; do not "
+                "re-list them — say what that sameness means against the week you are visiting; cite the "
+                "dig result file under [now] or [pr_text], not a gap: ref)"]
+    lines = [f"  gaps since {d.since_episode}{atlas}{age_bit}: +{len(d.added)} opened, -{len(d.removed)} closed "
              f"(left the code-written list — confirm cover, job filled, or thinner read; not proof "
              f"the job is done), {len(d.changed)} changed wording ({d.count_now} open now)"]
     if (d.live_parts_then is not None and d.live_parts_now is not None
             and d.live_parts_now < d.live_parts_then):
         lines.append(f"    note: live_parts then {d.live_parts_then} now {d.live_parts_now} — a "
                      "'closed' gap may be a thinner atlas read, not progress")
+    if (d.wires_read_then is not None and d.wires_read_now is not None
+            and d.wires_read_then != d.wires_read_now):
+        lines.append(f"    note: wires.read then {d.wires_read_then} now {d.wires_read_now} — gap "
+                     "opens/closes may be a thinner wire/flow read, not progress")
+    if (d.broadcast_keys_then is not None and d.broadcast_keys_now is not None
+            and d.broadcast_keys_now < d.broadcast_keys_then):
+        lines.append(f"    note: broadcast_keys then {d.broadcast_keys_then} now {d.broadcast_keys_now} — "
+                     "an algedonic flip may be a thinner flow read")
     for row in d.added[:4]:
         lines.append(f"    opened: {row[:300]}")
     for row in d.removed[:4]:

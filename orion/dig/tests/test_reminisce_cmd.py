@@ -188,6 +188,28 @@ def test_an_unreadable_body_still_reads_and_says_unread(past, capsys, monkeypatc
     assert code == 0 and "body/gap snapshots skipped (live body UNREAD: FalkorDB down)" in out, err
 
 
+def test_a_typeerror_from_live_body_becomes_unread_not_a_hop_crash(past, capsys, monkeypatch):
+    """Orion Q8 round 2: build.py TypeError on unmatched must not take the hop down."""
+    def boom():
+        raise TypeError("'<' not supported between instances of 'str' and 'NoneType'")
+    monkeypatch.setattr(dig, "_live_atlas", boom)
+    code, out, err = run(capsys, "reminisce")
+    assert code == 0, err
+    assert "UNREAD" in out and "TypeError" in out
+    assert "cannot diff gaps" in out
+
+
+def test_unread_gaps_note_names_baseline_age_when_a_prior_snapshot_exists(past, capsys, monkeypatch):
+    reading, _, _ = dig._capacity_reading()
+    rm.append(dig.reminiscence_gaps_path(),
+              rm.snapshot_gaps(reading.gaps, "2026-01-01", atlas_as_of="2026-01-01T03:00:00+00:00",
+                               live_parts=reading.live_parts, wires_read=True, broadcast_keys=2))
+    monkeypatch.setattr(dig, "_live_atlas", lambda: (_ for _ in ()).throw(dig.DigError("FalkorDB down")))
+    _, out, _ = run(capsys, "reminisce")
+    assert "cannot diff gaps" in out and "skipped against" in out
+    assert "baseline" in out or "last gap snapshot episode 2026-01-01" in out
+
+
 def test_a_github_outage_reads_unread_not_as_no_such_pr(monkeypatch):
     """Review 2026-11-07: any gh error with "could not resolve" (e.g. a DNS failure) read as "not merged"."""
     import types

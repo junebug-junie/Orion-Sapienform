@@ -624,7 +624,8 @@ def test_settings_ship_on_with_the_spec_defaults(monkeypatch):
     assert s.reverie_max_per_day == 8 and s.reverie_focus_max_per_day == 3
     assert s.reverie_far_memory_band_ranks == (5, 25) and s.reverie_thread_lapse_days == 14
     assert s.reverie_waiting_backlog_max == 3
-    assert s.reverie_rehearse_enabled and s.reverie_body_change_enabled and s.reverie_contradiction_enabled
+    # body_change stays off until the thought container has git + sandbox bind.
+    assert s.reverie_rehearse_enabled and not s.reverie_body_change_enabled and s.reverie_contradiction_enabled
     assert s.reverie_sandbox_repo == "/mnt/orion-fcc/repo"
 
 
@@ -717,15 +718,25 @@ def test_contradiction_seed_needs_definition_and_track_record():
     assert s.contradiction_seeds(definition, "", spent_refs=set()) == []
     assert s.contradiction_seeds(None, track, spent_refs=set()) == []
     assert s.contradiction_seeds(definition, track, spent_refs={"self_definition:e1"}) == []
+    # Same words in both voices -> restatement, not a contradiction.
+    same = "I am careful and I keep my promises to Juniper every day."
+    assert s.contradiction_seeds(
+        {"entry_id": "e2", "version": 2, "content": same}, same, spent_refs=set()
+    ) == []
 
 
 def test_self_question_id_and_routed_words_for_patch2():
     from orion.reverie.questions import routed_words, SEED_WORDS
     from orion.schemas.reverie import ReverieQuestionV1, SELF_QUESTION_SEED_KINDS, FOCUS_SEED_KINDS
 
+    from orion.schemas.reverie import REVERIE_SEED_KINDS
+
     assert "rehearse" in SEED_WORDS and "body_change" in SEED_WORDS and "contradiction" in SEED_WORDS
     assert routed_words({"routed_to": "self_question:anatomy.reverie.body_change.x"}) == "sent to self-inquiry"
     assert "body_change" in SELF_QUESTION_SEED_KINDS and "rehearse" in FOCUS_SEED_KINDS
+    # Partition: every seed kind is in exactly one of the two route sets (FOCUS_SEED_KINDS is live).
+    assert FOCUS_SEED_KINDS.isdisjoint(SELF_QUESTION_SEED_KINDS)
+    assert FOCUS_SEED_KINDS | SELF_QUESTION_SEED_KINDS == frozenset(REVERIE_SEED_KINDS)
     q = ReverieQuestionV1(
         question_id="q1", thread_id="t", thread_key="body_change:abc", seed_kind="body_change",
         question="Did this change what I attend to?", refs=["commit:abcdef1234567890"],

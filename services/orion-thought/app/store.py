@@ -1566,9 +1566,12 @@ def load_body_change_commits(repo: str, *, days: int = 3) -> list[Any]:
     from .reverie_seeds import filter_body_commits_by_author_lookback, parse_body_change_git_log
 
     try:
+        # Cap scales with the lookback: live sandbox can exceed 100 non-merge orion/services
+        # commits per day, so a fixed -n 200 covers barely more than one busy day.
+        log_n = max(200, int(days) * 120)
         out = subprocess.run(
             [
-                "git", "-C", repo, "log", "--no-merges", "-n", "200",
+                "git", "-C", repo, "log", "--no-merges", "-n", str(log_n),
                 "--format=COMMIT %H%nDATE %ad%nSUBJ %s", "--date=short", "--name-only",
                 "--", "orion", "services",
             ],

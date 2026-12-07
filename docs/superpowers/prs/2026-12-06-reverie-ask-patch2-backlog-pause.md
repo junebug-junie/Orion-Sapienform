@@ -26,7 +26,7 @@ Patch 1+3 live: quiet gate, three world seeds → focus, waiting queue, dig outc
 - `services/orion-thought/app/reverie_seeds.py`: backlog gate input; three Patch 2 pure seed builders; git log parser
 - `services/orion-thought/app/reverie.py`: readers, self-question route, waiting_count into gate
 - `services/orion-thought/app/store.py`: waiting_count on gate rows; loaders; mint helper; body git reader
-- `services/orion-thought/app/settings.py` + `.env_example`: backlog + Patch 2 flags (ship ON)
+- `services/orion-thought/app/settings.py` + `.env_example`: backlog + Patch 2 flags (body_change ships OFF until compose has git + sandbox bind)
 - `orion/reverie/questions.py`: seed/route words for day letter / Hub
 - `services/orion-thought/tests/test_reverie_questions.py`: gate + seed + parse tests
 - `docs/superpowers/specs/2026-11-18-reverie-questions-design.md`: status / next patch
@@ -80,6 +80,15 @@ No deploy from this PR.
 - Finding: no poll-level tests for backlog pause or self-question routing.
   - Fix: `test_waiting_backlog_pauses_mint_with_no_model_call`, `test_body_change_poll_routes_to_self_question_not_focus`
   - Evidence: both in `test_reverie_questions.py`; 98 passed
+- Finding (Orion round 1): live thought container has no `git` and no `/mnt/orion-fcc/repo` bind, so body_change would warn forever.
+  - Fix: default `ORION_REVERIE_BODY_CHANGE_ENABLED=false` until a compose follow-up lands.
+  - Evidence: `docker inspect orion-athena-thought` (one bind only); settings/env default + test assert
+- Finding (Orion round 1): `-n 200` under-covers a 3-day author lookback under busy sandbox churn.
+  - Fix: `log_n = max(200, days * 120)` in `load_body_change_commits`.
+- Finding (Orion round 1): contradiction seed did not require the two texts to differ.
+  - Fix: skip when `is_near_duplicate(definition, track)`.
+- Finding (Orion round 1): `FOCUS_SEED_KINDS` had no runtime consumer.
+  - Fix: route via positive FOCUS set (unknown kinds refuse); partition assert in tests.
 
 ## Restart required
 
@@ -97,8 +106,8 @@ scripts/safe_docker_build.sh orion-thought up
 - Severity: low
 - Concern: body_change can see many sandbox commits/day; picker takes one least-recent kind’s first unspent SHA.
 - Mitigation: spent_refs + 14-day lapse; optional lookback days already 3.
-- Issues opened: none this close-out (cite gaps #4089/#4115 already open; inquiry ledger #3442 separate epic).
-- Issues left open for Juniper: #3984 (acceptance verdict).
+- Issues opened: see Orion round-1 reply (compose bind, pool growth, anatomy share intent, verify-live).
+- Issues left open for Juniper: #3984 (acceptance verdict) plus any `needs-juniper` tickets from Orion round 1.
 - Issues closed: none (do not close #3984).
 
 ## PR link

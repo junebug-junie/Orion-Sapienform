@@ -63,6 +63,7 @@ from orion.schemas.reverie import (
     MAX_REVERIE_NONE_REASON_CHARS,
     MAX_REVERIE_QUESTION_CHARS,
     MAX_REVERIE_WHY_CHARS,
+    FOCUS_SEED_KINDS,
     SELF_QUESTION_SEED_KINDS,
     ReverieQuestionV1,
     ReverieSeedV1,
@@ -886,10 +887,11 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         offer_status: str | None = None
         if question.seed_kind in SELF_QUESTION_SEED_KINDS:
             # Patch 2: body_change / contradiction go to the self-question pool, not the focus slot.
+            # Pool mints skip ORION_REVERIE_FOCUS_MAX_PER_DAY; the only mint bound is MAX_PER_DAY.
             routed_to, note = await route_to_self_question(question)
             if routed_to.startswith("self_question:"):
                 offer_status = OFFER_SENT
-        else:
+        elif question.seed_kind in FOCUS_SEED_KINDS:
             cap = int(settings.reverie_focus_max_per_day)
             try:
                 routed = await deps.focus_routes_24h()
@@ -906,6 +908,8 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
                 elif deps.threads_enabled and is_slot_full_refusal(note):
                     # Turned away only because the slot is full: it waits and is offered again (Patch 3).
                     offer_status, note = OFFER_WAITING, waiting_note(gate_now)
+        else:
+            routed_to, note = "none", f"unknown seed_kind={question.seed_kind!r} (not in FOCUS/SELF sets)"
         await deps.update_route(question_id, routed_to, note, offer_status)
         question = question.model_copy(update={"routed_to": routed_to, "route_note": note})
     await deps.record_use(cue, question)

@@ -610,6 +610,9 @@ def contradiction_seeds(
     track = " ".join(str(track_record_text or "").split())
     if not entry_id or not content or not track:
         return []
+    # Two voices that say the same thing are a restatement, not a contradiction.
+    if is_near_duplicate(content, track):
+        return []
     ref = f"self_definition:{entry_id}"
     if ref in spent_refs:
         return []

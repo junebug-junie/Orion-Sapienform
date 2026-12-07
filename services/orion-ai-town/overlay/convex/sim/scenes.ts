@@ -15,8 +15,7 @@ import {
   type State,
   SimError,
   breezeFallback,
-  choosePurpose,
-  legalResults,
+  freezeSceneIntent,
   resolveScene,
   validateLiveResults,
   validateScene,
@@ -38,9 +37,14 @@ function parseJsonScene(text: string): unknown {
   return JSON.parse(trimmed.slice(start, end + 1));
 }
 
-// Count scene-hook failures that fall back to per-line chat so a broken
-// index/query cannot masquerade as a healthy town. Rows are queryable via
-// simScenes status=abandoned + error prefix "hook_fallback:".
+const TERMINAL_SCENE = new Set(['resolved', 'stale', 'abandoned']);
+
+// Count scene-hook failures (NPC writer or live picker) that fall back so a
+// broken index/query cannot masquerade as a healthy town.
+// Census for #4572: count rows whose error starts with "hook_fallback:"
+// (one row per conversationId attempt; live failures use reason prefix
+// "live_picker:"). Prefer status=abandoned; terminal rows keep status and
+// only gain the error marker.
 export const recordHookFallback = internalMutation({
   args: {
     conversationId: v.string(),
@@ -53,7 +57,9 @@ export const recordHookFallback = internalMutation({
     const reason = `hook_fallback: ${args.reason}`.slice(0, 500);
     const existing = await sceneRow(ctx, worldId, args.conversationId);
     if (existing) {
-      await ctx.db.patch(existing._id, { error: reason });
+      const patch: Record<string, unknown> = { error: reason };
+      if (!TERMINAL_SCENE.has(existing.status)) patch.status = 'abandoned';
+      await ctx.db.patch(existing._id, patch);
       return { counted: true, reused: true };
     }
     await ctx.db.insert('simScenes', {
@@ -101,23 +107,22 @@ export const begin = internalMutation({
     const existing = await sceneRow(ctx, worldId, args.conversationId);
     if (existing) return existing;
     const doc = await ensureState(ctx, worldId);
-    const choice = choosePurpose(doc.state as State, args.participants);
-    const legal = legalResults(choice.state, args.participants, choice.purpose);
-    // Persist the RNG draw from choosePurpose.
-    await saveState(ctx, doc._id, choice.state);
+    const intent = freezeSceneIntent(doc.state as State, args.participants);
+    // Persist the RNG draw from choosePurpose (inside freezeSceneIntent).
+    await saveState(ctx, doc._id, intent.state);
     const id = await ctx.db.insert('simScenes', {
       worldId,
       conversationId: args.conversationId,
       status: 'pending',
-      purpose: choice.purpose,
+      purpose: intent.purpose,
       participants: args.participants,
-      legal,
-      snapshotVersion: choice.state.version,
-      snapshot: choice.state,
+      legal: intent.legal,
+      snapshotVersion: intent.state.version,
+      snapshot: intent.state,
       scene: null,
       posted: 0,
       live: !!args.live,
-      error: null,
+      error: intent.remappedToBreeze ? 'remapped: empty legal -> breeze' : null,
     });
     return await ctx.db.get(id);
   },
@@ -173,17 +178,31 @@ export async function applyPosted(
   return await commitScene(ctx, args.worldId, row);
 }
 
-// Conversation ended before every line posted: keep the row for census, no effects.
+// Close a meeting that will never finish: incomplete ready rows, or orphans
+// left pending/generating when the next NPC turn bails. Terminal statuses stay.
 export const abandonIncomplete = internalMutation({
   args: { worldId: v.id('worlds'), conversationId: v.string() },
   handler: async (ctx, args) => {
     const row = await sceneRow(ctx, args.worldId, args.conversationId);
-    if (!row || row.status !== 'ready') return { status: row?.status ?? 'missing' };
+    if (!row) return { status: 'missing' };
+    if (TERMINAL_SCENE.has(row.status) || row.status === 'rejected') {
+      return { status: row.status };
+    }
+    if (row.status === 'pending' || row.status === 'generating') {
+      await ctx.db.patch(row._id, {
+        status: 'abandoned',
+        error: `orphan: left ${row.status}`,
+      });
+      return { status: 'abandoned', from: row.status };
+    }
+    if (row.status !== 'ready') return { status: row.status };
     const total = row.scene?.lines?.length ?? 0;
-    if (row.posted >= total) return { status: 'complete' };
+    if (row.scene && row.posted >= total) return { status: 'complete' };
     await ctx.db.patch(row._id, {
       status: 'abandoned',
-      error: `incomplete: posted ${row.posted}/${total}`,
+      error: row.scene
+        ? `incomplete: posted ${row.posted}/${total}`
+        : 'orphan: ready without scene',
     });
     return { status: 'abandoned', posted: row.posted };
   },
@@ -207,15 +226,29 @@ export const recordPosted = internalMutation({
   },
 });
 
+function withPriorPickerError(row: any, reason: string): string {
+  const prior = typeof row.error === 'string' ? row.error.trim() : '';
+  if (prior.startsWith('picker:')) {
+    return `${prior} | ${reason}`.slice(0, 500);
+  }
+  return reason.slice(0, 500);
+}
+
 async function commitScene(ctx: any, worldId: any, row: any) {
   const doc = await loadState(ctx, worldId);
   if (!doc) {
-    await ctx.db.patch(row._id, { status: 'stale', error: 'missing sim state' });
+    await ctx.db.patch(row._id, {
+      status: 'stale',
+      error: withPriorPickerError(row, 'missing sim state'),
+    });
     return { status: 'stale' };
   }
   const state = doc.state as State;
   if (state.version !== row.snapshotVersion) {
-    await ctx.db.patch(row._id, { status: 'stale', error: 'state version moved' });
+    await ctx.db.patch(row._id, {
+      status: 'stale',
+      error: withPriorPickerError(row, 'state version moved'),
+    });
     return { status: 'stale' };
   }
   try {
@@ -228,11 +261,22 @@ async function commitScene(ctx: any, worldId: any, row: any) {
     }
     const next = resolveScene(state, scene, row.participants, legal);
     await saveState(ctx, doc._id, next);
-    await ctx.db.patch(row._id, { status: 'resolved', posted: scene.lines.length });
+    // Keep picker: marker on success so a failed-then-empty pick stays auditable.
+    const keepPicker = typeof row.error === 'string' && row.error.startsWith('picker:')
+      ? row.error.slice(0, 500)
+      : null;
+    await ctx.db.patch(row._id, {
+      status: 'resolved',
+      posted: scene.lines.length,
+      error: keepPicker,
+    });
     return { status: 'resolved', version: next.version };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    await ctx.db.patch(row._id, { status: 'rejected', error: reason.slice(0, 500) });
+    await ctx.db.patch(row._id, {
+      status: 'rejected',
+      error: withPriorPickerError(row, reason),
+    });
     return { status: 'rejected', reason };
   }
 }

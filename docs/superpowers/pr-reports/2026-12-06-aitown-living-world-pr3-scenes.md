@@ -128,9 +128,12 @@ scripts/safe_docker_build.sh orion-ai-town up
 # 4. Juniper injects one open generator quest (A4 dialogue path). Operator or
 #    Juniper via `npx convex run sim/events:inject` with a quest event whose
 #    participants include the workshop hand (cam_lin) + one other resident.
-# 5. After a soak: Juniper (or operator) censuses simScenes by status
-#    (resolved / stale / abandoned / rejected) and rows whose error starts with
-#    `picker:` or `hook_fallback:` — lands in the #4572 verify-live comment.
+# 5. After a soak: Juniper (or operator) censuses simScenes for #4572:
+#    - count by status (resolved / stale / abandoned / rejected / pending)
+#    - count rows whose error starts with `picker:` (live picker fail, may
+#      still be resolved/stale/rejected — prefix is preserved across commit)
+#    - count rows whose error starts with `hook_fallback:` (one row per
+#      conversationId; live path uses reason `live_picker:…`)
 # Convex env (optional): npx convex env set SIM_SCENE_LLM_MODEL quick_background
 ```
 
@@ -142,7 +145,7 @@ scripts/safe_docker_build.sh orion-ai-town up
 - Severity: low
 - Concern: stale worktree `Orion-Sapienform-aitown-living-world-implementation` is 5090 commits behind and still lists hub paths — collision risk if someone resumes it.
 - Mitigation: prefer this PR's branch; prune or park the stale worktree after merge.
-- Issues filed / linked: #4571 (A2 lowercase extractor), #4572 (status census after resume), #4573 (live audit). R2 added no new issue — quest inject and Orion name/human checks are resume steps above.
+- Issues filed / linked: issue #4571 (A2 lowercase extractor), issue #4572 (status census after resume), issue #4573 (live audit). R3: upstream index/allocId tests now clone-or-fail under `AITOWN_REQUIRE_TOOLS=1`; live catch writes `hook_fallback: live_picker:`; empty legal remaps to breeze; visitor leads skip trade_news/deceive; repair_generator gated on unmet `generator.fixed`. Patch-chain green on prior head: https://github.com/junebug-junie/Orion-Sapienform/actions/runs/47769887356 (`e53493d8d`).
 
 ## PR link
 

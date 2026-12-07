@@ -7,7 +7,7 @@
  import { WorldMap, serializedWorldMap } from './worldMap';
  import { rememberConversation } from '../agent/memory';
  import { GameId, agentId, conversationId, playerId } from './ids';
-@@ -25,6 +26,33 @@
+@@ -25,6 +26,42 @@
      operationId: v.string(),
    },
    handler: async (ctx, args) => {
@@ -37,11 +37,20 @@
 +      }
 +    } catch (err) {
 +      console.warn('town live result picker failed', err);
++      try {
++        await ctx.runMutation(internal.sim.scenes.recordHookFallback, {
++          worldId: args.worldId,
++          conversationId: args.conversationId,
++          reason: `live_picker: ${err instanceof Error ? err.message : String(err)}`,
++        });
++      } catch (countErr) {
++        console.warn('town live fallback counter failed', countErr);
++      }
 +    }
      await rememberConversation(
        ctx,
        args.worldId,
-@@ -56,6 +84,50 @@
+@@ -56,6 +93,50 @@
      messageUuid: v.string(),
    },
    handler: async (ctx, args) => {

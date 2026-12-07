@@ -829,8 +829,10 @@ export function choosePurpose(state: State, participants: string[]): { purpose: 
   for (const id of participants) check(has(state.characters, id), `unknown participant ${id}`);
   const s = clone(state);
   const lead = s.characters[participants[0]];
-  const weights = s.characters[participants[0]].visitor
-    ? PURPOSES.map(() => 1)
+  // Visitors have no seeded beliefs and cannot be belief_set targets, so
+  // trade_news/deceive would only ever yield agree_* leftovers — exclude them.
+  const weights = lead.visitor
+    ? PURPOSES.map((p) => (p === 'trade_news' || p === 'deceive' ? 0 : 1))
     : PURPOSES.map((p) => {
       const w = lead.purpose_weights!;
       const base = p === 'trade_news' ? w.trade_news
@@ -897,7 +899,11 @@ export function legalResults(s: State, participants: string[], purpose: Purpose)
       const q = s.quests[qid];
       return q.status === 'open' && participants.every((p) => q.participants.includes(p));
     });
-    if (shared) {
+    // Quest/scenes read generator.fixed; tick templates read workshop.broken.
+    // Offer repair only while the fact goal is unmet (t0 seeds fixed=false with
+    // broken unset — that is a valid talk-path repair, not a no-op).
+    const needsFix = !has(s.facts, 'generator.fixed') || s.facts['generator.fixed'] !== true;
+    if (shared && needsFix) {
       // Prefer the participant who can afford the repair (usually the workshop hand).
       const fixer = [b, a].find((id) => (s.stock[`${id}.parts`] ?? 0) >= 3) ?? b;
       const fn = s.characters[fixer].name;
@@ -921,6 +927,21 @@ export function legalResults(s: State, participants: string[], purpose: Purpose)
     ]);
   }
   return out;
+}
+
+// After the purpose roll, empty non-breeze legal lists (visitor trade_news/deceive,
+// or any other unaffordable draw) become breeze so the row's label matches what
+// can actually apply. A4's non-breeze denominator should count post-remap rows.
+export function freezeSceneIntent(
+  state: State,
+  participants: string[],
+): { purpose: Purpose; state: State; legal: LegalResult[]; remappedToBreeze: boolean } {
+  const choice = choosePurpose(state, participants);
+  const legal = legalResults(choice.state, participants, choice.purpose);
+  if (choice.purpose !== 'breeze' && legal.length === 0) {
+    return { purpose: 'breeze', state: choice.state, legal: [], remappedToBreeze: true };
+  }
+  return { purpose: choice.purpose, state: choice.state, legal, remappedToBreeze: false };
 }
 
 export function normalizeTownLine(text: string): string {

@@ -351,6 +351,38 @@ def test_a_silent_hub_sensor_gives_counts_not_a_verdict():
     assert v["all"]["prob_better"] is None and v["hub_on"]["n_hours"] == 0
 
 
+def test_silent_tracker_counts_message_hours_without_attention_minutes():
+    # Issue #3926: message in [h-15m, h) + no hub_attention_minute in that window = silent hour.
+    hub_since = T0
+    h1 = T0 + timedelta(days=1, hours=3)
+    h2 = T0 + timedelta(days=1, hours=5)
+    h3 = T0 + timedelta(days=1, hours=7)
+    msgs = [
+        h1 - timedelta(minutes=8),   # silent: message, no minute
+        h2 - timedelta(minutes=4),   # ok: message + minute in window
+        h3 - timedelta(minutes=20),  # outside [h-15m, h); not a message_hour
+    ]
+    hub = [h2 - timedelta(minutes=10)]
+    until = h3 + timedelta(minutes=30)
+    out = R.count_silent_tracker_hours(msgs, hub, until=until, hub_since=hub_since, lookback_days=2)
+    assert out["message_hours"] == 2
+    assert out["silent_hours"] == 1
+    assert out["status"] == "silent_tracker"
+    assert out["window"] == R.SILENT_TRACKER_WINDOW
+    # Healthy: every message hour also has a minute
+    ok = R.count_silent_tracker_hours(
+        msgs, hub + [h1 - timedelta(minutes=5)], until=until, hub_since=hub_since, lookback_days=2)
+    assert ok["silent_hours"] == 0 and ok["status"] == "ok"
+    # No sensor yet: nothing to flag
+    none = R.count_silent_tracker_hours(msgs, hub, until=until, hub_since=None)
+    assert none["silent_hours"] == 0 and none["status"] == "no_sensor"
+    # Hours whose [h-15m, h) starts before the sensor do not count
+    before_sensor = R.count_silent_tracker_hours(
+        [T0 + timedelta(hours=3, minutes=52)], [], until=T0 + timedelta(hours=4),
+        hub_since=T0 + timedelta(hours=5), lookback_days=2)
+    assert before_sensor["checked_hours"] == 0 and before_sensor["status"] == "no_hours"
+
+
 def test_fallback_hours_are_counted_as_ties_and_the_row_says_why():
     msgs, hub = _hub_leads(45, seed=3)
     rows = _replay_hub(msgs, hub, 45)
@@ -484,6 +516,12 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     assert row["p_no_hub"] is not None and row["fit"]["hub_window"] == R.HUB_WINDOW
     live = rc.live(o + timedelta(hours=1, minutes=12))
     assert live["current"]["served_p"] > 0 and live["grade"]["all"]["vs_baseline"] is None
+    # Message at o-30m sits in [03:00-15m, 03:00)? No — silent check is per origin; the 03:00
+    # origin's window is [02:45, 03:00). Store also has a hub minute at o-40m (outside) and at
+    # o-3m (inside current hour, not that window). Integrity field must still be present.
+    assert "silent_tracker" in live
+    assert live["silent_tracker"]["window"] == R.SILENT_TRACKER_WINDOW
+    assert live["silent_tracker"]["status"] in ("ok", "silent_tracker", "no_hours", "no_sensor")
 
 
 def test_tick_stamps_the_model_whose_p_the_row_holds(monkeypatch):

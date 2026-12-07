@@ -40,6 +40,8 @@ are the past hours; weight = 0.5 ** (age / 60 days).
                                sensor still train every other rule without reading as "not looking". It
                                is an era flag, so it also absorbs base-rate drift between then and now;
                                harmless, since a live origin is always after the sensor started.
+    Integrity (not a feature): GET /reachable → silent_tracker counts hours with a Hub chat_message in
+    [h-15m, h) and no hub_attention_minute in that window (#3926). Healthy live: silent_hours ~= 0.
     Office camera and walkway/doorbell presence were tested and dropped (1.2-1.4x, no replay gain).
 
 Grade: log loss per hour. The unit of the test is the local DAY (its mean log loss), because hours
@@ -137,6 +139,13 @@ HUB_MIN_DAYS = 14                            # the first pre-registered live rea
 HUB_MIN_ON_HOURS = 20                        # fewer hours with a looking input on: the Hub barely ran, no P
 FULL_DAY_HOURS = 20                          # a local day with fewer graded hours is a stub (deploy day, outage)
 HUB_WINDOW = "v2:[h-20m,h-5m),[h-65m,h-20m)" # stored per row: v1 rows (before #3945) used [h-15m,h),[h-60m,h-15m)
+# Silent-tracker integrity (#3926): hours with a Hub chat_message in [h-15m, h) but no
+# hub_attention_minute in that same window. Healthy tracker → silent_hours ~= 0. Separate from the
+# looking features above (those end at h-5m for composing spill); this check asks whether the writer
+# ran at all while she was clearly on the Hub.
+SILENT_TRACKER_LOOK = timedelta(minutes=15)
+SILENT_TRACKER_WINDOW = "v1:[h-15m,h)"
+SILENT_TRACKER_DAYS = 14
 # An hour is outreach-exposed when an unsolicited Orion message landed in [h - HUB_REACH, h + 1 h): far
 # enough back that a notification could have opened the Hub inside the looking windows, and through the
 # hour itself, where it could have drawn her reply. Exposure, not "her message was a reply", so dropping
@@ -156,6 +165,75 @@ def _ns_td(td: timedelta) -> int:
 
 def hour_floor(ts: datetime) -> datetime:
     return ts.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+
+def count_silent_tracker_hours(
+    messages: Sequence[datetime],
+    hub_minutes: Sequence[datetime],
+    *,
+    until: datetime,
+    hub_since: datetime | None,
+    lookback_days: int = SILENT_TRACKER_DAYS,
+) -> dict:
+    """Count hour origins where Juniper messaged from the Hub in ``[h-15m, h)`` but no
+    ``hub_attention_minute`` fell in that window (issue #3926).
+
+    ``chat_message`` rows with ``role = 'user'`` outside Orion sessions *are* Hub messages
+    (``store.JUNIPER_MESSAGE_SQL``). A message in the 15 min before the hour means she was on the
+    Hub; a missing attention minute in the same window means the tracker/writer went silent while
+    the Hub stayed up. Read via ``GET /reachable`` → ``silent_tracker``; healthy live reads
+    ``silent_hours`` near 0.
+
+    Only origins whose check window has closed (``h <= hour_floor(until)``) and whose window start
+    is at or after ``hub_since`` are checked. Not a forecast input — integrity only.
+    """
+    empty = {
+        "silent_hours": 0,
+        "checked_hours": 0,
+        "message_hours": 0,
+        "window": SILENT_TRACKER_WINDOW,
+        "lookback_days": lookback_days,
+        "hub_since": hub_since.isoformat() if hub_since is not None else None,
+        "status": "no_sensor" if hub_since is None else "no_hours",
+    }
+    if hub_since is None:
+        return empty
+    # Window [h-15m, h) needs h - 15m >= hub_since so the sensor could have written.
+    first = hour_floor(hub_since + SILENT_TRACKER_LOOK)
+    if first < hub_since + SILENT_TRACKER_LOOK:
+        first += timedelta(hours=1)
+    last = hour_floor(until)  # inclusive: at top of hour h the window [h-15m, h) is closed
+    start = max(first, last - timedelta(days=lookback_days) + timedelta(hours=1))
+    if start > last:
+        return empty
+
+    msg_ns = np.array(sorted(_ns(m) for m in messages), dtype=np.int64) if messages else np.empty(0, dtype=np.int64)
+    hub_ns = np.array(sorted(_ns(m) for m in hub_minutes), dtype=np.int64) if hub_minutes else np.empty(0, dtype=np.int64)
+    look_ns = int(SILENT_TRACKER_LOOK.total_seconds() * 1_000_000_000)
+
+    silent = message_hours = checked = 0
+    h = start
+    while h <= last:
+        h_ns = _ns(h)
+        lo = h_ns - look_ns
+        has_msg = bool(len(msg_ns) and np.searchsorted(msg_ns, h_ns, side="left") > np.searchsorted(msg_ns, lo, side="left"))
+        checked += 1
+        if has_msg:
+            message_hours += 1
+            has_hub = bool(len(hub_ns) and np.searchsorted(hub_ns, h_ns, side="left") > np.searchsorted(hub_ns, lo, side="left"))
+            if not has_hub:
+                silent += 1
+        h += timedelta(hours=1)
+
+    return {
+        "silent_hours": silent,
+        "checked_hours": checked,
+        "message_hours": message_hours,
+        "window": SILENT_TRACKER_WINDOW,
+        "lookback_days": lookback_days,
+        "hub_since": hub_since.isoformat(),
+        "status": "ok" if silent == 0 else "silent_tracker",
+    }
 
 
 def state_bucket(hours_since: float | None) -> int:
@@ -533,5 +611,14 @@ class Reachable:
         v = self._verdict(now)
         if current is not None:
             current = {**current, "served_p": served_p(current, current["served"])}
+        # Integrity only (#3926): not a forecast input. chat_message is the Hub's table, so a Juniper
+        # user row in [h-15m, h) means she was on the Hub; missing hub_attention_minute = silent writer.
+        look_start = now - timedelta(days=SILENT_TRACKER_DAYS) - SILENT_TRACKER_LOOK
+        silent = count_silent_tracker_hours(
+            self.store.juniper_messages(look_start, now),
+            self.store.juniper_hub_minutes(look_start, now),
+            until=now,
+            hub_since=self.store.juniper_hub_since(),
+        )
         return {"model": MODEL, "baseline": BASELINE, "current": current, "grade": v,
-                "window_days": VERDICT_DAYS}
+                "window_days": VERDICT_DAYS, "silent_tracker": silent}

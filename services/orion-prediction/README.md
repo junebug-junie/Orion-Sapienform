@@ -328,6 +328,11 @@ base rate, for all hours and cold hours (no message in the prior 3 h), as a loss
 error and `prob_better` -- no alpha. Table `prediction_reachable_forecast`. Flag
 `PREDICTION_REACHABLE_ENABLED`. No consumer and no bus event yet.
 
+`GET /reachable` also returns `silent_tracker` (#3926): how many of the last 14 days' hour origins
+had a Juniper Hub `chat_message` in `[h-15m, h)` but no `hub_attention_minute` in that window. That
+is the "Hub up, tracker/writer dead" alarm; healthy live reads `silent_hours` near 0. It is not a
+forecast input.
+
 Replay 07-31..11-10 (`evals/run_reachable_replay_eval.py`): 26 % lower loss than base overall
 (P 0.95), tied with the state model; cold hours about level with base (P 0.25); somewhat timid at the top.
 

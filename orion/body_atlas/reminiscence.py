@@ -7,11 +7,13 @@ writes five hops (what it was, what it was like, where I am now, where I'm going
 differently), each sentence carrying a source label. Every ref is checked before a hop is saved, and
 every ref that can change is checked again on each read.
 
-Two append-only files under ``$ORION_DIG_HOME/self/``: ``reminiscence.jsonl`` (the hops) and
+Three append-only files under ``$ORION_DIG_HOME/self/``: ``reminiscence.jsonl`` (the hops),
 ``reminiscence_body.jsonl`` (one code-made body snapshot per episode, for "how my body changed since
-last time"). Partitioned from recall like the other self ledgers: only ``orion/body_atlas`` and
-``orion/dig`` read them (``tests/test_organ_names_partition.py``). Opening that gate is Juniper's call,
-in a reviewed PR (arc spec decisions 2 and 3); it is not a config flag.
+last time"), and ``reminiscence_gaps.jsonl`` (one code-made capacities-gap snapshot per episode, for
+"what opened or closed in my gaps since last night" — the ``where_im_going`` material). Partitioned
+from recall like the other self ledgers: only ``orion/body_atlas`` and ``orion/dig`` read them
+(``tests/test_organ_names_partition.py``). Opening that gate is Juniper's call, in a reviewed PR
+(arc spec decisions 2 and 3); it is not a config flag.
 
 A week with no commit on main is never visited alone: ``pick_period`` joins a run of quiet weeks onto
 the next week that has a commit, and Orion visits that one longer period (spec section 1a).
@@ -79,8 +81,10 @@ MUTABLE_KINDS = frozenset({"fn", "atlas", "lived", "digfile"})  # and paths not 
 
 LEDGER_FILE = "reminiscence.jsonl"
 BODY_FILE = "reminiscence_body.jsonl"
+GAPS_FILE = "reminiscence_gaps.jsonl"
 LOCK_FILE = ".reminiscence.lock"
 LOCK_WAIT_S = 180  # a write builds the live atlas and may ask GitHub; a stuck one must not block forever
+GAP_TEXT_SHOWN = 120  # one gap line in the since-block printout
 
 
 class ReminiscenceError(ValueError):
@@ -165,6 +169,43 @@ class BodyDiffV1(BaseModel):
     organs_gone: list[OrganChangeV1] = Field(default_factory=list)
 
 
+class GapSnapV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    gap_id: str
+    job: str
+    text: str
+
+
+class GapsSnapshotV1(BaseModel):
+    """The code-written capacities gaps as they were at an episode's first hop."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["reminiscence_gaps.v1"] = "reminiscence_gaps.v1"
+    episode: str
+    taken_at: str
+    atlas_as_of: str = ""
+    gaps: list[GapSnapV1] = Field(default_factory=list)
+
+
+class GapsDiffV1(BaseModel):
+    """What opened, closed, or changed wording in the gap list since an earlier episode.
+
+    Unchanged lists must not re-print every gap: ``added``/``removed``/``changed`` empty means
+    "same gaps as last night" (the failure mode the quiet-week join PR named for ``where_im_going``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    since_episode: str
+    since_atlas: str = ""
+    count_now: int = 0
+    added: list[str] = Field(default_factory=list)  # "gap_id (job): text"
+    removed: list[str] = Field(default_factory=list)
+    changed: list[str] = Field(default_factory=list)  # "gap_id: was …; now …"
+
+
 class SelfChangesV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -176,6 +217,8 @@ class SelfChangesV1(BaseModel):
     stale_unread: str | None = None
     body: BodyDiffV1 | None = None
     body_note: str | None = None
+    gaps: GapsDiffV1 | None = None
+    gaps_note: str | None = None
 
 
 class HopViewV1(BaseModel):
@@ -624,6 +667,10 @@ def load_bodies(path: Path) -> tuple[list[BodySnapshotV1], int]:
     return _load(path, BodySnapshotV1)
 
 
+def load_gaps(path: Path) -> tuple[list[GapsSnapshotV1], int]:
+    return _load(path, GapsSnapshotV1)
+
+
 def _load(path: Path, model):
     if not path.exists():
         return [], 0
@@ -744,6 +791,64 @@ def body_lines(d: BodyDiffV1) -> list[str]:
     return lines
 
 
+# --- capacities-gap snapshot and diff (where_im_going material) ---------------------------------
+
+def _gap_line(g: GapSnapV1) -> str:
+    text = " ".join(g.text.split())
+    if len(text) > GAP_TEXT_SHOWN:
+        text = text[: GAP_TEXT_SHOWN - 3] + "..."
+    return f"{g.gap_id} ({g.job}): {text}"
+
+
+def snapshot_gaps(gaps, episode: str, *, atlas_as_of: str = "") -> GapsSnapshotV1:
+    """Freeze the live code-written gap list. ``gaps`` is any iterable of objects with
+    ``gap_id`` / ``job`` / ``text`` (``GapV1`` or ``GapSnapV1``)."""
+    items = [GapSnapV1(gap_id=g.gap_id, job=str(g.job), text=g.text) for g in gaps]
+    items.sort(key=lambda g: g.gap_id)
+    return GapsSnapshotV1(episode=episode, taken_at=_now(), atlas_as_of=atlas_as_of or "", gaps=items)
+
+
+def gaps_diff(old: GapsSnapshotV1, gaps) -> GapsDiffV1:
+    """Live gaps against an earlier snapshot. An unchanged list returns empty added/removed/changed
+    (callers must not dump the full list again — that was the nightly ``where_im_going`` repeat)."""
+    new = snapshot_gaps(gaps, "now", atlas_as_of="")
+    old_by = {g.gap_id: g for g in old.gaps}
+    new_by = {g.gap_id: g for g in new.gaps}
+    added = [_gap_line(new_by[i]) for i in sorted(set(new_by) - set(old_by))]
+    removed = [_gap_line(old_by[i]) for i in sorted(set(old_by) - set(new_by))]
+    changed = []
+    for i in sorted(set(old_by) & set(new_by)):
+        a, b = old_by[i], new_by[i]
+        if a.text != b.text or a.job != b.job:
+            was = " ".join(a.text.split())
+            now = " ".join(b.text.split())
+            if len(was) > 60:
+                was = was[:57] + "..."
+            if len(now) > 60:
+                now = now[:57] + "..."
+            changed.append(f"{i}: was {was}; now {now}")
+    return GapsDiffV1(since_episode=old.episode, since_atlas=old.atlas_as_of, count_now=len(new.gaps),
+                      added=added, removed=removed, changed=changed)
+
+
+def gaps_lines(d: GapsDiffV1) -> list[str]:
+    if not d.added and not d.removed and not d.changed:
+        return [f"  gaps since {d.since_episode}: unchanged ({d.count_now} still open; do not re-list them — "
+                "say what that sameness means against the week you are visiting)"]
+    lines = [f"  gaps since {d.since_episode}: +{len(d.added)} opened, -{len(d.removed)} closed, "
+             f"{len(d.changed)} changed text ({d.count_now} open now)"]
+    for row in d.added[:4]:
+        lines.append(f"    opened: {row[:300]}")
+    for row in d.removed[:4]:
+        lines.append(f"    closed: {row[:300]}")
+    for row in d.changed[:4]:
+        lines.append(f"    changed: {row[:300]}")
+    more = (max(0, len(d.added) - 4) + max(0, len(d.removed) - 4) + max(0, len(d.changed) - 4))
+    if more > 0:
+        lines.append(f"    +{more} more in the full result file")
+    return lines
+
+
 # --- since the last reminiscence -----------------------------------------------------------------
 
 def since_window(records: list[ReminiscenceHopV1], episode: str, now: datetime) -> tuple[str, str]:
@@ -792,7 +897,9 @@ MATERIAL = {
     "what_it_was": "read: dig open {end}; dig compare {end}; dig history {start} {end}",
     "what_it_was_like": "{lived}",
     "where_i_am_now": "read: the 'since' block below; dig portrait",
-    "where_im_going": "read: dig capacities gaps; dig portrait (I cannot yet)",
+    "where_im_going": ("read: the gap-diff in the since block below (what opened or closed since last night; "
+                       "unchanged means do not re-list every gap); dig portrait (I cannot yet). "
+                       "Full `dig capacities gaps` only when the since block has no earlier gap snapshot"),
     "otherwise": "read: the other four hops above",
 }
 
@@ -853,6 +960,10 @@ def render(r: ReminiscenceReadV1) -> tuple[list[str], list[str]]:
             lines += body_lines(s.body)
         elif s.body_note:
             lines.append(f"  body: {s.body_note}")
+        if s.gaps is not None:
+            lines += gaps_lines(s.gaps)
+        elif s.gaps_note:
+            lines.append(f"  gaps: {s.gaps_note}")
     lines += [f"note: {n}" for n in r.notes]
     tail: list[str] = []
     nxt = next((v.hop for v in r.hops if v.status == "not written"), None)

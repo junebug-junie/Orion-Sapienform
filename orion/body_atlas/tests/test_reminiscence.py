@@ -373,6 +373,30 @@ def test_an_organ_that_keeps_most_of_its_parts_reads_as_changed_not_gone():
         ("cortex (organ:aaaaaaaaaa)", (), (moved,)), ("substrate (organ:bbbbbbbbbb)", (moved,), ())}
 
 
+def test_gaps_diff_names_opened_closed_and_changed_and_unchanged_does_not_relist():
+    a = rm.GapSnapV1(gap_id="gap:s2-none", job="S2", text="no part keeps the workers from fighting")
+    b = rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="no running part sets policy")
+    c = rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="policy is still unread in the atlas")
+    d = rm.GapSnapV1(gap_id="gap:algedonic-none", job="algedonic", text="pain line missing")
+    old = rm.snapshot_gaps([a, b], "2026-11-06")
+    opened = rm.gaps_diff(old, [b, d])  # s2 closed, algedonic opened, s5 same
+    assert [x.split()[0] for x in opened.added] == ["gap:algedonic-none"]
+    assert [x.split()[0] for x in opened.removed] == ["gap:s2-none"]
+    assert opened.changed == [] and opened.count_now == 2
+    changed = rm.gaps_diff(old, [a, c])
+    assert changed.added == [] and changed.removed == [] and len(changed.changed) == 1
+    assert "gap:s5-unread:" in changed.changed[0] and "was " in changed.changed[0]
+    same = rm.gaps_diff(old, [a, b])
+    assert same.added == same.removed == same.changed == [] and same.count_now == 2
+    lines = rm.gaps_lines(same)
+    assert any("unchanged (2 still open; do not re-list them" in ln for ln in lines)
+    assert a.text not in "\n".join(lines)  # failure mode: same full gap dump every night
+    fat = rm.GapsDiffV1(since_episode="2026-11-06", count_now=10,
+                        added=[f"gap:x{i} (S2): opened {i}" for i in range(10)])
+    fat_lines = rm.gaps_lines(fat)
+    assert any("+6 more in the full result file" in ln for ln in fat_lines)  # 10 - 4, not 10 - 12
+
+
 def test_since_window_starts_at_the_last_episode_or_seven_days():
     now = datetime(2026, 11, 7, 12, tzinfo=timezone.utc)
     assert rm.since_window([], "2026-11-07", now)[0] == "2026-10-31T12:00:00+00:00"

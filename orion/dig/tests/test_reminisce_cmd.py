@@ -56,6 +56,7 @@ def test_read_names_week_one_its_commit_and_no_lived_record_and_writes_only_its_
     assert "what_it_was: not written. read: dig open 2025-06-30; dig compare 2025-06-30" in out
     assert "since: the last 7 days (no earlier reminiscence)" in out and "STALE now: 0" in out
     assert "no earlier snapshot" in out
+    assert "no earlier gap snapshot" in out and "dig capacities gaps" in out
     assert '\nnext: python -P -m orion.dig reminisce write what_it_was "[code_then <ref>]' in out
     last = out.strip().splitlines()[-1]
     assert last.startswith("full result: ")
@@ -68,8 +69,8 @@ def test_a_good_hop_saves_with_a_receipt_and_a_body_snapshot_and_reads_back_hold
     code, out, err = run(capsys, "reminisce", "write", "what_it_was", WHAT, "because", _first_sha(past)[:9])
     assert code == 0, err
     assert out.startswith("reminisce what_it_was saved rm:") and "the week 2025-06-24..2025-06-30" in out
-    assert "body snapshot saved for this reminiscence" in out
-    assert {"self/reminiscence.jsonl", "self/reminiscence_body.jsonl"} <= set(_files(past))
+    assert "body and gap snapshots saved for this reminiscence" in out
+    assert {"self/reminiscence.jsonl", "self/reminiscence_body.jsonl", "self/reminiscence_gaps.jsonl"} <= set(_files(past))
     rec = rm.load(dig.reminiscence_path())[0][0]
     assert rec.claims[0].refs == ["services/orion-a/app/main.py", _first_sha(past)[:9]]
     _, out, _ = run(capsys, "reminisce")
@@ -128,6 +129,25 @@ def test_the_body_diff_reads_against_an_earlier_snapshot(past, capsys):
     assert "body since 2026-01-01: parts +1 -0" in out and "+part:orion-far" in out
 
 
+def test_the_gap_diff_reads_against_an_earlier_snapshot_and_unchanged_does_not_relist(past, capsys):
+    reading, _, _ = dig._capacity_reading()
+    # earlier night missed one gap that is open now
+    thinner = [g for g in reading.gaps if g.gap_id != "gap:s2-none"]
+    rm.append(dig.reminiscence_gaps_path(),
+              rm.snapshot_gaps(thinner, "2026-01-01", atlas_as_of=reading.atlas_as_of))
+    _, out, _ = run(capsys, "reminisce")
+    assert "gaps since 2026-01-01:" in out and "opened: gap:s2-none" in out
+    assert "do not re-list them" not in out  # something changed; the dump is the delta, not the full list
+    # same list again: unchanged line, never the full capacities-gaps dump
+    rm.append(dig.reminiscence_gaps_path(),
+              rm.snapshot_gaps(reading.gaps, "2026-01-02", atlas_as_of=reading.atlas_as_of))
+    _, out2, _ = run(capsys, "reminisce")
+    assert "gaps since 2026-01-02: unchanged" in out2 and "do not re-list them" in out2
+    for g in reading.gaps:
+        assert g.text not in out2  # the failure mode: same full gap dump every night
+    assert "where_im_going: not written. read: the gap-diff in the since block" in out2
+
+
 def test_a_past_day_with_no_reminiscence_says_so(past, capsys):
     code, _, err = run(capsys, "reminisce", "2025-07-01")
     assert code == 1 and "no reminiscence on 2025-07-01" in err
@@ -139,8 +159,9 @@ def test_an_unreadable_body_still_reads_and_says_unread(past, capsys, monkeypatc
     monkeypatch.setattr(dig, "_live_atlas", boom)
     code, out, _ = run(capsys, "reminisce")
     assert code == 0 and "STALE now: UNREAD (FalkorDB down)" in out
+    assert "cannot diff gaps" in out and "dig capacities gaps" in out  # where_im_going still has a cue
     code, out, err = run(capsys, "reminisce", "write", "what_it_was", WHAT, "because", "README.md")
-    assert code == 0 and "body snapshot skipped (live body UNREAD: FalkorDB down)" in out, err
+    assert code == 0 and "body/gap snapshots skipped (live body UNREAD: FalkorDB down)" in out, err
 
 
 def test_a_github_outage_reads_unread_not_as_no_such_pr(monkeypatch):

@@ -1397,6 +1397,10 @@ def reminiscence_body_path() -> Path:
     return home() / "self" / "reminiscence_body.jsonl"
 
 
+def reminiscence_gaps_path() -> Path:
+    return home() / "self" / "reminiscence_gaps.jsonl"
+
+
 def _git_ok(*args: str) -> bool:
     return subprocess.run(["git", "-C", str(repo()), *args], capture_output=True).returncode == 0
 
@@ -1589,6 +1593,9 @@ def _rm_since(records, episode: str, body: _LiveBody):
     if isinstance(got, str):
         out.stale_unread = got
         out.body_note = f"UNREAD ({got[:150]})"
+        # Still cue where_im_going: without this line the hop has neither a gap-diff nor a fallback.
+        out.gaps_note = (f"live body UNREAD ({got[:80]}); cannot diff gaps "
+                         "(until then: dig capacities gaps)")
         return out
     reading, atlas, _ = got
     p = portrait.read_portrait(atlas, reading, claims.load_ledger(portrait_path(), portrait.PortraitLineV1)[0],
@@ -1605,6 +1612,11 @@ def _rm_since(records, episode: str, body: _LiveBody):
         out.body = rm.body_diff(max(snaps, key=lambda s: s.episode), atlas)
     else:
         out.body_note = "no earlier snapshot; the body diff starts with the next reminiscence"
+    gap_snaps = [s for s in rm.load_gaps(reminiscence_gaps_path())[0] if s.episode < episode]
+    if gap_snaps:
+        out.gaps = rm.gaps_diff(max(gap_snaps, key=lambda s: s.episode), reading.gaps)
+    else:
+        out.gaps_note = "no earlier gap snapshot; the gap diff starts with the next reminiscence (until then: dig capacities gaps)"
     return out
 
 
@@ -1650,7 +1662,8 @@ def cmd_reminisce(day: date | None, out: Out) -> str:
 
 def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out: Out) -> str:
     """A lasting append to the reminiscence ledger, only when every ref resolves now. The first hop
-    of a day also saves one body snapshot, so the next reminiscence can say how the body changed."""
+    of a day also saves one body snapshot and one capacities-gap snapshot, so the next reminiscence
+    can say how the body and the gap list changed."""
     from orion.body_atlas import reminiscence as rm
 
     episode = datetime.now(ZONE).date()
@@ -1669,13 +1682,24 @@ def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out
             raise DigError(str(exc)) from exc
         rm.append(reminiscence_path(), rec)
         snap = ""
-        if not any(s.episode == rec.episode for s in rm.load_bodies(reminiscence_body_path())[0]):
+        need_body = not any(s.episode == rec.episode for s in rm.load_bodies(reminiscence_body_path())[0])
+        need_gaps = not any(s.episode == rec.episode for s in rm.load_gaps(reminiscence_gaps_path())[0])
+        if need_body or need_gaps:
             got = body.get()
             if isinstance(got, str):
-                snap = f"\nbody snapshot skipped (live body UNREAD: {got[:120]}); the next hop today tries again"
+                snap = (f"\nbody/gap snapshots skipped (live body UNREAD: {got[:120]}); "
+                        "the next hop today tries again")
             else:
-                rm.append(reminiscence_body_path(), rm.snapshot(got[1], rec.episode))
-                snap = "\nbody snapshot saved for this reminiscence"
+                reading, atlas, _ = got
+                parts = []
+                if need_body:
+                    rm.append(reminiscence_body_path(), rm.snapshot(atlas, rec.episode))
+                    parts.append("body")
+                if need_gaps:
+                    rm.append(reminiscence_gaps_path(),
+                              rm.snapshot_gaps(reading.gaps, rec.episode, atlas_as_of=reading.atlas_as_of))
+                    parts.append("gap")
+                snap = f"\n{' and '.join(parts)} snapshot{'s' if len(parts) > 1 else ''} saved for this reminiscence"
     extra = f" (supersedes {rec.supersedes}; the old line is kept)" if rec.supersedes else ""
     span = "the weeks" if rm.quiet_weeks(*period) else "the week"
     return (f"reminisce {rec.hop} saved {rec.hop_id}{extra}; {span} {rec.period_start}..{rec.period_end}"

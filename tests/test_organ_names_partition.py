@@ -76,8 +76,9 @@ def test_only_the_atlas_and_dig_read_the_portrait_ledger():
 
 
 def test_only_the_atlas_and_dig_read_the_reminiscence_ledgers():
-    hits = _readers("reminiscence.jsonl", "reminiscence_body", "body_atlas.reminiscence",
-                    "body_atlas import reminiscence", "reminiscence_path", "reminiscence_body_path")
+    hits = _readers("reminiscence.jsonl", "reminiscence_body", "reminiscence_gaps", "body_atlas.reminiscence",
+                    "body_atlas import reminiscence", "reminiscence_path", "reminiscence_body_path",
+                    "reminiscence_gaps_path")
     assert "orion/body_atlas/reminiscence.py" in hits and "orion/dig/__main__.py" in hits  # the grep really ran
     assert REMINISCENCE_READER in hits  # the exception is real, so this check really covers it
     assert DREAM_JUDGE_READER in hits

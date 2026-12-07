@@ -601,3 +601,51 @@ def test_notes_only_close_uses_the_hub_pool_not_a_mesh_dsn():
     conn.by_corr_reads_return_existing_after = 1
     res2 = asyncio.run(d.deliver(_notes_req()))
     assert res2.status == "already_delivered" and res2.step_produced is True
+
+
+def test_notes_only_data_error_fails_closed_not_unavailable():
+    """asyncpg DataError is a bind bug. failed (not unavailable) so Prime does not re-send
+    until the concern horizon (Orion PR #4526 r3 Q1)."""
+    class DataError(Exception):
+        pass
+
+    store = _project_store()
+    d = desk(run=_carry())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+
+    async def boom(*_a, **_k):
+        raise DataError("invalid input for query argument $7: expected datetime got 'str'")
+
+    d._record_closed_step = boom  # type: ignore[method-assign]
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "failed"
+    assert "DataError" in (res.detail or "")
+    assert store.steps == []
+
+
+def test_notes_only_outage_stays_unavailable():
+    store = _project_store()
+    d = desk(run=_carry())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+
+    async def boom(*_a, **_k):
+        raise OSError("connection reset")
+
+    d._record_closed_step = boom  # type: ignore[method-assign]
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "unavailable"
+    assert "OSError" in (res.detail or "")
+
+
+def test_step_close_programming_error_helper():
+    from scripts.intention_order import _step_close_is_programming_error
+
+    class DataError(Exception):
+        pass
+
+    assert _step_close_is_programming_error(DataError("x")) is True
+    assert _step_close_is_programming_error(TypeError("x")) is True
+    assert _step_close_is_programming_error(OSError("x")) is False
+    assert _step_close_is_programming_error(RuntimeError("x")) is False

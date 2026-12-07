@@ -33,6 +33,7 @@ from orion.core.schemas.reasoning_io import ReasoningWriteContextV1, ReasoningWr
 from orion.core.schemas.reasoning_summary import ReasoningSummaryRequestV1, ReasoningSummaryV1
 from orion.reasoning import InMemoryReasoningRepository, ReasoningSummaryCompiler
 from orion.schemas.chat_stance import ChatStanceBrief
+from orion.schemas.thought import coerce_needs_self_model_check
 from orion.text_fit import fit_to_budget
 from orion.memory.voice_render import VoicedMemory, render_memory
 from orion.substrate.relational import (
@@ -505,6 +506,10 @@ async def publish_chat_stance_classification(
             mutated = True
         if raw_mode_passed and _stance_field_text(raw_mode) != _stance_field_text(effective_mode):
             mutated = True
+    # Epic 1: persist the flag. Enforce does not mutate it, so there is no raw twin.
+    needs_self_model_check = coerce_needs_self_model_check(
+        getattr(brief, "needs_self_model_check", False)
+    )
     try:
         await asyncio.to_thread(
             publish_chat_stance_belief_log_sync,
@@ -518,6 +523,7 @@ async def publish_chat_stance_classification(
             raw_interaction_regime=raw_regime,
             raw_task_mode=raw_mode,
             classification_mutated=mutated,
+            needs_self_model_check=needs_self_model_check,
         )
     except Exception as exc:
         logger.warning("chat_stance_classification_publish_skip error=%s", exc)
@@ -833,6 +839,12 @@ def _coerce_stance_brief_obj(obj: dict[str, Any]) -> dict[str, Any]:
             allowed=_ALLOWED_IDENTITY_SALIENCE,
             aliases={},
             default="medium",
+        )
+    if "needs_self_model_check" in out:
+        # A quoted "true" must not fail the whole brief. Same coerce as the
+        # slice and the Mind handoff. Absent key stays the schema default.
+        out["needs_self_model_check"] = coerce_needs_self_model_check(
+            out.get("needs_self_model_check")
         )
     return out
 

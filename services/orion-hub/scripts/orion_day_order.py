@@ -112,6 +112,22 @@ class DurableRunsClient:
             raise DurableUnavailable(f"{type(exc).__name__}: {exc}") from exc
         return resp.status_code, resp.text[:DETAIL_MAX_CHARS]
 
+    async def body_map_preview(self, pr_number: int) -> dict[str, Any]:
+        """Sync preview Hub asks for while it builds a round-up prompt (GET /body-map-preview/<pr>).
+
+        The body is ``{files, mapped_head_sha, body_map, organ_ids, error}``. ``error`` set means the
+        map was not built. Raises ``DurableUnavailable`` when durable-runs cannot be reached.
+        """
+        try:
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout_sec) as client:
+                resp = await client.get(f"/body-map-preview/{int(pr_number)}")
+        except httpx.HTTPError as exc:
+            raise DurableUnavailable(f"{type(exc).__name__}: {exc}") from exc
+        if resp.status_code >= 400:
+            raise DurableUnavailable(f"http_{resp.status_code}")
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
     async def cancel(self, run_id: str) -> bool:
         """Ask durable-runs to cancel a run (POST /runs/<id>/cancel). True: accepted. False: no such run.
         Raises DurableUnavailable when durable-runs cannot be reached or refuses."""

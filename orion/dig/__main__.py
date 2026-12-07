@@ -65,6 +65,8 @@ path of a file with the full result; read only what you need from that file.
   name-organs            every unnamed organ, its parts, and a ready `name` line.
   field-note <pr> [write|rewrite "<note>" because "<refs>"]   a merged PR in your body; your note.
   field-notes <days>|<start> <end>   your notes on PRs merged then; which have none.
+  review-brief <brief_id|pr>   one live review brief, or every live brief for that PR.
+  review-briefs [<pr>]         live review briefs, oldest first; all of them, or one PR.
   reminisce [<date>]     today's reminiscence: one past week (quiet weeks join the next busy one),
                          five hops, what changed since last.
   reminisce write|rewrite <hop> "<note>" because "<refs>"   save one hop (code checks each ref).
@@ -1114,6 +1116,12 @@ def field_notes_path() -> Path:
     return fn.ledger_path(home() / "self")
 
 
+def review_briefs_path() -> Path:
+    from orion.body_atlas import review_briefs as rb
+
+    return rb.ledger_path(home() / "self")
+
+
 def _gh_repo() -> str:
     return os.environ.get("ORION_DIG_GITHUB_REPO", "junebug-junie/Orion-Sapienform")
 
@@ -1385,6 +1393,176 @@ def cmd_field_notes(start: date, end: date, out: Out) -> str:
     if missing:
         lines.append("no note yet: " + " ".join(f"#{n}" for n in missing[:30]) + (" ..." if len(missing) > 30 else ""))
     return capped(lines, tail=f"full result: {path}")
+
+
+# --- PR review briefs (spec docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md) ---
+
+_IMPACT_LINE = 160
+
+
+def _review_rows(pr: int | None) -> tuple[list, int]:
+    """Live briefs, oldest ``written_at`` first. ``pr`` keeps one PR. Skipped lines are the second value."""
+    from orion.body_atlas import review_briefs as rb
+
+    records, skipped = rb.load(review_briefs_path())
+    rows = list(rb.live(records).values())
+    if pr is not None:
+        rows = [r for r in rows if r.pr_number == pr]
+    rows.sort(key=lambda r: r.written_at)
+    return rows, skipped
+
+
+def _reviews_began_line() -> str:
+    """The first line of every review-brief read.
+
+    The ledger has no row before this instant. That absence is the start of the
+    record. It is not a claim that nothing in the body changed, and it is not a prune.
+    """
+    from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
+
+    return (
+        f"recorded from {REVIEWS_BEGAN_AT}; "
+        "no brief before that is the ledger start, not a claim that nothing in my body changed"
+    )
+
+
+def _review_count_line(n: int, pr: int | None) -> str:
+    if n == 0:
+        return "no live review briefs" if pr is None else f"no live review brief for #{pr}"
+    noun = "brief" if n == 1 else "briefs"
+    where = f" for #{pr}" if pr is not None else ""
+    order = ", oldest first" if n > 1 else ""
+    return f"{n} live review {noun}{where}{order}"
+
+
+def _flag_summary(flags) -> str:
+    on = [name for name, value in flags.model_dump().items() if value]
+    return ", ".join(on) if on else "none"
+
+
+def _impact_oneline(impact: str | None) -> str:
+    if not impact or not impact.strip():
+        return "code record"
+    line = " ".join(impact.split())
+    if len(line) <= _IMPACT_LINE:
+        return line
+    return line[: _IMPACT_LINE - 3].rstrip() + "..."
+
+
+def _map_organs(entries) -> str:
+    bits = []
+    for e in entries:
+        if e.organ_id:
+            name = f' "{e.organ_name}"' if e.organ_name else ""
+            bits.append(f"{e.organ_id}{name} ({e.part_id})")
+        elif e.atlas_gap:
+            bits.append(f"{e.prefix} atlas gap")
+    return ", ".join(bits) if bits else "none"
+
+
+def _current_ids(rows) -> set[str]:
+    """The newest brief per pull request. Newest is written_at, then round_index. No supersedes field."""
+    best = {}
+    for rec in rows:
+        prev = best.get(rec.pr_number)
+        if prev is None or (rec.written_at, rec.round_index) >= (prev.written_at, prev.round_index):
+            best[rec.pr_number] = rec
+    return {rec.brief_id for rec in best.values()}
+
+
+def _brief_lines(rec, *, current: bool = False) -> list[str]:
+    head = f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  written {rec.written_at}"
+    if current:
+        head += "  current"
+    lines = [
+        head,
+        f"thread {rec.thread_id}  turn {rec.turn_id}  head {rec.mapped_head_sha}",
+        "impact: " + ("code record" if not rec.impact or not rec.impact.strip() else rec.impact),
+        f"flags: {_flag_summary(rec.flags)}",
+        f"organs: {_map_organs(rec.body_map)}",
+        "live_checks: " + ("; ".join(rec.live_checks) if rec.live_checks else "none"),
+        "files: " + (", ".join(rec.files) if rec.files else "none"),
+    ]
+    if rec.write_body_map is not None:
+        lines.append(f"write-time organs: {_map_organs(rec.write_body_map)}")
+    if rec.claims:
+        lines.append(f"claims: {len(rec.claims)}")
+        for claim in rec.claims:
+            refs = (" " + " ".join(claim.refs)) if claim.refs else ""
+            lines.append(f"  [{claim.label}]{refs}")
+    else:
+        lines.append("claims: none")
+    if rec.correlation_id:
+        lines.append(f"correlation: {rec.correlation_id}")
+    if rec.roundup_id:
+        lines.append(f"roundup: {rec.roundup_id}")
+    if rec.refusal_reason:
+        lines.append(f"reason: {rec.refusal_reason}")
+    return lines
+
+
+def _review_payload(rows, skipped: int, pr: int | None) -> dict:
+    from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
+
+    return {
+        "reviews_began_at": REVIEWS_BEGAN_AT,
+        "before_cutoff": "no brief before reviews_began_at was written; the ledger had not started",
+        "pr": pr,
+        "skipped": skipped,
+        "briefs": [json.loads(r.model_dump_json()) for r in rows],
+    }
+
+
+def _skip_line(skipped: int) -> str | None:
+    if not skipped:
+        return None
+    return f"review-briefs ledger: {skipped} unreadable line(s) skipped in {review_briefs_path()}"
+
+
+def cmd_review_briefs(pr: int | None, out: Out) -> str:
+    """Read-only: live review briefs, oldest first. ``pr`` keeps one PR."""
+    rows, skipped = _review_rows(pr)
+    path = out.write("review-briefs" if pr is None else f"review-briefs-{pr}", _review_payload(rows, skipped, pr))
+    lines = [_reviews_began_line(), _review_count_line(len(rows), pr)]
+    skip = _skip_line(skipped)
+    if skip:
+        lines.append(skip)
+    current = _current_ids(rows)
+    for rec in rows:
+        mark = " current" if rec.brief_id in current else ""
+        lines.append(
+            f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  "
+            f"flags: {_flag_summary(rec.flags)}  {_impact_oneline(rec.impact)}{mark}")
+    return capped(lines, tail=f"full result: {path}")
+
+
+def cmd_review_brief(key: str, out: Out) -> str:
+    """Read-only: one live brief by ``rb:`` id, or every live brief for a PR number."""
+    if key.startswith("rb:"):
+        all_rows, skipped = _review_rows(None)
+        rows = [r for r in all_rows if r.brief_id == key]
+        if not rows:
+            raise DigError(f"no live review brief {key}")
+        pr = rows[0].pr_number
+        current = _current_ids([r for r in all_rows if r.pr_number == pr])
+        name = f"review-brief-{key.replace(':', '-')}"
+    else:
+        pr = _parse_pr_number(key)
+        rows, skipped = _review_rows(pr)
+        current = _current_ids(rows)
+        name = f"review-brief-{pr}"
+    path = out.write(name, _review_payload(rows, skipped, pr))
+    lines: list[str] = [_reviews_began_line()]
+    if not key.startswith("rb:"):
+        lines.append(_review_count_line(len(rows), pr))
+    for rec in rows:
+        if lines and lines[-1] != "":
+            lines.append("")
+        lines.extend(_brief_lines(rec, current=rec.brief_id in current))
+    skip = _skip_line(skipped)
+    if skip:
+        lines.append(skip)
+    return capped(lines, tail=f"full brief: {path}")
 
 
 # --- reminiscence (spec docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md) ----------
@@ -2290,6 +2468,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_field_notes(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "field-notes" and len(a) == 1:
             text = cmd_field_notes(*_last_days(a[0]), out)
+        elif ns.command == "review-brief" and len(a) == 1:
+            text = cmd_review_brief(a[0], out)
+        elif ns.command == "review-briefs" and len(a) <= 1:
+            text = cmd_review_briefs(_parse_pr_number(a[0]) if a else None, out)
         elif ns.command == "reminisce" and len(a) <= 1:
             text = cmd_reminisce(_parse_day(a[0]) if a else None, out)
         elif ns.command == "reminisce" and len(a) >= 5 and a[0] in ("write", "rewrite") and "because" in a[3:]:

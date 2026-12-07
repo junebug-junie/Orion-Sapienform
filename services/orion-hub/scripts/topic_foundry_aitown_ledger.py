@@ -4,8 +4,8 @@ Hub's topic-foundry scheduler logs each AI Town train skip or trigger and then
 forgets it. Container logs die on recreate. These two keys keep the latest
 answer. They have no TTL. The next write replaces the previous one.
 
-Key inventory (this module is the registry; there is no HTTP route yet —
-issue #4467 tracks a checked-in inventory / thin read path for Orion lanes):
+Key inventory: ``services/orion-hub/redis_durable_keys.yaml`` (issue #4467).
+This module remains the writer. Constants:
 
 - ``LAST_TRAIN_DECISION_KEY`` = ``orion:hub:topic_foundry:aitown:last_train_decision``
 - ``LAST_TRAIN_OK_KEY`` = ``orion:hub:topic_foundry:aitown:last_train_ok``

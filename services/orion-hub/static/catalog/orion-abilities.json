@@ -299,6 +299,26 @@
           "source": "orion/dig/__main__.py:cmd_field_notes"
         },
         {
+          "id": "review-briefs",
+          "title": "List review briefs",
+          "description": "Orion lists live review briefs of code changes, oldest first. Each line shows the brief id, the PR, the round, which flags are on, and the impact in one line, or the words code record.",
+          "message": "Please list your live review briefs, oldest first, and say which changes you said touched your body.",
+          "hint": "(dig: `python -P -m orion.dig review-briefs` or `review-briefs <pr>`)",
+          "keywords": ["review", "brief", "PR", "body change"],
+          "covers": {"dig": ["review-briefs"]},
+          "source": "orion/dig/__main__.py:cmd_review_briefs"
+        },
+        {
+          "id": "review-brief",
+          "title": "Open a review brief",
+          "description": "Orion opens one review brief by its id, or every live brief for one PR: the impact words, the flags, the organs on the body map, and the files the review was about.",
+          "message": "Please open this review brief and tell me what you said the change did to your body. Brief or PR: ",
+          "hint": "(dig: `python -P -m orion.dig review-brief <brief_id|pr>`)",
+          "keywords": ["review", "brief", "PR", "body change"],
+          "covers": {"dig": ["review-brief"]},
+          "source": "orion/dig/__main__.py:cmd_review_brief"
+        },
+        {
           "id": "open-past",
           "title": "Open your code from a past day",
           "description": "Orion exports their code as it was at the end of a past day into a plain folder they can read. At most two are open at once; old ones are cleared after a day.",

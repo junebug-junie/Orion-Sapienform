@@ -59,6 +59,29 @@ def test_chat_stance_brief_soft_fields_roundtrip() -> None:
     assert "multi-service" in (reparsed.foresight_note or "")
 
 
+def test_needs_self_model_check_survives_coerce() -> None:
+    """Mind handoff keeps the orthogonal flag. Garbage becomes false."""
+    from app.stance_handoff import _STANCE_SYSTEM, try_coerce_stance_payload
+    from orion.mind.validation import validate_merged_stance_brief_optional
+
+    assert "needs_self_model_check" in _STANCE_SYSTEM
+    assert "Do not match phrases" in _STANCE_SYSTEM
+
+    on = dict(_MINIMAL_STANCE)
+    on["needs_self_model_check"] = "true"
+    coerced, changed = try_coerce_stance_payload(on)
+    assert changed is True
+    assert coerced["needs_self_model_check"] is True
+    valid, err = validate_merged_stance_brief_optional(coerced)
+    assert err is None and valid is not None
+    assert valid.needs_self_model_check is True
+
+    off = dict(_MINIMAL_STANCE)
+    off["needs_self_model_check"] = "maybe"
+    coerced_off, _ = try_coerce_stance_payload(off)
+    assert coerced_off["needs_self_model_check"] is False
+
+
 def test_soft_keys_survive_coerce_when_present() -> None:
     from app.stance_handoff import try_coerce_stance_payload
     from orion.mind.validation import validate_merged_stance_brief_optional

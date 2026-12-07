@@ -245,8 +245,8 @@ def test_bad_timestamps_on_one_clock_do_not_block_later_clocks(caplog):
     assert "measure_failed" in caplog.text
 
 
-def test_query_timeout_skip_is_distinct(caplog):
-    """statement_timeout is query_timeout, not unverified_source or measure_failed."""
+def test_statement_timeout_skip_is_distinct(caplog):
+    """A cancelled statement is statement_timeout, not unverified or measure_failed."""
     import asyncio
     import logging
 
@@ -295,10 +295,10 @@ def test_query_timeout_skip_is_distinct(caplog):
     )
     result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
     assert result.written == 1
-    assert result.skipped_reasons[timed_out.id] == "query_timeout"
+    assert result.skipped_reasons[timed_out.id] == "statement_timeout"
     assert timed_out.id in result.skipped
-    assert conn.inserts[0]["skip_reason"] == "query_timeout"
-    assert "query_timeout" in caplog.text
+    assert conn.inserts[0]["skip_reason"] == "statement_timeout"
+    assert "statement_timeout" in caplog.text
     assert "unverified_source" not in result.skipped_reasons.get(timed_out.id, "")
     assert result.skipped_reasons.get(good.id) is None
 
@@ -557,6 +557,61 @@ def test_measure_interval_is_one_day_and_lifespan_starts_it():
     assert retention.default == 30
     assert retention.alias == "RHYTHM_MEASURE_RETENTION_DAYS"
     assert "COPY config/rhythm /app/config/rhythm" in dockerfile
+    emit = Settings.model_fields["rhythm_census_emit_enabled"]
+    assert emit.default is False
+    assert emit.alias == "RHYTHM_CENSUS_EMIT_ENABLED"
+    assert "RHYTHM_CENSUS_EMIT_ENABLED=false" in example
+    assert "RHYTHM_CENSUS_EMIT_ENABLED=${RHYTHM_CENSUS_EMIT_ENABLED:-false}" in compose
+    chronicle = inspect.getsource(main._build_chronicle)
+    assert '("rhythm_measure", s.rhythm_census_emit_enabled)' in chronicle
+
+
+def test_census_emit_off_does_not_read_rhythm_measure():
+    """Flag off excludes the kind, so the chronicle never inserts that event."""
+    import asyncio
+    from app.temporal_self_sources import SourceReader
+
+    class Conn:
+        def __init__(self) -> None:
+            self.sql: list[str] = []
+
+        def transaction(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def execute(self, sql, params=None):
+            self.sql.append(str(sql))
+            if "to_regclass" in str(sql):
+                return _Cursor([{"present": True}])
+            return _Cursor([])
+
+    class Pool:
+        def __init__(self) -> None:
+            self.conn = Conn()
+
+        def connection(self):
+            return self.conn
+
+    lo = NOW - timedelta(hours=1)
+    off = Pool()
+    ticks, events = asyncio.run(
+        SourceReader(off, "America/Denver", exclude_kinds=("rhythm_measure",)).read(
+            lo, NOW, ticks=False, kinds=["rhythm_measure"],
+        )
+    )
+    assert ticks == [] and events == []
+    assert not any("rhythm_clock_measure" in sql for sql in off.conn.sql)
+
+    on = Pool()
+    asyncio.run(
+        SourceReader(on, "America/Denver").read(lo, NOW, ticks=False, kinds=["rhythm_measure"])
+    )
+    assert any("rhythm_clock_measure" in sql for sql in on.conn.sql)
 
 
 def test_clock_routes_ignore_the_measure_kill_switch():

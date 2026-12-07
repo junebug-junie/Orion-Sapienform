@@ -299,8 +299,14 @@ def test_rhythm_measure_is_one_census_per_window():
         "skipped_count": 0,
         "load_holds_ge_10m": 4,
         "clocks": [
-            {"clock_id": "orion-mind.prime_tick", "last_event_phase": 0.2, "rate_period_sec": 90},
-            {"clock_id": "orion-hub.chat_turn", "last_event_phase": None, "burst": True},
+            {
+                "clock_id": "orion-mind.prime_tick",
+                "last_event_phase": 0.2,
+                "rate_period_sec": 90,
+                "hourly_tick_shares": [0.0] * 24,
+                "tick_count": 40,
+            },
+            {"id": "orion-hub.chat_turn", "last_event_phase": None, "burst": True},
         ],
     })
     assert event is not None
@@ -312,6 +318,14 @@ def test_rhythm_measure_is_one_census_per_window():
     assert "1 with a phase" in event.label
     assert event.payload["regular_count"] == 1
     assert event.payload["load_holds_ge_10m"] == 4
+    clock = event.payload["clocks"][0]
+    assert clock["id"] == "orion-mind.prime_tick"
+    assert set(clock) == {
+        "id", "rate_period_sec", "median_tick_gap_sec", "spread",
+        "last_event_phase", "burst", "skip_reason",
+    }
+    assert "hourly_tick_shares" not in clock
+    assert "tick_count" not in clock
     assert S.rhythm_measure({"window_end": None}) is None
     empty = S.rhythm_measure({
         "window_end": at, "clock_count": 19, "measured_count": 0,
@@ -330,6 +344,9 @@ def test_rhythm_measure_is_one_census_per_window():
     assert 'optional_table="rhythm_clock_measure"' in chronicle
     assert "burst AND skip_reason IS NULL" in chronicle
     assert "HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0" in chronicle
+    assert "'id', clock_id" in chronicle
+    assert "median_tick_gap_sec" in chronicle
+    assert "hourly_tick_shares" not in chronicle.split('SourceQuery("rhythm_measure"')[1].split("SourceQuery")[0]
 
 
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():

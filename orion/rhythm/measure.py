@@ -6,10 +6,12 @@ uses the median tick gap as its period, so a missed tick does not move the phase
 The spread is the population coefficient of variation of the gaps between ticks
 (``pstdev / mean``), so a Poisson clock sits at 1. Fewer than two ticks, or a
 median gap of 0, stores null periods and ``burst`` — never 0. A clock whose
-spread is at least ``PHASE_SPREAD_MAX`` (0.9; event-driven, not a steady
-period) stores a null phase on purpose (R11). A median gap below
-``PHASE_MIN_PERIOD_SEC`` (60 s) also stores a null phase, so sub-minute
-sampling jitter does not invent a usable period (#4528 Orion r2).
+spread is at least 1 (event-driven, not a steady period) stores a null phase
+on purpose (R11). A fresh phase is stored only when the spread is below
+``PHASE_SPREAD_MAX`` (0.9) and the median gap is at least
+``PHASE_MIN_GAP_SEC`` (30 s). Spread in ``[0.9, 1)`` keeps yesterday's phase
+when the caller passes one, and stores null otherwise, so a spread that
+wobbles across 1 does not flip the phase on and off.
 """
 
 from __future__ import annotations
@@ -25,12 +27,16 @@ DENVER = ZoneInfo("America/Denver")
 # Phase is counted from this instant, not from the sliding window start (#4502).
 # Two Denver days of the same rhythm then share a phase a listen can use.
 PHASE_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-# Phase needs a steady period. Spread at or above this is event-driven (R11).
-# 0.9 leaves headroom under 1.0 so a clock that sits near 1.0 does not flip
-# phase on and off day to day (Orion r2 on PR #4528).
+# Fresh phase only below this. At or above 1.0 the phase is null (R11).
+# The band [0.9, 1) keeps yesterday's phase when one was stored, else null.
+# vision_percept sat on the old gate (phase iff spread < 1) and flipped
+# whenever a day's spread crossed 1.
 PHASE_SPREAD_MAX = 0.9
-# Gaps shorter than this are sampling jitter, not a period a listen can use.
-PHASE_MIN_PERIOD_SEC = 60.0
+# 30 s is the shortest median gap with a day-scale phase. attention_frames
+# (~2 s) and vision_scene_inventory (~5 s) sit under it: the fraction of a
+# 2 s slot is which millisecond the last row landed, and that jumps every
+# Denver day. It is not a phase a listener can use.
+PHASE_MIN_GAP_SEC = 30.0
 
 
 @dataclass(frozen=True)
@@ -48,6 +54,8 @@ class MeasureResult:
     hourly_tick_shares: tuple[float, ...]
     last_event_phase: float | None
     burst: bool
+    source_first_tick_at: datetime | None
+    source_coverage_sec: float | None
 
 
 def collapse_to_ticks(
@@ -112,6 +120,8 @@ def measure_ticks(
     ticks: list[datetime | str] | tuple[datetime | str, ...],
     window_start: datetime,
     window_end: datetime,
+    *,
+    previous_phase: float | None = None,
 ) -> MeasureResult:
     """Measure ticks inside ``[window_start, window_end)``.
 
@@ -120,11 +130,12 @@ def measure_ticks(
     ``last_event_phase`` is how far the last tick sits into the median tick gap,
     counted from ``PHASE_EPOCH`` (Unix epoch). The mean rate (window length over
     tick count) stays on ``rate_period_sec`` and is not the phase period: that
-    mean jumps when one tick is missed. Phase is stored only when the clock is
-    not a burst, the spread is below PHASE_SPREAD_MAX, and the median gap is at
-    least PHASE_MIN_PERIOD_SEC. Event-driven or sub-minute clocks get a null
-    phase on purpose (R11; Orion r2 on PR #4528). A sliding window start is not the
-    origin: that origin moves every Denver day (#4502).
+    mean jumps when one tick is missed.     Phase is stored only when the clock is not a burst. A fresh phase needs
+    spread below PHASE_SPREAD_MAX and a median gap of at least PHASE_MIN_GAP_SEC.
+    Spread in [0.9, 1) keeps ``previous_phase`` when the caller has yesterday's
+    value, and stores null otherwise. Spread at least 1, or a gap under 30 s,
+    stores null (R11). A sliding window start is not the origin: that origin
+    moves every Denver day (#4502).
     """
 
     start = _utc(window_start)
@@ -147,12 +158,12 @@ def measure_ticks(
         gap_out = float(gap_median)
         gap_mean = mean(gaps)
         spread = pstdev(gaps) / gap_mean
-        if spread < PHASE_SPREAD_MAX and gap_out >= PHASE_MIN_PERIOD_SEC:
-            phase = phase_of_last(inside[-1], gap_out)
-        else:
-            phase = None
+        phase = resolve_phase(spread, gap_out, inside[-1], previous_phase)
     shares = _hourly_shares(inside)
     active = sum(1 for share in shares if share > 0) / 24.0
+    source_first = inside[0] if inside else None
+    source_last = inside[-1] if inside else None
+    _, source_coverage = _tick_span(source_first, source_last)
     return MeasureResult(
         window_start=window_start,
         window_end=window_end,
@@ -165,6 +176,8 @@ def measure_ticks(
         hourly_tick_shares=shares,
         last_event_phase=phase,
         burst=burst,
+        source_first_tick_at=source_first,
+        source_coverage_sec=source_coverage,
     )
 
 
@@ -173,16 +186,59 @@ def phase_of_last(last_tick: datetime | str, period_sec: float) -> float:
 
     The result is in ``[0, 1)``. Callers pass the median tick gap. The mean rate
     (window length over tick count) is stored on ``rate_period_sec`` and is not
-    this period: it jumps when one tick is missed. A burst, or a clock whose
-    spread is at least PHASE_SPREAD_MAX, or whose median gap is below
-    PHASE_MIN_PERIOD_SEC, does not call this. Those store a null phase on
-    purpose (R11).
+    this period: it jumps when one tick is missed. A burst, a clock whose
+    spread is at least 1, or whose median gap is below PHASE_MIN_GAP_SEC,
+    does not call this for a fresh phase. ``resolve_phase`` decides.
     """
 
     if period_sec <= 0:
         raise ValueError("phase period must be positive")
     elapsed = (_utc(last_tick) - PHASE_EPOCH).total_seconds()
     return (elapsed % period_sec) / period_sec
+
+
+def resolve_phase(
+    spread: float | None,
+    median_gap: float | None,
+    last_tick: datetime | str | None,
+    previous_phase: float | None = None,
+) -> float | None:
+    """Phase for one window, or null when the period is not steady enough.
+
+    Fresh phase when ``spread < 0.9`` and the median gap is at least 30 s.
+    Null when ``spread >= 1`` or the gap is under 30 s. In ``[0.9, 1)`` keep
+    ``previous_phase`` when it sits in ``[0, 1)``, else null. That band is
+    where vision_percept flipped: a spread that crossed 1 turned phase on
+    and off. The 30 s floor drops attention_frames (~2 s) and scene inventory
+    (~5 s), whose last-tick fraction is which millisecond the last row landed.
+    """
+
+    if spread is None or median_gap is None or median_gap < PHASE_MIN_GAP_SEC:
+        return None
+    if spread >= 1.0:
+        return None
+    if spread < PHASE_SPREAD_MAX:
+        if last_tick is None or not isinstance(last_tick, (datetime, str)):
+            return None
+        return phase_of_last(last_tick, median_gap)
+    if previous_phase is None:
+        return None
+    kept = float(previous_phase)
+    if kept < 0.0 or kept >= 1.0:
+        return None
+    return kept
+
+
+def _tick_span(
+    first: datetime | None, last: datetime | None
+) -> tuple[datetime | None, float | None]:
+    """Earliest tick and the seconds from it to the latest. Empty is null."""
+    if first is None or last is None:
+        return None, None
+    span = (last - first).total_seconds()
+    if span < 0:
+        return first, None
+    return first, span
 
 
 def aggregate_fields(ticks: list[datetime | str] | tuple[datetime | str, ...]) -> dict[str, object]:
@@ -200,6 +256,7 @@ def aggregate_fields(ticks: list[datetime | str] | tuple[datetime | str, ...]) -
     fields: dict[str, object] = {
         "raw_rows": len(ordered),
         "tick_count": len(ordered),
+        "first_tick": ordered[0] if ordered else None,
         "last_tick": ordered[-1] if ordered else None,
         "median_gap": median(gaps) if gaps else None,
         "gap_sd": pstdev(gaps) if gaps else None,
@@ -214,6 +271,8 @@ def measure_from_aggregate(
     row: Mapping[str, object],
     window_start: datetime,
     window_end: datetime,
+    *,
+    previous_phase: float | None = None,
 ) -> MeasureResult:
     """Turn one SQL aggregate row into the same result ``measure_ticks`` would store."""
 
@@ -249,14 +308,17 @@ def measure_from_aggregate(
             phase = None
         else:
             spread = gap_sd / gap_mean
-            if (
-                spread < PHASE_SPREAD_MAX
-                and median_gap >= PHASE_MIN_PERIOD_SEC
-                and isinstance(last, (datetime, str))
-            ):
-                phase = phase_of_last(last, median_gap)
-            else:
-                phase = None
+            phase = resolve_phase(
+                spread,
+                gap_out,
+                last if isinstance(last, (datetime, str)) else None,
+                previous_phase,
+            )
+    first_raw = row.get("first_tick")
+    last_raw = row.get("last_tick")
+    source_first = _utc(first_raw) if isinstance(first_raw, (datetime, str)) and tick_count > 0 else None
+    source_last = _utc(last_raw) if isinstance(last_raw, (datetime, str)) and tick_count > 0 else None
+    _, source_coverage = _tick_span(source_first, source_last)
     return MeasureResult(
         window_start=window_start,
         window_end=window_end,
@@ -269,6 +331,8 @@ def measure_from_aggregate(
         hourly_tick_shares=shares,
         last_event_phase=phase,
         burst=burst,
+        source_first_tick_at=source_first,
+        source_coverage_sec=source_coverage,
     )
 
 

@@ -3,7 +3,11 @@
 # organ is a name in config/integration/organs.yaml (R17).
 # Prefer temporal_self_event plus temporal_source_kind when that kind exists.
 # A temporal_self_event source names tick_key correlation_id or source_ref (#4501).
-# Rows that share that id are one tick.
+# Rows that share that id are one tick. Live rows stamp correlation_id only for
+# prime_thought. The other 18 clocks keep the key and say
+# tick_key_status: pending_producer in notes. Collapse waits until those
+# producers stamp correlation_id. The registry side of #4501 is this file.
+# The producer stamps are a follow-up.
 # The 19 temporal_self_event clocks filter on source_kind only. None read
 # payload_json->>'arm'. orion_readonly audits those rows through
 # orion_scope.temporal_self_event (the arm is stripped). The measure pass
@@ -180,6 +184,7 @@ clocks:
       temporal_source_kind: attention_row
       filter_sql: "source_kind = 'attention_row'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census attention rows, measured median 105 s. The self-model tick runs
       inside the attention broadcast loop. Configured 30 s is the scheduler
       target. The band is the live census band: the row median is 105 s, not
@@ -197,6 +202,7 @@ clocks:
       temporal_source_kind: action_outcome
       filter_sql: "source_kind = 'action_outcome'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census action outcomes, measured median 132 s. The act resolver poll is
       configured at 60 s. An outcome is written when an act closes. Configured
       60 s sits in the hole between band 0 (15 s) and band 1 (90 s). Band 1
@@ -214,6 +220,7 @@ clocks:
       temporal_source_kind: goal_episode
       filter_sql: "source_kind = 'goal_episode'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Field-goal verdict loop, configured 60 s. A row is one closed goal
       episode, not one poll. Configured 60 s sits in the hole between band 0
       and band 1. Band 1 matches the act-resolver poll, which has the same
@@ -231,6 +238,7 @@ clocks:
       temporal_source_kind: body_binding
       filter_sql: "source_kind = 'body_binding'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census physiology, measured median 140 s. Minimum interval configured
       at 100 s. Source is body_binding on temporal_self_event.
 
@@ -246,6 +254,7 @@ clocks:
       temporal_source_kind: vision_percept
       filter_sql: "source_kind = 'vision_percept'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census vision percepts, measured median 179 s. A percept is written on
       a label-set change, so there is no period env key.
 
@@ -277,6 +286,7 @@ clocks:
       temporal_source_kind: metacog_observation
       filter_sql: "source_kind = 'metacog_observation'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census metacog observations, measured median 210 s. Configured 30 s is
       the scheduler target. The band is the live census band. The experience
       keeps degraded and critical rows only. Live median is 210 s, not the
@@ -294,6 +304,7 @@ clocks:
       temporal_source_kind: prediction_surprise
       filter_sql: "source_kind = 'prediction_surprise'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Configured 30 s (PREDICTION_TICK_SEC) is the scheduler target. Live
       median 255 s. The band is the live census band. prediction_surprise
       writes several rows per tick, so a raw median gap can read 0 (R10).
@@ -359,6 +370,7 @@ clocks:
       temporal_source_kind: chat_turn
       filter_sql: "source_kind = 'chat_turn'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census chat turn inside a conversation, measured median 8 min.
       Juniper's turn sets the time. No period env key.
 
@@ -374,6 +386,7 @@ clocks:
       temporal_source_kind: reading_turn
       filter_sql: "source_kind = 'reading_turn'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census reading turn, measured median 12 min. The read tick is
       configured at 300 s. The once-a-day pulse is orion-actions.daily_pulse.
 
@@ -389,6 +402,7 @@ clocks:
       temporal_source_kind: prime_thought
       filter_sql: "source_kind = 'prime_thought'"
     notes: >
+      tick_key_status: stamped. Live correlation_id is set, so rows that share it collapse to one tick.
       Census Prime thought, measured median 34 min. The 15 s prime tick is a
       separate clock. A thought is not every tick.
 
@@ -404,6 +418,7 @@ clocks:
       temporal_source_kind: arousal_transition
       filter_sql: "source_kind = 'arousal_transition'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census arousal change, measured median 38 min. Regulation writes a row
       on a change. No period env key was found for this stream.
 
@@ -419,6 +434,7 @@ clocks:
       temporal_source_kind: curiosity_run
       filter_sql: "source_kind = 'curiosity_run'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census curiosity run, measured median 41 to 59 min. The investigation
       tick is configured at 300 s.
 
@@ -434,6 +450,7 @@ clocks:
       temporal_source_kind: personality_choice
       filter_sql: "source_kind = 'personality_choice'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Personality fold loop, configured 600 s. The 14-day half-life constant
       is orion-durable-runs.personality_half_life. That clock is not measured
       from these rows. A tick with no new choice still fades and
@@ -480,6 +497,7 @@ clocks:
       temporal_source_kind: reverie_question
       filter_sql: "source_kind = 'reverie_question'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census reverie question, measured median 1.7 h. The 60 s decision loop
       is orion-thought.reverie. A question row is a question, a none_reason,
       or a code refusal.
@@ -496,6 +514,7 @@ clocks:
       temporal_source_kind: visual_run
       filter_sql: "source_kind = 'visual_run'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census painting, measured median 1.6 to 1.9 h. The visual chain
       interval is configured at 600 s.
 
@@ -511,6 +530,7 @@ clocks:
       temporal_source_kind: consolidation_window_close
       filter_sql: "source_kind = 'consolidation_window_close'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census consolidation window, measured median 2.5 h. A window closes
       with the conversation. No fixed period env key.
 
@@ -538,6 +558,7 @@ clocks:
       temporal_source_kind: dream_cycle
       filter_sql: "source_kind = 'dream_cycle'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census dream cycle, measured median 10.7 to 12 h. The check interval
       is configured at 600 s.
 
@@ -582,6 +603,7 @@ clocks:
       temporal_source_kind: day_letter
       filter_sql: "source_kind = 'day_letter'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census day letter, one letter a day. The hour of the run was not found
       as an env key. Schedule hour is UNVERIFIED.
 
@@ -597,6 +619,7 @@ clocks:
       temporal_source_kind: dream_day
       filter_sql: "source_kind = 'dream_day'"
     notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
       Census day dream. One dream.day run inside the Denver window that
       starts at DREAM_DAY_START_HOUR_LOCAL=1.
 

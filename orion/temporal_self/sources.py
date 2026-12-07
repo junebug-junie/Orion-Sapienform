@@ -1369,6 +1369,25 @@ def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     )
 
 
+_CENSUS_CLOCK_KEYS = (
+    "id",
+    "rate_period_sec",
+    "median_tick_gap_sec",
+    "spread",
+    "last_event_phase",
+    "burst",
+    "skip_reason",
+)
+
+
+def _census_clock(item: Mapping[str, Any]) -> dict[str, Any]:
+    """One clock in the experience payload. Hourly shares stay on the measure row."""
+    src = dict(item)
+    if "id" not in src and src.get("clock_id"):
+        src["id"] = src["clock_id"]
+    return {key: src.get(key) for key in _CENSUS_CLOCK_KEYS}
+
+
 def _census_count(value: object) -> int | None:
     if value is None or value == "":
         return 0
@@ -1382,8 +1401,9 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     """One daily clock census (Layer A1, #4503).
 
     The chronicle groups ``rhythm_clock_measure`` by ``window_end``. Time is that
-    instant. The label is the census counts. The payload lists each clock's rate,
-    spread, and phase. No magnitude: salience NULL. No arc folds it.
+    instant. The label is the census counts. Each clock in the payload is id,
+    rate, median gap, spread, phase, burst, and skip reason. Hourly shares stay
+    on the measure row. No magnitude: salience NULL. No arc folds it.
 
     A window with nothing measured (``measured_count`` 0, or only skip rows, or
     a count that will not parse) writes no event. A label that says "0 measured"
@@ -1406,10 +1426,8 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         return None
     assert measured is not None and burst is not None and skipped is not None
     assert clock_count is not None
-    regular = sum(
-        1 for item in clocks
-        if isinstance(item, Mapping) and item.get("last_event_phase") is not None
-    )
+    trimmed = [_census_clock(item) for item in clocks if isinstance(item, Mapping)]
+    regular = sum(1 for item in trimmed if item.get("last_event_phase") is not None)
     label = clip(
         f"Clock census: {measured} measured, {regular} with a phase, {burst} burst, {skipped} skipped"
     )
@@ -1421,9 +1439,7 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         "skipped_count": skipped,
         "regular_count": regular,
         "load_holds_ge_10m": int(load) if isinstance(load, (int, float)) and not isinstance(load, bool) else None,
-        "clocks": [
-            item for item in clocks if isinstance(item, Mapping)
-        ],
+        "clocks": trimmed,
     }
     return _event(
         kind="rhythm_measure", table="rhythm_clock_measure", ref=ref,

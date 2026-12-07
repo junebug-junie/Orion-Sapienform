@@ -111,7 +111,7 @@ def test_last_event_phase_uses_the_median_gap_not_the_mean_rate():
     from orion.rhythm.measure import PHASE_EPOCH, phase_of_last
 
     # 7 s past midnight, so the window start is not on the same grid as the
-    # Unix epoch. One gap is 120 s (above PHASE_MIN_PERIOD_SEC). The mean rate
+    # Unix epoch. One gap is 120 s (above PHASE_MIN_GAP_SEC). The mean rate
     # is the 400 s window over two ticks (200 s). Phase uses the median gap.
     start = START + timedelta(seconds=7)
     end = start + timedelta(seconds=400)
@@ -224,17 +224,34 @@ def test_last_event_phase_is_null_when_spread_is_near_one():
     assert result.last_event_phase is None
 
 
-def test_last_event_phase_is_null_when_median_gap_is_sub_minute():
-    from orion.rhythm.measure import PHASE_MIN_PERIOD_SEC
+def test_last_event_phase_is_null_when_median_gap_is_under_30s():
+    from orion.rhythm.measure import PHASE_MIN_GAP_SEC
 
     start, end = _window(200)
     # Steady 4 s gaps: usable CV, unusable period (scene_inventory-like).
+    # attention_frames (~2 s) is the same shape. 30 s is the floor.
     result = measure_ticks(_at(0, 4, 8, 12, 16, 20), start, end)
     assert result.burst is False
     assert result.spread is not None and result.spread < 1
     assert result.median_tick_gap_sec == pytest.approx(4.0)
-    assert result.median_tick_gap_sec < PHASE_MIN_PERIOD_SEC
+    assert result.median_tick_gap_sec < PHASE_MIN_GAP_SEC
     assert result.last_event_phase is None
+
+
+def test_spread_band_keeps_yesterdays_phase():
+    """0.9 <= spread < 1 keeps yesterday, and stores null when there is none."""
+    from orion.rhythm.measure import aggregate_fields, measure_from_aggregate
+
+    start, end = _window(2000)
+    ticks = _at(0, 120, 240, 1000)
+    fields = aggregate_fields(ticks)
+    bare = measure_from_aggregate(fields, start, end)
+    assert bare.spread is not None and 0.9 <= bare.spread < 1
+    assert bare.last_event_phase is None
+    kept = measure_from_aggregate(fields, start, end, previous_phase=0.42)
+    assert kept.last_event_phase == pytest.approx(0.42)
+    dropped = measure_ticks(ticks, start, end, previous_phase=0.42)
+    assert dropped.last_event_phase == pytest.approx(0.42)
 
 
 def test_collapse_merges_same_time_or_same_tick_key():
@@ -326,13 +343,20 @@ def _same_measure(left, right) -> None:
     assert left.window_length_sec == pytest.approx(right.window_length_sec)
     assert left.active_day_share == pytest.approx(right.active_day_share)
     assert left.hourly_tick_shares == pytest.approx(right.hourly_tick_shares)
-    for name in ("rate_period_sec", "median_tick_gap_sec", "spread", "last_event_phase"):
+    for name in (
+        "rate_period_sec",
+        "median_tick_gap_sec",
+        "spread",
+        "last_event_phase",
+        "source_coverage_sec",
+    ):
         got = getattr(left, name)
         want = getattr(right, name)
         if want is None:
             assert got is None
         else:
             assert got == pytest.approx(want)
+    assert left.source_first_tick_at == right.source_first_tick_at
 
 
 def test_aggregate_matches_measure_ticks_without_the_cross_key_join():

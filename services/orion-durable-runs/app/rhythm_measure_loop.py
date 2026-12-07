@@ -14,8 +14,10 @@ poison the next clock or leave a short timeout on a checkpoint connection
 one aggregate row. The pass logs wall time and the biggest raw row count.
 Rows older than ``RHYTHM_MEASURE_RETENTION_DAYS`` (default 30, same horizon as
 ``gpu_pool_events``) are deleted after the pass writes. 0 keeps every row.
-Thirty days is the table-size horizon. A longer drift history is a follow-up
-if Orion needs one.
+Thirty days is the table-size horizon. A 14-day window overlaps the next day
+by 13 days, so a day-over-day delta is weak. ``source_first_tick_at`` and
+``source_coverage_sec`` record the span the source actually filled. A longer
+drift history needs a longer retention, and that is a follow-up.
 
 The 19 ``temporal_self_event`` clocks filter on ``source_kind`` only. None
 read ``payload_json->>'arm'``. ``orion_readonly`` audits those rows through
@@ -34,7 +36,7 @@ null and still writes the clock rows. A clock whose source table is
 ``UNVERIFIED``, or whose table is not in this database, is skipped. The pass
 still upserts that window: tick_count 0, burst, null periods, and
 ``skip_reason`` set to ``unverified_source``, ``missing_table``,
-``query_timeout``, ``measure_failed``, or ``upsert_failed``. A later pass that measures the
+``statement_timeout``, ``measure_failed``, or ``upsert_failed``. A later pass that measures the
 clock writes ``skip_reason`` null on the same window. A clock that raises
 (bad timestamps, a query error, a failed insert) is logged and skipped.
 Later clocks in the same pass still run. The checkpointer pool is
@@ -236,6 +238,7 @@ ord AS (
 SELECT
     (SELECT count(*)::int FROM keyed) AS raw_rows,
     count(*)::int AS tick_count,
+    min(tick_at) AS first_tick,
     max(tick_at) AS last_tick,
     percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) AS median_gap,
     stddev_pop(gap) AS gap_sd,
@@ -249,12 +252,14 @@ def _missing_table(exc: BaseException) -> bool:
     return isinstance(exc, UndefinedTable) or getattr(exc, "sqlstate", None) == "42P01"
 
 
-def _query_timeout(exc: BaseException) -> bool:
+def _statement_timeout(exc: BaseException) -> bool:
     """True when Postgres cancelled the statement for ``statement_timeout``.
 
-    Distinct from ``unverified_source`` and from a generic ``measure_failed``,
-    so a cold ``vision_scene_inventory`` scan that burns the 120s budget is
-    visible in the census (Orion r2 on PR #4528).
+    The census stores ``skip_reason=statement_timeout``, not ``measure_failed``
+    and not ``unverified_source``. A cold ``vision_scene_inventory`` scan that
+    burns the 120s budget stays visible that way (Orion r2 on PR #4528).
+    The dedicated ``observed_at`` index is the fix for that scan. This label
+    remains so a later timeout is not folded into a generic failure.
     """
     return isinstance(exc, QueryCanceled) or getattr(exc, "sqlstate", None) == "57014"
 
@@ -268,6 +273,20 @@ def denver_window_end(instant: datetime) -> datetime:
     local = instant.astimezone(DENVER)
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
     return midnight.astimezone(timezone.utc)
+
+
+def previous_denver_window_end(window_end: datetime) -> datetime:
+    """The prior Denver midnight. Daylight-saving days are 23 or 25 hours."""
+    local = window_end.astimezone(DENVER) - timedelta(days=1)
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight.astimezone(timezone.utc)
+
+
+_PREVIOUS_PHASE_SQL = """
+SELECT last_event_phase
+FROM rhythm_clock_measure
+WHERE clock_id = %(clock_id)s AND window_end = %(window_end)s
+"""
 
 
 def _count_cell(row: Any) -> int:
@@ -350,6 +369,26 @@ async def _load_holds(conn: Any, start: datetime, end: datetime) -> tuple[int | 
     return count, "waited_ms"
 
 
+async def _previous_phase(conn: Any, clock_id: str, window_end: datetime) -> float | None:
+    """Yesterday's phase, for the [0.9, 1) spread band. A miss stores null."""
+    try:
+        cursor = await conn.execute(
+            _PREVIOUS_PHASE_SQL,
+            {"clock_id": clock_id, "window_end": previous_denver_window_end(window_end)},
+        )
+        rows = await cursor.fetchall()
+    except Exception:
+        logger.info("rhythm_measure_previous_phase_unavailable clock_id=%s", clock_id)
+        return None
+    if not rows:
+        return None
+    row = rows[0]
+    value = row["last_event_phase"] if isinstance(row, Mapping) else row[0]
+    if value is None:
+        return None
+    return float(value)
+
+
 async def _measure_clock(
     conn: Any,
     entry: ClockEntry,
@@ -363,7 +402,8 @@ async def _measure_clock(
     )
     rows = await cursor.fetchall()
     aggregate, raw_rows = _aggregate_row(rows)
-    measured = measure_from_aggregate(aggregate, start, end)
+    previous = await _previous_phase(conn, entry.id, end)
+    measured = measure_from_aggregate(aggregate, start, end, previous_phase=previous)
     return raw_rows, RhythmClockMeasureV1(
         clock_id=entry.id,
         window_start=measured.window_start,
@@ -377,6 +417,8 @@ async def _measure_clock(
         hourly_tick_shares=list(measured.hourly_tick_shares),
         last_event_phase=measured.last_event_phase,
         load_holds_ge_10m=load,
+        source_first_tick_at=measured.source_first_tick_at,
+        source_coverage_sec=measured.source_coverage_sec,
         burst=measured.burst,
     )
 
@@ -545,10 +587,10 @@ async def run_rhythm_measure_once(
                     entry.id,
                     entry.source.table,
                 )
-            elif _query_timeout(exc):
-                reasons[entry.id] = "query_timeout"
+            elif _statement_timeout(exc):
+                reasons[entry.id] = "statement_timeout"
                 logger.warning(
-                    "rhythm_measure_skip clock=%s reason=query_timeout table=%s timeout=%s",
+                    "rhythm_measure_skip clock=%s reason=statement_timeout table=%s timeout=%s",
                     entry.id,
                     entry.source.table,
                     CLOCK_STATEMENT_TIMEOUT,

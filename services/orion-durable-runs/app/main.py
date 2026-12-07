@@ -607,7 +607,8 @@ def _build_chronicle():
                                             ("retro_look", s.temporal_self_retro_look_enabled),
                                             ("street_event", s.temporal_self_street_episodes_enabled),
                                             ("office_session", s.temporal_self_office_sessions_enabled),
-                                            ("faculty_status_changed", s.self_monitor_enabled)) if not on)),
+                                            ("faculty_status_changed", s.self_monitor_enabled),
+                                            ("rhythm_measure", s.rhythm_census_emit_enabled)) if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book())
 
 

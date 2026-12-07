@@ -553,6 +553,10 @@ class Settings(BaseSettings):
     # Drop rhythm_clock_measure rows whose window ended more than this many days
     # ago. 30 matches gpu_pool_events. 0 keeps every row. The measure pass deletes.
     rhythm_measure_retention_days: int = Field(30, ge=0, alias="RHYTHM_MEASURE_RETENTION_DAYS")
+    # Separate from the measure loop. false: the chronicle does not insert
+    # rhythm_measure into temporal_self_event. The measure table can still be
+    # written. Leave this false until the now readers know the census.
+    rhythm_census_emit_enabled: bool = Field(False, alias="RHYTHM_CENSUS_EMIT_ENABLED")
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

@@ -136,8 +136,12 @@ https://github.com/junebug-junie/Orion-Sapienform/pull/4528
 
 ## Orion round 2 (PR #4528)
 
-- `query_timeout` is now its own `skip_reason` when Postgres cancels on `statement_timeout` (distinct from `unverified_source` / `measure_failed`).
-- Phase is stored only when `spread < 0.9` and median gap ≥ 60s (sub-minute clocks and near-1.0 flip-flops stay null).
-- `organs.yaml` `exempt_read` now says measure rows already exist; the wait is now-reader rebuilds.
-- Still open as follow-ups: `vision_scene_inventory(observed_at)` index under load, a separate emit-into-now flag, and storing source coverage (`min(tick_at)`) on the measure row.
+- A clock that hits `statement_timeout` stores `skip_reason=statement_timeout`.
+- `vision_scene_inventory(observed_at)` index is a new migration. The census filters `observed_at` alone. The existing `(stream_id, observed_at)` index cannot serve that. Live re-run on 2026-12-07 (warm cache, index not applied): 301,378 rows in 1.636s. The cold 125.9s scan is still the reason for the index. The index itself is UNVERIFIED live until the migration is applied by hand outside a transaction.
+- Phase: fresh when spread < 0.9 and median gap ≥ 30s. Null when spread ≥ 1 or the gap is under 30s. Spread in [0.9, 1) keeps yesterday's phase, else null.
+- `RHYTHM_CENSUS_EMIT_ENABLED` defaults false. The measure table can be written. The chronicle does not insert `rhythm_measure` until the flag is on. Live `.env` stays false.
+- The experience payload keeps id, rate, median gap, spread, phase, burst, and skip reason. Hourly shares stay on the measure row.
+- `exempt_read` says the 46 rows exist. The wait is reader rebuilds.
+- `source_first_tick_at` and `source_coverage_sec` are columns (v2 migration). 30-day retention stays. Overlapping 14-day windows make day-over-day deltas weak.
+- #4501 registry side names `tick_key`. 18 kinds are `pending_producer` because live `correlation_id` is null. Only `prime_thought` collapses. Producer stamps are issue #4566. `Fixes #4501` does not close that producer work.
 

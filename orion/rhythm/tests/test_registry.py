@@ -294,6 +294,50 @@ def test_temporal_self_event_clocks_name_a_tick_key(repo_root: Path):
     assert reg.exemptions["temporal_kind:rhythm_measure"]
 
 
+# Live correlation_id is null on these kinds (Orion r2, 18 of 19). prime_thought
+# is the one that collapses. The key stays on the clock. Producers still have
+# to stamp it.
+_PENDING_TICK_KEY_KINDS = frozenset({
+    "attention_row",
+    "action_outcome",
+    "goal_episode",
+    "body_binding",
+    "vision_percept",
+    "metacog_observation",
+    "prediction_surprise",
+    "chat_turn",
+    "reading_turn",
+    "arousal_transition",
+    "curiosity_run",
+    "personality_choice",
+    "reverie_question",
+    "visual_run",
+    "consolidation_window_close",
+    "dream_cycle",
+    "day_letter",
+    "dream_day",
+})
+
+
+def test_tick_key_is_pending_until_producers_stamp_correlation_id(repo_root: Path):
+    reg = load_clock_registry(repo_root)
+    pending: set[str] = set()
+    stamped: set[str] = set()
+    for clock in reg.clocks.values():
+        if clock.source.table != "temporal_self_event":
+            continue
+        kind = clock.source.temporal_source_kind
+        assert kind
+        if "tick_key_status: pending_producer" in clock.notes:
+            pending.add(kind)
+        elif "tick_key_status: stamped" in clock.notes:
+            stamped.add(kind)
+        else:
+            raise AssertionError(f"{clock.id} has no tick_key_status note")
+    assert pending == _PENDING_TICK_KEY_KINDS
+    assert stamped == {"prime_thought"}
+
+
 def test_readonly_grant_covers_measurable_sources(repo_root: Path):
     reg = load_clock_registry(repo_root)
     grant = (

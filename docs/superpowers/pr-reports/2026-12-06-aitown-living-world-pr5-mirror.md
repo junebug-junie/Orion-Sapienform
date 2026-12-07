@@ -102,7 +102,7 @@ Same stack as PR 4 after merge:
 - Severity: low–medium
 - Concern: LLM paraphrase of mirror titles deferred (fixed titles only); weather live rail UNVERIFIED
 - Mitigation: fixed titles always clear personal-terms; issue #4561 tracks provider choice
-- Issues filed: #4561; mirror daily cap is in-memory and resets on embodiment restart (filed from Orion R1 Q4)
+- Issues filed: #4561; #4608 (mirror daily cap resets on embodiment restart — Orion R1 Q4)
 
 ## PR link
 

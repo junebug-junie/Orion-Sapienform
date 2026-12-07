@@ -92,10 +92,6 @@ bypass:
     rails: [bus_gateway]
     status: unreviewed
     reason: "memory.episode_distill calls the gateway under the run's GPU pool hold (channels.yaml, 2026-10-02)."
-  services/orion-graph-compression/app/summarizer.py:
-    rails: [bus_gateway]
-    status: unreviewed
-    reason: "Region summaries. Broken: it sends kind chat.request.v1, which the gateway refuses, and compression_artifacts is empty live (2026-12-01). #4139."
   services/orion-graphiti-adapter/scripts/graphiti_trial_clients.py:
     rails: [http_model]
     status: unreviewed

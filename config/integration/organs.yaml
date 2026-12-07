@@ -309,6 +309,7 @@ organs:
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
+  graph.compression: "region summaries are cache rows (Postgres compression_artifacts, Fuseki orion:compressions), not a temporal experience. The worker does not choose from other organs' now. Issue #4139."
   execution_dispatch.maintain: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.inspect: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.substrate: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"

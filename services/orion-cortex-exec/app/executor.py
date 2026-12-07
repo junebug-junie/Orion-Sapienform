@@ -4924,6 +4924,8 @@ async def prepare_brain_reply_context(ctx: Dict[str, Any], *, force_refresh: boo
 # step-time check so the two cannot drift (they did: the router skipped a verb the
 # step-time check then rebuilt anyway).
 #   introspect_spark / memory_graph_suggest: render only from context.metadata.
+#   graph_compression_summarize: a cache sentence about node names. The caller
+#     also sets skip_brain_reply_context; the set is the lock if that option drops.
 #   harness_finalize_reflect / orion_response_repair: the harness finalize chain
 #     (orion/harness/finalize.py) runs these right after a stance_react for the same
 #     turn and reads back text only; the rebuild was a full duplicate stance build
@@ -4932,6 +4934,7 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
     {
         "introspect_spark",
         "memory_graph_suggest",
+        "graph_compression_summarize",
         "harness_finalize_reflect",
         "orion_response_repair",
     }

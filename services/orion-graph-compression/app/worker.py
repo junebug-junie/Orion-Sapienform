@@ -219,10 +219,12 @@ class CompressionWorker:
 
         return RegionSummarizer(
             bus=self._bus,
-            llm_channel=s.llm_gateway_bus_channel,
+            request_channel=s.cortex_request_channel,
+            result_prefix=s.cortex_result_prefix,
             service_name=s.service_name,
             service_version=s.service_version,
             max_tokens=s.compression_max_tokens_per_summary,
+            timeout_sec=float(s.compression_llm_timeout_sec),
         )
 
     def _can_use_llm(self) -> bool:
@@ -237,8 +239,8 @@ class CompressionWorker:
     def _summarize_community(
         self, *, summarizer: Any, scope: str, kind: str, community: Any
     ) -> tuple[str, str]:
-        """Return (summary_text, summary_kind). Uses the LLM gateway when budget
-        allows, otherwise a deterministic structural summary. Always falls back to
+        """Return (summary_text, summary_kind). Asks cortex when budget allows,
+        otherwise a deterministic structural summary. Always falls back to
         structural on any error so the tick never fails on summarization."""
         structural = f"[structural] {scope} {kind} cluster: {len(community)} nodes."
         if summarizer is None or not self._can_use_llm():
@@ -249,7 +251,7 @@ class CompressionWorker:
                 self._loop,
             )
             text, summary_kind = fut.result(
-                timeout=float(self._settings.rdf_store_timeout_sec) + 15.0
+                timeout=float(self._settings.compression_llm_timeout_sec) + 5.0
             )
             if summary_kind == "llm":
                 self._llm_budget_remaining -= int(

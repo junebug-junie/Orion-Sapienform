@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import shutil
 import stat
@@ -1042,6 +1043,10 @@ def test_json_object_entry_diffs_names_mismatched_kinds() -> None:
         '{"a":"A"}', '{"a":"A","host":"H"}'
     ) == []
     assert sync_mod.json_object_entry_diffs('["a"]', '["a"]') is None
+    assert sync_mod.json_template_live_not_object('{"a":"A"}', '{not json') is True
+    assert sync_mod.json_template_live_not_object('{"a":"A"}', '["a"]') is True
+    assert sync_mod.json_template_live_not_object('["a"]', '["b"]') is False
+    assert sync_mod.json_object_only_on_right('{"a":"A"}', '{"a":"A","host":"H"}') == [("host", "H")]
 
 
 def test_plan_file_reports_route_map_kind_drift_not_host_extras(tmp_path: Path) -> None:
@@ -1054,6 +1059,7 @@ def test_plan_file_reports_route_map_kind_drift_not_host_extras(tmp_path: Path) 
     assert any("FieldGoalProvenanceLogSQL" in d for d in res.diverged)
     assert any("FieldGoalEpisodeSQL" in d for d in res.diverged)
     assert res.entry_diverged == [f"orion-sql-writer: SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]"]
+    assert any("host.only" in line for line in res.live_only)
     assert not any("host.only" in d for d in res.diverged)
     assert not any("other.kind" in d for d in res.diverged)
 
@@ -1071,7 +1077,10 @@ def test_check_fails_naming_stale_route_map_kind(tmp_path, monkeypatch, capsys):
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
     assert code == 1, out
     assert f"SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]" in out
-    assert "host.only" not in out
+    fail_section = out.split("Live-only JSON entries:")[0]
+    assert "host.only" not in fail_section
+    assert "host.only.v1" in out
+    assert "would drop" in out
 
 
 def test_check_passes_when_only_host_extra_route_entries_differ(tmp_path, monkeypatch, capsys):
@@ -1083,6 +1092,9 @@ def test_check_passes_when_only_host_extra_route_entries_differ(tmp_path, monkey
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
     assert code == 0, out
     assert "FAIL JSON object entry" not in out
+    assert "Live-only JSON entries: 1" in out
+    assert "host.only.v1" in out
+    assert "would drop" in out
 
 
 def test_check_fails_untouched_in_scope_route_map_entry_drift(tmp_path, monkeypatch, capsys):
@@ -1093,3 +1105,29 @@ def test_check_fails_untouched_in_scope_route_map_entry_drift(tmp_path, monkeypa
     assert code == 1, out
     assert "FAIL JSON object entry differs from .env_example:" in out
     assert f"SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]" in out
+
+
+def test_check_fails_when_live_route_map_is_not_a_json_object(tmp_path, monkeypatch, capsys):
+    """A mangled map must be a named failure, not an unnamed diverge count."""
+    _, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = _live(tmp_path, {"orion-sql-writer": "SQL_WRITER_ROUTE_MAP_JSON={not json\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 1, out
+    assert "SQL_WRITER_ROUTE_MAP_JSON[not-a-json-object]" in out
+    assert "Diverged on keys this branch did not touch" not in out
+
+
+def test_force_keys_warns_when_it_drops_live_only_json_entries(tmp_path, monkeypatch, capsys):
+    """--force-keys still replaces the whole object, and names what that deletes."""
+    example = 'ZZ_ROUTES={"a":"A"}\n'
+    _, work = _repo(tmp_path, {"svc": example})
+    live = _live(tmp_path, {"svc": 'ZZ_ROUTES={"a":"A","host.only.v1":"HostSQL"}\n'})
+    code, out = _run(
+        monkeypatch, capsys, work, live, tmp_path,
+        "--allow-untouched", "--force-keys", "ZZ_ROUTES", "svc",
+    )
+    assert code == 0, out
+    assert "drops live-only" in out
+    assert "host.only.v1" in out
+    written = sync_mod.parse_kv(_env(live, "svc"))["ZZ_ROUTES"]
+    assert json.loads(written) == {"a": "A"}

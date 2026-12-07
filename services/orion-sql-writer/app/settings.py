@@ -984,11 +984,34 @@ class Settings(BaseSettings):
 
     @property
     def route_map(self) -> dict[str, str]:
+        raw = self.sql_writer_route_map_json
         try:
-            overrides = json.loads(self.sql_writer_route_map_json)
+            overrides = json.loads(raw)
         except Exception:
-            overrides = {}
+            self._warn_route_map_once(
+                "sql_writer_route_map_unreadable using DEFAULT_ROUTE_MAP only len=%s",
+                len(raw),
+            )
+            return dict(DEFAULT_ROUTE_MAP)
+        if not isinstance(overrides, dict):
+            self._warn_route_map_once(
+                "sql_writer_route_map_not_object using DEFAULT_ROUTE_MAP only type=%s",
+                type(overrides).__name__,
+            )
+            return dict(DEFAULT_ROUTE_MAP)
         return {**DEFAULT_ROUTE_MAP, **overrides}
+
+    def _warn_route_map_once(self, message: str, *args: object) -> None:
+        """Log a bad route map once per settings object.
+
+        ``route_map`` runs on every envelope. A warning per envelope would
+        hide the line. This does not raise: a mangled map must not take the
+        writer down. The same choice is in ``app/route_coverage.py``.
+        """
+        if getattr(self, "_route_map_warned", False):
+            return
+        object.__setattr__(self, "_route_map_warned", True)
+        logger.warning(message, *args)
 
     @property
     def effective_stream_channels(self) -> list[str]:

@@ -177,7 +177,7 @@ from orion.schemas.doc_semantic_drift import DocSemanticDriftV1
 from orion.schemas.affective_state import JuniperAffectiveStateV1
 from orion.schemas.affectgpt import JuniperMultimodalAffectV1
 
-from app.route_coverage import log_route_coverage
+from app.route_coverage import log_route_coverage, log_unknown_route_targets
 
 # Shared schemas
 from orion.schemas.collapse_mirror import CollapseMirrorEntry, CollapseMirrorStoredV1
@@ -3442,6 +3442,9 @@ def build_hunter() -> Hunter:
     # Happened twice on 2026-08-13/14 -- see app/route_coverage.py for why
     # this is a log line and not a hard failure.
     log_route_coverage(patterns, settings.route_map)
+    # A route whose class is not in this image (a live map ahead of the code)
+    # takes the same fallback path as a missing route. Log it at startup.
+    log_unknown_route_targets(settings.route_map, set(MODEL_MAP))
     holder: dict[str, Any] = {}
 
     async def _handler(env: BaseEnvelope) -> None:

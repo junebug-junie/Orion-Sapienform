@@ -62,9 +62,15 @@ n/a (docs-only design PR)
 
 ## Review findings fixed
 
-- Finding: n/a pre-review design PR
-  - Fix: n/a
-  - Evidence: n/a
+- Finding: Orion round 1. The consumer contract refused only a null `p_no_outreach`, so a `state_fallback` or `prior` number could be read as confound-free. "Too few positives" named no gate.
+  - Fix: the spec now refuses every arm except `excluded_train`, names the activity model's zero-positive gate, and puts a live fallback rate on the grade.
+  - Evidence: `docs/superpowers/specs/2026-12-06-reachable-outreach-confound-design.md` consumer contract and fit contract. Live `GET /reachable` on 2026-12-07: 116 full-day hours, 4 cold positives, 2 kept by the mask. Replay window keeps 14 of 25 cold positives (11 of 25 once issue #4582's missed pokes count).
+- Finding: Orion round 1. `ORION_OUTREACH_SQL` drops session `orion_outreach`, so the mask misses Orion's own fallback-session pokes.
+  - Fix: the spec requires the next patch to count those rows. The live SQL is not changed here.
+  - Evidence: `chat_message` 2026-12-07, last 30 days: 417 unsolicited assistant rows, 70 with session `orion_outreach`, all 70 dropped by the SQL. Issue #4582.
+- Finding: Orion round 1. The mask window and who reads the caveat were not stated tightly enough, and loop 1 looked closed by the title.
+  - Fix: the spec states the grade window and the train mask are the same half-open `[t - 65 min, t + 1 h)` edge, says `n_hours_outreach` and the caveat have no page, and says this PR does not close loop 1.
+  - Evidence: same spec. Outreach trigger in `services/orion-hub/scripts/main.py` is `tension_outreach_trigger.current_run`. No outreach path reads `/reachable`.
 
 ## Restart required
 
@@ -77,8 +83,9 @@ No restart required.
 - Severity: low
 - Concern: Juniper may prefer (a) or hybrid in the first implementation patch; design defaults to (b)-first and lists Missing questions.
 - Mitigation: do not implement until she answers; next patch stays thin.
-- Issues opened: none (issue #3944 already open).
+- Issues opened: issue #4582 (live SQL drops session `orion_outreach`); issue #4583 (cold-positive floor, waits on Juniper). Comment on issue #4124 so the live no-outreach read records the undercount.
 - Issues closed: none (Fixes not claimed).
+- Waits on Juniper: missing questions 1 and 6 (option (a) in the first patch; whether zero positives is the floor). A rendered caveat page was never promised.
 
 ## PR link
 

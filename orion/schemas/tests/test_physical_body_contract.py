@@ -85,6 +85,25 @@ def test_outcome_unknown_is_valid_and_not_completed() -> None:
     assert outcome.status != "completed"
 
 
+def test_outcome_completed_requires_applied_speeds() -> None:
+    with pytest.raises(ValidationError):
+        PhysicalBodyOutcomeV1(
+            action_id="a1",
+            correlation_id="c1",
+            status="completed",
+            reason="claimed done with no speeds",
+        )
+    ok = PhysicalBodyOutcomeV1(
+        action_id="a1",
+        correlation_id="c1",
+        status="completed",
+        reason="motors reached target",
+        applied_left=40,
+        applied_right=40,
+    )
+    assert ok.applied_left == 40
+
+
 def test_command_ttl_matches_firmware_bounds() -> None:
     ok = PhysicalBodyCommandV1(
         action_id="a1",
@@ -191,8 +210,57 @@ def test_estop_mode_forbidden_when_latch_not_fitted() -> None:
         )
 
 
+def test_estop_inhibited_forbidden_while_declared_unfitted() -> None:
+    # Declared Atlas fitted=false must pin the leaf; inhibited cannot bypass.
+    with pytest.raises(ValidationError):
+        PhysicalBodyStateV1(
+            event_id="evt-1",
+            observed_at=_now(),
+            control_mode="E_STOP",
+            command_owner="hardware_estop",
+            pi=_leaf("observed", source="hermes"),
+            uno=_leaf("observed", source="serial"),
+            serial=_leaf("observed", source="ttyUSB0"),
+            motor_driver=_leaf("observed", source="telemetry"),
+            battery=_leaf("not_fitted", source="wiring_doc"),
+            e_stop=_leaf("inhibited", source="fake"),
+        )
+    with pytest.raises(ValidationError):
+        PhysicalBodyStateV1(
+            event_id="evt-1",
+            observed_at=_now(),
+            control_mode="SAFE_IDLE",
+            command_owner="none",
+            pi=_leaf("observed", source="hermes"),
+            uno=_leaf("observed", source="serial"),
+            serial=_leaf("observed", source="ttyUSB0"),
+            motor_driver=_leaf("observed", source="telemetry"),
+            battery=_leaf("not_fitted", source="wiring_doc"),
+            e_stop=_leaf("inhibited", source="fake"),
+        )
+
+
+def test_state_rejects_mismatched_mode_owner() -> None:
+    with pytest.raises(ValidationError):
+        PhysicalBodyStateV1(
+            event_id="evt-1",
+            observed_at=_now(),
+            control_mode="ORION_COMMAND",
+            command_owner="physical_rc",
+            pi=_leaf("observed", source="hermes"),
+            uno=_leaf("observed", source="serial"),
+            serial=_leaf("observed", source="ttyUSB0"),
+            motor_driver=_leaf("observed", source="telemetry"),
+            battery=_leaf("not_fitted", source="wiring_doc"),
+            e_stop=_leaf("not_fitted", source="wiring_doc"),
+        )
+
+
 def test_precedence_table_order_is_the_resolve_order() -> None:
-    from orion.embodiment.physical_body_control import _PRECEDENCE
+    from orion.embodiment.physical_body_control import (
+        _PRECEDENCE,
+        legal_mode_owner_pairs,
+    )
 
     keys = [row[0] for row in _PRECEDENCE]
     assert keys == [
@@ -211,3 +279,4 @@ def test_precedence_table_order_is_the_resolve_order() -> None:
     )
     assert owner.mode == _PRECEDENCE[0][2]
     assert owner.owner == _PRECEDENCE[0][3]
+    assert (owner.mode, owner.owner) in legal_mode_owner_pairs()

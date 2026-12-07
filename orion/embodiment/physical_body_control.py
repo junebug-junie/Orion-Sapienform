@@ -99,6 +99,16 @@ _PRECEDENCE: tuple[tuple[str, Callable[[ControlInputs], bool], ControlMode, Comm
 )
 
 
+def legal_mode_owner_pairs() -> frozenset[tuple[ControlMode, CommandOwner]]:
+    """Legal (mode, owner) pairs derived from ``_PRECEDENCE`` only.
+
+    Bus-bound ``PhysicalBodyStateV1`` / ``PhysicalBodyControlOwnerV1`` must reject
+    any other pairing so a sql-writer row cannot disagree with the resolver.
+    """
+
+    return frozenset((mode, owner) for _k, _p, mode, owner, _r in _PRECEDENCE)
+
+
 def resolve_control_owner(
     inputs: ControlInputs,
     *,

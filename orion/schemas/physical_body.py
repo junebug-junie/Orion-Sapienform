@@ -129,20 +129,46 @@ class PhysicalBodyStateV1(BaseModel):
         return v
 
     @model_validator(mode="after")
+    def _mode_owner_pair_legal(self) -> PhysicalBodyStateV1:
+        # Bus rows must match resolve_control_owner pairs, not free-mix enums.
+        from orion.embodiment.physical_body_control import legal_mode_owner_pairs
+
+        if (self.control_mode, self.command_owner) not in legal_mode_owner_pairs():
+            raise ValueError(
+                f"illegal (control_mode, command_owner)=({self.control_mode!r}, "
+                f"{self.command_owner!r}); must be a _PRECEDENCE pair"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _estop_mode_requires_fitted_interlock(self) -> PhysicalBodyStateV1:
-        # Soft stop / TTL must not masquerade as hardware E_STOP. A not_fitted
-        # latch cannot claim mode=E_STOP or owner=hardware_estop.
-        if self.control_mode == "E_STOP" or self.command_owner == "hardware_estop":
-            if self.e_stop.availability == "not_fitted":
+        # Soft stop / TTL must not masquerade as hardware E_STOP. Declared Atlas
+        # fitted=false pins the leaf to {not_fitted, unknown} so a producer
+        # cannot bypass via availability=inhibited until the latch is fitted.
+        from orion.body_atlas.physical_body_declared import declared_parts_by_role
+
+        declared = declared_parts_by_role().get("e_stop")
+        latch_fitted = bool(declared and declared.facts.get("fitted") == "true")
+        if not latch_fitted:
+            if self.e_stop.availability not in ("not_fitted", "unknown"):
+                raise ValueError(
+                    "e_stop.availability must be not_fitted or unknown while "
+                    "declared Atlas e_stop fitted=false (cannot claim "
+                    f"{self.e_stop.availability!r})"
+                )
+            if self.control_mode == "E_STOP" or self.command_owner == "hardware_estop":
                 raise ValueError(
                     "control_mode=E_STOP / owner=hardware_estop forbidden while "
-                    "e_stop.availability=not_fitted (no interlock fitted)"
+                    "declared Atlas e_stop fitted=false"
                 )
+            return self
+
+        if self.control_mode == "E_STOP" or self.command_owner == "hardware_estop":
             if self.e_stop.availability not in ("observed", "inhibited"):
                 raise ValueError(
                     "E_STOP claim requires e_stop.availability in "
-                    "{observed, inhibited}; not_fitted/unknown/stale/unreachable "
-                    "are not an engaged latch"
+                    "{observed, inhibited} when latch is fitted; "
+                    f"got {self.e_stop.availability!r}"
                 )
         return self
 
@@ -212,11 +238,16 @@ class PhysicalBodyOutcomeV1(BaseModel):
             raise ValueError("reason must be non-empty")
         return v
 
-    @field_validator("status")
-    @classmethod
-    def _unknown_is_not_success(cls, v: OutcomeStatus) -> OutcomeStatus:
-        # Structural pin: callers must branch on unknown explicitly.
-        return v
+    @model_validator(mode="after")
+    def _success_requires_applied_speeds(self) -> PhysicalBodyOutcomeV1:
+        # unknown/failed/… may omit speeds; completed/applied must show what ran.
+        if self.status in ("completed", "applied"):
+            if self.applied_left is None and self.applied_right is None:
+                raise ValueError(
+                    f"status={self.status!r} requires applied_left or "
+                    "applied_right (unknown is not success)"
+                )
+        return self
 
 
 class PhysicalBodyControlOwnerV1(BaseModel):
@@ -234,3 +265,14 @@ class PhysicalBodyControlOwnerV1(BaseModel):
     orion_action_id: Optional[str] = None
     reason: str = Field(min_length=1)
     observed_at: datetime = Field(default_factory=_utcnow)
+
+    @model_validator(mode="after")
+    def _mode_owner_pair_legal(self) -> PhysicalBodyControlOwnerV1:
+        from orion.embodiment.physical_body_control import legal_mode_owner_pairs
+
+        if (self.mode, self.owner) not in legal_mode_owner_pairs():
+            raise ValueError(
+                f"illegal (mode, owner)=({self.mode!r}, {self.owner!r}); "
+                "must be a _PRECEDENCE pair"
+            )
+        return self

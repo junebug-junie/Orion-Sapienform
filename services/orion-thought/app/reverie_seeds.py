@@ -535,6 +535,21 @@ def parse_body_change_git_log(text: str) -> list[BodyCommit]:
     return commits
 
 
+def filter_body_commits_by_author_lookback(
+    commits: Iterable[BodyCommit], *, days: int, today: str | None = None,
+) -> list[BodyCommit]:
+    """Keep commits whose author_date (YYYY-MM-DD) is within ``days`` of ``today``.
+
+    Pure. Used instead of ``git --since`` because sandbox reset rewrites committer dates (Patch 0).
+    ``today`` defaults to the host's calendar date (ISO).
+    """
+    from datetime import date, timedelta
+
+    end = today or date.today().isoformat()
+    cutoff = (date.fromisoformat(end) - timedelta(days=max(int(days), 0))).isoformat()
+    return [c for c in commits if c.author_date >= cutoff]
+
+
 def body_change_seeds(commits: Iterable[BodyCommit], *, spent_refs: set[str]) -> list[ReverieSeedV1]:
     """One seed per recent sandbox commit whose SHA ref is not spent, newest first.
 

@@ -1555,21 +1555,20 @@ def load_contradiction_definition() -> dict[str, Any] | None:
 
 
 def load_body_change_commits(repo: str, *, days: int = 3) -> list[Any]:
-    """Sandbox commits touching orion/ or services/ in the last ``days`` (author date). Pure parse
-    of ``git log``; never reads the body atlas. Returns ``BodyCommit`` rows newest first.
+    """Sandbox commits touching orion/ or services/ in the last ``days`` by **author** date.
 
-    Format markers (COMMIT/DATE/SUBJ) keep headers apart from ``--name-only`` paths: a trailing
-    ``%x00`` in ``--format`` lands *before* the path list, so null-splitting mixes the next SHA into
-    the previous paths.
+    Never reads the body atlas. Does **not** use ``git --since``: sandbox reset rewrites committer
+    dates, so ``--since`` would pull the whole rewritten history (Patch 0). Author dates stay real;
+    we take a capped log (``-n``) and drop rows whose ``DATE`` (``%ad``) is older than the lookback.
     """
     import subprocess
 
-    from .reverie_seeds import parse_body_change_git_log
+    from .reverie_seeds import filter_body_commits_by_author_lookback, parse_body_change_git_log
 
     try:
         out = subprocess.run(
             [
-                "git", "-C", repo, "log", "--no-merges", f"--since={int(days)} days ago",
+                "git", "-C", repo, "log", "--no-merges", "-n", "200",
                 "--format=COMMIT %H%nDATE %ad%nSUBJ %s", "--date=short", "--name-only",
                 "--", "orion", "services",
             ],
@@ -1578,7 +1577,7 @@ def load_body_change_commits(repo: str, *, days: int = 3) -> list[Any]:
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("reverie_body_change_git_failed repo=%s err=%s", repo, type(exc).__name__)
         return []
-    return parse_body_change_git_log(out)
+    return filter_body_commits_by_author_lookback(parse_body_change_git_log(out), days=days)
 
 
 def mint_reverie_self_question(question_id: str, text: str, family: str) -> bool:

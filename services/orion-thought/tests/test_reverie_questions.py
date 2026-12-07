@@ -374,7 +374,8 @@ class Fake:
 
         async def gate_rows():
             return {"last_winner_at": NOW - timedelta(minutes=30), "latest_tick_at": NOW,
-                    "rows_since_stretch": len(self.persisted), "rows_last_24h": len(self.persisted)}
+                    "rows_since_stretch": len(self.persisted), "rows_last_24h": len(self.persisted),
+                    "waiting_count": int(getattr(self, "waiting_count", 0) or 0)}
 
         async def state():
             return {"last_used": {}, "spent_refs": set(), "threads": {}}
@@ -472,6 +473,50 @@ def test_a_failed_persist_posts_only_the_models_cites(clean_state):
 def test_engaged_arousal_writes_nothing(clean_state):
     f = Fake(level="engaged")
     assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and f.asked == 0
+
+
+def test_waiting_backlog_pauses_mint_with_no_model_call(clean_state, monkeypatch):
+    """Poll choke point: waiting_count ≥ ORION_REVERIE_WAITING_BACKLOG_MAX -> asked stays 0."""
+    monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
+    f = Fake()
+    f.waiting_count = 3
+    assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and f.asked == 0
+    f.waiting_count = 2
+    q = asyncio.run(clean_state.run_reverie_once(f.deps()))
+    assert q is not None and f.asked == 1
+
+
+def test_body_change_poll_routes_to_self_question_not_focus(clean_state, monkeypatch):
+    """Poll choke point: accepted body_change mints self_question:* and never calls deps.route."""
+    body_ref = "commit:abcdef1234567890abcdef1234567890abcdef12"
+    sha = body_ref.split(":", 1)[1]
+    answer = {"question": "Did this change what I attend to?", "why": "code moved",
+              "refs": [body_ref], "cites": ["experience:e1"], "none_reason": None}
+    f = Fake(answer=answer)
+    deps = f.deps()
+    s = seeds()
+
+    async def bodies(spent):
+        return s.body_change_seeds(
+            [s.BodyCommit(sha, "2026-12-06", "fix gate", ("orion/foo.py",))], spent_refs=spent,
+        )
+
+    async def empty(spent):
+        return []
+
+    deps.seed_readers = {
+        "absence": empty, "lost_bet": empty, "far_memory": empty,
+        "rehearse": empty, "body_change": bodies, "contradiction": empty,
+    }
+
+    async def fake_self_route(question):
+        f.self_routed = question
+        return "self_question:anatomy.reverie.body_change.x", "minted"
+
+    monkeypatch.setattr(clean_state, "route_to_self_question", fake_self_route)
+    q = asyncio.run(clean_state.run_reverie_once(deps))
+    assert q is not None and q.seed_kind == "body_change"
+    assert q.routed_to.startswith("self_question:") and f.routed == []  # focus route unused
 
 
 def test_a_refused_lane_writes_no_row_and_three_refusals_give_up_the_stretch(clean_state):
@@ -645,6 +690,20 @@ def test_parse_body_change_git_log_keeps_sha_apart_from_paths():
     ]
     assert commits[0].paths == ("orion/foo.py", "services/orion-thought/app/reverie.py")
     assert commits[1].paths == ("orion/bar.py",)
+
+
+def test_body_change_lookback_filters_by_author_date_not_committer_since():
+    """Sandbox reset rewrites committer dates; lookback must use author DATE from the log."""
+    s = seeds()
+    commits = [
+        s.BodyCommit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "2026-12-06", "new", ("orion/a.py",)),
+        s.BodyCommit("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "2026-11-01", "old", ("orion/b.py",)),
+    ]
+    kept = s.filter_body_commits_by_author_lookback(commits, days=3, today="2026-12-06")
+    assert [c.sha for c in kept] == ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+    assert s.filter_body_commits_by_author_lookback(commits, days=0, today="2026-12-06") == [
+        commits[0]
+    ]
 
 
 def test_contradiction_seed_needs_definition_and_track_record():

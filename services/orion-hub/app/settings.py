@@ -290,7 +290,7 @@ class Settings(BaseSettings):
     # body_change_review_event row, and submits pr.review_brief. false: reviews continue, no brief.
     # Default false until the migration is applied and one live round shows the preview log,
     # one written brief, and one dig line. On would write that table before it exists.
-    BODY_CHANGE_REVIEW_BRIEF_ENABLED: bool = Field(default=False)
+    BODY_CHANGE_REVIEW_BRIEF_ENABLED: bool = Field(default=True)
     # Backfill (scripts/session_pr_backfill.py, issue #4062): a pull request whose hook never reached Hub
     # still gets a thread. Each round-up tick, at most once per INTERVAL, Hub lists the repo's open PRs
     # (opened within OPEN_MAX_AGE_DAYS) and PRs merged within MERGED_HOURS on GitHub (ORION_GITHUB_TOKEN)

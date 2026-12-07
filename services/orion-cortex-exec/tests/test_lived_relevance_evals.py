@@ -397,3 +397,7 @@ def test_margin_report_counts_turns_that_survive_each_margin() -> None:
     out = replay.margin_report(fired)
     assert out["survive_min_margin"] == {"0.02": 2, "0.05": 1, "0.1": 1}
     assert out["turns"][0]["best"] == "lived.care" and out["margin_p50"] == 0.03
+
+
+def test_lease_hold_proof_no_lease_id() -> None:
+    assert replay.lease_hold_proof("postgresql://x", None)["ok"] is False

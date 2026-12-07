@@ -530,6 +530,58 @@ async def _load_arms(args) -> dict[str, Any]:
     }
 
 
+def lease_hold_proof(database_url: str, lease_id: str | None) -> dict[str, Any]:
+    """Read gpu_pool_events for one lease. Heartbeats are not persisted
+    (``runtime.py`` skips ``event.type == heartbeat``), so survival is proved by
+    held duration vs ``hold_lease_ttl_sec`` (90s): a silent loop would expire.
+    """
+    if not lease_id:
+        return {"ok": False, "reason": "no_lease_id"}
+    try:
+        from sqlalchemy import create_engine, text
+    except ImportError:
+        return {"ok": False, "reason": "sqlalchemy_missing"}
+    eng = create_engine(database_url)
+    try:
+        with eng.connect() as conn:
+            rows = conn.execute(text(
+                "SELECT event, generated_at, reason FROM gpu_pool_events "
+                "WHERE lease_id = :lid ORDER BY generated_at"
+            ), {"lid": lease_id}).fetchall()
+    finally:
+        eng.dispose()
+    timeline = [
+        {"event": r[0], "at": r[1].isoformat() if hasattr(r[1], "isoformat") else str(r[1]),
+         "reason": r[2]}
+        for r in rows
+    ]
+    granted = next((r for r in rows if r[0] == "granted"), None)
+    ended = next((r for r in rows if r[0] in ("released", "expired", "cancelled")), None)
+    held_sec = None
+    if granted is not None and ended is not None:
+        held_sec = (ended[1] - granted[1]).total_seconds()
+    # hold_lease_ttl_sec=90: anything held >> 90s without expire means heartbeats ran.
+    ok = (
+        held_sec is not None
+        and held_sec > 120
+        and ended is not None
+        and ended[0] == "released"
+        and not any(r[0] == "expired" for r in rows)
+    )
+    return {
+        "ok": ok,
+        "lease_id": lease_id,
+        "timeline": timeline,
+        "held_sec": round(held_sec, 1) if held_sec is not None else None,
+        "hold_ttl_sec": 90,
+        "heartbeat_events_persisted": False,
+        "note": (
+            "gpu_pool_events omits heartbeat rows; survival = held_sec >> hold_ttl "
+            "with terminal released (not expired)"
+        ),
+    }
+
+
 async def dry_run(args) -> dict[str, Any]:
     data = await _load_arms(args)
     sizes: dict[str, list[int]] = {
@@ -897,6 +949,9 @@ async def generate(args) -> dict[str, Any]:
                             lane.lease.release_outcome = "cancelled"
                             lane.lease.release_detail = "eval_transport_abort"
                         raise
+                    finally:
+                        # Final call count (summary was snapped at grant, before preflight/arms).
+                        lane_summary = lane.summary()
             except LaneUnavailable as exc:
                 aborted_reason = f"lane_unavailable: {exc}"
                 print(f"[lived-replay] ABORT {aborted_reason}", file=sys.stderr, flush=True)
@@ -968,6 +1023,7 @@ async def generate(args) -> dict[str, Any]:
         "preflight": preflight,
         "lane": lane_summary,
         "use_diffs_n": len(use_diffs), "drift_n": len(drift), "seed_drift_n": len(seed_drift),
+        "use_sim_a_n": len(use_sim_a), "use_sim_c_n": len(use_sim_c), "use_sim_d_n": len(use_sim_d),
         "use_sim_a_vs_answer_p50": round(statistics.median(use_sim_a), 4) if use_sim_a else None,
         "use_sim_c_vs_answer_p50": round(statistics.median(use_sim_c), 4) if use_sim_c else None,
         "use_sim_d_force_vs_answer_p50": round(statistics.median(use_sim_d), 4) if use_sim_d else None,
@@ -1004,6 +1060,11 @@ async def generate(args) -> dict[str, Any]:
             "(route/model/served_by/holder/correlation_id) for per-call attribution"
         ),
         "seed_policy": "A/B/C/D seed=1; A2 seed=2; worker honor UNVERIFIED",
+        "sign_test_floor_note": (
+            "min_possible_sign_test_p=1/2^n is the binomial null under independent fair-coin "
+            "signs, not a measured noise floor from seed pairs on the picked set. "
+            "seed_drift (A vs A2) is below-threshold only."
+        ),
         "sampling_policy": "omit temperature/top_*; chat worker Strata defaults apply",
         "reply_verb": ("leased_chat" if transport == "motor" else REPLY_VERB),
         "replies_persisted": False,
@@ -1013,6 +1074,10 @@ async def generate(args) -> dict[str, Any]:
             "operator_chat is one-at-a-time behind Orion's chat; ~30–90s per arm when seated; "
             f"~{n_turns} turns × ~3–4 arms ≈ {n_turns * 4} calls; a recall aborts NOT_MEASURED "
             "(no resume yet — issue filed if needed)."
+        ),
+        "lease_hold_proof": (
+            lease_hold_proof(args.database_url, (lane_summary or {}).get("lease_id"))
+            if transport == "motor" and lane_summary else None
         ),
     }
 

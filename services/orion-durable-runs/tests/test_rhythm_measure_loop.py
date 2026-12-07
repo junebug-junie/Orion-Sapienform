@@ -92,12 +92,27 @@ class _Cursor:
         return self._rows[0] if self._rows else None
 
 
+class _UndefinedColumn(Exception):
+    sqlstate = "42703"
+
+
 class FakeConn:
-    def __init__(self, *, gpu_rows=None, gpu_error=None, by_table=None, fail_insert_clocks=None):
+    def __init__(
+        self,
+        *,
+        gpu_rows=None,
+        gpu_error=None,
+        by_table=None,
+        fail_insert_clocks=None,
+        missing_optional_columns=False,
+        previous_row=None,
+    ):
         self.gpu_rows = gpu_rows
         self.gpu_error = gpu_error
         self.by_table = by_table
         self.fail_insert_clocks = set(fail_insert_clocks or ())
+        self.missing_optional_columns = missing_optional_columns
+        self.previous_row = previous_row
         self._insert_failed: set[str] = set()
         self.calls: list[tuple[str, object]] = []
         self.inserts: list[dict] = []
@@ -115,12 +130,18 @@ class FakeConn:
                 raise self.gpu_error
             return _Cursor(self.gpu_rows or [{"n": 0}])
         if "INSERT INTO rhythm_clock_measure" in text:
+            if self.missing_optional_columns and "source_first_tick_at" in text:
+                raise _UndefinedColumn('column "source_first_tick_at" of relation does not exist')
             clock_id = (params or {}).get("clock_id")
             if clock_id in self.fail_insert_clocks and clock_id not in self._insert_failed:
                 self._insert_failed.add(clock_id)
                 raise RuntimeError(f"insert failed for {clock_id}")
             self.inserts.append(dict(params))
             return _Cursor([])
+        if "phase_carried_from" in text and "last_event_phase" in text:
+            if self.missing_optional_columns:
+                raise _UndefinedColumn('column "phase_carried_from" of relation does not exist')
+            return _Cursor([self.previous_row] if self.previous_row else [])
         if "percentile_cont" in text:
             return _Cursor([_aggregate_source(text, self._source_rows(text), params or {})])
         if self.by_table is not None:
@@ -970,3 +991,73 @@ def test_each_statement_checks_out_its_own_pool_connection():
     assert pool.max_depth == 1
     assert pool.checkouts >= 4
     assert pool.depth == 0
+
+
+def test_missing_v2_columns_are_omitted_and_the_pass_still_writes():
+    """A database without the v2 columns does not fail the pass."""
+    import asyncio
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    conn = FakeConn(missing_optional_columns=True)
+    result = asyncio.run(run_rhythm_measure_once(conn, _registry(), now=NOW))
+    assert result.written == 1
+    assert "upsert_failed" not in result.skipped_reasons.values()
+    inserts = [sql for sql, _params in conn.calls if "INSERT INTO rhythm_clock_measure" in sql]
+    assert inserts
+    assert any("source_first_tick_at" not in sql for sql in inserts)
+    assert conn.inserts
+
+
+def test_phase_carry_keeps_yesterday_and_drops_an_older_origin():
+    import asyncio
+
+    from app.rhythm_measure_loop import denver_window_end, previous_denver_window_end, run_rhythm_measure_once
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+
+    end = denver_window_end(NOW)
+    prev = previous_denver_window_end(end)
+    ticks = [
+        {"occurred_at": end - timedelta(seconds=1001)},
+        {"occurred_at": end - timedelta(seconds=881)},
+        {"occurred_at": end - timedelta(seconds=761)},
+        {"occurred_at": end - timedelta(seconds=1)},
+    ]
+    entry = ClockEntry(
+        id="orion-mind.prime_tick",
+        organ="prime",
+        band=3,
+        configured_sec=90.0,
+        configured_from="const:test",
+        source=MeasureSource(table="temporal_self_event", time_column="occurred_at"),
+    )
+    registry = ClockRegistry(clocks={entry.id: entry}, exemptions={})
+
+    fresh = FakeConn(
+        by_table={"temporal_self_event": ticks},
+        previous_row={"last_event_phase": 0.42, "phase_carried_from": None},
+    )
+    kept = asyncio.run(run_rhythm_measure_once(fresh, registry, now=NOW))
+    assert kept.written == 1
+    stored = [row for row in fresh.inserts if row.get("skip_reason") is None][-1]
+    assert stored["last_event_phase"] == pytest.approx(0.42)
+    assert stored["phase_carried_from"] == prev
+
+    stale = FakeConn(
+        by_table={"temporal_self_event": ticks},
+        previous_row={"last_event_phase": 0.42, "phase_carried_from": end - timedelta(days=5)},
+    )
+    dropped = asyncio.run(run_rhythm_measure_once(stale, registry, now=NOW))
+    assert dropped.written == 1
+    stored_stale = [row for row in stale.inserts if row.get("skip_reason") is None][-1]
+    assert stored_stale["last_event_phase"] is None
+    assert stored_stale["phase_carried_from"] is None
+
+
+def test_blank_unquoted_column_keeps_the_json_key():
+    from app.temporal_self_sources import blank_unquoted_column
+
+    sql = "json_build_object('source_coverage_sec', source_coverage_sec)"
+    assert blank_unquoted_column(sql, "source_coverage_sec") == (
+        "json_build_object('source_coverage_sec', NULL)"
+    )

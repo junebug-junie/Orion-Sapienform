@@ -43,6 +43,9 @@ class RhythmClockMeasureV1(BaseModel):
     # this span says how much of the window the source actually filled.
     source_first_tick_at: Optional[AwareDatetime] = None
     source_coverage_sec: Optional[float] = Field(default=None, ge=0)
+    # Window end the copied phase came from. Null when this window computed
+    # its own phase, or stored none. Set only with last_event_phase.
+    phase_carried_from: Optional[AwareDatetime] = None
 
     @model_validator(mode="after")
     def _periods_match_r10(self) -> "RhythmClockMeasureV1":
@@ -64,6 +67,8 @@ class RhythmClockMeasureV1(BaseModel):
             raise ValueError("window_end is before window_start")
         if self.tick_count < 2 and not self.burst:
             raise ValueError("fewer than 2 ticks is a burst clock")
+        if self.phase_carried_from is not None and self.last_event_phase is None:
+            raise ValueError("phase_carried_from is set only when a phase was copied")
         if self.burst:
             if (
                 self.rate_period_sec is not None

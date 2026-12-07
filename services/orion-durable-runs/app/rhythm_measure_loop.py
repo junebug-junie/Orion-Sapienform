@@ -70,7 +70,13 @@ import yaml
 from psycopg.errors import QueryCanceled, UndefinedTable
 
 from orion.rhythm.bands import BAND_MAX_SEC, BAND_MIN_SEC
-from orion.rhythm.measure import DENVER, measure_from_aggregate
+from orion.rhythm.measure import (
+    DENVER,
+    PHASE_CARRY_MAX_DAYS,
+    carry_origin_allowed,
+    measure_from_aggregate,
+    phase_was_carried,
+)
 from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource, load_clock_registry
 from orion.rhythm.store import prune_measures, upsert_measure
 from orion.schemas.rhythm import RhythmClockMeasureV1
@@ -283,7 +289,7 @@ def previous_denver_window_end(window_end: datetime) -> datetime:
 
 
 _PREVIOUS_PHASE_SQL = """
-SELECT last_event_phase
+SELECT last_event_phase, phase_carried_from
 FROM rhythm_clock_measure
 WHERE clock_id = %(clock_id)s AND window_end = %(window_end)s
 """
@@ -369,24 +375,54 @@ async def _load_holds(conn: Any, start: datetime, end: datetime) -> tuple[int | 
     return count, "waited_ms"
 
 
-async def _previous_phase(conn: Any, clock_id: str, window_end: datetime) -> float | None:
-    """Yesterday's phase, for the [0.9, 1) spread band. A miss stores null."""
+async def _previous_phase(
+    conn: Any, clock_id: str, window_end: datetime
+) -> tuple[float | None, datetime | None]:
+    """Yesterday's phase and the window it was copied from, or ``(None, None)``.
+
+    The lookup is the prior Denver midnight only. ``phase_carried_from`` on that
+    row is the origin. A fresh yesterday uses that row's own ``window_end``.
+    An origin more than ``PHASE_CARRY_MAX_DAYS`` Denver days before this window
+    is not copied. A missing ``phase_carried_from`` column is not copied either:
+    the pass would otherwise keep a phase it cannot age.
+    """
+    prev_end = previous_denver_window_end(window_end)
     try:
         cursor = await conn.execute(
             _PREVIOUS_PHASE_SQL,
-            {"clock_id": clock_id, "window_end": previous_denver_window_end(window_end)},
+            {"clock_id": clock_id, "window_end": prev_end},
         )
         rows = await cursor.fetchall()
-    except Exception:
+    except Exception as exc:
+        if _missing_column(exc):
+            logger.info(
+                "rhythm_measure_phase_carry_skipped clock_id=%s reason=phase_carried_from_absent",
+                clock_id,
+            )
+            return None, None
         logger.info("rhythm_measure_previous_phase_unavailable clock_id=%s", clock_id)
-        return None
+        return None, None
     if not rows:
-        return None
+        return None, None
     row = rows[0]
-    value = row["last_event_phase"] if isinstance(row, Mapping) else row[0]
+    if isinstance(row, Mapping):
+        value = row.get("last_event_phase")
+        origin = row.get("phase_carried_from") or prev_end
+    else:
+        value = row[0]
+        origin = row[1] if len(row) > 1 and row[1] is not None else prev_end
     if value is None:
-        return None
-    return float(value)
+        return None, None
+    if not isinstance(origin, datetime):
+        origin = prev_end
+    if not carry_origin_allowed(origin, window_end):
+        logger.info(
+            "rhythm_measure_phase_carry_skipped clock_id=%s reason=older_than_%s_denver_days",
+            clock_id,
+            PHASE_CARRY_MAX_DAYS,
+        )
+        return None, None
+    return float(value), origin
 
 
 async def _measure_clock(
@@ -402,8 +438,13 @@ async def _measure_clock(
     )
     rows = await cursor.fetchall()
     aggregate, raw_rows = _aggregate_row(rows)
-    previous = await _previous_phase(conn, entry.id, end)
+    previous, origin = await _previous_phase(conn, entry.id, end)
     measured = measure_from_aggregate(aggregate, start, end, previous_phase=previous)
+    carried_from = (
+        origin
+        if phase_was_carried(measured.spread, measured.last_event_phase, previous)
+        else None
+    )
     return raw_rows, RhythmClockMeasureV1(
         clock_id=entry.id,
         window_start=measured.window_start,
@@ -419,6 +460,7 @@ async def _measure_clock(
         load_holds_ge_10m=load,
         source_first_tick_at=measured.source_first_tick_at,
         source_coverage_sec=measured.source_coverage_sec,
+        phase_carried_from=carried_from,
         burst=measured.burst,
     )
 
@@ -457,9 +499,15 @@ async def _write_skip(
     end: datetime,
     load: int | None,
     reason: str,
+    *,
+    omit_optional: set[str] | None = None,
 ) -> None:
     try:
-        await upsert_measure(conn, _skip_row(entry, start, end, load, reason))
+        await upsert_measure(
+            conn,
+            _skip_row(entry, start, end, load, reason),
+            omit_optional=omit_optional,
+        )
     except Exception:
         logger.exception(
             "rhythm_measure_skip_persist_failed clock_id=%s reason=%s",
@@ -567,12 +615,15 @@ async def run_rhythm_measure_once(
     band_alarms: list[str] = []
     source_mismatches: list[str] = []
     peak_rows = 0
+    omit_optional: set[str] = set()
     for entry in registry.clocks.values():
         if not _measurable(entry.source):
             skipped.append(entry.id)
             reasons[entry.id] = "unverified_source"
             logger.info("rhythm_measure_skip clock=%s reason=unverified_source", entry.id)
-            await _write_skip(db, entry, start, end, load, "unverified_source")
+            await _write_skip(
+                db, entry, start, end, load, "unverified_source", omit_optional=omit_optional
+            )
             continue
         try:
             raw_rows, measure = await _measure_clock(db, entry, start, end, load)
@@ -601,10 +652,12 @@ async def run_rhythm_measure_once(
                     "rhythm_measure_skip clock_id=%s reason=measure_failed",
                     entry.id,
                 )
-            await _write_skip(db, entry, start, end, load, reasons[entry.id])
+            await _write_skip(
+                db, entry, start, end, load, reasons[entry.id], omit_optional=omit_optional
+            )
             continue
         try:
-            await upsert_measure(db, measure)
+            await upsert_measure(db, measure, omit_optional=omit_optional)
         except Exception:
             skipped.append(entry.id)
             reasons[entry.id] = "upsert_failed"
@@ -612,7 +665,9 @@ async def run_rhythm_measure_once(
                 "rhythm_measure_skip clock_id=%s reason=upsert_failed",
                 entry.id,
             )
-            await _write_skip(db, entry, start, end, load, "upsert_failed")
+            await _write_skip(
+                db, entry, start, end, load, "upsert_failed", omit_optional=omit_optional
+            )
             continue
         kind = _band_alarm(entry, measure)
         if kind == "band_alarm":

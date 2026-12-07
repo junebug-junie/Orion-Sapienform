@@ -38,6 +38,7 @@ from orion.schemas.dream_day import (
     DreamDayV1,
 )
 from orion.schemas.temporal_self import TemporalNowV1
+from orion.temporal_self.now import coerce_temporal_now
 
 logger = logging.getLogger("orion-durable-runs.dream_day")
 
@@ -146,7 +147,10 @@ async def read_now(run_id: str, *, base_url: str = SELF_URL, run_ref: Optional[s
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC) as client:
         resp = await client.get(f"{base_url}{NOW_ROUTE}", params=params)
         resp.raise_for_status()
-        return TemporalNowV1.model_validate(resp.json())
+        now = coerce_temporal_now(resp.json())
+        if now is None:
+            raise ValueError("temporal now did not validate")
+        return now
 
 
 # Any CLOSED read by the dream organ: a carry's or the day dream's (#3972; Orion's review of #4092, round 2). A read

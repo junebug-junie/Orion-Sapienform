@@ -37,6 +37,9 @@ PHASE_SPREAD_MAX = 0.9
 # 2 s slot is which millisecond the last row landed, and that jumps every
 # Denver day. It is not a phase a listener can use.
 PHASE_MIN_GAP_SEC = 30.0
+# A copied phase is kept only when its origin window ended within this many
+# Denver days of the window being measured. Older than that stores null.
+PHASE_CARRY_MAX_DAYS = 2
 
 
 @dataclass(frozen=True)
@@ -179,6 +182,30 @@ def measure_ticks(
         source_first_tick_at=source_first,
         source_coverage_sec=source_coverage,
     )
+
+
+def carry_origin_allowed(
+    origin: datetime,
+    window_end: datetime,
+    *,
+    max_days: int = PHASE_CARRY_MAX_DAYS,
+) -> bool:
+    """True when ``origin`` is a Denver day strictly before ``window_end``, at most ``max_days`` back."""
+    gap = (window_end.astimezone(DENVER).date() - origin.astimezone(DENVER).date()).days
+    return 0 < gap <= max_days
+
+
+def phase_was_carried(
+    spread: float | None,
+    phase: float | None,
+    previous: float | None,
+) -> bool:
+    """True when this window kept ``previous`` instead of computing a fresh phase."""
+    if spread is None or phase is None or previous is None:
+        return False
+    if spread < PHASE_SPREAD_MAX or spread >= 1.0:
+        return False
+    return abs(float(phase) - float(previous)) < 1e-9
 
 
 def phase_of_last(last_tick: datetime | str, period_sec: float) -> float:

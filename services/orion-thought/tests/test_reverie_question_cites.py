@@ -196,3 +196,37 @@ def test_the_close_posts_model_cites_then_code_cites_with_a_seed_mark(monkeypatc
     asyncio.run(r.record_reverie_now_use(cue, q))
     assert q.seed_cites == ["m1"] and "seed_cites" in q.model_dump()
     assert posts == [("s1", ["c1"], "reverie_question:q1"), ("s1", ["m1"], f"reverie_question:q1|seed:{MEM_A}")]
+
+
+def test_invalid_now_item_does_not_blank_the_read(monkeypatch):
+    """One unknown source kind is dropped. The other item still comes through."""
+    from app import temporal_self_cue as cue
+
+    good = {
+        "event_id": "gpu_wait:1", "organ": "body", "source_kind": "gpu_wait",
+        "label": "waited", "occurred_at": AT.isoformat(),
+    }
+    bad = {
+        "event_id": "not_a_kind:1", "organ": "body", "source_kind": "not_a_kind",
+        "label": "nope", "occurred_at": AT.isoformat(),
+    }
+    body = {
+        "shown_id": "shown-9", "reader_organ": "reverie",
+        "since": (AT - timedelta(hours=1)).isoformat(), "as_of": AT.isoformat(),
+        "items": [bad, good],
+    }
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(cue, "_transport", lambda: httpx.MockTransport(handler))
+    read = asyncio.run(cue._get_now("http://durable-runs", 2.0, "reverie", None))
+    assert read.reason == "ok" and read.now is not None
+    assert [item.event_id for item in read.now.items] == ["gpu_wait:1"]
+
+    def broken(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"not": "a now"})
+
+    monkeypatch.setattr(cue, "_transport", lambda: httpx.MockTransport(broken))
+    blank = asyncio.run(cue._get_now("http://durable-runs", 2.0, "reverie", None))
+    assert blank.reason == "invalid" and blank.now is None

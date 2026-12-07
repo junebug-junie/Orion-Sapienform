@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Callable, Iterable, Mapping
 
 from orion.dream.correlation import cycle_correlation_id
@@ -1378,14 +1378,42 @@ _CENSUS_CLOCK_KEYS = (
     "burst",
     "skip_reason",
 )
+# Present only when the measure row has them. A null is left off so an old
+# row does not look like a measured empty span.
+_CENSUS_WHEN_PRESENT = (
+    "source_first_tick_at",
+    "source_coverage_sec",
+    "phase_carried_from",
+)
 
 
-def _census_clock(item: Mapping[str, Any]) -> dict[str, Any]:
-    """One clock in the experience payload. Hourly shares stay on the measure row."""
+def _carry_age_days(origin: object, window_end: object) -> int | None:
+    start = as_utc(origin if isinstance(origin, (datetime, str)) else None)
+    end = as_utc(window_end if isinstance(window_end, (datetime, str)) else None)
+    if start is None or end is None:
+        return None
+    return (date.fromisoformat(day_id_for(end)) - date.fromisoformat(day_id_for(start))).days
+
+
+def _census_clock(item: Mapping[str, Any], window_end: object = None) -> dict[str, Any]:
+    """One clock in the experience payload. Hourly shares stay on the measure row.
+
+    Span columns and a carried phase are included when the row has them.
+    A carried phase is marked so the census does not read it as a fresh one.
+    """
     src = dict(item)
     if "id" not in src and src.get("clock_id"):
         src["id"] = src["clock_id"]
-    return {key: src.get(key) for key in _CENSUS_CLOCK_KEYS}
+    out = {key: src.get(key) for key in _CENSUS_CLOCK_KEYS}
+    for key in _CENSUS_WHEN_PRESENT:
+        if src.get(key) is not None:
+            out[key] = src.get(key)
+    if out.get("phase_carried_from") is not None:
+        out["phase_carried"] = True
+        age = _carry_age_days(out["phase_carried_from"], window_end)
+        if age is not None:
+            out["phase_carry_age_days"] = age
+    return out
 
 
 def _census_count(value: object) -> int | None:
@@ -1400,10 +1428,13 @@ def _census_count(value: object) -> int | None:
 def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One daily clock census (Layer A1, #4503).
 
-    The chronicle groups ``rhythm_clock_measure`` by ``window_end``. Time is that
-    instant. The label is the census counts. Each clock in the payload is id,
-    rate, median gap, spread, phase, burst, and skip reason. Hourly shares stay
-    on the measure row. No magnitude: salience NULL. No arc folds it.
+    The chronicle groups ``rhythm_clock_measure`` by ``window_end``. One window
+    end is one event. Time is that instant. The label is the census counts.
+    Each clock in the payload is id, rate, median gap, spread, phase, burst,
+    and skip reason. ``source_first_tick_at``, ``source_coverage_sec``, and
+    ``phase_carried_from`` are added when the row has them. A carried phase
+    is counted in the label so it is not read as a fresh phase. Hourly shares
+    stay on the measure row. No magnitude: salience NULL. No arc folds it.
 
     A window with nothing measured (``measured_count`` 0, or only skip rows, or
     a count that will not parse) writes no event. A label that says "0 measured"
@@ -1426,10 +1457,16 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         return None
     assert measured is not None and burst is not None and skipped is not None
     assert clock_count is not None
-    trimmed = [_census_clock(item) for item in clocks if isinstance(item, Mapping)]
+    trimmed = [
+        _census_clock(item, occurred) for item in clocks if isinstance(item, Mapping)
+    ]
     regular = sum(1 for item in trimmed if item.get("last_event_phase") is not None)
+    carried = sum(1 for item in trimmed if item.get("phase_carried"))
+    phase_words = f"{regular} with a phase"
+    if carried:
+        phase_words = f"{regular} with a phase, {carried} carried"
     label = clip(
-        f"Clock census: {measured} measured, {regular} with a phase, {burst} burst, {skipped} skipped"
+        f"Clock census: {measured} measured, {phase_words}, {burst} burst, {skipped} skipped"
     )
     load = row.get("load_holds_ge_10m")
     payload: dict[str, Any] = {

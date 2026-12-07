@@ -79,6 +79,9 @@ class SourceQuery:
     # (table, column) that may be absent. While missing, the SELECT reads it as NULL so one
     # late column cannot fail the chronicle window. Same idea as surprise_kind_from.
     optional_column: tuple[str, str] | None = None
+    # More columns that may be absent. Each missing name is read as NULL. A quoted
+    # copy of the name (a json key) is left alone.
+    optional_columns: tuple[tuple[str, str], ...] = ()
 
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
@@ -447,13 +450,20 @@ SELECT window_end,
     'spread', spread,
     'last_event_phase', last_event_phase,
     'burst', burst,
-    'skip_reason', skip_reason
+    'skip_reason', skip_reason,
+    'source_first_tick_at', source_first_tick_at,
+    'source_coverage_sec', source_coverage_sec,
+    'phase_carried_from', phase_carried_from
   ) ORDER BY clock_id) AS clocks
 FROM rhythm_clock_measure
 WHERE window_end >= %(lo)s AND window_end < %(hi)s
 GROUP BY window_end
 HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
-""", optional_table="rhythm_clock_measure"),
+""", optional_table="rhythm_clock_measure", optional_columns=(
+        ("rhythm_clock_measure", "source_first_tick_at"),
+        ("rhythm_clock_measure", "source_coverage_sec"),
+        ("rhythm_clock_measure", "phase_carried_from"),
+    )),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"
@@ -473,6 +483,12 @@ def without_optional_column(sql: str, column: str) -> str:
     """Read ``column`` (or ``alias.column``) as NULL. The table does not have it yet."""
     pat = re.compile(rf"(?<![\w])(?:[A-Za-z_][\w]*\.)?{re.escape(column)}\b")
     return pat.sub(f"NULL::text AS {column}", sql)
+
+
+def blank_unquoted_column(sql: str, column: str) -> str:
+    """Replace an unquoted ``column`` token with NULL. A quoted json key stays."""
+    pat = re.compile(rf"(?<!['\w.])(?:[A-Za-z_][\w]*\.)?{re.escape(column)}\b")
+    return pat.sub("NULL", sql)
 
 # One visit (sources.py "one visit", rule 1): the handoff loop's own same-passage links for these
 # stories (the statuses the Hub story card shows as "came from the door camera ..."). ``ambiguous``
@@ -569,21 +585,35 @@ class SourceReader:
                            table, q.kind)
         return without_surprise_kind(q.sql)
 
-    async def _optional_column_sql(self, conn: Any, q: SourceQuery, sql: str) -> str:
-        spec = q.optional_column
-        if spec is None or spec in self._has_optional_column:
-            return sql
+    async def _column_present(self, conn: Any, spec: tuple[str, str]) -> bool:
+        if spec in self._has_optional_column:
+            return True
         table, column = spec
         present = await _fetch(conn, COLUMN_EXISTS_SQL, {"t": table, "c": column})
         if present and present[0]["present"]:
             self._has_optional_column.add(spec)
-            return sql
-        if spec not in self._warned_optional_column:
-            self._warned_optional_column.add(spec)
-            logger.warning(
-                "temporal_self_source_column_missing table=%s column=%s kind=%s: read as NULL",
-                table, column, q.kind)
-        return without_optional_column(sql, column)
+            return True
+        return False
+
+    async def _optional_column_sql(self, conn: Any, q: SourceQuery, sql: str) -> str:
+        specs: list[tuple[str, str]] = []
+        if q.optional_column is not None:
+            specs.append(q.optional_column)
+        specs.extend(q.optional_columns)
+        for spec in specs:
+            if await self._column_present(conn, spec):
+                continue
+            table, column = spec
+            if spec not in self._warned_optional_column:
+                self._warned_optional_column.add(spec)
+                logger.warning(
+                    "temporal_self_source_column_missing table=%s column=%s kind=%s: read as NULL",
+                    table, column, q.kind)
+            if spec == q.optional_column:
+                sql = without_optional_column(sql, column)
+            else:
+                sql = blank_unquoted_column(sql, column)
+        return sql
 
     async def read(
         self, lo: datetime, hi: datetime, *, ticks: bool = True, kinds: Optional[Iterable[str]] = None,

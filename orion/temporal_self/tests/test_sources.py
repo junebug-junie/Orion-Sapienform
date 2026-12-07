@@ -346,7 +346,41 @@ def test_rhythm_measure_is_one_census_per_window():
     assert "HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0" in chronicle
     assert "'id', clock_id" in chronicle
     assert "median_tick_gap_sec" in chronicle
-    assert "hourly_tick_shares" not in chronicle.split('SourceQuery("rhythm_measure"')[1].split("SourceQuery")[0]
+    snippet = chronicle.split('SourceQuery("rhythm_measure"')[1].split("SourceQuery")[0]
+    assert "hourly_tick_shares" not in snippet
+    assert "GROUP BY window_end" in snippet
+    assert "source_first_tick_at" in snippet
+    assert "source_coverage_sec" in snippet
+    assert "phase_carried_from" in snippet
+
+
+def test_rhythm_census_names_a_carried_phase_and_keeps_the_span():
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime(2026, 12, 6, 7, 0, tzinfo=timezone.utc)
+    origin = at - timedelta(days=1)
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 1,
+        "measured_count": 1,
+        "burst_count": 0,
+        "skipped_count": 0,
+        "clocks": [{
+            "id": "orion-mind.prime_tick",
+            "last_event_phase": 0.2,
+            "phase_carried_from": origin.isoformat(),
+            "source_first_tick_at": (at - timedelta(days=10)).isoformat(),
+            "source_coverage_sec": 864000.0,
+        }],
+    })
+    assert event is not None
+    assert event.event_id == "rhythm_measure:20261206T070000Z"
+    assert "1 carried" in event.label
+    clock = event.payload["clocks"][0]
+    assert clock["phase_carried"] is True
+    assert clock["phase_carry_age_days"] == 1
+    assert clock["source_coverage_sec"] == 864000.0
+    assert "source_first_tick_at" in clock
 
 
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():

@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS rhythm_clock_measure (
     -- Null on a skip. v2 adds these on a database that already ran v1.
     source_first_tick_at  timestamptz,
     source_coverage_sec   double precision,
+    -- Window end the copied phase came from. Null on a fresh phase.
+    -- v2 adds this on a database that already ran an older v1.
+    phase_carried_from    timestamptz,
     PRIMARY KEY (clock_id, window_end),
     CONSTRAINT rhythm_clock_measure_window CHECK (window_end >= window_start),
     CONSTRAINT rhythm_clock_measure_counts CHECK (

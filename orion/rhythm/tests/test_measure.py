@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import statistics
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -236,6 +237,53 @@ def test_last_event_phase_is_null_when_median_gap_is_under_30s():
     assert result.median_tick_gap_sec == pytest.approx(4.0)
     assert result.median_tick_gap_sec < PHASE_MIN_GAP_SEC
     assert result.last_event_phase is None
+
+
+def test_phase_min_gap_is_30_and_the_check_sql_matches_it():
+    """The SQL floor is the Python constant. 30 s, not 60 s."""
+    from orion.rhythm.measure import PHASE_MIN_GAP_SEC
+    from orion.sql_migration_drift import auto_apply_refusals
+
+    assert PHASE_MIN_GAP_SEC == 30.0
+    root = Path(__file__).resolve().parents[3]
+    v1 = (root / "services/orion-sql-db/manual_migration_rhythm_clock_measure_v1.sql").read_text()
+    v2 = (root / "services/orion-sql-db/manual_migration_rhythm_clock_measure_v2.sql").read_text()
+    hand = (root / "scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql").read_text()
+    vision = (
+        root / "services/orion-sql-db/manual_migration_vision_scene_inventory_observed_at_idx.sql"
+    ).read_text()
+    def code(text: str) -> str:
+        return "\n".join(line.split("--", 1)[0] for line in text.splitlines())
+
+    floor = str(int(PHASE_MIN_GAP_SEC))
+    for sql in (code(v1), code(hand)):
+        assert f">= {floor}" in sql
+        assert f"< {floor}" in sql
+    names = ("rhythm_clock_measure_regular_phase", "rhythm_clock_measure_coverage")
+    for name in names:
+        assert f"DROP CONSTRAINT IF EXISTS {name}" in code(hand)
+        assert f"ADD CONSTRAINT {name} CHECK" in code(hand)
+    assert "VALIDATE" not in code(hand).upper()
+    assert "DROP CONSTRAINT" not in code(v2)
+    assert "services/orion-sql-db" not in str(
+        root / "scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql"
+    ).replace(str(root) + "/", "")
+    assert auto_apply_refusals(v2, {"rhythm_clock_measure"}) == []
+    assert auto_apply_refusals(vision, {"vision_scene_inventory"}) == []
+    assert "manual_migration_rhythm_clock_measure_v2.sql" < (
+        "manual_migration_vision_scene_inventory_observed_at_idx.sql"
+    )
+
+
+def test_carry_stops_after_two_denver_days():
+    from orion.rhythm.measure import PHASE_CARRY_MAX_DAYS, carry_origin_allowed
+
+    end = datetime(2026, 12, 6, 7, 0, tzinfo=UTC)
+    assert PHASE_CARRY_MAX_DAYS == 2
+    assert carry_origin_allowed(end - timedelta(days=1), end)
+    assert carry_origin_allowed(end - timedelta(days=2), end)
+    assert not carry_origin_allowed(end - timedelta(days=3), end)
+    assert not carry_origin_allowed(end, end)
 
 
 def test_spread_band_keeps_yesterdays_phase():

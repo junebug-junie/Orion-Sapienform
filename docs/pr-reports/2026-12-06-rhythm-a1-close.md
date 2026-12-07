@@ -75,6 +75,11 @@ PASS
 
 python scripts/check_service_env_compose_parity.py orion-durable-runs
 OK
+
+Round 3 (2026-12-07), from this worktree. POSTGRES_URI was set only so importing app.main can build Settings. This worktree has no service .env.
+144 passed: orion/rhythm/tests/test_measure.py, orion/temporal_self/tests/test_sources.py, orion/temporal_self/tests/test_now.py, services/orion-durable-runs/tests/test_rhythm_measure_loop.py, services/orion-durable-runs/tests/test_rhythm_routes.py, services/orion-thought/tests/test_reverie_question_cites.py
+16 passed: services/orion-hub/tests/test_curiosity_now.py
+19 passed: services/orion-durable-runs/tests/test_dream_carry_now.py
 ```
 
 ## Evals run
@@ -100,29 +105,71 @@ Not run. This patch does not deploy. The live measure flag is already true; the 
 
 ## Restart required
 
+Apply the SQL before the durable-runs rebuild. The pass omits a missing column, so an old table does not kill the pass. It also will not write the span or carry a phase until the column exists.
+
+Post-pull auto-apply runs `services/orion-sql-db/*.sql` in filename order, from the clean primary checkout on `origin/main`. A refused file holds every later file. The phase-check rewrite is not in that directory, so it cannot hold the vision index.
+
 ```bash
 # After merge, from the clean primary checkout on origin/main.
-# Rebuild the now's readers in the same rollout, before durable-runs restarts,
-# so an old image does not reject the new kind.
+# Rebuild the now's readers in the same rollout, before durable-runs restarts.
+# thought drops one bad now item instead of blanking the read. That code is
+# UNVERIFIED until this rebuild.
 scripts/safe_docker_build.sh orion-thought up
 scripts/safe_docker_build.sh orion-hub up
 scripts/safe_docker_build.sh orion-mind up
 scripts/safe_docker_build.sh orion-prediction up
 scripts/safe_docker_build.sh orion-durable-runs up
 
-# Grant file. Not applied by this PR. Juniper runs it.
+# 1. Table. Only if rhythm_clock_measure does not exist. The live table exists.
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_rhythm_clock_measure_v1.sql
+
+# 2. Additive columns. Auto-applies on merge. Hand-apply to get phase_carried_from
+# before that. ADD COLUMN IF NOT EXISTS. Live already has source_first_tick_at
+# and source_coverage_sec. phase_carried_from is not on the live table.
+# This session did not apply it.
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_rhythm_clock_measure_v2.sql
+
+# 3. Vision index. Auto-applies. CREATE INDEX CONCURRENTLY. Do not wrap in
+# BEGIN/COMMIT. Live index already exists (read 2026-12-07). A second apply is a no-op.
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_vision_scene_inventory_observed_at_idx.sql
+
+# 4. Hand only. Not auto-applied, and it does not hold file 3.
+# DROP CONSTRAINT + ADD CONSTRAINT ... NOT VALID. No VALIDATE CONSTRAINT:
+# old rows can store a phase whose median gap is under 30 s, and VALIDATE would fail.
+# The drift checker does not read pg_constraint. After apply, verify:
+#   SELECT conname, convalidated
+#   FROM pg_constraint
+#   WHERE conrelid = 'public.rhythm_clock_measure'::regclass
+#     AND conname IN (
+#       'rhythm_clock_measure_regular_phase',
+#       'rhythm_clock_measure_coverage'
+#     );
+# Expect 2 rows. convalidated = false is the NOT VALID state.
+# Live already has both checks, NOT VALID, with median gap >= 30 (read 2026-12-07).
+# This session did not re-run this file. Re-running drops and re-adds the same checks.
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql
+
+# Grant file. Applied live 2026-12-06. Command if a fresh database needs it.
 docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql
 ```
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the grant file is not applied, and the SQL aggregate has not run on the live tables. The biggest source was 123,331 rows in 14 days. Whether that aggregate finishes inside the 120 second statement timeout is UNVERIFIED.
-- Mitigation: the pass logs `elapsed_sec` and `peak_rows`. One clock that times out returns its pool connection before the next clock. Apply the grant, then read one pass log after the rebuild.
+- Concern: the grant was checked live on 2026-12-06. Whether a cold aggregate finishes inside the 120 second statement timeout is still UNVERIFIED. Live rows with `skip_reason=statement_timeout`: 0.
+- Mitigation: the pass logs `elapsed_sec` and `peak_rows`. One clock that times out returns its pool connection before the next clock. Read one pass log after the rebuild.
 
 - Severity: low
 - Concern: two tick ids that share only a non-minimal timestamp stay two ticks. The full union-find still lives in `collapse_to_ticks` for tests. The SQL groups by tick id, then by time.
 - Mitigation: the case Orion measured is many stamps on one `correlation_id`. That collapses.
+
+- Severity: medium
+- Concern: live `rhythm_clock_measure` has 0 rows with `skip_reason=statement_timeout` (read 2026-12-07). The store path is tested. A live timeout write is UNVERIFIED.
+- Mitigation: one clock that times out returns its pool connection before the next clock. Read `skip_reason` after a cold vision scan once the new code is deployed.
+
+- Severity: medium
+- Concern: `phase_carried_from` is not on the live table. Until v2 is applied, the pass omits the three optional columns and does not copy yesterday's phase.
+- Mitigation: Juniper applies v2 by hand. `ADD COLUMN IF NOT EXISTS` leaves the two span columns that are already there.
 
 ## Recommended next
 
@@ -144,4 +191,13 @@ https://github.com/junebug-junie/Orion-Sapienform/pull/4528
 - `exempt_read` says the 46 rows exist. The wait is reader rebuilds.
 - `source_first_tick_at` and `source_coverage_sec` are columns (v2 migration). 30-day retention stays. Overlapping 14-day windows make day-over-day deltas weak.
 - #4501 registry side names `tick_key`. 18 kinds are `pending_producer` because live `correlation_id` is null. Only `prime_thought` collapses. Producer stamps are issue #4566. `Fixes #4501` does not close that producer work.
+
+## Orion round 3 (PR #4528)
+
+- The phase-check rewrite moved to `scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql`. It is hand-apply only. It is not in the auto-apply filename queue, so it cannot hold `manual_migration_vision_scene_inventory_observed_at_idx.sql`. v2 is `ADD COLUMN` only and sorts before that index.
+- The gap rule is 30 seconds. `PHASE_MIN_GAP_SEC` is 30.0. The SQL check uses `>= 30` and `< 30`. A test reads the constant and the migration text. 60 was not the design. `attention_frames` (~2 s) and `vision_scene_inventory` (~5 s) sit under 30 s, and their last-tick fraction is not a usable phase.
+- A copied phase records `phase_carried_from`. The copy stops when that origin is more than 2 Denver days before the current window. The census label says how many clocks carried a phase. The payload adds the span columns and the carry age when they are present. One chronicle event per `window_end`.
+- A bad now item is dropped in thought, hub, and the dream reader. The rest of the now stays.
+- `GET /rhythm/clocks` includes `census_emit_enabled`, read from settings. The live flag is `RHYTHM_CENSUS_EMIT_ENABLED=false` on the host bind `services/orion-durable-runs/.env`. It was not turned on. Orion cannot see that file. The JSON field is UNVERIFIED until durable-runs is rebuilt.
+- Read-only live check, 2026-12-07: span columns present, `phase_carried_from` absent, both new checks present and `convalidated=false`, vision index present, `statement_timeout` rows = 0. This session applied no SQL.
 

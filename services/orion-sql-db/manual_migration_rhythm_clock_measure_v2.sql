@@ -1,50 +1,21 @@
 -- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
--- Layer A1 round 2. A database that already ran v1 does not pick up new
--- columns from CREATE TABLE IF NOT EXISTS. This file adds them, and replaces
--- the phase check that required a phase whenever spread < 1.
+-- Layer A1 round 3. Additive columns only. A database that already ran v1
+-- does not pick up new columns from CREATE TABLE IF NOT EXISTS.
 --
--- A gap under 30 s, or a spread in [0.9, 1) with no stored yesterday, now
--- writes a null phase. That row cannot insert while the v1 check is in place.
--- NOT VALID so the replace does not scan the table under a lock. New inserts
--- and the daily upsert are checked. Old rows stay.
+-- source_first_tick_at / source_coverage_sec: the span the source filled
+-- inside one window. phase_carried_from: the window_end a copied phase came
+-- from. The daily pass omits these columns from INSERT until they exist.
 --
--- DROP CONSTRAINT is not on the auto-apply allowlist, so this file is applied
--- by hand. Run it outside a failed deploy:
---   psql "$POSTGRES_URI" -f services/orion-sql-db/manual_migration_rhythm_clock_measure_v2.sql
+-- This file has no DROP CONSTRAINT. The phase-check rewrite is
+-- scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql and is applied
+-- by hand after this file. A DROP CONSTRAINT in this directory is refused by
+-- post-pull auto-apply and holds every later file, including
+-- manual_migration_vision_scene_inventory_observed_at_idx.sql.
 --
--- 30-day retention stays the table-size horizon. Overlapping 14-day windows
--- share 13 days, so day-over-day deltas are weak. Longer drift needs a longer
--- retention later. source_coverage_sec is the span from the first tick to the
--- last inside one window, not a longer history.
+-- Apply (autocommit; safe to re-run):
+--   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_rhythm_clock_measure_v2.sql
 
 ALTER TABLE rhythm_clock_measure
     ADD COLUMN IF NOT EXISTS source_first_tick_at timestamptz,
-    ADD COLUMN IF NOT EXISTS source_coverage_sec double precision;
-
-ALTER TABLE rhythm_clock_measure DROP CONSTRAINT IF EXISTS rhythm_clock_measure_regular_phase;
-
-ALTER TABLE rhythm_clock_measure
-    ADD CONSTRAINT rhythm_clock_measure_regular_phase CHECK (
-        (
-            last_event_phase IS NULL
-            OR (
-                spread IS NOT NULL
-                AND spread < 1
-                AND median_tick_gap_sec >= 30
-            )
-        )
-        AND (
-            last_event_phase IS NOT NULL
-            OR spread IS NULL
-            OR spread >= 0.9
-            OR median_tick_gap_sec IS NULL
-            OR median_tick_gap_sec < 30
-        )
-    ) NOT VALID;
-
-ALTER TABLE rhythm_clock_measure DROP CONSTRAINT IF EXISTS rhythm_clock_measure_coverage;
-
-ALTER TABLE rhythm_clock_measure
-    ADD CONSTRAINT rhythm_clock_measure_coverage CHECK (
-        source_coverage_sec IS NULL OR source_coverage_sec >= 0
-    ) NOT VALID;
+    ADD COLUMN IF NOT EXISTS source_coverage_sec double precision,
+    ADD COLUMN IF NOT EXISTS phase_carried_from timestamptz;

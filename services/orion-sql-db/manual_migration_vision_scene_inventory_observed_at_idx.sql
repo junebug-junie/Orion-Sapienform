@@ -12,8 +12,13 @@
 -- CONCURRENTLY so the build does not take a write lock. Run with psql
 -- autocommit. Do not wrap this file in BEGIN/COMMIT.
 --
--- Apply:
---   psql "$POSTGRES_URI" -f services/orion-sql-db/manual_migration_vision_scene_inventory_observed_at_idx.sql
+-- Additive and auto-appliable (CREATE INDEX CONCURRENTLY). It does not depend
+-- on the rhythm phase-check rewrite. That rewrite is
+-- scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql, outside this
+-- directory, so a refused DROP CONSTRAINT cannot hold this index.
+--
+-- Apply (psql autocommit; do not wrap in BEGIN/COMMIT):
+--   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_vision_scene_inventory_observed_at_idx.sql
 --
 -- Rollback:
 --   DROP INDEX CONCURRENTLY IF EXISTS vision_scene_inventory_observed_at_idx;

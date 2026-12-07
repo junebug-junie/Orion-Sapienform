@@ -1064,8 +1064,8 @@ def test_plan_file_reports_route_map_kind_drift_not_host_extras(tmp_path: Path) 
     assert not any("other.kind" in d for d in res.diverged)
 
 
-def test_check_fails_naming_stale_route_map_kind(tmp_path, monkeypatch, capsys):
-    """Acceptance for #3979: change one route in .env_example; --check names that kind."""
+def test_check_holds_branch_route_retarget_while_live_matches_main(tmp_path, monkeypatch, capsys):
+    """Stacked branch: template moved, live still matches origin/main → hold, not fail."""
     old = (
         f'SQL_WRITER_ROUTE_MAP_JSON='
         f'{{"{_ROUTE_KIND}":"FieldGoalProvenanceLogSQL","other.kind.v1":"OtherSQL"}}\n'
@@ -1075,12 +1075,39 @@ def test_check_fails_naming_stale_route_map_kind(tmp_path, monkeypatch, capsys):
     _g(work, "commit", "-qam", "retarget field goal route")
     live = _live(tmp_path, {"orion-sql-writer": _ROUTE_STALE})
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 0, out
+    assert "Held until merge" in out
+    assert _ROUTE_KIND in out
+    assert "FAIL branch key differs from the live .env:" not in out
+    assert "FAIL JSON object entry differs from .env_example:" not in out
+    assert "host.only.v1" in out
+    assert "would drop" in out
+
+
+def test_check_fails_stale_route_after_main_already_retargeted(tmp_path, monkeypatch, capsys):
+    """After main has the new class, a live map still on the old class must FAIL by kind."""
+    _up, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = _live(tmp_path, {"orion-sql-writer": _ROUTE_STALE})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
     assert code == 1, out
     assert f"SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]" in out
     fail_section = out.split("Live-only JSON entries:")[0]
     assert "host.only" not in fail_section
     assert "host.only.v1" in out
     assert "would drop" in out
+
+
+def test_check_cannot_check_when_in_scope_live_env_missing(tmp_path, monkeypatch, capsys):
+    """In-scope service with a template but no live .env is exit 2, not a vacuous pass."""
+    _, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = tmp_path / "live-empty"
+    live.mkdir()
+    (live / "services").mkdir()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 2, out
+    assert "Could not check:" in out
+    assert "no live .env" in out
+    assert "recorded:" in out and "cannot-run" in out
 
 
 def test_check_passes_when_only_host_extra_route_entries_differ(tmp_path, monkeypatch, capsys):

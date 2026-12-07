@@ -1472,20 +1472,31 @@ def check_branch_keys(
                     continue
                 entry_diffs = json_object_entry_diffs(example.get(key, ""), live[key])
                 if entry_diffs is not None:
+                    if not entry_diffs:
+                        # Template entries match; string differs from host extras /
+                        # formatting / an unmerged removal still listed on main.
+                        value, held = hold_main_entries(
+                            example.get(key, ""), live[key], on_main.get(key, "")
+                        )
+                        if held and value == live[key]:
+                            report.branch_held.append(held_line(svc, key, held))
+                        continue
+                    # Per-entry hold: live still matches origin/main for a kind
+                    # this branch retargeted. Same stacked-branch protection the
+                    # whole-value path had before entry diffs short-circuited it.
+                    main_obj = structured_value(on_main.get(key, ""))
+                    if not isinstance(main_obj, dict):
+                        main_obj = {}
+                    held_kinds: list[str] = []
                     for kind, _want, live_v in entry_diffs:
-                        if live_v is None:
+                        if live_v is not None and main_obj.get(kind) == live_v:
+                            held_kinds.append(kind)
+                        elif live_v is None:
                             report.branch_differs.append(f"{svc}: {key}[{kind}] missing")
                         else:
                             report.branch_differs.append(f"{svc}: {key}[{kind}]")
-                    if entry_diffs:
-                        continue
-                    # Template entries match; string differs from host extras /
-                    # formatting / an unmerged removal still listed on main.
-                    value, held = hold_main_entries(
-                        example.get(key, ""), live[key], on_main.get(key, "")
-                    )
-                    if held and value == live[key]:
-                        report.branch_held.append(held_line(svc, key, held))
+                    if held_kinds:
+                        report.branch_held.append(held_line(svc, key, held_kinds))
                     continue
                 value, held = hold_main_entries(example.get(key, ""), live[key], on_main.get(key, ""))
                 if held and value == live[key]:
@@ -1513,12 +1524,16 @@ def check_scope(
     touch is only counted."""
     touched = {(s, k) for s, ks in report.branch_keys.items() for k in ks}
     for name in names:
-        res = plan_file(
-            env_root / "services" / name / ".env",
-            template_root / "services" / name / ".env_example",
-            all_keys=all_keys,
-        )
+        env_path = env_root / "services" / name / ".env"
+        example_path = template_root / "services" / name / ".env_example"
+        res = plan_file(env_path, example_path, all_keys=all_keys)
         if res.skipped:
+            # A missing live .env is not a silent pass: draft gates treat the
+            # ok line as proof. Branch-touched services already land in
+            # cannot_check via check_branch_keys; in-scope services with a
+            # template but no live file must too (Orion PR #4548 r2 Q2).
+            if example_path.is_file() and not env_path.is_file():
+                report.cannot_check.append(f"{name}: no live .env at {env_path}")
             continue
         report.checked.update((name, k) for k in res.checked)
         for line in res.updated:

@@ -3441,10 +3441,18 @@ def build_hunter() -> Hunter:
     # event to bus_fallback_log while the service looks perfectly healthy.
     # Happened twice on 2026-08-13/14 -- see app/route_coverage.py for why
     # this is a log line and not a hard failure.
-    log_route_coverage(patterns, settings.route_map)
-    # A route whose class is not in this image (a live map ahead of the code)
-    # takes the same fallback path as a missing route. Log it at startup.
-    log_unknown_route_targets(settings.route_map, set(MODEL_MAP))
+    if settings.route_map_degraded:
+        # A mangled env map falls back to DEFAULT_ROUTE_MAP. Coverage against
+        # that fallback would look fine while every live override is gone.
+        logger.error(
+            "sql_writer_route_map_degraded skipping route coverage and unknown-target "
+            "checks; fix SQL_WRITER_ROUTE_MAP_JSON (compose ${} often strips JSON quotes)"
+        )
+    else:
+        log_route_coverage(patterns, settings.route_map)
+        # A route whose class is not in this image (a live map ahead of the code)
+        # takes the same fallback path as a missing route. Log it at startup.
+        log_unknown_route_targets(settings.route_map, set(MODEL_MAP))
     holder: dict[str, Any] = {}
 
     async def _handler(env: BaseEnvelope) -> None:

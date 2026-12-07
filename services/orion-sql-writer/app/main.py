@@ -1366,9 +1366,11 @@ def health():
     from app.grammar_truth import build_grammar_operational_snapshot
 
     snap = build_grammar_operational_snapshot()
+    route_map_degraded = settings.route_map_degraded
     return {
-        "ok": snap["ok"],
-        "degraded": snap["degraded"],
+        "ok": snap["ok"] and not route_map_degraded,
+        "degraded": bool(snap["degraded"] or route_map_degraded),
+        "route_map_degraded": route_map_degraded,
         "service": settings.service_name,
         "version": settings.service_version,
     }

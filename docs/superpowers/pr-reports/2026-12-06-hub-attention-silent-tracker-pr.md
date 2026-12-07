@@ -1,6 +1,6 @@
 ## Summary
 
-- Adds `count_silent_tracker_hours` in orion-prediction: counts hour origins where Juniper had a Hub `chat_message` in `[h-15m, h)` but no `hub_attention_minute` in that window (issue #3926).
+- Adds `count_silent_tracker_hours` in orion-prediction: counts hour origins where Juniper had a Hub `chat_message` in `[h-15m, h-5m)` but no `hub_attention_minute` in that window (issue #3926).
 - Exposes the counter on `GET /reachable` as `silent_tracker` (integrity only; not a forecast input).
 - `status=silent_tracker` only when `message_hours` >= 20 and `silent_rate` >= 0.15. One structural miss stays `ok`. Fewer than 20 message hours is `thin_sample`. The reachable loop refreshes the count once an hour (`/health` → `reachable.last_pass`).
 - Tests cover silent vs healthy vs no-sensor vs pre-sensor hours; live payload includes the field.
@@ -47,7 +47,7 @@ Hub browser JS posts heartbeats → `POST /api/hub-attention/heartbeat` → `hub
 
 ## Metric quality gate (section 0A)
 
-1. **Provenance.** `silent_hours` = count of hour floors `h` where `store.juniper_messages` has a row in `[h-15m, h)` (`JUNIPER_MESSAGE_SQL` on `chat_message`) and `store.juniper_hub_minutes` has none in that window (`hub_attention_minute`). Producer of minutes: `hub_attention_routes.write_heartbeat`.
+1. **Provenance.** `silent_hours` = count of hour floors `h` where `store.juniper_messages` has a row in `[h-15m, h-5m)` (`JUNIPER_MESSAGE_SQL` on `chat_message`) and `store.juniper_hub_minutes` has none in that window (`hub_attention_minute`). Producer of minutes: `hub_attention_routes.write_heartbeat`.
 2. **Independence.** Not fed into the logit. Separate from `hub_lt15m` / `hub_15_60m` (those use `[h-20m,h-5m)` / `[h-65m,h-20m)` for prediction). This check answers "did the writer run while she was clearly on the Hub?"
 3. **Theory.** A Hub user message in the 15 min before the hour means she was interacting with the Hub page; the tracker only beats when visible, focused, and recent input — messaging implies that — so a missing minute is a silent tracker/writer, not "not looking."
 4. **Live-data sanity.** A read on 2026-12-07 (round 1) found `message_hours=21`, `silent_hours=1`, rate ≈ 0.048. That one hour is a structural miss (message inside the window, nearest attention minutes just outside), and it stays in the 14-day window until about Dec 15. Exactly-0 therefore cannot be the calm state: a healthy tracker would alarm for a week and a half. Calm is now `status=ok` when the rate is under 0.15 and the sample has at least 20 message hours. The deployed service still lacks this field until rebuild (UNVERIFIED on the live payload).
@@ -60,7 +60,7 @@ Hub browser JS posts heartbeats → `POST /api/hub-attention/heartbeat` → `hub
 PYTHONPATH=services/orion-prediction:$(pwd) \
   /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
   services/orion-prediction/tests/test_reachable.py -q
-# 36 passed in ~140s
+# 37 passed in ~116s
 ```
 
 ## Evals run
@@ -81,9 +81,9 @@ Not run. Do not deploy from this worktree. Restart of orion-prediction needed af
 - Finding: (self-review) risk of baking integrity into the model as a feature.
   - Fix: counter only on `live()` / `GET /reachable`; not in `FEATURES` / `forecast()`.
   - Evidence: `FEATURES` unchanged; tests assert `silent_tracker` on live payload only.
-- Finding: (self-review) window must match issue #3926 `[h-15m, h)`, not the post-#3945 looking windows.
-  - Fix: `SILENT_TRACKER_WINDOW = "v1:[h-15m,h)"` documented separately from `HUB_WINDOW`.
-  - Evidence: unit test places messages at −8m / −4m / −20m relative to hour.
+- Finding: (self-review) window must match issue #3926 `[h-15m, h-5m)`, not the post-#3945 looking windows.
+  - Fix: `SILENT_TRACKER_WINDOW = "v2:[h-15m,h-5m)"` documented separately from `HUB_WINDOW`.
+  - Evidence: unit test uses message offsets −8m (silent/checked) / −2m (compose spill, not a message hour) / −20m (outside window) relative to hour.
 
 ## Restart required
 

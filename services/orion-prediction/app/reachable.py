@@ -658,15 +658,18 @@ class Reachable:
         self._silent_cache_hour: datetime | None = None
         self._silent_cache: dict | None = None
 
-    def silent_tracker(self, now: datetime, *, fresh: bool = False) -> dict:
+    def silent_tracker(self, now: datetime, *, fresh: bool = False, log: bool = False) -> dict:
         """Integrity count for the closed hours before ``now``.
 
-        The 60-second reachable loop calls this once an hour (cached on the hour). ``GET /reachable``
-        passes ``fresh=True`` so a reader sees a current count. The log line fires once per hour
-        either way, and the warning only when ``status`` is ``silent_tracker``.
+        The 60-second reachable loop calls this once an hour (cached on the hour) and emits the
+        hourly log lines when ``log=True``. ``GET /reachable`` passes ``fresh=True`` so a reader sees
+        a current count, but it does not emit warning logs (to avoid a human/agent GET consuming the
+        only push channel).
         """
         hour = hour_floor(now)
         if not fresh and self._silent_cache is not None and self._silent_cache_hour == hour:
+            if log:
+                self._log_silent_tracker(self._silent_cache, hour)
             return self._silent_cache
         look_start = now - timedelta(days=SILENT_TRACKER_DAYS) - SILENT_TRACKER_LOOK
         silent = count_silent_tracker_hours(
@@ -677,7 +680,8 @@ class Reachable:
         )
         self._silent_cache = silent
         self._silent_cache_hour = hour
-        self._log_silent_tracker(silent, hour)
+        if log:
+            self._log_silent_tracker(silent, hour)
         return silent
 
     def _log_silent_tracker(self, silent: dict, hour: datetime) -> None:
@@ -730,7 +734,7 @@ class Reachable:
             settled += self.store.settle_reachable(r["forecast_id"], happened, n, now)
         # Integrity (#3926) rides the loop that already runs every 60s. The count itself refreshes
         # once per hour and lands on last_pass, which /health already returns. No separate cron.
-        silent = self.silent_tracker(now)
+        silent = self.silent_tracker(now, log=True)
         self.last_pass = {"at": now, "issued": issued, "settled": settled, "silent_tracker": silent}
         return self.last_pass
 
@@ -742,6 +746,6 @@ class Reachable:
         if current is not None:
             current = {**current, "served_p": served_p(current, current["served"])}
         # Integrity only (#3926): not a forecast input. Fresh so a GET is not stuck on the hourly cache.
-        silent = self.silent_tracker(now, fresh=True)
+        silent = self.silent_tracker(now, fresh=True, log=False)
         return {"model": MODEL, "baseline": BASELINE, "current": current, "grade": v,
                 "window_days": VERDICT_DAYS, "silent_tracker": silent}

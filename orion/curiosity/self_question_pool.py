@@ -88,6 +88,14 @@ INSERT_HELD_SQL = (
     "ON CONFLICT (question_id) DO NOTHING"
 )
 
+# Same insert for SQLAlchemy named binds (orion-thought store). Keep in lockstep with INSERT_HELD_SQL.
+INSERT_HELD_SQL_NAMED = (
+    "INSERT INTO curiosity_self_questions "
+    "(question_id, text, family, pinned, minted_by, status, door) "
+    "VALUES (:qid, :text, :family, false, 'orion', 'open', 'held') "
+    "ON CONFLICT (question_id) DO NOTHING"
+)
+
 PARK_SQL = (
     "UPDATE curiosity_self_questions SET status = 'parked' "
     "WHERE question_id = $1 RETURNING question_id, status"

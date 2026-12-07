@@ -1,6 +1,6 @@
 """Reveries that ask: in a quiet stretch, one piece of real material, one question for curiosity.
 
-Spec: docs/superpowers/specs/2026-11-18-reverie-questions-design.md (Patch 1). Replaces the old
+Spec: docs/superpowers/specs/2026-11-18-reverie-questions-design.md (Patch 1 + Patch 2). Replaces the old
 coalition-narration reverie (reverie_narrate, the 4-step chain, refractory, EMA, resonance monitor,
 room-camera expectations), which is retired: a loud gauge no longer starts a reverie.
 
@@ -8,16 +8,19 @@ One poll (every ORION_REVERIE_INTERVAL_SEC):
 
 1. **Quiet gate** (``reverie_seeds.quiet_gate``, pure): arousal ``idle`` AND no attention winner for
    ORION_REVERIE_QUIET_MIN_CALM_SEC, one reverie per quiet stretch, ORION_REVERIE_MAX_PER_DAY a day.
-2. **Seed** (pure builders over read rows): the least recently used kind that has material, among
-   absence, lost bet and far memory. No material -> no reverie (nothing written).
+   When focus-kind ``offer_status=waiting`` count is at or above ORION_REVERIE_WAITING_BACKLOG_MAX,
+   only focus-bound seeds pause (``backlog_waiting``; no model call). Pool-bound kinds still mint.
+   Waiting re-offers still run first.
+2. **Seed** (pure builders over read rows): least recently used kind with material among absence,
+   lost bet, far memory, rehearse, body change, contradiction. No material -> no reverie.
 3. **Question**: one ``reverie_question`` call on the agent lane (curiosity's lane). The model sees the
    seed and Orion's now (#3499) and nothing else.
 4. **Check** (``check_question``, pure): refs must be the seed's; no near-duplicate of an open focus, an
    open self-question or a reverie question of the lapse window; no machinery words. A refusal is stored
    with its reason and routed nowhere.
-5. **Persist** one ``reverie_question`` row (this spends the stretch), then **route** an accepted question
-   to the curiosity focus slot (origin self, never replacing a pending focus, ORION_REVERIE_FOCUS_MAX_PER_DAY),
-   then post the question's cites of the now.
+5. **Persist** one ``reverie_question`` row (this spends the stretch), then **route** an accepted question:
+   rehearse/absence/lost_bet/far_memory -> curiosity focus slot; body_change/contradiction -> self-question
+   pool (INSERT_HELD_SQL, door held). Then post the question's cites of the now.
 
 The chronicle reads the table as the ``reverie_question`` experience (orion-durable-runs
 temporal_self_sources.py); nothing is published on the bus but the focus request.
@@ -61,6 +64,8 @@ from orion.schemas.reverie import (
     MAX_REVERIE_NONE_REASON_CHARS,
     MAX_REVERIE_QUESTION_CHARS,
     MAX_REVERIE_WHY_CHARS,
+    FOCUS_SEED_KINDS,
+    SELF_QUESTION_SEED_KINDS,
     ReverieQuestionV1,
     ReverieSeedV1,
 )
@@ -68,15 +73,19 @@ from orion.schemas.reverie import (
 from .bus_listener import exec_failure_reason, extract_stance_react_payload
 from .cortex_client import CortexExecClient
 from .reverie_seeds import (
+    BODY_CHANGE_LOOKBACK_DAYS,
     MAX_LANE_REFUSALS,
     LivedDoc,
     QuietGateInputs,
     absence_seeds,
+    body_change_seeds,
+    contradiction_seeds,
     far_memory_seed,
     is_near_duplicate,
     kinds_by_least_recent,
     lost_bet_seeds,
     quiet_gate,
+    rehearse_seeds,
 )
 from .reverie_threads import (
     OFFER_DROPPED,
@@ -520,6 +529,42 @@ async def route_to_focus(bus: OrionBusAsync, question: ReverieQuestionV1) -> tup
     return "none", f"focus refused: {(result.error or 'refused')[:240]}"
 
 
+def self_question_id_for(question: ReverieQuestionV1) -> str:
+    """Deterministic pool id per reverie question (door INSERT ignores conflicts). Cap 120 chars."""
+    import hashlib
+    import re
+
+    kind = question.seed_kind
+    family = "anatomy" if kind == "body_change" else "lived"
+    slug = re.sub(r"[^A-Za-z0-9_.:-]+", "_", (question.refs[0] if question.refs else question.question_id))[:60]
+    qid = f"{family}.reverie.{kind}.{slug}"
+    if len(qid) <= 120:
+        return qid
+    digest = hashlib.sha1(qid.encode("utf-8")).hexdigest()[:12]
+    return f"{qid[:107]}.{digest}"
+
+
+async def route_to_self_question(question: ReverieQuestionV1) -> tuple[str, str]:
+    """Mint into curiosity_self_questions (held at the door). Returns (routed_to, note). Never raises.
+
+    ``minted`` -> ``self_question:<id>`` and the caller may stamp ``offer_status=sent``.
+    ``already`` / ``failed`` -> ``none`` so a duplicate does not re-stamp sent or the day letter.
+    """
+    from . import store
+
+    qid = self_question_id_for(question)
+    family = "anatomy" if question.seed_kind == "body_change" else "lived"
+    text = (question.question or "").strip()
+    if not text:
+        return "none", "self_question: empty text"
+    outcome = await asyncio.to_thread(store.mint_reverie_self_question, qid, text, family)
+    if outcome == "minted":
+        return f"self_question:{qid}", "minted"
+    if outcome == "already":
+        return "none", f"self_question: already ({qid})"
+    return "none", "self_question: mint failed"
+
+
 # --- one poll -----------------------------------------------------------------------------------------
 
 SeedReader = Callable[[set[str]], Awaitable[list[ReverieSeedV1]]]
@@ -729,8 +774,14 @@ async def reoffer_waiting(deps: ReverieDeps) -> ReverieQuestionV1 | None:
     return question.model_copy(update={"routed_to": routed_to, "route_note": note})
 
 
-async def _pick_new_seed(deps: ReverieDeps, key: str) -> tuple[ReverieSeedV1, str] | None:
-    """The picker's seed (least recently used kind with material) and its thread_id, or None (logged)."""
+async def _pick_new_seed(
+    deps: ReverieDeps, key: str, *, remember_empty: bool = True,
+) -> tuple[ReverieSeedV1, str] | None:
+    """The picker's seed (least recently used kind with material) and its thread_id, or None (logged).
+
+    ``remember_empty=False`` when the reader set is artificially narrowed (focus backlog pause): an
+    empty pool must not poison the stretch as ``no_material`` for when focus unpauses.
+    """
     if _STRETCH_NO_MATERIAL.get(key):
         _count_skip("no_material_this_stretch")
         return None
@@ -741,8 +792,9 @@ async def _pick_new_seed(deps: ReverieDeps, key: str) -> tuple[ReverieSeedV1, st
         return None
     seed = await pick_seed_lazily(state.get("last_used") or {}, deps.seed_readers, set(state.get("spent_refs") or ()))
     if seed is None:
-        _remember(_STRETCH_NO_MATERIAL, key, True)
-        _count_skip("no_material")
+        if remember_empty:
+            _remember(_STRETCH_NO_MATERIAL, key, True)
+            _count_skip("no_material")
         return None
     thread_id = (state.get("threads") or {}).get(seed.thread_key) or str(uuid4())
     return seed.model_copy(update={"thread_id": thread_id}), thread_id
@@ -769,15 +821,31 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
                              latest_tick_at=rows.get("latest_tick_at"),
                              oldest_tick_at=rows.get("oldest_tick_at"),
                              rows_since_stretch=int(rows.get("rows_since_stretch") or 0),
-                             rows_last_24h=int(rows.get("rows_last_24h") or 0))
-    gate = dict(min_calm_sec=settings.reverie_quiet_min_calm_sec, max_per_day=settings.reverie_max_per_day)
+                             rows_last_24h=int(rows.get("rows_last_24h") or 0),
+                             waiting_count=int(rows.get("waiting_count") or 0))
+    gate = dict(min_calm_sec=settings.reverie_quiet_min_calm_sec, max_per_day=settings.reverie_max_per_day,
+                max_waiting=0)  # focus backlog is seed-scoped below, not a whole-mint kill switch
     probe = quiet_gate(inputs, **gate)
     key = probe.stretch_start.isoformat() if probe.stretch_start else "-"
     decision = quiet_gate(replace(inputs, lane_refusals_this_stretch=_STRETCH_REFUSALS.get(key, 0)), **gate)
     if not decision.open:
         _count_skip(decision.reason, calm_sec=int(decision.calm_sec), arousal=level or "unknown")
         return None
+
+    # Focus backlog pause: waiting rows are focus-bound only. When the slot is jammed, skip focus
+    # seeds/threads but still let pool kinds (body_change, contradiction) mint and continue.
+    max_waiting = int(settings.reverie_waiting_backlog_max)
+    waiting_count = int(rows.get("waiting_count") or 0)
+    focus_paused = max_waiting > 0 and waiting_count >= max_waiting
+    pick_deps = deps
+    if focus_paused:
+        pool_readers = {k: r for k, r in deps.seed_readers.items() if k in SELF_QUESTION_SEED_KINDS}
+        pick_deps = replace(deps, seed_readers=pool_readers)
+
+    # Continuations carry seed_kind: only focus-kind threads yield to the backlog pause.
     thread = book.continuation
+    if focus_paused and thread is not None and thread.seed_kind in FOCUS_SEED_KINDS:
+        thread = None
     seed: ReverieSeedV1 | None = None
     if thread is not None:
         # At most every other stretch (review of #3997): when the last stretch went to a thread, this one
@@ -788,7 +856,7 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
             logger.warning("reverie_last_continuation_unreadable err=%s", type(exc).__name__)
             alternate = True
         if alternate:
-            picked = await _pick_new_seed(deps, key)
+            picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused)
             if picked is not None:
                 logger.info("reverie_thread_deferred thread=%s reason=alternate", thread.thread_id)
                 thread = None
@@ -807,8 +875,10 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         thread_id = thread.thread_id
         logger.info("reverie_thread_continue thread=%s after_q=%s", thread_id, thread.dug_question_id)
     elif seed is None:
-        picked = await _pick_new_seed(deps, key)
+        picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused)
         if picked is None:
+            if focus_paused:
+                _count_skip("backlog_waiting", waiting=waiting_count)
             return None
         seed, thread_id = picked
 
@@ -844,23 +914,33 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         return None
 
     if question.accepted:
-        cap = int(settings.reverie_focus_max_per_day)
-        try:
-            routed = await deps.focus_routes_24h()
-        except Exception:  # noqa: BLE001 -- an unknown count does not route: the cap must hold
-            routed = cap
         offer_status: str | None = None
-        if cap <= 0:
-            routed_to, note = "none", "focus routing off (ORION_REVERIE_FOCUS_MAX_PER_DAY=0)"
-        elif routed >= cap:
-            routed_to, note = "none", f"focus cap reached ({routed} of {cap} in 24 h)"
-        else:
-            routed_to, note = await deps.route(question)
-            if routed_to.startswith("focus:"):
+        if question.seed_kind in SELF_QUESTION_SEED_KINDS:
+            # Patch 2: body_change / contradiction go to the self-question pool, not the focus slot.
+            # Pool mints skip ORION_REVERIE_FOCUS_MAX_PER_DAY; the only mint bound is MAX_PER_DAY.
+            # Stamp sent only on a fresh mint — duplicates must not rewrite offer_status.
+            routed_to, note = await route_to_self_question(question)
+            if routed_to.startswith("self_question:") and note == "minted":
                 offer_status = OFFER_SENT
-            elif deps.threads_enabled and is_slot_full_refusal(note):
-                # Turned away only because the slot is full: it waits and is offered again (Patch 3).
-                offer_status, note = OFFER_WAITING, waiting_note(gate_now)
+        elif question.seed_kind in FOCUS_SEED_KINDS:
+            cap = int(settings.reverie_focus_max_per_day)
+            try:
+                routed = await deps.focus_routes_24h()
+            except Exception:  # noqa: BLE001 -- an unknown count does not route: the cap must hold
+                routed = cap
+            if cap <= 0:
+                routed_to, note = "none", "focus routing off (ORION_REVERIE_FOCUS_MAX_PER_DAY=0)"
+            elif routed >= cap:
+                routed_to, note = "none", f"focus cap reached ({routed} of {cap} in 24 h)"
+            else:
+                routed_to, note = await deps.route(question)
+                if routed_to.startswith("focus:"):
+                    offer_status = OFFER_SENT
+                elif deps.threads_enabled and is_slot_full_refusal(note):
+                    # Turned away only because the slot is full: it waits and is offered again (Patch 3).
+                    offer_status, note = OFFER_WAITING, waiting_note(gate_now)
+        else:
+            routed_to, note = "none", f"unknown seed_kind={question.seed_kind!r} (not in FOCUS/SELF sets)"
         await deps.update_route(question_id, routed_to, note, offer_status)
         question = question.model_copy(update={"routed_to": routed_to, "route_note": note})
     await deps.record_use(cue, question)
@@ -908,10 +988,49 @@ async def lost_bet_reader(spent: set[str]) -> list[ReverieSeedV1]:
     return lost_bet_seeds(rows, spent_refs=spent)
 
 
+async def rehearse_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    """Open promises (via promise_view) + Juniper's last turn -> one rehearse seed."""
+    from orion.grammar.promise_view import fetch_promise_view
+
+    from .store import load_rehearse_last_turn
+
+    if not settings.reverie_rehearse_enabled:
+        return []
+    turn = await asyncio.to_thread(load_rehearse_last_turn)
+    view = await asyncio.to_thread(fetch_promise_view, None, "reverie:rehearse", open_too=True)
+    promises = [{"act_id": p.id, "quote": p.quote} for p in (view.open_promises if view else [])]
+    return rehearse_seeds(promises, turn, spent_refs=spent)
+
+
+async def body_change_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    from .store import load_body_change_commits
+
+    if not settings.reverie_body_change_enabled:
+        return []
+    commits = await asyncio.to_thread(
+        load_body_change_commits, settings.reverie_sandbox_repo, days=BODY_CHANGE_LOOKBACK_DAYS,
+    )
+    return body_change_seeds(commits, spent_refs=spent)
+
+
+async def contradiction_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    from .self_track_record_cue import build_self_track_record_cue
+    from .store import load_contradiction_definition
+
+    if not settings.reverie_contradiction_enabled:
+        return []
+    definition = await asyncio.to_thread(load_contradiction_definition)
+    cue = await build_self_track_record_cue("reverie:contradiction", purpose="reverie_contradiction")
+    return contradiction_seeds(definition, cue.text or None, spent_refs=spent)
+
+
 SEED_READERS: dict[str, SeedReader] = {
     "absence": absence_reader,
     "lost_bet": lost_bet_reader,
     "far_memory": far_memory_reader,
+    "rehearse": rehearse_reader,
+    "body_change": body_change_reader,
+    "contradiction": contradiction_reader,
 }
 
 

@@ -17,6 +17,55 @@ Four containers run in production, distinguished by `EXEC_LANE`: `legacy` (base,
 
 `legacy` previously also matched that set, meaning both `legacy` and `chat` independently ran every chat-lane verb request in full -- confirmed live, real duplicate LLM gateway calls, fixed 2026-07-13. `legacy` still serves its own real, distinct direct-RPC traffic (e.g. `orion-thought`'s `stance_react`) on its bare `CHANNEL_EXEC_REQUEST` channel -- that's unrelated and unaffected by this fix. See `docs/superpowers/pr-reports/2026-07-13-chat-lane-duplicate-exec-fix-pr.md`.
 
+### LLM gateway usage verbs (`llm_call_usage.verb`)
+
+`orion-llm-gateway` records every bus RPC in `llm_call_usage` (`services/orion-llm-gateway/app/call_usage_emit.py`). For cortex-exec rows, `holder=cortex-exec` and `verb` comes from `ChatRequestPayload.options.verb`. The gateway clips that string to 128 characters. The column itself is `text` with no length check.
+
+These strings are ledger labels for one hop. They are not keys in the verb registry. `VerbRuntime.handle_request` rejects an unregistered name on the verb-request channel (`verb_not_registered`). The gateway does not ask that registry. Nothing joins `llm_call_usage.verb` to an act or a grammar record. The physiology report reads `verb` from `want_ledger`, not from this table. The reader of this column is the check below. No service groups by it yet.
+
+- Verb-step hops (`LLMGatewayService`, `MetacogDraftService`): `gateway_call_verb()` in `app/executor.py`. It sends the plan verb, or nothing. There is no step-name fallback: step names repeat across verbs (`recall_context`, `collect_metacog_context`), and the gateway also reads this field as a control key (`introspect_spark` turns spark publishing off). A hop with no verb stays null, so a new anonymous hop stays visible. Live plans copy the plan verb onto every step, so the metacog draft is `log_orion_metacognition`.
+- Repair-pressure probes: `repair_pressure_probe` (`app/pre_turn_appraisal.py`). Not a verb yaml. An open turn uses route `quick_turn`. A held turn uses route `agent`.
+- Current-turn signal read: `current_turn_signal_probe` (`app/current_turn_llm_signals.py`). Not a verb yaml. Route `chat`.
+- Journal page-index LLM select: `journal_pageindex` (`_journal_pageindex_select_with_llm`). Not a verb yaml. That call sets no route, so the gateway's default route applies. In the week to 2026-12-08 it wrote no row (zero cortex-exec rows with a null route).
+
+Naming a hop writes the ledger column. It does not decide whether a spark candidate is published. The publish gate only skips `introspect_spark`, a skip flag, or a few purpose markers (`services/orion-llm-gateway/app/llm_backend.py`, `_should_publish_spark_candidate`). `test_fixed_side_hop_names_are_not_gateway_control_verbs` reads the gateway's own constants (`_INTROSPECT_SPARK_VERB`, `_SKIP_SPARK_CANDIDATE_PURPOSES`) from its source and checks every constant `"verb"` and `"purpose"` literal in this service against them. Both probes already send `skip_spark_candidate_publish`. The draft and the journal pick do not. By the code, both build a non-empty `spark_meta`: the gateway's `_spark_ingest_for_body` falls back to the last message's content, and both hops send a user message and `raw_user_text`. So they pass the publish gate today, with `trace_verb` `unknown`; after this change the same publish carries the hop's name. No live publish is counted: the channel is pub/sub with no store (UNVERIFIED live). That candidate channel (`orion:spark:introspect:candidate`) has had no consumer since spark-introspector was retired on 2026-07-28 (`orion/bus/channels.yaml`, `consumer_services: []`), and no table stores it, so the label change reaches no corpus. The thought-capture special case matches `chat_general` only, so these hops do not enter it.
+
+`holder` is the caller service name. All four cortex-exec containers write `cortex-exec`. `node` on these rows is null (the gateway's own node name is empty). The route is what tells the hops apart.
+
+Post-deploy check (issue #4163). A rolling week cannot prove the fix: old unnamed rows stay in that window.
+
+Pin the window with all four containers. Before the deploy, record each container's image digest. After the deploy, read them again:
+
+```bash
+docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.Image}}' \
+  orion-athena-cortex-exec \
+  orion-athena-cortex-exec-chat \
+  orion-athena-cortex-exec-spark \
+  orion-athena-cortex-exec-background
+```
+
+The window is valid only when every one of the four digests changed. The window starts at the latest of the four `StartedAt` times. After that time every container runs the new image, so an unnamed row cannot come from a container that was not rebuilt. A container that restarts later for another reason moves its `StartedAt` but keeps its digest, so the window stays valid. Live on 2026-12-08 the four containers carried four different digests (Orion, PR #4620 round 3), so compare each one with its own earlier value.
+
+```sql
+select route,
+       count(*) as n,
+       count(*) filter (where coalesce(verb, '') = '') as unnamed
+from llm_call_usage
+where recorded_at > timestamptz '<latest StartedAt>'
+  and holder = 'cortex-exec'
+group by 1
+order by unnamed desc, n desc;
+```
+
+A zero counts only when the route has at least 20 rows in the window (`n >= 20`). An idle route also reads zero. Expected time to 20 rows, from the week to 2026-12-08 (`python3 scripts/orion_sql_read.py "select route, count(*) from llm_call_usage where recorded_at > now() - interval '7 days' and holder = 'cortex-exec' group by 1"`):
+
+- `metacog_background` (the draft): about 250 rows a day, so 20 rows in about 2 hours. This is the fast signal. Its unnamed count must be 0.
+- `agent`: about 830 rows a day, so 20 rows in under an hour. Its unnamed count must be 0. All five gateway call sites in this service now send a name (the four hops above and the verb step), and the held-turn repair probe is 1,996 of the 2,044 unnamed `agent` rows in that week (completion 45, or 128 at its `max_tokens` cap). Any unnamed `agent` row in the window is an alarm: a verb step with a blank verb name, or a model call outside these five sites (issue #4666).
+- `chat` (the current-turn probe): about 30 rows a day, so 20 rows in about 16 hours. Unnamed must be 0.
+- `quick_turn` (every row is the open-turn probe): 16 rows in the last 24 hours on 2026-12-08, so 20 rows can take 1 to 2 days. Unnamed must be 0.
+- `metacog` was the draft route until 2026-12-03 and should stay quiet.
+- These routes are already clean and must stay at zero unnamed: `quick`, `quick_embodied`, `judge`, `quick_background`.
+
 ### Pre-turn appraisal RPC (repair pressure v2)
 
 Second Rabbit listener (`app/pre_turn_appraisal.py`) serves Hub pre-turn appraisal requests. Paradigms are resolved from `orion/substrate/appraisal/paradigms/registry.py` (`PARADIGM_REGISTRY`); today `repair_pressure` runs logprob YES/NO probes via LLM Gateway and returns a `TurnAppraisalBundleV1`.
@@ -38,6 +87,8 @@ Second Rabbit listener (`app/pre_turn_appraisal.py`) serves Hub pre-turn apprais
 | `REPAIR_PRESSURE_PROBE_ROUTE` | `quick_turn` | LLM Gateway route for logprob probes. `quick_turn` is the fast class at interactive pool priority, so the heat reflex never sheds it (on `quick` it was shed on 19/19 turns 2026-10-20..21). The probe's envelope carries the turn's correlation id, so its pool lease joins to the turn. |
 | `CHANNEL_PRE_TURN_APPRAISAL_REQUEST` | `orion:cortex:pre_turn_appraisal:request` | Request channel. |
 | `CHANNEL_PRE_TURN_APPRAISAL_RESULT_PREFIX` | `orion:cortex:pre_turn_appraisal:result` | Reply channel prefix. |
+
+Every repair-pressure probe also sets `options.verb=repair_pressure_probe` so `llm_call_usage` can attribute the hop (issue #4163).
 
 **Fail-closed notes**
 

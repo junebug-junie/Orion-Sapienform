@@ -130,6 +130,7 @@ def test_metacog_draft_makes_exactly_one_llm_call(monkeypatch):
     assert result.status == "success"
     assert len(captured) == 1
     assert captured[0]["response_format"] == {"type": "json_object"}
+    assert captured[0]["verb"] == "log_orion_metacognition"
     assert "return_logprobs" not in captured[0]
     assert "logprob_probe_mode" not in captured[0]
     telemetry = ctx["collapse_entry"]["state_snapshot"]["telemetry"]

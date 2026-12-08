@@ -434,8 +434,9 @@ def test_the_prompt_carries_the_code_review_template_and_the_round_count():
     prompt = core.roundup_prompt([("t1", "x")], nonce="n1")
     assert core.CODE_REVIEW_TEMPLATE in prompt and "UNVERIFIED" in prompt
     assert "at most 3 rounds of questions per thread" in prompt and "hourly" not in prompt.lower()
-    assert "[pr_diff services/orion-hub/app/loop.py]" in prompt
-    assert "[pr_diff a.py and b.py]" in prompt
+    assert "[pr_diff a.py b.py]" in prompt
+    assert "Never the word and" in prompt
+    assert "[pr_diff a.py and b.py]" not in prompt
     assert "even `NO QUESTIONS`" in prompt
 
 

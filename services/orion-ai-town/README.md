@@ -22,6 +22,16 @@ The daily compaction cron (`scripts/compact_convex_data.sh`, see "Maintenance" b
 
 All three services use `restart: unless-stopped` so a Circe host reboot (or Docker daemon restart) brings town back without a manual `compose up`. A deliberate `docker compose stop` still stays stopped.
 
+## Living world: scenes
+
+NPC↔NPC chats are one **scene** (living-world design §4, PR 3): code picks a purpose and the legal results list from the sim state, one `quick_background` call writes 3–6 lines plus 0–2 result ids, checks run (JSON, speakers, entity rule, partner echo, affordable results), and the sim applies the results. Failures retry once, then fall back to a breeze scene with no results. Lines post into the existing conversation at a readable pace.
+
+Live chats with Orion or Juniper stay turn-by-turn. When the conversation ends, `sim/scenes:resolveLive` picks 0–2 results from the same frozen legal list.
+
+Overlay: `convex/sim/scenes.ts`, `hooks.ts`; tables: `simScenes`. Hook patch: `patches/orion-sim-scene-hooks.patch` (after `orion-sim-core-hooks.patch`). Beliefs live in the `simState` document (`belief_set` effect). Tests: `tests/test_sim_scenes.py` (A2–A4 unit halves). Eval: `evals/scene_writer_eval.py` (A5 stub lane is structural smoke only; `SIM_SCENE_EVAL_LIVE=1` for leased live lane).
+
+Prediction scoring and Orion's outside event tool arrive in PR 4. The world-pulse mirror arrives in PR 5.
+
 ## Bootstrap (mesh node)
 
 ### 1. Clone upstream
@@ -96,6 +106,7 @@ Defaults:
 | `LLM_API_URL` | `http://<mesh-ip>:8210` | Gateway base (no `/v1` suffix) |
 | `LLM_MODEL` | `quick_background` | Route key in `LLM_GATEWAY_ROUTE_TABLE_JSON` |
 | `LLM_EMBEDDING_MODEL` | `orion-vector-host` | Label only; gateway proxies to vector-host |
+| `SIM_SCENE_LLM_MODEL` | `quick_background` | Scene-writer route (Convex env; never `chat`). Same pattern as future `SIM_PREDICT_RESAMPLES`. |
 | `EMBEDDING_DIMENSION` | `1024` | Must match `VECTOR_HOST_EMBEDDING_MODEL` (bge-large-en-v1.5) |
 
 Override: `AITOWN_LLM_GATEWAY_URL`, `AITOWN_LLM_CHAT_ROUTE`, `AITOWN_EMBEDDING_DIMENSION`.
@@ -148,7 +159,7 @@ Point AI Town at mesh Ollama or FCC gateway (from `upstream/`):
 npx convex env set OLLAMA_HOST http://<mesh-ollama-host>:11434
 
 # Or OpenAI-compatible FCC gateway
-npx convex env set LLM_API_URL http://<fcc-gateway>/v1
+npx convex env set LLM_API_URL http://<fcc-gateway>   # base only; code appends /v1/chat/completions
 npx convex env set LLM_API_KEY <key>
 ```
 

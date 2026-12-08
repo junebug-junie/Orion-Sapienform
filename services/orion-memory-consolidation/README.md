@@ -262,7 +262,7 @@ Each persisted turn (after the first in a window) gets a logprob-calibrated `tur
 
 | Env | Default | Purpose |
 |-----|---------|---------|
-| `TURN_CHANGE_CLASSIFY_ROUTE` | `metacog_background` | Gateway route for classify RPC (`metacog_background`, `metacog`, or `quick`); background yields to live Mind metacog traffic |
+| `TURN_CHANGE_CLASSIFY_ROUTE` | `metacog_background` | Lane for the `memory_turn_classify` cortex verb (`metacog_background`, `metacog`, or `quick`); background yields to live Mind metacog traffic |
 | `TURN_CHANGE_CONFIDENCE_MARGIN` | `0.15` | Re-appraise vs session window when novelty margin is below this |
 | `TURN_CHANGE_SUBSTRATE_THRESHOLD` | `0.65` | Minimum novelty to emit substrate signal |
 | `TURN_CHANGE_WINDOW_TURNS` | `3` | Prior turns in session-window baseline |

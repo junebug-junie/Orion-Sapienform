@@ -214,6 +214,16 @@ organs:
     # (at most two per sitting), not scores.
     families: [hub.retro_coplay, hub.retro_leisure, aitown.session, hub.retro_watch, orion.watch_choice,
                hub.retro_commentary, hub.retro_sitting]
+    # Living-world town sim bus (PR #4560 / design 2026-10-14): embodiment bridge + sql-writer wall.
+    # Not temporal-self kinds yet — town content stays behind the aitown memory wall; prediction scores
+    # may later feed calibration. Naming the channels here satisfies the integration gate until a
+    # TemporalSourceKind exists.
+    channels:
+      - "orion:town:sim:event:request"
+      - "orion:town:sim:event:result"
+      - "orion:town:sim:scene:resolved"
+      - "orion:town:sim:prediction:scored"
+      - "orion:town:sim:stored"
     # The line turn reads GET /temporal-self/now?organ=play, puts up to 3 items in its game block and records its
     # cites with POST /temporal-self/now/use (closes the play part of #3457).
     reads_now: services/orion-hub/scripts/retro_commentary.py
@@ -295,9 +305,22 @@ organs:
     temporal_sources: [rhythm_measure]
     reads_now: null
     exempt_read: "the daily pass counts clock rows; it does not choose from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
+  physical_body:
+    # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
+    # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).
+    # Phase 1: contracts + state channel only. embodied_* TemporalSourceKind values and
+    # adapters land in Phase 4 (readers before first Pi emission). Cortex-side reads_now
+    # provisional path orion/embodiment/physical_now.py is planned then; until adapters
+    # exist this organ neither emits experience nor reads the now.
+    temporal_sources: []
+    exempt_emit: "Phase 1 contracts only (PhysicalBodyStateV1 + action/command/outcome). embodied_action / embodied_episode / embodied_observation / embodied_body_event TemporalSourceKind values + adapters ship in Phase 4 after Athena readers exist; Pi must not emit first (architecture v2 §16 deploy order)"
+    reads_now: null
+    exempt_read: "Phase 1 has no Cortex physical-goal path yet; reads_now module orion/embodiment/physical_now.py is planned for Phase 4/6 with high-level physical goals. The Pi control loop must never wait on Temporal Self (architecture v2 §16)"
+    channels: ["orion:physical_body:state"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
+  graph.compression: "region summaries are cache rows (Postgres compression_artifacts, Fuseki orion:compressions), not a temporal experience. orion-recall can load that text later as a fragment; that read is not an organ cite. The worker does not choose from other organs' now. Whether a summary write should emit one is issue #4642. Issue #4139."
   execution_dispatch.maintain: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.inspect: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.substrate: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"

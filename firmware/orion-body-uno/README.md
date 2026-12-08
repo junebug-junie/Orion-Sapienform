@@ -36,6 +36,10 @@ See `docs/hardware/orion-body-wiring.md` for measured rails and host devices.
 cd services/orion-body-runtime && PYTHONPATH=. python -m app.cli nudge --left 40 --right 40 --ttl-ms 200
 ```
 
+## E_STOP (design decided; not fitted / not in firmware yet)
+
+**Decided** Option A (wiring doc §5, issue #4449, 2026-12-06): cut **drive** by forcing TB6612 `STBY` (pin 3) inactive while leaving Pi + USB serial powered; local twist-release clear. Hardware still **not_fitted**. Today the sketch drives `PIN_Motor_STBY` HIGH in `setup()` and never reads a latch pin — the fitted latch must override STBY electrically (or a dedicated sense pin + firmware inhibit must land in Phase 2). Soft `stop` / RC / TTL are **not** Phase 0 E_STOP exit.
+
 ## Flash note
 
-Not auto-flashed. Flash with `arduino-cli` / IDE when Juniper directs. After protocol changes (e.g. v1.1 → v1.2), reflash Hermes before relying on `err m range`. **Attended only** until E_STOP (issue #4449). Keep clear of wheels or expect floor motion on `nudge`.
+Not auto-flashed. Flash with `arduino-cli` / IDE when Juniper directs. After protocol changes (e.g. v1.1 → v1.2), reflash Hermes before relying on `err m range`. **Attended only** until the E_STOP latch is fitted and live-proven (issue #4449). Keep clear of wheels or expect floor motion on `nudge`.

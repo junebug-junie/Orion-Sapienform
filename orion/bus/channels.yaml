@@ -102,7 +102,7 @@ channels:
   - name: "orion:cortex:request"
     kind: "request"
     schema_id: "CortexClientRequest"
-    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream"]
+    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream", "orion-graph-compression"]
     consumer_services: ["orion-cortex-orch"]
     single_consumer: true
     stability: "experimental"
@@ -120,7 +120,7 @@ channels:
     kind: "result"
     schema_id: "CortexClientResult"
     producer_services: ["orion-cortex-orch"]
-    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream"]
+    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream", "orion-graph-compression"]
     stability: "experimental"
     since: "2026-01-08"
 
@@ -2729,7 +2729,7 @@ channels:
     schema_id: "DailyWorldPulseItemV1"
     message_kind: "world.pulse.digest.item.v1"
     producer_services: ["orion-world-pulse"]
-    consumer_services: ["orion-sql-writer", "*"]
+    consumer_services: ["orion-sql-writer", "orion-embodiment", "*"]
     stability: "experimental"
     since: "2026-04-27"
 
@@ -3188,7 +3188,8 @@ channels:
     kind: "event"
     schema_id: "CompressionStalenessMarkV1"
     message_kind: "graph.compression.stale.v1"
-    producer_services: ["orion-graph-compression"]
+    # Nothing publishes this. The listener only consumes it. Issue #4623.
+    producer_services: []
     consumer_services: ["orion-graph-compression"]
     stability: "experimental"
     since: "2026-06-06"
@@ -3901,9 +3902,78 @@ channels:
     stability: "experimental"
     since: "2026-07-07"
 
+  # --- Physical body (Hermes car). Phase 1 contract channel; live publish is Phase 2.
+  # Distinct from orion:embodiment:* (AI Town sprite bridge). ---
+  - name: "orion:physical_body:state"
+    kind: "event"
+    schema_id: "PhysicalBodyStateV1"
+    message_kind: "physical_body.state.v1"
+    producer_services: ["orion-body-runtime"]
+    # "*" until Phase 2/3 names real subscribers (issue #4569). Gate:
+    # tests/test_physical_body_bus_catalog.py fails once a service publishes
+    # this channel while consumers are still ["*"]. sql-writer must not be
+    # listed before it SUBSCRIBEs (test_subscription_matches_declared_consumers).
+    consumer_services: ["*"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "Thin PhysicalBodyStateV1 from Hermes orion-body-runtime. Phase 1 registers the contract only; live heartbeat publish and named Hub/Cortex/sql-writer subscribers are Phase 2/3 (issue #4569). Until then silence means absent/never-published — not calm. Athena staleness/never-started distinction tracked in issue #4606 (do not invent a rule from this string)."
+
   # --- Self-study semantic enrichment (dev-tooling-adjacent, not yet a live
   # consumer-facing cognition capability) ---
   # General reading: Pub/Sub RPC receipt follows Postgres commit.
+
+  # AI Town living-world sim (design §7). Simulation only — never chat/memory.
+  - name: "orion:town:sim:event:request"
+    kind: "event"
+    schema_id: "TownSimEventRequestV1"
+    message_kind: "town.sim.event.request.v1"
+    producer_services: ["orion-hub", "orion-cortex-exec", "orion-embodiment"]
+    consumer_services: ["orion-embodiment"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "Juniper/Orion/mirror ask embodiment to inject a town event or quest."
+
+  - name: "orion:town:sim:event:result"
+    kind: "event"
+    schema_id: "TownSimEventResultV1"
+    message_kind: "town.sim.event.result.v1"
+    producer_services: ["orion-embodiment"]
+    consumer_services: ["orion-hub", "orion-cortex-exec"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "Embodiment accepts or refuses a town event request."
+
+  - name: "orion:town:sim:scene:resolved"
+    kind: "event"
+    schema_id: "TownSimSceneResolvedV1"
+    message_kind: "town.sim.scene.resolved.v1"
+    producer_services: ["orion-embodiment"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "A town scene committed (or went stale); for sql-writer only."
+
+  - name: "orion:town:sim:prediction:scored"
+    kind: "event"
+    schema_id: "TownSimPredictionScoreV1"
+    message_kind: "town.sim.prediction.scored.v1"
+    producer_services: ["orion-embodiment"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "Orion forecast scored against a scene/quest outcome; not memory."
+
+  - name: "orion:town:sim:stored"
+    kind: "event"
+    schema_id: "TownSimStoredV1"
+    message_kind: "town.sim.stored.v1"
+    producer_services: ["orion-sql-writer"]
+    consumer_services: ["orion-embodiment"]
+    stability: "experimental"
+    since: "2026-12-06"
+    description: "sql-writer ack that a town sim row was persisted (outbox retire)."
+
+
   - name: "orion:reading:tool:request"
     kind: "request"
     schema_id: "ReadingToolRequestV1"

@@ -326,8 +326,11 @@ class AdmissionRuntime:
                 # Integration patch 7b: the memory organ reads Orion's now in the where_i_am_now hop.
                 now=ReminiscenceNow(enabled=bool(getattr(settings, "reminiscence_now_enabled", True)))),
             # The day dream Patch 2: one turn that reads the closed Denver day; code keeps what it remembers.
-            DREAM_DAY_WORKFLOW: build_dream_day_graph(self._dream_day_deps(runner), admission_deps,
-                                                      runner._checkpointer),
+            DREAM_DAY_WORKFLOW: build_dream_day_graph(
+                self._dream_day_deps(runner), admission_deps, runner._checkpointer,
+                call_llm=lambda prompt, **kw: runner._call_memory_distill_llm(prompt, **kw),
+                link=(lambda result, ask, **kw: self._plan_supersede(result, ask, **kw))
+                if getattr(settings, "memory_supersede_enabled", False) else None),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
@@ -521,11 +524,12 @@ class AdmissionRuntime:
 
         return await persist_episode(self.pool, **kwargs, referent_policy=self._referent_policy())
 
-    async def _plan_supersede(self, result, ask, *, episode_id=None) -> dict:
+    async def _plan_supersede(self, result, ask, *, episode_id=None, deadline_mono=None) -> dict:
         """Issue #3587: which older live memories this episode's memories correct (checked, not applied).
         Issue #3659: never acts degraded. No meaning index, an index failure, a failed model answer,
         or no passing precision eval for this check version: the plan proposes, holds its links, and
-        logs why; the persist step applies nothing."""
+        logs why; the persist step applies nothing. ``deadline_mono`` (PR #4553 r2) stops new asks
+        when the node's wall-clock budget is spent and keeps already-decided links."""
         from datetime import datetime, timezone
 
         from orion.introspect.semantic_index import SearchConfig
@@ -552,11 +556,12 @@ class AdmissionRuntime:
                                        apply_gate=gate,
                                        # Apply-only switch (#4101/#4147): off = propose and hold, never apply.
                                        apply_switch=(bool(getattr(s, "memory_supersede_apply", False)),
-                                                     "MEMORY_SUPERSEDE_APPLY"))
+                                                     "MEMORY_SUPERSEDE_APPLY"),
+                                       deadline_mono=deadline_mono)
         logger.info("episode_supersede_planned episode_id=%s links=%s held=%s asked=%s check_errors=%s dense=%s "
-                    "apply=%s refused_because=%s", episode_id, len(plan["links"]), len(plan["held_links"]),
-                    plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
-                    ",".join(plan["refused_because"]) or "-")
+                    "apply=%s refused_because=%s ask_ms=%s", episode_id, len(plan["links"]),
+                    len(plan["held_links"]), plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
+                    ",".join(plan["refused_because"]) or "-", plan.get("ask_ms"))
         return plan
 
     def _referent_policy(self):

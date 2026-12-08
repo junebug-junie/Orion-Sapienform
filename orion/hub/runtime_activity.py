@@ -149,10 +149,13 @@ class TurnRecord:
     compliance_verdict: str | None = None
     fcc_elapsed_sec: float | None = None
     served_model: str | None = None
-    # The pool role a granted lease for this turn was on (None: no lease seen yet).
-    # Sticky: a turn's per-call request leases come and go between model calls;
-    # the last role seen stays until a newer lease says otherwise.
+    # The pool role (GPU seat) this turn sits on now; None: no live lease for it.
+    # Set from a granted request lease that carries the turn's id. Between model
+    # calls it follows the run's hold lease (pool_hold_id, learned from the request
+    # lease's hold_lease_id). When neither is live the role clears on the next poll,
+    # so a recalled, expired or moved hold does not leave a stale seat on the turn.
     pool_role: str | None = None
+    pool_hold_id: str | None = None
 
     @property
     def group(self) -> str:
@@ -411,24 +414,45 @@ class RuntimeActivity:
 
     # -------------------------------------------------------------- pool roles
     def pool_leases(self, leases: list[dict[str, Any]] | None) -> int:
-        """Tag each known turn with the pool role its granted lease is on (join on
-        lease.turn_correlation_id == turn.correlation_id). No bump of its own: the
-        pool poll calls gateway_admission right after, which bumps. Returns how
-        many turns changed role."""
-        # Two granted leases for one turn (rare): the newest grant wins, not list order.
-        roles: dict[str, tuple[str, str]] = {}
-        for lease in leases or []:
-            if not isinstance(lease, dict) or lease.get("status") not in ("granted", "recalling"):
-                continue
+        """Tag each unfinished turn with the pool role (GPU seat) it sits on now.
+
+        1. A granted request lease whose turn_correlation_id is the turn's id names the
+           seat directly, and its hold_lease_id names the run's hold.
+        2. Between model calls no request lease is live: the turn takes the role of its
+           remembered hold, while that hold is still granted or recalling.
+        3. Neither is live (hold recalled, expired, cancelled; or a turn with no hold
+           between calls): the role clears and the turn goes back under the lane it asked for.
+
+        ``None`` means the pool could not be read: nothing changes. No bump of its own:
+        the pool poll calls gateway_admission right after, which bumps. Returns how many
+        turns changed role."""
+        if leases is None:
+            return 0
+        live = [x for x in leases if isinstance(x, dict) and x.get("status") in ("granted", "recalling") and x.get("role")]
+        holds = {str(x["lease_id"]): str(x["role"]) for x in live if x.get("kind") == "hold" and x.get("lease_id")}
+        # Two granted leases for one turn (rare): the newest grant wins; equal or missing
+        # granted_at falls back to lease_id, so the pick does not depend on list order.
+        direct: dict[str, tuple[tuple[str, str], str, str | None]] = {}
+        for lease in live:
             cid = str(lease.get("turn_correlation_id") or "")
-            role = lease.get("role")
-            granted_at = str(lease.get("granted_at") or "")
-            if cid and role and (cid not in roles or granted_at >= roles[cid][1]):
-                roles[cid] = (str(role), granted_at)
+            if not cid:
+                continue
+            key = (str(lease.get("granted_at") or ""), str(lease.get("lease_id") or ""))
+            if cid not in direct or key > direct[cid][0]:
+                hold = lease.get("hold_lease_id")
+                direct[cid] = (key, str(lease["role"]), str(hold) if hold else None)
         changed = 0
-        for cid, (role, _) in roles.items():
-            rec = self._turns.get(cid)
-            if rec is not None and rec.finished_at is None and rec.pool_role != role:
+        for cid, rec in self._turns.items():
+            if rec.finished_at is not None:
+                continue
+            if cid in direct:
+                _, role, hold = direct[cid]
+                rec.pool_hold_id = hold or rec.pool_hold_id
+            elif rec.pool_hold_id in holds:
+                role = holds[rec.pool_hold_id]
+            else:
+                role = None
+            if rec.pool_role != role:
                 rec.pool_role = role
                 changed += 1
         return changed

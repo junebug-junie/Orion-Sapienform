@@ -289,9 +289,34 @@ def test_a_turn_is_listed_under_the_pool_role_it_was_granted_not_the_lane_it_ask
     turn = snap["lanes"]["chat"]["running"][0]
     assert (turn["lane"], turn["pool_role"], turn["group"]) == ("agent", "chat", "chat")
 
-    # Between model calls the request lease is gone: the role stays (sticky).
-    act.pool_leases([])
+    # Between model calls the request lease is gone: the role follows the run's hold.
+    assert act.pool_leases([_lease("hold-cid", "chat", kind="hold", lease_id="h1")]) == 0
     assert act.snapshot()["lanes"]["chat"]["running"][0]["correlation_id"] == "t1"
+    # The pool could not be read: nothing changes.
+    assert act.pool_leases(None) == 0
+    assert act.snapshot()["lanes"]["chat"]["running"][0]["correlation_id"] == "t1"
+
+
+def test_a_recalled_or_moved_hold_does_not_leave_a_stale_seat_on_the_turn():
+    """Orion, PR #4721 review Q5: holds get recalled, expire and swap; the turn must not keep naming
+    a seat it no longer sits on."""
+    act, _ = _activity()
+    act.turn_requested(correlation_id="t5", mode="orion", model_label="llamacpp/agent", source="session_roundup:x")
+    act.harness_step({"correlation_id": "t5", "step_index": 0, "step": {}})
+    hold = _lease("run-cid", "chat", kind="hold", lease_id="h5")
+    act.pool_leases([hold, _lease("t5", "chat", kind="request", hold_lease_id="h5")])
+    assert act.snapshot()["lanes"]["chat"]["running"][0]["pool_role"] == "chat"
+    # The hold is recalling: still on chat.
+    act.pool_leases([{**hold, "status": "recalling"}])
+    assert act.snapshot()["lanes"]["chat"]["running"][0]["pool_role"] == "chat"
+    # The hold is gone (recalled/expired) and no call is live: back under the lane it asked for.
+    assert act.pool_leases([]) == 1
+    turn = act.snapshot()["lanes"]["agent"]["running"][0]
+    assert (turn["pool_role"], turn["group"]) == (None, "agent")
+    # The pool moves the run to gpu2: the next call's lease names the new seat and hold.
+    act.pool_leases([_lease("t5", "agent-gpu2", kind="request", hold_lease_id="h6")])
+    act.pool_leases([_lease("run-cid", "agent-gpu2", kind="hold", lease_id="h6")])
+    assert act.snapshot()["lanes"]["agent-gpu2"]["running"][0]["pool_role"] == "agent-gpu2"
 
 
 def test_a_non_governor_pool_role_gets_its_own_lane_only_while_a_turn_is_on_it():
@@ -326,3 +351,15 @@ def test_two_granted_leases_for_one_turn_the_newest_grant_wins_whatever_the_orde
     assert act.snapshot()["lanes"]["chat"]["queued"][0]["pool_role"] == "chat"
     act.pool_leases([older, newer])
     assert act.snapshot()["lanes"]["chat"]["queued"][0]["pool_role"] == "chat"
+
+
+def test_two_grants_with_no_granted_at_pick_the_same_seat_whatever_the_order():
+    """Orion, PR #4721 review Q6: granted_at is optional; the pick must not flip between polls."""
+    act, _ = _activity()
+    act.turn_requested(correlation_id="t6", mode="orion", model_label="llamacpp/agent", source="x")
+    a = _lease("t6", "chat", lease_id="aaa")
+    b = _lease("t6", "agent-gpu2", lease_id="bbb")
+    act.pool_leases([a, b])
+    assert act.snapshot()["lanes"]["agent-gpu2"]["queued"][0]["pool_role"] == "agent-gpu2"
+    assert act.pool_leases([b, a]) == 0
+    assert act.snapshot()["lanes"]["agent-gpu2"]["queued"][0]["pool_role"] == "agent-gpu2"

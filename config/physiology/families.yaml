@@ -275,7 +275,9 @@ families:
     # read of the messages coding sessions sent (session_roundup.orion_turn durable run, act
     # ask:durable.session_roundup, services/orion-durable-runs/app/run_acts.py). Its own family so a round-up
     # never spends durable.consult_orion_turn's hunger. Tier 2 was the design's default (see the 2026-11-30 note below); at most one round-up a bucket (HUB_SESSION_ROUNDUP_INTERVAL_SEC, 300 s since 2026-12-08), and none when no thread is
-    # held. 3600 s: a later round-up replaces a turn that waited that long. Bids are shadow (not a
+    # held. deferrable_window_s 3600 s only ends the shadow bid's window (app/run_bids.py hold_end); it drops
+    # no round-up. A round-up turn that waits stays in the pool queue, and Hub starts no new round while
+    # HUB_SESSION_ROUNDUP_MAX_CONCURRENT (3) are in flight (session_roundup_loop.py at_capacity). Bids are shadow (not a
     # binding family in app/run_bids.py): the round-up cadence is Juniper's rule, so the market does not hold it.
     # Agent lanes: the run asks for llm.route.agent with agent preferred. No receptors.
     # 2026-11-30: TIER 1 (Juniper). Every PR is now reviewed by Orion at a round-up (every 15 min then; every 5 min since 2026-12-08), so this run

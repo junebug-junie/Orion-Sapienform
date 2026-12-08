@@ -280,8 +280,11 @@ live fill-rate; raw vs effective (or mutation flag); Postgres round-trip.
 `source_fetches` / `reading_receipts` (or named sibling). Baseline today:
 0 dig receipts in those keys (WebFetch/firecrawl only). Emission gated by
 `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` (default off) until prediction’s
-`outside_web_fetch.v1` settle is live. Volume unit: **one Bash tool_use
-containing ≥1 dig** → one `kind=dig` row (not per-invocation). `kind=self_model`
+`outside_web_fetch.v1` settle is live. Volume unit: **one row per
+invocation** (issue #4506): a Bash tool_use running two digs, or a dig and a
+self-model `psql`, yields two rows sharing `tool_use_id` and keyed by
+`invocation_index`. A loop body counts once (static command sites, not
+executions). Shipped first as one row per Bash tool_use. `kind=self_model`
 means the Patch A door (`psql` argv carrying `$ORION_CURIOSITY_PG_DSN`) or an
 allowlisted self-facing introspect tool — **not** “Orion read his memory” and
 **not** world-facing `reading_results`. Command text in `url` (≤500 chars,

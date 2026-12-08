@@ -16,7 +16,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from orion.dig.invocation import command_position, dig_invocation, shell_tokens
+from orion.dig.invocation import command_position, dig_invocations, shell_tokens
 from orion.schemas.reading import (
     DurableReadingReceiptV1,
     ReadingRecommendationOutcomeV1,
@@ -94,6 +94,8 @@ class _PendingCall:
     url: str
     tool_name: str = ""
     fetch_kind: SourceFetchKind = "web_fetch"
+    # internal_read only: every (kind, query identity) this tool_use ran.
+    invocations: list[tuple[SourceFetchKind, str]] = field(default_factory=list)
 
 
 def _content_blocks(step: dict[str, Any]) -> list[dict[str, Any]]:
@@ -204,30 +206,57 @@ def _argv_end(tokens: list[str], start: int) -> int:
     return end
 
 
-def _self_model_bash_query(command: Any) -> str | None:
-    """Bash that opens the Patch A self-model Postgres door (not dig).
+def _self_model_bash_queries(command: Any) -> list[tuple[int, str]]:
+    """Every Bash command that opens the Patch A self-model Postgres door.
 
-    Requires a ``psql`` in command position whose *own argv* carries the
+    Returns (token index, scrubbed query identity) in line order. Requires a
+    ``psql`` in command position whose *own argv* carries the
     ``ORION_CURIOSITY_PG_DSN`` token (Orion r2): ``psql -c "SELECT 1"; echo
-    "$ORION_CURIOSITY_PG_DSN"`` must not mint a receipt. Dig invocations that
-    also mention the DSN stay dig (``dig_invocation`` wins upstream). One Bash
-    tool_use yields at most one self_model row (first matching psql).
+    "$ORION_CURIOSITY_PG_DSN"`` must not mint a receipt. One ``psql`` process
+    is one entry, even with several ``-c`` queries (one door opening).
 
     Lexing is ``orion.dig.invocation.shell_tokens`` / ``command_position`` —
-    same helpers as dig (Orion r3).
+    same helpers as dig (Orion r3), so token indexes line up with
+    ``dig_invocations``.
     """
     if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
-        return None
+        return []
     tokens = shell_tokens(command)
     if tokens is None:
-        return None
+        return []
+    out: list[tuple[int, str]] = []
     for i, tok in enumerate(tokens):
         if not command_position(tokens, i) or not _PSQL_RE.fullmatch(tok):
             continue
         argv = tokens[i:_argv_end(tokens, i)]
         if any(_SELF_MODEL_PG_DSN_TOKEN in part for part in argv):
-            return _scrub_query_identity(shlex.join(argv))
-    return None
+            out.append((i, _scrub_query_identity(shlex.join(argv))))
+    return out
+
+
+def _self_model_bash_query(command: Any) -> str | None:
+    """First self-model ``psql`` on the line (see ``_self_model_bash_queries``)."""
+    found = _self_model_bash_queries(command)
+    return found[0][1] if found else None
+
+
+def internal_bash_reads(command: Any) -> list[tuple[SourceFetchKind, str]]:
+    """Every dig and self-model invocation one Bash command runs, in line order.
+
+    Issue #4506: one entry per invocation, not one per Bash tool_use. A line
+    with two digs, or a dig and a self-model ``psql``, yields two entries. Each
+    command word is classified on its own, so a dig is never hidden by a psql
+    on the same line, nor the reverse. A loop body counts once (the line is
+    read, not run). A dig inside ``bash -c`` counts; a psql inside one does not
+    (unchanged from Epic 0b).
+    """
+    found: list[tuple[int, int, SourceFetchKind, str]] = []
+    for order, (pos, invocation) in enumerate(dig_invocations(command)):
+        found.append((pos, order, "dig", _scrub_query_identity(invocation)))
+    for pos, identity in _self_model_bash_queries(command):
+        found.append((pos, 0, "self_model", identity))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [(kind, identity) for _, _, kind, identity in found]
 
 
 def self_model_bash_query(command: Any) -> str | None:
@@ -658,44 +687,36 @@ class ReadingReceiptTracker:
         # Epic 0b: dig / self-model reads share source_fetches with web fetches.
         # Gated by HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED (default off) so a
         # governor deploy before prediction cannot poison fetches_outside grades.
-        # One Bash tool_use → at most one internal row (dig wins over self_model;
-        # dig_invocation returns the first dig on the line). That is the Epic 0b
-        # volume definition: "Bash call containing ≥1 dig", not per-invocation.
+        # Issue #4506: one internal row per invocation. A Bash tool_use with
+        # two digs, or a dig and a self-model psql, yields two rows that share
+        # tool_use_id and differ by invocation_index (and usually by url).
         if not self.record_internal_reads:
             return
         if name == "Bash":
             args = arguments if isinstance(arguments, dict) else {}
-            command = args.get("command")
-            invocation = dig_invocation(command)
-            if invocation:
+            reads = internal_bash_reads(args.get("command"))
+            if reads:
                 self._pending[tool_use_id] = _PendingCall(
                     "internal_read",
                     tool_use_id,
-                    _scrub_query_identity(invocation),
+                    reads[0][1],
                     tool_name=name,
-                    fetch_kind="dig",
-                )
-                return
-            self_model_query = _self_model_bash_query(command)
-            if self_model_query:
-                self._pending[tool_use_id] = _PendingCall(
-                    "internal_read",
-                    tool_use_id,
-                    self_model_query,
-                    tool_name=name,
-                    fetch_kind="self_model",
+                    fetch_kind=reads[0][0],
+                    invocations=reads,
                 )
                 return
         if _is_self_model_introspect(name):
             identity = _introspect_query(name, arguments)
             if identity is None:
                 return
+            query = _scrub_query_identity(identity)
             self._pending[tool_use_id] = _PendingCall(
                 "internal_read",
                 tool_use_id,
-                _scrub_query_identity(identity),
+                query,
                 tool_name=name,
                 fetch_kind="self_model",
+                invocations=[("self_model", query)],
             )
 
     def _observe_tool_result(self, block: dict[str, Any]) -> None:
@@ -732,16 +753,22 @@ class ReadingReceiptTracker:
             # whether rows were rich. Never retain content_text (result rows
             # can name people; command identity is scrubbed separately).
             # Do not put these in _successful_fetch_urls (reading source_read).
+            # One row per invocation (#4506). The tool_result is one body for
+            # the whole Bash call, so every row carries its full length: do not
+            # sum content_chars across rows that share a tool_use_id.
             if not block.get("is_error") and body.strip():
-                self._successful_fetches.append(
-                    SourceFetchEvidenceV1(
-                        url=pending.url,
-                        tool_name=pending.tool_name,
-                        content_chars=len(body.strip()),
-                        kind=pending.fetch_kind,
-                        content_text=None,
+                for index, (fetch_kind, query) in enumerate(pending.invocations):
+                    self._successful_fetches.append(
+                        SourceFetchEvidenceV1(
+                            url=query,
+                            tool_name=pending.tool_name,
+                            content_chars=len(body.strip()),
+                            kind=fetch_kind,
+                            content_text=None,
+                            tool_use_id=raw_id,
+                            invocation_index=index,
+                        )
                     )
-                )
             return
 
         recommendation = self._recommendations[pending.key]

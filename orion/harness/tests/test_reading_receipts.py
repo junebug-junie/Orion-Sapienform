@@ -737,18 +737,137 @@ def test_reading_results_introspect_is_not_self_model():
     assert tracker.source_fetches() == []
 
 
-def test_one_bash_with_dig_and_psql_yields_one_dig_row_only():
-    """Epic 0b volume = one Bash tool_use containing ≥1 dig, not per-invocation."""
+def _internal_rows(cmd: str, body: str = "ok\n", tool_use_id: str = "inv-1"):
     tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    tracker.observe(_bash_use(tool_use_id, cmd))
+    tracker.observe(_tool_result(tool_use_id, body))
+    return tracker.source_fetches()
+
+
+def test_one_bash_with_dig_and_psql_yields_one_row_per_invocation():
+    """Issue #4506: dig + self-model psql on one line are two invocations."""
     cmd = (
         'python -P -m orion.dig look office; '
         'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"'
     )
-    tracker.observe(_bash_use("mix-1", cmd))
-    tracker.observe(_tool_result("mix-1", "look: …\n ?column?\n"))
-    (fetch,) = tracker.source_fetches()
-    assert fetch.kind == "dig"
-    assert "orion.dig" in fetch.url
+    body = "look: …\n ?column?\n"
+    dig, self_model = _internal_rows(cmd, body, "mix-1")
+    assert (dig.kind, self_model.kind) == ("dig", "self_model")
+    assert "orion.dig look office" in dig.url
+    assert self_model.url.startswith("psql ") and "SELECT 1" in self_model.url
+    assert {dig.tool_use_id, self_model.tool_use_id} == {"mix-1"}
+    assert (dig.invocation_index, self_model.invocation_index) == (0, 1)
+    # Both rows carry the one shared tool_result length.
+    assert dig.content_chars == self_model.content_chars == len(body.strip())
+
+
+def test_one_bash_with_two_digs_yields_two_dig_rows_with_distinct_identity():
+    rows = _internal_rows(
+        "python -P -m orion.dig know arturo && python -P -m orion.dig look office"
+    )
+    assert [r.kind for r in rows] == ["dig", "dig"]
+    assert [r.url for r in rows] == [
+        "python -P -m orion.dig know arturo",
+        "python -P -m orion.dig look office",
+    ]
+    assert [(r.tool_use_id, r.invocation_index) for r in rows] == [("inv-1", 0), ("inv-1", 1)]
+
+
+def test_psql_before_dig_keeps_line_order():
+    rows = _internal_rows(
+        'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT 1"\n'
+        "python -P -m orion.dig know arturo"
+    )
+    assert [r.kind for r in rows] == ["self_model", "dig"]
+    assert [r.invocation_index for r in rows] == [0, 1]
+
+
+def test_same_dig_twice_on_one_line_is_two_rows_keyed_by_invocation_index():
+    rows = _internal_rows("python -P -m orion.dig know arturo; python -P -m orion.dig know arturo")
+    assert len(rows) == 2
+    assert rows[0].url == rows[1].url
+    assert {(r.tool_use_id, r.invocation_index) for r in rows} == {("inv-1", 0), ("inv-1", 1)}
+
+
+def test_pipe_between_two_digs_counts_both_and_a_pipe_filter_counts_none():
+    rows = _internal_rows(
+        "python -P -m orion.dig know arturo 2>&1 | head -40 | python -P -m orion.dig look office | tail -5"
+    )
+    assert [r.url for r in rows] == [
+        "python -P -m orion.dig know arturo",
+        "python -P -m orion.dig look office",
+    ]
+
+
+def test_dig_and_psql_in_a_pipeline_are_two_rows():
+    rows = _internal_rows(
+        'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT 1" | python -P -m orion.dig know arturo'
+    )
+    assert [r.kind for r in rows] == ["self_model", "dig"]
+
+
+def test_loop_body_counts_each_invocation_site_once():
+    """The line is read, not run: a loop's dig is one invocation site."""
+    rows = _internal_rows(
+        "for p in arturo juniper; do python -P -m orion.dig know \"$p\"; done; "
+        'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"'
+    )
+    assert [r.kind for r in rows] == ["dig", "self_model"]
+    assert rows[0].url == "python -P -m orion.dig know '$p'"
+
+
+def test_two_digs_inside_bash_c_are_two_rows():
+    rows = _internal_rows(
+        "bash -lc 'python -P -m orion.dig know arturo; python -P -m orion.dig look office'"
+    )
+    assert [r.url for r in rows] == [
+        "python -P -m orion.dig know arturo",
+        "python -P -m orion.dig look office",
+    ]
+
+
+def test_quoted_dig_words_still_do_not_count_per_invocation():
+    rows = _internal_rows(
+        "printf 'python -P -m orion.dig know x\\n'; python -P -m orion.dig look office"
+    )
+    assert [r.url for r in rows] == ["python -P -m orion.dig look office"]
+
+
+def test_failed_bash_with_two_digs_yields_no_rows():
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    tracker.observe(_bash_use("err-1", "python -P -m orion.dig a; python -P -m orion.dig b"))
+    tracker.observe(_tool_result("err-1", "boom", is_error=True))
+    assert tracker.source_fetches() == []
+
+
+def test_internal_reads_per_invocation_still_off_by_default():
+    tracker = ReadingReceiptTracker(None)
+    tracker.observe(_bash_use("off-1", "python -P -m orion.dig a; python -P -m orion.dig b"))
+    tracker.observe(_tool_result("off-1", "ok\n"))
+    assert tracker.source_fetches() == []
+
+
+def test_web_fetch_row_serializes_without_invocation_fields():
+    """Web-fetch evidence stays byte-identical to before #4506."""
+    from orion.schemas.reading import SourceFetchEvidenceV1
+
+    row = SourceFetchEvidenceV1(url="https://example.com/a", tool_name="WebFetch", content_chars=10)
+    assert row.model_dump(mode="json") == {
+        "url": "https://example.com/a", "tool_name": "WebFetch", "content_chars": 10,
+    }
+
+
+def test_introspect_self_model_row_carries_tool_use_id():
+    from orion.fcc.mcp_names import ORION_INTROSPECT, mcp_tool
+
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    name = mcp_tool(ORION_INTROSPECT, "curiosity")
+    tracker.observe({"type": "assistant", "raw": {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "cur-1", "name": name, "input": {"kind": "focus"}},
+    ]}}})
+    tracker.observe(_tool_result("cur-1", '{"ok": true}'))
+    (row,) = tracker.source_fetches()
+    assert (row.kind, row.tool_use_id, row.invocation_index) == ("self_model", "cur-1", 0)
 
 
 def test_argumentless_introspect_does_not_mint_self_model():

@@ -73,6 +73,18 @@ _command_position = command_position
 
 
 def _invocation(tokens: list[str], depth: int) -> Optional[str]:
+    found = _invocations(tokens, depth, first_only=True)
+    return found[0][1] if found else None
+
+
+def _invocations(tokens: list[str], depth: int, *, first_only: bool = False) -> list[tuple[int, str]]:
+    """Every dig command the token stream runs, in order, as (token index, re-quoted argv).
+
+    A dig inside ``bash -c "..."`` reports the index of the ``bash`` token. A
+    loop body counts once: this is a static count of command sites, not of
+    executions.
+    """
+    out: list[tuple[int, str]] = []
     for i, tok in enumerate(tokens):
         if not command_position(tokens, i):
             continue
@@ -86,7 +98,10 @@ def _invocation(tokens: list[str], depth: int) -> Optional[str]:
                     end += 1
                 if end < len(tokens) and set(tokens[end]) & set("<>") and tokens[end - 1].isdigit() and end - 1 > j + 1:
                     end -= 1
-                return shlex.join(tokens[i:end])
+                out.append((i, shlex.join(tokens[i:end])))
+                if first_only:
+                    return out
+                continue
         # `bash -c "python -P -m orion.dig ..."` (or -lc) runs it too
         if depth < 2 and tok in _SHELLS:
             for k in range(i + 1, min(len(tokens) - 1, i + 4)):
@@ -94,11 +109,12 @@ def _invocation(tokens: list[str], depth: int) -> Optional[str]:
                 if not flag.startswith("-") or flag.startswith("--"):
                     break
                 if "c" in flag[1:]:
-                    inner = dig_invocation(tokens[k + 1], depth + 1)
-                    if inner:
-                        return inner
+                    for _, inner in dig_invocations(tokens[k + 1], depth + 1):
+                        out.append((i, inner))
+                        if first_only:
+                            return out
                     break
-    return None
+    return out
 
 
 def dig_invocation(command: Any, depth: int = 0) -> Optional[str]:
@@ -116,6 +132,26 @@ def dig_invocation(command: Any, depth: int = 0) -> Optional[str]:
     if tokens is None:
         return None
     return _invocation(tokens, depth)
+
+
+def dig_invocations(command: Any, depth: int = 0) -> list[tuple[int, str]]:
+    """Every dig command a shell line runs, in order: (token index, re-quoted argv).
+
+    Same shell rule as ``dig_invocation`` (which is the first of these). Two
+    digs joined by ``;``, ``&&``, ``|`` or a newline are two entries. A dig
+    inside a loop body is one entry: the line is read, not executed.
+    Token indexes come from ``shell_tokens(command)`` so a caller can merge
+    this list with other command kinds found on the same line.
+    """
+    if not isinstance(command, str) or DIG_RE.search(command) is None:
+        return []
+    text = HEREDOC_RE.sub("\n", command).replace("\n", "\n;")
+    if DIG_RE.search(text) is None:
+        return []
+    tokens = shell_tokens(command)
+    if tokens is None:
+        return []
+    return _invocations(tokens, depth)
 
 
 def is_dig_command(command: Any) -> bool:

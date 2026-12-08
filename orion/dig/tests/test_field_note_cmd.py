@@ -247,6 +247,9 @@ def test_field_note_packet_shows_the_earlier_review_and_the_write_receipt_stays(
     """Acceptance check 4: the packet carries the earlier review; the save line does not change."""
     from orion.body_atlas import review_briefs as rb
 
+    # The fixture body is 9000 characters. This test is about the review text, so the body
+    # stays short and the print has room for the briefs.
+    gh[7]["body"] = "## Summary\n- moved the plan step\n"
     impact = (
         "[pr_diff services/orion-cortex-exec/app/x.py] I doubted the executor would see this. "
         "[review_answer] I marked the live check unverified."
@@ -300,3 +303,62 @@ def test_field_note_packet_shows_the_earlier_review_and_the_write_receipt_stays(
     assert out.startswith("field-note #7 saved fn:7:")
     assert "Your earlier review" not in out
     assert rb.live(rb.load(path)[0])  # the write did not touch the review ledger
+
+
+def _three_signal_briefs():
+    impact = (
+        "[pr_diff services/orion-cortex-exec/app/x.py] "
+        + ("I doubted the executor would see this change. " * 6)
+        + "[review_answer] I marked it unverified."
+    )
+    checks = [f"confirm the executor log number {i} after deploy and read the line again" for i in range(3)]
+    return [
+        _review_brief(7, f"turn-{i}", impact=impact, when=f"2026-12-06T0{i}:00:00+00:00",
+                      checks=checks, unverifiable=True)
+        for i in range(3)
+    ]
+
+
+def test_three_full_briefs_print_when_the_body_is_short(gh, capsys):
+    gh[7]["body"] = "## Summary\n- moved the plan step\n"
+    briefs = _three_signal_briefs()
+    path = dig.review_briefs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(rec.model_dump_json() + "\n" for rec in briefs))
+    code, out, err = run(capsys, "field-note", "7")
+    assert code == 0, err
+    assert len(out.splitlines()) <= dig.MAX_LINES and len(out) <= dig.MAX_CHARS + 1
+    for rec in briefs:
+        assert rec.brief_id in out
+    assert "review section cut" not in out
+    assert 'field-note 7 write "[pr_text]' in out
+    assert out.index("PR text") < out.index("Your earlier review of this change")
+
+
+def test_three_full_briefs_yield_when_the_body_fills_the_print(gh, capsys):
+    """Many PR-text lines fill the print. The review detail yields; the map and the PR text stay.
+
+    The fixture's 9000 x's are one line, cut to 200 characters, so they do not fill the print.
+    """
+    line = "- the builders wrote this line about the change and why it landed "
+    gh[7]["body"] = "\n".join([line * 2] * 40)
+    code, bare, err = run(capsys, "field-note", "7")
+    assert code == 0, err
+    briefs = _three_signal_briefs()
+    path = dig.review_briefs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(rec.model_dump_json() + "\n" for rec in briefs))
+    code, out, err = run(capsys, "field-note", "7")
+    assert code == 0, err
+    assert len(out.splitlines()) <= dig.MAX_LINES and len(out) <= dig.MAX_CHARS + 1
+    body = out.split("Your earlier review of this change")[0]
+    bare_body = bare.split("Your earlier review of this change")[0]
+    assert "services/orion-cortex-exec/" in body
+    assert "PR text" in body
+    assert len(body) >= len(bare_body) - 200
+    assert "review section cut; the rest is in the file" in out
+    assert briefs[0].brief_id not in out
+    assert 'field-note 7 write "[pr_text]' in out
+    full = json.loads(Path(out.strip().splitlines()[-1].split(": ", 1)[1]).read_text())
+    stored = [b["brief_id"] for b in full["earlier_review"]["briefs"]]
+    assert stored == [rec.brief_id for rec in briefs]

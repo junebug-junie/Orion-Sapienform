@@ -157,7 +157,9 @@ def test_the_prompt_is_lean_and_spells_out_every_command():
     assert "A brief id is not a ref the write accepts" in p
     assert "Do not run the live checks in this turn" in p
     assert "not a settled fact" in p
-    assert "no impact sentence" in p
+    assert "other than code record" in p
+    assert "code record are not an impact sentence" in p
+    assert "no impact text" in p
     assert "ONLY when a sentence claims something about code that the packet does not state" in p
     assert f"never more than {TOOL_CALLS_MAX}" in p and len(p) < 2600
 

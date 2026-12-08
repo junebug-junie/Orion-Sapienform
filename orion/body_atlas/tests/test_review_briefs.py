@@ -173,6 +173,17 @@ def test_pr_diff_ref_must_be_a_file_in_this_pr():
     assert "pr_diff refs must be files" in (rec.refusal_reason or "")
 
 
+def test_the_word_and_between_paths_is_not_a_file():
+    """Hub's old example wrote ``and`` between paths. The parser treats that word as a filename."""
+    rec = _brief(fence=_fence(
+        organs=[HUB],
+        impact=f"[pr_diff {HUB_FILE} and {NEW_FILE}] The hub file changed in this diff.",
+    ))
+    assert rec.impact is None and rec.claims == []
+    assert rec.flags.claims_refused is True
+    assert "and" in (rec.refusal_reason or "")
+
+
 def test_hub_organ_does_not_cover_only_the_new_service_path():
     rec = _brief(
         body_map=[_gap(), _hub()],

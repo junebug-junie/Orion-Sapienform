@@ -138,15 +138,16 @@ def body_change_answer_format_line(no_questions: str = "NO QUESTIONS") -> str:
     """One answer-format bullet. The top of the prompt and the thread note both use it.
 
     The top-level format block is what Orion follows literally, including on ``NO QUESTIONS``.
-    The example is one path. A tag splits on whitespace, so the word ``and`` becomes a file.
+    A tag splits on whitespace. Two paths are written ``a.py b.py``. The word ``and`` is
+    checked as a filename and the impact is dropped, so the example must not contain it.
     """
     # Kept short on purpose. This line is in every round-up prompt. The packing test
     # uses a 10500-character budget so two spec threads still fit and the third stays
     # held. A longer lesson drops the second thread.
     return (
         f"- One `body_change` fence on a diff, even `{no_questions}`. "
-        "`[pr_diff services/orion-hub/app/loop.py] changed.` "
-        "`[pr_diff a.py and b.py]` (`and` is a file).\n"
+        "`[pr_diff a.py b.py] changed.` "
+        "Paths are space-split. Never the word and.\n"
     )
 
 

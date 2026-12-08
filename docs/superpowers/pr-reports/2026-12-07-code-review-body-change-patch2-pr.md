@@ -25,10 +25,12 @@ Patch 1 stores a body-change review brief in the dig ledger and in SQL. The fiel
 ## Files changed
 
 - `orion/body_atlas/review_briefs.py`: section builder and print lines for one PR's live briefs.
-- `orion/dig/__main__.py`: `_field_note_packet` loads the section. The print keeps it in the tail so a long map cannot cut it. The JSON file keeps the full impact.
+- `orion/dig/__main__.py`: `_field_note_packet` loads the section. The write line stays in the tail. Review detail yields when it would shrink the body map or the PR text. The JSON file keeps the full impact.
+- `orion/session_threads/body_change_fence.py`: the round-up example cites two paths with a space. It no longer shows the word `and` between paths.
 - `orion/dig/tests/test_field_note_cmd.py`: packet, print, JSON, order, skipped line, and unchanged save line.
 - `orion/body_atlas/evals/run_field_note_truth_eval.py`: planted brief is visible in its own words; a duplicate turn and another PR are not.
-- `services/orion-durable-runs/app/pr_field_note_graph.py`: prompt names the section and forbids citing a brief id as a write ref.
+- `services/orion-durable-runs/app/pr_field_note_graph.py`: prompt names the section and forbids citing a brief id as a write ref. The words `code record` are not an impact sentence.
+- `services/orion-hub/tests/test_session_threads_core.py`: the round-up prompt test expects `[pr_diff a.py b.py]` and rejects the word `and` between paths.
 - `services/orion-durable-runs/tests/test_pr_field_note_graph.py`: prompt still requires the lookup, then the write, then the receipt.
 - `orion/dig/README.md`, `orion/body_atlas/README.md`: the command and the eval say what the section shows.
 
@@ -57,6 +59,10 @@ pytest orion/dig/tests/test_field_note_cmd.py tests/test_organ_names_partition.p
 pytest orion/body_atlas/tests/test_review_briefs.py orion/dig/tests/test_review_brief_cmd.py
   32 passed
 PYTHONPATH=<worktree> pytest services/orion-durable-runs/tests/test_pr_field_note_graph.py::test_the_prompt_is_lean_and_spells_out_every_command
+  1 passed (prompt 2153 chars)
+pytest orion/dig/tests/test_field_note_cmd.py orion/body_atlas/tests/test_review_briefs.py::test_the_word_and_between_paths_is_not_a_file
+  21 passed
+pytest services/orion-hub/tests/test_session_threads_core.py::test_the_prompt_carries_the_code_review_template_and_the_round_count
   1 passed
 ```
 
@@ -93,8 +99,8 @@ The field-note turn reads dig from the sandbox clone. This section is live for O
 
 - Severity: low
 - Concern: issue #4463 stays open. Patches 3–5 are not in this PR. A brief id still cannot be a field-note ref (issue #4636).
-- Concern: most live briefs have no impact sentence because the claim check dropped the words (issue #4635). The packet prints that stored row. It does not restore the dropped words.
-- Concern: the container proof is UNVERIFIED until this commit is on the sandbox (issue #4637). The merged PR that has an impact sentence is PR #4553, brief `rb:4553:148ca44514`. PR #4554 does not.
+- Concern: most live briefs have no impact sentence because the claim check dropped the words (issue #4635). The packet prints that stored row. It does not restore the dropped words. The ledger never stored the fence text, so those refused rows cannot be replayed from the file. PR #4553's surviving impact is round 3, brief `rb:4553:148ca44514`. Round 2 of that PR has no impact, so the packet prints one detailed block and one summary line.
+- Concern: the container proof is UNVERIFIED until this commit is on the sandbox (issue #4637). The proof has to print `orion.dig.__file__` in the container that writes the note. PR #4554 has no impact sentence.
 - Mitigation: a quiet brief is one summary line. A missing ledger file is named. The prompt does not ask the note turn to run the live checks, and it says unverifiable is not a settled fact.
 
 ## PR link

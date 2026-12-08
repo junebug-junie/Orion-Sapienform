@@ -335,6 +335,9 @@ async def test_probe_call_puts_the_hold_on_gateway_options() -> None:
     await _llm_probe_call(_Bus(), prompt="p", route="agent", timeout_sec=1.0, gpu_lease=hold)
     payload = captured["payload"] if isinstance(captured["payload"], dict) else json.loads(captured["payload"])
     assert payload["route"] == "agent" and payload["options"]["gpu_lease"] == hold
+    assert payload["options"]["verb"] == "repair_pressure_probe"
     await _llm_probe_call(_Bus(), prompt="p", route="quick_turn", timeout_sec=1.0)
     payload = captured["payload"] if isinstance(captured["payload"], dict) else json.loads(captured["payload"])
     assert "gpu_lease" not in payload["options"]
+    assert payload["route"] == "quick_turn"
+    assert payload["options"]["verb"] == "repair_pressure_probe"

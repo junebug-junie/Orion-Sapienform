@@ -2196,6 +2196,24 @@ def _should_request_chat_reply_logprobs(step: Any, gateway_options: Dict[str, An
     return bool(getattr(settings, "cortex_chat_return_logprobs", False))
 
 
+def gateway_call_verb(*, verb_name: Optional[str]) -> Optional[str]:
+    """Name written to ``options.verb``, or None when the hop has no verb.
+
+    The gateway copies that field into ``llm_call_usage.verb`` and stores a blank as null.
+    It also clips the name to 128 characters. The table column is ``text`` with no length
+    check, so this cut matches the gateway clip, not a database limit.
+
+    There is no step-name fallback. Step names repeat across verbs (``recall_context``,
+    ``collect_metacog_context``), and the gateway also reads ``options.verb`` as a control
+    key (``introspect_spark`` turns spark publishing off). A hop with no verb stays null in
+    the ledger, so a new anonymous hop stays visible instead of hiding under a borrowed name.
+    Plans from ``plan_loader.build_plan_for_verb`` copy the plan verb onto every step,
+    so the metacog draft is ``log_orion_metacognition``.
+    """
+    verb = str(verb_name or "").strip()
+    return verb[:128] or None
+
+
 def _default_llm_route_for_step(*, verb_name: Optional[str], step_name: Optional[str], mode: Optional[str]) -> Optional[str]:
     """The verb-based `llm_route` default, used only when no caller override
     (`_resolve_llm_route_override`) was supplied.
@@ -2474,7 +2492,12 @@ async def _journal_pageindex_select_with_llm(
                 LLMMessage(role="user", content=_journal_pageindex_llm_prompt(kind, query_text, payload_items)),
             ],
             raw_user_text=query_text,
-            options={"temperature": 0.0, "max_tokens": 250, **_pj_lane},
+            options={
+                "temperature": 0.0,
+                "max_tokens": 250,
+                **_pj_lane,
+                "verb": "journal_pageindex",
+            },
         )
         resp = await llm.chat(
             source=source,
@@ -3467,6 +3490,8 @@ async def call_step_services(
                     "response_format": {"type": "json_object"},
                     "stream": False,
                     **_md_lane,
+                    # This hop is the verb's only model call. Lane metadata must not cover the name.
+                    "verb": gateway_call_verb(verb_name=step.verb_name),
                 }
 
                 llm_res: Any = None
@@ -4479,8 +4504,8 @@ async def call_step_services(
                     if ctx.get("return_json") is not None
                     else None,
                     "gateway_read_timeout_sec": gateway_read_timeout_sec,
-                    "verb": step.verb_name,
                     **lane_opts,
+                    "verb": gateway_call_verb(verb_name=step.verb_name),
                 }
                 for _fwd_key in (
                     "gpu_lease",

@@ -1444,10 +1444,13 @@ async def run_fcc_turn(
         from orion.harness import session_resume
 
         try:
-            session_plan = session_resume.plan_attempt(
+            # Off the event loop: a compaction reads the whole transcript (MBs) under the run's lock.
+            session_plan = await asyncio.to_thread(
+                session_resume.plan_attempt,
                 str(resume_key),
                 # Headroom: the resumed turn still has to do its remaining work.
                 window_chars=int(max_context_chars(lane_n_ctx) * 0.6) if lane_n_ctx else None,
+                prompt_chars=len(prompt or ""),
             )
         except Exception:  # noqa: BLE001 -- fall back to a plain turn
             logger.warning("fcc_session_resume_plan_failed corr=%s", correlation_id, exc_info=True)
@@ -1457,10 +1460,15 @@ async def run_fcc_turn(
                 # continuation prompt, or the ceiling guard would start at ~0.
                 found = session_resume.find_transcript(session_resume.claude_home(), session_plan.session_id)
                 drive_kwargs["context_seed_chars"] = session_resume.transcript_chars_estimate(found) if found else 0
+            elif session_plan.carry:
+                # Too big to reload: a fresh session gets the task plus a digest of what the killed one did.
+                prompt = session_resume.compacted_prompt(prompt, session_plan)
+                drive_kwargs["prompt"] = prompt
             logger.info(
-                "fcc_session_resume_decision corr=%s key=%s resumed=%s resumes=%s reason=%s seed_chars=%s",
+                "fcc_session_resume_decision corr=%s key=%s resumed=%s resumes=%s reason=%s seed_chars=%s "
+                "carry_chars=%s",
                 correlation_id, resume_key, session_plan.resume, session_plan.resumes, session_plan.reason,
-                drive_kwargs.get("context_seed_chars", 0),
+                drive_kwargs.get("context_seed_chars", 0), len(session_plan.carry),
             )
     argv = build_claude_argv(
         claude_bin=claude_bin,

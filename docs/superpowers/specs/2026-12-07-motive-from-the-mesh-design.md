@@ -2,7 +2,7 @@
 
 **Status:** DESIGN. No implementation without Juniper's go. Does not claim Orion is sentient.
 **Date:** 2026-12-07.
-**Replaces, as the program decision:** the finding-to-act pipe in `2026-12-07-curiosity-findings-as-prime-intentions-design.md`. The citation corrections in that file still hold. The pipe does not.
+**Replaces, as the program decision:** the finding-to-act pipe in `2026-12-07-curiosity-findings-as-prime-intentions-design.md`. That file carries this decision in the section "Program decision — motive from the mesh". The citation corrections in that file still hold. The pipe does not. If the two texts disagree, this file is the one to edit.
 **Reads:** `config/integration/organs.yaml`; `orion/temporal_self/now.py`; `orion/prime/hunger.py`; `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`; `docs/superpowers/specs/2026-09-03-biographical-curiosity-miss-design.md`; `docs/superpowers/specs/2026-11-10-juniper-reachable-forecast-design.md`; `config/goals/act_targets.yaml`.
 
 ## Arsonist summary

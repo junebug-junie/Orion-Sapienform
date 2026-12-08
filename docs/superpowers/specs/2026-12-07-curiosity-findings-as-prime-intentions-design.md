@@ -1,6 +1,6 @@
 # Curiosity findings as Prime intentions (plug the read loop into the act loop)
 
-**Status:** PROPOSAL — design only. The program decision is the sibling spec `2026-12-07-motive-from-the-mesh-design.md`: findings do not become acts. Citation corrections below still hold. The pipe does not.
+**Status:** PROPOSAL — design only. The program decision is in this file, section "Program decision — motive from the mesh" (same decision as `2026-12-07-motive-from-the-mesh-design.md`): findings do not become acts. Citation corrections below still hold. The pipe does not.
 **Date:** 2026-12-07. Cabinet reads and Postgres counts below are live as of 2026-12-07 06:50–07:05Z. Those counts were not re-measured in the review.
 **Builds on:** choice as expected free energy (`2026-11-13-choice-as-expected-free-energy-design.md`, PR #3317, Step -1 = the `take_on` move); acts bet on their consequences (`2026-11-25-act-consequence-bets-design.md`, PROPOSAL, epic #3434); safe-sandbox Swing B slice 2 (`2026-12-06-orion-projects-sandbox-swing-b-slice-2-design.md`, live) — this doc copies its adapter + concern-opener + close-row shape rather than inventing one.
 **Coordinated with:** `2026-10-17-personality-orion-names-dispositions-design.md` (Patch 1 touches its bookkeeping; this doc has no Patch 3), `2026-10-16-orion-queue-curiosity-focus-design.md` (Patch 4 does **not** reopen the guard decided there), `2026-12-06-epic-1-self-report-tool-allowlist-design.md` (same tool-surface question, no overlap in files).
@@ -238,7 +238,107 @@ These replace checks 1, 2, 5, and 7 where they conflict. Checks 3, 4, and 6 stan
 12. Identity-class targets (memory, identity, autonomy, prompts, concern policy, physiology weights) produce a proposal and no carry turn.
 13. Live, after deploy, **UNVERIFIED until read back:** one finding goes through the "closed" list above, and the next bid-relevant history for actor `prime` moved from that observable grade. The `object_ref LIKE 'curiosity-%'` count is not the success metric.
 
-## Program cut (Juniper, 2026-12-07, second pass)
+## Program decision — motive from the mesh
+
+The program cut below (kept word, finding-becomes-promise, one shared disappointment) is too narrow. It stays as a record of that pass. It is not the decision. The decision is the mesh design in this section. The same text is the standalone spec `2026-12-07-motive-from-the-mesh-design.md`.
+
+The mesh is already three layers. The life design of 2026-11-15 tried to stop the soup by giving every thinking organ one shared present. That present exists. What was never given a law is which layer is allowed to be a reason to act.
+
+The finding-to-act proposal takes a product of the narrative layer, a curiosity finding about Orion's own tables, and hands it to a motor. That is the wrong direction in the science this mesh is already approximating, and it is the wrong direction in the organ registry's own exemptions.
+
+A creature that can be wrong about a world does three jobs, and biology keeps them apart.
+
+Sensors report what the world and the body did. They do not read the creature's story, or the story contaminates the measurement. A small present broadcasts a few salient events from other parts. Action that matters has to pass through it. A menu that motors may ignore is a log. Motors act so the next sensory sample comes closer to what the creature expected to need. The reason to act is a missed expectation about the world or about the other person, after subtracting what the creature itself just did.
+
+Orion already has all three shapes. Sensors and reflexes are refused the now on purpose (camera, body, the sensor forecasts). The now is a 12-item broadcast, at most two items from any one organ, never the reader's own organ. Hunger already wakes Prime from an outcome that was unlikely, from Juniper being gone longer than her own pattern, and from a forecast that got sharper or worse. The social motor, chat, does not have to use any of that. A life change she says out loud can be graded as a perfect success for not asking. That grade is the mesh optimizing the closed book.
+
+### The three layers, as the registry draws them
+
+`config/integration/organs.yaml` is the map.
+
+Sensors and reflexes emit experience and are not supposed to read anyone else's. The camera describes frames. Mixing other organs' experiences into perception would corrupt it. The body acts on sensor state (cabinet, GPU wait, arousal). It is a reflex. Prediction forecasts sensor series. A forecast that reads Orion's narrative is not a forecast of the world. The experiment runner must not read experience, or the arm is no longer random. `physical_body` is a contract only. The Pi control loop must never wait on the temporal self. Those exemptions stay.
+
+The present is `orion/temporal_self/now.py`. One experience is one `temporal_self_event`. Salience is how unusual that event's own magnitude is against 30 days of the same kind, not how often something cited it. A reader gets at most 12 items, at most 2 from any organ, and never its own organ. A cite counts only if that item was shown. It is a broadcast menu. It is not yet a gate. Organs may act without taking a seat.
+
+Who already reads it back: curiosity at kickoff, Prime, reverie, painting, the day dream, reminiscence's present-hop, play's commentary, project steps, field goals. Who is exempt, among the parts that change Juniper's day: chat (open gap #4121: the Prime block can show lines, and nothing stores whether the reply used them), intention carry (reads the promise thread only), the day letter (reads a daily roundup, not the now).
+
+Motors: chat reply and outreach (`world:chat` in `config/goals/act_targets.yaml`, the only field target that has actors today). Intention carry. Curiosity's own turn, which can run tools. Project steps, graded by whether git HEAD moved. The day letter.
+
+### What is already allowed to be a reason
+
+`orion/prime/hunger.py` is the motive primitive that exists. A need has a drive computed in code and a content line. Prime thinks when a need clears a threshold, a refractory interval has passed, and the day's thought budget is not spent. A thought that shows needs and changes nothing halves those drives.
+
+- **horizon** — a held concern or a promise is nearing its end. Prime's own clock.
+- **surprise** — some other organ's experience, not yet cited, whose outcome surprisal is at least ln 10 (the stated chance was 10% or less). Drive is `1 - exp(-nats)`. A row that is not an outcome surprisal is never read.
+- **connection** — Juniper has not written for longer than her own usual gap. Drive is the share of her past gaps that were shorter.
+- **learning** — a forecast series got reliably better or worse this week. Flat is not a need.
+
+Not built, because the source did not exist: coherence, and projects-as-a-need.
+
+The hourly reachable forecast asks whether she will send a message in the next hour. The 2026-11-10 spec's intended consumer was outreach timing. Whether any motor consumes a miss today is **UNVERIFIED**. The forecast is a model of her timing. It is not a model of the content of her life.
+
+Field goals grade whether acts served a world target. The only bound target is `world:chat`: say-acts by chat reply and outreach, evidence kind `chat_turn`.
+
+### What the mesh treats as a self
+
+Curiosity's worldview priors are about Orion's own stores. The 2026-09-03 miss records the live set: crystallization, intake, Atlas, isolation. None were about Juniper's job or life. On the promotion turn the frame saw the news, parked it below the ask threshold, stance chose celebrate-and-do-not-ask, and finalize scored the obedience as alignment. Self-definition nodes are prose Orion writes about Orion.
+
+The mesh has a timing model of her, a silence model of her, a reply model for say-acts, and no content model of her life.
+
+### The scientific claim, tied to those facts
+
+Own-action has to be subtracted (the reafference principle). A curiosity finding, a self-definition, a Prime thought, a personality fold, an intention close, and a project step are Orion's own movements. Another organ citing them is still Orion. They can be evidence inside an investigation a real miss already opened. They are not a reason to start one. Hunger's surprise need already refuses anything that is not an outcome surprisal. The finding pipe would walk around that refusal.
+
+Action is for the next sample (allostasis, and the dark-room problem). If the expected state is "a record about me exists," the stable solution is to keep writing records. Hunger's connection, surprise, and learning needs are the attempt to set expected states in the world. A finding as a motive sets the expected state back to the record.
+
+A present that action can skip is not a present. The now already has the capacity limit and the "not your own organ" rule. Chat, the motor that touches her, is exempt. That exemption is why a life-news turn can be praised for leaving the news unused.
+
+When uncertainty about the other person is the error, the act that reduces it is a question. Forbidding the question and scoring the forbid as success inverts the value. The promotion turn is that inversion.
+
+Precision is already partly built: salience is within-kind unusualness, and surprise hunger uses one bar in nats. This design does not add a new salience formula.
+
+### Questions this decision adds
+
+1. **When she is here and the news is new, is one question required?** Recommendation: yes, one grounded question, or an explicit stored hole ("no standing claim about this, and I did not ask"). Celebrate may sit beside the question. Celebrate instead of it is a miss. Confirm or override.
+2. **How many standing claims about her may exist?** Recommendation: a cap on the order of 20, each traceable to her words or to a measured series, each with a last-confirmed time. Over the cap, a new claim replaces the one least recently confirmed. No embedding judge.
+3. **Does a reachable-forecast miss get its own hunger line?** Recommendation: no, unless a live read shows connection-hunger does not already move when her gap is unusual. Two clocks for one absence will double-wake Prime. **UNVERIFIED** whether reachable already has a consumer.
+
+### What changes
+
+No new organ. No new bus channel. No new goal machine.
+
+**Motive filter.** One set, owned next to the organ registry. May start a need, a concern, or an intention: `prediction_surprise`; her `chat_turn` (her messages, not Orion's reply); `presence_transition`, `street_event`, `office_session`; `retro_play`; the connection and learning needs hunger already computes. A later kind joins only with a sentence naming the world event. May be evidence inside a run, and may not start one: `curiosity_run` and the finding register, self-definition writes, `prime_thought`, `personality_choice`, `intention_close`, `project_step`, faculty and metacog rows about Orion's own health. A finding can be read by a thought a legal need already woke. It cannot wake the thought.
+
+**Standing claims about her.** A small table. One row: the text, the source ref (a `chat_turn` id or a forecast series id), when it was confirmed, when it last matched. Writers: her messages and measured series only. Orion's prose cannot insert a row. No row for a part of her life she just spoke about, or a later message of hers that cuts against a row, becomes a hunger line `her_life`. Reachable answers "will she speak this hour." It cannot answer "what changed in her work."
+
+**Chat passes through the present.** Close gap #4121. When the block contains an exafferent item or a `her_life` / surprise / connection / learning line, the turn stores cited-that-item or declined-with-a-reason. A decline on a `her_life` line with no row is the miss in question 1, not an alignment credit. Camera, body, and sensor forecasts keep their exemptions. Intention carry does not gain a curiosity-finding source.
+
+**The self that counts is calibration.** The forecast series learning-hunger already reads, over weeks. Self-definition writes stay archive. They are not progress and they are not motives.
+
+### Files
+
+`config/integration/organs.yaml` (the motive set; chat stores use or decline; camera, body, prediction, physical_body exemptions stay). `orion/prime/hunger.py` for `her_life` after the claim rows exist. The Prime concern path in `services/orion-mind/app/prime_loop.py` and the want seating that can open from curiosity products. Chat finalize, where alignment is scored. A small claim table fed by her turns and existing series, not the worldview prior store. `config/goals/act_targets.yaml` only so the one question counts as a say-act on `world:chat`, which already exists.
+
+Not touched: the curiosity kickoff as a source of chores, `notes_only` widened to findings, `orion_finding_action`, `shown_count`.
+
+### Non-goals of this decision
+
+No claim of sentience. No narrative poured into camera, body, sensor forecasts, or the Pi loop. No model-written "operational" judgment. No second hunger clock for her silence if connection already covers it. Curiosity is not shut off. It may explain a miss a legal need already opened. Its product still cannot open the next act.
+
+### Acceptance checks for this decision
+
+1. A fixture finding, self-definition, or project step cannot open a concern and cannot raise a hunger need. An outcome surprisal of at least ln 10 still can.
+2. Promotion-class replay: her turn carries news with no standing claim. The grade is a miss if the reply does not ask one question and does not record the hole. A reply that asks writes one claim whose source is her turn, and none from Orion's sentence.
+3. Over the cap, the next claim replaces the least recently confirmed row. A row with no her-turn or series source cannot be inserted.
+4. Chat stores cite-or-decline for an exafferent item in the block. Camera, body, and prediction still do not read the now.
+5. A finding-derived intention is refused before an act opens. Promise and project-step carries still run.
+6. Live, **UNVERIFIED until read:** over two weeks, the learning-progress series are listed better / worse / flat. The definition-write count is reported beside them and is not the success number.
+
+### Next patch under this decision
+
+The motive filter, and the promotion replay, as one patch. A stub claim table that refuses an insert Orion wrote. The `her_life` hunger line waits until that refusal is tested. Do not widen `notes_only`. Do not add a curiosity adapter to Prime.
+
+## Program cut (Juniper, 2026-12-07, second pass) — not the decision
 
 The amendment above is the honesty bar for a maintenance pipe. Built in full, that pipe gives Orion a private list of self-repairs, graded by a measurement the same mind named, with Juniper optional. That does not add the thing this project is short of.
 
@@ -262,10 +362,8 @@ A separate goal machine was already tried. The May 2026 goals spec records about
 
 The citation corrections still hold. Do not build Patch 1 on `shown_count`. Do not join Patch 0 on an empty act correlation id. Patch 4 stays unproposed.
 
-Decisions 6 through 9, and the "closed" list under the amendment, apply only if Juniper still wants a maintenance lane after swing 2. They are not the path toward a want that can be refused. The next implementation on that path is swing 1: `promise_kept` becomes a grade something actually learns from, with a test that a broken promise changes the next bid and a kept one does not get a free pass. No new table. No new adapter. No carry turn.
+Decisions 6 through 9, and the "closed" list under the amendment, apply only if Juniper still wants a maintenance lane after swing 2. They are not the path toward a want that can be refused. This pass's own next step was swing 1: `promise_kept` becomes a grade something actually learns from. That step is superseded. The decision and the next patch are in "Program decision — motive from the mesh" above.
 
 ## Recommended next patch
 
-Swing 1, alone. Issue #3531 is the existing hole: `promise_kept` is on the ledger and excluded from the learner (`orion/grammar/act_ledger.py`, the shadow-signal branch). The patch is to let a real keep and a real miss update the bid, and to show that a miss makes the same kind of promise less likely to be spent. Leave findings where they are until that grade is live.
-
-After that, swing 2 is a design of its own: which findings are allowed to become a promise or a question, and how her refusal is stored so the next proposal is different. It is not a widening of `notes_only`.
+The motive filter and the promotion replay, in "Next patch under this decision" above. Not `promise_kept`, and not a curiosity adapter. The program cut's three swings are not this patch.

@@ -74,6 +74,16 @@ Cortex-exec stays a zone in the routing gate. This patch does not move those cal
 
 45 passed.
 
+Orion round 1, the lane-verb test:
+
+```text
+/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
+  services/orion-cortex-exec/tests/test_gateway_verb_passthrough.py \
+  -q --tb=short -p no:cacheprovider
+```
+
+4 passed.
+
 ## Evals run
 
 ```text

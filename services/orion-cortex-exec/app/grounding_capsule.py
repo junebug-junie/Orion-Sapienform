@@ -23,6 +23,7 @@ from orion.schemas.thought import CorePageV1, GroundingCapsuleV1
 from orion.curiosity.self_question_pool import is_voice_question
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1
 from orion.thought.json_extract import extract_first_json_object_text
+from orion.thought.stance_quality import stance_flag_supplied
 
 from .chat_stance import publish_chat_stance_classification
 from .lived_relevance import run_lived_relevance
@@ -88,13 +89,15 @@ def stance_slice_brief_from_step_text(text: str) -> Dict[str, Any]:
     sl = parsed.get("stance_harness_slice")
     if not isinstance(sl, dict):
         return {}
-    from orion.schemas.thought import coerce_needs_self_model_check
+    from orion.schemas.thought import coerce_needs_self_model_check, coerce_stance_flag
 
     return {
         "task_mode": str(sl.get("task_mode") or "").strip(),
         "conversation_frame": str(sl.get("conversation_frame") or "").strip(),
         "interaction_regime": str(sl.get("interaction_regime") or "").strip(),
         "needs_self_model_check": coerce_needs_self_model_check(sl.get("needs_self_model_check")),
+        # Epic 3: the chat-path enforce and speech contract read this off the brief.
+        "invites_emergence": coerce_stance_flag(sl.get("invites_emergence")),
     }
 
 
@@ -309,6 +312,13 @@ def build_grounding_capsule(
             # so the measurement (Patch 4) reads the header from the prompt itself, not this value.
             "voice_note": voice_note_status(ctx, enabled=voice_note_enabled),
             "lived": lived_trace_for_ctx(ctx, lived_full),
+            # Epic 4: who wrote the continuity thread + whether the self-echo bound fired
+            # (orion-recall app/continuity_authorship.py). Absent when phase 1 did not run.
+            **(
+                {"continuity_authorship": dict(ctx["continuity_authorship"])}
+                if isinstance(ctx.get("continuity_authorship"), dict)
+                else {}
+            ),
         },
         context_provenance=_rendered_provenance(
             ctx, core_pages_enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
@@ -371,6 +381,15 @@ async def assemble_stance_grounding(
     try:
         try:
             ctx["chat_stance_brief"] = stance_slice_brief_from_step_text(stance_step_text)
+            # Epic 3 (Orion r2 on PR #4680, q6): the flag this hop forwards to PCR
+            # and the belief log. supplied=False means the stance text had no key.
+            logger.info(
+                "stance_contract_forwarded corr=%s invites_emergence=%s supplied=%s needs_self_model_check=%s",
+                correlation_id,
+                bool((ctx["chat_stance_brief"] or {}).get("invites_emergence")),
+                stance_flag_supplied(stance_step_text),
+                bool((ctx["chat_stance_brief"] or {}).get("needs_self_model_check")),
+            )
             # Hub unified turns classify in stance_react, then land here.
             # The executor synthesize path is a different route and does not
             # run for these turns, so this is the publish that makes

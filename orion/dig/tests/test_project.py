@@ -17,6 +17,11 @@ DOOR_HOST = "tcp://orion-athena-docker-door:2375"
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 
 
+def _unaligned_tuples(flags: list[str]) -> bool:
+    letters = "".join(f[1:] for f in flags if f.startswith("-") and not f.startswith("--"))
+    return "A" in letters and "t" in letters
+
+
 class FakePsql:
     def __init__(self, rows: list[dict] | None = None) -> None:
         self.rows = rows or []
@@ -34,6 +39,10 @@ class FakePsql:
                 rows = hit
             else:
                 rows = list(self.rows)
+            if not _unaligned_tuples(flags):
+                # What real psql prints without -A -t: a padded header, a rule, " {...}" rows, a count.
+                body = "".join(f" {json.dumps(r)}\n" for r in rows)
+                return f" row_to_json \n-------------\n{body}({len(rows)} rows)\n", 0
             return "".join(json.dumps(r) + "\n" for r in rows), 0
         if "WHERE project_id" in sql:
             pid = sql.split("'", 2)[1]
@@ -315,6 +324,7 @@ def test_socket_paths_match_door_and_governor_names() -> None:
 def test_cli_project_open_list_close(dig_home: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     _wall_ok(monkeypatch)
     monkeypatch.setenv("ORION_DIG_HOME", str(dig_home))
+    monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(dig_home / "projects"))  # live: /mnt/orion-fcc + /projects
     store: list[dict] = []
     published: list[OrionProjectV1] = []
 
@@ -778,3 +788,31 @@ def test_psql_store_closes_connection_on_query_error() -> None:
         store.count_active()
     assert conn.closed is True
     assert conn.rollbacks == 1
+
+
+def test_project_reads_ask_psql_for_bare_rows():
+    """Real psql without -A -t prints ' {...}' padded rows that the parser skipped: dig project
+    list showed 0 rows in the governor while proj_ff75fc8a0158 was active (2026-12-08)."""
+    fake = FakePsql([{"project_id": "proj_a", "title": "t", "why": "w", "status": "active",
+                      "workdir": "/mnt/orion-fcc/projects/proj_a"}])
+    rows = pr._psql_rows(fake, pr.list_sql())
+    assert [r["project_id"] for r in rows] == ["proj_a"]
+
+
+def test_live_open_refuses_a_temp_projects_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue #4706: a temp --dig home with the live bus publish wrote /tmp workdirs into the live table."""
+    _wall_ok(monkeypatch)
+    monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(tmp_path / "live" / "projects"))
+    with pytest.raises(pr.ProjectError, match="not the live root"):
+        pr.cmd_open("t", "w", FakePsql(), tmp_path / "smoke-home")
+    assert not (tmp_path / "smoke-home" / "projects").exists()
+
+
+def test_live_open_allows_the_live_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+    home = tmp_path / "fcc"
+    monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(home / "projects"))
+    sent: list = []
+    monkeypatch.setattr(pr, "_publish_bus", sent.append)
+    lines, body = pr.cmd_open("t", "w", FakePsql(), home)
+    assert len(sent) == 1 and body["workdir"].startswith(str(home / "projects"))

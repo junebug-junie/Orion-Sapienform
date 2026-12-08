@@ -129,7 +129,9 @@ def _psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, str]]:
     """Newline-safe project reads: row_to_json lines, not CSV (psql_rows drops blank lines)."""
     from orion.body_atlas.sources import _PSQL_STDERR
 
-    out, code = runner.run(sql, ["-q"])
+    # -A -t: one bare row_to_json line per row. Without them real psql pads each line with a
+    # leading space and a header, and every row was skipped below (dig project list showed 0 rows).
+    out, code = runner.run(sql, ["-q", "-At"])
     if code != 0:
         msg = " ".join(out.split())[:240] or f"psql exit {code}"
         denied = re.search(r"permission denied for (?:table|relation) (\w+)", out)
@@ -283,6 +285,13 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
         )
     opened_at = now or datetime.now(timezone.utc)
     root = projects_root(dig_home)
+    if publish is None and root.resolve() != projects_root().resolve():
+        # The live bus mirror writes the live orion_project table. A temp dig home (smoke runs on
+        # 2026-12-06) passed the folder check but left /tmp workdirs in the live table (issue #4706).
+        raise ProjectError(
+            f"refused: projects root {root} is not the live root {projects_root()} "
+            f"({PROJECTS_ROOT_ENV}); a live open must use the live folder"
+        )
     root.mkdir(parents=True, exist_ok=True)
     opened_corr = turn_correlation_id()
     project = OrionProjectV1(

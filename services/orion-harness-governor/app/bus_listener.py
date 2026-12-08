@@ -38,6 +38,7 @@ from orion.harness.runner import (
     HarnessRunner,
     _record_recall_gate_from_debug,
     self_report_artifact_fields,
+    stance_contract_artifact_fields,
 )
 from orion.harness.step_stream import publish_harness_run_draft_preview
 from orion.harness.substrate_client import HarnessSubstrateClient
@@ -373,6 +374,10 @@ def _recall_fields_from_thought(thought: Any) -> tuple[dict[str, Any] | None, st
         "belief_digest": capsule.belief_digest,
         "memory_digest": capsule.memory_digest,
     }
+    # Epic 4: continuity thread authorship + self-echo bound, measured where recall composed it.
+    authorship = provenance.get("continuity_authorship")
+    if isinstance(authorship, dict):
+        recall_debug["continuity_authorship"] = authorship
     return recall_debug, memory_digest
 
 
@@ -861,6 +866,26 @@ async def _reply_and_artifact(
         if fields:
             run.self_report_tool_scope = True
             run.self_report_allowed_tool_count = int(fields["self_report_allowed_tool_count"])
+    # Epic 3: which stance contract the motor ran under, readable later by
+    # correlation_id. The log line is the deploy proof: it exists only on a
+    # governor with Epic 3, and invites_emergence=True in it means thought and
+    # hub carried the flag this far.
+    if request is not None and run.invites_emergence is None:
+        contract = stance_contract_artifact_fields(request)
+        if contract:
+            run.invites_emergence = bool(contract["invites_emergence"])
+            run.motor_discipline = str(contract["motor_discipline"])
+            supplied = contract["invites_emergence_supplied"]
+            run.invites_emergence_supplied = None if supplied is None else bool(supplied)
+            logger.info(
+                "harness_stance_contract corr=%s invites_emergence=%s supplied=%s needs_self_model_check=%s "
+                "motor_discipline=%s",
+                corr,
+                run.invites_emergence,
+                run.invites_emergence_supplied,
+                contract["needs_self_model_check"],
+                run.motor_discipline,
+            )
     payload = run.model_dump(mode="json")
     envelope = BaseEnvelope(
         kind="harness.run.v1",

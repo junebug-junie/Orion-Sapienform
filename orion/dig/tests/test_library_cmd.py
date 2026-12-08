@@ -191,7 +191,9 @@ def test_no_hits_records_nothing(tmp_path):
     )
     assert payload["status"] == "no_hits"
     assert payload["hits"] == []
-    assert payload["receipts"] == "stored"
+    assert payload["receipts"] == "nothing_to_store"
+    assert payload["shelf_documents"] == 1
+    assert lines[0].endswith("no hits in 1 document(s). None shares those words.")
     assert "irrigation" not in "\n".join(lines)
 
 
@@ -212,7 +214,7 @@ def test_list_and_missing_passage_write_no_receipt(tmp_path):
         connect=connect,
     )
     assert payload["status"] == "list"
-    assert payload["receipts"] == "stored"
+    assert payload["receipts"] == "nothing_to_store"
 
     lines, payload = shelf_cmd.run(
         ["open", "refpsg:missing"],
@@ -224,7 +226,7 @@ def test_list_and_missing_passage_write_no_receipt(tmp_path):
     )
     assert payload["status"] == "no_hits"
     assert "text" not in payload
-    assert payload["receipts"] == "stored"
+    assert payload["receipts"] == "nothing_to_store"
     assert "no passage" in lines[0]
 
 
@@ -260,3 +262,55 @@ def test_grant_file_lets_orion_read_the_three_tables():
     text = GRANT.read_text(encoding="utf-8")
     for table in ("reference_document", "reference_passage", "reference_library_receipt"):
         assert f"GRANT SELECT ON public.{table} TO orion_readonly" in text
+
+
+def test_hit_with_no_dsn_says_not_connected_and_never_connects(tmp_path):
+    from orion.dig import library as shelf_cmd
+
+    documents, passages = _shelf(tmp_path)
+
+    def connect(dsn):
+        raise AssertionError(dsn)
+
+    _lines, payload = shelf_cmd.run(
+        ["irrigation"],
+        environ=_enabled(tmp_path, dsn=""),
+        documents=documents,
+        passages=passages,
+        dig_id="dig-9",
+        connect=connect,
+    )
+    assert payload["status"] == "hits"
+    assert payload["receipts"] == "not_connected"
+
+
+def test_saved_result_file_never_says_stored_when_nothing_was_written(home, tmp_path, monkeypatch, capsys):
+    """The live state on 2026-12-08: flag on, empty shelf, empty DSN. The file Orion reads must not say stored."""
+    root = tmp_path / "shelf"
+    root.mkdir()
+    monkeypatch.setenv("REFERENCE_LIBRARY_ENABLED", "1")
+    monkeypatch.setenv("REFERENCE_LIBRARY_ROOT", str(root))
+    monkeypatch.setenv("REFERENCE_LIBRARY_DSN", "")
+
+    assert dig.main(["library"]) == 0
+    assert dig.main(["library", "canals"]) == 0
+    out = capsys.readouterr().out
+    assert "library: 0 document(s)" in out
+    assert 'library "canals": no hits. The shelf is empty: 0 document(s).' in out
+    saved = sorted(Path(home).glob("dig/*/library-*.json"))
+    assert len(saved) == 2
+    for path in saved:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert payload["receipts"] == "nothing_to_store"
+    search = json.loads(saved[-1].read_text(encoding="utf-8"))
+    assert search["shelf_documents"] == 0
+
+
+def test_guard_blocks_the_repo_mounts_the_container_uses(tmp_path):
+    """In the harness the code is a copy at /app; the repo is mounted at /repo and the host path."""
+    from orion.dig import library as shelf_cmd
+
+    blocked = {str(p) for p in shelf_cmd.shelf_forbidden(home=tmp_path)}
+    for path in ("/repo", "/mnt/scripts/Orion-Sapienform", "/mnt/orion-fcc/repo"):
+        assert path in blocked
+    assert str(tmp_path / ".claude") in blocked

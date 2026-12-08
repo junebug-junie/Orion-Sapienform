@@ -106,10 +106,17 @@ cd /mnt/scripts/Orion-Sapienform
 scripts/safe_docker_build.sh orion-harness-governor up -d --force-recreate
 ```
 
+## Keep-up changes after Orion's review
+
+- The receipt word no longer says `stored` when nothing was written. A list, a miss, or the off switch now saves `nothing_to_store`. A hit with an empty `REFERENCE_LIBRARY_DSN` saves `not_connected`. Only committed rows say `stored`. This is item 1 of issue #4733.
+- A search with no hits now prints the shelf size: `no hits in N document(s)`, or `The shelf is empty: 0 document(s)`. The payload carries `shelf_documents`.
+- The root guard now also blocks the repo mounts the harness uses (`/repo`, `/mnt/scripts/Orion-Sapienform`, the sandbox clone `/mnt/orion-fcc/repo`). In the container the code is a copy at `/app`, so the old guard blocked only `/app`.
+- Tests: `orion/dig/tests/test_library_cmd.py` checks the saved result file in the live state (flag on, empty shelf, empty DSN), the `not_connected` path, and the guard list. 31 passed with `orion/reference_library/tests`.
+
 ## Risks / concerns
 
 - Severity: low
-- Concern: recreating the harness drains an in-flight chat turn. The shelf directory is writable by that same container. Receipts still report `stored` on an empty write (issue #4733). The Postgres copy is not live until a writer DSN exists (issue #4732).
+- Concern: recreating the harness drains an in-flight chat turn. The shelf directory is writable by that same container (issue #4756, waits on Juniper). One refused file takes the whole shelf offline, and files carry no owner (issue #4761, opened). Receipt items 2-4 of issue #4733 stay open. The Postgres copy is not live until a writer DSN exists (issue #4732, waits on Juniper).
 - Mitigation: the off switch remains `REFERENCE_LIBRARY_ENABLED=0`. No superuser DSN was written into the harness env.
 
 ## PR link

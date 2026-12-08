@@ -27,6 +27,15 @@ from orion.reference_library.store import live_connect, write_receipts
 
 LINE_CHARS = 240
 
+# Where the repo is mounted inside the harness container. The running code there is a copy
+# at /app, so walking up from this file finds /app, not these. Orion's FCC sandbox clone is
+# a repo checkout too. Paths that do not exist on a host are harmless in the guard.
+MOUNTED_REPOS = (
+    Path("/repo"),
+    Path("/mnt/scripts/Orion-Sapienform"),
+    Path("/mnt/orion-fcc/repo"),
+)
+
 
 class LibraryError(Exception):
     pass
@@ -38,6 +47,15 @@ def _repo_root() -> Path:
         if (parent / "orion").is_dir() and (parent / "services").is_dir():
             return parent
     raise LibraryError("could not find the repo root")
+
+
+def shelf_forbidden(home: Path | None = None) -> list[Path]:
+    """The running repo, every mounted repo and its worktrees, and the session directories."""
+    home = Path.home() if home is None else home
+    roots = forbidden_roots(_repo_root(), home)
+    for repo in MOUNTED_REPOS:
+        roots.extend(forbidden_roots(repo, home))
+    return roots
 
 
 def _cut(text: str) -> str:
@@ -54,12 +72,16 @@ def render_list(documents: tuple[Document, ...] | list[Document]) -> list[str]:
     return lines
 
 
-def render_search(query: str, result: SearchResult) -> list[str]:
+def render_search(query: str, result: SearchResult, shelf_size: int | None = None) -> list[str]:
     shown = " ".join(query.split())
     if result.status == "unavailable":
         return [f'library "{shown}": unavailable ({result.reason})']
     if result.status == "no_hits":
-        return [f'library "{shown}": no hits. Nothing on the shelf shares those words.']
+        if shelf_size == 0:
+            return [f'library "{shown}": no hits. The shelf is empty: 0 document(s).']
+        if shelf_size is None:
+            return [f'library "{shown}": no hits. Nothing on the shelf shares those words.']
+        return [f'library "{shown}": no hits in {shelf_size} document(s). None shares those words.']
     lines = [f'library "{shown}": {len(result.hits)} passage(s). A hit is a document, not a memory.']
     for hit in result.hits:
         lines.append(
@@ -148,7 +170,7 @@ def run(args: list[str], *, environ: Optional[dict] = None,
     if documents is None or passages is None:
         root = Path(env["REFERENCE_LIBRARY_ROOT"])
         try:
-            documents, passages = load_shelf(root, forbidden_roots(_repo_root(), Path.home()))
+            documents, passages = load_shelf(root, shelf_forbidden())
         except ShelfError as exc:
             raise LibraryError(str(exc)) from exc
     if not args:
@@ -190,8 +212,9 @@ def run(args: list[str], *, environ: Optional[dict] = None,
     payload = {
         "status": result.status,
         "query": query,
+        "shelf_documents": len(documents),
         "hits": [_payload_hit(h) for h in result.hits],
     }
     return _with_receipts(
-        render_search(query, result), payload, env=env, dig_id=dig_id, connect=connect,
+        render_search(query, result, len(documents)), payload, env=env, dig_id=dig_id, connect=connect,
     )

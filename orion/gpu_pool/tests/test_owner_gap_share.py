@@ -11,8 +11,8 @@ from datetime import timedelta
 
 import pytest
 
-from orion.gpu_pool.scheduler import CardLive, Recall
-from orion.gpu_pool.tests.test_scheduler import CFG, T0, cards, grants, lease, of, run
+from orion.gpu_pool.scheduler import CardLive, Recall, RoleLive
+from orion.gpu_pool.tests.test_scheduler import CFG, T0, cards, grants, lease, live, of, run
 
 LENT = cards(gpu0=CardLive("gpu0", lent=True))
 WAIT = CFG.defaults.owner_gap_wait_sec
@@ -138,3 +138,43 @@ def test_non_owner_equal_priority_still_cannot_use_the_gap():
 def test_non_owner_strictly_higher_priority_still_can():
     other = lease("judge", priority="interactive", lease_id="x")
     assert grants(run([_agent_busy(), roundup(), other], crds=LENT)).get("x") == "chat"
+
+
+# Review findings: multi-slot roles, run fairness, mixed borrowers
+TWO = live(chat=RoleLive("chat", True, 2, 65536, True))
+
+
+def _hold(cls, lid, age=60):
+    return lease(cls, "granted", "chat", priority="system", kind="hold", retryable=True, lease_id=lid,
+                 granted_at=T0 - timedelta(seconds=age))
+
+
+def _call(cls, hold_id, lid, age=0):
+    return lease(cls, priority="system", hold_lease_id=hold_id, lease_id=lid, age=age)
+
+
+def test_owner_call_in_a_gap_is_charged_to_the_borrowing_hold_not_the_owners_own_run():
+    own, borrow = _hold("chat", "O", age=10), _hold("agent", "B")
+    running = lease("chat", "granted", "chat", priority="system", lease_id="m")
+    d = run([own, borrow, running, _call("chat", "O", "oc"), _call("agent", "B", "bc")], roles=TWO, crds=LENT)
+    assert grants(d) == {"oc": "chat"}
+
+
+def test_one_waiting_owner_call_holds_back_one_runs_call_not_every_run():
+    b1, b2 = _hold("agent", "B1"), _hold("agent", "B2", age=50)
+    d = run([b1, b2, _call("agent", "B1", "c1"), _call("agent", "B2", "c2"), mind()], roles=TWO, crds=LENT)
+    got = grants(d)
+    assert got["m"] == "chat" and len(got) == 2
+
+
+def test_a_runs_call_that_waited_past_the_valve_goes_before_the_owner():
+    late = lease("agent", priority="system", hold_lease_id="h", lease_id="c2", age=WAIT + 1)
+    assert grants(run([roundup(), late, mind()], crds=LENT)) == {"c2": "chat"}
+
+
+def test_a_borrowing_one_off_on_the_role_keeps_the_old_rule():
+    borrow = _hold("agent", "B")
+    one_off = lease("judge", "granted", "chat", priority="interactive", lease_id="j")
+    waiting = mind()
+    d = run([borrow, one_off, waiting], roles=TWO, crds=LENT)
+    assert ("B", "owner_waiting") in recalls(d) or ("j", "owner_waiting") in recalls(d)

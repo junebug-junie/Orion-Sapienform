@@ -370,7 +370,12 @@ class _Ctx:
         # Lowest-priority hold first: any call allowed into some hold's gap (strictly higher priority
         # than that hold) is allowed into the lowest one's, so an urgent run is never charged for a
         # one-off it outranks. Then a run with no call waiting, then the most recently granted.
-        idle.sort(key=lambda h: (-rank(h.priority), h.lease_id in self.wanting,
+        # H7: at equal priority a borrowing hold whose gap the owner shares lends it first, so an owner
+        # call in a gap never stalls the owner's own run (off: every hold ranks 1, the old order).
+        on = bool(self.cfg.defaults.owner_gap_wait_sec)
+        idle.sort(key=lambda h: (-rank(h.priority),
+                                 0 if on and _gap_sharing(h) and not self.cfg.owns(h.work_class, role) else 1,
+                                 h.lease_id in self.wanting,
                                  -(h.granted_at or h.created_at).timestamp(), h.lease_id))
         return {h.lease_id for h in idle[:lent]}
 
@@ -762,17 +767,28 @@ def schedule(
     # draining hold still finishes its current node inside the grace, and that needs its calls.
     # One slot per hold: while one of its calls is in flight the next waits for it, and never takes
     # a second slot ahead of the role's queue.
-    def owner_first(hold: LeaseView) -> bool:
-        """H7: an owner one-off waits for a hold that borrows its role -- it takes the gap before the
-        run's next call, so it waits at most the call already in flight, not a chain of them."""
-        if not (d.owner_gap_wait_sec and _gap_sharing(hold)) or cfg.owns(hold.work_class, hold.role):
+    # H7: a waiting owner one-off goes before the next call of a hold borrowing its role, so it waits
+    # at most the call already in flight, not a chain of them. One run's call per waiting owner call
+    # steps back, and a call that has itself waited owner_gap_wait_sec goes (no unbounded run stall).
+    owner_queue: dict[str, int] = {}
+    if d.owner_gap_wait_sec:
+        for q in queued:
+            if q.kind == "request" and q.hold_lease_id is None and not capped(q):
+                role = next((r for r in cfg.classes[q.work_class].roles if cfg.owns(q.work_class, r)
+                             and ctx.placeable(q, r) and ctx.free_for(q, r) > 0), None)
+                if role is not None:
+                    owner_queue[role] = owner_queue.get(role, 0) + 1
+
+    def owner_first(child: LeaseView, hold: LeaseView) -> bool:
+        if not owner_queue.get(hold.role) or not _gap_sharing(hold) or cfg.owns(hold.work_class, hold.role) \
+                or (now - (child.queued_since or child.created_at)).total_seconds() >= d.owner_gap_wait_sec:
             return False
-        return any(q.kind == "request" and q.hold_lease_id is None and not capped(q)
-                   and cfg.owns(q.work_class, hold.role) and ctx.placeable(q, hold.role) for q in queued)
+        owner_queue[hold.role] -= 1
+        return True
 
     for lease in sorted(children, key=lambda l: (l.created_at, l.lease_id)):
         hold = hold_by_id.get(lease.hold_lease_id)
-        if hold is None or lease.hold_lease_id in busy or owner_first(hold):
+        if hold is None or lease.hold_lease_id in busy or owner_first(lease, hold):
             continue
         if ctx.usable(hold.role) and ctx.free_for(lease, hold.role) > 0:
             grant(lease, hold.role)
@@ -973,6 +989,7 @@ def schedule(
         return bool(borrowers) and all(_gap_sharing(l) for l in borrowers)
 
     def gap_call(q: LeaseView) -> bool:
+        # kind is "request" or "hold" (LeaseView); free_for's "not a hold" is the same set
         return gap_wait > 0 and q.kind == "request" and q.hold_lease_id is None and q.priority != URGENT
 
     def patient(q: LeaseView, role: str) -> bool:

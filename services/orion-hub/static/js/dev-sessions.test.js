@@ -37,3 +37,10 @@ test('times read in Mountain time, and unknown when missing; only GitHub links a
   assert.equal(D.safeGithubUrl('javascript:alert(1)'), null);
   assert.equal(D.safeGithubUrl('https://github.com/a/b/pull/1'), 'https://github.com/a/b/pull/1');
 });
+
+test('hubAction links headless rows with the headless filter on and carries the linger note', () => {
+  const a = D.hubAction({ id: 'h', headless: true, live: { state: 'live', tmux: 'cc-x-1' }, resume: { available: false } }, MAP);
+  assert.equal(a.href, MAP + '/sessions?focus=h&headless=show');
+  const b = D.hubAction({ id: 'r', live: { state: 'ended' }, resume: { available: true, note: 'Linger is off' } }, MAP);
+  assert.equal(b.note, 'Linger is off');
+});

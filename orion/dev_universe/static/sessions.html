@@ -26,6 +26,7 @@
   .badge { display:inline-block; border-radius:9px; padding:0 7px; font-size:11px; border:1px solid; }
   .badge.claude { color:var(--claude); border-color:var(--claude); }
   .badge.cursor { color:var(--cursor); border-color:var(--cursor); }
+  .badge.headless { color:#e0a84a; border-color:#e0a84a; margin-top:3px; }
   tr.focus { outline:2px solid var(--accent); }
   code { background:rgba(255,255,255,.06); padding:1px 4px; border-radius:4px; font-size:11px; word-break:break-all; }
   .err { color:#ff8f70; }
@@ -38,6 +39,7 @@
   <input id="q" placeholder="Filter: words from the title, prompt, worktree, branch, PR…" autocomplete="off">
   <select id="source"><option value="">Claude + Cursor</option><option value="claude">Claude only</option><option value="cursor">Cursor only</option></select>
   <select id="live"><option value="">running + ended</option><option value="running">running now</option><option value="ended">ended</option></select>
+  <select id="headless" title="Headless runs: claude -p scripts such as Orion's PR keep-up. Hidden by default."><option value="">hide headless runs</option><option value="show">show headless runs</option><option value="only">only headless runs</option></select>
   <select id="limit"><option value="100">newest 100</option><option value="300">newest 300</option><option value="1000">all in window</option></select>
   <a class="btn" href="/">3D map</a>
   <span id="status">loading…</span>

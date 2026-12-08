@@ -109,7 +109,7 @@ def test_filters_by_words_source_and_running():
 def test_payload_shape_counts_and_never_a_cost_total():
     p = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True)
     assert p["schema"] == "orion.dev_universe.sessions.v1"
-    assert p["counts"] == {"total": 3, "shown": 3, "claude": 2, "cursor": 1, "running": 0}
+    assert p["counts"] == {"total": 3, "shown": 3, "claude": 2, "cursor": 1, "running": 0, "headless": 0}
     assert "Not a bill" in p["cost_note"]
     assert "total_cost" not in json.dumps(p) and "cost_total" not in json.dumps(p)
     for key in ("id", "source", "title", "live", "last_at", "first_at", "workstream", "branch", "model", "prompts",
@@ -130,3 +130,45 @@ def test_tmux_resumed_reads_resume_ids_from_pane_start_commands(tmp_path):
 
     got = live_mod.tmux_resumed(run=run, socket_dir=tmp_path)
     assert got == {SID: {"tmux": "cc-sky-1a2b", "attached": 1, "dead": False}}
+
+
+def _headless_snapshot():
+    snap = snapshot()
+    snap["sessions"].append({"id": "77777777-7777-7777-7777-777777777777", "source": "claude", "entrypoint": "sdk-cli",
+                             "display_title": "headless: PR #7 Sky", "title_source": "headless_pr", "title": "R" * 190,
+                             "last_prompt": "L" * 190, "last_at": "2026-12-08T02:30:00Z", "workstream": "sky",
+                             "cwd": "/mnt/scripts/Orion-Sapienform-sky", "prs": [7], "issues_filed": []})
+    return snap
+
+
+def test_headless_runs_are_marked_hidden_by_default_and_never_one_click_resumed():
+    snap = _headless_snapshot()
+    hid = st.sessions_payload(snap, {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True)
+    assert all(not r["headless"] for r in hid["sessions"]) and hid["counts"]["headless"] == 1
+    assert hid["headless_filter"] == "hide"
+    shown = st.sessions_payload(snap, {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True, headless="show")
+    h = [r for r in shown["sessions"] if r["headless"]][0]
+    assert h["kind_label"] and "Orion" in h["kind_label"]
+    assert not h["resume"]["available"] and "--disallowedTools" in h["resume"]["why_not"]
+    assert h["resume"]["shell"].endswith("claude --resume 77777777-7777-7777-7777-777777777777")
+    only = st.sessions_payload(snap, {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True, headless="only")
+    assert [r["id"] for r in only["sessions"]] == [h["id"]]
+
+
+def test_unpaired_readers_get_headless_prompts_clipped_and_paired_get_them_whole():
+    snap = _headless_snapshot()
+    un = [r for r in st.sessions_payload(snap, {"status": "ok", "sessions": []}, {}, headless="only",
+                                         folder_exists=lambda p: True)["sessions"]][0]
+    assert len(un["first_prompt"]) <= st.UNPAIRED_HEADLESS_CHARS and len(un["last_prompt"]) <= st.UNPAIRED_HEADLESS_CHARS
+    assert un["prompts_clipped"] is True
+    pa = st.sessions_payload(snap, {"status": "ok", "sessions": []}, {}, headless="only", paired=True,
+                             folder_exists=lambda p: True)["sessions"][0]
+    assert len(pa["first_prompt"]) == 190 and "prompts_clipped" not in pa
+
+
+def test_resume_rows_say_they_stop_at_logout_while_linger_is_off():
+    off = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True, linger=False)
+    ok = [r for r in off["sessions"] if r["resume"]["available"]]
+    assert ok and all(r["resume"]["note"] == st.LINGER_OFF_NOTE for r in ok) and off["linger"] is False
+    on = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True, linger=True)
+    assert all("note" not in r["resume"] for r in on["sessions"])

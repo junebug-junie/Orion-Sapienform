@@ -125,7 +125,7 @@ def _call_route(monkeypatch, handler, **params):
     real = httpx.AsyncClient
     monkeypatch.setattr(mod.httpx, "AsyncClient", factory)
     monkeypatch.setattr(mod.settings, "HUB_DEV_UNIVERSE_URL", "http://map.test:8790/", raising=False)
-    defaults = {"q": "", "source": "", "live": "", "limit": 100}
+    defaults = {"q": "", "source": "", "live": "", "headless": "", "limit": 100}
     client = params.pop("client", "127.0.0.1")
     request = SimpleNamespace(client=SimpleNamespace(host=client))
     resp = asyncio.run(mod.dev_universe_sessions(request, **{**defaults, **params}))
@@ -165,7 +165,7 @@ def test_tab_js_cases_pass_under_node() -> None:
     result = subprocess.run([node, "--test", "--test-reporter=tap", str(HUB / "static/js/dev-sessions.test.js")],
                             capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "# fail 0" in result.stdout and "# pass 5" in result.stdout, result.stdout
+    assert "# fail 0" in result.stdout and "# pass 6" in result.stdout, result.stdout
 
 
 def test_proxy_answers_only_loopback_and_tailnet_clients(monkeypatch) -> None:
@@ -189,3 +189,14 @@ def test_proxy_reports_a_non_json_upstream_answer(monkeypatch) -> None:
 
     resp, body, _ = _call_route(monkeypatch, handler)
     assert resp.status_code == 502 and "403" in body["error"] and "host not allowed" in body["error"]
+
+
+def test_proxy_passes_the_headless_filter_upstream(monkeypatch) -> None:
+    def handler(seen):
+        def h(request: httpx.Request) -> httpx.Response:
+            seen["url"] = str(request.url)
+            return httpx.Response(200, json={"sessions": []})
+        return h
+
+    _, _, seen = _call_route(monkeypatch, handler, headless="show")
+    assert "headless=show" in seen["url"]

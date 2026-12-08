@@ -255,3 +255,53 @@ def test_launch_refuses_bad_input_and_a_session_that_exits_at_once(tmp_path):
 def test_cc_name_matches_the_shell_wrapper():
     assert resume_mod.cc_name("/mnt/scripts/Orion-Sapienform", rand=lambda: 0x1a2b) == "cc-main-1a2b"
     assert resume_mod.cc_name("/mnt/scripts/Orion-Sapienform-sky.map/", rand=lambda: 1) == "cc-sky-map-0001"
+
+
+def test_poke_hook_never_waits_on_an_open_stdin_and_survives_a_foreign_home(tmp_path):
+    # Like a containerized turn: HOME is not athena's (and not writable), nothing listens, and the
+    # caller keeps stdin open. The hook must still exit 0 at once.
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o555)
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(ro)}
+    p = subprocess.Popen([sys.executable, str(REPO / "scripts/hooks/dev_universe_poke.py")], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    t0 = time.time()
+    try:
+        p.stdin.write(b'{"hook_event_name":"SessionStart"}')
+        p.stdin.flush()  # never closed
+        rc = p.wait(timeout=3)
+        took = time.time() - t0
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.stdin.close()
+        ro.chmod(0o755)
+    assert rc == 0 and took < 2.0, took
+    assert not (ro / ".orion").exists()
+
+
+def test_resume_never_passes_a_prompt():
+    # Resume restarts an existing session; every prompt in it is typed by Juniper. A patch that adds a
+    # prompt (or -p/--print) must fail here and needs a new decision in config/integration/cortex_routing.yaml.
+    import inspect
+    from orion.dev_universe import sessions_table as st
+
+    for source, binary in (("claude", "claude"), ("cursor", "cursor-agent")):
+        assert st.resume_argv(source, SID) == [binary, "--resume", SID]
+        argv = resume_mod.launch_argv("cc-x-0001", "/tmp", source, SID, conf=None, scope=True)
+        assert argv[argv.index("_") + 1:] == [binary, "--resume", SID]
+        assert not {"-p", "--print", "--prompt", "--append-system-prompt"} & set(argv)
+    for fn in (resume_mod.launch, resume_mod.launch_argv, st.resume_argv):
+        assert not [p for p in inspect.signature(fn).parameters if "prompt" in p.lower()], fn
+
+
+def test_read_linger_parses_loginctl():
+    yes = lambda *a, **k: SimpleNamespace(stdout="yes\n")  # noqa: E731
+    no = lambda *a, **k: SimpleNamespace(stdout="no\n")  # noqa: E731
+
+    def boom(*a, **k):
+        raise OSError("no loginctl")
+
+    assert serve.read_linger(yes, "u") is True and serve.read_linger(no, "u") is False
+    assert serve.read_linger(boom, "u") is None

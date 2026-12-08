@@ -33,9 +33,9 @@
   // What the row's button does from Hub. Always a new tab on the map server's own origin.
   function hubAction(row, mapUrl) {
     const l = row.live || {};
-    const focus = mapUrl + "/sessions?focus=" + encodeURIComponent(row.id);
+    const focus = mapUrl + "/sessions?focus=" + encodeURIComponent(row.id) + (row.headless ? "&headless=show" : "");
     if ((l.state === "live" || l.state === "tmux") && l.tmux) return { label: "Open…", href: focus };
-    if (row.resume && row.resume.available) return { label: "Resume…", href: focus };
+    if (row.resume && row.resume.available) return { label: "Resume…", href: focus, note: row.resume.note || "" };
     return { label: null, why: (row.resume && row.resume.why_not) || l.why_not_open || "" };
   }
 
@@ -82,15 +82,15 @@
     const now = Date.now();
     rows = data.sessions || [];
     const c = data.counts || {};
-    el("devSessionsStatus").textContent = (c.shown ?? rows.length) + " shown of " + (c.total ?? "?") + " (" + (c.claude ?? "?") + " Claude, " + (c.cursor ?? "?") + " Cursor, " + (c.running ?? "?") + " running) · snapshot " + ago(data.snapshot_built_at, now);
+    el("devSessionsStatus").textContent = (c.shown ?? rows.length) + " shown of " + (c.total ?? "?") + " (" + (c.claude ?? "?") + " Claude, " + (c.cursor ?? "?") + " Cursor, " + (c.running ?? "?") + " running; " + (c.headless ?? 0) + " headless runs " + (data.headless_filter === "hide" ? "hidden" : "shown") + ") · snapshot " + ago(data.snapshot_built_at, now);
     el("devSessionsRows").innerHTML = rows.map((r, i) => {
       const act = hubAction(r, MAP_URL);
       const gh = (r.prs || []).map((p) => ({ ...p, k: "PR" })).concat((r.issues || []).map((x) => ({ ...x, k: "issue" })))
         .map((x) => { const u = safeGithubUrl(x.url); const t = x.k + " #" + x.number + (x.state ? " " + String(x.state).toLowerCase() : ""); return u ? '<a class="underline" target="_blank" rel="noopener" href="' + esc(u) + '">' + esc(t) + "</a>" : esc(t); }).join("<br>");
-      const btn = act.label ? '<a class="px-2 py-0.5 rounded border border-gray-600 bg-gray-800" target="_blank" rel="noopener" href="' + esc(act.href) + '">' + esc(act.label) + "</a>" : '<span class="text-gray-500">' + esc(act.why) + "</span>";
+      const btn = act.label ? '<a class="px-2 py-0.5 rounded border border-gray-600 bg-gray-800" target="_blank" rel="noopener" href="' + esc(act.href) + '">' + esc(act.label) + "</a>" + (act.note ? '<div class="text-gray-500">' + esc(act.note) + "</div>" : "") : '<span class="text-gray-500">' + esc(act.why) + "</span>";
       return '<tr class="border-t border-gray-800 align-top">' +
         '<td class="p-2 max-w-sm"><div class="text-gray-100 font-semibold">' + esc(r.title) + '</div><div class="text-gray-500">' + esc(r.id.slice(0, 8)) + " · title from " + esc(String(r.title_source || "").replace("_", " ")) + "</div></td>" +
-        '<td class="p-2"><span class="' + (r.source === "cursor" ? "text-teal-300" : "text-indigo-300") + '">' + (r.source === "cursor" ? "Cursor" : "Claude") + "</span>" + (r.headless ? '<div class="text-gray-500">headless run</div>' : "") + "</td>" +
+        '<td class="p-2"><span class="' + (r.source === "cursor" ? "text-teal-300" : "text-indigo-300") + '">' + (r.source === "cursor" ? "Cursor" : "Claude") + "</span>" + (r.headless ? '<div class="text-amber-300" title="' + esc(r.kind_label || "") + '">headless · Orion run?</div>' : "") + "</td>" +
         '<td class="p-2 ' + (r.live && (r.live.state === "live" || r.live.state === "tmux") ? "text-emerald-300" : "text-gray-500") + '">' + esc(liveText(r)) + "</td>" +
         '<td class="p-2">' + esc(ago(r.last_at, now)) + '<div class="text-gray-500">' + esc(local(r.last_at)) + "</div></td>" +
         '<td class="p-2 text-gray-400">' + esc(local(r.first_at)) + "</td>" +
@@ -106,7 +106,7 @@
   }
 
   async function load() {
-    const p = new URLSearchParams({ q: el("devSessionsQuery").value, source: el("devSessionsSource").value, live: el("devSessionsLive").value, limit: "100" });
+    const p = new URLSearchParams({ q: el("devSessionsQuery").value, source: el("devSessionsSource").value, live: el("devSessionsLive").value, headless: el("devSessionsHeadless").value, limit: "100" });
     try {
       const r = await fetch(API_BASE + "/api/dev-universe/sessions?" + p.toString());
       const data = await r.json();
@@ -130,6 +130,7 @@
     el("devSessionsQuery").addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(load, 300); });
     el("devSessionsSource").addEventListener("change", load);
     el("devSessionsLive").addEventListener("change", load);
+    el("devSessionsHeadless").addEventListener("change", load);
     el("devSessionsRows").addEventListener("click", (ev) => {
       const b = ev.target.closest("[data-dev-copy]");
       if (!b) return;

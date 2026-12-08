@@ -83,6 +83,10 @@ PYTHONPATH=. python -m pytest -q orion/dev_universe/tests              -> 155 pa
 node --test orion/dev_universe/static/sessions-core.test.js \
             orion/dev_universe/static/universe-core.test.js \
             services/orion-hub/static/js/dev-sessions.test.js            -> 26 pass, 0 fail
+PYTHONPATH=. python -m pytest -q orion/dev_universe/tests (after Orion's round 1)  -> 161 passed
+cd services/orion-hub && python -m pytest -q tests/test_dev_sessions_hub_tab.py tests/test_hub_surface_nav.py tests/test_hub_panel_reachability.py -> 19 passed
+node --test (three files, after round 1)  -> 27 pass, 0 fail
+sessions_browser_smoke.cjs on 127.0.0.1:8799 after round 1 -> ok (100 rows titled; paired: 1 Resume, 9 Open)
 cd services/orion-hub && python -m pytest -q tests/test_dev_sessions_hub_tab.py   -> 10 passed
   (includes: no Hub route reaches /term, /term/ws, /pair, /sessions/token or /resume, scanned over every route;
    the route module's only upstream path is /sessions.json; LAN client gets 403)
@@ -174,6 +178,34 @@ The code review ran in a subagent, by hand, because no /code-review skill is ins
   - The map's resume line is shell-quoted.
   - Refused resumes are logged to attach.jsonl.
 
+## Orion's review (round 1) fixed
+
+- Headless runs (`claude -p`, entrypoint `sdk-cli`, mostly Orion's PR keep-up) are marked with `headless: true`, a `kind_label` and an amber badge. They are hidden by default, with a filter to show them. They get no one-click Resume: their `--disallowedTools` denies are not in the transcript, so a resume would widen their tool rights. Copy command stays, with that note. Live 06:21Z: 110 of 337 sessions are headless; none are resumable.
+- `resume_launch`, `resume_failed` and `resume_refused` all log the remote address, Origin and user agent.
+- An unpaired reader, and Hub, get headless prompts and titles cut to 80 characters (live: max 80). The README privacy section now lists all three open routes and says the pairing key now also starts agents. Issue #4199 has a comment on the wider reach.
+- With no chance floor, the overlap panel now says "No chance floor computed (...; issue #4675)" and that one shared file can be a coincidence. The README matches.
+- The cortex routing entry now has `ref: "#4685"` and `decided_by` "juniper, by merging PR #4685". **Juniper's merge of this PR is the decision for that entry.** `test_resume_never_passes_a_prompt` fails if a later patch adds a prompt to Resume.
+- Every Resume row says the session stops at logout while linger is off (read at server start). Linger is a needs-juniper ask: issue #4697.
+- Freshness cost, measured 06:11Z on athena:
+  - A warm rebuild takes 1.7 to 1.8 s. A cold rebuild into an empty cache, with a GitHub fetch, takes 25.6 s.
+  - GitHub was fetched once across 4 rebuilds. The `github.json` cache lasts one TTL, 120 s by default.
+  - Rebuilds are capped at one per 4 s (`WATCH_MIN_REBUILD_SECONDS`).
+  - The watched signature moved once in 300 s of normal use.
+- The poke hook reads stdin for at most 0.2 s, so an open stdin no longer holds it. A test runs it with a foreign, read-only HOME and an open stdin: it exits 0 in under 2 s and writes nothing.
+
+## Needs Juniper
+
+- `sudo loginctl enable-linger athena`: without it, the unit and every resumed session stop when athena's last login ends. Issue #4697.
+- Merging this PR is also the decision for the `orion/dev_universe/resume.py` entry in `config/integration/cortex_routing.yaml`.
+
+## Post-merge live checks (UNVERIFIED until deploy)
+
+1. `systemctl --user is-active orion-dev-universe` prints `active` after `orion/dev_universe/systemd/install.sh --replace`, and `ss -ltnp 'sport = :8790'` shows the unit's python.
+2. `docker exec orion-hub python -c "import httpx; r = httpx.get('http://100.92.216.81:8790/sessions.json?limit=1'); print(r.status_code, r.json()['counts'])"` prints 200 and counts (the Hub container reaches the map server).
+3. `curl -s -o /dev/null -w '%{http_code}' https://athena.tail348bbe.ts.net/api/dev-universe/sessions?limit=1` from a tailnet device prints 200. Hub's log line for that request shows the client IP Hub saw (expected `127.0.0.1`, from tailscale serve).
+4. `curl -s -o /dev/null -w '%{http_code}' http://<athena LAN IP>:8080/api/dev-universe/sessions` from a LAN device that is not on the tailnet prints 403.
+5. The Hub Sessions tab renders rows. Copy works on http Hub.
+
 ## Restart required
 
 ```bash
@@ -205,6 +237,7 @@ The SessionStart and SessionEnd hooks work as soon as `.claude/settings.json` is
   - Concern: the CORS step from the task was deliberately not done. Hub reads the map server server-side, so no CORS header is needed. Adding one would only widen who can read `/sessions.json`.
 - Issues opened:
   - issue #4675: overlap baseline is skipped (predates this branch).
+  - issue #4697: enable linger for athena (needs-juniper).
   - issue #4676: the https Hub cannot frame the http map (needs-juniper).
 - Issues closed: issue #4193 by this PR.
 

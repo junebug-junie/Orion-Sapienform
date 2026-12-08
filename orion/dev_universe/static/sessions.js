@@ -7,6 +7,7 @@
   const params = new URLSearchParams(location.search);
   const state = { rows: [], paired: false, token: null, focus: params.get('focus') || '', busy: new Set() };
   if (params.get('q')) $('q').value = params.get('q');
+  if (['show', 'only'].includes(params.get('headless'))) $('headless').value = params.get('headless');
 
   async function loadToken() {
     try {
@@ -16,7 +17,7 @@
   }
 
   function query() {
-    const p = new URLSearchParams({ q: $('q').value, source: $('source').value, live: $('live').value, limit: $('limit').value });
+    const p = new URLSearchParams({ q: $('q').value, source: $('source').value, live: $('live').value, headless: $('headless').value, limit: $('limit').value });
     if (state.focus && !$('q').value) p.set('q', state.focus);
     return '/sessions.json?' + p.toString();
   }
@@ -29,7 +30,7 @@
       state.rows = data.sessions; state.paired = data.paired;
       if (state.paired && !state.token) await loadToken();
       const c = data.counts || {};
-      $('status').textContent = c.shown + ' shown of ' + c.total + ' (' + c.claude + ' Claude, ' + c.cursor + ' Cursor, ' + c.running + ' running) · snapshot ' + S.ago(data.snapshot_built_at, Date.now()) + ' · last ' + data.window_days + ' d';
+      $('status').textContent = c.shown + ' shown of ' + c.total + ' (' + c.claude + ' Claude, ' + c.cursor + ' Cursor, ' + c.running + ' running; ' + (c.headless || 0) + ' headless runs, ' + (data.headless_filter === 'hide' ? 'hidden' : 'shown') + ') · snapshot ' + S.ago(data.snapshot_built_at, Date.now()) + ' · last ' + data.window_days + ' d';
       $('note').innerHTML = (data.paired ? '' : 'This browser is not paired, so Open and Resume are off. Pair once with <code>/pair?key=…</code> (the key is in <code>~/.orion/dev-universe/key</code>). Copy still works. ') +
         (data.live_status !== 'ok' ? '<span class="err">Live state unavailable: ' + esc(data.live_error) + '</span> ' : '') +
         'Times are in ' + esc(S.ZONE) + '. ' + esc(data.cost_note);
@@ -45,11 +46,11 @@
         .concat(r.issues.map((x) => '<a href="' + esc(S.safeUrl(x.url)) + '" target="_blank" rel="noopener">' + esc(S.ghText(x, 'issue')) + '</a>')).join('<br>');
       let btn = '';
       if (act.kind === 'open') btn = '<button data-open="' + esc(act.tmux) + '">Open</button>';
-      else if (act.kind === 'resume') btn = '<button data-resume="' + i + '"' + (state.busy.has(r.id) ? ' disabled' : '') + '>Resume</button>';
+      else if (act.kind === 'resume') btn = '<button data-resume="' + i + '"' + (state.busy.has(r.id) ? ' disabled' : '') + '>Resume</button>' + (r.resume.note ? '<br><span class="k">' + esc(r.resume.note) + '</span>' : '');
       else btn = '<span class="k">' + esc(act.why) + '</span>';
       return '<tr id="row-' + esc(r.id) + '"' + (state.focus && r.id === state.focus ? ' class="focus"' : '') + '>' +
         '<td class="title"><b>' + esc(r.title) + '</b><span class="k">' + esc(r.id.slice(0, 8)) + ' · title from ' + esc(String(r.title_source).replace('_', ' ')) + '</span></td>' +
-        '<td><span class="badge ' + esc(r.source) + '">' + esc(S.sourceName(r.source)) + '</span>' + (r.headless ? '<br><span class="k">headless run</span>' : '') + '</td>' +
+        '<td><span class="badge ' + esc(r.source) + '">' + esc(S.sourceName(r.source)) + '</span>' + (r.headless ? '<br><span class="badge headless" title="' + esc(r.kind_label || '') + '">headless · Orion run?</span>' : '') + '</td>' +
         '<td class="' + lv.cls + '">' + esc(lv.text) + (r.live.tmux ? '<br><code>' + esc(r.live.tmux) + '</code>' : '') + '</td>' +
         '<td>' + esc(S.ago(r.last_at, now)) + '<br><span class="k">' + esc(S.local(r.last_at)) + '</span></td>' +
         '<td><span class="k">' + esc(S.local(r.first_at)) + '</span></td>' +
@@ -104,7 +105,7 @@
   });
   let timer = null;
   $('q').addEventListener('input', () => { clearTimeout(timer); state.focus = ''; timer = setTimeout(load, 250); });
-  for (const id of ['source', 'live', 'limit']) $(id).addEventListener('change', load);
+  for (const id of ['source', 'live', 'headless', 'limit']) $(id).addEventListener('change', load);
   load();
   setInterval(() => { if (!document.hidden) load(); }, 5000);
 })();

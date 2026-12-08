@@ -57,9 +57,9 @@ bypass:
   orion/dev_universe/resume.py:
     rails: [claude]
     status: decided
-    reason: "The sessions table's Resume button starts 'claude --resume <id>' (or 'cursor-agent --resume <id>') inside a new cc-* tmux server, so Juniper can type into her own ended session again in the browser terminal. The code sends no prompt and reads no model output; the session is Juniper's interactive Claude Code, the same thing the shell wrapper's claude-reopen starts. Every launch is logged to ~/.orion/dev-universe/attach.jsonl. Nothing to route through cortex."
-    ref: "#4193"
-    decided_by: "session-roster build for Juniper's 2026-12-08 request (sessions table with resume); the PR reviewer reads this entry"
+    reason: "The sessions table's Resume button restarts an existing interactive session: 'claude --resume <id>' (or 'cursor-agent --resume <id>') in a new cc-* tmux server, so Juniper can type into her own ended session again in the browser terminal. Not the same class as live.py: this starts a model-calling agent, but the code passes no prompt and reads no model output; every prompt in that session is typed by Juniper in the terminal. Headless runs (claude -p) are refused. orion/dev_universe/tests/test_resume_route.py::test_resume_never_passes_a_prompt fails if a later patch adds a prompt argument, and such a patch needs a new decision here. Every launch is logged to ~/.orion/dev-universe/attach.jsonl."
+    ref: "#4685"
+    decided_by: "juniper, by merging PR #4685 (entry written by the building session; not decided until that merge)"
     decided_on: "2026-12-08"
 
   # --- unreviewed: Claude outside FCC chat

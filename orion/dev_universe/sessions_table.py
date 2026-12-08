@@ -31,6 +31,17 @@ COST_NOTE = "Claude Code's own list-price estimate. Not a bill. Never add these 
 # Cursor sessions are not in Claude Code's live list. One whose transcript changed this
 # recently may still be running in Cursor, so it is "unknown", not "ended".
 CURSOR_ACTIVE_SECONDS = 180
+# A headless run (claude -p, entrypoint sdk-cli), such as Orion's PR keep-up runs
+# (scripts/orion_review_keepup.py). Its tool denies (--disallowedTools) live on its own command
+# line, not in the transcript, so "claude --resume <id>" would restart it with wider tool rights.
+HEADLESS_LABEL = "Headless run (claude -p), for example Orion's PR keep-up"
+HEADLESS_RESUME_NOTE = ("Headless run (claude -p), for example Orion's PR keep-up. Resuming it starts a new "
+                        "interactive session without the original run's --disallowedTools denies, so there is no "
+                        "one-click Resume. Use Copy command if you mean it.")
+# Unpaired readers (and Hub, which is always unpaired) get headless prompts cut this short:
+# a scripted prompt is a long brief, not something Juniper typed.
+UNPAIRED_HEADLESS_CHARS = 80
+LINGER_OFF_NOTE = "Linger is off: a resumed session stops when athena's last login ends."
 
 
 def resume_argv(source: str, session_id: str) -> list[str]:
@@ -104,6 +115,8 @@ def resume_plan(row: dict[str, Any], *, folder_exists: Callable[[str], bool] = o
         why = "The folder this session ran in is unknown."
     elif not folder_exists(folder):
         why = f"The folder {folder} no longer exists (the worktree was probably removed)."
+    elif row.get("headless"):
+        why = HEADLESS_RESUME_NOTE
     elif row["source"] == "cursor" and not row.get("cli_resumable"):
         why = ("Made in the Cursor app, not cursor-agent, so cursor-agent cannot resume it here. "
                "Reopen it in the Cursor app.")
@@ -134,6 +147,7 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
             "model": s.get("model"),
             # sdk-cli: a scripted run (claude -p), such as a PR keep-up run. Nobody typed in it.
             "headless": s.get("entrypoint") == "sdk-cli",
+            "kind_label": HEADLESS_LABEL if s.get("entrypoint") == "sdk-cli" else None,
             "prompts": s.get("human_turns"),
             "prs": _gh_items(snapshot, "pr", s.get("prs") or []),
             "issues": _gh_items(snapshot, "issue", s.get("issues_filed") or []),
@@ -151,13 +165,16 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
 
 
 def filter_rows(rows: list[dict[str, Any]], *, q: str = "", source: str = "", live: str = "",
-                limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
+                limit: int = DEFAULT_LIMIT, headless: str = "") -> list[dict[str, Any]]:
     """q: every word must appear in the title, prompts, workstream, branch, id or PR/issue
-    numbers. source: claude or cursor. live: running (live or tmux) or ended."""
+    numbers. source: claude or cursor. live: running (live or tmux) or ended.
+    headless: "" hides headless runs (the default), "show" includes them, "only" shows only them."""
     words = [w for w in (q or "").lower().split() if w]
     out = []
     for r in rows:
         if source and r["source"] != source:
+            continue
+        if headless == "only" and not r.get("headless") or headless not in ("show", "only") and r.get("headless"):
             continue
         running = r["live"]["state"] in ("live", "tmux")
         if live == "running" and not running or live == "ended" and running:
@@ -176,13 +193,25 @@ def filter_rows(rows: list[dict[str, Any]], *, q: str = "", source: str = "", li
 
 def sessions_payload(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str, Any], *,
                      q: str = "", source: str = "", live_filter: str = "", limit: int = DEFAULT_LIMIT,
-                     paired: bool = False, folder_exists: Callable[[str], bool] = os.path.isdir) -> dict[str, Any]:
+                     paired: bool = False, folder_exists: Callable[[str], bool] = os.path.isdir,
+                     headless: str = "", linger: bool | None = None) -> dict[str, Any]:
     rows = build_rows(snapshot, live, resumed, folder_exists=folder_exists)
-    shown = filter_rows(rows, q=q, source=source, live=live_filter, limit=limit)
+    shown = filter_rows(rows, q=q, source=source, live=live_filter, limit=limit, headless=headless)
+    for r in shown:
+        if r["resume"]["available"] and linger is False:
+            r["resume"]["note"] = LINGER_OFF_NOTE
+        if r.get("headless") and not paired:
+            n = UNPAIRED_HEADLESS_CHARS
+            for k in ("first_prompt", "last_prompt", "title"):
+                v = r.get(k)
+                if isinstance(v, str) and len(v) > n:
+                    r[k] = v[: n - 1].rstrip() + "…"
+            r["prompts_clipped"] = True
     counts = {"total": len(rows), "shown": len(shown),
               "claude": sum(1 for r in rows if r["source"] == "claude"),
               "cursor": sum(1 for r in rows if r["source"] == "cursor"),
-              "running": sum(1 for r in rows if r["live"]["state"] in ("live", "tmux"))}
+              "running": sum(1 for r in rows if r["live"]["state"] in ("live", "tmux")),
+              "headless": sum(1 for r in rows if r.get("headless"))}
     return {
         "schema": "orion.dev_universe.sessions.v1",
         "snapshot_built_at": snapshot.get("built_at"),
@@ -191,6 +220,8 @@ def sessions_payload(snapshot: dict[str, Any], live: dict[str, Any], resumed: di
         "live_error": (live or {}).get("error"),
         "github_status": ((snapshot.get("sources") or {}).get("github") or {}).get("status"),
         "paired": paired,
+        "headless_filter": headless if headless in ("show", "only") else "hide",
+        "linger": linger,
         "cost_note": COST_NOTE,
         "counts": counts,
         "sessions": shown,

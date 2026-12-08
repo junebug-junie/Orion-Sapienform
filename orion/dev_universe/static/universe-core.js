@@ -118,8 +118,8 @@
   // from snapshot.overlap_baseline (files dealt out again at random between sessions).
   // A level counts as "more than chance" when at most 5% of shuffled deals reach it.
   function baselineText(b) {
-    if (!b) return 'Chance baseline: not in this snapshot (an older server built it).';
-    if (b.status !== 'ok') return 'Chance baseline skipped: ' + (b.reason || b.status) + '.';
+    if (!b) return 'No chance floor computed: not in this snapshot (an older server built it). Treat these overlaps as unchecked.';
+    if (b.status !== 'ok') return 'No chance floor computed (' + (b.reason || b.status) + '; issue #4675), so these overlaps are not checked against chance: one shared file can be a coincidence.';
     const parts = [1, 2].map((m) => {
       const x = b['shared_ge_' + m];
       if (!x) return null;

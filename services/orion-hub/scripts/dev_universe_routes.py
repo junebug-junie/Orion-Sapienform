@@ -57,6 +57,7 @@ async def dev_universe_sessions(
     q: str = Query("", max_length=200),
     source: str = Query("", pattern="^(|claude|cursor)$"),
     live: str = Query("", pattern="^(|running|ended)$"),
+    headless: str = Query("", pattern="^(|show|only)$"),
     limit: int = Query(100, ge=1, le=1000),
 ) -> JSONResponse:
     if not client_allowed(request.client.host if request.client else None):
@@ -64,7 +65,7 @@ async def dev_universe_sessions(
     base = str(getattr(settings, "HUB_DEV_UNIVERSE_URL", "") or "").strip()
     if not base:
         return JSONResponse({"error": "HUB_DEV_UNIVERSE_URL is not set"}, status_code=503)
-    params: dict[str, Any] = {"q": q, "source": source, "live": live, "limit": limit}
+    params: dict[str, Any] = {"q": q, "source": source, "live": live, "headless": headless, "limit": limit}
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False) as client:
             resp = await client.get(upstream_url(base), params=params)

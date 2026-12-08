@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import functools
+import getpass
 import hashlib
 import hmac
 import ipaddress
@@ -149,6 +150,17 @@ class FreshnessWatch:
         moved = sig != self.last
         self.last = sig
         return moved
+
+
+def read_linger(run=subprocess.run, user: str | None = None) -> bool | None:
+    """True or False from loginctl; None when it cannot be read."""
+    try:
+        out = run(["loginctl", "show-user", user or getpass.getuser(), "-p", "Linger", "--value"],
+                  capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    v = (out.stdout or "").strip().lower()
+    return True if v == "yes" else False if v == "no" else None
 
 
 def watch_folders(projects_root: Path, cursor_root: Path, project_glob: str) -> Callable[[], list[Path]]:
@@ -304,14 +316,16 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
              bridge=terminal_mod.bridge, attach_log: Callable[[dict], None] | None = None,
              resumed: Callable[[], dict] = live_mod.tmux_resumed, launcher=resume_mod.launch,
              folder_exists: Callable[[str], bool] = os.path.isdir,
-             watch: FreshnessWatch | None = None) -> web.Application:
+             watch: FreshnessWatch | None = None, linger: bool | None = None) -> web.Application:
     """allowed_origins: exact scheme://host:port values. A page on another port of the same
     host is same-site to the browser and gets the cookie, so the port must match too.
     key: the pairing key, or a callable that returns the current one (KeyFile.current).
     attach_log: called with one dict per terminal attach and detach, and per resume launch (AttachLog).
     resumed: session id -> cc-* tmux pane started with --resume (live.tmux_resumed).
     launcher: starts a resume in a new cc-* tmux server (resume.launch).
-    watch: rebuilds the snapshot soon after a session starts or ends (FreshnessWatch)."""
+    watch: rebuilds the snapshot soon after a session starts or ends (FreshnessWatch).
+    linger: the user's systemd linger setting, read once at start (read_linger); False puts a
+    "stops at logout" note on every Resume row."""
     key_of: Callable[[], str] = key if callable(key) else (lambda: key)
     allowed = {h.lower() for h in allowed_hosts}
     origins = {o.lower().rstrip("/") for o in allowed_origins}
@@ -370,9 +384,10 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
         return web.json_response({**value, "paired": paired(request), "snapshot_built_at": snapshots.built_at()},
                                  headers={"Cache-Control": "no-store"})
 
-    def _sessions(q: str, source: str, live_filter: str, limit: int, is_paired: bool) -> dict:
+    def _sessions(q: str, source: str, live_filter: str, limit: int, is_paired: bool, headless: str = "") -> dict:
         return sessions_table.sessions_payload(
             snapshots.parsed(), lives.get(), resumed(), q=q, source=source, live_filter=live_filter,
+            headless=headless, linger=linger,
             limit=limit, paired=is_paired, folder_exists=folder_exists)
 
     async def sessions_json(request):
@@ -383,7 +398,7 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
         try:
             body = await asyncio.get_running_loop().run_in_executor(
                 None, _sessions, request.query.get("q", ""), request.query.get("source", ""),
-                request.query.get("live", ""), limit, paired(request))
+                request.query.get("live", ""), limit, paired(request), request.query.get("headless", ""))
         except Exception as exc:  # report the failure, never serve a fake table
             return web.json_response({"error": str(exc)[:500]}, status=500)
         return web.json_response(body, headers={"Cache-Control": "no-store"})
@@ -436,14 +451,18 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                 return web.json_response({"error": "No such session in the map's window."}, status=404)
             if not row["resume"]["available"]:
                 log_attach({"event": "resume_refused", "at": time.time(), "session_id": sid, "source": row["source"],
-                            "why": row["resume"]["why_not"], "remote": request.remote})
+                            "headless": row.get("headless"), "why": row["resume"]["why_not"], "remote": request.remote,
+                            "origin": request.headers.get("Origin"),
+                            "user_agent": (request.headers.get("User-Agent") or "")[:200]})
                 return web.json_response({"error": row["resume"]["why_not"], "live": row["live"],
                                           "shell": row["resume"]["shell"]}, status=409)
             try:
                 out = await loop.run_in_executor(None, lambda: launcher(row["source"], sid, row["folder"]))
             except (ValueError, RuntimeError, OSError) as exc:
                 log_attach({"event": "resume_failed", "at": time.time(), "session_id": sid, "source": row["source"],
-                            "folder": row["folder"], "error": str(exc)[:300], "remote": request.remote})
+                            "folder": row["folder"], "error": str(exc)[:300], "remote": request.remote,
+                            "origin": request.headers.get("Origin"),
+                            "user_agent": (request.headers.get("User-Agent") or "")[:200]})
                 return web.json_response({"error": f"Could not start it: {exc}"}, status=500)
             log_attach({"event": "resume_launch", "at": time.time(), "session_id": sid, "source": row["source"],
                         "folder": row["folder"], "tmux": out["tmux"], "scope": out.get("scope"),
@@ -634,7 +653,7 @@ def main(argv: list[str] | None = None) -> int:
                                                                   snapshot_mod.DEFAULT_PROJECT_GLOB))
     app = make_app(snapshots=SnapshotCache(args.state_dir, args.ttl, args.days, builder=builder), lives=LiveCache(),
                    key=keys.current, allowed_hosts=hosts, allowed_origins={f"http://{h}:{args.port}" for h in hosts},
-                   attach_log=AttachLog(args.state_dir), watch=watch)
+                   attach_log=AttachLog(args.state_dir), watch=watch, linger=read_linger())
     print(f"Claude universe on http://{args.host}:{args.port}/  (pair a browser once: "
           f"http://{args.host}:{args.port}/pair?key=<contents of {args.state_dir / 'key'}>)", flush=True)
     web.run_app(app, host=args.host, port=args.port, print=None)

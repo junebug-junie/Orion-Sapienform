@@ -2200,8 +2200,11 @@ def gateway_call_verb(*, verb_name: Optional[str], step_name: Optional[str] = No
     """Name written to ``options.verb``.
 
     The gateway copies that field into ``llm_call_usage.verb`` and stores a blank as null.
-    A side call that omits it shows up as an unnamed row on whatever route it landed on.
-    The verb name wins. The step name is the fallback when a hop has no verb.
+    It also clips the name to 128 characters. The table column is ``text`` with no length
+    check, so this cut matches the gateway clip, not a database limit.
+    The verb name wins. The step name is only the fallback when a hop has no verb.
+    Plans from ``plan_loader.build_plan_for_verb`` copy the plan verb onto every step,
+    so the metacog draft is ``log_orion_metacognition``, not the step name ``draft_entry``.
     """
     verb = str(verb_name or "").strip()
     if verb:

@@ -11,7 +11,7 @@ Fixes #4163
 
 ## Outcome moved
 
-Empty `verb` on `holder='cortex-exec'` should fall toward zero on the routes in issue #4163. In the week to 2026-12-02 those were metacog 2,108, agent 1,646, quick_turn 124, and chat 52. The draft hop is often stored as `metacog_background` after the lane fix. That route gets a verb too.
+Empty `verb` on `holder='cortex-exec'` should fall toward zero after the restart, on the routes those hops actually use. In the week to 2026-12-02 the issue named metacog 2,108, agent 1,646, quick_turn 124, and chat 52. Live on 2026-12-08 the draft is `metacog_background` (it was `metacog` until 2026-12-03). That route gets `log_orion_metacognition`. The open-turn probe stays on `quick_turn`. The held-turn probe stays on `agent`. The current-turn probe stays on `chat`.
 
 ## Current architecture
 
@@ -47,7 +47,7 @@ Cortex-exec stays a zone in the routing gate. This patch does not move those cal
 - Removed: nothing
 - Renamed: nothing
 - Behavior changed: those gateway requests now include `options.verb`. The ledger column was already there.
-- Compatibility notes: extra option key. A name longer than 128 characters is cut to 128, which is the column limit.
+- Compatibility notes: extra option key. The client cuts a name at 128 characters. That matches the gateway's `_clip(verb, 128)` and the schema's `max_length`. The `llm_call_usage.verb` column is `text` with no length check. Live on 2026-12-08: 0 of 320,428 rows are longer than 128, and the longest name is 32.
 
 ## Env/config changes
 
@@ -91,7 +91,7 @@ Not run. This worktree must not deploy. The ledger changes only after cortex-exe
 
 - Finding: lane options were spread after `verb` on the ordinary step, so a later lane key named `verb` would wipe the name. The side hops never set the key at all.
   - Fix: `gateway_call_verb` is written after the lane spread. Each side hop sets `options.verb`.
-  - Evidence: the tests assert the name on routes `metacog`, `agent`, `quick_turn`, and `chat`.
+  - Evidence: the tests assert the name on routes `metacog`, `agent`, `quick_turn`, and `chat`. `test_a_lane_verb_key_does_not_cover_the_step_name` puts `verb=from_lane` in the lane dict and the request still carries the step's verb.
 
 Reviewed in this session. No second reviewer was run.
 
@@ -106,25 +106,31 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 ## Risks / concerns
 
 - Severity: low
-- Concern: the ledger check is UNVERIFIED until that restart. Old rows stay unnamed. The SQL counts a rolling week, so the empty counts fall as new calls replace them.
-- Mitigation: the SQL below. After seven days the four routes in issue #4163 should be near zero.
+- Concern: the ledger check is UNVERIFIED until that restart. A rolling week mixes old unnamed rows with new ones, so it cannot prove the fix.
+- Mitigation: the SQL below, pinned to the latest container start time. `quick_turn` should be zero within hours. That route is only the open-turn probe.
 - Severity: low
-- Concern: other worktrees have uncommitted edits in `services/orion-cortex-exec/app/executor.py` (`chat-turn-logprobs`, `kill-dead-phi-hint-fallback`, `reachable-v2-sql-comment`, `chat-kids-story-verb`). A later merge can collide on the option dict.
-- Mitigation: this patch only adds the verb key and a small helper. Re-apply the key after the lane spread if a merge drops it.
-- Issues opened: none
-- Issues closed: issue #4163, when this merges (`Fixes #4163`)
+- Concern: other worktrees have uncommitted edits in `services/orion-cortex-exec/app/executor.py`.
+- Mitigation: checked 2026-12-08. None of them write `options.verb`. `chat-turn-logprobs` adds a log after the option-forward loop. `kill-dead-phi-hint-fallback` edits `_fallback_metacog_draft` (around lines 1008–1063). `reachable-v2-sql-comment` drops a `gateway_error` argument and a stance-publish argument. `chat-kids-story-verb` adds `chat_kids_story` to verb allow-lists. `origin/main` adds town-verb routes and a `TownEventService` branch. `git merge-tree` against `origin/main` produced no conflict markers.
+- Issues opened: issue #4643 (other holders still unnamed), issue #4644 (the ledger cannot name the cortex-exec container).
+- Review, Orion round 1 on PR #4620: the acceptance SQL now includes `metacog_background` and the clean control routes, and it is pinned to the container restart. A test now puts `verb` in the lane options and checks the step name still wins. The 128-character note now names the gateway clip, not a column limit.
+- Issues closed: issue #4163, when this merges (`Fixes #4163`). That issue is the cortex-exec bucket only.
 
 ## How to check after deploy
 
+Take the latest `StartedAt` from the four cortex-exec containers (`docker inspect -f '{{.Name}} {{.State.StartedAt}}'`). Then:
+
 ```sql
-select route, count(*) from llm_call_usage
-where recorded_at > now() - interval '7 days'
+select route,
+       count(*) as n,
+       count(*) filter (where coalesce(verb, '') = '') as unnamed
+from llm_call_usage
+where recorded_at > timestamptz '<latest StartedAt>'
   and holder = 'cortex-exec'
-  and coalesce(verb, '') = ''
-group by 1;
+group by 1
+order by unnamed desc, n desc;
 ```
 
-Near zero on `metacog`, `agent`, `quick_turn`, and `chat` means the side hops are named.
+Unnamed should be zero on `metacog_background`, `quick_turn`, and `chat`. `agent` keeps named verbs; its unnamed count should fall by the held-turn probes. `quick`, `quick_embodied`, `judge`, and `quick_background` are the controls: they are already zero and must stay zero.
 
 ## PR link
 

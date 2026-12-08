@@ -19,22 +19,41 @@ Four containers run in production, distinguished by `EXEC_LANE`: `legacy` (base,
 
 ### LLM gateway usage verbs (`llm_call_usage.verb`)
 
-`orion-llm-gateway` records every bus RPC in `llm_call_usage` (`services/orion-llm-gateway/app/call_usage_emit.py`). For cortex-exec rows, `holder=cortex-exec` and `verb` comes from `ChatRequestPayload.options.verb`.
+`orion-llm-gateway` records every bus RPC in `llm_call_usage` (`services/orion-llm-gateway/app/call_usage_emit.py`). For cortex-exec rows, `holder=cortex-exec` and `verb` comes from `ChatRequestPayload.options.verb`. The gateway clips that string to 128 characters. The column itself is `text` with no length check.
 
-- Verb-step hops (`LLMGatewayService`, `MetacogDraftService`): `gateway_call_verb()` in `app/executor.py` (verb name; step name when the hop has no verb).
-- Repair-pressure probes: `repair_pressure_probe` (`app/pre_turn_appraisal.py`).
-- Current-turn signal read: `current_turn_signal_probe` (`app/current_turn_llm_signals.py`).
-- Journal page-index LLM select: `journal_pageindex` (`_journal_pageindex_select_with_llm`).
+These strings are ledger labels for one hop. They are not keys in the verb registry. `VerbRuntime.handle_request` rejects an unregistered name on the verb-request channel (`verb_not_registered`). The gateway does not ask that registry. Nothing joins `llm_call_usage.verb` to an act or a grammar record. The physiology report reads `verb` from `want_ledger`, not from this table. The reader of this column is the check below. No service groups by it yet.
 
-Post-deploy check (issue #4163) — after seven days the window should be nearly empty:
+- Verb-step hops (`LLMGatewayService`, `MetacogDraftService`): `gateway_call_verb()` in `app/executor.py`. The plan verb wins. The step name is used only when the step has no verb. Live plans copy the plan verb onto every step, so the metacog draft is `log_orion_metacognition`.
+- Repair-pressure probes: `repair_pressure_probe` (`app/pre_turn_appraisal.py`). Not a verb yaml. An open turn uses route `quick_turn`. A held turn uses route `agent`.
+- Current-turn signal read: `current_turn_signal_probe` (`app/current_turn_llm_signals.py`). Not a verb yaml. Route `chat`.
+- Journal page-index LLM select: `journal_pageindex` (`_journal_pageindex_select_with_llm`). Not a verb yaml. That call sets no route, so the gateway's default route applies. In the week to 2026-12-08 it wrote no row (zero cortex-exec rows with a null route).
+
+Naming a hop writes the ledger column. It does not decide whether a spark candidate is published. The publish gate only skips `introspect_spark`, a skip flag, or a few purpose markers (`services/orion-llm-gateway/app/llm_backend.py`, `_should_publish_spark_candidate`). Both probes already send `skip_spark_candidate_publish`. The draft and the journal pick do not. They can already publish today, with `trace_verb` `unknown`. After this change the same publish carries the hop's name. The thought-capture special case matches `chat_general` only, so these hops do not enter it.
+
+`holder` is the caller service name. All four cortex-exec containers write `cortex-exec`. `node` on these rows is null (the gateway's own node name is empty). The route is what tells the hops apart.
+
+Post-deploy check (issue #4163). A rolling week cannot prove the fix: old unnamed rows stay in that window. After the four containers restart, take the latest start time:
+
+```bash
+docker inspect -f '{{.Name}} {{.State.StartedAt}}' \
+  orion-athena-cortex-exec \
+  orion-athena-cortex-exec-chat \
+  orion-athena-cortex-exec-spark \
+  orion-athena-cortex-exec-background
+```
 
 ```sql
-select route, count(*) from llm_call_usage
-where recorded_at > now() - interval '7 days'
+select route,
+       count(*) as n,
+       count(*) filter (where coalesce(verb, '') = '') as unnamed
+from llm_call_usage
+where recorded_at > timestamptz '<latest StartedAt>'
   and holder = 'cortex-exec'
-  and coalesce(verb, '') = ''
-group by 1;
+group by 1
+order by unnamed desc, n desc;
 ```
+
+Unnamed should fall to zero on `metacog_background` (the draft), `quick_turn` (every row there is the open-turn probe), and `chat` (the current-turn probe). `quick_turn` is the fast signal: it should be zero within hours of the restart. `agent` keeps its named verbs; its unnamed count should fall by the held-turn probes. `metacog` was the draft route until 2026-12-03 and should stay quiet. These routes are already clean and must stay at zero unnamed: `quick`, `quick_embodied`, `judge`, `quick_background`.
 
 ### Pre-turn appraisal RPC (repair pressure v2)
 

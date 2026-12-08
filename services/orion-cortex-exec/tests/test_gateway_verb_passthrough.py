@@ -46,6 +46,35 @@ def test_blank_verb_on_a_metacog_step_still_names_the_step() -> None:
     assert req.options["verb"] == "draft_entry"
 
 
+def test_a_lane_verb_key_does_not_cover_the_step_name(monkeypatch) -> None:
+    """Lane metadata is spread into the options. A verb key in that dict must not win."""
+    from app import executor as executor_module
+    from app.llm_lane import resolve_llm_lane_for_step as real_lane
+
+    def _lane_with_a_verb(*, step, ctx, settings):
+        return {**real_lane(step=step, ctx=ctx, settings=settings), "verb": "from_lane"}
+
+    monkeypatch.setattr(executor_module, "resolve_llm_lane_for_step", _lane_with_a_verb)
+    step = ExecutionStep(
+        step_name="llm_harness_finalize_reflect",
+        verb_name="harness_finalize_reflect",
+        services=["LLMGatewayService"],
+        order=0,
+        prompt_template="Write the note.",
+    )
+    with patch("app.executor.LLMGatewayClient.chat", new=AsyncMock(return_value=ChatResponsePayload(content="{}"))) as chat:
+        result = asyncio.run(call_step_services(
+            bus=MagicMock(),
+            source=ServiceRef(name="cortex-exec"),
+            step=step,
+            ctx={"mode": "brain", "messages": [{"role": "user", "content": "hello"}], "raw_user_text": "hello"},
+            correlation_id=str(uuid4()),
+        ))
+    assert result.status == "success"
+    req = chat.await_args.kwargs["req"]
+    assert req.options["verb"] == "harness_finalize_reflect"
+
+
 def test_journal_pageindex_calls_name_the_verb(monkeypatch) -> None:
     captured: list = []
 

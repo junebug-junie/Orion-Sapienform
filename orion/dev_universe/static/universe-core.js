@@ -54,7 +54,7 @@
         sessionGalaxy.set(sid, g.id);
         const sess = (snap.sessions || []).find((s) => s.id === sid) || { id: sid };
         add({
-          id: 'session:' + sid, kind: 'session', galaxy: g.id, label: sess.title || sid.slice(0, 8), data: sess,
+          id: 'session:' + sid, kind: 'session', galaxy: g.id, label: sess.display_title || sess.title || sid.slice(0, 8), data: sess,
           center: c, orbit: n === 1 ? null : { radius: 3.5, angle0: (2 * Math.PI * i) / n, incl: 0, speed: 0.05 },
         });
         if (i > 0) edges.push({ a: 'session:' + g.sessions[i - 1], b: 'session:' + sid, kind: 'lineage' });

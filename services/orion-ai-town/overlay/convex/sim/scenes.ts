@@ -20,6 +20,7 @@ import {
   validateLiveResults,
   validateScene,
 } from './core';
+import { openPredictionRow, scoreSubmittedPrediction } from './predict';
 import { defaultWorldId, ensureState, loadState, saveState } from './store';
 
 async function sceneRow(ctx: { db: any }, worldId: any, conversationId: string) {
@@ -123,6 +124,24 @@ export const begin = internalMutation({
       posted: 0,
       live: !!args.live,
       error: intent.remappedToBreeze ? 'remapped: empty legal -> breeze' : null,
+    });
+    // Open a forecast keyed to this conversation id so commitScene can score it.
+    // Same targetId join as quest forecasts (event id) — closes the dead lane.
+    const legalIds = legal.map((r: { id: string }) => r.id);
+    await openPredictionRow(ctx, {
+      worldId,
+      targetId: args.conversationId,
+      request: {
+        kind: 'scene',
+        purpose: choice.purpose,
+        legal: legalIds,
+        legal_meanings: Object.fromEntries(
+          legal.map((r: { id: string; title: string }) => [r.id, r.title]),
+        ),
+        participants: args.participants,
+        // 15 min: NPC writer + live chats can outlast the quest's 3 min window.
+        deadline: Date.now() + 900_000,
+      },
     });
     return await ctx.db.get(id);
   },
@@ -270,6 +289,43 @@ async function commitScene(ctx: any, worldId: any, row: any) {
       posted: scene.lines.length,
       error: keepPicker,
     });
+    const resolvedPayload = {
+      id: `${worldId}:${row.conversationId}`,
+      world_id: worldId,
+      scene_id: row.conversationId,
+      participants: row.participants,
+      purpose: row.purpose,
+      legal_results: legal,
+      chosen_results: scene.results,
+      effects_applied: scene.results.flatMap(
+        (id: string) => legal.find((r) => r.id === id)?.effects ?? [],
+      ),
+      seed: state.rng,
+      status: 'resolved' as const,
+      transcript: scene.lines,
+    };
+    await ctx.db.insert('simOutbox', {
+      worldId,
+      eventId: row.conversationId,
+      kind: 'town.sim.scene.resolved.v1',
+      payload: resolvedPayload,
+      acknowledged: false,
+    });
+    // Score a submitted forecast for this scene if one exists (shared helper —
+    // mutations cannot ctx.runMutation another mutation).
+    const pred = await ctx.db
+      .query('simPredictions')
+      .withIndex('target', (q: any) => q.eq('worldId', worldId).eq('targetId', row.conversationId))
+      .unique();
+    if (pred?.status === 'submitted') {
+      await scoreSubmittedPrediction(ctx, {
+        worldId,
+        targetId: row.conversationId,
+        chosen: scene.results,
+        // N=3 resample generation is not wired yet; brier_resample stays null.
+        samples: [],
+      });
+    }
     return { status: 'resolved', version: next.version };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);

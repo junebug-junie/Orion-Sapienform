@@ -101,6 +101,7 @@ class EmbodimentWorker:
     def __init__(self) -> None:
         self._settings = get_settings()
         self._stop = asyncio.Event()
+        self._town_sim_bridge = None
         self._bus = OrionBusAsync(
             self._settings.bus_url, enabled=self._settings.bus_enabled, codec=OrionCodec()
         )
@@ -365,6 +366,11 @@ class EmbodimentWorker:
 
     # --- async plumbing -----------------------------------------------------
     async def start(self) -> None:
+
+        if self._settings.town_sim_enabled:
+            from orion.embodiment.town_sim_bridge import TownSimBridge
+            self._town_sim_bridge = TownSimBridge(self)
+            self._town_sim_bridge.start()
         if not self._settings.enabled:
             logger.info("embodiment_worker_disabled ORION_EMBODIMENT_ENABLED=false")
             return
@@ -377,6 +383,10 @@ class EmbodimentWorker:
             asyncio.create_task(self._perception_loop(), name="embodiment-perception")
 
     async def stop(self) -> None:
+
+        if self._town_sim_bridge is not None:
+            await self._town_sim_bridge.stop()
+            self._town_sim_bridge = None
         self._stop.set()
         await self._town_self_start.stop()
         await self._rpc_health_publisher.stop()

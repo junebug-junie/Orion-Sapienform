@@ -11,6 +11,7 @@ from orion.cognition.cortex_payload_extract import (
     gateway_chat_fields_from_cortex_payload,
 )
 from orion.core.bus.async_service import OrionBusAsync
+from orion.gpu_pool.shed_backoff import gateway_error_reason
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.llm.routes import METACOG_LLM_ROUTES
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
@@ -69,6 +70,11 @@ def _session_window_baseline(prior_turns: list[dict], *, n: int) -> tuple[str, s
 
 _CLASSIFY_ROUTES = frozenset({"metacog", "metacog_background", "quick"})
 _CLASSIFY_VERB = "memory_turn_classify"
+# The gateway stops at MEMORY_CLASSIFY_TIMEOUT_SEC. The caller waits this much
+# longer for the reply, because it now crosses two bus hops (orch, exec). With
+# equal clocks a model answer finished at 7.9 s can arrive after the caller
+# gave up at 8 s and be counted as a timeout.
+CORTEX_HOP_MARGIN_SEC = 2.0
 
 
 def _resolve_classify_route(settings) -> str:
@@ -170,7 +176,7 @@ async def _llm_classify(
         settings.CHANNEL_CORTEX_REQUEST,
         env,
         reply_channel=reply_channel,
-        timeout_sec=float(settings.MEMORY_CLASSIFY_TIMEOUT_SEC),
+        timeout_sec=float(settings.MEMORY_CLASSIFY_TIMEOUT_SEC) + CORTEX_HOP_MARGIN_SEC,
     )
     decoded = bus.codec.decode(msg.get("data"))
     if not decoded.ok:
@@ -181,6 +187,13 @@ async def _llm_classify(
     if not isinstance(result_payload, dict):
         raise RuntimeError("classify cortex reply was not an object")
     fields = gateway_chat_fields_from_cortex_payload(result_payload)
+    if not fields["content"]:
+        # A GPU pool refusal (shed, deadline) is not the model failing to
+        # answer. Name it so the log reads pool_refused:<reason>, not
+        # classify_missing_novelty_score.
+        refused = gateway_error_reason({"raw": fields["raw"]})
+        if refused:
+            raise RuntimeError(f"pool_refused:{refused}")
     if not fields["content"] and not fields["raw"]:
         detail = cortex_exec_failure_detail(result_payload)
         if detail:

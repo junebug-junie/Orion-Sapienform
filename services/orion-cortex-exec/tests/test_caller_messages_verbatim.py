@@ -6,11 +6,13 @@ classify logprobs and topic-foundry JSON. caller_messages_verbatim skips both.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from app.executor import (
+    VERBATIM_ONLY_VERBS,
     _CALLER_GATEWAY_OPTION_KEYS,
     _gateway_read_timeout_sec,
     _resolve_llm_chat_max_tokens,
@@ -201,3 +203,112 @@ def test_foundry_shaped_options_keep_temperature_json_and_token_cap() -> None:
     assert sent.options["gateway_read_timeout_sec"] == 60.0
     assert sent.options["llm_lane"] == "background"
     assert sent.messages[0].content == "SYSTEM_PROMPT_KEEP"
+
+
+def _run_hop(step, ctx, reply):
+    with patch(
+        "app.executor.LLMGatewayClient.chat",
+        new=AsyncMock(return_value=reply),
+    ) as llm_chat:
+        result = asyncio.run(
+            call_step_services(
+                bus=AsyncMock(),
+                source=ServiceRef(name="test", node="test", version="1.0"),
+                step=step,
+                ctx=ctx,
+                correlation_id=str(uuid4()),
+            )
+        )
+    return result, llm_chat
+
+
+def test_verbatim_only_verb_without_the_flag_never_reaches_the_gateway() -> None:
+    """Orion round 2, Q4: a lost flag must fail the hop, not send the stub prompt."""
+    for verb in sorted(VERBATIM_ONLY_VERBS):
+        step = ExecutionStep(
+            step_name=f"llm_{verb}",
+            verb_name=verb,
+            services=["LLMGatewayService"],
+            order=0,
+            prompt_template="STUB PROMPT WITH NO TURN",
+        )
+        ctx = {
+            "mode": "brain",
+            "verb": verb,
+            "messages": [{"role": "user", "content": "USER_PROMPT_KEEP"}],
+            "options": {"llm_route": "quick_background", "return_logprobs": True},
+        }
+        result, llm_chat = _run_hop(step, ctx, ChatResponsePayload(content="NOVEL: NO"))
+        assert result.status == "fail", verb
+        assert "verbatim_flag_missing" in str(result.error or result.logs), verb
+        llm_chat.assert_not_awaited()
+
+
+def test_verbatim_only_verbs_are_exactly_the_stub_templates() -> None:
+    """Every stub .j2 is guarded, and every guarded verb has a stub .j2."""
+    import yaml
+
+    root = Path(__file__).resolve().parents[3] / "orion" / "cognition"
+    stubs = set()
+    for verb_file in (root / "verbs").glob("*.yaml"):
+        data = yaml.safe_load(verb_file.read_text()) or {}
+        template = data.get("prompt_template")
+        if not template:
+            continue
+        path = root / "prompts" / template
+        if path.exists() and "Unused when options.caller_messages_verbatim" in path.read_text():
+            stubs.add(data.get("name"))
+    assert stubs == set(VERBATIM_ONLY_VERBS)
+
+
+def test_shed_refusal_survives_exec_and_the_orch_result_shape() -> None:
+    """Orion round 2, Q3: the real exec failure path, wrapped the way orch replies.
+
+    The gateway answers a shed refusal with empty content and raw.error. Exec
+    fails the step but keeps that block on steps[].result.LLMGatewayService.
+    The foundry adapter must still find shed:cabinet_hot there.
+    """
+    from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+    from orion.core.bus.bus_schemas import ChatResultPayload
+    from orion.gpu_pool.shed_backoff import gateway_shed_refusal
+    from orion.schemas.cortex.contracts import CortexClientResult
+
+    step = ExecutionStep(
+        step_name="llm_topic_foundry_extract",
+        verb_name="topic_foundry_extract",
+        services=["LLMGatewayService"],
+        order=0,
+        prompt_template="unused",
+    )
+    ctx = {
+        "mode": "brain",
+        "verb": "topic_foundry_extract",
+        "messages": [
+            {"role": "system", "content": "SYSTEM_PROMPT_KEEP"},
+            {"role": "user", "content": "USER_PROMPT_KEEP"},
+        ],
+        "options": {"caller_messages_verbatim": True, "llm_route": "quick_background", "return_json": True},
+    }
+    refusal = ChatResponsePayload(
+        content="",
+        raw={
+            "error": "gpu_pool_unavailable",
+            "details": {"reason": "shed:cabinet_hot", "retry_after_sec": 45.0},
+        },
+    )
+    step_result, _ = _run_hop(step, ctx, refusal)
+    assert step_result.status == "fail"
+
+    reply = CortexClientResult(
+        ok=False,
+        mode="brain",
+        verb="topic_foundry_extract",
+        status="fail",
+        final_text=None,
+        steps=[step_result],
+        error={"message": step_result.error},
+    ).model_dump(mode="json")
+    fields = gateway_chat_fields_from_cortex_payload(reply)
+    assert fields["content"] == ""
+    shed = gateway_shed_refusal(ChatResultPayload(content=None, raw=fields["raw"]))
+    assert shed == ("shed:cabinet_hot", 45.0)

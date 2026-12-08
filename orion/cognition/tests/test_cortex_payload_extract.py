@@ -90,3 +90,16 @@ def test_gateway_fields_fall_back_to_final_text_when_the_step_has_no_content() -
     )
     assert fields["content"] == '{"a": 1}'
     assert fields["raw"] == {}
+
+
+def test_json_reply_about_timeouts_is_kept_and_error_strings_are_dropped() -> None:
+    """Orion round 2, Q5: topic labels from chats about GPU errors are answers."""
+    from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+
+    def wrap(text):
+        return {"steps": [{"result": {"LLMGatewayService": {"content": text, "raw": {"choices": []}}}}]}
+
+    label = '{"label": "read timeout and connection refused on the GPU pool", "keywords": ["error:"]}'
+    assert gateway_chat_fields_from_cortex_payload(wrap(label))["content"] == label
+    assert gateway_chat_fields_from_cortex_payload(wrap("[Error: llamacpp timed out after waiting]"))["content"] == ""
+    assert gateway_chat_fields_from_cortex_payload(wrap("Error: read timeout"))["content"] == ""

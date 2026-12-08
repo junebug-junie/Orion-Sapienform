@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -306,6 +307,26 @@ def cortex_exec_failure_detail(result: dict[str, Any]) -> str | None:
     return None
 
 
+def _is_json_document(text: str) -> bool:
+    """True when the text parses as a JSON object or array.
+
+    A JSON reply is an answer, even when a topic label inside it says
+    "read timeout" or "connection refused". Plumbing error strings such as
+    "[Error: llamacpp timed out]" do not parse, so they still fail the check.
+    """
+    stripped = str(text or "").strip()
+    if not stripped or stripped[0] not in "{[":
+        return False
+    try:
+        return isinstance(json.loads(stripped), (dict, list))
+    except (ValueError, TypeError):
+        return False
+
+
+def _error_shaped(text: str) -> bool:
+    return looks_like_error_text(text) and not _is_json_document(text)
+
+
 def gateway_chat_fields_from_cortex_payload(raw: dict[str, Any]) -> dict[str, Any]:
     """The gateway chat block inside a CortexClientResult dict.
 
@@ -332,7 +353,7 @@ def gateway_chat_fields_from_cortex_payload(raw: dict[str, Any]) -> dict[str, An
             piece = block.get("content")
             if not isinstance(piece, str) or not piece:
                 piece = block.get("text") if isinstance(block.get("text"), str) else ""
-            if looks_like_error_text(piece):
+            if _error_shaped(piece):
                 piece = ""
             content = piece or ""
             block_raw = block.get("raw")
@@ -342,7 +363,7 @@ def gateway_chat_fields_from_cortex_payload(raw: dict[str, Any]) -> dict[str, An
         # A failed exec result and an error-shaped final_text are not a topic
         # or a classify answer. A real answer that only landed on final_text
         # (empty gateway content, no error) still falls through.
-        if looks_like_error_text(final) or gateway_raw or cortex_exec_failure_detail(raw):
+        if _error_shaped(final) or gateway_raw or cortex_exec_failure_detail(raw):
             content = ""
         else:
             content = final

@@ -1825,6 +1825,20 @@ def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
     return options.get(key)
 
 
+# Verbs whose prompt template is a stub: the caller's own messages are the only
+# real prompt. Without caller_messages_verbatim the hop would send the stub (no
+# turn, no topic text) to the GPU and the caller would score or store it as an
+# answer. Each verb here has a .j2 that starts with the "Unused when
+# options.caller_messages_verbatim" comment; a test keeps the two lists equal.
+VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract"})
+
+
+def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> None:
+    """Fail the hop before any gateway call when a verbatim-only verb lost its flag."""
+    if str(verb_name or "") in VERBATIM_ONLY_VERBS and not _caller_messages_verbatim(ctx):
+        raise ValueError(f"verbatim_flag_missing:{verb_name}")
+
+
 def _caller_messages_verbatim(ctx: Dict[str, Any]) -> bool:
     """Caller already built the model messages. Do not wrap them in the verb template.
 
@@ -4396,6 +4410,7 @@ async def call_step_services(
                         bool(memory_digest),
                         len(memory_digest),
                     )
+                require_caller_messages_verbatim(step.verb_name, ctx)
                 if _caller_messages_verbatim(ctx):
                     messages_payload = _verbatim_caller_messages(ctx.get("messages"))
                 else:

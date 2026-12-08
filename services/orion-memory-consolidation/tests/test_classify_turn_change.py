@@ -202,6 +202,10 @@ async def test_classify_turn_rpc_uses_metacog_background_route_and_disables_thin
 
     patch = await classify_mod.classify_turn(bus, turn=turn, prior_turns=prior, settings=app_settings)
     assert captured["channel"] == app_settings.CHANNEL_CORTEX_REQUEST
+    # Gateway stops at the classify timeout; the caller waits two bus hops longer.
+    assert captured["kwargs"]["timeout_sec"] == pytest.approx(
+        float(app_settings.MEMORY_CLASSIFY_TIMEOUT_SEC) + classify_mod.CORTEX_HOP_MARGIN_SEC
+    )
     _assert_classify_request(
         captured["env"],
         "metacog_background",
@@ -756,3 +760,41 @@ async def test_worker_append_turn_when_substrate_publish_fails(monkeypatch):
     )
 
     window_store.append_turn.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_pool_refusal_is_named_not_read_as_a_model_miss():
+    """Orion round 2, Q6: a shed or deadline refusal reads pool_refused:<reason>."""
+    bus = AsyncMock()
+
+    async def _rpc_request(channel, env, **kwargs):
+        return {"data": b"x"}
+
+    bus.rpc_request = _rpc_request
+    refusal = {
+        "ok": False,
+        "status": "fail",
+        "steps": [
+            {
+                "status": "fail",
+                "result": {
+                    "LLMGatewayService": {
+                        "content": "",
+                        "raw": {"error": "gpu_pool_unavailable", "details": {"reason": "shed:cabinet_hot"}},
+                    },
+                    "error": {"message": "gpu_pool_unavailable:shed:cabinet_hot"},
+                },
+            }
+        ],
+        "error": {"message": "gpu_pool_unavailable:shed:cabinet_hot"},
+    }
+
+    class _R:
+        ok = True
+        envelope = type("E", (), {"payload": refusal})()
+
+    bus.codec.decode = Mock(return_value=_R())
+    from app.settings import settings as app_settings
+
+    with pytest.raises(RuntimeError, match="pool_refused:shed:cabinet_hot"):
+        await classify_mod._llm_classify(bus, prompt="p", settings=app_settings, llm_route="metacog_background")

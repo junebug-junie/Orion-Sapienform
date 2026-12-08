@@ -57,6 +57,34 @@ def test_a_clause_that_does_not_parse_places_no_bet(field, value, why):
     assert not d.placed and d.reason.startswith("unparsed") and why in d.reason, d.reason
 
 
+@pytest.mark.parametrize("sql", [
+    # review of this branch: an E'' escape hid a semicolon chain from the literal stripper
+    "SELECT E'\\'';COMMIT;DROP TABLE x;SELECT E'\\''",
+    "SELECT E'\\'' ; RESET ROLE ; SELECT count(*) FROM curiosity_run_outcomes WHERE E'\\'' = ''",
+    "SELECT U&'\\0041'",
+    "SELECT 'a\\b'",
+    # a quoted identifier is still a call
+    'SELECT "set_config"(\'role\', \'none\', true)',
+    "SELECT pg_catalog.set_config('role', 'none', true)",
+    # functions that run SQL given as text
+    "SELECT count(*) FROM ts_stat('SELECT x FROM curiosity_finding_bet')",
+    "SELECT length(query_to_xml('SELECT 1', true, true, '')::text)",
+    "SELECT length(schema_to_xml('public', true, true, '')::text)",
+    "SELECT pg_advisory_lock(1)",
+])
+def test_review_bypasses_are_refused(sql):
+    with pytest.raises(ValueError):
+        fb.check_observable(sql)
+
+
+def test_the_grader_runs_one_wrapped_statement():
+    assert fb.wrapped("WITH a AS (SELECT 1 AS v) SELECT v FROM a") == (
+        "SELECT * FROM (WITH a AS (SELECT 1 AS v) SELECT v FROM a) AS observable LIMIT 2")
+    plan = [{"Plan": {"Plans": [{"Node Type": "Function Scan", "Function Name": "ts_stat"},
+                                {"Node Type": "Function Scan", "Function Name": "generate_series"}]}}]
+    assert fb.plan_functions(plan) == ["ts_stat"]
+
+
 def test_a_write_word_inside_a_string_literal_is_not_a_write():
     assert fb.check_observable("SELECT count(*) FROM x WHERE note = 'insert into y'") \
         == "SELECT count(*) FROM x WHERE note = 'insert into y'"

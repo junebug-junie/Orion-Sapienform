@@ -485,7 +485,7 @@ SELECT s.bet_id, s.correlation_id, s.faculty, s.status, s.void_reason, s.stated_
   CASE WHEN b.expected_op = 'between' THEN 'between ' || b.expected_a || ' and ' || b.expected_b
        WHEN b.expected_op IS NOT NULL THEN b.expected_op || ' ' || b.expected_a END AS expected_text
 FROM prediction_turn_self_bet s
-LEFT JOIN curiosity_finding_bet b ON 'finding:' || b.run_id = s.correlation_id
+LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9)   -- 'finding:<run_id>', key lookup
 WHERE s.faculty = 'curiosity.finding' AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
 """, optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
 )

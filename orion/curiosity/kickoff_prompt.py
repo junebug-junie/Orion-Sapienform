@@ -1347,8 +1347,9 @@ def _finding_bet_section(*, run_id: str) -> list[str]:
         "role Orion reads with, with a short timeout. No model grades it. Use single quotes "
         "inside the query; no semicolons, no comments, no writes. The bet is VOID when the "
         "query reads a table that the curiosity lane, the project or intention lane, the act "
-        "ledger, or the bet tables write: you may not grade your own homework. It is also "
-        "void when the query errors or does not return exactly one number. A clause that "
+        "ledger, the bet tables, or your own turn records write: you may not grade your own "
+        "homework. Read only tables Orion's read role can see: a permission error voids the "
+        "bet too, as does any other error or anything but exactly one number. A clause that "
         "does not parse places no bet.",
         "",
         "Why it matters. A right bet at the chance you stated wakes nothing. A confident bet "

@@ -17,6 +17,10 @@ def test_a_settled_finding_bet_adapts_as_its_own_faculty():
     assert bet.stated == 0.95 and bet.settled_by == "world"
 
 
+def test_a_grader_that_could_not_read_is_not_orions_miss():
+    assert adapters.turn_self_bet(settle_row(BET, NOW, void_reason="expired_unread")) is None
+
+
 def test_finding_bets_never_count_as_a_unified_turn():
     sql = dict((name, q) for name, q, _ in collect.SOURCES)["prediction_turn_run"]
     assert "faculty <> 'curiosity.finding'" in sql

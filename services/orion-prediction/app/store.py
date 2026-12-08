@@ -118,6 +118,7 @@ class PostgresStore:
         from psycopg.rows import dict_row
         from psycopg_pool import ConnectionPool
 
+        self._conninfo = conninfo   # finding bets open their own short-lived connection (read_observable)
         self.pool = ConnectionPool(conninfo=conninfo, min_size=1, max_size=3, open=True,
                                    kwargs={"row_factory": dict_row, "autocommit": True,
                                            "application_name": "orion-prediction"})
@@ -817,15 +818,30 @@ class PostgresStore:
             "ORDER BY b.deadline LIMIT %s", (now, limit))
 
     def read_observable(self, sql: str, timeout_ms: int, refuse) -> tuple[list | None, str | None]:
-        """Run one finding bet's observable as Orion's read role, inside READ ONLY and rolled back.
+        """Run one finding bet's observable as Orion's read role, inside READ ONLY, always rolled back.
 
-        (rows, None), or (None, reason) when ``refuse(plan)`` names a reason from the EXPLAIN plan (the query is
-        then never executed). Raises app.finding_bets.ReadRoleUnavailable when the role cannot be taken (the bet
-        waits), any other error as itself (the bet is void). ``sql`` is already checked
-        (orion.curiosity.finding_bet.check_observable): one SELECT, no semicolon, no write words."""
-        from app.finding_bets import ReadRoleUnavailable
+        Its own connection, never the pool's, closed after the bet: nothing a query sets on its session can outlive
+        it. ``sql`` is already checked (orion.curiosity.finding_bet.check_observable) and runs only in the wrapped
+        form (finding_bet.wrapped: a subquery with LIMIT 2), sent as a prepared statement, so a second statement is
+        refused by the server twice over. The EXPLAIN plan goes to ``refuse(plan)`` first; a reason stops the run.
 
-        with self.pool.connection() as conn:
+        (rows, None) or (None, reason). Raises app.finding_bets.ReadUnavailable when the grader cannot read at all
+        (the role cannot be taken, the connection fails): the bet waits. Any other error is the query's own (the
+        bet is void). Boundary today: the login is the service's own; the session drops to orion_readonly with SET
+        LOCAL ROLE. A dedicated orion_readonly login is the follow-up (PR report, Risks)."""
+        import psycopg
+        from psycopg.rows import dict_row
+
+        from app.finding_bets import ReadUnavailable
+        from orion.curiosity.finding_bet import wrapped
+
+        query = wrapped(sql)
+        try:
+            conn = psycopg.connect(self._conninfo, autocommit=True, row_factory=dict_row, connect_timeout=10,
+                                   application_name="orion-prediction-finding-bet")
+        except Exception as exc:  # noqa: BLE001
+            raise ReadUnavailable(f"connect: {type(exc).__name__}: {exc}"[:200]) from exc
+        try:
             with conn.transaction(force_rollback=True):
                 conn.execute("SET TRANSACTION READ ONLY")
                 conn.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
@@ -833,13 +849,19 @@ class PostgresStore:
                     with conn.transaction():   # a savepoint: a refused SET ROLE must not poison the outer block
                         conn.execute("SET LOCAL ROLE orion_readonly")
                 except Exception as exc:  # noqa: BLE001
-                    raise ReadRoleUnavailable(f"{type(exc).__name__}: {exc}"[:200]) from exc
-                plan_row = conn.execute("EXPLAIN (FORMAT JSON) " + sql).fetchone()
+                    raise ReadUnavailable(f"role: {type(exc).__name__}: {exc}"[:200]) from exc
+                plan_row = conn.execute("EXPLAIN (FORMAT JSON) " + query, prepare=True).fetchone()
                 plan = next(iter(plan_row.values())) if isinstance(plan_row, dict) else plan_row
                 reason = refuse(plan)
                 if reason:
                     return None, reason
-                return list(conn.execute(sql).fetchmany(2)), None
+                return list(conn.execute(query, prepare=True).fetchall()), None
+        except psycopg.errors.QueryCanceled:
+            raise   # the statement timeout: the query's own outcome, so the bet is void
+        except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+            raise ReadUnavailable(f"{type(exc).__name__}: {exc}"[:200]) from exc
+        finally:
+            conn.close()
 
     def turn_self_bets(self, since: datetime, limit: int = 20000) -> list[dict]:
         return self._all(f"SELECT {', '.join(TURN_SELF_BET_COLS)} FROM prediction_turn_self_bet "

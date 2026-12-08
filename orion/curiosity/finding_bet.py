@@ -44,6 +44,9 @@ MAX_SQL_CHARS = 2000
 STATEMENT_TIMEOUT_MS = 10_000        # the grader's statement_timeout for one observable
 # A placed bet whose read never succeeds (no read role, database down) settles void this long after its deadline.
 EXPIRY_AFTER_DEADLINE = timedelta(days=7)
+# Its void reason. Not 'expired_unsettled' (the turn bets' word, which the self-monitor grades as a miss): a grader
+# that could not read is not Orion being wrong, so the self-monitor drops this reason.
+VOID_EXPIRED_UNREAD = "expired_unread"
 CAP_TEXT = 300
 
 STATUS_PLACED = "placed"
@@ -70,8 +73,11 @@ INTENTION_LANE_TABLES = frozenset({
     # Prime's intentions and concerns are acts on the act ledger (intention_close reads grammar_acts)
     "grammar_acts", "substrate_action_outcomes",
 })
-# The bet's own record and the rows it becomes: a bet on its own grading is self-reference.
-SELF_REFERENCE_TABLES = frozenset({"prediction_turn_self_bet", "temporal_self_event", "experience_use"})
+# The bet's own record and the rows it becomes, and Orion's own turn records: a bet on them is self-reference.
+# Known gap: chat_history_log holds Juniper's messages (the world) AND Orion's replies in the same rows, so it is
+# not denied; a bet on Orion's own reply count there is not caught (PR report, Risks).
+SELF_REFERENCE_TABLES = frozenset({"prediction_turn_self_bet", "temporal_self_event", "experience_use",
+                                   "thought_decision", "harness_turn_trace"})
 SELF_GRADING_TABLES = CURIOSITY_LANE_TABLES | INTENTION_LANE_TABLES | SELF_REFERENCE_TABLES
 
 # --- the observable ---------------------------------------------------------------------------------------
@@ -83,9 +89,16 @@ _WRITE_WORDS = re.compile(
     r"analyze|cluster|reindex|refresh|comment|set|reset|notify|listen|unlisten|execute|prepare|deallocate|"
     r"discard|checkpoint|load|import|security|into|begin|commit|rollback|savepoint|release)\b",
     re.IGNORECASE)
-_SIDE_EFFECT_CALLS = re.compile(
-    r"\b(pg_\w+|set_config|dblink\w*|lo_\w+|nextval|setval|currval|txid_\w+|query_to_xml\w*|"
-    r"table_to_xml\w*|cursor_to_xml\w*|current_setting)\s*\(", re.IGNORECASE)
+# Calls that change the session or role, write, or run SQL handed to them as text (whose tables neither the word
+# check nor the EXPLAIN plan can see: ts_stat('SELECT ... FROM curiosity_finding_bet') shows only a Function Scan).
+_DENY_FUNCTIONS = (r"pg_\w+|set_config|current_setting|dblink\w*|lo_\w+|nextval|setval|currval|txid_\w+|"
+                   r"ts_stat|ts_rewrite|\w*_to_xml\w*|xmlparse|\w*_to_xmlschema|json_populate\w*|"
+                   r"jsonb_populate\w*|binary_upgrade\w*")
+_SIDE_EFFECT_CALLS = re.compile(rf"\b({_DENY_FUNCTIONS})\s*\(", re.IGNORECASE)
+_DENY_FUNCTION_NAME = re.compile(rf"^(?:\w+\.)?({_DENY_FUNCTIONS})$", re.IGNORECASE)
+# Postgres escape strings (E'\''), Unicode escapes (U&'...') and any backslash: the literal stripper below reads
+# standard strings only, so anything that changes how a quote is read is refused before it can hide code.
+_ESCAPE_PREFIX = re.compile(r"(?<![A-Za-z0-9_$])(e|u&)'", re.IGNORECASE)
 _STRING = re.compile(r"'(?:[^']|'')*'")
 _QUOTED_IDENT = re.compile(r'"(?:[^"]|"")*"')
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -111,6 +124,8 @@ def check_observable(sql: Any) -> str:
         raise ValueError(f"observable longer than {MAX_SQL_CHARS} characters")
     if "--" in q or "/*" in q:
         raise ValueError("no comments in the observable")
+    if "\\" in q or _ESCAPE_PREFIX.search(q):
+        raise ValueError("no backslashes or E'' / U&'' strings in the observable")
     bare = _strip_literals(q)
     if "'" in bare.replace("''", ""):
         raise ValueError("unbalanced string literal")
@@ -124,7 +139,8 @@ def check_observable(sql: Any) -> str:
     found = _WRITE_WORDS.search(words)
     if found:
         raise ValueError(f"read only: '{found.group(1).lower()}' is not allowed in the observable")
-    found = _SIDE_EFFECT_CALLS.search(words.replace('"', ""))
+    # Quoted identifiers keep their text here ("set_config"( is still a call to set_config).
+    found = _SIDE_EFFECT_CALLS.search(bare.replace('"', ""))
     if found:
         raise ValueError(f"{found.group(1).lower()}() is not allowed in the observable")
     return q
@@ -136,6 +152,32 @@ def lexical_tables(sql: str) -> set[str]:
     bare = _strip_literals(sql)
     names = {m.group(0).lower() for m in _IDENT.finditer(bare.replace('"', " "))}
     return names & SELF_GRADING_TABLES
+
+
+def wrapped(sql: str) -> str:
+    """The form the grader runs: a subquery capped at two rows. A second statement inside it is a syntax error, and
+    Postgres parses the whole string before running any of it, so a chain never runs; LIMIT 2 is enough to tell
+    one row from many without pulling a huge result."""
+    return f"SELECT * FROM ({sql}) AS observable LIMIT 2"
+
+
+def plan_functions(plan: Any) -> list[str]:
+    """Denied functions a plan scans ("Function Name" of a Function Scan), sorted."""
+    out: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            name = node.get("Function Name")
+            if isinstance(name, str) and _DENY_FUNCTION_NAME.match(name):
+                out.add(name.lower())
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(plan)
+    return sorted(out)
 
 
 def plan_relations(plan: Any) -> set[str]:

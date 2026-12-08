@@ -12,8 +12,8 @@ clause in curiosity_finding_bet. This module grades each placed bet once its dea
    (query_error, no_row, more_than_one_row, not_one_column, null_value, non_numeric).
 
 One prediction_turn_self_bet row per bet (bet_id 'curiosity.finding:<run_id>'), written insert-only like the
-turn self-bets, in the same settle loop. When the read role is missing the bet waits; EXPIRY_AFTER_DEADLINE after
-its deadline it settles void ``expired_unsettled``.
+turn self-bets, in the same settle loop. When the grader cannot read at all (role missing, connection
+down) the bet waits; EXPIRY_AFTER_DEADLINE after its deadline it settles void ``expired_unread``.
 
 The settled row becomes one temporal_self_event of kind finding_bet in the chronicle (orion/temporal_self/
 sources.py), with surprise_nats = outcome_surprisal(stated_p, hit), which hunger reads as an outcome surprisal.
@@ -32,8 +32,12 @@ logger = logging.getLogger("orion-prediction.finding_bets")
 PENDING_LIMIT = 50
 
 
-class ReadRoleUnavailable(RuntimeError):
-    """The grader could not take the read-only role. Not the bet's fault: it waits, it is never voided for this."""
+class ReadUnavailable(RuntimeError):
+    """The grader could not read at all: the read-only role could not be taken, or the database connection failed
+    or timed out at the pool. Not the bet's fault: it waits, and is never voided for this until it expires."""
+
+
+ReadRoleUnavailable = ReadUnavailable   # the first name, kept for callers and tests
 
 
 def _err(exc: BaseException) -> str:
@@ -55,17 +59,21 @@ def grade_one(store, bet: dict, now: datetime) -> dict | None:
 
     def refuse(plan) -> str | None:
         hit = fb.self_graded_tables(sql, plan)
-        return "self_graded:" + ",".join(hit) if hit else None
+        if hit:
+            return "self_graded:" + ",".join(hit)
+        fns = fb.plan_functions(plan)
+        return "refused: plan calls " + ",".join(fns) if fns else None
 
     try:
         rows, refused = store.read_observable(sql, fb.STATEMENT_TIMEOUT_MS, refuse)
-    except ReadRoleUnavailable as exc:
-        deadline = bet["deadline"]
-        if now - deadline > fb.EXPIRY_AFTER_DEADLINE:
-            return void("expired_unsettled")
-        logger.warning("finding_bet_waiting run=%s reason=read_role err=%s", bet["run_id"], exc)
+    except ReadUnavailable as exc:
+        if now - bet["deadline"] > fb.EXPIRY_AFTER_DEADLINE:
+            return void(fb.VOID_EXPIRED_UNREAD)
+        logger.warning("finding_bet_waiting run=%s err=%s", bet["run_id"], exc)
         return None
-    except Exception as exc:  # noqa: BLE001 -- the world's answer was an error: void, never a guess
+    except Exception as exc:  # noqa: BLE001 -- the query's own error: void, never a guess
+        if type(exc).__name__ == "InsufficientPrivilege":
+            return void(f"permission_denied: {_err(exc)}")
         return void(f"query_error: {_err(exc)}")
     if refused:
         return void(refused)

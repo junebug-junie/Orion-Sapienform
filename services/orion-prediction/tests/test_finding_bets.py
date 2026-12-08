@@ -83,7 +83,21 @@ def test_a_missing_read_role_waits_then_expires():
     store = _Store(error=ReadRoleUnavailable("role orion_readonly does not exist"))
     assert grade_one(store, _bet(), NOW) is None
     old = _bet(deadline=NOW - fb.EXPIRY_AFTER_DEADLINE - timedelta(minutes=1))
-    assert grade_one(store, old, NOW)["void_reason"] == "expired_unsettled"
+    assert grade_one(store, old, NOW)["void_reason"] == "expired_unread"
+
+
+def test_a_permission_error_is_its_own_void_reason():
+    class InsufficientPrivilege(Exception):
+        pass
+
+    row = grade_one(_Store(error=InsufficientPrivilege("permission denied for table x")), _bet(), NOW)
+    assert row["void_reason"].startswith("permission_denied:")
+
+
+def test_a_plan_that_calls_a_denied_function_is_refused_before_it_runs():
+    store = _Store(rows=[{"n": 1}], plan=[{"Plan": {"Node Type": "Function Scan", "Function Name": "ts_stat"}}])
+    row = grade_one(store, _bet(sql="SELECT count(*) FROM some_function_view"), NOW)
+    assert row["void_reason"] == "refused: plan calls ts_stat" and store.executed == []
 
 
 def test_settle_pass_writes_one_row_per_bet_and_counts():

@@ -95,9 +95,11 @@ def test_walkway_live_view_browser_smoke():
         assert "opacity-40" in (img.get_attribute("class") or "")
         assert img.get_attribute("src"), "the last picture is kept, just marked stale"
 
-        # Switching away stops the walkway poll.
+        # Switching away stops the walkway poll. Count only walkway requests: the
+        # Body chip (static/js/physical-body-chip.js) polls stream_id=orion-body
+        # on its own 5 s timer, and that poll is meant to keep running.
         page.select_option("#visionSource", "none")
-        before = len(meta_streams)
+        before = meta_streams.count("walkway")
         page.wait_for_timeout(3500)
-        assert len(meta_streams) == before
+        assert meta_streams.count("walkway") == before
         browser.close()

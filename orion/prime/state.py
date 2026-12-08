@@ -173,6 +173,19 @@ def is_promise_concern(concern: PrimeConcernV1) -> bool:
     return (concern.event_ref or "").startswith(PROMISE_EVENT_PREFIX)
 
 
+# The one kind of turn whose promise has a chat thread to carry a reply back to (orion/prime/intention_sources/
+# turn_promise.py THREAD_WHO; a test pins the two together).
+CARRIED_PROMISE_WHO = "chat_juniper"
+
+
+def promise_never_carried(concern: PrimeConcernV1) -> bool:
+    """A promise concern Prime can never take on: its ``turn_who`` names a turn with no chat thread (a curiosity run,
+    a consult, a letter, a game sitting), so the take-on always refuses it (issue #3777). An unknown ``turn_who`` is
+    not judged here (False): it keeps the old rules."""
+    return (is_promise_concern(concern) and concern.turn_who is not None
+            and concern.turn_who != CARRIED_PROMISE_WHO)
+
+
 def concern_ttl(concern: PrimeConcernV1) -> timedelta:
     """How long ``concern`` lives unkept: 72 h for a promise concern, 24 h for every other."""
     return PROMISE_CONCERN_TTL if is_promise_concern(concern) else CONCERN_TTL

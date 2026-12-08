@@ -427,3 +427,78 @@ def test_a_carry_prompt_without_a_leading_ref_settles_nothing():
                              _ingress("carry-3", "orion_intention", f"Carrying on. [prime_concern:{cid}]"),
                              _finalize("carry-3", "Done."))
     assert turn.settled_concern_ids == [] and state.concerns[0].graded is None
+
+
+# --- issue #3777: a promise that can never be carried does not hold back a chat promise ----------------------------
+
+
+def _dead_promise(cid, corr, *, who="curiosity", evidence_h=1.0):
+    at = T0 - timedelta(hours=evidence_h)
+    return PrimeConcernV1(concern_id=cid, text=f"a promise I made in a curiosity run ({corr})", event_ref=f"turn:{corr}",
+                          opened_at=at, last_evidence_at=at, turn_who=who)
+
+
+def test_the_carried_kind_is_the_take_on_adapters_thread_kind():
+    from orion.prime.intention_sources import turn_promise
+    from orion.prime.state import CARRIED_PROMISE_WHO
+    assert CARRIED_PROMISE_WHO == turn_promise.THREAD_WHO
+
+
+def test_a_curiosity_promise_holding_the_turn_slot_does_not_hold_back_a_chat_promise():
+    state = PrimeStateV1(concerns=[_dead_promise("3859e80b792dd7af", "c1")])
+    turns = hb.PrimeTurnsStateV1()
+    assert hb.thread_refusal(state, turns, T0, room=False, for_who="chat_juniper") is None
+    # Every other kind still waits behind it (the loop guard is unchanged for them).
+    for who in (None, "curiosity", "consult", "letter", "play"):
+        assert hb.thread_refusal(state, turns, T0, room=False, for_who=who) == \
+            "already holding 1 concern opened by a turn"
+    # A chat promise still waits behind another chat promise.
+    chat = _dead_promise("aaaaaaaaaaaaaaaa", "c2", who="chat_juniper")
+    assert hb.thread_refusal(PrimeStateV1(concerns=[chat]), turns, T0, room=False, for_who="chat_juniper") == \
+        "already holding 1 concern opened by a turn"
+
+
+def test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back():
+    # Live 2026-12-08 15:37Z, turn 74e983da: Orion said "I'm going to build it." and it waited 9th of 9, behind
+    # two curiosity-run promises holding the slot and a project Prime took on.
+    # Live, nothing was taken on: the project is a plain concern, and it must not be the one pushed out.
+    held = [_dead_promise("3859e80b792dd7af", "79db52f3", evidence_h=7),
+            _dead_promise("56c63b5affb9fd6b", "68d9ce56", evidence_h=6),
+            _concern("4ae6ca29d94aff9c", event_ref="project:proj_cd9565849021")]
+    state, turns, folded = hb.fold_turn_signals(PrimeStateV1(concerns=held), hb.PrimeTurnsStateV1(),
+                                                _signals(*_promise_turn("74e983da")), T0 + timedelta(minutes=3))
+    cid = hb.turn_concern_id("74e983da")
+    assert folded[0].opened_concern_id == cid and folded[0].thread_refused is None
+    ids = {c.concern_id for c in state.concerns}
+    assert cid in ids and "4ae6ca29d94aff9c" in ids and len(ids) == MAX_CONCERNS
+    rec = state.concern_record[-1]
+    # The weaker dead promise (older evidence) gave its slot, with a close note that says why.
+    assert rec.concern_id == "3859e80b792dd7af" and rec.end == "displaced"
+    assert "can never be carried" in rec.note
+    assert any("gave its slot" in c for c in state.pending_changes)
+
+
+def test_a_dead_promise_never_pushes_out_a_promise_it_waits():
+    held = [_dead_promise(f"{i:016x}", f"old{i}", evidence_h=30) for i in range(MAX_CONCERNS)]
+    from orion.prime import slots
+    new = _dead_promise("bbbbbbbbbbbbbbbb", "new")
+    state, seated, why = slots.seat_promise(PrimeStateV1(concerns=held), new, T0)
+    assert not seated and why == "waiting: all 3 concerns I hold are promises or taken on"
+    assert not state.concern_record
+
+
+def test_the_waiting_list_opens_a_chat_promise_before_older_dead_promises():
+    from orion.prime import slots
+    chat = _dead_promise("308dee41f68ce2b6", "74e983da", who="chat_juniper", evidence_h=8)
+    waiting = [_dead_promise("ac8b14a6513c30a6", "d514cce7", evidence_h=20),
+               _dead_promise("360ddfc7a1440350", "18d2e2fd", who="consult", evidence_h=18), chat]
+    state = PrimeStateV1(concerns=[_concern("4ae6ca29d94aff9c", event_ref="project:proj_cd9565849021")],
+                         waiting=waiting)
+    turns = hb.PrimeTurnsStateV1()
+
+    def bound(st, p):
+        return hb.thread_refusal(st, turns, T0, room=False, for_who=p.turn_who)
+
+    state, rep = slots.run_contest(state, T0, promise_bound=bound)
+    # The chat promise opens first; the dead promises' evidence is past 24 h, so they hold no turn slot and seat too.
+    assert rep.seated[0] == "308dee41f68ce2b6"

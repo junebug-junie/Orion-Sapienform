@@ -1578,7 +1578,8 @@ class PrimeRuntime(MindLoopRuntime):
         bound = None
         if self._handback_on():
             def bound(state: PrimeStateV1, promise: PrimeConcernV1) -> Optional[str]:
-                return thread_refusal(state, self.turn_record, now, exempt=taken_on, room=False)
+                return thread_refusal(state, self.turn_record, now, exempt=taken_on, room=False,
+                                      for_who=promise.turn_who)
         self.state, rep = slots.run_contest(self.state, now, taken_on=taken_on, contest=self._contest_on(),
                                             margin=self._contest_margin(), promise_bound=bound)
         held = {c.concern_id: c for c in self.state.concerns}

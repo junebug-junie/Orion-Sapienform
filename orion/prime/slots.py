@@ -13,7 +13,11 @@ orion/attention/concern_contest.py; this module applies them to ``PrimeStateV1``
 * **A new promise always gets a slot** (#3656, Juniper 2026-11-24). Live 11-17 21:55Z and six times on 11-23 a promise
   was refused with "already holding 3 concerns" and lost. It now pushes out the weakest held concern that is not a
   promise and was not taken on (``concern_contest.intake_victim``); no quiet rule. A promise never pushes out a
-  promise. If every slot holds a promise or something Prime took on, the promise waits, and the turn says so.
+  promise, with one exception (issue #3777): a promise made in a chat with Juniper may push out a promise that can
+  never be carried (made in a curiosity run, consult, letter or game sitting; ``state.promise_never_carried``).
+  If every slot holds a promise or something Prime took on, the promise waits, and the turn says so.
+* **Waiting promises from a chat with Juniper open first.** Live 12-08, Orion's "I'm going to build it." waited 9th
+  of 9 behind promises the take-on always refuses.
 * **Every displacement is a close** (a concern whose act already closed, settled or lapsed, gets only the frame line):
   end ``displaced``, the note gives both scores and the reason, and Prime's next
   frame is told (``note_change``). A waiting concern that outlives its own life (24 h; 72 h for a promise) leaves
@@ -41,6 +45,7 @@ from orion.attention.concern_contest import (
     strength,
 )
 from orion.prime.state import (
+    CARRIED_PROMISE_WHO,
     MAX_CONCERNS,
     MAX_RECENT_OUTCOMES,
     PrimeConcernV1,
@@ -49,6 +54,7 @@ from orion.prime.state import (
     concern_ttl,
     is_promise_concern,
     note_change,
+    promise_never_carried,
 )
 
 WAITING_MAX = 10
@@ -149,6 +155,15 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
     if len(state.concerns) < MAX_CONCERNS:
         return _seat(state, promise, now), True, None
     if contest:
+        # A promise from a chat with Juniper first takes the slot of a promise that can never be carried (issue
+        # #3777): that promise is dead weight, while the weakest non-promise may be Orion's live project.
+        dead = _never_carried_victim(state, promise, now, taken_on=taken_on)
+        if dead is not None:
+            state = displace(state, dead, promise, now=now,
+                             held_score=score(entry(dead, state, now, taken_on=taken_on), now), by_score=None,
+                             reason="a promise I made in a chat with Juniper takes the slot of a promise that can "
+                                    "never be carried (it has no chat thread to answer in)")
+            return _seat(state, promise, now), True, None
         victim = intake_victim([entry(c, state, now, taken_on=taken_on) for c in state.concerns], now)
         if victim is not None:
             held = next(c for c in state.concerns if c.concern_id == victim.concern_id)
@@ -160,6 +175,19 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
     else:
         why = f"waiting: already holding {MAX_CONCERNS} concerns (the concern contest is off)"
     return queue(state, promise), False, why
+
+
+def _never_carried_victim(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
+                          taken_on: frozenset[str]) -> Optional[PrimeConcernV1]:
+    """For a promise made in a chat with Juniper: the weakest held promise that can never be carried and that Prime
+    did not take on, or None (issue #3777). Any other promise gets None: a promise never pushes out a promise."""
+    if promise.turn_who != CARRIED_PROMISE_WHO:
+        return None
+    dead = [c for c in state.concerns
+            if promise_never_carried(c) and c.graded is None and c.concern_id not in taken_on]
+    if not dead:
+        return None
+    return min(dead, key=lambda c: strength(entry(c, state, now, taken_on=taken_on), now))
 
 
 @dataclass
@@ -191,7 +219,10 @@ def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] 
         keep.append(w)
     state = state.model_copy(update={"waiting": keep})
 
-    for p in [w for w in state.waiting if is_promise_concern(w)]:
+    # A promise from a chat with Juniper first (issue #3777); oldest first within each kind (sorted is stable).
+    waiting_promises = sorted((w for w in state.waiting if is_promise_concern(w)),
+                              key=lambda w: w.turn_who != CARRIED_PROMISE_WHO)
+    for p in waiting_promises:
         if promise_bound is not None and promise_bound(state, p) is not None:
             continue
         before = {c.concern_id for c in state.concerns}

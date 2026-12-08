@@ -109,9 +109,16 @@ class RegionSummarizer:
             options={
                 "max_tokens": int(self._max_tokens),
                 "temperature": 0.2,
-                "llm_route": "quick",
-                # brain mode otherwise lands on the chat lane and builds a chat
-                # stance before the model runs. This is a cache sentence.
+                # Same fast model as `quick`, background admission, so a tick
+                # waits instead of taking a slot Juniper's quick turns use.
+                # An explicit `quick` would skip the autonomous demotion in
+                # cortex-exec (override is never rewritten). `llm_lane=chat`
+                # is what makes the gateway keep this route: a background
+                # llm_lane drops the caller's route and sends metacog_background.
+                # execution_lane stays background, so the verb still runs on
+                # the background cortex worker and does not build a chat stance.
+                "llm_route": "quick_background",
+                "llm_lane": "chat",
                 "execution_lane": "background",
                 "skip_brain_reply_context": True,
                 # Pin these. Node URIs in the prompt can contain words the

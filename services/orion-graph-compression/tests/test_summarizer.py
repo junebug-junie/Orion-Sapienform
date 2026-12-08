@@ -57,7 +57,8 @@ def test_request_is_a_cortex_verb_with_reply_to_on_the_envelope():
     assert req.recall.enabled is False
     assert req.options["max_tokens"] == 200
     assert req.options["chat_template_kwargs"] == {"enable_thinking": False}
-    assert req.options["llm_route"] == "quick"
+    assert req.options["llm_route"] == "quick_background"
+    assert req.options["llm_lane"] == "chat"
     assert req.options["execution_lane"] == "background"
     assert req.options["skip_brain_reply_context"] is True
     assert req.options["output_mode"] == "direct_answer"

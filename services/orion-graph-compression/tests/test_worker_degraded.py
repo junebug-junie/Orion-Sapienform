@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
@@ -207,3 +209,56 @@ def test_falkor_federators_unioned_with_sparql_when_flags_on():
         assert captured["triples"] >= set(sparql_triples)
         assert captured["triples"] >= set(falkor_triples)
         store.upsert_artifact.assert_called()
+
+
+def test_all_structural_after_an_llm_attempt_is_warned(caplog):
+    """A tick that asked cortex and stored only structural rows must say so.
+
+    Budget zero is not this case: no attempt was made, so structural is expected.
+    """
+    worker, store, bus = _make_worker(enable=True)
+    worker._loop = object()
+    store.drain_stale_queue.return_value = [
+        {"id": 1, "region_id": None, "scope": "episodic", "reason": "test", "priority": 0}
+    ]
+    triangle = [
+        ("http://A", "http://rel", "http://B"),
+        ("http://B", "http://rel", "http://C"),
+        ("http://C", "http://rel", "http://A"),
+    ]
+
+    def _structural(*_args, **_kwargs):
+        return ("[structural] episodic community cluster: 3 nodes.", "structural")
+
+    with patch("app.worker.EpisodicFederator") as mock_ep, \
+         patch("app.writer.CompressionWriter") as mock_writer, \
+         patch.object(worker, "_summarize_community", side_effect=_structural):
+        mock_ep.return_value.fetch.return_value = triangle
+        mock_writer.return_value.write.return_value = True
+        with caplog.at_level(logging.INFO, logger="orion.graph-compression.worker"):
+            worker._tick()
+
+    assert "compression_summaries_all_structural" in caplog.text
+    assert "summary_kind=structural" in caplog.text
+
+
+def test_budget_zero_structural_is_not_an_llm_failure_warning(caplog):
+    worker, store, bus = _make_worker(enable=True)
+    worker._settings.compression_llm_budget_per_tick = 0
+    worker._loop = object()
+    store.drain_stale_queue.return_value = [
+        {"id": 1, "region_id": None, "scope": "episodic", "reason": "test", "priority": 0}
+    ]
+    triangle = [
+        ("http://A", "http://rel", "http://B"),
+        ("http://B", "http://rel", "http://C"),
+        ("http://C", "http://rel", "http://A"),
+    ]
+    with patch("app.worker.EpisodicFederator") as mock_ep, \
+         patch("app.writer.CompressionWriter") as mock_writer:
+        mock_ep.return_value.fetch.return_value = triangle
+        mock_writer.return_value.write.return_value = True
+        with caplog.at_level(logging.WARNING, logger="orion.graph-compression.worker"):
+            worker._tick()
+
+    assert "compression_summaries_all_structural" not in caplog.text

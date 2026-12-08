@@ -105,6 +105,15 @@ Not deployed. Live up is only from the clean primary checkout on origin/main, af
 - Finding: the new verb files had to be in the same commit as the caller.
   - Fix: they are in commit `7e3b354110`.
   - Evidence: that commit includes the yaml, the prompt, and `test_summarizer.py`.
+- Finding: Orion on PR #4624. `llm_route: quick` is an explicit override, so cortex-exec will not demote it to `quick_background`. With the gateway's lane routing on, `execution_lane: background` also sets `llm_lane: background`, and that lane drops the caller's route and admits `metacog_background` (metacog class, not fast).
+  - Fix: stamp `llm_route: quick_background` and `llm_lane: chat`. The chat lane keeps a route that is in the pool table. `execution_lane` stays `background`, so the verb still runs on the background cortex worker.
+  - Evidence: `resolve_llm_lane_route` keeps `quick_background` on `llm_lane=chat` and rewrites both `quick` and `quick_background` to `metacog_background` on `llm_lane=background`. `test_summarizer.py` asserts the two stamps. 58 graph-compression tests passed.
+- Finding: a tick that asked cortex and stored only structural rows had no line that said so. `region_written` omitted `summary_kind`. The materialized event carries `summary_kind`, and nothing consumes that channel as an alarm.
+  - Fix: `region_written` includes `summary_kind`. A tick logs `compression_summary_kinds`, and warns `compression_summaries_all_structural` when every attempted call came back structural. Budget zero does not warn.
+  - Evidence: `test_worker_degraded.py`.
+- Finding: `orion:graph:compression:stale` listed `orion-graph-compression` as its own producer. The service only consumes it.
+  - Fix: `producer_services` is empty. The missing publisher stays issue #4623.
+  - Evidence: `stale_listener.py` subscribes. No Python publisher of `CompressionStalenessMarkV1`.
 
 ## Restart required
 
@@ -120,6 +129,7 @@ scripts/safe_docker_build.sh orion-graph-compression up -d --build
 
 - Severity: medium
 - Concern: live path is UNVERIFIED. `compression_artifacts` is empty because nothing publishes `orion:graph:compression:stale`, so a tick may still write no row after this deploy. Filed as issue #4623.
+- Concern: recalled summaries have no temporal organ. Filed as issue #4642. Needs Juniper. This PR does not emit a temporal event.
 - Mitigation: after deploy, queue one stale region and check `select summary_kind, count(*) from compression_artifacts group by 1` for `llm`. Do not close issue #4139 until that row exists. Juniper merges.
 
 ## PR link

@@ -1144,6 +1144,10 @@ def chat_latest_message_evidence(
 HUB_BROWSE_FRESH_SEC = 120.0
 HUB_BROWSING_LABEL = "Juniper is browsing the Hub"
 HUB_NOT_BROWSING_LABEL = "Hub tab quiet"
+# Designed-sparse rest for world:hub: almost always 0.0 (no browse). A fresh
+# browse is 1.0 against that calm baseline so judge_candidate can admit it
+# (empty history was permanently insufficient_history — Orion PR #4627 q1).
+_HUB_CALM_HISTORY_POINTS = DEFAULT_MIN_READINGS
 
 
 def hub_candidate(
@@ -1153,7 +1157,11 @@ def hub_candidate(
     browse_path: str | None = None,
     absent_reason: str | None = None,
 ) -> AttentionCandidateV1:
-    """Hub UI activity (page visible / browse ping), separate from chat turns."""
+    """Hub UI activity (page visible / browse ping), separate from chat turns.
+
+    Competes as an external ``trigger``: quiet most of the time, unusual while
+    a browse ping is fresh (``HUB_BROWSE_FRESH_SEC``).
+    """
     from orion.schemas.attention_candidate import WORLD_HUB_SOURCE_ID
 
     now = _aware(now)
@@ -1169,7 +1177,7 @@ def hub_candidate(
             observed_at=None,
             absent=True,
             absent_reason=absent_reason,
-            value_kind="count",
+            value_kind="trigger",
             polarity=None,
             evidence_refs=[WORLD_HUB_SOURCE_ID, "substrate_hub_presence"],
             evidence={"browse_path": browse_path} if browse_path else None,
@@ -1180,13 +1188,18 @@ def hub_candidate(
         observed = _aware(last_browse_at)
         fresh = observed > now - timedelta(seconds=HUB_BROWSE_FRESH_SEC)
     value = 1.0 if fresh else 0.0
+    # Synthetic calm ticks: one 0.0 per minute across the 7-day window floor.
+    # Same shape the street node gets from writing real 0.0 every tick — Hub
+    # has no substrate node yet, so the designed rest is stated here.
+    calm = [(now - timedelta(minutes=i + 1), 0.0) for i in range(_HUB_CALM_HISTORY_POINTS)]
     mag = compute_prediction_error_magnitude(
         value=value,
         observed_at=observed or now,
-        history=[],
+        history=calm,
         now=now,
-        min_readings=1,
+        min_readings=DEFAULT_MIN_READINGS,
     )
+    mid = midrank_percentile(value, [v for _, v in calm])
     evidence = {"browse_path": browse_path} if browse_path and fresh else None
     return AttentionCandidateV1(
         candidate_id=f"attention-candidate:{WORLD_HUB_SOURCE_ID}",
@@ -1194,12 +1207,13 @@ def hub_candidate(
         source_kind="external",
         label=HUB_BROWSING_LABEL if fresh else HUB_NOT_BROWSING_LABEL,
         unusualness=mag,
-        rank_percentile=1.0 if fresh else 0.0,
+        rank_percentile=mid,
         observed_at=observed,
         absent=False,
         absent_reason=None,
-        value_kind="count",
+        value_kind="trigger",
         polarity=None,
+        event_window_sec=HUB_BROWSE_FRESH_SEC if fresh else None,
         evidence_refs=[WORLD_HUB_SOURCE_ID, "substrate_hub_presence"],
         evidence=evidence,
     )

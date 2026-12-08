@@ -12,9 +12,9 @@ def test_named_scene_now_wording() -> None:
     assert out.startswith("3 min ago:")
 
 
-def test_named_scene_past_wording() -> None:
+def test_named_scene_past_wording_includes_date() -> None:
     now = datetime(2026, 11, 3, 15, 0, tzinfo=timezone.utc)
     at = datetime(2026, 11, 3, 14, 12, tzinfo=timezone.utc)
     out = format_named_scene_age_wording("Scene.", observed_at=at, now=now, max_age_sec=1800)
-    assert out.startswith("Earlier, at ")
+    assert out.startswith("Earlier, on 2026-11-03 14:12:")
     assert "Scene." in out

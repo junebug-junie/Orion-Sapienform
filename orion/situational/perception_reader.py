@@ -124,18 +124,22 @@ def format_named_scene_age_wording(
         if mins <= 0:
             return f"just now: {text}"
         return f"{mins} min ago: {text}"
-    clock = observed_at.astimezone(now.tzinfo).strftime("%H:%M")
-    return f"Earlier, at {clock}: {text}"
+    # Past the hard cutoff: callers should not show these; if they do, date + clock.
+    stamp = observed_at.astimezone(now.tzinfo).strftime("%Y-%m-%d %H:%M")
+    return f"Earlier, on {stamp}: {text}"
 
 
 def _named_scene_stmt():
     from sqlalchemy import DateTime, Text
 
+    # Hard cutoff matches ORION_NAMED_SCENE_MAX_AGE_SEC: older scenes must not
+    # re-surface as the room percept (Orion PR #4627 q3).
     return text(
         "SELECT narrative, created_at FROM vision_events "
         "WHERE event_type = 'named_scene' AND narrative IS NOT NULL AND narrative <> '' "
         "AND stream_id IN :stream_ids "
         "AND COALESCE((entities->>'grounded')::boolean, false) "
+        "AND created_at > now() - make_interval(secs => :max_age_sec) "
         "ORDER BY created_at DESC LIMIT 1"
     ).columns(narrative=Text, created_at=DateTime(timezone=True))
 
@@ -193,9 +197,10 @@ def fetch_latest_percept(
             # configured: legacy rows only, never "every camera".
             ids = [str(s) for s in stream_ids if str(s).strip()] or ["\x00none"]
             cutoff = legacy_cutoff or vision_events_legacy_cutoff()
+            max_age = named_scene_max_age_sec()
             scene_row = conn.execute(
                 _named_scene_stmt().bindparams(bindparam("stream_ids", expanding=True)),
-                {"stream_ids": ids},
+                {"stream_ids": ids, "max_age_sec": int(max_age)},
             ).first()
             if scene_row is not None:
                 observed_at = scene_row[1]
@@ -205,7 +210,7 @@ def fetch_latest_percept(
                     str(scene_row[0]),
                     observed_at=observed_at or now,
                     now=now,
-                    max_age_sec=named_scene_max_age_sec(),
+                    max_age_sec=max_age,
                 )
                 return {"scene_summary": summary, "observed_at": observed_at, "named_scene": True}
             row = conn.execute(

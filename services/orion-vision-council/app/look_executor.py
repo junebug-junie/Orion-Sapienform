@@ -167,6 +167,12 @@ async def run_room_arrival_look(
         return {"skipped": True, "reason": cap.reason}
 
     enrolled = str(getattr(settings, "look_enrolled_subject", "juniper") or "juniper")
+    still_url = str(getattr(settings, "look_still_url", "") or "").strip()
+    # Do not open an act that can only fail: unset still URL would fill the
+    # ledger with declined:still_failed (Orion PR #4627 q4).
+    if not still_url:
+        return {"skipped": True, "reason": "declined:still_url_unset"}
+
     act = build_act(
         actor=LOOK_ACTOR,
         verb="look",
@@ -203,12 +209,9 @@ async def run_room_arrival_look(
         source_name=settings.SERVICE_NAME,
     )
 
-    still_url = str(getattr(settings, "look_still_url", "") or "").strip()
     image_path = ""
     still_id = ""
     try:
-        if not still_url:
-            raise StillError("look_still_url_unset")
         still = await asyncio.to_thread(request_still, still_url, float(settings.look_still_timeout_sec))
         image_path = str(still["image_path"])
         still_id = hashlib.sha256(image_path.encode()).hexdigest()[:32]

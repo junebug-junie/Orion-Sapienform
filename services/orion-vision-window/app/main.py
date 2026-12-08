@@ -525,7 +525,7 @@ class WindowService:
                     )
                 return
             env_room = BaseEnvelope(
-                kind="vision.room.arrival",
+                kind="vision.room.arrival.v1",
                 source=_source_ref(),
                 correlation_id=correlation_id,
                 causality_chain=[*causality_chain],

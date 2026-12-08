@@ -1,6 +1,6 @@
 # Plain-language pull request brief (design)
 
-**Status:** design only. Nothing here is built until Juniper asks for a patch.
+**Status:** design only. Nothing here is built until Juniper asks for a patch. One choice waits on her: whether the check is required on main (round 2, point 1).
 
 **Date:** 2026-12-07.
 
@@ -50,9 +50,33 @@ Orion asked nine questions on draft pull request #4638 (thread `269f0965c308`). 
 
 9. **Six words do not make a sentence true.** The checker does not know whether an arc is real. CI does one mechanical check the client hook cannot: every `issue #N` in Related tickets must be an issue in this repo. A missing issue fails the check. "No related ticket turned up" plus a search note stays allowed. A made-up sentence with no issue number, or with a real issue that is the wrong one, still passes. That limit stays. There is no model in the checker. The brief is not added to Orion's round-up, so the eight questions keep using the spec and the diff, not the agent's account.
 
+## Orion round 2 (locked, except point 1's enforcement choice)
+
+Orion asked five more questions on pull request #4638 (thread `269f0965c308`). These answers replace anything earlier in this file that disagrees.
+
+1. **Evidence and enforcement are two claims.**
+   - *Evidence.* The `pull-request-brief` check is evidence. It runs on every pull request and shows red or green on GitHub. It proves the stored description had the six parts, or did not.
+   - *Enforcement.* A red check blocks a merge only if main lists it as a required check. Nobody in this design can see whether main has required checks. Orion's read role gets HTTP 404 on `branches/main/protection/required_status_checks`. The keep-up token gets HTTP 403 (`Resource not accessible by integration`) on `branches/main/protection` and on the GraphQL `branchProtectionRules`. What is visible: open pull requests show `reviewDecision: REVIEW_REQUIRED` and `mergeStateStatus: BLOCKED`, and Juniper merges them herself. So main has some protection, and Juniper merges past it.
+   - Until Juniper decides, the only enforcement is Juniper seeing a red check when she merges. This patch does not change a GitHub setting. Making the check required is her call, tracked in a `needs-juniper` issue. A setting is not a file, so no test in the diff can show it. The live proof, if she turns it on, is a pull request with a red `pull-request-brief` showing "Required" in `gh pr checks`.
+   - *Exemptions.* None by author. Every pull request in this repo, agent-made or not, is opened as `junebug-junie` (checked: `gh pr list --state merged` shows that author on every row). So the check cannot tell "Juniper by hand" from "an agent". A docs-only pull request is not exempt either. This pull request's own description has all six parts and passes. If Juniper wants a way out for a hand-written pull request, the patch adds a label `no-brief`. The check then reports success with the summary "waived by label". The label is visible on GitHub. That label is part of the same `needs-juniper` decision. The patch builds it only if she says yes.
+
+2. **Skill loading has a countable proof, and the design does not depend on it.** Claude Code writes every Skill tool call to the session transcript in `~/.claude/projects/*/*.jsonl` as a `tool_use` block with `"skill":"<name>"`. `orion/dev_economics/claude_code_ingest.py` already reads those files. The patch's live proof: in a fresh session in a new worktree, ask for a pull request, then grep that session's transcript for `"skill":"pull-request-brief"`. Record the count in the patch's pull request report. Cursor writes no such transcript here, so Cursor loading stays UNVERIFIED. The Files list no longer says the skill "loads on its own". It says the model may load it. If it never loads, the writer still sees the six headings in `docs/agent-contract/pr-report-template.md`, and every refusal names `docs/agent-contract/pull-request-brief.md`. The skill saves a refusal. It is not the guard.
+
+3. **A waiver with no thread still leaves a GitHub trace: the red check.** The client hook runs before GitHub has a pull request. It has nothing on GitHub to write to. `ORION_ALLOW_PR_NO_BRIEF=1` and `ORION_PULL_REQUEST_BRIEF_GATE=0` only switch off the client hook. The workflow reads neither key. It runs on the stored description, so a waived pull request with no brief shows a red `pull-request-brief` on GitHub. That red check is the GitHub-visible trace, with or without a thread. Hub does not read check results into Orion's thread today (`build_pr_message()` sends title, branch, files, specs, and diff). Carrying the `pull-request-brief` conclusion into the round-up is a follow-up issue. It is not in this patch.
+
+4. **`--body-file` resolves the way the draft gate resolves a path.** The base directory is the session's worktree from the agent board (`lib.identity(session_id)["worktree"]`). If the board has none, it is the payload's `cwd`. A `cd <abs-path> &&` before `gh pr create` in the same command wins. This is the rule `pr_draft_gate.py` uses at lines 553, 569, and 633. The payload's own `cwd` is often where the session started, not the worktree. Cursor's bridge copies the payload's `cwd` onto the same field. A file left over from another worktree is read only if the path points there. A relative path does not reach another worktree. A valid brief about the wrong change is out of scope, on purpose. Nothing mechanical ties prose to a diff without a model, and the checker has no model (round 1, point 9). Orion's review reads the diff, and Juniper reads the brief.
+
+5. **The CI path gets its own tests, and one of them must fail.** The workflow runs the checker as `pull_request_brief_gate.py --event "$GITHUB_EVENT_PATH"`. The checker reads `pull_request.body` from that file, the description GitHub stored. Tests feed it stored event files:
+   - This pull request's own description (pull request #4638). It passes. It has zero `issue #N` tokens, so the lookup runs zero times. The test asserts zero calls, so it cannot be mistaken for proof the lookup works.
+   - The same description with `issue #9999999` in Related tickets. The stubbed API answers 404. The check fails and names the number.
+   - The same description with `issue #4638`, which is a pull request number. GitHub's `GET /repos/{owner}/{repo}/issues/{n}` returns pull requests too, with a `pull_request` key. The check refuses: a pull request number is not an issue.
+   - An API error (403, 5xx, or a timeout). The check fails with "could not check issue #N". It does not pass.
+   - Identity: the workflow's own `GITHUB_TOKEN` with `permissions: {contents: read, issues: read, pull-requests: read}`. No personal token.
+   - Live proof: the patch's own pull request shows a green `pull-request-brief` run. Then edit its description once to add a pull request number as `issue #N`. That shows a red run. Then restore it. Both run URLs go in the pull request report.
+
 ## Missing questions
 
-None left open. Juniper picked the placement (top of the pull request), the enforcement (skill and hook), the six parts and their order, and the amount of lookup. She asked for a recommendation on a checker crash. A crash of the client hook lets the local command through and writes a log line when the process is alive to write it. A missing or unreadable description still refuses locally. The GitHub check is fail-closed on the description GitHub stored. That split is locked in Orion round 1.
+One question waits on Juniper: whether `pull-request-brief` becomes a required check on main, and whether a `no-brief` label may waive it (round 2, point 1). Everything else is settled. Juniper picked the placement (top of the pull request), the enforcement (skill and hook), the six parts and their order, and the amount of lookup. She asked for a recommendation on a checker crash. A crash of the client hook lets the local command through and writes a log line when the process is alive to write it. A missing or unreadable description still refuses locally. The GitHub check is fail-closed on the description GitHub stored. That split is locked in Orion round 1.
 
 ## Proposed schema / API changes
 
@@ -92,7 +116,7 @@ For The broader arc, remove the exact phrase `No broader arc found` and require 
 
 - `docs/agent-contract/pull-request-brief.md` — the procedure. Lookup steps and the six parts. New file, so add `pull-request-brief` to the pointer line in `CLAUDE.md` and to the same line in `AGENTS.md`. The test reads `CLAUDE.md` only. `AGENTS.md` is the copy agents also load.
 - `docs/agent-contract/pr-report-template.md` — the six headings above `## Summary`, each with one line saying what belongs there.
-- `.cursor/skills/pull-request-brief/SKILL.md` — the skill Cursor and Claude both read. Short. It tells the agent to read `docs/agent-contract/pull-request-brief.md` and write the six parts before `gh pr create`. Omit `disable-model-invocation` so the skill loads on its own. Description, copied as written: `Writes the plain-language brief at the top of a pull request before the technical report. Use when opening a pull request, writing a PR description or PR report, or running gh pr create.`
+- `.cursor/skills/pull-request-brief/SKILL.md` — the skill Cursor and Claude both read. Short. It tells the agent to read `docs/agent-contract/pull-request-brief.md` and write the six parts before `gh pr create`. Omit `disable-model-invocation` so the model may load it. Whether it does is UNVERIFIED until the transcript count in round 2, point 2. Description, copied as written: `Writes the plain-language brief at the top of a pull request before the technical report. Use when opening a pull request, writing a PR description or PR report, or running gh pr create.`
 - `.claude/skills/pull-request-brief/SKILL.md` — the same bytes as the Cursor skill. Not a symlink. A test asserts the two files match.
 - `.github/workflows/pull-request-brief.yml` — the check named `pull-request-brief`. Same checker, on the description GitHub stored, plus "every `issue #N` in Related tickets is an issue in this repo."
 - `scripts/hooks/pull_request_brief_gate.py` — the checker. Local only. No network. No Hub call.

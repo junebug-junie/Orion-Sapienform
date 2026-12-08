@@ -106,7 +106,9 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build && scripts/saf
 - Concern: Orion's step was again on the smoke project. Its artifact is a verification note, not creative work.
 - Mitigation: the framework is proven; a real project needs Orion (or Juniper) to open one with a real why.
 - Concern (Orion review r1): the step's commit shows author `smoke` (repo-local identity set by hand in the 12-06 smoke). Smoke rows reach Orion's experience. Commits made outside a Prime step never become experience. Step notes are empty.
-- Mitigation: issue #4706 (smoke project + smoke rows, needs Juniper), issue #4707 (step note), issue #4708 (non-carry commits). Issue #4681 now uses a filesystem measure. Issue #4475 notes that the brief raises the backup stakes.
+- Mitigation: issue #4706 (smoke project + smoke rows; the cleanup is done live 12-08 08:31Z, and the live-root guard in this PR closes it on merge), issue #4707 (step note), issue #4708 (non-carry commits). Issue #4681 now uses a filesystem measure. Issue #4475 notes that the brief raises the backup stakes.
+- Concern (Orion review r3): a step can claim a commit another turn made in the same folder (issue #4714). The new brief line sends chat turns to commit in project folders, so this gets more likely.
+- Decision: merge now, without waiting for the issue #4714 fix. Juniper took the same call for issue #4708 (12-08). The fix needs a commit-time reader, the same work as issue #4707, so it ships with that. Today no project is active, so no carry can run until someone opens one. Until the fix lands, a step's produced=1 can name a chat turn's commit; read the commit's author time against the run window before trusting it.
 - Issues closed: issue #4579. Issues opened: issue #4681, issue #4706, issue #4707, issue #4708. Still open, deferred: issue #4475 (backup, needs Juniper), issue #4476 (prune), issue #4477 (wall attest), issue #4441 (host-reach), issue #4524 (daily cap).
 
 ## PR link

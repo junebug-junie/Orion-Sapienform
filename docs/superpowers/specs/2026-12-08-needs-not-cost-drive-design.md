@@ -187,9 +187,13 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
    which would be the "dark room" trap; (2) a deficit no act can serve becomes a question to Juniper, and
    hunger's halving stops it repeating as a wake. Anchor: in active inference the risk term is the distance from
    preference, separate from the forecast, so it stays high when Orion forecasts failure.]
-   Two knock-ons. Guard 2 changes Q5's default to "may reach Juniper, as a question". Guard 1 puts the
-   `horizon` need in doubt: its set point is a concern's horizon, and concerns are Orion's own writing, except
-   promises made to Juniper. Proposed reading: promises qualify, Orion-authored concerns do not.
+   Two knock-ons. Guard 2 changes Q5's default to "may reach Juniper, as a question". Guard 1 and the
+   `horizon` need (same wording as PR #4603): horizon does not start a need. It is the clock on a concern already
+   held, so it inherits the legality of the concern's origin, not of whoever wrote the clock. Three origins are
+   legal: a promise to Juniper; a concern opened from an event want on something Orion did not write; a concern
+   opened from a missed bet, or from a deficit under this rule. A concern Orion opened from its own prose gets no
+   horizon wake, but it may still be held and read when something else wakes Prime. The live count of held
+   concerns by origin is UNVERIFIED and must be read before this ships: horizon is the need that wakes Prime most.
 
 ## Proposed schema / API changes
 

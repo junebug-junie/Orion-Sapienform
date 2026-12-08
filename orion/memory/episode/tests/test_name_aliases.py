@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from orion.memory.episode.name_aliases import (
     FORMER_NAME_AS_LIVING, ONE_REFERENT_AS_TWO, NameAlias, alias_from_pair, alias_note, aliases_from_rows,
-    page_referent_errors, referent_retry_note, rewrite_living_former_names,
+    page_referent_errors, referent_retry_note, rewrite_living_former_names, two_name_sentences,
 )
 
 PIP_ROWS = [
@@ -125,3 +125,57 @@ def test_a_rename_sentence_passes_only_with_a_rename_record_cited():
 def test_living_former_name_is_refused_even_beside_the_rename_record():
     kinds = [e.split(":", 1)[0] for e in page_referent_errors([(RENAME, [RENAME])], ARTURO)]
     assert kinds == [FORMER_NAME_AS_LIVING, ONE_REFERENT_AS_TWO]
+
+
+
+# ---- review findings (PR round 0) ----
+
+def test_rename_sentence_with_renamed_marker_passes_with_the_rename_record():
+    s = "Juniper renamed Arturo Sol to el Coco the day after adoption."
+    assert page_referent_errors([(s, [RENAME])], ARTURO) == []
+    assert page_referent_errors([s], ARTURO) != []          # no rename record cited: refused, retry note asks
+
+
+def test_current_name_twice_in_one_sentence_is_still_one_referent_as_two():
+    # Kept strict on purpose: live v17 is exactly this shape. A true "el Coco ... el Coco's toy" sentence
+    # costs one retry, and the retry note says "name each once per sentence".
+    kinds = [e.split(":", 1)[0] for e in page_referent_errors(["el Coco naps; el Coco eats."], ARTURO)]
+    assert kinds == [ONE_REFERENT_AS_TWO]
+
+
+def test_short_form_of_the_current_name_counts_as_the_current_name():
+    reply = "Coco and Arturo are both hungry."
+    assert rewrite_living_former_names(reply, ARTURO) == (reply, [])
+    assert two_name_sentences(reply, ARTURO) == 1
+
+
+def test_code_links_and_single_quotes_are_not_rewritten():
+    for reply in ("See https://example.com/Arturo/photo.jpg for the photo.",
+                  "Run `python Arturo.py` to check.",
+                  "```\nArturo = 1\n```",
+                  "You called him 'Arturo' that night."):
+        assert rewrite_living_former_names(reply, ARTURO) == (reply, []), reply
+    text, hits = rewrite_living_former_names("Arturo's crate is by the door.", ARTURO)
+    assert text == "el Coco's crate is by the door." and hits
+
+
+def test_diff_must_end_at_the_formerly_paren():
+    assert alias_from_pair("Juniper took el Coco (formerly Arturo Sol) and Bob out.",
+                           "Juniper took Arturo Sol out.") == []
+    assert alias_from_pair("Juniper walked the dog (formerly Arturo) today.", "Juniper walked Arturo today.") == []
+
+
+def test_chained_renames_resolve_to_the_last_name():
+    rows = [{"old_statement": "We met Ada today.", "new_statement": "We met Bea (formerly Ada) today."},
+            {"old_statement": "Bea slept.", "new_statement": "Cleo (formerly Bea) slept."}]
+    assert aliases_from_rows(rows) == [NameAlias("Cleo", "Ada"), NameAlias("Cleo", "Bea")]
+    assert rewrite_living_former_names("Ada slept.", aliases_from_rows(rows))[0] == "Cleo slept."
+
+
+def test_long_reply_stays_linear():
+    import time
+
+    text = ("Arturo " * 5000).strip()
+    started = time.monotonic()
+    rewrite_living_former_names(text, ARTURO)
+    assert time.monotonic() - started < 2.0

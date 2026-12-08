@@ -27,20 +27,34 @@ import asyncio
 import logging
 from typing import Any, Sequence
 
-from orion.memory.episode.name_aliases import AliasesUnavailable, NameAlias, load_aliases, rewrite_living_former_names
+from orion.memory.episode.name_aliases import (
+    AliasesUnavailable, NameAlias, load_aliases, names_a_former, rewrite_living_former_names, two_name_sentences,
+)
 
 logger = logging.getLogger(__name__)
 
 RAN = "ran"
 UNAVAILABLE = "unavailable"
+# Juniper's own message says a former name: the turn is about the name, so the reply is not rewritten
+# (the motor's memory still is). Live 2026-12-03 rename turn: "did he ever turn around for Arturo?"
+USER_NAMED_FORMER = "user_named_former"
 _DIGEST_FIELDS = ("memory_digest", "continuity_digest", "belief_digest")
 
 
-async def load_turn_aliases() -> tuple[list[NameAlias], str]:
-    """The record pairs for this turn and whether the read worked. Never raises: a failed read means
-    no rewrite this turn, and the trace says ``unavailable``."""
+# The most a turn waits for the pairs. A cached read returns at once; a cold read is one small query.
+# Past this the turn goes on without them (trace: unavailable); the read keeps running in its thread
+# and fills the cache for the next turn.
+LOAD_BUDGET_SEC = 1.0
+
+
+async def load_turn_aliases(budget_sec: float = LOAD_BUDGET_SEC) -> tuple[list[NameAlias], str]:
+    """The record pairs for this turn and whether the read worked. Never raises: a failed or slow read
+    means no rewrite this turn, and the trace says ``unavailable``."""
     try:
-        return await asyncio.to_thread(load_aliases), RAN
+        return await asyncio.wait_for(asyncio.to_thread(load_aliases), timeout=budget_sec), RAN
+    except asyncio.TimeoutError:
+        logger.warning("lived_names_load_slow budget_sec=%s", budget_sec)
+        return [], UNAVAILABLE
     except AliasesUnavailable:
         return [], UNAVAILABLE
     except Exception:  # noqa: BLE001 -- a name rewrite is never worth a failed turn
@@ -107,13 +121,24 @@ def rewrite_reply(text: str | None, aliases: Sequence[NameAlias]) -> tuple[str |
     return rewrite_living_former_names(text, aliases)
 
 
+def reply_aliases(aliases: Sequence[NameAlias], user_message: str | None) -> list[NameAlias]:
+    """The pairs the reply gate may use this turn: none when the user's own message says a former name."""
+    if aliases and names_a_former(user_message or "", aliases):
+        return []
+    return list(aliases)
+
+
 def name_check_trace(status: str, aliases: Sequence[NameAlias], *, digest: Sequence[dict[str, Any]] = (),
-                     reply: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
-    """The run-artifact field. ``fired`` is True when any name was rewritten, in the memory or the reply."""
+                     reply: Sequence[dict[str, Any]] = (), reply_text: str | None = None,
+                     user_named_former: bool = False) -> dict[str, Any]:
+    """The run-artifact field. ``fired`` is True when any name was rewritten, in the memory or the reply.
+    ``two_name_sentences``: final-reply sentences that still say the current and a former name side by
+    side as living (left as written; counted so the slip is queryable)."""
     return {
-        "status": status,
+        "status": USER_NAMED_FORMER if (status == RAN and user_named_former) else status,
         "aliases": len(aliases),
         "digest_rewrites": list(digest),
         "reply_rewrites": list(reply),
+        "two_name_sentences": two_name_sentences(reply_text or "", aliases) if aliases else 0,
         "fired": bool(digest) or bool(reply),
     }

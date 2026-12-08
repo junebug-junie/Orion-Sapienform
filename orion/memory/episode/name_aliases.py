@@ -57,10 +57,19 @@ _FORMERLY_PAREN = re.compile(r"\s*\(formerly ([^)]+)\)", re.IGNORECASE)
 # Grammar that marks a name as former or past: "(formerly X)", "formerly named X", "was named X",
 # "originally X", "the name X". Checked on the words right before the name.
 _PAST_MARKER = re.compile(
-    r"(?:\b(?:formerly|originally|previously|once|was|were|used to be)"
+    r"(?:\b(?:formerly|originally|previously|once|was|were|used to be|renamed(?: from)?)"
     r"(?:\s+(?:named|called|known as))?|\bthe name)\s*[\"“']?\s*$",
     re.IGNORECASE,
 )
+# How far back a marker is looked for: a marker sits right before the name. Bounded so a long reply
+# stays linear (a whole-prefix rescan per mention was quadratic).
+_MARKER_WINDOW = 40
+
+
+def _marked(text: str, at: int) -> bool:
+    return _PAST_MARKER.search(text[max(0, at - _MARKER_WINDOW):at]) is not None
+
+
 # A former name attached to the current name right before it: "el Coco (formerly X)", "el Coco, formerly X".
 _ATTACH_GAP = re.compile(r"^\s*(?:\(|,)?\s*formerly(?:\s+(?:named|called|known as))?\s*$", re.IGNORECASE)
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -97,9 +106,17 @@ def alias_from_pair(new_statement: str, old_statement: str) -> list[NameAlias]:
             s += 1
         while s > 0 and not (stripped[len(stripped) - s].isspace() or not stripped[len(stripped) - s].isalnum()):
             s -= 1
-        current = stripped[p:len(stripped) - s].strip(" ,;")
+        end = len(stripped) - s
+        # The diff must end where the "(formerly ...)" paren stood: anything after it is an edit of the
+        # event, not the name ("took X (formerly Y) and Bob out" must not make "X and Bob" a name).
+        if end < match.start() or stripped[match.start():end].strip(" ,;"):
+            continue
+        current = stripped[p:end].strip(" ,;")
         replaced = old[p:len(old) - s].strip(" ,;")
         if not current or replaced.lower() != former.lower():
+            continue
+        # A name has a capitalized word ("el Coco"); "the dog (formerly Arturo)" names nothing.
+        if not any(w[:1].isupper() for w in current.split()):
             continue
         if len(current.split()) > MAX_NAME_WORDS or len(former.split()) > MAX_NAME_WORDS:
             continue
@@ -121,12 +138,26 @@ def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
         for alias in alias_from_pair(str(new), str(old)):
             if alias not in out:
                 out.append(alias)
-    # A former name that is also some alias's current name is a chain; keep it, the checks read each pair.
-    return sorted(out, key=lambda a: (a.current.lower(), -len(a.former), a.former))
+    # A chain (A renamed B, later B renamed C): every former points at the last current name, once.
+    final = {a.former: a.current for a in out}
+    resolved: list[NameAlias] = []
+    for a in out:
+        current, seen = a.current, {a.former}
+        while current in final and current not in seen:
+            seen.add(current)
+            current = final[current]
+        alias = NameAlias(current=current, former=a.former)
+        if alias not in resolved and alias.current.lower() != alias.former.lower():
+            resolved.append(alias)
+    return sorted(resolved, key=lambda a: (a.current.lower(), -len(a.former), a.former))
 
 
 def _current_re(current: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<![\w]){re.escape(current)}(?![\w])", re.IGNORECASE)
+    """The current name, or a capitalized word of it said alone ("Coco" for "el Coco"): both are the
+    current name, so "Coco and Arturo" is not rewritten into "Coco and el Coco"."""
+    heads = [w for w in current.split() if w[:1].isupper() and len(w) >= 3 and w != current]
+    alts = "|".join([re.escape(current), *(re.escape(h) for h in heads)])
+    return re.compile(rf"(?<![\w])(?:{alts})(?![\w])", re.IGNORECASE)
 
 
 def _former_re(formers: Sequence[str]) -> re.Pattern[str]:
@@ -147,11 +178,21 @@ def _by_current(aliases: Iterable[NameAlias]) -> dict[str, list[str]]:
     return groups
 
 
+_PROTECTED = re.compile(
+    r"```.*?(?:```|$)"            # code fence (to its end, or the end of the text)
+    r"|`[^`\n]*`"                 # inline code
+    r"|\S+://\S+"                 # URL
+    r"|\"[^\"]*\"|“[^”]*”|‘[^’]*’"  # double and curly quotes: someone's words
+    r"|(?<![\w'])'[^'\n]+'(?![\w'])"  # single quotes bounded by non-word characters (not "Arturo's")
+    r"|\*[^*\n]+\*",               # *...*: the live rename turn quoted her as *Arturo Sol is no more.*
+    re.DOTALL,
+)
+
+
 def _quoted_ranges(text: str) -> list[tuple[int, int]]:
-    out: list[tuple[int, int]] = []
-    for m in re.finditer(r"\"[^\"]*\"|“[^”]*”", text):
-        out.append((m.start(), m.end()))
-    return out
+    """Spans that hold someone's words, code, or a link: a mention there is not a use, and a rewrite
+    there would change her words or break the code."""
+    return [(m.start(), m.end()) for m in _PROTECTED.finditer(text)]
 
 
 def _inside(pos: int, ranges: Sequence[tuple[int, int]]) -> bool:
@@ -175,11 +216,10 @@ def sentence_mentions(sentence: str, current: str, formers: Sequence[str]) -> Me
     cur_spans = [(m.start(), m.end()) for m in _current_re(current).finditer(sentence)]
     attached = marked = living = 0
     for m in _former_re(formers).finditer(sentence):
-        before = sentence[:m.start()]
         # Attached: the nearest current name ends right before this former, with only a former marker between.
         if any(_ATTACH_GAP.match(sentence[end:m.start()]) for _, end in cur_spans if end <= m.start()):
             attached += 1
-        elif _PAST_MARKER.search(before):
+        elif _marked(sentence, m.start()):
             marked += 1
         else:
             living += 1
@@ -259,46 +299,74 @@ def alias_note(aliases: Sequence[NameAlias]) -> Optional[str]:
 def rewrite_living_former_names(text: str, aliases: Sequence[NameAlias]) -> tuple[str, list[dict[str, Any]]]:
     """A reply's former names spoken as living -> the current name. Returns (text, hits).
 
-    Left alone: a former name inside double quotes (someone's words), one with a past or former
-    marker right before it ("was named Arturo Sol"), one attached to the current name, and any
-    mention in a sentence that also says the current name (the reply is relating the two names).
-    A hit is {"current", "former", "count"}: names only, from the records, never reply text."""
+    Left alone: a former name inside quotes, code or a link (``_quoted_ranges``), one with a past or
+    former marker right before it ("was named Arturo Sol"), one attached to the current name, and any
+    mention in a sentence that also says the current name (the reply is relating the two names, or
+    naming both as living: ``two_name_sentences`` counts that case). A hit is {"current", "former",
+    "count"}: names only, from the records, never reply text."""
     if not text or not aliases:
         return text, []
+    protected = _quoted_ranges(text)
     counts: dict[tuple[str, str], int] = {}
-    out_parts: list[str] = []
-    pos = 0
-    groups = _by_current(aliases)
-    pieces = []
-    for m in _SENTENCE_SPLIT.finditer(text):
-        pieces.append((pos, m.start()))
-        pos = m.end()
-    pieces.append((pos, len(text)))
-    last = 0
-    for start, end in pieces:
+    edits: list[tuple[int, int, str]] = []
+    bounds = [0] + [m.end() for m in _SENTENCE_SPLIT.finditer(text)] + [len(text)]
+    for start, end in zip(bounds, bounds[1:]):
         sentence = text[start:end]
-        new_sentence = sentence
-        for current, formers in groups.items():
-            if _current_re(current).search(new_sentence):
+        for current, formers in _by_current(aliases).items():
+            if _current_re(current).search(sentence):
                 continue
-            quotes = _quoted_ranges(new_sentence)
-            rebuilt: list[str] = []
-            cursor = 0
-            for m in _former_re(formers).finditer(new_sentence):
-                if _inside(m.start(), quotes) or _PAST_MARKER.search(new_sentence[:m.start()]):
+            for m in _former_re(formers).finditer(sentence):
+                at = start + m.start()
+                if _inside(at, protected) or _marked(sentence, m.start()):
                     continue
-                rebuilt.append(new_sentence[cursor:m.start()])
-                rebuilt.append(current)
-                cursor = m.end()
+                edits.append((at, start + m.end(), current))
                 counts[(current, m.group(0))] = counts.get((current, m.group(0)), 0) + 1
-            rebuilt.append(new_sentence[cursor:])
-            new_sentence = "".join(rebuilt)
-        out_parts.append(text[last:start])
-        out_parts.append(new_sentence)
-        last = end
-    out_parts.append(text[last:])
+    if not edits:
+        return text, []
+    out, cursor = [], 0
+    for a, b, current in sorted(edits):
+        if a < cursor:
+            continue
+        out.append(text[cursor:a])
+        out.append(current)
+        cursor = b
+    out.append(text[cursor:])
     hits = [{"current": c, "former": f, "count": n} for (c, f), n in sorted(counts.items())]
-    return ("".join(out_parts) if hits else text), hits
+    return "".join(out), hits
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in _SENTENCE_SPLIT.split(text or "") if s.strip()]
+
+
+def names_a_former(text: str, aliases: Sequence[NameAlias]) -> bool:
+    """True when ``text`` says any former name at all (marked or not). Used on the user's message:
+    a turn where Juniper herself says the old name is a turn about the name, and the reply's
+    mentions of it ("did he ever turn around for Arturo?") are not to be rewritten."""
+    groups = _by_current(aliases)
+    return any(_former_re(formers).search(text or "") for formers in groups.values())
+
+
+def two_name_sentences(text: str, aliases: Sequence[NameAlias]) -> int:
+    """Reply sentences that say the current name and a former name as living, side by side ("X and
+    Y are real dogs"). The rewrite leaves them (it cannot tell that from "X and Y are the same dog");
+    the trace counts them, so the slip stays visible."""
+    n = 0
+    for sentence in _sentences(text):
+        quotes = _quoted_ranges(sentence)
+        for current, formers in _by_current(aliases).items():
+            if not _current_re(current).search(sentence):
+                continue
+            m = sentence_mentions(sentence, current, formers)
+            living_unquoted = any(
+                not _inside(f.start(), quotes) and not _marked(sentence, f.start())
+                and not any(_ATTACH_GAP.match(sentence[c.end():f.start()])
+                            for c in _current_re(current).finditer(sentence) if c.end() <= f.start())
+                for f in _former_re(formers).finditer(sentence))
+            if m.living and living_unquoted:
+                n += 1
+                break
+    return n
 
 
 # ---- one cached read for the harness (orion-harness-governor reads as orion_readonly) ----
@@ -320,7 +388,7 @@ def _load_sync(dsn: str) -> list[NameAlias]:
     import psycopg2  # type: ignore
     import psycopg2.extras  # type: ignore
 
-    conn = psycopg2.connect(dsn, connect_timeout=5)
+    conn = psycopg2.connect(dsn, connect_timeout=3)
     try:
         conn.set_session(readonly=True, autocommit=True)
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:

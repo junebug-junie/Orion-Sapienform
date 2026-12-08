@@ -31,13 +31,14 @@ class _Chain:
         self.final_text = final_text
 
 
-async def _run(final_text, *, aliases=ALIASES, status="ran", capsule=None, degraded=False):
+async def _run(final_text, *, aliases=ALIASES, status="ran", capsule=None, degraded=False,
+               user_message="how is the dog?"):
     from app import bus_listener
 
     thought = make_thought(**({"grounding_capsule": capsule} if capsule is not None else {}))
     request = HarnessRunRequestV1(
         correlation_id="00000000-0000-4000-8000-0000000000c1", thought_event=thought,
-        user_message="how is the dog?", permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
+        user_message=user_message, permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
     )
     molecule = build_draft_molecule(
         correlation_id=request.correlation_id, thought=thought, draft_text=final_text,
@@ -81,7 +82,7 @@ async def test_turn_with_no_household_names_is_untouched():
     run, _ = await _run(reply)
     assert run.final_text == reply
     assert run.lived_name_check == {"status": "ran", "aliases": 2, "digest_rewrites": [], "reply_rewrites": [],
-                                    "fired": False}
+                                    "two_name_sentences": 0, "fired": False}
 
 
 @pytest.mark.asyncio
@@ -119,3 +120,55 @@ def test_gate_helper_rewrites_only_with_the_turns_aliases():
     assert _gate_claims("Arturo is here.", motor, "c") == "Arturo is here."
     motor.name_aliases = ALIASES
     assert _gate_claims("Arturo is here.", motor, "c") == "el Coco is here."
+
+
+@pytest.mark.asyncio
+async def test_a_turn_where_juniper_says_the_old_name_is_not_rewritten():
+    # Live rename turn 2b5e7a92 (2026-12-03): she wrote "Arturo Sol is no more"; the reply asked about the name.
+    reply = "One thing, and it can wait: did he ever turn around for Arturo?"
+    run, _ = await _run(reply, user_message="Arturo Sol is no more. He is el Coco now.")
+    assert run.final_text == reply
+    assert run.lived_name_check["status"] == "user_named_former" and run.lived_name_check["fired"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_two_dog_sentence_is_left_as_written_and_counted():
+    # Live eea32402 (2026-12-03): the reply named both as living dogs. The rewrite cannot tell that from
+    # "X and Y are the same dog", so it leaves the sentence and the trace counts it.
+    reply = "Not a stuffy: Arturo Sol and el Coco are real dogs."
+    run, _ = await _run(reply)
+    assert run.final_text == reply
+    assert run.lived_name_check["two_name_sentences"] == 1 and run.lived_name_check["fired"] is False
+
+
+@pytest.mark.asyncio
+async def test_an_italic_quote_of_her_words_is_left_alone():
+    reply = "*Arturo Sol is no more.* I heard the sigh in that line."
+    run, _ = await _run(reply)
+    assert run.final_text == reply
+
+
+
+@pytest.mark.asyncio
+async def test_finalize_failure_path_counts_the_draft_rewrite():
+    from app import bus_listener
+
+    thought = make_thought()
+    request = HarnessRunRequestV1(
+        correlation_id="00000000-0000-4000-8000-0000000000c2", thought_event=thought,
+        user_message="how is he?", permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
+    )
+    draft = "Arturo is asleep."
+    molecule = build_draft_molecule(
+        correlation_id=request.correlation_id, thought=thought, draft_text=draft,
+        grammar_receipts=[], coalition_snapshot=build_coalition_snapshot(thought),
+        repair_overlay=make_repair_overlay(),
+    )
+    motor = HarnessMotorResult(draft_text=draft, grammar_receipts=[], step_count=3, exit_code=0,
+                               draft_molecule=molecule)
+    with patch.object(bus_listener, "HarnessRunner", return_value=AsyncMock(run=AsyncMock(return_value=motor))), \
+            patch.object(bus_listener, "run_harness_finalize_chain", AsyncMock(side_effect=RuntimeError("boom"))), \
+            patch.object(bus_listener, "load_turn_aliases", AsyncMock(return_value=(list(ALIASES), "ran"))):
+        run = await bus_listener.handle_harness_run_request(AsyncMock(), request, reply_to="r")
+    assert run.final_text is None and run.draft_text == "el Coco is asleep."
+    assert run.lived_name_check["reply_rewrites"] == [{"current": "el Coco", "former": "Arturo", "count": 1}]

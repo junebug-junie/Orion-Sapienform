@@ -14,6 +14,7 @@ on:
       - "orion/memory/pages/referents.py"
       - "orion/harness/lived_names.py"
       - "orion/harness/tests/test_lived_names.py"
+      - "orion/harness/evals/lived_name_replay_eval.py"
       - "orion/harness/runner.py"
       - "orion/schemas/harness_finalize.py"
       - "services/orion-harness-governor/app/bus_listener.py"
@@ -53,4 +54,11 @@ jobs:
             orion/memory/pages/tests/test_referents.py orion/harness/tests/test_lived_names.py
       - name: Governor reply gate and run_artifact trace
         working-directory: services/orion-harness-governor
-        run: python -m pytest -q -p no:cacheprovider tests/test_lived_name_check.py tests/test_unverified_correction_claim.py
+        run: |
+          python -m pytest -q -p no:cacheprovider tests/test_lived_name_check.py tests/test_unverified_correction_claim.py \
+            tests/test_draft_preview.py tests/test_interrupted_resumable.py tests/test_harness_governor_rpc.py \
+            tests/test_finalize_reply_budget.py
+      - name: Harness package (runner.py carries the motor result field)
+        run: python -m pytest -q -p no:cacheprovider orion/harness/tests
+      - name: Replay eval (fixture)
+        run: python orion/harness/evals/lived_name_replay_eval.py

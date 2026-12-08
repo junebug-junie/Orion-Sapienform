@@ -34,7 +34,7 @@ from orion.harness.grammar_emit import (
     publish_harness_lifecycle_grammar,
 )
 from orion.harness.lived_names import (
-    load_turn_aliases, name_check_trace, rewrite_reply, rewrite_request,
+    load_turn_aliases, name_check_trace, reply_aliases, rewrite_reply, rewrite_request,
 )
 from orion.harness.repair import map_repair_pressure_contract
 from orion.harness.runner import (
@@ -524,9 +524,17 @@ async def handle_harness_run_request(
         repair_overlay=repair_overlay,
         recall_debug=recall_debug,
     )
+    # The reply gate's pairs: none when Juniper's own message says a former name (a turn about the name).
+    reply_name_aliases = reply_aliases(name_aliases, getattr(request, "user_message", None))
+    user_named_former = bool(name_aliases) and not reply_name_aliases
     with suppress(Exception):   # a fake motor without attributes: the rewrite just does not run
-        motor.name_aliases = list(name_aliases)
-    name_trace = name_check_trace(name_status, name_aliases, digest=digest_name_hits)
+        motor.name_aliases = reply_name_aliases
+    def _name_trace_for(failed_run: HarnessRunV1) -> dict[str, Any]:
+        # A path with no final reply still hands Hub the gated draft (draft_text): count its rewrites.
+        draft = motor.draft_text if failed_run.draft_text else None
+        return name_check_trace(name_status, name_aliases, digest=digest_name_hits,
+                                reply=rewrite_reply(draft, reply_name_aliases)[1], reply_text=failed_run.draft_text,
+                                user_named_former=user_named_former)
     record_fcc_hop(bus, motor)
     if interrupted_for_resume(request, motor):
         logger.warning(
@@ -556,7 +564,7 @@ async def handle_harness_run_request(
             source_fetches=motor.source_fetches,
         )
         if run.lived_name_check is None:
-            run.lived_name_check = name_trace
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
                                   workflow=request.workflow, request=request)
         return run
@@ -581,7 +589,7 @@ async def handle_harness_run_request(
             source_fetches=motor.source_fetches,
         )
         if run.lived_name_check is None:
-            run.lived_name_check = name_trace
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
                                   workflow=request.workflow, request=request)
         return run
@@ -672,7 +680,7 @@ async def handle_harness_run_request(
             draft_preview_held_reason=preview_held,
         )
         if run.lived_name_check is None:
-            run.lived_name_check = name_trace
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
                                   workflow=request.workflow, request=request)
         return run
@@ -726,8 +734,10 @@ async def handle_harness_run_request(
             # swapping it for the raw draft would read as a revision no judge made.
             final_text=_gate_claims(preview_text if preview_text is not None else motor.draft_text, motor, corr),
             lived_name_check=name_check_trace(
-                name_status, name_aliases, digest=digest_name_hits,
-                reply=rewrite_reply(preview_text if preview_text is not None else motor.draft_text, name_aliases)[1]),
+                name_status, name_aliases, digest=digest_name_hits, user_named_former=user_named_former,
+                reply=rewrite_reply(preview_text if preview_text is not None else motor.draft_text,
+                                    reply_name_aliases)[1],
+                reply_text=preview_text if preview_text is not None else motor.draft_text),
             draft_text=_gate_claims(motor.draft_text, motor, corr),
             finalize_ran=False,
             finalize_degraded_reason=_SUBSTRATE_UNAVAILABLE_USER_REASON,
@@ -752,7 +762,7 @@ async def handle_harness_run_request(
             draft_preview_held_reason=preview_held,
         )
         if run.lived_name_check is None:
-            run.lived_name_check = name_trace
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
                                   workflow=request.workflow, request=request)
         return run
@@ -780,7 +790,7 @@ async def handle_harness_run_request(
             draft_preview_held_reason=preview_held,
         )
         if run.lived_name_check is None:
-            run.lived_name_check = name_trace
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
                                   workflow=request.workflow, request=request)
         return run
@@ -791,7 +801,7 @@ async def handle_harness_run_request(
         # (run_harness_finalize_chain(cut_short=True)) and passes the marked
         # findings through. This keeps the marker if that ever regresses.
         final_text = ensure_cut_short_marked(final_text)
-    _, reply_name_hits = rewrite_reply(final_text, name_aliases)
+    _, reply_name_hits = rewrite_reply(final_text, reply_name_aliases)
     final_text = _gate_claims(final_text, motor, corr)
     run = HarnessRunV1(
         correlation_id=corr,
@@ -821,7 +831,8 @@ async def handle_harness_run_request(
         draft_preview_text=preview_text,
         draft_preview_held_reason=preview_held,
         lived_name_check=name_check_trace(name_status, name_aliases, digest=digest_name_hits,
-                                          reply=reply_name_hits),
+                                          reply=reply_name_hits, reply_text=final_text,
+                                          user_named_former=user_named_former),
     )
     if preview_text is not None and (run.final_text or "").strip() != preview_text.strip():
         logger.info(

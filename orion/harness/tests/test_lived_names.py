@@ -39,7 +39,27 @@ def test_load_failure_reads_unavailable(monkeypatch):
     assert asyncio.run(lived_names.load_turn_aliases()) == ([], lived_names.UNAVAILABLE)
 
 
+def test_a_slow_read_does_not_hold_the_turn(monkeypatch):
+    import time
+
+    monkeypatch.setattr(lived_names, "load_aliases", lambda: time.sleep(0.5) or ALIASES)
+
+    async def timed():
+        started = time.monotonic()
+        out = await lived_names.load_turn_aliases(budget_sec=0.05)
+        return out, time.monotonic() - started
+
+    out, waited = asyncio.run(timed())   # asyncio.run itself joins the worker thread at exit; not timed
+    assert out == ([], lived_names.UNAVAILABLE) and waited < 0.4
+
+
 def test_trace_shape():
     t = lived_names.name_check_trace("ran", ALIASES, reply=[{"current": "el Coco", "former": "Arturo Sol", "count": 1}])
-    assert t == {"status": "ran", "aliases": 1, "digest_rewrites": [],
+    assert t == {"status": "ran", "aliases": 1, "digest_rewrites": [], "two_name_sentences": 0,
                  "reply_rewrites": [{"current": "el Coco", "former": "Arturo Sol", "count": 1}], "fired": True}
+
+
+def test_reply_aliases_are_none_when_the_user_says_the_old_name():
+    assert lived_names.reply_aliases(ALIASES, "Arturo Sol is no more.") == []
+    assert lived_names.reply_aliases(ALIASES, "How is the dog?") == ALIASES
+    assert lived_names.name_check_trace("ran", ALIASES, user_named_former=True)["status"] == "user_named_former"

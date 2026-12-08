@@ -109,7 +109,7 @@ def _invocations(tokens: list[str], depth: int, *, first_only: bool = False) -> 
                 if not flag.startswith("-") or flag.startswith("--"):
                     break
                 if "c" in flag[1:]:
-                    for _, inner in dig_invocations(tokens[k + 1], depth + 1):
+                    for _, inner in _dig_invocations(tokens[k + 1], depth + 1, first_only=first_only):
                         out.append((i, inner))
                         if first_only:
                             return out
@@ -123,15 +123,8 @@ def dig_invocation(command: Any, depth: int = 0) -> Optional[str]:
     a heredoc body, a comment, or after a non-command word (``echo python -P -m orion.dig ...``).
 
     Known misses (documented in tests): combined flags ``python -Pm orion.dig`` and a quoted module name."""
-    if not isinstance(command, str) or DIG_RE.search(command) is None:
-        return None
-    text = HEREDOC_RE.sub("\n", command).replace("\n", "\n;")  # a newline ends a command (and a comment)
-    if DIG_RE.search(text) is None:
-        return None
-    tokens = shell_tokens(command)
-    if tokens is None:
-        return None
-    return _invocation(tokens, depth)
+    found = _dig_invocations(command, depth, first_only=True)
+    return found[0][1] if found else None
 
 
 def dig_invocations(command: Any, depth: int = 0) -> list[tuple[int, str]]:
@@ -139,19 +132,24 @@ def dig_invocations(command: Any, depth: int = 0) -> list[tuple[int, str]]:
 
     Same shell rule as ``dig_invocation`` (which is the first of these). Two
     digs joined by ``;``, ``&&``, ``|`` or a newline are two entries. A dig
-    inside a loop body is one entry: the line is read, not executed.
+    inside a loop body is one entry: the line is read, not executed. A dig
+    inside ``bash -c`` reports the index of the ``bash`` word.
     Token indexes come from ``shell_tokens(command)`` so a caller can merge
     this list with other command kinds found on the same line.
     """
+    return _dig_invocations(command, depth)
+
+
+def _dig_invocations(command: Any, depth: int, *, first_only: bool = False) -> list[tuple[int, str]]:
     if not isinstance(command, str) or DIG_RE.search(command) is None:
         return []
-    text = HEREDOC_RE.sub("\n", command).replace("\n", "\n;")
+    text = HEREDOC_RE.sub("\n", command).replace("\n", "\n;")  # a newline ends a command (and a comment)
     if DIG_RE.search(text) is None:
         return []
     tokens = shell_tokens(command)
     if tokens is None:
         return []
-    return _invocations(tokens, depth)
+    return _invocations(tokens, depth, first_only=first_only)
 
 
 def is_dig_command(command: Any) -> bool:

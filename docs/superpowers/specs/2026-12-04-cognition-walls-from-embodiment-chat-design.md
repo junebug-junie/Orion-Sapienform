@@ -284,7 +284,9 @@ live fill-rate; raw vs effective (or mutation flag); Postgres round-trip.
 invocation** (issue #4506): a Bash tool_use running two digs, or a dig and a
 self-model `psql`, yields two rows sharing `tool_use_id` and keyed by
 `invocation_index`. A loop body counts once (static command sites, not
-executions). Shipped first as one row per Bash tool_use. `kind=self_model`
+executions). Shipped first as one row per Bash tool_use, so a per-turn
+count jumps at the #4506 deploy: compare only rows that carry
+`invocation_index` (new-style), or only rows after that deploy. `kind=self_model`
 means the Patch A door (`psql` argv carrying `$ORION_CURIOSITY_PG_DSN`) or an
 allowlisted self-facing introspect tool — **not** “Orion read his memory” and
 **not** world-facing `reading_results`. Command text in `url` (≤500 chars,

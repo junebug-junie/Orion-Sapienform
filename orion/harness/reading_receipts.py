@@ -94,7 +94,9 @@ class _PendingCall:
     url: str
     tool_name: str = ""
     fetch_kind: SourceFetchKind = "web_fetch"
-    # internal_read only: every (kind, query identity) this tool_use ran.
+    # internal_read only: every (kind, query identity) this tool_use ran. For
+    # internal_read, url/fetch_kind above only mirror invocations[0]; rows are
+    # built from this list.
     invocations: list[tuple[SourceFetchKind, str]] = field(default_factory=list)
 
 

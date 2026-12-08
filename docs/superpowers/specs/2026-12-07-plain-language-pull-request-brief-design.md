@@ -28,9 +28,31 @@ Cursor does not run that gate. `.cursor/hooks.json` runs other guards through `s
 
 Headless FCC lanes do not load project hooks. The draft gate documents that gap. This design leaves it.
 
+## Orion round 1 (locked)
+
+Orion asked nine questions on draft pull request #4638 (thread `269f0965c308`). The answers below are the design. They replace anything earlier in this file that disagrees.
+
+1. **One heredoc rule, two uses.** The checker does not read the description out of `strip_heredocs()`. That function deletes the pasted text on purpose so `simple_commands()` cannot mistake it for a flag. The checker imports `gh_pr_commands()` to learn that the command is `gh pr create` and to see flags that survive stripping (`--help`, `--body-file`, `--fill`). It reads the pasted text from the raw command with the same `_HEREDOC_RE` and the same end-of-heredoc line rule as `strip_heredocs()`. There is no second command tokenizer. A test uses `--body "$(cat <<'EOF' ... EOF)"` and shows the stripped command hides the brief while the raw extract still sees it.
+
+2. **The brief is for Juniper.** `build_pr_message()` keeps sending the spec and the diff. It does not send the pull request description. "What this changes" is a sentence for a person, including what would change for Orion, and Orion does not receive it as a fact. If a later patch ever attaches the description, it goes inside the existing data fence as quoted session text, with a Hub line that it is the agent's own account and was not checked.
+
+3. **The proof is a GitHub check, not the log.** A workflow `.github/workflows/pull-request-brief.yml` runs on `pull_request` (`opened`, `edited`, `synchronize`, `ready_for_review`). It runs the same checker on `github.event.pull_request.body`. The check is named `pull-request-brief`. That result is the countable evidence on the pull request. `~/.orion/session_threads_hooks.log` stays a local debug log. It is not the proof. Orion's container does not have that file, and nothing in the repo counts its lines.
+
+4. **A waiver is posted, not only logged.** `ORION_ALLOW_PR_NO_BRIEF=1` follows `report_override()` in `pr_draft_gate.py`: a waiver turn on the pull request's thread, and a line in `~/.orion/env-backups/overrides.log` in the same tabbed shape the env-check waiver uses, so `env_overrides_note()` shows it at session start. These keys are hook overrides, like `ORION_ALLOW_PR_READY`. They are not service env. They are named in the checker docstring and in `docs/agent-contract/pull-request-brief.md`. They are not added to a service `.env_example`. `ORION_PULL_REQUEST_BRIEF_GATE=0` is the kill switch. Session start says so when it is set, so a forgotten export does not hide. Each create it allows still writes the overrides log and, when a thread exists, a waiver turn.
+
+5. **CI was not considered, and it should be in.** The client hook is the fast refusal, before GitHub has a pull request. It cannot prove it ran. The workflow in point 3 is what closes `gh pr edit` and the headless lanes that never load project hooks. A client-hook crash, and a client hook killed by its timeout, still let the local command through and write a log line only when the process is alive to write it. The GitHub check still fails a bad description. No model call in the hook or in CI.
+
+6. **Fenced headings do not count.** Lines inside a ``` or ~~~ fence are not headings. `docs/agent-contract/pr-report-template.md` already has `## Summary` inside a markdown fence, and a pull request body will quote that. A test puts the six headings and `## Summary` inside a fence before the real brief. The fence must not pass the word floor and must not trip the order rule. The real headings after the fence still have to pass.
+
+7. **The body has to be visible in that command, or already on disk.** `cat > brief.md <<'EOF' ... EOF && gh pr create --body-file brief.md` is one command. At check time the file does not exist yet. The checker uses the heredoc in that same command when it is what writes `--body-file`'s path. If the file already exists from an earlier command, the checker reads the file. If it cannot see either, it refuses. The refusal says: put the brief in `--body "$(cat <<'EOF' ... EOF)"`, or write the file in an earlier command and run `gh pr create` after. `--fill` with no inline brief refuses, with the same instruction. A `make` target or a script is invisible to the client hook. The GitHub check reads the body GitHub stored. That is the backstop. The client hook does not guess what is inside a wrapper.
+
+8. **No symlink.** Nothing in this repo is a skill today (`git ls-files` has no `SKILL.md`). Whether Claude Code loads a `SKILL.md` through a relative symlink is UNVERIFIED. The patch writes two copies of the same short `SKILL.md`, one in `.cursor/skills/pull-request-brief/` and one in `.claude/skills/pull-request-brief/`. A test asserts the bytes match. The long procedure stays in `docs/agent-contract/pull-request-brief.md`. The pull request template points at that file, so the lookup steps sit on the page agents already open when they write a pull request. A test that only resolves a symlink is not evidence the loader runs.
+
+9. **Six words do not make a sentence true.** The checker does not know whether an arc is real. CI does one mechanical check the client hook cannot: every `issue #N` in Related tickets must be an issue in this repo. A missing issue fails the check. "No related ticket turned up" plus a search note stays allowed. A made-up sentence with no issue number, or with a real issue that is the wrong one, still passes. That limit stays. There is no model in the checker. The brief is not added to Orion's round-up, so the eight questions keep using the spec and the diff, not the agent's account.
+
 ## Missing questions
 
-None left open. Juniper picked the placement (top of the pull request), the enforcement (skill and hook), the six parts and their order, and the amount of lookup. She asked for a recommendation on a checker crash. The recommendation is locked below: a crash lets the command through and writes a log line. A missing or unreadable description still refuses.
+None left open. Juniper picked the placement (top of the pull request), the enforcement (skill and hook), the six parts and their order, and the amount of lookup. She asked for a recommendation on a checker crash. A crash of the client hook lets the local command through and writes a log line when the process is alive to write it. A missing or unreadable description still refuses locally. The GitHub check is fail-closed on the description GitHub stored. That split is locked in Orion round 1.
 
 ## Proposed schema / API changes
 
@@ -71,7 +93,8 @@ For The broader arc, remove the exact phrase `No broader arc found` and require 
 - `docs/agent-contract/pull-request-brief.md` — the procedure. Lookup steps and the six parts. New file, so add `pull-request-brief` to the pointer line in `CLAUDE.md` and to the same line in `AGENTS.md`. The test reads `CLAUDE.md` only. `AGENTS.md` is the copy agents also load.
 - `docs/agent-contract/pr-report-template.md` — the six headings above `## Summary`, each with one line saying what belongs there.
 - `.cursor/skills/pull-request-brief/SKILL.md` — the skill Cursor and Claude both read. Short. It tells the agent to read `docs/agent-contract/pull-request-brief.md` and write the six parts before `gh pr create`. Omit `disable-model-invocation` so the skill loads on its own. Description, copied as written: `Writes the plain-language brief at the top of a pull request before the technical report. Use when opening a pull request, writing a PR description or PR report, or running gh pr create.`
-- `.claude/skills/pull-request-brief/SKILL.md` — a relative symlink to the Cursor skill file. One file, so the two cannot drift.
+- `.claude/skills/pull-request-brief/SKILL.md` — the same bytes as the Cursor skill. Not a symlink. A test asserts the two files match.
+- `.github/workflows/pull-request-brief.yml` — the check named `pull-request-brief`. Same checker, on the description GitHub stored, plus "every `issue #N` in Related tickets is an issue in this repo."
 - `scripts/hooks/pull_request_brief_gate.py` — the checker. Local only. No network. No Hub call.
 - `.claude/settings.json` — run the checker on the Bash PreToolUse hook, next to the draft gate, and on the existing GitHub-tool matcher that already includes `create_pull_request`. Timeout 15 seconds.
 - `.cursor/hooks.json` — `beforeShellExecution` entry: `python3 scripts/hooks/cursor_bridge.py deny --timeout 10 scripts/hooks/pull_request_brief_gate.py`, timeout 12. This does not add the draft gate to Cursor.
@@ -91,9 +114,8 @@ The procedure's lookup, which the skill requires before the agent writes:
 - Changing `CODE_REVIEW_TEMPLATE` or Orion's eight questions.
 - Grading whether the English is good. The hook checks headings and a word floor.
 - Adding the draft, ready, env, or merge rules to Cursor.
-- Closing the headless-FCC gap. Lanes that do not load project hooks still skip this, same as the draft gate.
-- Watching `gh pr edit`. An edit can remove the story after create. That is a known hole. The first patch guards create only.
-- A model call inside the hook.
+- A model call in the hook or in CI. A made-up sentence with no issue number, or with a real but unrelated issue number, still passes.
+- Treating `~/.orion/session_threads_hooks.log` as proof the check ran.
 
 ## Acceptance checks
 
@@ -103,9 +125,12 @@ The checker allows when all of these are true:
 - Each of the six parts clears the word floor above.
 - `No broader arc found` plus a search note of at least 4 further words.
 - `This is the first change in this work.` in What came before.
-- The description is inside a heredoc (`--body "$(cat <<'EOF' ... EOF)"`).
-- The description is in a file passed with `--body-file`, and the hook reads that file.
+- The description is inside a heredoc (`--body "$(cat <<'EOF' ... EOF)"`). The same test shows `strip_heredocs()` hides that text and the raw extract still sees it.
+- The description is in a file passed with `--body-file`, and the file already exists.
+- The same command writes that file from a heredoc and then runs `gh pr create --body-file`. The checker uses the heredoc, not the disk.
 - The description is `tool_input.body` on a tool whose name ends with `__create_pull_request`.
+- The six headings and `## Summary` appear inside a fence before the real brief. The fence does not count. The real brief still has to pass.
+- The two `SKILL.md` files are byte-identical. Neither is a symlink.
 
 The checker refuses, and the reason names the part, when:
 
@@ -113,16 +138,18 @@ The checker refuses, and the reason names the part, when:
 - A part is empty, or is only `TBD`, or is only an issue number, or is only a URL.
 - `No broader arc found` has no search note.
 - `## Summary` is absent.
-- The command is `gh pr create` and no description can be seen (no `--body`, no `--body-file`, or `--body` is only `$BODY`). An unreadable description is a refusal, not a crash.
+- The command is `gh pr create` and no description can be seen (no `--body`, no `--body-file`, `--body` is only `$BODY`, or `--body-file` names a file this command neither wrote nor left on disk already). An unreadable description is a refusal, not a crash. The refusal tells the agent to pass `--body "$(cat <<'EOF' ... EOF)"`, or to write the file in an earlier command.
+- `gh pr create --fill` has no inline brief.
 - `create_pull_request` has no string `body`.
+- CI: an `issue #N` in Related tickets is not an issue in this repo. The client hook does not do this lookup.
 
 Every `gh pr create` in one shell command is checked. One failure refuses the command. The override and the kill switch are read from the process environment and from a leading assignment on that command (`ORION_ALLOW_PR_NO_BRIEF=1 gh pr create ...`).
 
-The checker allows, and logs, when:
+The checker allows, and records it, when:
 
-- `ORION_ALLOW_PR_NO_BRIEF=1` is set on a command that would otherwise refuse. Log line contains `pull_request_brief_gate override`.
-- `ORION_PULL_REQUEST_BRIEF_GATE=0`. Log line contains `pull_request_brief_gate disabled`. Only when the command is actually a create.
-- The script raises. Log line contains `pull_request_brief_gate failed`. Stdout is not a deny. Exit is success.
+- `ORION_ALLOW_PR_NO_BRIEF=1` is set on a command that would otherwise refuse. A line in `~/.orion/session_threads_hooks.log` contains `pull_request_brief_gate override`. A line in `~/.orion/env-backups/overrides.log` names the key. When the pull request already has a thread, a waiver turn is posted the way `report_override()` posts an env-check waiver.
+- `ORION_PULL_REQUEST_BRIEF_GATE=0`. The same two logs, and a waiver turn when a thread exists. Only when the command is actually a create. Session start says the kill switch is on.
+- The script raises. Log line contains `pull_request_brief_gate failed`. Stdout is not a deny. Exit is success. The GitHub check is still fail-closed on the description GitHub stored.
 
 The checker allows with no log when the command is not `gh pr create` and the tool is not `create_pull_request`. `--help` on `gh pr create` allows.
 
@@ -132,4 +159,4 @@ Log file is `~/.orion/session_threads_hooks.log`, the same file the draft gate u
 
 ## Recommended next patch
 
-Build the files in Files likely to touch. One patch: the procedure, the template headings, the skill and its symlink, the checker, both hook wires, and the tests. Run `pytest tests/scripts/test_pull_request_brief_gate.py tests/test_agent_contract_docs.py -q`. Do not start until Juniper asks for the patch.
+Build the files in Files likely to touch. One patch: the procedure, the template headings, the two identical skill files, the checker, both hook wires, the GitHub workflow, and the tests. Run `pytest tests/scripts/test_pull_request_brief_gate.py tests/test_agent_contract_docs.py -q`. Do not start until Juniper asks for the patch.

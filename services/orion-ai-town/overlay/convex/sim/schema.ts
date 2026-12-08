@@ -9,7 +9,13 @@ import { defineTable } from 'convex/server';
 import { v } from 'convex/values';
 
 export const simValue = v.union(v.number(), v.string(), v.boolean());
-export const simEffect = v.object({ op: v.string(), target: v.string(), value: simValue });
+export const simEffect = v.object({
+  op: v.string(),
+  target: v.string(),
+  value: simValue,
+  // Optional: belief_set records who taught the belief.
+  source: v.optional(v.string()),
+});
 
 export const simTables = {
   simState: defineTable({
@@ -26,7 +32,7 @@ export const simTables = {
     worldId: v.id('worlds'),
     eventId: v.string(),
     kind: v.string(),
-    source: v.union(v.literal('sim'), v.literal('juniper')),
+    source: v.union(v.literal('sim'), v.literal('juniper'), v.literal('orion'), v.literal('mirror')),
     title: v.string(),
     place: v.union(v.string(), v.null()),
     effects: v.array(simEffect),
@@ -39,4 +45,41 @@ export const simTables = {
   })
     .index('worldMinute', ['worldId', 'minute'])
     .index('worldSource', ['worldId', 'source', 'minute']),
+  // One row per conversation. NPC↔NPC scenes are generated whole; live chats
+  // (Orion/Juniper) pick results after the transcript ends.
+  simScenes: defineTable({
+    worldId: v.id('worlds'),
+    conversationId: v.string(),
+    status: v.string(), // pending | generating | ready | resolved | rejected | stale | abandoned
+    purpose: v.string(),
+    participants: v.array(v.string()), // character ids
+    legal: v.any(),
+    snapshotVersion: v.number(),
+    snapshot: v.any(),
+    scene: v.union(v.any(), v.null()),
+    posted: v.number(),
+    live: v.boolean(),
+    error: v.union(v.string(), v.null()),
+  })
+    .index('conversation', ['worldId', 'conversationId'])
+    .index('status', ['worldId', 'status']),,
+  simPredictions: defineTable({
+    worldId: v.id('worlds'),
+    targetId: v.string(),
+    status: v.string(), // open | submitted | scored | expired
+    request: v.any(),
+    probabilities: v.union(v.any(), v.null()),
+    score: v.union(v.any(), v.null()),
+  })
+    .index('target', ['worldId', 'targetId'])
+    .index('status', ['worldId', 'status']),
+  simOutbox: defineTable({
+    worldId: v.id('worlds'),
+    eventId: v.string(),
+    kind: v.string(),
+    payload: v.any(),
+    acknowledged: v.boolean(),
+  })
+    .index('pending', ['worldId', 'acknowledged'])
+    .index('eventId', ['worldId', 'eventId']),
 };

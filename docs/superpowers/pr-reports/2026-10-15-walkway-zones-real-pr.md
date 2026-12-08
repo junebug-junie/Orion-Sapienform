@@ -130,7 +130,7 @@ Zones and retina:
    GROUP BY 1 ORDER BY 1;
    ```
 
-   Also confirm the room node stopped seeing the walkway: `grep substrate_perception_prediction_error_scored` in the substrate-runtime journal should show `stream_id=walkway node_id=node:substrate.perception_walkway`, never `node_id=node:substrate.perception`.
+   Also confirm the room node stopped seeing the walkway: after PE-retire camera close-out (PR #4554), do not grep the deleted `substrate_perception_prediction_error_scored` line. Check live scene_change / rank_v2 tick lines on `node:substrate.perception` vs walkway instead.
 5. **Existing mechanism.** Checked: per-stream baselines already existed (`substrate_perception_embedding_baseline`); only the published node was shared. This reuses the scorer, the baseline table, the receipt writer and the node writer. Nothing new was built except the routing and the second write.
 6. **Reversibility.** Cheap. Set `SUBSTRATE_PERCEPTION_WALKWAY_STREAM_IDS=none` to fold the walkway back into the room node, or delete the walkway branch and tick call. No schema, table or migration was added. The node id is in no lock file (the glossary entry was withheld) and in no consumer list.
 

@@ -1,10 +1,10 @@
-# Pull request story (design)
+# Plain-language pull request brief (design)
 
 **Status:** design only. Nothing here is built until Juniper asks for a patch.
 
 **Date:** 2026-12-07.
 
-**Branch / worktree:** `docs/pr-story` at `/mnt/scripts/Orion-Sapienform-pr-story`.
+**Branch / worktree:** `docs/plain-language-pull-request-brief` at `/mnt/scripts/Orion-Sapienform-plain-language-pull-request-brief`.
 
 **Trigger:** Juniper asked for a Cursor and Claude code-review template. The reviews that already exist are good at whether the code is right. They do not say, in words a person can read, what arc a change belongs to, which tickets it follows, why the work exists, what it changed, and what it still does not do. A lot of tickets are written so that only an agent with search can tell what they mean. She chose: the story sits at the top of every pull request an agent opens, before the technical report. A skill makes the agent look the story up. A hook refuses the pull request when a part is missing or empty.
 
@@ -68,14 +68,14 @@ For The broader arc, remove the exact phrase `No broader arc found` and require 
 
 ## Files likely to touch
 
-- `docs/agent-contract/pr-story.md` — the procedure. Lookup steps and the six parts. New file, so add `pr-story` to the pointer line in `CLAUDE.md` and to the same line in `AGENTS.md`. The test reads `CLAUDE.md` only. `AGENTS.md` is the copy agents also load.
+- `docs/agent-contract/pull-request-brief.md` — the procedure. Lookup steps and the six parts. New file, so add `pull-request-brief` to the pointer line in `CLAUDE.md` and to the same line in `AGENTS.md`. The test reads `CLAUDE.md` only. `AGENTS.md` is the copy agents also load.
 - `docs/agent-contract/pr-report-template.md` — the six headings above `## Summary`, each with one line saying what belongs there.
-- `.cursor/skills/pr-story/SKILL.md` — the skill Cursor and Claude both read. Short. It tells the agent to read `docs/agent-contract/pr-story.md` and write the six parts before `gh pr create`. Omit `disable-model-invocation` so the skill loads on its own. Description, copied as written: `Writes the plain-language story at the top of a pull request before the technical report. Use when opening a pull request, writing a PR description or PR report, or running gh pr create.`
-- `.claude/skills/pr-story/SKILL.md` — a relative symlink to the Cursor skill file. One file, so the two cannot drift.
-- `scripts/hooks/pr_story_gate.py` — the checker. Local only. No network. No Hub call.
+- `.cursor/skills/pull-request-brief/SKILL.md` — the skill Cursor and Claude both read. Short. It tells the agent to read `docs/agent-contract/pull-request-brief.md` and write the six parts before `gh pr create`. Omit `disable-model-invocation` so the skill loads on its own. Description, copied as written: `Writes the plain-language brief at the top of a pull request before the technical report. Use when opening a pull request, writing a PR description or PR report, or running gh pr create.`
+- `.claude/skills/pull-request-brief/SKILL.md` — a relative symlink to the Cursor skill file. One file, so the two cannot drift.
+- `scripts/hooks/pull_request_brief_gate.py` — the checker. Local only. No network. No Hub call.
 - `.claude/settings.json` — run the checker on the Bash PreToolUse hook, next to the draft gate, and on the existing GitHub-tool matcher that already includes `create_pull_request`. Timeout 15 seconds.
-- `.cursor/hooks.json` — `beforeShellExecution` entry: `python3 scripts/hooks/cursor_bridge.py deny --timeout 10 scripts/hooks/pr_story_gate.py`, timeout 12. This does not add the draft gate to Cursor.
-- `tests/scripts/test_pr_story_gate.py` — the cases under Acceptance checks, plus a wiring check that both hook configs name the script, and that the Claude skill path resolves to the Cursor skill file.
+- `.cursor/hooks.json` — `beforeShellExecution` entry: `python3 scripts/hooks/cursor_bridge.py deny --timeout 10 scripts/hooks/pull_request_brief_gate.py`, timeout 12. This does not add the draft gate to Cursor.
+- `tests/scripts/test_pull_request_brief_gate.py` — the cases under Acceptance checks, plus a wiring check that both hook configs name the script, and that the Claude skill path resolves to the Cursor skill file.
 
 The procedure's lookup, which the skill requires before the agent writes:
 
@@ -116,20 +116,20 @@ The checker refuses, and the reason names the part, when:
 - The command is `gh pr create` and no description can be seen (no `--body`, no `--body-file`, or `--body` is only `$BODY`). An unreadable description is a refusal, not a crash.
 - `create_pull_request` has no string `body`.
 
-Every `gh pr create` in one shell command is checked. One failure refuses the command. The override and the kill switch are read from the process environment and from a leading assignment on that command (`ORION_ALLOW_PR_NO_STORY=1 gh pr create ...`).
+Every `gh pr create` in one shell command is checked. One failure refuses the command. The override and the kill switch are read from the process environment and from a leading assignment on that command (`ORION_ALLOW_PR_NO_BRIEF=1 gh pr create ...`).
 
 The checker allows, and logs, when:
 
-- `ORION_ALLOW_PR_NO_STORY=1` is set on a command that would otherwise refuse. Log line contains `pr_story_gate override`.
-- `ORION_PR_STORY_GATE=0`. Log line contains `pr_story_gate disabled`. Only when the command is actually a create.
-- The script raises. Log line contains `pr_story_gate failed`. Stdout is not a deny. Exit is success.
+- `ORION_ALLOW_PR_NO_BRIEF=1` is set on a command that would otherwise refuse. Log line contains `pull_request_brief_gate override`.
+- `ORION_PULL_REQUEST_BRIEF_GATE=0`. Log line contains `pull_request_brief_gate disabled`. Only when the command is actually a create.
+- The script raises. Log line contains `pull_request_brief_gate failed`. Stdout is not a deny. Exit is success.
 
 The checker allows with no log when the command is not `gh pr create` and the tool is not `create_pull_request`. `--help` on `gh pr create` allows.
 
 Deny stdout is Claude's shape: `hookSpecificOutput.permissionDecision` is `deny`, and `permissionDecisionReason` is the reason. Cursor's bridge translates that. The test feeds the script stdin directly and asserts that JSON.
 
-Log file is `~/.orion/session_threads_hooks.log`, the same file the draft gate uses. Prefix every line with `pr_story_gate`.
+Log file is `~/.orion/session_threads_hooks.log`, the same file the draft gate uses. Prefix every line with `pull_request_brief_gate`.
 
 ## Recommended next patch
 
-Build the files in Files likely to touch. One patch: the procedure, the template headings, the skill and its symlink, the checker, both hook wires, and the tests. Run `pytest tests/scripts/test_pr_story_gate.py tests/test_agent_contract_docs.py -q`. Do not start until Juniper asks for the patch.
+Build the files in Files likely to touch. One patch: the procedure, the template headings, the skill and its symlink, the checker, both hook wires, and the tests. Run `pytest tests/scripts/test_pull_request_brief_gate.py tests/test_agent_contract_docs.py -q`. Do not start until Juniper asks for the patch.

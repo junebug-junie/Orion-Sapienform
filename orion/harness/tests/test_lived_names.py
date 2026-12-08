@@ -72,3 +72,42 @@ def test_reply_aliases_are_none_when_the_user_says_the_old_name():
     assert lived_names.reply_aliases(ALIASES, "Arturo Sol is no more.") == []
     assert lived_names.reply_aliases(ALIASES, "How is the dog?") == ALIASES
     assert lived_names.name_check_trace("ran", ALIASES, user_named_former=True)["status"] == "user_named_former"
+
+
+def test_lived_answers_and_relationship_bullets_rewritten():
+    """Orion r3 q1: recalled lived answers and the relationship/identity bullets reach the motor too."""
+    from orion.schemas.thought import LivedFullAnswerV1, LivedGistV1
+    capsule = GroundingCapsuleV1(
+        relationship_summary=["Juniper walks Arturo Sol's route at dusk."],
+        identity_summary=["I am Orion."],
+        lived_gists=[LivedGistV1(question_id="q1", gist="Arturo Sol's naps calm the office.")],
+        lived_full=LivedFullAnswerV1(question_id="q2", text="Arturo Sol's crate sits by the door.",
+                                     score=0.5, threshold=0.3),
+    )
+    new, digest = lived_names.rewrite_capsule(capsule, ALIASES)
+    assert new.relationship_summary == ["Juniper walks el Coco's route at dusk."]
+    assert new.identity_summary == ["I am Orion."]
+    assert new.lived_gists[0].gist == "el Coco's naps calm the office."
+    assert new.lived_full.text == "el Coco's crate sits by the door."
+    fields = {s["field"] for s in digest["spans"]}
+    assert fields == {"relationship_summary", "lived_gist:q1", "lived_full:q2"}
+    assert capsule.lived_gists[0].gist == "Arturo Sol's naps calm the office."   # original kept
+
+
+def test_queued_focus_question_rewritten():
+    """Orion r3 q1: the queued focus question that seeds a curiosity run (the arriving side)."""
+    from pydantic import BaseModel
+    from orion.schemas.curiosity_focus import CuriosityFocusAnchorV1
+
+    class _Req(BaseModel):
+        thought_event: object | None = None
+        curiosity_focus: CuriosityFocusAnchorV1 | None = None
+
+    focus = CuriosityFocusAnchorV1(focus_id="abcdef12", run_id="abc123", origin="self",
+                                   question="Did Arturo Sol's first night go well?")
+    new, digest = lived_names.rewrite_request(_Req(curiosity_focus=focus), ALIASES)
+    assert new.curiosity_focus.question == "Did el Coco's first night go well?"
+    assert digest["hits"] == [{"current": "el Coco", "former": "Arturo Sol", "count": 1, "annotated": 0}]
+    assert digest["spans"][0]["field"] == "curiosity_focus"
+    same, empty = lived_names.rewrite_request(_Req(curiosity_focus=focus), [])
+    assert same.curiosity_focus.question == focus.question and empty == {"hits": [], "spans": []}

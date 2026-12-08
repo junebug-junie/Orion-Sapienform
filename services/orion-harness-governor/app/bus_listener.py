@@ -515,8 +515,9 @@ async def handle_harness_run_request(
         timeout_sec=settings.substrate_finalize_timeout_sec,
     )
 
-    # Epic 1b: the record-derived current names, applied to the memory the motor reads (here) and to
-    # every reader-facing text (_gate_claims). Traced on run_artifact.lived_name_check.
+    # Epic 1b: the record-derived current names, applied to the memory the motor reads (here: digests,
+    # core pages, relationship/identity bullets, lived answers, the queued focus question) and to the
+    # reply that leaves through _gate_claims. Traced on run_artifact.lived_name_check.
     name_aliases, name_status = await load_turn_aliases()
     request, digest_name_hits = rewrite_request(request, name_aliases)
     motor = await motor_runner.run(

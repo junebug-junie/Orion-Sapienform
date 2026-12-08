@@ -157,12 +157,13 @@ Replacing is now the narrow case. Evidence: of the 4 replies on 2026-12-03 that 
 
 ## Coverage
 
-Covered: harness turns through orion-harness-governor (chat and agent lanes): the capsule digests and core page text the motor reads, and the draft, preview, final and degraded reply. The page:juniper fold (check and prompt).
+Covered: harness turns through orion-harness-governor (chat and agent lanes). What the motor reads: the capsule digests, core page text, relationship and identity bullets, the recalled lived answers (gists and the one full answer), and the queued curiosity focus question (added in Orion round 3). What leaves: the draft, preview, final and degraded reply. The page:juniper fold (check and prompt).
 
 Not covered: any text that does not run through a harness turn or the page fold. That includes outreach and Inner Sky text, day notes and letters, dream text, and retro commentary. Those can still say a former name as living.
 
 ## Risks / concerns
 
+- Issue opened in round 3: issue #4738 (nothing runs the live floor check on a schedule).
 - Issues opened in round 1: issue #4704 (former names outside harness turns and the page fold), issue #4705 (who may mint a rename rule, needs Juniper).
 
 - Severity: medium. Concern: a page sentence that cites no rename record and says "el Coco was Arturo Sol" is refused. Mitigation: the retry note names the exact form; 3 tries a night.

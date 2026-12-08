@@ -42,6 +42,7 @@ EMPTY = "empty"
 # (the motor's memory still is). Live 2026-12-03 rename turn: "did he ever turn around for Arturo?"
 USER_NAMED_FORMER = "user_named_former"
 _DIGEST_FIELDS = ("memory_digest", "continuity_digest", "belief_digest")
+_LIST_FIELDS = ("relationship_summary", "identity_summary")
 
 
 # The most a turn waits for the pairs. A cached read returns at once; a cold read is one small query.
@@ -113,20 +114,71 @@ def rewrite_capsule(capsule: Any, aliases: Sequence[NameAlias]) -> tuple[Any, di
         new_pages.append(page)
     if changed:
         update["core_pages"] = new_pages
+    # Lists of prose lines the prefix renders (Orion r3 q1): the relationship and identity bullets.
+    for name in _LIST_FIELDS:
+        items = list(getattr(capsule, name, None) or [])
+        new_items, hit = [], False
+        for item in items:
+            if isinstance(item, str) and item:
+                r = rewrite_detail(item, aliases)
+                if r.hits:
+                    item, hit = r.text, True
+                    _merge(counts, r.hits)
+                    spans.extend({"field": name, **sp} for sp in r.spans)
+            new_items.append(item)
+        if hit:
+            update[name] = new_items
+    # Recalled lived answers (Orion r3 q1): each gist, and the one full answer.
+    gists = list(getattr(capsule, "lived_gists", None) or [])
+    new_gists, gist_hit = [], False
+    for g in gists:
+        text = getattr(g, "gist", None)
+        if isinstance(text, str) and text:
+            r = rewrite_detail(text, aliases)
+            if r.hits:
+                g, gist_hit = g.model_copy(update={"gist": r.text}), True
+                _merge(counts, r.hits)
+                spans.extend({"field": f"lived_gist:{getattr(g, 'question_id', '')}", **sp} for sp in r.spans)
+        new_gists.append(g)
+    if gist_hit:
+        update["lived_gists"] = new_gists
+    full = getattr(capsule, "lived_full", None)
+    full_text = getattr(full, "text", None) if full is not None else None
+    if isinstance(full_text, str) and full_text:
+        r = rewrite_detail(full_text, aliases)
+        if r.hits:
+            update["lived_full"] = full.model_copy(update={"text": r.text})
+            _merge(counts, r.hits)
+            spans.extend({"field": f"lived_full:{getattr(full, 'question_id', '')}", **sp} for sp in r.spans)
     if not update:
         return capsule, empty
     return capsule.model_copy(update=update), {"hits": _as_hits(counts), "spans": spans[:MAX_SPANS]}
 
 
 def rewrite_request(request: Any, aliases: Sequence[NameAlias]) -> tuple[Any, dict[str, Any]]:
-    """The run request with its thought's grounding capsule rewritten (a copy; the original is kept)."""
+    """The run request with its thought's grounding capsule and its queued curiosity focus question
+    rewritten (a copy; the original is kept)."""
     thought = getattr(request, "thought_event", None)
     capsule = getattr(thought, "grounding_capsule", None) if thought is not None else None
     new_capsule, digest = rewrite_capsule(capsule, aliases)
-    if not digest["hits"]:
+    update: dict[str, Any] = {}
+    if digest["hits"]:
+        update["thought_event"] = thought.model_copy(update={"grounding_capsule": new_capsule})
+    # The queued focus question that seeds a curiosity run (Orion r3 q1: the arriving side).
+    focus = getattr(request, "curiosity_focus", None)
+    question = getattr(focus, "question", None) if focus is not None else None
+    if aliases and isinstance(question, str) and question:
+        r = rewrite_detail(question, aliases)
+        if r.hits:
+            update["curiosity_focus"] = focus.model_copy(update={"question": r.text})
+            counts: dict[tuple[str, str], list[int]] = {}
+            _merge(counts, list(digest["hits"]))
+            _merge(counts, r.hits)
+            digest = {"hits": _as_hits(counts),
+                      "spans": (list(digest["spans"]) + [{"field": "curiosity_focus", **sp} for sp in r.spans])[:MAX_SPANS]}
+    if not update:
         return request, digest
-    new_thought = thought.model_copy(update={"grounding_capsule": new_capsule})
-    return request.model_copy(update={"thought_event": new_thought}), digest
+    return request.model_copy(update=update), digest
 
 
 def rewrite_reply(text: str | None, aliases: Sequence[NameAlias]) -> tuple[str | None, list[dict[str, Any]]]:

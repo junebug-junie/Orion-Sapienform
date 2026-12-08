@@ -13,8 +13,10 @@ Orion can rerun each number. It prints:
 - folds: memory_page_fold_attempt rows whose error_kinds hold a referent kind or an alias drop note.
 
 Floor (exit 1): rename-pass rows exist but the pairs query finds none; or a turn traced status "empty"
-while pairs exist; or more than half the traced turns read "unavailable". No traced turn yet is not a
-failure (the governor change is not deployed): it prints that and exits 0.
+while pairs exist; or the newest traced turn read "unavailable"; or more than one in ten traced turns
+read "unavailable". No traced turn yet is not a failure (the governor change is not deployed): it prints
+that and exits 0. The single-turn signal is that turn's own trace status (run_artifact->'lived_name_check'
+->>'status' = 'unavailable') plus the governor log line lived_names_load_slow / lived_names_load_failed.
 """
 from __future__ import annotations
 
@@ -49,6 +51,8 @@ def queries(days: int) -> dict[str, str]:
                   "coalesce(sum((run_artifact->'lived_name_check'->>'skipped_user_named')::int), 0) AS held_back "
                   "FROM harness_turn_trace WHERE run_artifact ? 'lived_name_check' "
                   f"AND created_at > now() - interval '{int(days)} days' GROUP BY 1 ORDER BY 1) t"),
+        "latest": ("SELECT coalesce(run_artifact->'lived_name_check'->>'status', '') FROM harness_turn_trace "
+                   "WHERE run_artifact ? 'lived_name_check' ORDER BY created_at DESC LIMIT 1"),
         "folds": ("SELECT coalesce(json_agg(f), '[]') FROM (SELECT concept_id, k AS kind, count(*) AS attempts "
                   "FROM memory_page_fold_attempt, unnest(error_kinds) k "
                   f"WHERE k IN ({kinds}) AND attempted_at > now() - interval '{int(days)} days' "
@@ -64,7 +68,11 @@ def read(query: str) -> str:
     return proc.stdout.strip()
 
 
-def floor(pairs: int, rename_rows: int, turns: list[dict]) -> list[str]:
+# More than this share of traced turns without the pairs is a guard that keeps going dark.
+UNAVAILABLE_MAX_SHARE = 0.1
+
+
+def floor(pairs: int, rename_rows: int, turns: list[dict], latest: str = "") -> list[str]:
     """The failures, in plain words. Empty list: the check is alive (or not deployed yet)."""
     out: list[str] = []
     if rename_rows and not pairs:
@@ -73,7 +81,9 @@ def floor(pairs: int, rename_rows: int, turns: list[dict]) -> list[str]:
     total = sum(by.values())
     if pairs and by.get("empty"):
         out.append(f"{by['empty']} turns traced status empty while {pairs} pairs exist")
-    if total and by.get("unavailable", 0) * 2 > total:
+    if latest == "unavailable":
+        out.append("the newest traced turn could not read the pairs")
+    if total and by.get("unavailable", 0) > UNAVAILABLE_MAX_SHARE * total:
         out.append(f"{by['unavailable']} of {total} traced turns could not read the pairs")
     return out
 
@@ -85,11 +95,12 @@ def main(argv: list[str]) -> int:
     q = queries(args.days)
     pairs, rename_rows = int(read(q["pairs"]) or 0), int(read(q["rename_rows"]) or 0)
     turns, folds = json.loads(read(q["turns"]) or "[]"), json.loads(read(q["folds"]) or "[]")
-    print(json.dumps({"days": args.days, "pairs": pairs, "rename_rows": rename_rows, "turns": turns,
-                      "folds": folds}, indent=2))
+    latest = read(q["latest"])
+    print(json.dumps({"days": args.days, "pairs": pairs, "rename_rows": rename_rows, "latest": latest,
+                      "turns": turns, "folds": folds}, indent=2))
     if not turns:
         print("no traced turn yet: the governor change is not deployed, or no turn ran in the window")
-    bad = floor(pairs, rename_rows, turns)
+    bad = floor(pairs, rename_rows, turns, latest)
     for line in bad:
         print(f"FLOOR: {line}", file=sys.stderr)
     return 1 if bad else 0

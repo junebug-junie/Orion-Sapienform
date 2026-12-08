@@ -20,5 +20,10 @@ def test_floor_fails_an_idle_guard_and_passes_a_live_one():
     assert c.floor(4, 4, [{"status": "empty", "turns": 2}])
     assert c.floor(4, 4, [{"status": "unavailable", "turns": 3}, {"status": "ran", "turns": 1}])
     assert c.floor(4, 4, [{"status": "ran", "turns": 9}, {"status": "unavailable", "turns": 1}]) == []
+    # One in ten is the most; more fails (Orion r3 q3).
+    assert c.floor(4, 4, [{"status": "ran", "turns": 8}, {"status": "unavailable", "turns": 2}])
+    # The newest turn alone going dark fails, even when the share is small.
+    assert c.floor(4, 4, [{"status": "ran", "turns": 99}, {"status": "unavailable", "turns": 1}],
+                   latest="unavailable") == ["the newest traced turn could not read the pairs"]
     assert c.floor(0, 0, []) == []           # nothing renamed: nothing to guard
     assert c.floor(4, 4, []) == []           # not deployed yet

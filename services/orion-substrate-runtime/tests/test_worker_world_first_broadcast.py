@@ -16,10 +16,12 @@ for p in (REPO_ROOT, SUBSTRATE_ROOT):
 from app.worker import BiometricsSubstrateWorker  # noqa: E402
 
 
-def _worker(monkeypatch, *, world_first: bool, play: bool = False) -> BiometricsSubstrateWorker:
+def _worker(monkeypatch, *, world_first: bool, play: bool = False, hub: bool = False) -> BiometricsSubstrateWorker:
     monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")
     # world:play (game company patch 4) has its own tests below; the older tests here are about chat and reading.
     monkeypatch.setenv("ATTENTION_WORLD_PLAY_ENABLED", "true" if play else "false")
+    # world:hub (PR #4627) is opt-in here the same way — keep older chat/reading/play lists stable.
+    monkeypatch.setenv("SUBSTRATE_ATTENTION_WORLD_HUB_ENABLED", "true" if hub else "false")
     monkeypatch.setenv("ORION_ATTENTION_BROADCAST_ENABLED", "true")
     monkeypatch.setenv("SUBSTRATE_PE_HISTORY_ENABLED", "false")
     monkeypatch.setenv("ATTENTION_WORLD_FIRST_ENABLED", "true" if world_first else "false")

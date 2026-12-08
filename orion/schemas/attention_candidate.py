@@ -73,6 +73,18 @@ NO_ATTENTION_CONSUMER_NODE_IDS: frozenset[str] = frozenset({PERCEPTION_WALKWAY_N
 # NO_ATTENTION_CONSUMER_NODE_IDS, or SUBSTRATE_STREET_ATTENTION_ENABLED=false.
 STREET_NODE_ID = "node:substrate.street"
 
+# Room arrival (someone walked in and stayed), 2026-12-07 / issue #4537:
+# docs/superpowers/specs/2026-11-03-room-arrival-attention-event-design.md.
+# Written by orion-substrate-runtime from orion:vision:room:events through
+# orion/substrate/room_attention.py. World source; fenced from curiosity until
+# a later go-live decision (same rule as the street node).
+ROOM_ARRIVAL_NODE_ID = "node:substrate.room_arrival"
+
+# Juniper poking around Hub (browse / page open), not only chat turns.
+# Built by orion.attention.world_first.hub_candidate from substrate_hub_presence
+# browse freshness. External world source like world:chat.
+WORLD_HUB_SOURCE_ID = "world:hub"
+
 # Walkway rhythm forecast surprise (PE retire design rev 4, item 5; Juniper 2026-11-24): how surprised the
 # rhythm forecast was by who did or didn't appear. Written by orion/substrate/prediction_street_rhythm.py
 # (the id string lives here so this module stays free of orion.substrate imports). A WORLD node (below).
@@ -88,7 +100,7 @@ STREET_RHYTHM_NODE_ID = "node:prediction.street_rhythm"
 STREET_RHYTHM_SHADOW: bool = True
 SHADOW_NODE_IDS: frozenset[str] = frozenset({STREET_RHYTHM_NODE_ID} if STREET_RHYTHM_SHADOW else ())
 
-NO_CURIOSITY_CONSUMER_NODE_IDS: frozenset[str] = frozenset({STREET_NODE_ID}) | SHADOW_NODE_IDS
+NO_CURIOSITY_CONSUMER_NODE_IDS: frozenset[str] = frozenset({STREET_NODE_ID, ROOM_ARRIVAL_NODE_ID}) | SHADOW_NODE_IDS
 
 # Per-node band floor for the world-first contests (2026-10-21, Juniper's
 # option D). A node listed here competes as a candidate, but is eligible only at
@@ -130,7 +142,14 @@ ROOM_JOINT_NODE_ID = "node:prediction.room_joint"
 # street node (doorbell rings, cross-camera handoffs) and the room joint are world too, and so is the
 # walkway rhythm forecast surprise (people and vehicles on the street).
 _WORLD_NODE_IDS: frozenset[str] = frozenset(
-    {PERCEPTION_NODE_ID, PERCEPTION_WALKWAY_NODE_ID, STREET_NODE_ID, ROOM_JOINT_NODE_ID, STREET_RHYTHM_NODE_ID}
+    {
+        PERCEPTION_NODE_ID,
+        PERCEPTION_WALKWAY_NODE_ID,
+        STREET_NODE_ID,
+        ROOM_ARRIVAL_NODE_ID,
+        ROOM_JOINT_NODE_ID,
+        STREET_RHYTHM_NODE_ID,
+    }
 )
 
 

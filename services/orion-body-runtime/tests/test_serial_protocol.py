@@ -1,41 +1,45 @@
 from app.serial_protocol import (
     BootBanner,
+    HelloReply,
     MotorAck,
+    MotorNak,
     Telemetry,
-    format_motor,
+    format_motor_v2,
     format_stop,
     parse_line,
 )
 
 
-def test_parse_telemetry():
+def test_parse_v1_telemetry_still_recognised():
     t = parse_line("mode=pi steer=0 throttle=0 left=45 right=45")
     assert t == Telemetry(mode="pi", steer=0, throttle=0, left=45, right=45)
+    assert t.proto == 1
 
 
-def test_parse_boot():
-    b = parse_line("boot orion-body-uno v1.2")
-    assert b == BootBanner(version="v1.2")
-
-
-def test_parse_ok_m_and_stop():
-    assert parse_line("ok m 50 50 250") == MotorAck(left=50, right=50, ttl_ms=250)
+def test_parse_v2_lines():
+    t = parse_line("t mode=pi steer=0 throttle=0 left=40 right=40 seq=3 session=1a2b3c4d fault=0 estop=nf up=99")
+    assert t.proto == 2 and t.seq == 3 and t.session == "1a2b3c4d" and t.estop == "nf"
+    assert parse_line("boot orion-body-uno v2.0 proto=2 session=1a2b3c4d reset=wdt") == BootBanner(
+        version="v2.0", proto=2, session="1a2b3c4d", reset="wdt")
+    assert parse_line("boot orion-body-uno v1.2") == BootBanner(version="v1.2")
+    assert parse_line("hello proto=2 fw=v2.0 session=1a2b3c4d last_seq=0 fault=2 estop=nf") == HelloReply(
+        proto=2, fw="v2.0", session="1a2b3c4d", last_seq=0, fault=2, estop="nf")
+    assert parse_line("ack m 3 abc 40 40 200") == MotorAck(left=40, right=40, ttl_ms=200, seq=3, cmd_id="abc")
+    assert parse_line("nak m 3 abc replay") == MotorNak(seq=3, cmd_id="abc", reason="replay")
     assert parse_line("ok stop") == "ok_stop"
 
 
-def test_format_motor_ok_and_rejects_range():
-    assert format_motor(10, -10, 200) == b"m 10 -10 200\n"
+def test_format_motor_v2_ok_and_rejects():
+    assert format_motor_v2("1a2b3c4d", 1, "abc", 10, -10, 200) == b"m 1a2b3c4d 1 abc 10 -10 200\n"
     assert format_stop() == b"stop\n"
-    try:
-        format_motor(999, 0, 200)
-        raise AssertionError("expected ValueError for speed")
-    except ValueError as exc:
-        assert "out of range" in str(exc)
-    try:
-        format_motor(0, 0, 20)
-        raise AssertionError("expected ValueError for ttl")
-    except ValueError as exc:
-        assert "ttl_ms" in str(exc)
+    for bad in [("1a2b3c4d", 1, "abc", 999, 0, 200), ("1a2b3c4d", 1, "abc", 0, 0, 20),
+                ("zz", 1, "abc", 0, 0, 200), ("1a2b3c4d", 0, "abc", 0, 0, 200),
+                ("1a2b3c4d", 1, "bad id", 0, 0, 200)]:
+        try:
+            format_motor_v2(*bad)
+            raise AssertionError(f"expected ValueError for {bad}")
+        except ValueError:
+            pass
 
 
 def test_unknown_passthrough_err():

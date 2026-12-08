@@ -113,12 +113,24 @@ def test_mirror_requires_provenance_and_quest_requires_goal():
         "healthcare_mental_health",
         "ai_technology",
         "hardware_compute_gpu",
-        "economy",
-        "business",
+        "security_infrastructure_software",
     ],
 )
 def test_real_producer_categories_are_mirrored(category):
     assert digest_request({"item_id": "real-category", "category": category}, "world") is not None
+
+
+def test_local_conditions_refused_as_digest_weather_rail_only():
+    assert digest_request({"item_id": "wx", "category": "local_conditions"}, "world") is None
+
+
+def test_module_denylist_path_resolves():
+    """Pin the module's denylist resolver (not the test's own parents climb)."""
+    from orion.embodiment import town_mirror
+
+    path = town_mirror._denylist_path()
+    assert path.is_file(), path
+    assert path.name == "personal_terms.sha256"
 
 
 def test_a9_personal_terms_gate_on_template_titles():

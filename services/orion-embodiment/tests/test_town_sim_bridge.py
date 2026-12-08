@@ -272,3 +272,93 @@ async def test_propose_event_includes_town_state_brief(monkeypatch):
     assert "cam_lin" in brief["people"]
     assert "diner" in brief["places"]
     assert "workshop.parts" in brief["stock_keys"]
+
+
+@pytest.mark.asyncio
+async def test_weather_skips_publish_when_snapshot_already_retained(monkeypatch):
+    """Design §5 dedupe: retainSnapshot created:false must not republish."""
+    from orion.embodiment import aitown_client
+
+    b = _bridge(town_weather_provider_url="https://weather.example/obs", town_weather_region="town")
+    publishes = []
+    mutations = []
+
+    def mutation(path, args):
+        mutations.append((path, args))
+        if path == "sim/mirror:retainSnapshot":
+            return {"ok": True, "created": False, "snapshotId": args["snapshotId"]}
+        return {"accepted": True, "eventId": "e1"}
+
+    async def publish_mirror(request):
+        publishes.append(request)
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    monkeypatch.setattr(b, "_publish_mirror", publish_mirror)
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            import json
+            from datetime import datetime, timezone
+
+            return json.dumps(
+                {
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "condition": "hot",
+                }
+            ).encode()
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: _Resp())
+    await b.weather_once()
+    assert any(p == "sim/mirror:retainSnapshot" for p, _ in mutations)
+    assert publishes == []
+
+
+@pytest.mark.asyncio
+async def test_digest_publish_reaches_handle_inject(monkeypatch):
+    """Digest retain → publish → own REQUEST handler → inject (self-delivery path)."""
+    from orion.embodiment import aitown_client
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+
+    b = _bridge()
+    injects = []
+
+    def mutation(path, args):
+        if path == "sim/mirror:retainSnapshot":
+            return {"ok": True, "created": True, "snapshotId": args["snapshotId"]}
+        if path == "sim/events:inject":
+            injects.append(args)
+            assert args["event"]["source"] == "mirror"
+            assert args["event"].get("sourceRefId")
+            return {"accepted": True, "eventId": "e-mirror-1", "status": "applied"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+
+    # Simulate self-delivery: _publish_mirror encodes; handle consumes.
+    async def publish_with_reconnect(bus, channel, env, log_label=None):
+        await b.handle({"data": bus.codec.encode(env)})
+
+    monkeypatch.setattr(
+        "orion.embodiment.town_sim_bridge.publish_with_reconnect",
+        publish_with_reconnect,
+    )
+
+    digest_env = BaseEnvelope(
+        kind="world.pulse.digest.item.v1",
+        source=ServiceRef(name="orion-world-pulse"),
+        payload={
+            "item_id": "news-42",
+            "category": "science_climate_energy",
+            "title": "PRIVATE",
+            "summary": "x",
+        },
+    )
+    await b.digest({"data": b.bus.codec.encode(digest_env)})
+    assert len(injects) == 1
+    assert injects[0]["event"]["kind"] in {"rumor", "late_shipment", "price_shift", "bug_going_around"}

@@ -130,6 +130,10 @@ class TownSimBridge:
         }
         if request.quest:
             event["quest"] = request.quest.model_dump(mode="json")
+        if request.source == "mirror" and request.source_ref is not None:
+            # Convex refuses mirror inject when the snapshot row is missing (A9).
+            event["sourceRefId"] = request.source_ref.id
+            event["correlationId"] = request.correlation_id
         result = await asyncio.to_thread(aitown_client.convex_mutation, "sim/events:inject", {"event": event})
         if not result or not result.get("accepted"):
             raise ValueError((result or {}).get("reason") or "inject refused")
@@ -337,10 +341,12 @@ class TownSimBridge:
 
     async def _publish_mirror(self, request) -> None:
         """Publish a mirror request as embodiment so inject accepts source=mirror."""
+        # Envelope correlation_id must be a UUID; mirror snapshot ids are sha256 hex
+        # and stay on the payload (request.correlation_id / source_ref).
         env = BaseEnvelope(
             kind="town.sim.event.request.v1",
             source=self.worker._service_ref(),
-            correlation_id=request.correlation_id,
+            correlation_id=str(uuid4()),
             payload=request.model_dump(mode="json"),
         )
         await publish_with_reconnect(self.bus, REQUEST, env, log_label="town_mirror")
@@ -360,8 +366,8 @@ class TownSimBridge:
         if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
             log.info("mirror daily cap reached; dropping digest %s", request.source_ref.id if request.source_ref else "")
             return
-        # Retain digest provenance before inject.
-        await asyncio.to_thread(
+        # Retain digest provenance before inject. created:false = already mirrored.
+        retained = await asyncio.to_thread(
             aitown_client.convex_mutation,
             "sim/mirror:retainSnapshot",
             {
@@ -374,6 +380,9 @@ class TownSimBridge:
                 "sourceRefId": request.source_ref.id if request.source_ref else "",
             },
         )
+        if retained and retained.get("created") is False:
+            log.info("mirror digest already retained; skipping republish %s", request.correlation_id)
+            return
         await self._publish_mirror(request)
 
     async def weather_once(self) -> None:
@@ -397,7 +406,7 @@ class TownSimBridge:
         if built is None:
             return
         request, snapshot = built
-        await asyncio.to_thread(
+        retained = await asyncio.to_thread(
             aitown_client.convex_mutation,
             "sim/mirror:retainSnapshot",
             {
@@ -410,6 +419,10 @@ class TownSimBridge:
                 "sourceRefId": snapshot["snapshot_id"],
             },
         )
+        # Design §5: reacquiring the same observation does not create another event.
+        if retained and retained.get("created") is False:
+            log.info("mirror weather already retained; skipping republish %s", snapshot["snapshot_id"])
+            return
         await self._publish_mirror(request)
 
     async def weather_loop(self) -> None:

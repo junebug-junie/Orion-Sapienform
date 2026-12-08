@@ -17,24 +17,47 @@ from pathlib import Path
 
 from orion.privacy import personal_terms as _pt
 from orion.privacy.personal_terms import line_hits, load_denylist
-
-_DENY = Path(__file__).resolve().parents[2] / _pt.DENYLIST_REL
 from orion.schemas.town_sim import TownEffectV1, TownSimEventRequestV1, TownSourceRefV1
 
 log = logging.getLogger(__name__)
 
-# Real digest categories → template. Politics/crime deliberately absent.
+
+def _denylist_path() -> Path:
+    """Resolve the hashed denylist in repo checkout and the embodiment image.
+
+    Module path is ``orion/embodiment/town_mirror.py`` → parents[2] is repo root
+    (or ``/app`` in the image). Dockerfile copies the file to
+    ``/app/config/privacy/personal_terms.sha256``.
+    """
+    candidates = [
+        Path(__file__).resolve().parents[2] / _pt.DENYLIST_REL,
+        Path("/app") / _pt.DENYLIST_REL,
+        Path.cwd() / _pt.DENYLIST_REL,
+    ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[0]
+
+
+_DENY = _denylist_path()
+
+# Live world-pulse category ids → template. Politics/crime deliberately absent.
+# ``local_conditions`` is weather-rail only (refused here). Plain aliases
+# ``economy``/``business``/``science``/``space``/``health`` stay for fixtures
+# but are not emitted by config/world_pulse/sources.yaml today.
 CATEGORY_MAP = {
+    "science_climate_energy": "science",
+    "healthcare_mental_health": "health",
+    "ai_technology": "science",
+    "hardware_compute_gpu": "business",
+    "security_infrastructure_software": "business",
+    # Fixture / future aliases (not in sources.yaml today):
     "economy": "economy",
     "business": "business",
     "science": "science",
     "space": "space",
     "health": "health",
-    # Live world-pulse category ids
-    "science_climate_energy": "science",
-    "healthcare_mental_health": "health",
-    "ai_technology": "science",
-    "hardware_compute_gpu": "business",
 }
 
 TEMPLATES: dict[str, tuple[str, str, list[dict[str, Any]]]] = {
@@ -87,7 +110,7 @@ WEATHER_EFFECTS = {
 
 def _title_clean(title: str) -> bool:
     """True when the title has no personal-term hits."""
-    hashes, _allow = load_denylist(_DENY)
+    hashes, _allow = load_denylist(_denylist_path())
     return not line_hits(title, hashes)
 
 

@@ -107,3 +107,11 @@ Same stack as PR 4 after merge:
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4562
+
+## Orion r2 follow-ups (this branch)
+
+- Dockerfile copies `config/privacy/personal_terms.sha256` into the embodiment image; `_denylist_path()` pins the module resolver.
+- Weather/digest skip `_publish_mirror` when `retainSnapshot` returns `created: false` (design §5 dedupe).
+- Mirror inject requires a retained `simMirrorSnapshots` row (`sourceRefId`); `getSnapshot` remains the reader for inspectors.
+- Category map keyed to live `sources.yaml` ids; `local_conditions` refused on the digest rail.
+- Unit test covers digest publish → handle → inject self-delivery; live `simEvents`/`accepted=true` still UNVERIFIED until enablement.

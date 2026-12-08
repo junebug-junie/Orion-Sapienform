@@ -30,14 +30,14 @@ def test_missing_view_is_not_ok():
 
 
 def test_matching_share_prints_the_dated_positive_line():
-    code, line = mod.verdict(fake("t", "31|54796|0.1898|0.1898|t"), STAMP)
+    code, line = mod.verdict(fake("t", "31|54796|0.189800|0.189800|t"), STAMP)
     assert code == 0
     assert line == (f"ok {STAMP} as orion_readonly: to_regclass not null, rows=31, calls=54796, "
-                    "cortex_exec_call_share=0.1898 hand_count=0.1898 match=yes")
+                    "cortex_exec_call_share=0.189800 hand_count=0.189800 match=yes")
 
 
 @pytest.mark.parametrize("compare,word", [
-    ("31|54796|0.1898|0.1901|f", "mismatch"),
+    ("31|54796|0.189800|0.189801|f", "mismatch"),
     ("0|0|||t", "empty"),
 ])
 def test_mismatch_and_empty_fail(compare, word):

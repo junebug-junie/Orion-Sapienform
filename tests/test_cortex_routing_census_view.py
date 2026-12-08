@@ -25,6 +25,7 @@ def test_view_recomputes_the_audit_grouping():
     assert "AS calls_missing_tokens" in BODY
     assert "tokens::numeric / nullif(sum(tokens) OVER (), 0) AS token_share" in BODY
     assert "holder = 'cortex-exec'" in BODY
+    assert "coalesce(sum(calls) FILTER (WHERE holder = 'cortex-exec') OVER (), 0)::numeric" in BODY
     assert "AS call_share" in BODY
     assert "AS cortex_exec_call_share" in BODY
     assert "AS window_start" in BODY

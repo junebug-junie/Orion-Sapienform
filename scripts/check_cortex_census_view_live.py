@@ -5,7 +5,7 @@ Why (Orion's review of PR #4617, round 3, question 1): scripts/sql/2026-12-07_co
 is applied by hand, so nothing says when it landed. This prints one dated line that a reader can rerun:
 
     ok 2026-12-08T04:10:00Z as orion_readonly: to_regclass not null, rows=31, calls=54796,
-       cortex_exec_call_share=0.1898 hand_count=0.1898 match=yes
+       cortex_exec_call_share=0.189800 hand_count=0.189800 match=yes
 
 It reads through scripts/orion_sql_read.py, as orion_readonly, so the line shows what Orion can see.
 The view share and the hand count come from one statement, so both use the same now().
@@ -35,7 +35,7 @@ COMPARE_SQL = (
     "max(cortex_exec_call_share) AS s FROM cortex_routing_census_7d), "
     "h AS (SELECT (count(*) FILTER (WHERE holder = 'cortex-exec'))::numeric / nullif(count(*), 0) AS s "
     "FROM llm_call_usage WHERE recorded_at > now() - interval '7 days' AND recorded_at <= now()) "
-    "SELECT v.n, v.calls, round(v.s, 4), round(h.s, 4), "
+    "SELECT v.n, v.calls, round(v.s, 6), round(h.s, 6), "
     "(v.s IS NOT DISTINCT FROM h.s) FROM v, h"
 )
 

@@ -119,6 +119,10 @@ The table grant from issue #4164 is live. The view is not created yet. This bran
   - Fix: audit and SQL header say all-NULL means no tokens metered (look at the recorder; `call_share` stays valid), that it is a share of metered tokens and not cost, to quote `calls_missing_tokens` beside it, and a normal band of 0.77 to 0.85 for `http:anthropic`.
   - Evidence: pg test with all-null token rows pins NULL `token_share` on every row while `call_share` sums to 1. Band from a live read as `orion_readonly` over daily windows 2026-11-15..12-08.
 
+- Finding (review subagent on 0caa0511b7): a window with calls but no `cortex-exec` call gave a null view share against a hand count of 0, so the proof line would say "mismatch".
+  - Fix: the view coalesces the filtered sum to 0; the proof line prints 6 places so a mismatch is visible in the numbers.
+  - Evidence: pg test deletes the cortex-exec rows and expects `(1, 2, 0, 0, True)` from the proof query.
+
 Review was this pass over the diff, then Orion's questions on the draft. No nested review subagent (this turn is already a subagent).
 
 ## Restart required

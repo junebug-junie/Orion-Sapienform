@@ -12,6 +12,7 @@
 -- cortex_exec_call_share is the same on every row: calls whose holder is cortex-exec,
 -- divided by all calls in the window. That is the audit's "percent through cortex-exec".
 -- cortex-orch is not folded into that share. Those calls stay on their own row.
+-- A window with calls but no cortex-exec call gives 0, the same as the hand count, not null.
 -- tokens treats a null side as 0. prompt_tokens + completion_tokens is null when either
 -- side is null, and sum() then drops the whole row (both columns are nullable).
 -- So tokens is a lower bound: a null side adds 0, never its real count.
@@ -83,7 +84,7 @@ SELECT holder,
        calls_with_verb,
        tokens,
        calls::numeric / nullif(sum(calls) OVER (), 0) AS call_share,
-       (sum(calls) FILTER (WHERE holder = 'cortex-exec') OVER ())::numeric
+       coalesce(sum(calls) FILTER (WHERE holder = 'cortex-exec') OVER (), 0)::numeric
            / nullif(sum(calls) OVER (), 0) AS cortex_exec_call_share,
        now() - interval '7 days' AS window_start,
        now() AS window_end,

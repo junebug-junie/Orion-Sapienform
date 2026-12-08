@@ -225,7 +225,6 @@ def test_share_matches_a_hand_count_and_the_role_can_read_it(census_db):
         conn.close()
 
 
-
 def test_proof_line_query_and_all_null_token_share(census_db):
     """PR #4617, Orion round 3: the proof script's query agrees as orion_readonly (q1), and a window
     with no metered tokens makes every token_share NULL while call_share stays valid (q2)."""
@@ -260,6 +259,14 @@ def test_proof_line_query_and_all_null_token_share(census_db):
             assert all(t == 0 and m == c for c, m, t, _, _ in rows)
             assert all(ts is None for *_, ts in rows)
             assert sum(cs for _, _, _, cs, _ in rows) == 1
+            # No cortex-exec call in the window: the view says 0, like the hand count, so the proof
+            # line reads ok, not mismatch.
+            cur.execute("RESET ROLE")
+            cur.execute("DELETE FROM llm_call_usage WHERE holder = 'cortex-exec'")
+            cur.execute("SET ROLE orion_readonly")
+            cur.execute(check.COMPARE_SQL)
+            n, calls, share, hand, same = cur.fetchone()
+            assert (n, calls, share, hand, same) == (1, 2, 0, 0, True)
     finally:
         conn.rollback()
         conn.close()

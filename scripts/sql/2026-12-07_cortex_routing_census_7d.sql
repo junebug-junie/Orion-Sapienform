@@ -21,7 +21,12 @@
 -- 2026-12-08: 692 of 54,420 calls (1.3%), 288 of them on http:anthropic and 47 on
 -- cortex-exec. No group had tokens 0 with real calls. A small missing count is normal.
 -- token_share is that row's tokens divided by all tokens in the window, with the same
--- coalesce, so it is a share of the lower bound.
+-- coalesce, so it is a share of the lower bound. It is a share of metered tokens, not of cost.
+-- token_share null on every row means sum(tokens) is 0: no call in the window stored a token
+-- figure. Look at the recorder; call_share is still valid. A row with calls_missing_tokens above
+-- 0 is a lower bound, and every token_share is divided by a total short by those calls. The
+-- rows stay in: dropping them would also drop their metered tokens and calls. Normal band for
+-- http:anthropic is 0.77 to 0.85 (docs/reports/2026-12-01-cortex-routing-audit.md).
 -- holder on a bus call is the source.name the caller put on its envelope. A service that
 -- renames itself shows up as a new holder, with no change in behavior.
 -- window_start is now() minus 7 days. window_end is now(). now() is one timestamp inside
@@ -56,6 +61,9 @@
 --          calls_missing_tokens, token_share
 --   FROM cortex_routing_census_7d
 --   ORDER BY calls DESC;
+--
+-- Proof after the apply (read-only, prints one dated ok|missing|empty|mismatch|failed line):
+--   python3 scripts/check_cortex_census_view_live.py
 --
 -- Check the share against a hand count. The two numbers must match:
 --   SELECT (count(*) FILTER (WHERE holder = 'cortex-exec'))::numeric / nullif(count(*), 0)

@@ -72,3 +72,16 @@ def test_audit_keeps_current_numbers_conditional_on_the_apply():
     # A reader needs a range to tell a broken census from a changed one.
     assert "between 0.165 and 0.215" in AUDIT
     assert "count(*) > 0" in AUDIT
+    # Orion round 3, q1: a dated positive line replaces the null line after the apply.
+    assert "scripts/check_cortex_census_view_live.py" in AUDIT
+    assert "posts that line on issue #4639" in AUDIT
+    assert "check_cortex_census_view_live.py" in SQL
+
+
+def test_audit_says_what_an_all_null_token_share_means():
+    # Orion round 3, q2: token_share had no band and no null rule.
+    assert "every row's `token_share` is null" in AUDIT
+    assert "share of metered tokens, not of cost" in AUDIT
+    assert "between 0.77 and 0.85" in AUDIT
+    assert "Quote `calls_missing_tokens` next to any `token_share`" in AUDIT
+    assert "token_share null on every row" in SQL

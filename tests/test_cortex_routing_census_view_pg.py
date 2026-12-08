@@ -223,3 +223,43 @@ def test_share_matches_a_hand_count_and_the_role_can_read_it(census_db):
     finally:
         conn.rollback()
         conn.close()
+
+
+
+def test_proof_line_query_and_all_null_token_share(census_db):
+    """PR #4617, Orion round 3: the proof script's query agrees as orion_readonly (q1), and a window
+    with no metered tokens makes every token_share NULL while call_share stays valid (q2)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "check_cortex_census_view_live", REPO / "scripts/check_cortex_census_view_live.py")
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    conn = _connect(census_db)
+    conn.autocommit = False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO llm_call_usage
+                    (recorded_at, recorder, holder, path, verb, prompt_tokens, completion_tokens)
+                VALUES
+                    (now() - interval '1 day', 'gateway', 'cortex-exec', 'bus_rpc', 'v', NULL, NULL),
+                    (now() - interval '1 day', 'gateway', 'orion-mind', 'bus_rpc', '', NULL, NULL),
+                    (now() - interval '1 day', 'gateway', 'orion-mind', 'bus_rpc', '', NULL, NULL)
+            """)
+            cur.execute("SET ROLE orion_readonly")
+            cur.execute(check.EXISTS_SQL)
+            assert cur.fetchone()[0] is True
+            cur.execute(check.COMPARE_SQL)
+            n, calls, share, hand, same = cur.fetchone()
+            assert (n, calls, same) == (2, 3, True)
+            assert share == hand
+            cur.execute("SELECT calls, calls_missing_tokens, tokens, call_share, token_share "
+                        "FROM cortex_routing_census_7d")
+            rows = cur.fetchall()
+            # Metering stalled: tokens 0 and calls_missing_tokens = calls on every row.
+            assert all(t == 0 and m == c for c, m, t, _, _ in rows)
+            assert all(ts is None for *_, ts in rows)
+            assert sum(cs for _, _, _, cs, _ in rows) == 1
+    finally:
+        conn.rollback()
+        conn.close()

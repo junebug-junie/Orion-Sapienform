@@ -19,6 +19,7 @@ on:
       - 'tests/test_orion_readonly_view_deploy_pg.py'
       - 'tests/test_cortex_routing_census_view_pg.py'
       - 'scripts/sql/2026-12-07_cortex_routing_census_7d.sql'
+      - 'scripts/check_cortex_census_view_live.py'
       - '.github/workflows/orion-readonly-blind-guard.yml'
   workflow_dispatch:
 permissions:

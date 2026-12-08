@@ -112,6 +112,13 @@ The table grant from issue #4164 is live. The view is not created yet. This bran
 - Finding (Orion, round 2, question 4): no base rate for `calls_missing_tokens`, and no note that a renamed service looks like a new holder.
   - Fix: both are in the audit and the SQL header (692 of 54,420 on 2026-12-08).
 
+- Finding (Orion, round 3, question 1): nothing proves the hand apply after it happens; the doc keeps a dated null line.
+  - Fix: `scripts/check_cortex_census_view_live.py`, read-only through `scripts/orion_sql_read.py` as `orion_readonly`. Prints one dated `ok|missing|empty|mismatch|failed` line; the view share and the hand count come from one statement. The audit says the deploying agent posts that line on issue #4639 and replaces the null line with it.
+  - Evidence: unit tests with a fake reader; the pg test runs the same query as `orion_readonly` on a throwaway Postgres 15. Live run 2026-12-08T04:06Z printed `missing` (exit 1), as expected before the apply.
+- Finding (Orion, round 3, question 2): `token_share` had no band and no rule for all-NULL.
+  - Fix: audit and SQL header say all-NULL means no tokens metered (look at the recorder; `call_share` stays valid), that it is a share of metered tokens and not cost, to quote `calls_missing_tokens` beside it, and a normal band of 0.77 to 0.85 for `http:anthropic`.
+  - Evidence: pg test with all-null token rows pins NULL `token_share` on every row while `call_share` sums to 1. Band from a live read as `orion_readonly` over daily windows 2026-11-15..12-08.
+
 Review was this pass over the diff, then Orion's questions on the draft. No nested review subagent (this turn is already a subagent).
 
 ## Restart required
@@ -137,7 +144,11 @@ FROM cortex_routing_census_7d
 ORDER BY calls DESC;
 ```
 
-Require `count(*) > 0` on the view before comparing shares.
+Require `count(*) > 0` on the view before comparing shares. Or run the read-only proof, which does both checks and prints one dated line to post on issue #4639:
+
+```bash
+python3 scripts/check_cortex_census_view_live.py
+```
 
 `cortex_exec_call_share` on any row should match:
 

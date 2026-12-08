@@ -1,0 +1,510 @@
+"""Trusted town bridge: event inject, forecast poll, outbox publish (design §7).
+
+Mirror/weather belongs in PR 5. This module never writes chat/memory rails.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Any
+from uuid import uuid4
+
+from orion.core.bus.bus_schemas import BaseEnvelope
+from orion.core.bus.resilience import publish_with_reconnect, run_subscription
+from orion.embodiment import aitown_client
+from orion.embodiment import town_mirror
+from orion.schemas.town_sim import (
+    TownSimEventRequestV1,
+    TownSimEventResultV1,
+    TownSimPredictionScoreV1,
+    TownSimSceneResolvedV1,
+    TownSimStoredV1,
+)
+
+log = logging.getLogger(__name__)
+
+REQUEST = "orion:town:sim:event:request"
+RESULT = "orion:town:sim:event:result"
+STORED = "orion:town:sim:stored"
+DIGEST = "orion:world_pulse:digest:item"
+
+KINDS = {
+    "town.sim.scene.resolved.v1": ("orion:town:sim:scene:resolved", TownSimSceneResolvedV1),
+    "town.sim.prediction.scored.v1": ("orion:town:sim:prediction:scored", TownSimPredictionScoreV1),
+}
+
+# Envelope source.name -> allowed request.source
+SOURCES = {
+    "orion-hub": "juniper",
+    "orion-cortex-exec": "orion",
+    "orion-embodiment": "mirror",
+}
+
+
+class TownSimBridge:
+    def __init__(self, worker: Any) -> None:
+        self.worker = worker
+        self.bus = worker._bus
+        self.settings = worker._settings
+        self.tasks: list[asyncio.Task] = []
+        self._day_counts: dict[str, dict[str, int]] = {}
+
+    def start(self) -> None:
+        if not getattr(self.settings, "town_sim_enabled", False):
+            log.info("town sim bridge disabled")
+            return
+        self.tasks = [
+            asyncio.create_task(
+                run_subscription(
+                    self.bus, REQUEST, self.handle, stop_event=self.worker._stop, name="town-sim-requests",
+                )
+            ),
+            asyncio.create_task(
+                run_subscription(
+                    self.bus, STORED, self.stored, stop_event=self.worker._stop, name="town-sim-stored",
+                )
+            ),
+            asyncio.create_task(
+                run_subscription(
+                    self.bus, DIGEST, self.digest, stop_event=self.worker._stop, name="town-sim-digest",
+                )
+            ),
+            asyncio.create_task(self.poll()),
+            asyncio.create_task(self.proposal_loop()),
+            asyncio.create_task(self.weather_loop()),
+        ]
+
+    async def stop(self) -> None:
+        for task in self.tasks:
+            task.cancel()
+        if self.tasks:
+            await asyncio.gather(*self.tasks, return_exceptions=True)
+        self.tasks = []
+
+    async def _emit(self, channel: str, kind: str, payload: dict, correlation_id=None) -> BaseEnvelope:
+        env = BaseEnvelope(
+            kind=kind,
+            source=self.worker._service_ref(),
+            correlation_id=correlation_id or uuid4(),
+            payload=payload,
+        )
+        await publish_with_reconnect(self.bus, channel, env, log_label="town_sim")
+        return env
+
+    def _game_day(self) -> str:
+        # Wall-day bucket for caps (Convex minute is not always available here).
+        from datetime import datetime, timezone
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    def _count(self, source: str) -> int:
+        day = self._game_day()
+        return self._day_counts.setdefault(day, {}).get(source, 0)
+
+    def _bump(self, source: str) -> None:
+        day = self._game_day()
+        bucket = self._day_counts.setdefault(day, {})
+        bucket[source] = bucket.get(source, 0) + 1
+
+    async def inject(self, request: TownSimEventRequestV1, producer: str) -> dict:
+        if SOURCES.get(producer) != request.source:
+            raise ValueError("producer/source mismatch")
+        if self.worker._world_id and request.world_id not in (self.worker._world_id, "default"):
+            # Allow "default" when caller does not know the Convex id yet.
+            if request.world_id != self.worker._world_id:
+                raise ValueError("wrong world")
+        if request.source == "orion":
+            cap = int(getattr(self.settings, "town_orion_events_per_day", 5))
+            if self._count("orion") >= cap:
+                raise ValueError(f"orion daily event cap ({cap})")
+        if request.source == "mirror":
+            cap = int(getattr(self.settings, "town_mirror_per_day", 3))
+            if self._count("mirror") >= cap:
+                raise ValueError(f"mirror daily event cap ({cap})")
+        event = {
+            "source": request.source,
+            "kind": request.kind,
+            "title": request.title,
+            "place": request.place,
+            "effects": [e.model_dump(exclude_none=True) for e in request.effects],
+        }
+        if request.quest:
+            event["quest"] = request.quest.model_dump(mode="json")
+        if request.source == "mirror" and request.source_ref is not None:
+            # correlationId is the retain snapshotId (sha256). sourceRefId is the
+            # external digest item_id or weather snapshot id for A9 audit rows.
+            # Convex looks up the snapshot by correlationId (see mirror_keys.ts).
+            event["sourceRefId"] = request.source_ref.id
+            event["sourceRefKind"] = request.source_ref.kind
+            event["correlationId"] = request.correlation_id
+        result = await asyncio.to_thread(aitown_client.convex_mutation, "sim/events:inject", {"event": event})
+        if not result or not result.get("accepted"):
+            raise ValueError((result or {}).get("reason") or "inject refused")
+        self._bump(request.source)
+        if request.quest:
+            # Open a quest forecast slot (legal = success). State/beliefs for the
+            # cortex call are attached at forecast() time from sim/state:snapshot.
+            await asyncio.to_thread(
+                aitown_client.convex_mutation,
+                "sim/predict:open",
+                {
+                    "targetId": result["eventId"],
+                    "request": {
+                        "kind": "quest",
+                        "purpose": "quest_step",
+                        "legal": ["success"],
+                        "legal_meanings": {
+                            "success": "quest goal conditions hold before deadline",
+                            "none": "quest fails, is abandoned, or misses deadline",
+                        },
+                        "participants": list(request.quest.participants),
+                        "title": request.title,
+                        "place": request.place,
+                        "goal": [c.model_dump(mode="json") for c in request.quest.goal],
+                        # 3 min: poll is 5 s and cortex forecast gets 15 s; 30 s
+                        # expired before a slow/refused attempt could submit.
+                        "deadline": __import__("time").time() * 1000 + 180_000,
+                    },
+                },
+            )
+        return result
+
+    async def handle(self, raw: dict) -> None:
+        decoded = self.bus.codec.decode(raw.get("data"))
+        if not decoded.ok:
+            return
+        env = decoded.envelope
+        if env.kind != "town.sim.event.request.v1":
+            return
+        try:
+            request = TownSimEventRequestV1.model_validate(env.payload)
+        except Exception:
+            log.warning("invalid town request")
+            return
+        try:
+            result = await self.inject(request, env.source.name)
+            payload = TownSimEventResultV1(
+                correlation_id=request.correlation_id,
+                world_id=request.world_id,
+                accepted=True,
+                reason="accepted",
+                event_id=result.get("eventId"),
+            )
+        except Exception as exc:
+            payload = TownSimEventResultV1(
+                correlation_id=request.correlation_id,
+                world_id=request.world_id,
+                accepted=False,
+                reason=str(exc)[:300],
+            )
+        await self._emit(RESULT, "town.sim.event.result.v1", payload.model_dump(mode="json"), env.correlation_id)
+
+    async def forecast(self, row: dict) -> None:
+        from orion.cognition.cortex_payload_extract import extract_cortex_payload_text
+        from orion.cognition.plan_loader import build_plan_for_verb
+        from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
+
+        correlation = str(uuid4())
+        request = dict(row.get("request") or {})
+        brief = await asyncio.to_thread(self._forecast_state_brief, request)
+        req = PlanExecutionRequest(
+            plan=build_plan_for_verb("town_forecast", mode="quick"),
+            args=PlanExecutionArgs(
+                request_id=correlation,
+                trigger_source="orion-embodiment",
+                extra={"llm_route": "quick_background"},
+            ),
+            context={
+                "user_message": json.dumps(brief),
+                "metadata": {"surface": "aitown", "simulation": True},
+            },
+        )
+        reply = f"{self.settings.cortex_result_prefix}:{uuid4()}"
+        env = BaseEnvelope(
+            kind=req.kind,
+            source=self.worker._service_ref(),
+            correlation_id=correlation,
+            reply_to=reply,
+            payload=req.model_dump(mode="json"),
+        )
+        result = await self.bus.rpc_request(
+            self.settings.cortex_request_channel, env, reply_channel=reply, timeout_sec=15,
+        )
+        decoded = self.bus.codec.decode(result.get("data")) if isinstance(result, dict) and "data" in result else None
+        payload = decoded.envelope.payload if decoded and decoded.ok else getattr(result, "payload", result)
+        result_body = payload.get("result") if isinstance(payload, dict) else None
+        text = extract_cortex_payload_text(result_body if isinstance(result_body, dict) else (payload or {}))
+        probabilities = json.loads(text)
+        await asyncio.to_thread(
+            aitown_client.convex_mutation,
+            "sim/predict:submit",
+            {"targetId": row["targetId"], "probabilities": probabilities},
+        )
+
+    def _town_state_slice(self) -> dict[str, Any]:
+        """Compact live town facts shared by propose + forecast prompts."""
+        snap = aitown_client.convex_query("sim/state:snapshot", {"events": 5}) or {}
+        state = snap.get("state") or {}
+        characters = state.get("characters") or {}
+        places = list((state.get("places") or {}).keys())[:20]
+        stock = state.get("stock") or {}
+        stock_keys = list(stock.keys())[:30] if isinstance(stock, dict) else []
+        events = snap.get("events") or []
+        recent = [
+            {"kind": e.get("kind"), "title": e.get("title"), "place": e.get("place")}
+            for e in events[:5]
+            if isinstance(e, dict)
+        ]
+        beliefs: list[dict[str, Any]] = []
+        if isinstance(characters, dict):
+            for name, card in list(characters.items())[:12]:
+                if not isinstance(card, dict):
+                    continue
+                held = card.get("beliefs") or card.get("facts") or {}
+                if isinstance(held, dict) and held:
+                    beliefs.append({"who": name, "held": dict(list(held.items())[:8])})
+                elif isinstance(held, list) and held:
+                    beliefs.append({"who": name, "held": held[:8]})
+        return {
+            "people": sorted(characters.keys()) if isinstance(characters, dict) else [],
+            "places": places,
+            "stock_keys": stock_keys,
+            "recent_events": recent,
+            "beliefs": beliefs,
+            "minute": state.get("minute"),
+        }
+
+    def _proposal_state_brief(self) -> dict[str, Any]:
+        """Compact town facts for town_add_event (entity rule needs real names)."""
+        return {
+            "note": "propose one modest town event from this state only",
+            **self._town_state_slice(),
+        }
+
+    def _forecast_state_brief(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Design §6 inputs for town_forecast: request + state + belief slice."""
+        legal = list(request.get("legal") or [])
+        meanings = request.get("legal_meanings") or {}
+        if not isinstance(meanings, dict):
+            meanings = {}
+        # Always explain none; fill missing legal labels with plain stubs.
+        legal_meanings = {
+            **{str(k): f"labelled result {k}" for k in legal if str(k) not in meanings},
+            **{str(k): str(v) for k, v in meanings.items()},
+            "none": str(meanings.get("none") or "no labelled result occurs"),
+        }
+        return {
+            "note": (
+                "forecast probabilities for each legal result id and none; "
+                "use only the supplied state and beliefs"
+            ),
+            "request": {
+                "kind": request.get("kind"),
+                "purpose": request.get("purpose"),
+                "legal": legal,
+                "legal_meanings": legal_meanings,
+                "participants": request.get("participants") or [],
+                "title": request.get("title"),
+                "place": request.get("place"),
+                "goal": request.get("goal"),
+                "deadline": request.get("deadline"),
+            },
+            **self._town_state_slice(),
+        }
+
+    async def propose_event(self) -> None:
+        """Background path: ask cortex for one town_add_event proposal (design default)."""
+        from orion.cognition.plan_loader import build_plan_for_verb
+        from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
+
+        if self._count("orion") >= int(getattr(self.settings, "town_orion_events_per_day", 5)):
+            return
+        correlation = str(uuid4())
+        brief = await asyncio.to_thread(self._proposal_state_brief)
+        req = PlanExecutionRequest(
+            plan=build_plan_for_verb("town_add_event", mode="quick"),
+            args=PlanExecutionArgs(
+                request_id=correlation,
+                trigger_source="orion-embodiment",
+                extra={"llm_route": "quick_background"},
+            ),
+            context={
+                "user_message": json.dumps(brief),
+                "town_world_id": self.worker._world_id or "default",
+                "town_request_id": f"background:{self._game_day()}:{correlation}",
+                "metadata": {"surface": "aitown", "simulation": True},
+            },
+        )
+        reply = f"{self.settings.cortex_result_prefix}:{uuid4()}"
+        env = BaseEnvelope(
+            kind=req.kind,
+            source=self.worker._service_ref(),
+            correlation_id=correlation,
+            reply_to=reply,
+            payload=req.model_dump(mode="json"),
+        )
+        await self.bus.rpc_request(
+            self.settings.cortex_request_channel, env, reply_channel=reply, timeout_sec=30,
+        )
+
+    async def poll_once(self) -> None:
+        pending = await asyncio.to_thread(aitown_client.convex_query, "sim/predict:pendingOutbox", {})
+        for row in pending or []:
+            channel, model = KINDS[row["kind"]]
+            payload = model.model_validate(row["payload"]).model_dump(mode="json")
+            await self._emit(channel, row["kind"], payload)
+            # Ack only after sql-writer confirms (STORED). Publish alone does not retire.
+        # Terminal-expire open forecasts past deadline so they do not sit forever.
+        await asyncio.to_thread(aitown_client.convex_mutation, "sim/predict:expireOverdue", {})
+        opens = await asyncio.to_thread(aitown_client.convex_query, "sim/predict:openList", {})
+        for row in opens or []:
+            try:
+                await self.forecast(row)
+            except Exception:
+                log.info("town forecast missed/refused target=%s", row.get("targetId"), exc_info=True)
+
+    async def stored(self, raw: dict) -> None:
+        decoded = self.bus.codec.decode(raw.get("data"))
+        if not decoded.ok:
+            return
+        env = decoded.envelope
+        if env.kind != "town.sim.stored.v1" or env.source.name != "orion-sql-writer":
+            return
+        record = TownSimStoredV1.model_validate(env.payload)
+        await asyncio.to_thread(
+            aitown_client.convex_mutation,
+            "sim/predict:acknowledge",
+            {"eventId": record.event_id, "kind": record.record_kind},
+        )
+
+    async def proposal_loop(self) -> None:
+        while not self.worker._stop.is_set():
+            try:
+                if getattr(self.settings, "town_orion_propose_enabled", False) and self.worker._world_id:
+                    await self.propose_event()
+            except Exception:
+                log.warning("town event proposal failed", exc_info=True)
+            try:
+                await asyncio.wait_for(self.worker._stop.wait(), timeout=300)
+            except asyncio.TimeoutError:
+                pass
+
+    async def poll(self) -> None:
+        while not self.worker._stop.is_set():
+            try:
+                if self.worker._world_id:
+                    await self.poll_once()
+            except Exception:
+                log.warning("town simulation bridge unavailable", exc_info=True)
+            try:
+                await asyncio.wait_for(self.worker._stop.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _publish_mirror(self, request) -> None:
+        """Publish a mirror request as embodiment so inject accepts source=mirror."""
+        # Envelope correlation_id must be a UUID; mirror snapshot ids are sha256 hex
+        # and stay on the payload (request.correlation_id / source_ref).
+        env = BaseEnvelope(
+            kind="town.sim.event.request.v1",
+            source=self.worker._service_ref(),
+            correlation_id=str(uuid4()),
+            payload=request.model_dump(mode="json"),
+        )
+        await publish_with_reconnect(self.bus, REQUEST, env, log_label="town_mirror")
+
+    async def digest(self, raw: dict) -> None:
+        decoded = self.bus.codec.decode(raw.get("data"))
+        if not decoded.ok:
+            return
+        env = decoded.envelope
+        if env.kind != "world.pulse.digest.item.v1":
+            return
+        payload = env.payload if isinstance(env.payload, dict) else {}
+        world_id = self.worker._world_id or "default"
+        request = town_mirror.digest_request(payload, world_id)
+        if request is None:
+            return
+        if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
+            log.info("mirror daily cap reached; dropping digest %s", request.source_ref.id if request.source_ref else "")
+            return
+        # Retain digest provenance before inject. created:false = already mirrored.
+        retained = await asyncio.to_thread(
+            aitown_client.convex_mutation,
+            "sim/mirror:retainSnapshot",
+            {
+                "snapshotId": request.correlation_id,
+                "kind": "digest",
+                "providerUrl": None,
+                "region": None,
+                "observedAt": None,
+                "fields": {"item_id": request.source_ref.id if request.source_ref else "", "category": payload.get("category")},
+                "sourceRefId": request.source_ref.id if request.source_ref else "",
+            },
+        )
+        # Skip only when retain already succeeded AND inject already accepted.
+        # created:false with no acceptedEventId means a prior publish failed — retry.
+        if retained and retained.get("created") is False and retained.get("acceptedEventId"):
+            log.info(
+                "mirror digest already accepted; skipping republish %s event=%s",
+                request.correlation_id,
+                retained.get("acceptedEventId"),
+            )
+            return
+        await self._publish_mirror(request)
+
+    async def weather_once(self) -> None:
+        url = str(getattr(self.settings, "town_weather_provider_url", "") or "").strip()
+        region = str(getattr(self.settings, "town_weather_region", "") or "").strip()
+        if not url or not region:
+            return
+        if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
+            return
+        import urllib.request
+        try:
+            with urllib.request.urlopen(url, timeout=10) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            log.info("town weather fetch failed", exc_info=True)
+            return
+        if not isinstance(body, dict):
+            return
+        world_id = self.worker._world_id or "default"
+        built = town_mirror.weather_request(body, world_id, url, region)
+        if built is None:
+            return
+        request, snapshot = built
+        retained = await asyncio.to_thread(
+            aitown_client.convex_mutation,
+            "sim/mirror:retainSnapshot",
+            {
+                "snapshotId": snapshot["snapshot_id"],
+                "kind": "weather",
+                "providerUrl": snapshot.get("provider_url"),
+                "region": snapshot.get("region"),
+                "observedAt": snapshot.get("observed_at"),
+                "fields": {k: snapshot[k] for k in ("condition", "observed_at", "region", "provider") if k in snapshot},
+                "sourceRefId": snapshot["snapshot_id"],
+            },
+        )
+        # Design §5: skip only when the same observation already produced an event.
+        if retained and retained.get("created") is False and retained.get("acceptedEventId"):
+            log.info(
+                "mirror weather already accepted; skipping republish %s event=%s",
+                snapshot["snapshot_id"],
+                retained.get("acceptedEventId"),
+            )
+            return
+        await self._publish_mirror(request)
+
+    async def weather_loop(self) -> None:
+        while not self.worker._stop.is_set():
+            try:
+                if self.worker._world_id:
+                    await self.weather_once()
+            except Exception:
+                log.warning("town weather loop error", exc_info=True)
+            try:
+                await asyncio.wait_for(self.worker._stop.wait(), timeout=900)
+            except asyncio.TimeoutError:
+                pass

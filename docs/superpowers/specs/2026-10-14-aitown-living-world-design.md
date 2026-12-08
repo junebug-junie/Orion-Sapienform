@@ -1,7 +1,7 @@
 # AI Town: a living world Orion can predict — design
 
 **Date:** 2026-10-14
-**Status:** In progress — PR 1–2 on main; PR 3 (scenes) implementing; PR 4–5 remaining
+**Status:** Implementation in draft PRs — PR 1–2 on main; PR 3 scenes (#4551); PR 4 Orion-outside (#4560); PR 5 mirror (#4562). Live enablement UNVERIFIED until merge + circe wipe/migrate.
 **Asked for by:** Juniper, 2026-10-14: "the characters send like sentence long rants that suck and arent coherent. I want them to be dynamic microcosms that actually help orion simulate the world." Follow-up decisions are in **Locked decisions** below.
 
 ---

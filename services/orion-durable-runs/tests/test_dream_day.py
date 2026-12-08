@@ -303,7 +303,7 @@ def material(**kw) -> DreamDayMaterialV1:
 
 class World:
     def __init__(self, replies=None, *, receipt=True, max_attempts=3, persist_fail=0, cites_fail=0, winner=None,
-                 judge=None):
+                 judge=None, supersede=False, supersede_link=None):
         from app.admitted_graph import GRANTED, WAITING
         self.GRANTED, self.WAITING = GRANTED, WAITING
         self.now = T0
@@ -321,6 +321,10 @@ class World:
         self.judge = judge       # async (prompt, held, timeout) -> {"text", ...}; None = gate off
         self.judged: list[tuple[str, dict, float]] = []
         self.resolve_fail = 0    # the next N resolves raise (the gate's read comes first)
+        self.supersede = supersede
+        self.supersede_link = supersede_link
+        self.supersede_checks: list[dict] = []
+        self.llm_checks: list[tuple] = []
 
     async def turn(self, req):
         self.turns.append(req)
@@ -347,7 +351,7 @@ class World:
     async def referents(self):
         return []
 
-    async def persist(self, fields, result, route):
+    async def persist(self, fields, result, route, **persist_kw):
         if self.persist_fail:
             self.persist_fail -= 1
             raise RuntimeError("db away")
@@ -357,8 +361,8 @@ class World:
         if self.stored is None:
             n = len(result.memories)
             produced, note = grade(n)
-            self.stored = {"fields": fields, "result": result, "route": route, "outcome": "written",
-                           "run_id": fields["run_id"], "memories_written": n,
+            self.stored = {"fields": fields, "result": result, "route": route, "persist_kw": persist_kw,
+                           "outcome": "written", "run_id": fields["run_id"], "memories_written": n,
                            "memory_ids": [m.memory_id for m in result.memories], "produced": produced, "note": note}
         return dict(self.stored)
 
@@ -397,15 +401,29 @@ class World:
     async def event(self, *args):
         pass
 
+    async def call_llm(self, prompt, *, brief, run_id, correlation_id, gpu_lease, **kw):
+        self.llm_checks.append((prompt, kw))
+        return {"text": "yes", "finish_reason": "stop"}
+
+    async def _link(self, result, ask, *, episode_id, **_kw):
+        self.supersede_checks.append({"episode_id": episode_id, "memory_ids": [m.memory_id for m in result.memories]})
+        if self.supersede_link is not None:
+            return await self.supersede_link(result, ask, episode_id=episode_id)
+        from orion.memory.episode.supersede import CHECK_VERSION
+
+        return {"links": [], "held_links": [], "apply": "refused", "refused_because": ["apply_switch_off:TEST"],
+                "asked": 0, "check_errors": 0, "dense": "off", "check_version": CHECK_VERSION, "decisions": []}
+
     def graph(self, saver):
         from app.admitted_graph import AdmissionDeps
         deps = DreamDayDeps(run_turn=self.turn, gather=self.gather, read_receipt=self.read_receipt,
                             resolve_refs=self.resolve, known_referents=self.referents, persist=self.persist,
                             record_cites=self.record_cites, judge=self._judge if self.judge else None)
+        link = self._link if self.supersede else None
         return build_dream_day_graph(deps, AdmissionDeps(self.register, self.lease, self.execute, self.release,
                                                          self.event, now=lambda: self.now,
                                                          max_attempts=self.max_attempts, retry_base_seconds=10.0),
-                                     saver)
+                                     saver, call_llm=self.call_llm if self.supersede else None, link=link)
 
 
 CFG = {"configurable": {"thread_id": RUN_ID}}
@@ -448,7 +466,7 @@ def test_a_night_reads_the_day_writes_memories_and_records_cites():
         assert result["status"] == "completed" and result["produced"] is True
         assert len(world.turns) == 1 and world.turns[0].require_lookup is False
         assert world.turns[0].source_tag == "dream_day" and world.turns[0].gpu_lease is not None
-        assert world.releases == ["completed"]        # released once the answer was checkpointed
+        assert world.releases == ["persist"]        # released once at persist entry (GPU done; DB outcome unknown)
         assert world.stored["route"] == "memory_distill"
         fields = world.stored["fields"]
         assert fields["day"] == DAY and fields["day_refs"] == [CYCLE] and fields["now_shown_id"] == "shown-1"
@@ -460,6 +478,52 @@ def test_a_night_reads_the_day_writes_memories_and_records_cites():
         # The act closes with the run's own grade.
         fam = run_act_family({"workflow": DREAM_DAY_WORKFLOW})
         assert fam.actor == "dream.cycle" and fam.graded_by_run
+    asyncio.run(scenario())
+
+
+def test_supersede_check_runs_on_the_hold_and_its_plan_reaches_persist():
+    pytest.importorskip("langgraph")
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    async def scenario():
+        world, saver = World(supersede=True), InMemorySaver()
+        result = await start_and_grant(world, saver)
+        assert result["status"] == "completed" and world.supersede_checks
+        assert world.supersede_checks[0]["episode_id"] == f"dream_day:{DAY.isoformat()}"
+        assert len(world.supersede_checks[0]["memory_ids"]) == 1
+        assert world.releases == ["persist"]
+        plan = world.stored["persist_kw"]["supersede_plan"]
+        assert plan is not None and plan["apply"] == "refused"
+        assert result.get("supersede") is not None
+        # PR #4553 r3: plan carries the ids supersede checked; persist saw the same set.
+        assert plan.get("checked_memory_ids") == world.supersede_checks[0]["memory_ids"]
+        assert plan.get("checked_memory_ids") == world.stored["memory_ids"]
+        assert not plan.get("prep_id_mismatch")
+    asyncio.run(scenario())
+
+
+def test_dream_day_prepare_twice_yields_identical_memory_ids():
+    """PR #4553 r3: same inputs → same ids across the two prepare calls in one run."""
+    from app.dream_day_graph import dream_day_prepare
+
+    async def scenario():
+        world = World()
+        deps = DreamDayDeps(run_turn=world.turn, gather=world.gather, read_receipt=world.read_receipt,
+                            resolve_refs=world.resolve, known_referents=world.referents, persist=world.persist,
+                            record_cites=world.record_cites)
+        state = {
+            "brief": DreamDayBriefV1(dream_day="dream.day", day=DAY, timeout_sec=900,
+                                     llm_route="memory_distill").model_dump(mode="json"),
+            "material": material().model_dump(mode="json"),
+            "answer": parse_answer(answer_json()).answer.model_dump(mode="json"),
+            "answer_malformed": 0,
+            "grounding_enabled": False,
+            "read_totals": None,
+        }
+        _c1, r1, _g1 = await dream_day_prepare(state, deps)
+        _c2, r2, _g2 = await dream_day_prepare(state, deps)
+        assert [m.memory_id for m in r1.memories] == [m.memory_id for m in r2.memories]
+        assert len(r1.memories) == 1
     asyncio.run(scenario())
 
 
@@ -558,6 +622,8 @@ def test_a_run_whose_persist_gives_up_still_closes_the_now_read():
             result = await after_backoff(world, saver)
         assert result["status"] == "failed" and world.stored is None
         assert world.cites == [("shown-1", [], "dream_day:2026-11-17")]
+        # Persist released once as "persist"; failed must not release again (Orion PR #4553 r2).
+        assert world.releases == ["persist"]
     asyncio.run(scenario())
 
 
@@ -719,7 +785,7 @@ def test_the_gate_refuses_an_over_claim_and_writes_the_supported_one():
         assert result["status"] == "completed" and result["produced"] is True
         # The judge ran inside the hold, on the run's lease, once per memory, before the hold was released.
         assert len(world.judged) == 2 and all(h["lease"]["lease_id"] == "h" for _, h, _ in world.judged)
-        assert world.releases == ["completed"]
+        assert world.releases == ["persist"]
         from app.dream_day_graph import GROUNDING_CALL_TIMEOUT_SEC
         assert all(0 < t <= GROUNDING_CALL_TIMEOUT_SEC for _, _, t in world.judged)
         stored = world.stored

@@ -1,11 +1,11 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 746,
+  "metric_count": 751,
   "_last_change": {
     "change_count": 1,
-    "high_severity_count": 0,
+    "high_severity_count": 1,
     "changes": [
-      "medium added metric://bus_channel/orion-body-runtime/orion:physical_body:state"
+      "high   routing_changed metric://bus_channel/orion-world-pulse/orion:world_pulse:digest:item (declared_consumers: ['*', 'orion-sql-writer'] -> ['*', 'orion-embodiment', 'orion-sql-writer'])"
     ]
   },
   "definitions": {
@@ -1001,6 +1001,19 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-cortex-exec/orion:town:sim:event:request": {
+      "schema_id": "TownSimEventRequestV1",
+      "all_producers": [
+        "orion-cortex-exec",
+        "orion-embodiment",
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-embodiment"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-cortex-exec/orion:verb:result": {
       "schema_id": "VerbResultV1",
       "all_producers": [
@@ -1501,6 +1514,40 @@
       "declared_consumers": [
         "orion-cortex-exec",
         "orion-substrate-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:event:result": {
+      "schema_id": "TownSimEventResultV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:prediction:scored": {
+      "schema_id": "TownSimPredictionScoreV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:scene:resolved": {
+      "schema_id": "TownSimSceneResolvedV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -3468,6 +3515,17 @@
       "notes": "kind=stream stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-sql-writer/orion:town:sim:stored": {
+      "schema_id": "TownSimStoredV1",
+      "all_producers": [
+        "orion-sql-writer"
+      ],
+      "declared_consumers": [
+        "orion-embodiment"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-sql-writer/orion:vision:street:events": {
       "schema_id": "StreetEventV1",
       "all_producers": [
@@ -4128,6 +4186,7 @@
       ],
       "declared_consumers": [
         "*",
+        "orion-embodiment",
         "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",

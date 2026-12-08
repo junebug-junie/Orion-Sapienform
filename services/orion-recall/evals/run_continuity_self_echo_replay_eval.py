@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Replay eval for the Epic 4 continuity self-echo bound.
 
+The thread SHAPES are live (line kinds, lengths, authors from chat_history_log columns); the
+TEXT is synthetic filler of the same length, so this measures the composer's arithmetic on
+real shapes, not live behavior. The live "before" numbers come from
+scripts/measure_continuity_self_echo.py. Runs with the live profile and settings.
+
 Replays the shape of every Hub turn's continuity thread from 2026-12-01..07 (line kinds and
 lengths only, recorded in fixtures/continuity_self_echo_shapes_2026-12-01_07.json; authors
 were taken from chat_history_log columns) through render_continuity_bundle with synthetic
@@ -25,16 +30,26 @@ for p in (str(_RECALL_ROOT), str(_REPO)):
 from app import continuity_authorship as ca  # noqa: E402
 from app import sql_chat  # noqa: E402
 from app.fusion import render_continuity_bundle  # noqa: E402
+from app.profiles import get_profile  # noqa: E402
+from app.settings import settings  # noqa: E402
 
 FIXTURE = _HERE / "fixtures" / "continuity_self_echo_shapes_2026-12-01_07.json"
-PROFILE = {
-    "profile": "chat.continuity.v1",
-    "render_budget_tokens": 1200,
-    "max_total_items": 6,
-    "max_per_source": 4,
-    "render_lane": "continuity",
-    "render_transcript_user_only": True,
-}
+
+
+def live_profile() -> dict:
+    """chat.continuity.v1 exactly as worker.process_recall runs it: the YAML profile (6 rows,
+    max 4 per source), then the worker's overrides from settings (the YAML's
+    render_budget_tokens is overridden by RECALL_CONTINUITY_RENDER_BUDGET, 1200 live)."""
+    profile = dict(get_profile("chat.continuity.v1"))
+    profile["sql_since_minutes"] = settings.RECALL_CONTINUITY_SQL_MINUTES
+    profile["render_budget_tokens"] = settings.RECALL_CONTINUITY_RENDER_BUDGET
+    profile["continuity_self_echo_bound_enabled"] = settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED
+    profile["continuity_max_orion_share"] = settings.RECALL_CONTINUITY_MAX_ORION_SHARE
+    profile["continuity_orion_floor_chars"] = settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS
+    return profile
+
+
+PROFILE = live_profile()
 OUTREACH = {"unsolicited": True}
 ROOM = {"external_responder": {"participant_kind": "peer_ai", "participant_name": "Claude"}}
 
@@ -82,7 +97,11 @@ def replay_turn(lines: list, *, bound: bool = True) -> dict:
     saved = sql_chat.asyncpg
     sql_chat.asyncpg = type("_AsyncPg", (), {"connect": staticmethod(_connect)})
     try:
-        items = asyncio.run(sql_chat.fetch_chat_history_pairs(limit=10, since_minutes=120))
+        items = asyncio.run(
+            sql_chat.fetch_chat_history_pairs(
+                limit=int(PROFILE["sql_chat_top_k"]), since_minutes=int(PROFILE["sql_since_minutes"])
+            )
+        )
     finally:
         sql_chat.asyncpg = saved
     cands = [
@@ -114,6 +133,7 @@ def run() -> dict:
             "orion_share_chars": round(orion / (orion + user), 4) if orion + user else None,
             "orion_reply_chars": sum(r.get("orion_reply_chars", 0) for r in rs),
             "turns_bound_fired": sum(1 for r in rs if r.get("bound_fired")),
+            "turns_allowance_from_floor": sum(1 for r in rs if r.get("allowance_from") == "floor" and r.get("bound_fired")),
             "turns_over_cap": len(floor_cases),
             "turns_over_cap_outside_floor": sum(
                 1 for r in floor_cases

@@ -739,18 +739,21 @@ CONTINUITY_DEFAULT_ORION_FLOOR_CHARS = 280
 def _bound_continuity_self_echo(bundle: MemoryBundleV1, profile: Dict[str, Any]) -> Dict[str, Any] | None:
     """Epic 4 self-echo bound (continuity_authorship.py). Puts the thread in time order, caps
     Orion's share, re-renders, and stamps who wrote the lines that actually rendered on
-    bundle.stats.diagnostic. Returns the stamp, or None when no item carries an author tag
-    (nothing measured, nothing changed). With the bound off the thread re-renders exactly as
-    fusion rendered it and only the stamp is added."""
+    bundle.stats.diagnostic. Returns the stamp, or None when fusion selected nothing. Lines
+    with no author tag are never capped; they are counted as `unknown_chars` / `unknown_lines`
+    so a source that bypasses the rule shows up in the stamp instead of hiding (Orion r1 q4).
+    With the bound off, or with no tagged line at all, the thread re-renders exactly as fusion
+    rendered it and only the stamp is added."""
     selected = list(bundle.items)
-    if not any(continuity_authorship.item_author(it)[0] != continuity_authorship.UNKNOWN for it in selected):
+    if not selected:
         return None
+    any_tagged = any(continuity_authorship.item_author(it)[0] != continuity_authorship.UNKNOWN for it in selected)
     max_share = continuity_authorship.clamp_share(
         profile.get("continuity_max_orion_share", CONTINUITY_DEFAULT_MAX_ORION_SHARE)
     )
     floor_chars = max(0, int(profile.get("continuity_orion_floor_chars", CONTINUITY_DEFAULT_ORION_FLOOR_CHARS)))
     latest_user = continuity_authorship.latest_user_item_id(selected)
-    if bool(profile.get("continuity_self_echo_bound_enabled", True)):
+    if any_tagged and bool(profile.get("continuity_self_echo_bound_enabled", True)):
         # Oldest first, so the thread reads in the order it happened; lines without a time
         # keep fusion's order ahead of the timed ones (stable sort).
         ordered = sorted(selected, key=lambda it: (it.ts is not None, it.ts or 0.0))
@@ -771,6 +774,13 @@ def _bound_continuity_self_echo(bundle: MemoryBundleV1, profile: Dict[str, Any])
     # The stamp describes what the motor sees: re-measure on the lines that rendered.
     stamp.update(continuity_authorship.measure(rendered_items))
     stamp["rendered_lines"] = len(rendered_items)
+    stamp["unknown_lines"] = sum(
+        1 for it in rendered_items if continuity_authorship.item_author(it)[0] == continuity_authorship.UNKNOWN
+    )
+    # Selected by fusion but not in the prompt (capped out, empty, or past the render budget).
+    # recall_telemetry.selected_ids is the read log and now lists only what rendered, so these
+    # ids are kept here: a capped-out line was not seen, and this says which one it was.
+    stamp["not_rendered_ids"] = [it.id for it in selected if it.id not in emitted][:12]
     stamp["latest_user_line_kept"] = latest_user is None or latest_user in emitted
     bundle.items = rendered_items
     bundle.rendered = rendered

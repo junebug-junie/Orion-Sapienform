@@ -67,7 +67,10 @@ AUTHOR_NAME_TAG = "author_name:"
 # Shorter than this after the cut, an Orion line says nothing; drop it instead.
 MIN_ORION_LINE_CHARS = 60
 
-_FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
+# Closed fences only. An opening fence with no close is counted as Juniper's words: the user-only
+# render cuts her line at 280 chars, so a lone fence is usually a cut, and swallowing the rest of
+# the line would shrink her side and make Orion's share read higher than it is (Orion r1 q7).
+_FENCE = re.compile(r"```.*?```", re.DOTALL)
 _ORION_RESPONSE = re.compile(r"OrionResponse:\s*", re.IGNORECASE)
 _USER_LINE = re.compile(r'^Older_user_turn:\s*"?(.*?)"?$', re.DOTALL)
 # fetch_chat_messages renders "{role}: {text}"; the role label is not Juniper's words.
@@ -266,7 +269,8 @@ def apply_self_echo_bound(
         out.append(item)
 
     orion_total = before["orion_reply_chars"] + before["orion_unprompted_chars"]
-    allowed = max(int(share / (1.0 - share) * before["user_chars"]), int(floor_chars))
+    share_allowance = int(share / (1.0 - share) * before["user_chars"])
+    allowed = max(share_allowance, int(floor_chars))
     clamped = dropped = 0
     fired = bool(orion_idx) and orion_total > allowed
     if fired:
@@ -297,6 +301,10 @@ def apply_self_echo_bound(
         "orion_chars_before_bound": orion_total,
         "max_share": share,
         "floor_chars": int(floor_chars),
+        # Which term set Orion's room this turn: the share of Juniper's words, or the floor.
+        # On live thread shapes (Juniper ~355 chars, outreach median 669) it is usually the floor.
+        "allowance_chars": allowed,
+        "allowance_from": "share" if share_allowance >= int(floor_chars) else "floor",
         "bound_fired": fired,
         "bound_enabled": True,
         "orion_lines_clamped": clamped,

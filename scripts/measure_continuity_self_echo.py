@@ -12,7 +12,10 @@ services/orion-recall/app/continuity_authorship.py.
 Usage:
   python3 scripts/measure_continuity_self_echo.py --since 2026-12-01T03:40 [--until ...] [--json]
 
-Read-only. Runs psql inside the orion-athena-sql-db container.
+Read-only. Every query goes through scripts/orion_sql_read.py: Orion's own read role
+(orion_readonly), one SELECT, inside a READ ONLY transaction. Keep-up runs and Orion can run it
+(or rerun the same SQL) with the same eyes. Run it after the recall / cortex-exec /
+harness-governor deploy to confirm the stamp, and whenever the share needs a fresh read.
 """
 from __future__ import annotations
 
@@ -22,17 +25,18 @@ import re
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-PSQL = ["docker", "exec", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney", "-Atc"]
-FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
+SQL_READ = [sys.executable, str(Path(__file__).resolve().parent / "orion_sql_read.py")]
+FENCE = re.compile(r"```.*?```", re.DOTALL)  # closed fences only, as in continuity_authorship
 PAIR = re.compile(r'^ExactUserText: "(.*?)"\s*OrionResponse: "(.*)$', re.DOTALL)
 USER_ONLY = re.compile(r'^(?:Older_user_turn|ExactUserText): "(.*?)"?$', re.DOTALL)
 LABELLED = re.compile(r"^(Orion(?: \([^)]*\))?|[^:]{1,48} \(in the room, not Orion\)): (.*)$", re.DOTALL)
 
 
 def _q(sql: str) -> Any:
-    out = subprocess.run([*PSQL, sql], check=True, capture_output=True, text=True).stdout.strip()
+    out = subprocess.run([*SQL_READ, sql], check=True, capture_output=True, text=True).stdout.strip()
     return json.loads(out) if out else None
 
 

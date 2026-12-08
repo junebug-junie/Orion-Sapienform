@@ -204,3 +204,35 @@ setting, and the stamp shows what moving it would change.
   not in `run_artifact`, so it is not measured here. Filed as issue #4668.
 - Other profiles that cut at 800 chars without the user-only flag still render full pairs by
   design (belief recall). Out of scope.
+
+## Orion review round 1 (PR #4679): what changed and what it showed
+
+- **The floor, not the share, sets Orion's room on today's threads.** Juniper's lines in the
+  6-row window total about 355 chars, so 25% gives Orion ~118 chars and the 280-char floor wins.
+  Kept at 280 on evidence: over 30 days of 407 unprompted rows (median 669 chars), the whole
+  opening sentence fits in 280 chars for 315 (77%); its median is 206. Scaling the floor to the
+  669 median would let one Orion line be about twice Juniper's whole window (share ~0.65), the
+  echo this bound exists to stop. The stamp now says which term governed: `allowance_chars`,
+  `allowance_from` (`share` | `floor`).
+- **Which numbers are live.** "Before" (0.44 window, 0.48 week) and "share if the leak were
+  closed" (0.036, 0.15) are live: stored digests matched back to their rows' columns. "After"
+  (0.020, 0.089) is the replay eval: live line kinds, lengths and authors, synthetic filler text.
+  The leak fix's proof is the regression test plus that replay. Live "after" is UNVERIFIED until
+  deploy.
+- **The eval runs the live profile.** It loads `chat.continuity.v1` from YAML (6 rows, 4 per
+  source) and applies the worker's overrides (budget 1200, 120 minutes). Same results. The YAML's
+  `render_budget_tokens: 96` is overridden live; the YAML now says so.
+- **Untagged lines.** The continuity profile reads only Hub `chat_history_log` rows, and every
+  such row gets an author, so the untagged share today is 0 (`unknown_chars` 0 on all 57 week
+  turns). The stamp is now written even when no line is tagged, with `unknown_lines` /
+  `unknown_chars`; untagged lines are never capped.
+- **Read path.** `scripts/measure_continuity_self_echo.py` now reads through
+  `scripts/orion_sql_read.py` (orion_readonly, one SELECT, READ ONLY). Same numbers.
+- **Off.** `RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED=false` is the only off. The leak fix
+  stays on either way; it follows the profile's `render_transcript_user_only`.
+- **Unclosed fence.** Only closed fences count as quoted now. An unclosed one is usually
+  Juniper's line cut at 280, so it counts as her words.
+- **Read log.** `recall_telemetry.selected_ids` is built from `bundle.items` after the bound,
+  so a capped-out line is not in it (not seen); a clamped line is (seen in part). Lived ids are
+  appended after and are unaffected. The stamp's `not_rendered_ids` lists what fusion picked
+  but the prompt did not show.

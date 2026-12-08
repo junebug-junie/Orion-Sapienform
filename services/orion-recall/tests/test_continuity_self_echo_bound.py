@@ -380,3 +380,54 @@ def test_worker_puts_the_stamp_in_recall_debug_pcr(monkeypatch):
     stamp = decision.recall_debug["pcr"]["continuity_authorship"]
     assert stamp["schema"] == ca.SCHEMA
     assert stamp["bound_fired"] is True
+
+
+# --- Orion review round 1 (PR #4679) -----------------------------------------------------
+
+
+def test_unclosed_fence_counts_as_juniper_not_quoted():
+    # The user-only render cuts at 280 chars, so a lone opening fence is usually a cut fence.
+    line = 'Older_user_turn: "here is the log ```ERROR fan stalled at 21:40 and again at 22:10"'
+    m = ca.measure([ca_item("u1", line, ca.USER, 1.0)])
+    assert m["quoted_chars"] == 0
+    assert m["user_chars"] == len('here is the log ```ERROR fan stalled at 21:40 and again at 22:10')
+
+
+def test_closed_fence_still_counts_as_quoted():
+    line = 'Older_user_turn: "see ```trace line``` please"'
+    m = ca.measure([ca_item("u1", line, ca.USER, 1.0)])
+    assert m["quoted_chars"] == len("```trace line```")
+
+
+def test_untagged_lines_get_a_stamp_and_are_never_capped():
+    from app.fusion import render_continuity_bundle
+
+    cands = [{"id": "x1", "source": "sql_chat", "text": "Orion: " + LONG_REPLY, "ts": 5.0, "score": 0.75}]
+    bundle, _ = render_continuity_bundle(candidates=cands, profile=dict(CONTINUITY_PROFILE), query_text="")
+    stamp = bundle.stats.diagnostic["continuity_authorship"]
+    assert stamp["unknown_lines"] == 1
+    assert stamp["unknown_chars"] > 0
+    assert stamp["bound_fired"] is False
+    assert stamp["orion_share"] is None
+
+
+def test_stamp_says_the_floor_set_orions_room_on_live_shapes(monkeypatch):
+    # Live shape: Juniper ~355 chars in the window, outreach median 669 chars.
+    rows = [
+        _row("u1", "x " * 177, "ok", 300.0),
+        _row("o1", "", LONG_REPLY[:669], 200.0, OUTREACH),
+    ]
+    _, stamp = _render(monkeypatch, rows)
+    assert stamp["bound_fired"] is True
+    assert stamp["allowance_from"] == "floor"
+    assert stamp["allowance_chars"] == 280
+
+
+def test_capped_out_ids_are_listed_since_selected_ids_holds_only_rendered_lines(monkeypatch):
+    rows = [
+        _row("o_new", "", "NEWEST " + LONG_REPLY, 300.0, OUTREACH),
+        _row("o_old", "", "OLDEST " + LONG_REPLY, 100.0, OUTREACH),
+    ]
+    bundle, stamp = _render(monkeypatch, rows)
+    assert "o_old" in stamp["not_rendered_ids"]
+    assert [it.id for it in bundle.items] == ["o_new"]

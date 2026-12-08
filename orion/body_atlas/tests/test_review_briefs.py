@@ -173,6 +173,73 @@ def test_pr_diff_ref_must_be_a_file_in_this_pr():
     assert "pr_diff refs must be files" in (rec.refusal_reason or "")
 
 
+def test_the_word_and_between_paths_is_a_separator():
+    """Hub's old example wrote ``and`` between paths. Orion copied it on live reviews (#4635)."""
+    rec = _brief(fence=_fence(
+        organs=[HUB],
+        impact=f"[pr_diff {HUB_FILE} and {NEW_FILE} & {HUB_FILE}] The hub file changed in this diff.",
+    ))
+    assert rec.flags.claims_refused is False and rec.refusal_reason is None
+    assert rec.claims[0].refs == [HUB_FILE, NEW_FILE, HUB_FILE]
+    assert rec.impact and rec.impact.startswith("[pr_diff]")
+    assert rec.refused_impact is None
+
+
+def test_a_refused_impact_keeps_its_words_as_refused():
+    """A label miss drops the impact. The words stay readable, marked as refused (#4635)."""
+    words = "Nothing I perceive changes; the merge adds one metric with no producer."
+    rec = _brief(fence=_fence(organs=[HUB], impact=words))
+    assert rec.impact is None and rec.claims == []
+    assert rec.flags.claims_refused is True
+    assert "label" in (rec.refusal_reason or "")
+    assert rec.refused_impact == words
+    lines = rb.earlier_review_lines(rb.earlier_review_section([rec], 12))
+    text = "\n".join(lines)
+    assert "impact: code record" in text
+    assert "refused words, not checked: Nothing I perceive" in text
+
+
+def test_a_long_refused_impact_is_capped():
+    rec = _brief(fence=_fence(organs=[HUB], impact="x " * 2000))
+    assert rec.refused_impact is not None
+    assert len(rec.refused_impact) <= rb.REFUSED_IMPACT_MAX
+
+
+def test_an_old_ledger_row_without_refused_words_still_loads(tmp_path):
+    row = _brief().model_dump()
+    row.pop("refused_impact")
+    path = tmp_path / "pr_review_briefs.jsonl"
+    import json
+    path.write_text(json.dumps(row) + "\n")
+    records, skipped = rb.load(path)
+    assert skipped == 0 and records[0].refused_impact is None
+
+
+def test_only_the_packet_prints_read_refused_words():
+    """Refused words are never an impact. Letter, sky and temporal readers must read ``impact``."""
+    import subprocess
+    root = Path(rb.__file__).resolve().parents[2]
+    hits = subprocess.run(
+        ["git", "-C", str(root), "grep", "-l", "refused_impact", "--", "*.py"],
+        capture_output=True, text=True,
+    ).stdout.split()
+    allowed = {
+        "orion/body_atlas/review_briefs.py",
+        "orion/body_atlas/tests/test_review_briefs.py",
+        "orion/dig/__main__.py",
+    }
+    assert set(hits) <= allowed, sorted(set(hits) - allowed)
+
+
+def test_the_fence_note_names_the_impact_labels():
+    """Most live refusals were prose with no label. The impact line must ask for labels."""
+    from orion.session_threads.body_change_fence import body_change_fence_note
+    note = body_change_fence_note(["organ:aaaaaaaaaa"])
+    impact_line = next(l for l in note.splitlines() if l.startswith("impact:"))
+    for tag in ("[pr_diff", "[review_answer]", "[reflection]"):
+        assert tag in impact_line
+
+
 def test_hub_organ_does_not_cover_only_the_new_service_path():
     rec = _brief(
         body_map=[_gap(), _hub()],
@@ -321,3 +388,37 @@ def test_reviews_began_at_is_the_patch1_cutoff():
 
 def test_no_supersedes_field():
     assert "supersedes" not in rb.BodyChangeReviewBriefV1.model_fields
+
+
+def test_the_packet_section_summarises_silence_and_keeps_a_long_impact_end():
+    quiet = _brief(turn_id="quiet", fence=None, no_questions=False, written_at="2026-12-06T01:00:00+00:00")
+    caveat = "the caveat sits at the end of the impact"
+    long_impact = (
+        "[pr_diff services/orion-hub/app/loop.py] I doubted the hub would see this. "
+        + ("word " * 40)
+        + f"[review_answer] {caveat}."
+    )
+    loud = _brief(
+        turn_id="loud", fence=_fence(impact=long_impact, unverifiable=True,
+                                     live_checks=["check one", "x" * 200, "check three", "check four"]),
+        written_at="2026-12-06T02:00:00+00:00",
+    )
+    extra = [
+        _brief(turn_id=f"more-{i}", fence=_fence(unverifiable=True), written_at=f"2026-12-06T0{i+3}:00:00+00:00")
+        for i in range(3)
+    ]
+    section = rb.earlier_review_section([loud, quiet, *extra], 12)
+    section["ledger_path"] = "/mnt/orion-fcc/self/pr_review_briefs.jsonl"
+    section["ledger_exists"] = True
+    text = "\n".join(rb.earlier_review_lines(section))
+    assert "ledger: /mnt/orion-fcc/self/pr_review_briefs.jsonl" in text
+    assert f"1 earlier brief, no impact recorded: {quiet.brief_id}" in text
+    assert "round 1" in text and caveat in text and "I doubted the hub would see this." in text
+    assert "x" * 200 not in text
+    assert "(+1 more)" in text
+    assert "1 more brief in the file" in text
+    missing = rb.earlier_review_section([], 12)
+    missing["ledger_path"] = "/mnt/orion-fcc/self/pr_review_briefs.jsonl"
+    missing["ledger_exists"] = False
+    missing_text = "\n".join(rb.earlier_review_lines(missing))
+    assert "ledger missing:" in missing_text and "not a review that said nothing" in missing_text

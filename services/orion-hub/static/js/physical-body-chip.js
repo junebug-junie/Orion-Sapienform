@@ -5,6 +5,8 @@
   "use strict";
 
   const URL = "/api/physical-body/state";
+  // Latest orion-body frame pointer Hub has seen (body car Phase 3 §3.1).
+  const CAMERA_URL = "/api/vision/frames/latest?stream_id=orion-body";
   const POLL_MS = 5000;
   const COLORS = {
     live: "border-emerald-600/50 bg-emerald-700/20 text-emerald-200",
@@ -30,7 +32,17 @@
     return "Body: " + status + " " + age + " · " + (s.control_mode || "?") + "/" + (s.command_owner || "?");
   }
 
-  function chipTitle(data) {
+  // Camera line from GET /api/vision/frames/latest?stream_id=orion-body.
+  // Age is Hub's clock since it saw the pointer. Frames come only around a
+  // drive or a body.inspect look, so "stale" at idle is normal, not broken.
+  function cameraLine(frame) {
+    if (!frame) return "camera: unknown (frame read failed)";
+    if (frame.available === false) return "camera: no frame (" + (frame.reason || "unknown") + ")";
+    const state = frame.stale ? "stale" : "live";
+    return "camera: " + state + " (" + fmtAge(frame.age_sec) + ")";
+  }
+
+  function chipTitle(data, frame) {
     const s = (data && data.state) || {};
     const lines = [
       "status: " + ((data && data.status) || "unknown"),
@@ -39,6 +51,7 @@
     ];
     const last = data && data.outcomes && data.outcomes[0];
     lines.push(last ? "last outcome: " + last.status + " (" + last.reason + ")" : "last outcome: none");
+    if (frame !== undefined) lines.push(cameraLine(frame));
     lines.push("received " + ((data && data.received_count) || 0) + ", invalid " + ((data && data.invalid_count) || 0));
     return lines.join("\n");
   }
@@ -55,14 +68,21 @@
       chip.title = String(err && err.message ? err.message : err);
       return;
     }
+    let frame = null;
+    try {
+      const fresp = await fetch(CAMERA_URL);
+      frame = await fresp.json();
+    } catch (err) {
+      frame = null;
+    }
     const color = COLORS[data.status] || COLORS.never_published;
     chip.className = "rounded-full border px-2 py-0.5 text-[10px] " + color;
     chip.textContent = chipText(data);
-    chip.title = chipTitle(data);
+    chip.title = chipTitle(data, frame);
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { chipText: chipText, chipTitle: chipTitle };
+    module.exports = { chipText: chipText, chipTitle: chipTitle, cameraLine: cameraLine };
     return;
   }
   document.addEventListener("DOMContentLoaded", function () {

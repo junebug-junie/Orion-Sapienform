@@ -1,0 +1,58 @@
+name: skills.body.inspect.v1
+label: Skills — Body Inspect (car body state)
+description: >
+  Read-only look at Orion's car body (the Hermes car): status (live, stale, unreachable or
+  never_published), ages by the Hub clock and by the Pi clock, control mode and owner, every leaf
+  with its availability, the last 3 drive outcomes, and with look=true the latest orion-body camera
+  frame pointer (sha256 + Hub image URL). Calls Hub GET /api/physical-body/state, the same honest
+  projection the Hub Body chip shows. The one-line summary is built from those fields by a fixed
+  rule, no model text. If the Hub cannot be read the status is hub_unreachable, never a cached
+  live. Changes nothing and never moves the car.
+category: ExecutiveControl
+priority: low
+interruptible: true
+can_interrupt_others: false
+requires_gpu: false
+requires_memory: false
+side_effect_level: none
+timeout_ms: 15000
+max_recursion_depth: 0
+services: []
+input_schema:
+  type: object
+  properties:
+    look:
+      type: boolean
+      description: Also return the latest orion-body camera frame pointer. Default false.
+  additionalProperties: false
+output_schema:
+  type: object
+  properties:
+    status: {type: string}
+    reason: {type: string}
+    age_s: {type: [number, "null"]}
+    observed_age_s: {type: [number, "null"]}
+    received_age_s: {type: [number, "null"]}
+    control_mode: {type: [string, "null"]}
+    command_owner: {type: [string, "null"]}
+    active_action_id: {type: [string, "null"]}
+    leaves: {type: object}
+    outcomes:
+      type: array
+      items: {type: object}
+    frame: {type: [object, "null"]}
+    hub_url: {type: string}
+    summary: {type: string}
+plan:
+  - name: skills.body.inspect.v1
+    description: Execute the direct Cortex-side body inspect skill (Hub read, no GPU).
+    order: 0
+    services: []
+
+# A read of Orion's own body state: no GPU, never bids. Same block as the other body reads
+# (skills.physiology.state.v1). Checked by scripts/check_verb_physiology.py.
+physiology:
+  tier: 0
+  family: autonomic
+  lanes: []
+  deferrable_window_s: 0

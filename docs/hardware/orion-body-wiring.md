@@ -223,7 +223,7 @@ Do not mark fitted until each row has a part + measured evidence in this doc:
 4. Confirm shield silk (TB6612 vs DRV8835; gyro present/absent) with a photo; firmware assumes TB6612.
 5. ~~Flash Pi-command firmware~~ — **done** (v1.1 lab smoke 2026-12-05; **v1.2** reflash 2026-12-06 with range reject / min TTL 100).
 6. ~~ModemManager CH340 ignore udev~~ — **installed** on Hermes; add a check that host rule matches repo copy.
-7. Mic/speaker inventory if voice-on-body is in scope for early phases.
+7. ~~Mic/speaker inventory~~ — **done** 2026-12-08: mic fitted (C920 capture, ALSA card 1, evidence `/proc/asound/card1/stream0`; Atlas `sensor:mic:hermes` `fitted=true`); speaker not fitted. The state `audio` leaf reads the mic from `/proc/asound` (`services/orion-body-runtime/app/senses.py`), never from `arecord` (prints "no soundcards found" for user hermes, who is not in the `audio` group). No capture and no STT bridge yet (Phase 3 D1).
 8. Grow `services/orion-body-runtime` to bus state / `embodied_body_event` / Hub — Phase 2. Until then, “it works” for Orion’s body sense is **UNVERIFIED** (stdout on Hermes is not a readable body state).
 9. Re-run RC-without-Pi and **Pi-killed mid-TTL / TX off** on v1.2 with an operator present; record wheels-on-floor vs lifted.
 10. ~~Juniper decides Hermes `/dev/ttyUSB0` `host_reach`~~ — **decided** issue #4485 (2026-12-06). Remaining: merge + Hermes-only Docker deploy + live listen proof.

@@ -98,6 +98,10 @@ def _family_for_skill(skill_id: str) -> str:
         return "gpu_presence"
     if "skills.perception." in sid or ("perception" in sid and "look_at_camera" in sid):
         return "perception"
+    # Body car (Phase 3 §3.4): its own family, so skills.body.inspect.v1 never
+    # lands in system_inspection (the bridge's default family) by sort order.
+    if "skills.body." in sid:
+        return "physical_body"
     if "biometrics.raw_recent" in sid or ("biometrics" in sid and "raw_recent" in sid):
         return "biometrics_recent"
     if "biometrics.snapshot" in sid or ("biometrics" in sid and "snapshot" in sid):

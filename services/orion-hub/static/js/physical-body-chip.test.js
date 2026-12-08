@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { chipText, chipTitle } = require("./physical-body-chip.js");
+const { chipText, chipTitle, cameraLine } = require("./physical-body-chip.js");
 
 test("never published reads as never published, not idle", () => {
   assert.equal(chipText({ status: "never_published", state: null }), "Body: never published");
@@ -23,4 +23,16 @@ test("title lists leaves and the last outcome", () => {
   assert.match(t, /uno=stale serial=stale e_stop=not_fitted battery=unknown/);
   assert.match(t, /last outcome: interrupted_manual_takeover \(rc stick moved\)/);
   assert.match(t, /received 3, invalid 1/);
+});
+
+test("title shows camera live or stale with the frame age", () => {
+  const data = { status: "live", state: {} };
+  assert.match(chipTitle(data, { available: true, stale: false, age_sec: 1.2 }), /camera: live \(1s\)/);
+  assert.match(chipTitle(data, { available: true, stale: true, age_sec: 85 }), /camera: stale \(85s\)/);
+});
+
+test("camera with no frame or a failed read says so, never live", () => {
+  assert.equal(cameraLine({ available: false, reason: "no_frame_seen_yet" }), "camera: no frame (no_frame_seen_yet)");
+  assert.equal(cameraLine(null), "camera: unknown (frame read failed)");
+  assert.doesNotMatch(chipTitle({ status: "live", state: {} }), /camera:/);
 });

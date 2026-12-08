@@ -6,9 +6,9 @@
   // live on the chat socket as kind "consult_turn"; the brief as
   // "consult_brief", with Yes / No / No-because buttons that POST to
   // /api/consults/{id}/decision. Live turns of one consult fold into a single
-  // line (who spoke last, how many turns, the first sentence). A click opens
-  // the chain. A click folds it again. A double-click or a drag selects text
-  // and does not fold it.
+  // line (who spoke last, how many turns, the first sentence). A click on that
+  // line opens the chain and a second click folds it. Clicks in the open text,
+  // double-clicks and drags select text and never fold it.
   // A brief waiting for her answer stays open. Hub chat keeps no history
   // across a reload, so on page load GET /api/consults?recent_hours=48 brings
   // back: every brief still waiting for her answer (in full, with its
@@ -65,11 +65,16 @@
     return sentence.length > 140 ? sentence.slice(0, 139) + "…" : sentence;
   }
 
+  // A selection touches the chain if either end of it is inside, or it spans
+  // the chain. A drag that starts outside and ends inside still counts.
   function selectionInside(el) {
     let sel = null;
     try { sel = global.getSelection && global.getSelection(); } catch (_e) { sel = null; }
-    if (!sel || sel.isCollapsed || !sel.anchorNode) return false;
-    return typeof el.contains === "function" && el.contains(sel.anchorNode);
+    if (!sel || sel.isCollapsed) return false;
+    const has = typeof el.contains === "function";
+    if (has && sel.anchorNode && el.contains(sel.anchorNode)) return true;
+    if (has && sel.focusNode && el.contains(sel.focusNode)) return true;
+    try { return typeof sel.containsNode === "function" && sel.containsNode(el, true); } catch (_e) { return false; }
   }
 
   function childWith(parent, key) {
@@ -112,40 +117,47 @@
     if (!container) return null;
     const speaker = String(frame.speaker || "");
     const consultId = String(frame.consult_id || "");
+    // The consult loop always sends an id (scripts/consult_loop.py _push_turn). A frame
+    // without one cannot be folded or named, so it is dropped.
+    if (!consultId) return null;
     const text = String(frame.llm_response || "");
+    // A consult shown as a summary line at page load whose turns arrive live: the live chain
+    // replaces it, and a later page-load pass must not paint the summary again.
+    shownSummaries.add(consultId);
+    container.children && Array.prototype.slice.call(container.children).forEach(function (n) {
+      if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) n.remove();
+    });
     let chain = findChain(container, consultId);
     if (!chain) {
       chain = doc.createElement("div");
       chain.className = "mb-3 pl-3 border-l-2 border-slate-600 cursor-pointer";
-      chain.title = "Click to open or fold. Drag to copy.";
+      chain.title = "Click the top line to open or fold. Drag to copy.";
       chain.dataset.role = "consult-chain";
       chain.dataset.consultId = consultId;
       const preview = doc.createElement("div");
       preview.className = "text-xs font-semibold";
-      preview.dataset.consultPreview = consultId || "1";
+      preview.dataset.consultPreview = consultId;
       const detail = doc.createElement("div");
-      detail.dataset.consultDetail = consultId || "1";
+      detail.dataset.consultDetail = consultId;
       detail.style.display = "none";
       chain.appendChild(preview);
       chain.appendChild(detail);
-      // A lone click opens or folds. A second click inside this window is a
-      // double-click, which the browser uses to select a word, so that pair
-      // must not fold the text out from under the selection.
-      let pending = null;
-      chain.addEventListener("click", function () {
-        if (selectionInside(chain)) {
-          if (pending) { clearTimeout(pending); pending = null; }
-          return;
-        }
-        if (pending) { clearTimeout(pending); pending = null; return; }
-        pending = setTimeout(function () {
-          pending = null;
-          if (selectionInside(chain)) return;
-          detail.style.display = detail.style.display === "none" ? "" : "none";
-        }, 400);
+      // A click on the top line opens or folds. A click inside the open text
+      // never folds: that text is for reading and copying, and a double-click
+      // there must select a word, not fold the text out from under it. The
+      // 2nd and 3rd click of a double- or triple-click (event.detail, counted
+      // by the browser with the OS double-click time) never fold either, and
+      // neither does a click that ends a text selection in the chain.
+      chain.addEventListener("click", function (e) {
+        if (e && e.detail > 1) return;
+        if (e && e.target && typeof detail.contains === "function" && detail.contains(e.target)) return;
+        if (selectionInside(chain)) return;
+        detail.style.display = detail.style.display === "none" ? "" : "none";
       });
-      container.appendChild(chain);
     }
+    // Each new turn moves the chain to the bottom of the thread, where the chat scrolls,
+    // so a consult that advances is seen advancing.
+    container.appendChild(chain);
     const detail = childWith(chain, "consultDetail");
     const turn = doc.createElement("div");
     turn.className = "mt-2";

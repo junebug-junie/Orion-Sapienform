@@ -354,8 +354,9 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   want in Orion's body economy (`durable.consult_orion_turn`, act `ask`, 30-minute window): its
   bid binds, so a busy, expensive agent lane can hold a turn for up to half an hour.
 - **In Hub chat**, live turns of one consult fold into a single line (who spoke last, how many
-  turns, the first sentence). A click opens the chain. A click folds it again. A double-click
-  or a drag selects text and does not fold it. A brief waiting for her answer stays open. On page load, every brief
+  turns, the first sentence). A click on that line opens the chain; another click on it folds it.
+  Clicks in the open text, double-clicks and drags select text and never fold it. Each new turn
+  moves the line to the bottom of the thread, and replaces that consult's page-load summary line. A brief waiting for her answer stays open. On page load, every brief
   still waiting comes back in full, and every other consult touched in the last 48 h is one
   collapsed line with its status (failures say why); a click opens the status and the turns.
   None of it enters Orion's context.

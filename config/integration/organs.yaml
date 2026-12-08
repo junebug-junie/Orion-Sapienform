@@ -316,7 +316,7 @@ organs:
     exempt_emit: "Phase 1 contracts only (PhysicalBodyStateV1 + action/command/outcome). embodied_action / embodied_episode / embodied_observation / embodied_body_event TemporalSourceKind values + adapters ship in Phase 4 after Athena readers exist; Pi must not emit first (architecture v2 §16 deploy order)"
     reads_now: null
     exempt_read: "Phase 1 has no Cortex physical-goal path yet; reads_now module orion/embodiment/physical_now.py is planned for Phase 4/6 with high-level physical goals. The Pi control loop must never wait on Temporal Self (architecture v2 §16)"
-    channels: ["orion:physical_body:state"]
+    channels: ["orion:physical_body:state", "orion:physical_body:outcome"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

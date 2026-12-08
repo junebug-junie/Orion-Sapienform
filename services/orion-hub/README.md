@@ -447,7 +447,7 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   round `unparsed`: text may sit under the wrong heading, so none of it goes to a PR. An `unparsed`
   reply is sent nowhere (no PR, no session; kept on the thread only in a round of one thread, since in
   a larger round it holds other threads' sections — it stays on the round's durable run), does NOT use one of the thread's
-  rounds of questions, and the thread is read again next hour; it counts as one failure. A cut-short round
+  rounds of questions, and the thread is read again at the next round-up; it counts as one failure. A cut-short round
   (Orion ran out of time) is never posted and is NOT a strike: durable-runs already retried it with its findings,
   and Hub's line on each thread carries `carry_run_id`, so the threads' next round starts from that run's text
   (Orion's answer then records `resumed_from`). Empty text or a failed run fails the round: Hub writes a line on each thread, the threads go

@@ -315,3 +315,14 @@ def test_a_finished_turn_keeps_the_seat_it_ran_on_and_leases_do_not_retag_it():
     act.turn_finished(correlation_id="t3", run=None, error="boom")
     assert act.pool_leases([_lease("t3", "agent")]) == 0
     assert act.snapshot()["lanes"]["chat"]["recent"][0]["pool_role"] == "chat"
+
+
+def test_two_granted_leases_for_one_turn_the_newest_grant_wins_whatever_the_order():
+    act, _ = _activity()
+    act.turn_requested(correlation_id="t4", mode="orion", model_label="llamacpp/agent", source="x")
+    newer = _lease("t4", "chat", granted_at="2026-12-08T06:40:00Z")
+    older = _lease("t4", "agent", granted_at="2026-12-08T06:30:00Z")
+    act.pool_leases([newer, older])
+    assert act.snapshot()["lanes"]["chat"]["queued"][0]["pool_role"] == "chat"
+    act.pool_leases([older, newer])
+    assert act.snapshot()["lanes"]["chat"]["queued"][0]["pool_role"] == "chat"

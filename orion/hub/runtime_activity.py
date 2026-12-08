@@ -415,16 +415,18 @@ class RuntimeActivity:
         lease.turn_correlation_id == turn.correlation_id). No bump of its own: the
         pool poll calls gateway_admission right after, which bumps. Returns how
         many turns changed role."""
-        roles: dict[str, str] = {}
+        # Two granted leases for one turn (rare): the newest grant wins, not list order.
+        roles: dict[str, tuple[str, str]] = {}
         for lease in leases or []:
             if not isinstance(lease, dict) or lease.get("status") not in ("granted", "recalling"):
                 continue
             cid = str(lease.get("turn_correlation_id") or "")
             role = lease.get("role")
-            if cid and role:
-                roles[cid] = str(role)
+            granted_at = str(lease.get("granted_at") or "")
+            if cid and role and (cid not in roles or granted_at >= roles[cid][1]):
+                roles[cid] = (str(role), granted_at)
         changed = 0
-        for cid, role in roles.items():
+        for cid, (role, _) in roles.items():
             rec = self._turns.get(cid)
             if rec is not None and rec.finished_at is None and rec.pool_role != role:
                 rec.pool_role = role

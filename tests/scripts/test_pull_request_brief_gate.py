@@ -324,3 +324,28 @@ def test_template_points_at_the_procedure():
     assert "docs/agent-contract/pull-request-brief.md" in template
     assert "## Why this exists" in template and "## What this does not do" in template
     assert "gh issue view" in procedure
+
+
+def _related(line: str) -> str:
+    return BRIEF.replace(
+        "No related ticket turned up. Searched open issues for a pull request brief and found none.", line, 1)
+
+
+def test_bare_issue_number_in_related_tickets_is_refused():
+    for line in ("Round-up does not show check results to Orion yet, see #4654 for the plan.",
+                 "Round-up does not show check results, see [#4654](https://github.com/o/r/issues/4654)."):
+        reason = gate.check_text(_related(line))
+        assert reason and "bare #4654" in reason and "issue #4654" in reason, line
+
+
+def test_labeled_closing_fenced_and_code_refs_are_allowed():
+    for line in ("Round-up does not show check results yet, tracked as issue #4654 here.",
+                 "This follows the draft gate that PR #4192 added for every pull request.",
+                 "Fixes #4654 because the round-up now shows each check result to Orion.",
+                 "The hook reads the `#123` token in the commit text and nothing else here."):
+        assert gate.check_text(_related(line)) is None, line
+
+
+def test_issue_numbers_reads_closing_keywords_and_issue_links():
+    text = _related("Fixes #7 and issue #8, also https://github.com/o/r/issues/9 and issue #7 again here.")
+    assert gate.issue_numbers(text) == ["7", "8", "9"]

@@ -26,7 +26,7 @@ Earlier pull requests or decisions this continues. One sentence each: what it di
 
 ## Related tickets
 
-Every issue this closes, follows, or depends on. One sentence in plain words, then the issue number (`issue #1234`, never a bare `#1234`). A link or a title alone does not count. If the ticket is still opaque after reading it, say that.
+Every issue this closes, follows, or depends on. One sentence in plain words, then the issue number (`issue #1234`, never a bare `#1234`). A link or a title alone does not count. The checker refuses a bare `#N` here. `Fixes #N` stays legal, and the GitHub check looks up `issue #N`, `Fixes #N` and issue links. If the ticket is still opaque after reading it, say that.
 
 ## What this changes
 

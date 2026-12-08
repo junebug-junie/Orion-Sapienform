@@ -50,6 +50,13 @@ _URL_RE = re.compile(r"https?://\S+")
 _LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _ISSUE_TOKEN_RE = re.compile(r"#\d+")
 _ISSUE_REF_RE = re.compile(r"issue #(\d+)", re.IGNORECASE)
+# GitHub closing keywords stay legal (CLAUDE.md: "Fixes #4193" stays as it is) and are looked up too.
+_CLOSING_REF_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #(\d+)", re.IGNORECASE)
+_LABELED_REF_RE = re.compile(
+    r"\b(?:issues?|prs?|pull requests?|close[sd]?|fix(?:e[sd])?|resolve[sd]?) #\d+", re.IGNORECASE)
+_BARE_REF_RE = re.compile(r"(?<![\w&/])#(\d+)\b")
+_ISSUE_URL_RE = re.compile(r"github\.com/[^/\s]+/[^/\s]+/issues/(\d+)")
+_CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
 _KILL = "ORION_PULL_REQUEST_BRIEF_GATE"
 _ALLOW = "ORION_ALLOW_PR_NO_BRIEF"
 
@@ -125,6 +132,15 @@ def _sections(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def bare_refs(body: str) -> list[str]:
+    """``#N`` in visible text with no kind word before it (issue, PR, pull request, or a closing keyword)."""
+    visible = "\n".join(line for line, hidden in _visible(body) if not hidden)
+    visible = _CODE_SPAN_RE.sub(" ", visible)
+    visible = _URL_RE.sub(" ", visible)
+    visible = _LABELED_REF_RE.sub(" ", visible)
+    return _BARE_REF_RE.findall(visible)
+
+
 def check_text(text: str) -> Optional[str]:
     """A refusal naming the part, or None when the brief is present and not empty."""
     found = _sections(text)
@@ -151,14 +167,23 @@ def check_text(text: str) -> Optional[str]:
                 return _see(f"{name} says no broader arc was found but does not say what was searched.")
         if len(words) < 6 or (words and all(w.lower() in _PLACEHOLDERS for w in words)):
             return _see(f"{name} is empty.")
+    bare = bare_refs(bodies.get("## Related tickets", ""))
+    if bare:
+        return _see(f"Related tickets has a bare #{bare[0]}. Write issue #{bare[0]} or PR #{bare[0]}.")
     return None
 
 
 def issue_numbers(text: str) -> list[str]:
-    """``issue #N`` tokens in Related tickets, in order, as written."""
+    """Issue numbers in Related tickets, first-seen order: ``issue #N``, closing keywords, issue links."""
     for title, body in _sections(text):
         if title == "## Related tickets":
-            return _ISSUE_REF_RE.findall(body)
+            found = [(m.start(), m.group(1)) for rx in (_ISSUE_REF_RE, _CLOSING_REF_RE, _ISSUE_URL_RE)
+                     for m in rx.finditer(body)]
+            out: list[str] = []
+            for _pos, number in sorted(found, key=lambda row: row[0]):
+                if number not in out:
+                    out.append(number)
+            return out
     return []
 
 

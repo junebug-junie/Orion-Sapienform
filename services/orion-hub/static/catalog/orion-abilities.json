@@ -199,6 +199,16 @@
           "source": "orion/dig/know.py; orion/dig/__main__.py:cmd_know; services/orion-recall/app/main.py:/lived/know"
         },
         {
+          "id": "library-shelf",
+          "title": "What is on the shelf?",
+          "description": "Orion lists or searches the books, papers, and notes Juniper put on the reference shelf. A hit is a document, not a memory, and it is not written into lived memory.",
+          "message": "Please list every document on the shelf, then search it for the canals on Mars.",
+          "hint": "(dig: `python -P -m orion.dig library`, then `library <words>` or `library open <id>`)",
+          "keywords": ["shelf", "library", "document", "book", "paper"],
+          "covers": {"dig": ["library"]},
+          "source": "orion/dig/library.py; orion/reference_library/shelf.py"
+        },
+        {
           "id": "history-recent",
           "title": "What changed lately?",
           "description": "Orion reads the pull requests merged and commits made in the last few days, and says which ones they have written notes about.",

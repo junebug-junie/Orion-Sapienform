@@ -417,3 +417,7 @@ class TestAnthropicPassthroughHTTP:
         assert "POST" in options.headers.get("allow", "").upper() or "POST" in options.headers.get(
             "Access-Control-Allow-Methods", ""
         )
+        # A browser preflight must not be able to send a caller name. curl does not use this list.
+        allowed = options.headers.get("access-control-allow-headers", "")
+        assert "x-orion-caller" not in allowed
+        assert "x-orion-operator-holder" not in allowed

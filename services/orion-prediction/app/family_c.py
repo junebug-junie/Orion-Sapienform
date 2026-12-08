@@ -503,6 +503,11 @@ class EffectTable:
 
 EVENT_KIND = "event_switchback"
 TIER1_LEASE = ("cortex-exec", "metacog", "system")       # holder, work class, priority: tier-1-class calls on fast
+# Exact match on the bare door label. A client that sends X-Orion-Caller stores
+# http:openai/ai-town and leaves this tuple. lane_outcomes then counts that lease in the
+# non-town grant-wait baseline, with no error. Widen this match to both strings, and deploy
+# that, before the client sends the header. Do not do it during an open lane switchback
+# window. Issue #4616.
 TOWN_NPC_LEASE = ("http:openai", "background")          # holder, priority: the town's NPC dialogue
 LANE_TARGETS: dict[str, str] = {
     "lane.fast.tier1_hold_s": "s",       # primary lane cost: mean hold of tier-1-class leases started in the window

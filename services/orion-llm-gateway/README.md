@@ -95,7 +95,9 @@ Send this header on `POST /v1/chat/completions` and `POST /v1/messages`:
 X-Orion-Caller: ai-town
 ```
 
-The name is 1 to 64 characters: a letter or digit, then letters, digits, `.`, `_`, or `-`. The stored holder is the door plus that name: `http:openai/ai-town` or `http:anthropic/my-script`. No header, or a name that does not match, keeps the door label `http:openai` or `http:anthropic`. The gateway does not guess a caller, and it does not require a separate API key.
+The name is 1 to 64 characters: a letter or digit, then letters, digits, `.`, `_`, or `-`. The stored holder is the door plus that name: `http:openai/ai-town` or `http:anthropic/my-script`. The gateway stores the name as the client sent it. It does not check the name against a service, and it does not fold case. No header, or a name that does not match, keeps the door label `http:openai` or `http:anthropic`. The gateway does not guess a caller, and it does not require a separate API key.
+
+This header is for a program that calls the door itself: curl, a service, or Claude Code. It is not for a page in a browser. The Anthropic door's OPTIONS response allows `content-type`, `x-api-key`, `anthropic-version`, and `anthropic-beta`. It does not allow `x-orion-caller` or `x-orion-operator-holder`. The OpenAI door has no OPTIONS handler. A browser preflight cannot attach the name. The curl below is the client this contract is for.
 
 The `http:` prefix stays. Cortex-exec's admission cue skips holders matching `http:%`, so a named HTTP caller is still not counted as Orion's own wait.
 

@@ -234,8 +234,11 @@ class BodySession:
         if not force and self._last_sig == sig and not due:
             return
         if not force and self._last_sig == sig and self.telemetry is None and self._last_emit_s:
-            # Unknown-and-still-unknown does not need a 1 Hz heartbeat.
-            # A live or stale link does, so silence can age into unreachable.
+            # Never-heard stays one "unknown" row. A port we have heard keeps
+            # publishing the same bucket (including unreachable) about once a
+            # second, so a reader that joins late still sees the current fact
+            # while this process is up. A restart that cannot open the port
+            # does not publish; the file from the last process stays.
             return
         self._last_sig = sig
         self._last_emit_s = now_s

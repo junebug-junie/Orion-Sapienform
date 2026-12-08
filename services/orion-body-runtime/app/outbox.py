@@ -12,12 +12,25 @@ import json
 from pathlib import Path
 from typing import Callable
 
+# Outcome lines are a local trace. They are not the bus snapshot. Keep the
+# newest ones so a long run cannot fill the Pi disk.
+MAX_LOCAL_ROWS = 32
+
+
+def _trim(rows: list[dict]) -> list[dict]:
+    local_at = [i for i, row in enumerate(rows) if row.get("deliver") != "bus"]
+    if len(local_at) <= MAX_LOCAL_ROWS:
+        return rows
+    drop = set(local_at[:-MAX_LOCAL_ROWS])
+    return [row for i, row in enumerate(rows) if i not in drop]
+
 
 class Outbox:
     def __init__(self, path: Path) -> None:
         self.path = path
 
     def _write(self, rows: list[dict]) -> None:
+        rows = _trim(rows)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         text = "".join(
             json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n" for row in rows
@@ -41,11 +54,7 @@ class Outbox:
         self._write(kept)
 
     def append(self, record: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(record, sort_keys=True, separators=(",", ":"))
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-            fh.flush()
+        self._write(self.rows() + [record])
 
     def rows(self) -> list[dict]:
         if not self.path.exists():

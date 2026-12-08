@@ -3,9 +3,9 @@
   "metric_count": 746,
   "_last_change": {
     "change_count": 1,
-    "high_severity_count": 0,
+    "high_severity_count": 1,
     "changes": [
-      "medium added metric://bus_channel/orion-body-runtime/orion:physical_body:state"
+      "high   routing_changed metric://bus_channel/orion-body-runtime/orion:physical_body:state (declared_consumers: ['*'] -> ['orion-body-runtime'])"
     ]
   },
   "definitions": {
@@ -553,7 +553,7 @@
         "orion-body-runtime"
       ],
       "declared_consumers": [
-        "*"
+        "orion-body-runtime"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"

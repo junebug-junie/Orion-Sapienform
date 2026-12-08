@@ -10,9 +10,9 @@ from pathlib import Path
 
 from app.bus_publish import PHYSICAL_BODY_STATE_CHANNEL, publish_message
 from app.cli import SerialLinkDown, main as cli_main
-from app.dedupe import DedupeStore
+from app.dedupe import MAX_COMMAND_IDS, DedupeStore
 from app.freshness import classify_age
-from app.outbox import Outbox
+from app.outbox import MAX_LOCAL_ROWS, Outbox
 from app.safety import (
     SerialMotionGuard,
     e_stop_latch_fitted,
@@ -378,3 +378,28 @@ def test_firmware_ttl_clears_pi_command_in_repo():
     # Expiry path neutrals the Pi command instead of keeping it for later.
     assert "if (!piLive && piDeadlineMs != 0)" in ino
     assert "digitalWrite(PIN_Motor_STBY, HIGH)" in ino
+
+
+def test_dedupe_drops_oldest_id(tmp_path):
+    store = DedupeStore(tmp_path / "dedupe.json")
+    for i in range(MAX_COMMAND_IDS + 5):
+        store.add(f"cmd-{i}")
+    assert len(store) == MAX_COMMAND_IDS
+    assert "cmd-0" not in store
+    assert f"cmd-{MAX_COMMAND_IDS + 4}" in store
+    reloaded = DedupeStore(tmp_path / "dedupe.json")
+    assert len(reloaded) == MAX_COMMAND_IDS
+    assert "cmd-0" not in reloaded
+
+
+def test_outbox_keeps_newest_local_rows_and_the_bus_snapshot(tmp_path):
+    box = Outbox(tmp_path / "outbox.jsonl")
+    box.upsert_pending_bus({"deliver": "bus", "published": False, "event_id": "state-1"})
+    for i in range(MAX_LOCAL_ROWS + 5):
+        box.append({"deliver": "local", "event_id": f"out-{i}"})
+    rows = box.rows()
+    local = [row for row in rows if row.get("deliver") == "local"]
+    assert len(local) == MAX_LOCAL_ROWS
+    assert local[0]["event_id"] == "out-5"
+    assert local[-1]["event_id"] == f"out-{MAX_LOCAL_ROWS + 4}"
+    assert box.pending_bus()[0]["event_id"] == "state-1"

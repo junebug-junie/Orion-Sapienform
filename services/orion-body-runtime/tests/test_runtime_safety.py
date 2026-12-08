@@ -94,7 +94,8 @@ def test_happy_path_accepted_applied_completed(rig):
     assert got == ["accepted", "applied", "completed"]
     final = outcomes(rt, pub)[-1]
     assert final["applied_left"] == 40 and "who:tester" in final["evidence_refs"]
-    assert final["reason"].startswith("applied_output_ttl_elapsed"), "must not claim observed motion"
+    from orion.schemas.physical_body import COMPLETED_NO_ENCODERS_REASON
+    assert final["reason"] == COMPLETED_NO_ENCODERS_REASON, "must not claim observed motion"
     assert rt.store.action_status("a-1") == "completed"
 
 

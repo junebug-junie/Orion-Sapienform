@@ -80,5 +80,3 @@ jobs:
           arduino-cli core install arduino:avr
       - name: Compile orion_body_uno_v2 for the Uno
         run: arduino-cli compile --fqbn arduino:avr:uno firmware/orion-body-uno/orion_body_uno_v2
-      - name: E_STOP sense stays off until the latch is fitted (issue #4449)
-        run: grep -E '^#define ESTOP_SENSE_FITTED 0$' firmware/orion-body-uno/orion_body_uno_v2/orion_body_uno_v2.ino

@@ -18,6 +18,7 @@ firmware session check refuses anything formed before a reboot anyway.
 """
 
 from __future__ import annotations
+from orion.schemas.physical_body import COMPLETED_NO_ENCODERS_REASON
 
 import json
 import os
@@ -243,7 +244,7 @@ class Runtime:
             if pd.applied is not None:
                 # No encoders on this car: "completed" means the Uno applied the
                 # output and its TTL ran out. Motion itself is not observed.
-                self._finish("completed", "applied_output_ttl_elapsed (no encoders: wheel motion not observed)")
+                self._finish("completed", COMPLETED_NO_ENCODERS_REASON)
             else:
                 self._finish("timeout", "uno acked but telemetry never showed the command applied")
 

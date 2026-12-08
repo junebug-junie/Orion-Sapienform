@@ -26,6 +26,7 @@ def test_system_only_metacog_verb_sends_user_task_turn(verb):
     assert result.status == "success"
     req = chat.await_args.kwargs["req"]
     assert req.route == "metacog"
+    assert req.options["verb"] == verb
     assert [m.role for m in req.messages] == ["system", "user"]
     assert "Write the requested JSON artifact." in req.messages[0].content
     assert req.messages[1].content.strip()

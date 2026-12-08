@@ -206,3 +206,159 @@ def test_an_empty_ledger_counts_only_prs_merged_after_the_cutoff(gh, capsys, mon
     assert "coverage 0/1 merged PRs have a note (0%), 0 a code record, 1 neither; 1 merged before notes began" in out
     code, out, _ = run(capsys, "history", "2025-07-01", "2025-07-03")
     assert "(no note)" not in out  # an empty ledger still marks nothing
+
+
+def _review_brief(pr: int, turn: str, *, impact: str | None, when: str, checks: list[str] | None = None,
+                  unverifiable: bool = False):
+    from orion.body_atlas import review_briefs as rb
+    from orion.body_atlas.field_notes import BodyMapEntryV1
+
+    hub = BodyMapEntryV1(
+        prefix="services/orion-cortex-exec/", files=1, part_id="part:orion-cortex-exec", part_live=True,
+        organ_id="organ:aaaaaaaaaa", organ_name="substrate",
+    )
+    fence = {
+        "impact": impact,
+        "organs": ["organ:aaaaaaaaaa"] if impact else [],
+        "unverifiable": unverifiable,
+        "empty_shell_risk": False,
+        "live_checks": checks or [],
+    }
+    return rb.validate_and_build_brief(
+        pr_number=pr, thread_id="th-earlier", turn_id=turn, round_index=1,
+        body_map=[hub], files=["services/orion-cortex-exec/app/x.py"], mapped_head_sha="abc",
+        denylist=set(), fence=fence, written_at=when, no_questions=True,
+    )
+
+
+def test_field_note_packet_says_when_there_was_no_earlier_review(gh, capsys):
+    pk = dig._field_note_packet(7)
+    assert pk["earlier_review"]["title"] == "Your earlier review of this change"
+    assert pk["earlier_review"]["briefs"] == []
+    code, out, err = run(capsys, "field-note", "7")
+    assert code == 0, err
+    assert "Your earlier review of this change" in out
+    assert "no earlier review brief for #7" in out
+    assert f"ledger missing: {dig.review_briefs_path()}" in out
+    assert "not a review that said nothing" in out
+
+
+def test_field_note_packet_shows_the_earlier_review_and_the_write_receipt_stays(gh, capsys):
+    """Acceptance check 4: the packet carries the earlier review; the save line does not change."""
+    from orion.body_atlas import review_briefs as rb
+
+    # The fixture body is 9000 characters. This test is about the review text, so the body
+    # stays short and the print has room for the briefs.
+    gh[7]["body"] = "## Summary\n- moved the plan step\n"
+    impact = (
+        "[pr_diff services/orion-cortex-exec/app/x.py] I doubted the executor would see this. "
+        "[review_answer] I marked the live check unverified."
+    )
+    first = _review_brief(7, "turn-a", impact=impact, when="2026-12-06T01:00:00+00:00",
+                          checks=["confirm the executor log after deploy"], unverifiable=True)
+    later_same_turn = first.model_copy(update={
+        "impact": "[review_answer] This later line for the same turn must stay unread.",
+        "written_at": "2026-12-06T05:00:00+00:00",
+    })
+    code_record = _review_brief(7, "turn-b", impact=None, when="2026-12-06T02:00:00+00:00",
+                                checks=["none of this check belongs on the first brief"])
+    other = _review_brief(8, "turn-c", impact=(
+        "[pr_diff services/orion-cortex-exec/app/x.py] Another pull request, not this one."
+    ), when="2026-12-06T03:00:00+00:00")
+    path = dig.review_briefs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Newer brief first in the file, so oldest-first is the sort, not the file order.
+    # The duplicate turn comes after the live line. A bad line is counted, not fatal.
+    path.write_text("".join(rec.model_dump_json() + "\n" for rec in (code_record, first, later_same_turn, other))
+                    + "{not json\n")
+
+    pk = dig._field_note_packet(7)
+    section = pk["earlier_review"]
+    assert section["title"] == "Your earlier review of this change"
+    assert [b["brief_id"] for b in section["briefs"]] == [first.brief_id, code_record.brief_id]
+    assert "I doubted the executor would see this." in section["briefs"][0]["impact"]
+    assert section["briefs"][0]["flags"]["unverifiable"] is True
+    assert section["briefs"][0]["live_checks"] == ["confirm the executor log after deploy"]
+    assert section["briefs"][1]["impact"] is None
+    assert "This later line for the same turn must stay unread." not in json.dumps(section)
+    assert other.brief_id not in json.dumps(section)
+
+    code, out, err = run(capsys, "field-note", "7")
+    assert code == 0, err
+    assert "Your earlier review of this change" in out
+    assert first.brief_id in out and "round 1" in out and "I doubted the executor would see this." in out
+    assert f"ledger: {dig.review_briefs_path()}" in out
+    assert "unverifiable" in out and "confirm the executor log after deploy" in out
+    assert code_record.brief_id in out and "code record" in out
+    assert other.brief_id not in out
+    assert "This later line for the same turn must stay unread." not in out
+    assert "1 unreadable line(s) skipped" in out
+    assert out.index(first.brief_id) < out.index(code_record.brief_id)
+    full = json.loads(Path(out.strip().splitlines()[-1].split(": ", 1)[1]).read_text())
+    assert full["earlier_review"]["briefs"][0]["brief_id"] == first.brief_id
+
+    note = "[pr_text] The builders moved the plan step into the executor. [reflection] The earlier doubt is still open."
+    code, out, err = run(capsys, "field-note", "7", "write", note, "because", "#7")
+    assert code == 0, err
+    assert out.startswith("field-note #7 saved fn:7:")
+    assert "Your earlier review" not in out
+    assert rb.live(rb.load(path)[0])  # the write did not touch the review ledger
+
+
+def _three_signal_briefs():
+    impact = (
+        "[pr_diff services/orion-cortex-exec/app/x.py] "
+        + ("I doubted the executor would see this change. " * 6)
+        + "[review_answer] I marked it unverified."
+    )
+    checks = [f"confirm the executor log number {i} after deploy and read the line again" for i in range(3)]
+    return [
+        _review_brief(7, f"turn-{i}", impact=impact, when=f"2026-12-06T0{i}:00:00+00:00",
+                      checks=checks, unverifiable=True)
+        for i in range(3)
+    ]
+
+
+def test_three_full_briefs_print_when_the_body_is_short(gh, capsys):
+    gh[7]["body"] = "## Summary\n- moved the plan step\n"
+    briefs = _three_signal_briefs()
+    path = dig.review_briefs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(rec.model_dump_json() + "\n" for rec in briefs))
+    code, out, err = run(capsys, "field-note", "7")
+    assert code == 0, err
+    assert len(out.splitlines()) <= dig.MAX_LINES and len(out) <= dig.MAX_CHARS + 1
+    for rec in briefs:
+        assert rec.brief_id in out
+    assert "review section cut" not in out
+    assert 'field-note 7 write "[pr_text]' in out
+    assert out.index("PR text") < out.index("Your earlier review of this change")
+
+
+def test_three_full_briefs_yield_when_the_body_fills_the_print(gh, capsys):
+    """Many PR-text lines fill the print. The review detail yields; the map and the PR text stay.
+
+    The fixture's 9000 x's are one line, cut to 200 characters, so they do not fill the print.
+    """
+    line = "- the builders wrote this line about the change and why it landed "
+    gh[7]["body"] = "\n".join([line * 2] * 40)
+    code, bare, err = run(capsys, "field-note", "7")
+    assert code == 0, err
+    briefs = _three_signal_briefs()
+    path = dig.review_briefs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(rec.model_dump_json() + "\n" for rec in briefs))
+    code, out, err = run(capsys, "field-note", "7")
+    assert code == 0, err
+    assert len(out.splitlines()) <= dig.MAX_LINES and len(out) <= dig.MAX_CHARS + 1
+    body = out.split("Your earlier review of this change")[0]
+    bare_body = bare.split("Your earlier review of this change")[0]
+    assert "services/orion-cortex-exec/" in body
+    assert "PR text" in body
+    assert len(body) >= len(bare_body) - 200
+    assert "review section cut; the rest is in the file" in out
+    assert briefs[0].brief_id not in out
+    assert 'field-note 7 write "[pr_text]' in out
+    full = json.loads(Path(out.strip().splitlines()[-1].split(": ", 1)[1]).read_text())
+    stored = [b["brief_id"] for b in full["earlier_review"]["briefs"]]
+    assert stored == [rec.brief_id for rec in briefs]

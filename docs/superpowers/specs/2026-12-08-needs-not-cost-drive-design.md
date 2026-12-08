@@ -19,7 +19,7 @@ is rebuilding a bunch of these seams that already exist." Every part below names
   value barely separates wants and lane price decides. 7 days: outreach deferred 351 times for `lane:agent`;
   retro leisure funded 1,923 times.
 - **Prime's needs never reach value** (row 1). The only Prime-to-price path is a bounded slow/quicken charge (row 5).
-- **The energy economy does not charge energy.** Per-act watt-hours are now measured on 1,452 of 1,937 acts (7 d),
+- **The energy economy does not charge energy.** Per-act watt-hours are now measured on 1,497 of 1,872 closed acts (7 d, 12-08 17:41Z),
   but `orion/physiology/choice.py:146` still lists energy and heat as `UNMEASURED`: 1,732 decisions in 2 days
   carry `unpriced:energy:wh_by_host_unmeasured`. The energy PRICE is pinned at 1.0 because the always-on body
   (~$124/month) alone exceeds the $100 envelope. Pinned, it tells no choice anything.
@@ -121,12 +121,26 @@ nothing for it. Expected prior-only at Patch 6 from act history (deep only since
 They are judged by their relief bets' calibration, not by significance, until they have the evidence.
 A 20% holdback arm keeps today's rule, binding, compared on realized drive drop and progress per slot-second.
 
+**Where slot-seconds come from.** `slot_s_f` is the family's p90 of `grammar_acts.cost_json -> gpu_slot_s_by_lane`
+(summed over lanes) over its own closed acts, family = `grammar_acts.actor`: the same history
+`estimate_cost` already prices lanes from (`orion/physiology/appetite.py:391`). Not `gpu_pool_events`, which has
+no family key; no lease-to-family join is needed. Live 7 d: 1,510 of 1,872 closed acts carry it. rho = (sum over
+closed obeyed acts of the drive drop M3 credits them) / (sum of their slot-seconds), trailing 7 days. Until Patch 3
+learns any relief, rho is 0 and the trace says `rho:0:no_learned_relief`, never a silent 0. A family with no
+slot history already carries `unpriced:lanes:no_slot_history`; its rho term is 0 and the trace says so.
+
 **M5. Energy charged honestly.** Remove `energy` and `heat` from `UNMEASURED` when the act family has measured
 `wh_by_host`. The scalar is the SUM over hosts (the map is per host; `{"circe": 13.6}`). The charge uses the
 market's existing units: `cost_energy = (Wh / 1000) x tariff $/kWh / (activity allowance in $ over the price
 horizon)`, a fraction of the budget, times the posted energy price (want-value per unit budget), the same form as
-the lane charge. A NULL value is unmeasured: the family's p90 is used and the act carries `unpriced:energy`, as
-`estimate_cost` already does. A 0.0 value on an act that held a GPU slot is also read as unmeasured, never as
+the lane charge. The charge is taken at bid, before the act runs, from the family's history: the p90 of summed
+`wh_by_host` over the family's (`grammar_acts.actor`) closed acts in appetite's 30-day window, the same `cost_q` path
+`estimate_cost` uses for other cost fields. A closed act with NULL `wh_by_host` is left out of that history. A family
+with no measured act in the window is unpriced and its decision carries `unpriced:energy`. The `UNMEASURED` loop in
+`choice.py` warns on every decision today because it keys on the posted price, not the family (live 2 d: 2,109 of
+2,111 decisions); Patch 2 moves the warning to the family. Coverage is then decision-level: 637 of 2,112 decisions
+(2 d) belong to a family with any measured act. Most of the rest are `topic_foundry.run` (779) and
+`hub.retro_leisure` (540), whose acts never carry watt-hours (issue #4740). A 0.0 value on an act that held a GPU slot is also read as unmeasured, never as
 free (live 2 d: 89 NULL and 6 zero of 556 rows). Rest point: the energy need is 0 while activity runs under the
 allowance. That is intended: energy is a limit, not an appetite, and it should read a deficit only when activity
 outruns what Juniper allows. With the default near today's pace the price sits at the edge and will move;
@@ -158,7 +172,10 @@ need and one price among several, and cannot be the only thing that moves.
 
 **M7. Score the concern contest.** Today 15 of 20 displacements in 30 days were "unscored held vs unscored new", so a
 new promise always wins. Score each concern by the deficit of the need it carries (its horizon drive, or the need
-its event raised). The lower one is displaced.
+its event raised). The lower one is displaced. A concern of an origin guard 1 does not admit keeps today's score
+(`salience x event_fade`, None = unscored), never 0: it does not auto-lose. Promise concerns, Orion's
+self-promises included, stay `never_displaced` while ungraded (`orion/prime/slots.py:88`, Juniper 2026-11-17 Q3), so
+M7 cannot push them out at all; they lapse at their 72 h life as today. M7 changes only non-promise concerns.
 
 ## Every place that must compete
 
@@ -245,14 +262,22 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 6. Yes, under the two guards. A promise Orion made to itself in a curiosity run is its own prose, so it gets
    no horizon wake (PR #4603's position, and what the guard says as written). Known effect: on 2026-12-08 all 3
    held concerns were self-promises, so horizon wakes stop until a concern of a legal origin is held. Patch 1's
-   origin count is the live check.
+   origin count is the live check. Guard 1 switches on in Patch 5, not before. Self-promises already held are not
+   re-labelled and not dropped: they stay held, never displaced while ungraded, and are read whenever something
+   else wakes Prime; they lose only their own horizon wake. Legal origins exist today: a promise in a chat turn
+   with Juniper is folded into a held promise concern with `turn_who='chat_juniper'` (`orion/prime/handback.py`
+   `fold_turn_signals`), and a concern opened from a funded event want carries `event_family`.
 
 ## Proposed schema / API changes
 
 - `PhysiologyStateV1.needs`: list of `{need, deficit, raw, source_at, no_reading}`, plus `concern_origins`
   (held concerns counted by origin). Additive: consumer first (sql-writer, Hub readers), then producer.
 - Grant `SELECT` on `physiology_state` to `orion_readonly` (denied today), so Orion can read its own need
-  levels and concern origins. The migration must fit the post-pull auto-apply allowlist.
+  levels and concern origins: `scripts/sql/2026-12-08_grant_orion_readonly_physiology_state.sql`, in Patch 1. GRANT is
+  not on the post-pull auto-apply allowlist, so it is a hand-applied file in the pattern of
+  `scripts/sql/2026-12-08_grant_orion_readonly_graph_compression_queue.sql`, and Juniper runs it. Patch 3 creates
+  `physiology_need_relief` and ships the same grant for it in the same patch, so Orion can audit the r that prices
+  its work.
 - `WantDecisionV1`: no schema change; `needs:`, `relief:`, `rho:` ride in `warnings` (as personality does).
 - New table `physiology_need_relief` (family, need, r, n, se, window, computed_at): the learned relief.
 - Relief bets: `grammar_acts` rows with `surprise_kind='surprisal'` and `predicted` = M3's p (existing columns).
@@ -276,7 +301,8 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 
 - No new service, want table, claims table or need taxonomy. New needs come only through PR #4603's rule.
 - No change to Tier 0, the heat reflex, quiet hours or Juniper's message cap.
-- No change to when Prime wakes.
+- No change to when Prime wakes before Patch 5. Patch 5 removes the horizon wake for concerns of an origin guard 1
+  does not admit, and adds the standing-deficit line (Q6). Nothing else about waking changes.
 - No model call in valuation. No embedding similarity.
 - Not the learned chooser (choice-as-EFE Step 3). This gives that chooser a reward to learn from.
 
@@ -284,17 +310,24 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 
 1. Patch 1: 7 days of need rows; each need reaches deficit 0 at rest on real data (connection after the fix); no
    need pinned or decayed (metric gate step 4, checked on raw history).
-2. Patch 2: `unpriced:energy` warnings fall to the share of acts with no `wh_by_host` (~25%); energy price leaves
-   1.0 when activity is under the allowance.
+2. Patch 2: decision-level. `unpriced:energy` appears only on decisions whose family has no measured act in its
+   30-day history (today that share is 1,475 of 2,112 decisions, ~70%; it falls as issue #4740 lands), and never on
+   a family that has one. Energy price leaves 1.0 when activity is under the allowance.
 3. Patch 3: replay over 30 days gives at least 3 family-need pairs whose relief survives Benjamini-Hochberg at a
    false discovery rate of 10%, across all ~90 family x need tests (at a plain 5% bar, ~4.5 pairs would pass by
    chance). Pairs that do not survive read 0, not noise.
 4. Patch 4: in 14 days, over obeyed decisions only, the new arm's realized drive drop per slot-second beats the
-   holdback arm (significance test, not a lower average); no Tier 0 decision changes. Retro leisure is not a
+   holdback arm (significance test, not a lower average). The test is pooled, stratified by family: a permutation
+   test that shuffles arm labels within each family. A family enters only with at least 5 funded decisions in each
+   arm; the test runs only with at least 30 funded decisions per arm in total. Short of that it prints
+   "inconclusive", runs on to 28 days, and if still short the holdback stays. Expected n: 229 funded binding
+   decisions in 7 d, so ~92 holdback and ~366 new in 14 d; only a large effect will show. Retro watch, retro
+   commentary, dream cycle and experiment were funded on every decision in 7 d, so they add n but little contrast; no Tier 0 decision changes. Retro leisure is not a
    check: it does not bind, so its volume would make it the only thing that "moves". An obeyed decision is
    read from its producer (the `.binding` producers in `orion/physiology/binding.py:33`): `want_ledger.shadow`
    is true on every row and says nothing. 7 d: 1,334 of 5,677 decisions came from binding producers.
-5. Patch 5: relief-bet misses reach the surprise need only at >= ln 10; contest log shows no "unscored" displacements.
+5. Patch 5: relief-bet misses reach the surprise need only at >= ln 10; contest log shows fewer "both unscored"
+   displacements than the 15 of 20 in 30 days, and no promise concern displaced.
 
 ## Recommended next patch
 
@@ -302,8 +335,9 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 each tick with hunger.py's own functions, plus energy and heat, with the connection rest-point fix. It also
 publishes the held concerns by origin (promise to Juniper, promise Orion made to itself, event want by family,
 Orion's own prose), read from the promise's structured `TurnWho` (the value `handback.promise_text` builds its label from via
-`PROMISE_TO[who]`) and `event_ref`, never by parsing the label text. `PrimeConcernV1` does not store `who` today,
-so Patch 1 adds it (additive, left out of saved state when None; same rollback rule as `event_family`). No decision
+`PROMISE_TO[who]`) and `event_ref`, never by parsing the label text. `PrimeConcernV1` already stores it as
+`turn_who` (#3785, `orion/prime/state.py:148`); Patch 1 reads that field and adds nothing to the schema. A concern
+saved before the field has None and counts as "origin unknown". No decision
 changes. It is the metric gate's live check for everything after it, and it can run while Juniper answers the
 missing questions.
 

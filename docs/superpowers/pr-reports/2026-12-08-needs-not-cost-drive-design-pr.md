@@ -67,6 +67,8 @@ Not applicable (docs only).
 - Finding (my data check): concern bets cannot carry a chronic need. 47 Prime `predict` rows in 30 d, mean stated p 0.15, 0 of 448 rows at >= ln 10.
   - Fix: Q6, the deficit-vs-preference rule now shared with PR #4603.
 - Orion round 1 (8 questions): energy scalar and units, NULL/0 Wh, epistemic term 0 until series exist, multiple-comparison guard (Benjamini-Hochberg), binding read from the producer, live concern origins. Fixed in 86ad9c77cd.
+- Orion round 2 (7 questions): binding authority, trace column, prior-only fallback, readonly grant, acceptance on obeyed decisions. Fixed in 1e4dfc9374.
+- Orion round 3 (6 questions, keep-up run): energy charged at bid from the family's history and checked per decision; slot-seconds from `grammar_acts.cost_json`, not `gpu_pool_events`; stratified test with minimum n; promise concerns stay never-displaced under M7; guard 1 switches on in Patch 5 and `turn_who` already exists; grant files named (hand-applied).
 - No code-review subagent ran: there is no code.
 
 ## Restart required
@@ -81,7 +83,7 @@ No restart required.
 - Severity: medium. Concern: guard 1 removes horizon wakes for Orion-authored concerns; horizon wakes Prime most. Mitigation: count held concerns by origin before shipping (UNVERIFIED today).
 - UNVERIFIED: which want_ledger decisions bind (every row says shadow=t); how often Prime sends regulate charges.
 - Partner swing B (juniper.page_help series) is BLOCKED: no route returns prompt-side logprobs (PR #4711). This design does not depend on it; the epistemic term uses per-family bet series.
-- Issues opened: issue #4717 (per-act energy never charged), issue #4718 (want_ledger.shadow always true). Closed: none.
+- Issues opened: issue #4717 (per-act energy never charged), issue #4718 (want_ledger.shadow always true), issue #4740 (no watt-hours for topic_foundry.run and hub.retro_leisure). Closed: none.
 
 ## PR link
 

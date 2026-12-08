@@ -8,25 +8,62 @@ last gate before draft/final text leaves the harness.
 from __future__ import annotations
 
 import json
+import os
+import re
+import shlex
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from orion.dig.invocation import command_position, dig_invocation, shell_tokens
 from orion.schemas.reading import (
     DurableReadingReceiptV1,
     ReadingRecommendationOutcomeV1,
     ReadingToolBindingV1,
     ReadingToolResultV1,
     SourceFetchEvidenceV1,
+    SourceFetchKind,
 )
-from orion.fcc.mcp_names import CONTEXT_MODE_PLUGIN, ORION_READING, mcp_tool
+from orion.fcc.mcp_names import CONTEXT_MODE_PLUGIN, ORION_INTROSPECT, ORION_READING, mcp_tool
+from orion.introspect.brief import (
+    CURIOSITY,
+    DREAMS,
+    NODE_HISTORY,
+    ORION_DAY,
+    POWER_ATTRIBUTION,
+    QUEUE_CURIOSITY_FOCUS,
+    RECORD_CORRECTION,
+)
 from orion.world_pulse_read.fetch_provenance import fetch_http_error_status
 from orion.world_pulse_read.tools import deterministic_reading_request_id
 from orion.world_pulse_read.urls import normalize_reading_source
 
 _RECOMMEND_TOOL = mcp_tool(ORION_READING, "recommend_reading")
 _CONTEXT_FETCH_TOOL = mcp_tool(CONTEXT_MODE_PLUGIN, "ctx_fetch_and_index")
+_INTROSPECT_TOOL_PREFIX = f"mcp__{ORION_INTROSPECT}__"
+# Patch A's self-model door: the harness brief names this env var for psql.
+_SELF_MODEL_PG_DSN_TOKEN = "ORION_CURIOSITY_PG_DSN"
+# Epic 0b emission gate (Orion r2 on PR #4453). Default off so governor cannot
+# emit dig/self_model rows before prediction's outside_web_fetch.v1 settle is
+# live. Flip on deliberately after prediction deploys (same wave is fine).
+INTERNAL_SOURCE_FETCHES_ENV = "HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED"
+# Introspect tools that count as self_model. reading_results is world-facing
+# (outside reading corpus) and must not inflate a self_model census.
+_SELF_MODEL_INTROSPECT_TOOLS = frozenset({
+    CURIOSITY, DREAMS, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
+    RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS,
+})
+# Epic 0b receipt census (includes write tools). Do not shrink this for Epic 1.
+SELF_MODEL_INTROSPECT_TOOLS = _SELF_MODEL_INTROSPECT_TOOLS
+
+
+def internal_source_fetches_enabled(environ: Optional[dict] = None) -> bool:
+    """Whether dig/self_model rows are recorded into source_fetches."""
+    env = environ if environ is not None else os.environ
+    return str(env.get(INTERNAL_SOURCE_FETCHES_ENV, "false")).strip().lower() in (
+        "1", "true", "yes", "on",
+    )
 _FETCH_TOOLS = {
     "WebFetch",
     "mcp__firecrawl__scrape",
@@ -36,6 +73,8 @@ _FETCH_TOOLS = {
     # contacted the source rather than merely seeing a URL in the prompt.
     _CONTEXT_FETCH_TOOL,
 }
+# Cap dig/self-model identity strings stored in SourceFetchEvidenceV1.url.
+_INTERNAL_QUERY_CHARS = 500
 
 
 @dataclass
@@ -54,6 +93,7 @@ class _PendingCall:
     key: str
     url: str
     tool_name: str = ""
+    fetch_kind: SourceFetchKind = "web_fetch"
 
 
 def _content_blocks(step: dict[str, Any]) -> list[dict[str, Any]]:
@@ -95,6 +135,384 @@ def _fetch_url(name: str, arguments: Any) -> str | None:
     return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
 
+# Literal DSNs must not ride in harness_turn_trace as query identity.
+_DSN_LITERAL_RE = re.compile(r"postgres(?:ql)?://\S+", re.I)
+_PSQL_RE = re.compile(r"(?:.*/)?psql(?:\d+(?:\.\d+)*)?")
+# Hook allow: the connection token after quote-stripping, not a longer name
+# that merely contains this string (ORION_CURIOSITY_PG_DSN_SUPERUSER).
+_EXACT_DSN_TOKEN = "$ORION_CURIOSITY_PG_DSN"
+_EXACT_DSN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])\$ORION_CURIOSITY_PG_DSN(?![A-Za-z0-9_])"
+)
+_LONGER_DSN_RE = re.compile(r"\$ORION_CURIOSITY_PG_DSN[A-Za-z0-9_]")
+# Read-only formatting. Anything else (connection, file, output) is refused.
+_ALLOWED_PSQL_FLAGS = frozenset({
+    "-X", "--no-psqlrc",
+    "-t", "--tuples-only",
+    "-A", "--no-align",
+    "-q", "--quiet",
+    "--csv",
+    # Stall bound on a live chat turn (Orion PR #4533 r3). Exact token only.
+    "--set=statement_timeout=5s",
+})
+_QUERY_FLAGS = frozenset({"-c", "--command"})
+_CONN_LONG = frozenset({"--host", "--port", "--dbname", "--username"})
+_CONN_SHORT = frozenset({"-h", "-H", "-p", "-d", "-U"})
+# Short flags that may be bundled: -At, -XAtq. -c may sit at the end (-Atc).
+_ALLOWED_SHORT_LETTERS = frozenset("XtAq")
+_SQL_LEAD = re.compile(r"(?is)\A(?:select|with)\b")
+# Keyword gate, not a full SQL parser. orion_readonly still enforces real
+# writes. These refuse the forms Orion showed still ALLOWing on r3.
+_SQL_BLOCKED = re.compile(
+    r"(?i)\b(?:"
+    r"pg_sleep|pg_cancel_backend|pg_terminate_backend|set_config|"
+    r"pg_read_file|pg_read_binary_file|pg_ls_dir|lo_import|lo_export|"
+    r"delete|insert|update|truncate|into"
+    r")\b"
+)
+# Epic 0b receipt set (includes write tools). Self-report spawn uses the
+# read-only subset below so a scoped turn cannot mint a correction or focus.
+_SELF_REPORT_INTROSPECT_TOOLS = frozenset({
+    CURIOSITY, DREAMS, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
+})
+SELF_REPORT_INTROSPECT_TOOLS = _SELF_REPORT_INTROSPECT_TOOLS
+
+
+def _clip_query(raw: str) -> str:
+    text = " ".join(raw.split())
+    if len(text) <= _INTERNAL_QUERY_CHARS:
+        return text
+    return text[: _INTERNAL_QUERY_CHARS - 1] + "…"
+
+
+def _scrub_query_identity(raw: str) -> str:
+    """Keep the query shape; never persist a literal Postgres URL."""
+    return _clip_query(_DSN_LITERAL_RE.sub("postgresql://***", raw))
+
+
+def _argv_end(tokens: list[str], start: int) -> int:
+    """Index just past the argv of the command that starts at ``start``.
+
+    Same span ``_self_model_bash_query`` has always used: stop at a shell
+    operator, and keep a ``2>`` file-descriptor digit out of the argv.
+    """
+    end = start + 1
+    while end < len(tokens) and not set(tokens[end]) <= set(";&|()<>"):
+        end += 1
+    if end < len(tokens) and set(tokens[end]) & set("<>") and tokens[end - 1].isdigit() and end - 1 > start:
+        end -= 1
+    return end
+
+
+def _self_model_bash_query(command: Any) -> str | None:
+    """Bash that opens the Patch A self-model Postgres door (not dig).
+
+    Requires a ``psql`` in command position whose *own argv* carries the
+    ``ORION_CURIOSITY_PG_DSN`` token (Orion r2): ``psql -c "SELECT 1"; echo
+    "$ORION_CURIOSITY_PG_DSN"`` must not mint a receipt. Dig invocations that
+    also mention the DSN stay dig (``dig_invocation`` wins upstream). One Bash
+    tool_use yields at most one self_model row (first matching psql).
+
+    Lexing is ``orion.dig.invocation.shell_tokens`` / ``command_position`` —
+    same helpers as dig (Orion r3).
+    """
+    if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
+        return None
+    tokens = shell_tokens(command)
+    if tokens is None:
+        return None
+    for i, tok in enumerate(tokens):
+        if not command_position(tokens, i) or not _PSQL_RE.fullmatch(tok):
+            continue
+        argv = tokens[i:_argv_end(tokens, i)]
+        if any(_SELF_MODEL_PG_DSN_TOKEN in part for part in argv):
+            return _scrub_query_identity(shlex.join(argv))
+    return None
+
+
+def self_model_bash_query(command: Any) -> str | None:
+    """Public name for the Epic 0b self-model Bash lex. Same function."""
+    return _self_model_bash_query(command)
+
+
+def _unquoted_shell_metachar(command: str) -> bool:
+    """True when ``>``, ``<``, or ``|`` sits outside quotes.
+
+    Those are shell redirects and pipes. The same characters inside a quoted
+    ``-c`` query are the SQL, not a redirect. An unclosed quote refuses.
+    """
+    i = 0
+    n = len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            i += 2
+            if i > n:
+                return True
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            closed = False
+            while i < n:
+                if quote == '"' and command[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if command[i] == quote:
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return True
+            continue
+        if c in ">|<":
+            return True
+        i += 1
+    return False
+
+
+def _forbidden_conn_flag(token: str) -> bool:
+    """Host, port, database, or user overrides, including attached forms."""
+    base = token.split("=", 1)[0]
+    if base in _CONN_LONG or base in _CONN_SHORT:
+        return True
+    return (
+        len(token) > 2
+        and token.startswith("-")
+        and not token.startswith("--")
+        and token[1] in "hHpdU"
+    )
+
+
+def _psql_flag_kind(tok: str) -> str | None:
+    """``query`` takes the next argv as SQL. ``plain`` is a format flag.
+
+    Bundled shorts are allowed only from ``-X -t -A -q``. ``-c`` may be the
+    last letter of that bundle (``-Atc``), because it consumes the next argv.
+    """
+    if tok in _QUERY_FLAGS:
+        return "query"
+    if tok in _ALLOWED_PSQL_FLAGS:
+        return "plain"
+    if len(tok) < 2 or not tok.startswith("-") or tok.startswith("--"):
+        return None
+    letters = tok[1:]
+    if not letters.isalpha():
+        return None
+    if letters[-1] == "c" and all(ch in _ALLOWED_SHORT_LETTERS for ch in letters[:-1]):
+        return "query"
+    if all(ch in _ALLOWED_SHORT_LETTERS for ch in letters):
+        return "plain"
+    return None
+
+
+def _sql_without_literals(text: str) -> str:
+    """Blank out quoted spans so a semicolon inside a string is not a second statement."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"":
+            quote = c
+            i += 1
+            while i < n:
+                if quote == "'" and text[i] == "'" and i + 1 < n and text[i + 1] == "'":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            out.append(" ")
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _sql_is_readonly(query: str) -> bool:
+    """One SELECT or WITH. No second statement. No session-control functions."""
+    text = query.strip()
+    if text.endswith(";"):
+        text = text[:-1].rstrip()
+    if not text or _SQL_LEAD.match(text) is None:
+        return False
+    body = _sql_without_literals(text)
+    if ";" in body or "$$" in body:
+        return False
+    if _SQL_BLOCKED.search(text):
+        return False
+    return True
+
+
+def _backslash_outside_sql(command: str) -> bool:
+    """True when ``\\`` sits outside a quoted ``-c`` / ``--command`` argument.
+
+    ``\\y`` and ``E'\\n'`` inside that SQL string are the query. A backslash
+    anywhere else is a shell escape or a psql meta-command, and refuses.
+    An unclosed quote refuses.
+    """
+    i = 0
+    n = len(command)
+    expect_query = False
+    while i < n:
+        c = command[i]
+        if c.isspace():
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            in_query = expect_query
+            expect_query = False
+            i += 1
+            closed = False
+            while i < n:
+                if command[i] == "\\":
+                    if not in_query:
+                        return True
+                    i += 2 if quote == '"' and i + 1 < n else 1
+                    continue
+                if command[i] == quote:
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return True
+            continue
+        start = i
+        while i < n and not command[i].isspace() and command[i] not in "'\"":
+            if command[i] == "\\":
+                return True
+            i += 1
+        token = command[start:i]
+        expect_query = _psql_flag_kind(token) == "query"
+    return False
+
+
+def _psql_argv_ok(argv: list[str]) -> bool:
+    """One psql argv: exact DSN token, one or more ``-c`` queries, read-only flags."""
+    if not argv or not _PSQL_RE.fullmatch(argv[0]):
+        return False
+    saw_dsn = False
+    saw_query = False
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if _forbidden_conn_flag(tok):
+            return False
+        if tok == _EXACT_DSN_TOKEN:
+            if saw_dsn:
+                return False
+            saw_dsn = True
+            i += 1
+            continue
+        # ``--command=SELECT 1`` is the same contract as ``-c`` / ``--command``
+        # plus the next argv (Orion PR #4533 r3).
+        if tok.startswith("--command="):
+            query = tok.split("=", 1)[1]
+            if not query.strip() or not _sql_is_readonly(query):
+                return False
+            if "`" in query or "$(" in query or "${" in query:
+                return False
+            saw_query = True
+            i += 1
+            continue
+        kind = _psql_flag_kind(tok)
+        if kind == "query":
+            if i + 1 >= len(argv):
+                return False
+            query = argv[i + 1]
+            if not query.strip() or query.startswith("-") or query == _EXACT_DSN_TOKEN:
+                return False
+            if "`" in query or "$(" in query or "${" in query or not _sql_is_readonly(query):
+                return False
+            saw_query = True
+            i += 2
+            continue
+        if kind == "plain":
+            i += 1
+            continue
+        return False
+    return saw_dsn and saw_query
+
+
+def self_model_bash_only(command: Any) -> bool:
+    """Strict Bash allow for the self-report hook. Fail closed.
+
+    The receipt lex (``self_model_bash_query``) is unchanged: it can still
+    record a ``psql`` that shares a line with something else. This predicate
+    is only the hook. A line is allowed only when every command is ``psql``
+    against exactly ``$ORION_CURIOSITY_PG_DSN`` (bare, or single- or
+    double-quoted — the shell lex strips the quotes).
+
+    Refused anywhere in the raw text: a backtick, ``$(``, ``${``, or a
+    longer env name that merely contains the DSN token. A backslash is
+    refused outside the quoted ``-c`` / ``--command`` SQL. Inside that SQL,
+    ``\\y`` and ``E'\\n'`` are allowed. The SQL, after trim, must start with
+    SELECT or WITH. A second statement (a ``;`` that is not only trailing)
+    is refused, as are ``pg_sleep``, ``pg_cancel_backend``,
+    ``pg_terminate_backend``, and ``set_config``. Refused outside quotes:
+    ``>``, ``>>``, ``<``, and ``|``. Also refused: ``-h`` ``-H`` ``-p``
+    ``-d`` ``-U`` and ``--host`` ``--port`` ``--dbname`` ``--username``,
+    attached or with ``=``. Bundled shorts are allowed only from
+    ``-X -t -A -q``, including ``-At`` and ``-Atc``. Unbalanced quotes refuse.
+    """
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if (
+        "`" in command
+        or "$(" in command
+        or "${" in command
+        or _backslash_outside_sql(command)
+        or _LONGER_DSN_RE.search(command) is not None
+        or _EXACT_DSN_RE.search(command) is None
+        or _unquoted_shell_metachar(command)
+    ):
+        return False
+    tokens = shell_tokens(command)
+    if not tokens:
+        return False
+    saw = False
+    i = 0
+    while i < len(tokens):
+        if tokens[i] == ";":
+            i += 1
+            continue
+        if not command_position(tokens, i) or not _PSQL_RE.fullmatch(tokens[i]):
+            return False
+        end = _argv_end(tokens, i)
+        if end <= i or not _psql_argv_ok(tokens[i:end]):
+            return False
+        saw = True
+        i = end
+        if i < len(tokens) and tokens[i] != ";":
+            return False
+    return saw
+
+
+def _introspect_query(name: str, arguments: Any) -> str | None:
+    """Named query identity for a self-facing introspect call, or None.
+
+    Epic 1 wants a named dig/query. A bare tool name with empty arguments is
+    not a named query (Orion r3) — do not mint a self_model row for it.
+    """
+    if not isinstance(arguments, dict) or not arguments:
+        return None
+    try:
+        payload = json.dumps(arguments, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        payload = str(arguments)
+    if not str(payload).strip() or payload in ("{}", "null"):
+        return None
+    return _clip_query(f"{name} {payload}")
+
+
+def _is_self_model_introspect(name: str) -> bool:
+    """True for allowlisted self-facing introspect tools (not reading_results)."""
+    return name in _SELF_MODEL_INTROSPECT_TOOLS
 def _url_identity(raw: str) -> tuple[str, str, str, str] | None:
     try:
         parts = urlsplit(raw)
@@ -170,9 +588,21 @@ def _usable_fetch_result(tool_name: str, body: str) -> bool:
 class ReadingReceiptTracker:
     """Collect and aggregate recommendation attempts from raw FCC steps."""
 
-    def __init__(self, binding: ReadingToolBindingV1 | None, *, retain_text: bool = False) -> None:
+    def __init__(
+        self,
+        binding: ReadingToolBindingV1 | None,
+        *,
+        retain_text: bool = False,
+        record_internal_reads: bool | None = None,
+    ) -> None:
         self.binding = binding
         self.retain_text = retain_text
+        # None → env gate (default off). Tests pass True explicitly.
+        self.record_internal_reads = (
+            internal_source_fetches_enabled()
+            if record_internal_reads is None
+            else bool(record_internal_reads)
+        )
         self._pending: dict[str, _PendingCall] = {}
         self._recommendations: dict[str, _Recommendation] = {}
         self._successful_fetch_urls: list[str] = []
@@ -222,7 +652,50 @@ class ReadingReceiptTracker:
         fetch_url = _fetch_url(name, arguments)
         if fetch_url:
             self._pending[tool_use_id] = _PendingCall(
-                "fetch", tool_use_id, fetch_url, tool_name=name
+                "fetch", tool_use_id, fetch_url, tool_name=name, fetch_kind="web_fetch"
+            )
+            return
+        # Epic 0b: dig / self-model reads share source_fetches with web fetches.
+        # Gated by HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED (default off) so a
+        # governor deploy before prediction cannot poison fetches_outside grades.
+        # One Bash tool_use → at most one internal row (dig wins over self_model;
+        # dig_invocation returns the first dig on the line). That is the Epic 0b
+        # volume definition: "Bash call containing ≥1 dig", not per-invocation.
+        if not self.record_internal_reads:
+            return
+        if name == "Bash":
+            args = arguments if isinstance(arguments, dict) else {}
+            command = args.get("command")
+            invocation = dig_invocation(command)
+            if invocation:
+                self._pending[tool_use_id] = _PendingCall(
+                    "internal_read",
+                    tool_use_id,
+                    _scrub_query_identity(invocation),
+                    tool_name=name,
+                    fetch_kind="dig",
+                )
+                return
+            self_model_query = _self_model_bash_query(command)
+            if self_model_query:
+                self._pending[tool_use_id] = _PendingCall(
+                    "internal_read",
+                    tool_use_id,
+                    self_model_query,
+                    tool_name=name,
+                    fetch_kind="self_model",
+                )
+                return
+        if _is_self_model_introspect(name):
+            identity = _introspect_query(name, arguments)
+            if identity is None:
+                return
+            self._pending[tool_use_id] = _PendingCall(
+                "internal_read",
+                tool_use_id,
+                _scrub_query_identity(identity),
+                tool_name=name,
+                fetch_kind="self_model",
             )
 
     def _observe_tool_result(self, block: dict[str, Any]) -> None:
@@ -246,8 +719,27 @@ class ReadingReceiptTracker:
                         url=pending.url,
                         tool_name=pending.tool_name,
                         content_chars=len(body.strip()),
+                        kind="web_fetch",
                         # The raw tool_result, never model prose (#2497 evidence).
                         content_text=retained_fetch_text(body) if self.retain_text else None,
+                    )
+                )
+            return
+        if pending.kind == "internal_read":
+            # Epic 0b: a successful *invocation* receipt — tool ran (not
+            # is_error) and returned a body. Dig "no matches" / zero-row psql
+            # still count: Epic 1 asks whether a named dig/query appeared, not
+            # whether rows were rich. Never retain content_text (result rows
+            # can name people; command identity is scrubbed separately).
+            # Do not put these in _successful_fetch_urls (reading source_read).
+            if not block.get("is_error") and body.strip():
+                self._successful_fetches.append(
+                    SourceFetchEvidenceV1(
+                        url=pending.url,
+                        tool_name=pending.tool_name,
+                        content_chars=len(body.strip()),
+                        kind=pending.fetch_kind,
+                        content_text=None,
                     )
                 )
             return
@@ -276,11 +768,14 @@ class ReadingReceiptTracker:
         recommendation.receipt = receipt
 
     def source_fetches(self) -> list[SourceFetchEvidenceV1]:
-        """Every fetch-tool call this turn whose tool_result carried a body
-        (same rule ``outcomes()`` uses for ``source_read``, except that a
-        WebFetch HTTP error notice is reported here but is not ``source_read``;
-        Hub's read_evidence.py rejects it from the text). Tool-trace evidence,
-        not model prose -- see SourceFetchEvidenceV1."""
+        """Every web-fetch, dig, or self-model tool call this turn whose
+        tool_result carried a body (same rule ``outcomes()`` uses for
+        ``source_read`` on web fetches, except that a WebFetch HTTP error
+        notice is reported here but is not ``source_read``; Hub's
+        read_evidence.py rejects it from the text). Dig / self-model rows use
+        ``kind`` so Epic 1 can query them without treating them as outside
+        fetches. Tool-trace evidence, not model prose -- see
+        SourceFetchEvidenceV1."""
         return list(self._successful_fetches)
 
     def outcomes(self) -> list[ReadingRecommendationOutcomeV1]:

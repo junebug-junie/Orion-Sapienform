@@ -150,6 +150,20 @@ def test_correlation_handles_missing_and_constant():
     assert r[2, 0] == 0.0 and r[2, 2] == 1.0
 
 
+def test_merge_named_copies_uses_replay_survivor_name():
+    rng = np.random.default_rng(10)
+    a, b = rng.normal(size=(2, 2000))
+    x = np.stack([a, a + 0.01 * rng.normal(size=2000), b], axis=1)
+    names = ["bus:req", "bus:reply", "mind:turns"]
+    group = {n: "mind" for n in names}
+    merged, new_names, new_group, info = wbs.merge_named_copies(x, names, group)
+    assert merged.shape[1] == 2
+    assert new_names == ["bus:req(+1 copies)", "mind:turns"]
+    assert info["before"] == 3 and info["after"] == 2
+    assert info["groups"] == [["bus:req", "bus:reply"]]
+    assert new_group["bus:req(+1 copies)"] == "mind"
+
+
 def test_merge_copies_groups_plumbing_and_keeps_distinct_channels():
     rng = np.random.default_rng(10)
     a, b = rng.normal(size=(2, 2000))
@@ -198,6 +212,27 @@ def test_block_stability_finds_fixed_modes_above_chance():
     assert st.pairs == 5
     assert st.stable_ranks == [1, 2]
     assert np.all(st.median_by_rank > st.chance_max_by_rank)
+    assert st.pair_similarity_by_rank.shape == (5, 2)
+    assert st.pair_partner_rank.shape == (5, 2)
+    assert np.allclose(st.min_by_rank, st.pair_similarity_by_rank.min(axis=0))
+    assert st.withdrawn_by_min_clause == []
+
+
+def test_block_stability_min_clause_withdraws_when_pairs_ge_5():
+    """Median can clear while one weak pair sits at chance; pairs>=5 then withdraws."""
+    rng = np.random.default_rng(19)
+    # Mostly fixed modes, but splice one day of fresh noise so one adjacent pair collapses.
+    x = _two_mode_series(rng, 6 * DAY)
+    x[2 * DAY:3 * DAY] = rng.normal(size=(DAY, x.shape[1]))
+    st = wbs.block_stability(x, DAY, 2, rng=rng)
+    assert st.pairs == 5
+    # Rank 1 may still have a high median; the min clause must see the weak day.
+    if (st.median_by_rank[0] >= wbs.STABLE_SIMILARITY
+            and st.chance_max_by_rank is not None
+            and st.median_by_rank[0] > st.chance_max_by_rank[0]
+            and st.min_by_rank[0] <= st.chance_max_by_rank[0]):
+        assert 1 not in (st.stable_ranks or [])
+        assert any(w["rank"] == 1 for w in st.withdrawn_by_min_clause)
 
 
 def test_block_stability_refuses_modes_that_change_every_block():

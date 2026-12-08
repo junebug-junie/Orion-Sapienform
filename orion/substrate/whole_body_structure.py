@@ -140,6 +140,34 @@ def merged_series(x: np.ndarray, groups: Sequence[Sequence[int]]) -> np.ndarray:
     return np.stack(cols, axis=1)
 
 
+def merge_named_copies(
+    x: np.ndarray,
+    names: Sequence[str],
+    group: Mapping[str, str] | None = None,
+    *,
+    threshold: float = COPY_THRESHOLD,
+) -> tuple[np.ndarray, list[str], dict[str, str], dict[str, object]]:
+    """Collapse near-exact copies and name the survivor ``name(+N copies)``.
+
+    Same naming as the Patch 2 replay. Live Layer 1 must use this or bus request/reply
+    pairs read as coupling (the 2026-11-24 quiet-night artifact).
+    """
+    groups = merge_copies(x, threshold=threshold)
+    merged = merged_series(x, groups)
+    new_names: list[str] = []
+    new_group: dict[str, str] = dict(group) if group else {}
+    merged_sets: list[list[str]] = []
+    for g in groups:
+        name = names[g[0]] if len(g) == 1 else f"{names[g[0]]}(+{len(g) - 1} copies)"
+        new_names.append(name)
+        if group:
+            new_group[name] = group[names[g[0]]]
+        if len(g) > 1:
+            merged_sets.append([names[i] for i in g])
+    info: dict[str, object] = {"before": len(names), "after": len(groups), "groups": merged_sets}
+    return merged, new_names, new_group, info
+
+
 def correlation(x: np.ndarray) -> np.ndarray:
     """Correlation of a (T, n) window. A missing value is set to the column mean.
 
@@ -212,19 +240,30 @@ def match_modes(ref: np.ndarray, cur: np.ndarray) -> np.ndarray:
 
     Greedy one-to-one matching, strongest pair first.
     """
+    return match_modes_detail(ref, cur)[0]
+
+
+def match_modes_detail(ref: np.ndarray, cur: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Like ``match_modes``, plus the 1-based column index in ``cur`` each ref mode matched.
+
+    ``partners[i]`` is 0 when reference mode i was left unmatched.
+    """
     sim = np.abs(ref.T @ cur)
     out = np.zeros(ref.shape[1])
+    partners = np.zeros(ref.shape[1], dtype=int)
     used_r, used_c = set(), set()
     for flat in np.argsort(sim, axis=None)[::-1]:
         i, j = np.unravel_index(flat, sim.shape)
+        i, j = int(i), int(j)
         if i in used_r or j in used_c:
             continue
         out[i] = sim[i, j]
+        partners[i] = j + 1
         used_r.add(i)
         used_c.add(j)
         if len(used_r) == ref.shape[1] or len(used_c) == cur.shape[1]:
             break
-    return out
+    return out, partners
 
 
 @dataclass(frozen=True)
@@ -306,6 +345,8 @@ def z_and_p_real(observed: float, null: np.ndarray, *, higher_is_structure: bool
 
 
 STABLE_SIMILARITY = 0.7  # median match >= 0.7: cos^2 >= ~0.5, about half the mode carries over
+# Once enough back-to-back pairs exist, the weakest pair must also clear chance (Orion PR #4470 r3).
+MIN_PAIRS_FOR_MIN_CLAUSE = 5
 
 
 @dataclass(frozen=True)
@@ -314,17 +355,47 @@ class BlockStability:
 
     pairs: int
     median_by_rank: np.ndarray
+    pair_similarity_by_rank: np.ndarray  # shape (pairs, k); each back-to-back match
+    pair_partner_rank: np.ndarray  # shape (pairs, k); 1-based cur rank each ref rank matched
     chance_median_by_rank: np.ndarray | None  # None: no room for a shifted copy this long
     chance_max_by_rank: np.ndarray | None
-    null_min_gap: int | None  # closest two channels in any shifted copy, in rows
+    null_min_gap: int | None  # closest two channels in any shifted copy, in rows (5-min buckets)
+
+    @property
+    def min_by_rank(self) -> np.ndarray:
+        """Weakest pair match per rank (same axis as median_by_rank)."""
+        return self.pair_similarity_by_rank.min(axis=0)
 
     @property
     def stable_ranks(self) -> list[int] | None:
-        """1-based ranks whose median match clears the bar and every chance draw."""
+        """1-based ranks whose median (and, if pairs>=5, min) clear the bar and chance."""
         if self.chance_max_by_rank is None:
             return None
-        return [i + 1 for i, v in enumerate(self.median_by_rank)
-                if v >= STABLE_SIMILARITY and v > self.chance_max_by_rank[i]]
+        out = []
+        for i, v in enumerate(self.median_by_rank):
+            if v < STABLE_SIMILARITY or v <= self.chance_max_by_rank[i]:
+                continue
+            if (self.pairs >= MIN_PAIRS_FOR_MIN_CLAUSE
+                    and float(self.min_by_rank[i]) <= float(self.chance_max_by_rank[i])):
+                continue
+            out.append(i + 1)
+        return out
+
+    @property
+    def withdrawn_by_min_clause(self) -> list[dict]:
+        """Ranks that pass median but fail the pairs>=5 minimum clause."""
+        if self.chance_max_by_rank is None or self.pairs < MIN_PAIRS_FOR_MIN_CLAUSE:
+            return []
+        out = []
+        for i, v in enumerate(self.median_by_rank):
+            if v >= STABLE_SIMILARITY and v > self.chance_max_by_rank[i]:
+                mn = float(self.min_by_rank[i])
+                cm = float(self.chance_max_by_rank[i])
+                if mn <= cm:
+                    out.append({"rank": i + 1, "median": round(float(v), 3),
+                                "min": round(mn, 3), "chance_max": round(cm, 3),
+                                "reason": "min_clause_pairs_ge_5"})
+        return out
 
 
 def block_stability(x: np.ndarray, block: int, k: int, *, rng: np.random.Generator,
@@ -342,10 +413,12 @@ def block_stability(x: np.ndarray, block: int, k: int, *, rng: np.random.Generat
     if len(starts) < 2:
         return None
     vecs = [top_modes(correlation(x[s:s + block]), k)[1] for s in starts]
-    sims = np.array([match_modes(vecs[i - 1], vecs[i]) for i in range(1, len(vecs))])
+    details = [match_modes_detail(vecs[i - 1], vecs[i]) for i in range(1, len(vecs))]
+    sims = np.array([d[0] for d in details])
+    partners = np.array([d[1] for d in details])
     pairs = len(sims)
     if len(x) - block < x.shape[1]:  # no room for shifted copies this long
-        return BlockStability(pairs, np.median(sims, axis=0), None, None, None)
+        return BlockStability(pairs, np.median(sims, axis=0), sims, partners, None, None, None)
     gaps, null = [], []
     for _ in range(n_null):
         draw = []
@@ -358,4 +431,7 @@ def block_stability(x: np.ndarray, block: int, k: int, *, rng: np.random.Generat
             draw.append(match_modes(*copies))
         null.append(np.median(draw, axis=0))
     null = np.array(null)
-    return BlockStability(pairs, np.median(sims, axis=0), np.median(null, axis=0), null.max(axis=0), min(gaps))
+    return BlockStability(
+        pairs, np.median(sims, axis=0), sims, partners,
+        np.median(null, axis=0), null.max(axis=0), min(gaps),
+    )

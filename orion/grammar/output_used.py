@@ -11,9 +11,10 @@ with value 1 only records that the output exists; the act stays open. The resolv
   organs.yaml`` says both: an organ's ``families`` are act actors, its ``temporal_sources`` are its
   experience kinds. One turn's correlation_id also carries other organs' rows (attention_row, gpu_wait,
   chat_turn), so without the kind match a cite of the turn's attention row would credit every act on the
-  turn. Code-expanded cites do not count on this path: an arc-spread cite (citing_ref holds ``|arc:``, integration
-  patch 7d, #4120) and a reverie seed cite code wrote from an exact id match (``|seed:``, #4090). Both marks live in
-  orion/schemas/temporal_self.py CODE_CITE_MARKS. (b) the act's ``act_downstream_use`` row with ``used``.
+  turn. A reverie seed cite code wrote from an exact id match (``|seed:``, #4090) does not count on this path. An
+  arc-spread cite (``|arc:``, integration patch 7d) DOES count (#4120): any stance that names the arc can grade
+  painting/dream/retro bets used. Seed mark refuse lives in orion/schemas/temporal_self.py. (b) the act's
+  ``act_downstream_use`` row with ``used``.
 * **unused** (0, ``expired``) at the horizon, when the output was observable: an experience of the act's
   own organ landed with its correlation_id, or its downstream-use row is ``linked``.
 * **unobservable** (void, never graded) at the horizon, when neither link path exists: no reader's
@@ -35,14 +36,35 @@ from sqlalchemy import text
 
 from orion.grammar.promise_acts import VOID_NOTE_PREFIX
 from orion.schemas.grammar import ActOutcomeV1
-from orion.schemas.temporal_self import sql_model_cite
+from orion.schemas.temporal_self import ARC_CITE_MARK, sql_not_seed_cite
 
 OUTPUT_USED_SIGNAL = "output_used"
 
-USED_NOTE = "used: another organ used this act's output"
+# The used note names the path that credited the use (Orion's review of #4263, round 3, question 2): three readers
+# (orion/refs.py consult lines, orion/memory/dream_day.py, the Prime report's verdict word) hand it to Orion verbatim,
+# so it must say what was recorded. Live 11-19..12-02 every credited use was the downstream path, mostly the day-letter
+# stance's citations (site thought_decision.day_citations), not another organ citing the act's experience.
+USED_NOTE = "used: another organ cited this act's experience"
+# issue #4490: when the winning experience_use cite was arc-spread (|arc:), say so — one stance can credit
+# many experiences, and Orion needs to see that in the outcome note.
+USED_ARC_NOTE = "used: another organ cited this act's experience via arc-spread"
+USED_DOWNSTREAM_NOTE = "used: a later record cited this act's output"
 UNUSED_NOTE = "unused: output was observable, no other organ used it before horizon"
 UNOBSERVABLE_NOTE = f"{VOID_NOTE_PREFIX}unobservable no link path to see a use (censored, not graded)"
+# issue #4295 option B (adapted): listed actors' only working use path is still chat stance /
+# arc cites. A 24 h reply-base-rate cut never fires (her rate over any full day stays high), so the
+# honest quiet-window void is "no Juniper chat turn started in the act's open window" — same spirit
+# as promise voids and goal-episode quiet hours. Never graded.
+CHAT_QUIET_VOID_NOTE = (
+    f"{VOID_NOTE_PREFIX}juniper_quiet no chat turn in use window "
+    "(censored, not graded; issue #4295)"
+)
 NO_OUTPUT_NOTE = "no_output: producer reported nothing made"
+
+# use_path values returned by DUE_OUTPUT_USED_SQL / stored on UseEvidence
+USE_PATH_EXPERIENCE = "experience"
+USE_PATH_EXPERIENCE_ARC = "experience_arc"
+USE_PATH_DOWNSTREAM = "downstream"
 
 
 @dataclass(frozen=True)
@@ -92,18 +114,35 @@ class UseEvidence:
     first_use_at: Optional[datetime]
     use_site: Optional[str]
     observable: bool
+    use_path: Optional[str] = None  # experience | experience_arc | downstream
+
+
+def _used_stem(use_path: Optional[str]) -> str:
+    if use_path == USE_PATH_DOWNSTREAM:
+        return USED_DOWNSTREAM_NOTE
+    if use_path == USE_PATH_EXPERIENCE_ARC:
+        return USED_ARC_NOTE
+    return USED_NOTE
 
 
 def output_used_grade(evidence: UseEvidence, *, horizon_at: datetime, now: datetime,
-                      grace_sec: float) -> Optional[ActOutcomeV1]:
-    """The close for an open ``output_used`` act, or None while it should stay open."""
+                      grace_sec: float, juniper_chat_in_window: Optional[bool] = None) -> Optional[ActOutcomeV1]:
+    """The close for an open ``output_used`` act, or None while it should stay open.
+
+    ``juniper_chat_in_window``: when False and the close would be unused, void instead (issue #4295).
+    None leaves the unused path unchanged (unit tests / callers that do not load chat history).
+    """
     if evidence.first_use_at is not None and evidence.first_use_at <= horizon_at:
         site = f" ({evidence.use_site})" if evidence.use_site else ""
+        stem = _used_stem(evidence.use_path)
         return ActOutcomeV1(value=1.0, observed_at=evidence.first_use_at, source="resolver",
-                            note=f"{USED_NOTE}{site}")
+                            note=f"{stem}{site}")
     if (now - horizon_at).total_seconds() < grace_sec:
         return None
     if evidence.observable:
+        if juniper_chat_in_window is False:
+            return ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired",
+                                note=CHAT_QUIET_VOID_NOTE)
         return ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired", note=UNUSED_NOTE)
     return ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired", note=UNOBSERVABLE_NOTE)
 
@@ -135,8 +174,8 @@ DUE_OUTPUT_USED_SQL = text(
          WHERE a.closed_at IS NULL AND a.signal_id = 'output_used'
     )
     SELECT a.act_id, a.level, a.actor, a.verb, a.signal_id, a.direction, a.horizon_sec, a.expect_basis,
-           a.opened_at, a.due_at, a.correlation_id,
-           u.first_use_at, u.use_site,
+           a.opened_at, a.start_at, a.due_at, a.correlation_id,
+           u.first_use_at, u.use_site, u.use_path,
            (EXISTS (SELECT 1 FROM temporal_self_event e JOIN kinds k ON k.kind = e.source_kind
                      WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
                        AND k.actor = a.actor)
@@ -144,22 +183,26 @@ DUE_OUTPUT_USED_SQL = text(
                         WHERE d.act_id = a.act_id AND d.link_status = 'linked')) AS observable
       FROM due a
       LEFT JOIN LATERAL (
-            SELECT x.t AS first_use_at, x.site AS use_site FROM (
-                SELECT eu.cited_at AS t, eu.citing_organ AS site
+            SELECT x.t AS first_use_at, x.site AS use_site, x.path AS use_path FROM (
+                SELECT eu.cited_at AS t,
+                       CASE WHEN position('{arc_mark}' IN COALESCE(eu.citing_ref, '')) > 0
+                            THEN eu.citing_organ || '; arc:' || split_part(eu.citing_ref, '{arc_mark}', 2)
+                            ELSE eu.citing_organ END AS site,
+                       CASE WHEN position('{arc_mark}' IN COALESCE(eu.citing_ref, '')) > 0
+                            THEN 'experience_arc' ELSE 'experience' END AS path
                   FROM temporal_self_event e
                   JOIN kinds k ON k.kind = e.source_kind AND k.actor = a.actor
                   JOIN experience_use eu ON eu.event_id = e.event_id
                  WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
                    AND eu.cited_at >= a.start_at
-                   -- Code-expanded cites are not a use here: an arc-spread cite (integration patch 7d, citing_ref
-                   -- '...|arc:<id>') credits every event behind a cited arc, not this act's output in particular
-                   -- (#4120; path (b) still counts the arc-level link; the act_downstream_use kill patch is blocked
-                   -- until #4120 decides how arc cites count here, or painting/dream/retro bets could only expire
-                   -- unused); a reverie seed cite (#4090, '...|seed:<ref>') was written by code, not a model.
-                   AND __NOT_CODE_CITE__
+                   -- A reverie seed cite (#4090, '...|seed:<ref>') was written by code, not a model: not a use.
+                   -- An arc-spread cite (#4097 / #4120, '...|arc:<id>') DOES count: the stance named the arc that
+                   -- holds this act's experience, so painting/dream/retro bets can grade used without Juniper chat.
+                   -- Path label experience_arc (#4490) makes that visible on the outcome note; site carries arc id.
+                   AND __NOT_SEED_CITE__
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL
-                SELECT d.first_use_at AS t, d.site AS site
+                SELECT d.first_use_at AS t, d.site AS site, 'downstream' AS path
                   FROM act_downstream_use d
                  WHERE d.act_id = a.act_id AND d.used AND d.first_use_at IS NOT NULL
                    AND d.first_use_at >= a.start_at
@@ -168,5 +211,6 @@ DUE_OUTPUT_USED_SQL = text(
      WHERE u.first_use_at IS NOT NULL OR a.due_at < :expired_before
      ORDER BY a.start_at
      LIMIT :limit
-    """.replace("__NOT_CODE_CITE__", sql_model_cite("COALESCE(eu.citing_ref, '')"))
+    """.replace("__NOT_SEED_CITE__", sql_not_seed_cite("COALESCE(eu.citing_ref, '')"))
+      .replace("{arc_mark}", ARC_CITE_MARK)
 )

@@ -76,3 +76,8 @@ orion-vision-edge
 # (services/orion-vllm-host/scripts/hecate-deep.sh). Excluded here so athena's rebuild and bring-up
 # sweeps never start a door in front of nothing.
 orion-lane-door
+
+# orion-body-runtime: Hermes-only (Pi on the ELEGOO car, USB serial to Uno). Excluded so athena's
+# post-merge rebuild and every bring-up sweep never build/start it. circe needs no entry: its
+# positive allowlist (include_services_circe.txt) already omits it. Deploy/flash on Hermes by hand.
+orion-body-runtime

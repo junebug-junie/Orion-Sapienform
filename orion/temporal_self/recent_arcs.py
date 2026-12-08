@@ -14,7 +14,9 @@ reverie arcs first when it is over ``ARCS_IN_FRAME_CAP``, so a truncated frame's
 
 Same render gate as the stance cue (``stance_cue.project_stance_cue``): nothing (``text == ""``,
 with ``skip_reason``) when the frame is missing or invalid, is for another local day, is older
-than ``max_age_sec``, or is from the future. A fresh frame with no closed arc renders nothing
+than ``max_age_sec``, or is from the future. A dict that fails the frame model because one
+arc or one event ref will not parse drops that item and keeps the rest
+(``stance_cue.coerce_temporal_frame``). A fresh frame with no closed arc renders nothing
 too (``skip_reason="no_closed_arcs"``): there is no history to show, and saying so adds nothing
 reverie can use. ``arcs_today`` is capped upstream, so "today" means the frame's own arcs.
 """
@@ -26,8 +28,6 @@ from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import ValidationError
-
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX
 from orion.schemas.temporal_self import ArcSummaryV1, TemporalSelfFrameV1
 from orion.self_monitor.names import faculty_arc_words
@@ -37,6 +37,7 @@ from orion.temporal_self.stance_cue import (
     DEFAULT_MAX_AGE_SEC,
     MAX_FUTURE_SKEW_SEC,
     binding_words,
+    coerce_temporal_frame,
     span_words,
     strain_cause_text,
 )
@@ -120,10 +121,12 @@ def project_recent_arcs(
     if frame is None:
         return RecentArcsBlock(skip_reason="fetch_failed")
     if not isinstance(frame, TemporalSelfFrameV1):
-        try:
-            frame = TemporalSelfFrameV1.model_validate(frame)
-        except ValidationError:
+        if not isinstance(frame, dict):
             return RecentArcsBlock(skip_reason="invalid_frame")
+        parsed = coerce_temporal_frame(frame)
+        if parsed is None:
+            return RecentArcsBlock(skip_reason="invalid_frame")
+        frame = parsed
     if frame.day_id != day_id_for(now, tz_name):
         return RecentArcsBlock(skip_reason="wrong_day", day_id=frame.day_id)
     as_of = as_utc(frame.as_of)

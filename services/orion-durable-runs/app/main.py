@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -29,6 +31,7 @@ from orion.schemas.resource_admission import RESOURCE_EVENT_CHANNEL, RESOURCE_EV
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 
+from app.rhythm_routes import router as rhythm_router
 from app.settings import get_settings
 
 _settings = get_settings()
@@ -55,6 +58,8 @@ reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REM
 _reminiscence_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
+rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
+_rhythm_measure_task: asyncio.Task | None = None
 situation: Any = None
 temporal_self: Any = None
 claude_limits: Any = None   # app.physiology_store.ClaudeLimitCache while the physiology node runs
@@ -231,6 +236,20 @@ async def _open_checkpointer():
     saver = AsyncPostgresSaver(_checkpointer_cm)
     await saver.setup()
     return saver
+
+
+def _sweep_saver(saver: Any) -> Any:
+    """A second saver over the SAME connection pool, for the resume sweep's full listing only.
+
+    LangGraph's AsyncPostgresSaver (3.1.2, aio.py `_cursor`) takes one asyncio.Lock per saver for every call,
+    and `alist` keeps it until the listing ends. Live 2026-12-02: the sweep's `alist(None)` over 84.5k
+    checkpoints ran 3-5 min every 120 s, and every run-status read and checkpoint write waited for it. A
+    separate saver has its own lock; the pool gives each its own connection. Same tables, same serde.
+    None for a saver with no connection (a test double): the runner then lists on the shared saver."""
+    conn = getattr(saver, "conn", None)
+    if conn is None:
+        return None
+    return type(saver)(conn, serde=saver.serde)
 
 
 def _build_situation(saver: Any):
@@ -588,7 +607,8 @@ def _build_chronicle():
                                             ("retro_look", s.temporal_self_retro_look_enabled),
                                             ("street_event", s.temporal_self_street_episodes_enabled),
                                             ("office_session", s.temporal_self_office_sessions_enabled),
-                                            ("faculty_status_changed", s.self_monitor_enabled)) if not on)),
+                                            ("faculty_status_changed", s.self_monitor_enabled),
+                                            ("rhythm_measure", s.rhythm_census_emit_enabled)) if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book())
 
 
@@ -631,6 +651,7 @@ async def lifespan(app: FastAPI):
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
+    global rhythm_measure, _rhythm_measure_task
     from app.runner import DurableRunner
 
     try:
@@ -647,7 +668,8 @@ async def lifespan(app: FastAPI):
             await rpc_bus.connect()
             rpc_health_publisher = build_rpc_health_publisher()
             rpc_health_publisher.start()
-        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver)
+        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
+                               pool_stats=_checkpoint_pool_stats)
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.
@@ -664,6 +686,19 @@ async def lifespan(app: FastAPI):
                 logger.exception("durable_runs_resume_on_boot_failed")
         _stop.clear()
         _sweep_task = asyncio.create_task(runner.sweep_forever(_stop))
+        # Layer A1: one trailing-14-day measure per clock, at boot and then every 24 hours.
+        # Off by default (RHYTHM_MEASURE_ENABLED). GET /rhythm/clocks does not use this loop.
+        if _settings.rhythm_measure_enabled:
+            from app.rhythm_measure_loop import RhythmMeasureLoop
+
+            rhythm_measure = RhythmMeasureLoop(
+                pool=_checkpointer_cm,
+                retention_days=_settings.rhythm_measure_retention_days,
+            )
+            _rhythm_measure_task = asyncio.create_task(
+                rhythm_measure.run_forever(_stop), name="rhythm-measure")
+        else:
+            logger.info("rhythm_measure_not_started reason=RHYTHM_MEASURE_ENABLED=false")
         if _settings.checkpoint_prune_mode != "off":
             from app.checkpoint_prune import PrunePoller
 
@@ -792,6 +827,8 @@ async def lifespan(app: FastAPI):
             _reminiscence_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
+        if _rhythm_measure_task is not None:
+            _rhythm_measure_task.cancel()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
@@ -836,6 +873,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="orion-durable-runs", lifespan=lifespan)
+app.include_router(rhythm_router)
 
 
 @app.get("/health")
@@ -843,6 +881,9 @@ async def health() -> dict[str, Any]:
     return {
         "ok": True,
         "service": _settings.service_name,
+        # This process's boot: Hub logs it on each durable_back line, so an outage can be matched to a restart
+        # after this container and its log are gone (Orion, PR #4268 r3 Q2).
+        "boot": _BOOT,
         "enabled": _settings.enabled,
         "active_runs": runner.active_run_ids if runner is not None else [],
         "admission_enabled": admission is not None,
@@ -860,6 +901,8 @@ async def health() -> dict[str, Any]:
         "reminiscence_tick": reminiscence.health() if reminiscence is not None else None,
         # The day dream Patch 2: the last night tick's decision (day, run submitted or why not).
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
+        # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
+        "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as
         # its own key so existing readers of /health see the same shape.
         "core_page_fold": core_pages["juniper"].health() if "juniper" in core_pages else None,
@@ -868,7 +911,30 @@ async def health() -> dict[str, Any]:
         # LangGraph checkpoint pruning: mode (dry_run ships), last pass's totals / deletions.
         "checkpoint_prune": (checkpoint_prune.health() if checkpoint_prune is not None
                              else {"mode": _settings.checkpoint_prune_mode}),
+        # The checkpointer's connection pool (max 8): the resume sweep's listing keeps one connection for minutes
+        # on its own saver, so a read waiting for a connection shows here (requests_waiting, requests_wait_ms).
+        "checkpoint_pool": _checkpoint_pool_stats(),
     }
+
+
+_BOOT: dict[str, str] = {"boot_id": uuid.uuid4().hex[:12], "started_at": datetime.now(timezone.utc).isoformat()}
+
+
+_POOL_STAT_KEYS = ("pool_min", "pool_max", "pool_size", "pool_available", "requests_waiting", "requests_num",
+                   "requests_queued", "requests_wait_ms", "requests_errors", "usage_ms")
+
+
+def _checkpoint_pool_stats() -> dict[str, Any] | None:
+    """psycopg_pool's counters for the checkpointer pool (None before it opens). get_stats() counts since start."""
+    pool = _checkpointer_cm
+    get_stats = getattr(pool, "get_stats", None)
+    if get_stats is None:
+        return None
+    try:
+        stats = get_stats()
+    except Exception:  # noqa: BLE001 -- health never fails on a counter
+        return None
+    return {k: stats[k] for k in _POOL_STAT_KEYS if k in stats}
 
 
 @app.post("/core-pages/{slug}/fold")
@@ -1379,8 +1445,9 @@ async def temporal_self_hunger(organ: str):
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
     logger.info("temporal_self_hunger organ=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
-                "skipped_not_surprisal=%d skipped_own_thought=%d", organ, len(rows), len(surprises),
-                len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"])
+                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d", organ, len(rows), len(surprises),
+                len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"],
+                skipped.get("output_used", 0))
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
     last = msgs[-1] if msgs else None
     body = TemporalHungerInputsV1(
@@ -1738,6 +1805,10 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
 async def unfinished() -> dict[str, Any]:
     if runner is None:
         return {"threads": []}
+    if runner.sweep_listing:
+        # The listing shares the sweep's saver lock: queueing here waits minutes and then delays the next sweep.
+        # Fail fast instead (Orion, PR #4268 r3 Q6).
+        raise HTTPException(status_code=503, detail="resume sweep is listing checkpoints; try again in a few minutes")
     threads = await runner.unfinished_threads()
     return {
         "threads": [
@@ -1751,6 +1822,25 @@ def _admission():
     if admission is None:
         raise HTTPException(503, "durable resource admission is disabled")
     return admission
+
+
+@app.get("/body-map-preview/{pr_number}")
+async def body_map_preview(pr_number: int):
+    """Hub's sync preview: full file list, head SHA, body map, organ ids. Empty organ ids on failure.
+
+    ``BODY_CHANGE_REVIEW_BRIEF_ENABLED=false`` answers empty and does not call GitHub.
+    """
+    if pr_number < 1:
+        raise HTTPException(400, "pr_number must be >= 1")
+    from app.pr_review_brief_preview import preview_pr, publish_atlas_env
+
+    publish_atlas_env(_settings.falkordb_uri, _settings.falkordb_bus_graph)
+    result = await asyncio.to_thread(
+        preview_pr, pr_number, repo=_settings.field_note_github_repo, root=_settings.review_brief_now_root,
+        enabled=_settings.review_brief_enabled)
+    if result.get("error"):
+        logger.warning("body_map_preview_failed pr=%s error=%s", pr_number, result["error"])
+    return result
 
 
 @app.post("/runs", status_code=202)

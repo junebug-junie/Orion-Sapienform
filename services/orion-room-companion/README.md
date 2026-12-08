@@ -162,7 +162,7 @@ unfixed there.
 
 `build_subprocess_env()` additionally strips `ANTHROPIC_BASE_URL` and
 `ANTHROPIC_AUTH_TOKEN`. Those are what Hub's FCC lane
-(`services/orion-hub/scripts/fcc_claude_bridge.py:262-263`) sets to redirect
+(`orion/harness/fcc_motor.py`; the Hub's own agent-claude bridge was removed 2026-12-03) sets to redirect
 `claude` at a **local** gateway. If either leaked in here, the room would keep
 producing fluent text that was never Claude — the hardest failure in this
 service to catch by eye, and why every utterance records the CLI's own

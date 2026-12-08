@@ -71,6 +71,20 @@ def _normalize_shift_kind(shift_kind: str | None) -> str | None:
     return normalized if normalized in _VALID_SHIFT_KINDS else None
 
 
+def _normalize_optional_bool(value: bool | None) -> bool | None:
+    """Keep a real bool. Coerce a JSON true/false string. None stays None.
+
+    ``bool("false")`` is True, so a string must not go through ``bool()``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    from orion.schemas.thought import coerce_needs_self_model_check
+
+    return coerce_needs_self_model_check(value)
+
+
 def _normalize_stance_field(value: str | None) -> str | None:
     """interaction_regime/task_mode are free-text (not a Literal) here --
     stored as the classifier wrote them, lowercased for consistency with
@@ -101,7 +115,7 @@ def _sync_redis() -> redis.Redis | None:
         _redis_client = client
         return _redis_client
     except Exception as exc:
-        logger.debug("chat_stance_belief_redis_connect_failed error=%s", exc)
+        logger.warning("chat_stance_belief_redis_connect_failed error=%s", exc)
         _last_connect_failure_monotonic = now
         return None
 
@@ -153,6 +167,10 @@ def publish_chat_stance_belief_log_sync(
     ctx: dict[str, Any] | None = None,
     interaction_regime: str | None = None,
     task_mode: str | None = None,
+    raw_interaction_regime: str | None = None,
+    raw_task_mode: str | None = None,
+    classification_mutated: bool | None = None,
+    needs_self_model_check: bool | None = None,
 ) -> None:
     """Publish one real ChatStanceBeliefLogV1 row for this turn. Best-effort;
     never raises -- same discipline as publish_substrate_tier_outcomes_sync,
@@ -160,9 +178,12 @@ def publish_chat_stance_belief_log_sync(
     the self-model design doc's own resolved append-only-granularity
     question -- appending is cheap, complexity belongs at query time.
 
-    ``interaction_regime``/``task_mode`` are the classifier's own decision
-    for this turn (see the schema module docstring for why they're written
-    from a separate call site than the other fields)."""
+    ``interaction_regime``/``task_mode`` are the effective harness decision
+    for this turn (see the schema module docstring). ``raw_*`` is the
+    classifier value before enforce. Pass them only when enforce ran.
+    ``classification_mutated`` is true when a passed raw value differs,
+    false when enforce ran and nothing changed, and null when raw was
+    omitted. Belief rows leave those three unset."""
     if str(os.getenv("ORION_BUS_ENABLED", "true")).strip().lower() in {"0", "false", "no"}:
         return
     ctx = ctx if isinstance(ctx, dict) else {}
@@ -183,6 +204,10 @@ def publish_chat_stance_belief_log_sync(
         lineage_summary=lineage_summary,
         interaction_regime=_normalize_stance_field(interaction_regime),
         task_mode=_normalize_stance_field(task_mode),
+        raw_interaction_regime=_normalize_stance_field(raw_interaction_regime),
+        raw_task_mode=_normalize_stance_field(raw_task_mode),
+        classification_mutated=None if classification_mutated is None else bool(classification_mutated),
+        needs_self_model_check=_normalize_optional_bool(needs_self_model_check),
     )
     envelope = BaseEnvelope(
         kind="chat_stance.belief.write.v1",
@@ -195,11 +220,11 @@ def publish_chat_stance_belief_log_sync(
     )
     client = _sync_redis()
     if client is None:
-        logger.debug("chat_stance_belief_publish_skip no_redis")
+        logger.warning("chat_stance_belief_publish_skip no_redis")
         return
     try:
         data = OrionCodec().encode(envelope)
         client.publish(CHANNEL_CHAT_STANCE_BELIEF_WRITE, data)
     except Exception as exc:
-        logger.debug("chat_stance_belief_publish_failed error=%s", exc)
+        logger.warning("chat_stance_belief_publish_failed error=%s", exc)
         _reset_redis()

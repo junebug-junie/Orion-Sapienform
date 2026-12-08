@@ -105,6 +105,38 @@ def test_dream_hypothesis_and_episode_copy_no_prose():
     assert h.related_refs == ["c"]
 
 
+def test_painting_dream_retro_stamp_act_correlation_id():
+    """issue #4317: experiences carry the same correlation_id as their acts (path (a) join)."""
+    from orion.dream.correlation import cycle_correlation_id
+    from orion.temporal_self.sources import RETRO_LOOK_HOLDS
+
+    paint = S.visual_run({"chain_id": "ch1", "created_at": T, "theme_key": "sky",
+                          "attempt_started_at": T, "act_correlation_id": "paint-act-1"})
+    assert paint is not None and paint.correlation_id == "paint-act-1"
+
+    cycle = S.dream_cycle({"cycle_id": "dc-1", "status": "completed", "started_at": T,
+                           "ended_at": T.replace(hour=16), "trigger": "pressure"})
+    assert cycle is not None and cycle.correlation_id == cycle_correlation_id("dc-1")
+
+    hyp = S.dream_hypothesis({"hypothesis_id": "h1", "cycle_id": "dc-1", "created_at": T})
+    assert hyp is not None and hyp.correlation_id == cycle_correlation_id("dc-1")
+
+    day = S.dream_day({"day": "2026-12-04", "created_at": T, "run_id": "dream-day-2026-12-04",
+                       "produced": True, "memory_ids": [], "act_correlation_id": "day-act-1"})
+    assert day is not None and day.correlation_id == "day-act-1"
+
+    look = S.retro_look({"look_id": "look-act-1", "sitting_id": "sit1", "note": "a torch",
+                         "verdict": RETRO_LOOK_HOLDS, "outcome": "stored", "settled_at": T})
+    assert look is not None and look.correlation_id == "look-act-1"
+
+    dream_mem = S.memory_episode({"memory_id": "dm1", "episode_id": "ep-d", "occurred_at": T,
+                                  "purpose": "happened", "act_correlation_id": "day-act-1"})
+    assert dream_mem is not None and dream_mem.correlation_id == "day-act-1"
+    chat_mem = S.memory_episode({"memory_id": "cm1", "episode_id": "ep-c", "occurred_at": T,
+                                 "purpose": "happened"})
+    assert chat_mem is not None and chat_mem.correlation_id is None
+
+
 def test_action_outcome_verdict_words():
     assert S.action_outcome({"id": 1, "observed_at": T, "claim_upheld": None,
                              "dispatch_kind": "act:make"}).verdict == "claim_upheld=null"
@@ -222,6 +254,140 @@ def test_schemas_resolve_through_the_registry():
                  "ArcAttentionSummaryV1", "ArcBodySummaryV1"):
         assert resolve(name).__module__ == "orion.schemas.temporal_self"
     assert resolve("TemporalSelfFrameV1") is TemporalSelfFrameV1
+
+
+def test_project_step_is_produced_or_not_from_the_step_row():
+    """Swing B slice 2: the produced column is the verdict. A missing close time or step id emits nothing."""
+    from orion.integration.organs import load_organs
+
+    row = {"step_id": "step_abc", "project_id": "proj_aaaaaaaaaaaa", "correlation_id": "corr-1",
+           "produced": 1, "artifact": "bbb222ccc333", "note": None, "closed_at": T}
+    e = S.project_step(row)
+    assert e.source_kind == "project_step" and e.event_id == "project_step:step_abc"
+    assert e.source_table == "orion_project_step" and e.verdict == "produced" and e.subject_ref is None
+    assert e.occurred_at == T and e.label == "commit bbb222ccc333"
+    assert e.related_refs == ["project:proj_aaaaaaaaaaaa", "correlation:corr-1", "commit:bbb222ccc333"]
+    assert e.payload["produced"] == 1 and e.payload["artifact"] == "bbb222ccc333"
+    assert "workdir" not in e.payload
+    folder = "/mnt/orion-fcc/projects/proj_aaaaaaaaaaaa"
+    with_dir = S.project_step({**row, "workdir": folder})
+    assert with_dir.payload["workdir"] == folder
+    quiet = S.project_step({**row, "produced": 0, "artifact": None, "note": "no lasting trace"})
+    assert quiet.verdict == "not_produced" and quiet.label == "no lasting trace"
+    assert quiet.payload["produced"] == 0 and quiet.payload["artifact"] is None
+    assert "commit:" not in " ".join(quiet.related_refs)
+    noted = S.project_step({**row, "note": "left the folder one commit ahead"})
+    assert noted.label == "left the folder one commit ahead" and noted.verdict == "produced"
+    named = S.project_step({
+        **row, "project_title": "Ridge map", "project_why": "the next ridge is unmapped",
+    })
+    assert named.label == "Ridge map (the next ridge is unmapped): commit bbb222ccc333"
+    assert named.label != "commit bbb222ccc333"
+    chronicle = (Path(__file__).resolve().parents[3]
+                 / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    assert "p.title AS project_title" in chronicle and "p.why AS project_why" in chronicle
+    assert S.project_step({**row, "closed_at": None}) is None
+    assert S.project_step({**row, "step_id": ""}) is None
+    assert "project_step" in S.EXPERIENCE_ONLY_KINDS and "orion_project_step" in S.EXPERIENCE_ONLY_TABLES
+    organs = load_organs()
+    assert organs.organ_of["project_step"] == "projects"
+    assert "project_step" not in organs.magnitude_rule
+
+
+def test_rhythm_measure_is_one_census_per_window():
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 6, 7, 0, tzinfo=timezone.utc)
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 2,
+        "measured_count": 2,
+        "burst_count": 1,
+        "skipped_count": 0,
+        "load_holds_ge_10m": 4,
+        "clocks": [
+            {
+                "clock_id": "orion-mind.prime_tick",
+                "last_event_phase": 0.2,
+                "rate_period_sec": 90,
+                "hourly_tick_shares": [0.0] * 24,
+                "tick_count": 40,
+            },
+            {"id": "orion-hub.chat_turn", "last_event_phase": None, "burst": True},
+        ],
+    })
+    assert event is not None
+    assert event.source_kind == "rhythm_measure"
+    assert event.source_table == "rhythm_clock_measure"
+    assert event.event_id == "rhythm_measure:20261206T070000Z"
+    assert event.occurred_at == at
+    assert "2 measured" in event.label
+    assert "1 with a phase" in event.label
+    assert event.payload["regular_count"] == 1
+    assert event.payload["load_holds_ge_10m"] == 4
+    clock = event.payload["clocks"][0]
+    assert clock["id"] == "orion-mind.prime_tick"
+    assert set(clock) == {
+        "id", "rate_period_sec", "median_tick_gap_sec", "spread",
+        "last_event_phase", "burst", "skip_reason",
+    }
+    assert "hourly_tick_shares" not in clock
+    assert "tick_count" not in clock
+    assert S.rhythm_measure({"window_end": None}) is None
+    empty = S.rhythm_measure({
+        "window_end": at, "clock_count": 19, "measured_count": 0,
+        "burst_count": 0, "skipped_count": 19, "clocks": [],
+    })
+    assert empty is None
+    assert S.rhythm_measure({**event.payload, "window_end": at, "measured_count": "nope"}) is None
+    from orion.integration.organs import load_organs
+
+    organs = load_organs()
+    assert organs.organ_of["rhythm_measure"] == "rhythm"
+    assert "rhythm_measure" not in organs.magnitude_rule
+    chronicle = (Path(__file__).resolve().parents[3]
+                 / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    assert 'SourceQuery("rhythm_measure"' in chronicle
+    assert 'optional_table="rhythm_clock_measure"' in chronicle
+    assert "burst AND skip_reason IS NULL" in chronicle
+    assert "HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0" in chronicle
+    assert "'id', clock_id" in chronicle
+    assert "median_tick_gap_sec" in chronicle
+    snippet = chronicle.split('SourceQuery("rhythm_measure"')[1].split("SourceQuery")[0]
+    assert "hourly_tick_shares" not in snippet
+    assert "GROUP BY window_end" in snippet
+    assert "source_first_tick_at" in snippet
+    assert "source_coverage_sec" in snippet
+    assert "phase_carried_from" in snippet
+
+
+def test_rhythm_census_names_a_carried_phase_and_keeps_the_span():
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime(2026, 12, 6, 7, 0, tzinfo=timezone.utc)
+    origin = at - timedelta(days=1)
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 1,
+        "measured_count": 1,
+        "burst_count": 0,
+        "skipped_count": 0,
+        "clocks": [{
+            "id": "orion-mind.prime_tick",
+            "last_event_phase": 0.2,
+            "phase_carried_from": origin.isoformat(),
+            "source_first_tick_at": (at - timedelta(days=10)).isoformat(),
+            "source_coverage_sec": 864000.0,
+        }],
+    })
+    assert event is not None
+    assert event.event_id == "rhythm_measure:20261206T070000Z"
+    assert "1 carried" in event.label
+    clock = event.payload["clocks"][0]
+    assert clock["phase_carried"] is True
+    assert clock["phase_carry_age_days"] == 1
+    assert clock["source_coverage_sec"] == 864000.0
+    assert "source_first_tick_at" in clock
 
 
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():

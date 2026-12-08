@@ -907,7 +907,7 @@ def _metacog_event_evidence_cue(mapping: EvidenceMapping) -> str:
 # (100% of trigger_kind=relational, 74% of telemetry_anomaly, 62% of transport)
 # carried the prompt's *previous* example text verbatim, across every trigger_kind and
 # every timestamp, despite each trigger's upstream evidence being genuinely distinct
-# (the gates that build TRIGGER EVIDENCE -- e.g. telemetry_anomaly_metacog_gate.py --
+# (the gates that build TRIGGER EVIDENCE -- e.g. orion-equilibrium-service's *_metacog_gate.py --
 # already translate real substrate signal correctly; the failure is entirely in this
 # LLM step treating the demonstration as the answer).
 #
@@ -1387,11 +1387,18 @@ def _resolve_metacog_draft_fallback_reason(
     patch_error: str | None,
     finish_reason: str | None,
     raw_content: str,
+    gateway_error: str | None = None,
 ) -> str | None:
     if draft_error == "prompt_budget_exceeded":
         return "prompt_budget_exceeded"
     if draft_error == "prompt_context_overflow":
         return "prompt_context_overflow"
+    # The gateway answered with no text and a named error (refused, shed, deadline, upstream
+    # failure; gateway_error_step_failure). That is why the draft fell back -- not a parse
+    # failure of an empty reply. Named so the kept entry says the model was never heard
+    # (Orion's review of #4265, Q2: a background draft can now be shed).
+    if gateway_error:
+        return f"gateway:{gateway_error}"
     # Checked before finish_reason=="length": a short, complete JSON echo of the
     # prompt's own example can still get reported with finish_reason="length" by
     # some gateways whenever generation hits max_tokens, even if the content itself
@@ -1858,6 +1865,18 @@ def gateway_error_step_failure(result_payload: Any) -> Optional[str]:
     return named
 
 
+def _gateway_error_name(result_payload: Any) -> Optional[str]:
+    """``gateway_error_step_failure`` for a dict or a pydantic reply (LLMGatewayClient.chat
+    returns the latter). None for no reply. Never raises."""
+    if result_payload is None:
+        return None
+    try:
+        payload = result_payload.model_dump(mode="json") if hasattr(result_payload, "model_dump") else result_payload
+        return gateway_error_step_failure(payload)
+    except Exception:
+        return None
+
+
 def gateway_refusal(result_payload: Any) -> Optional[str]:
     """``gateway_error_step_failure``'s name for the reply, but only when the gateway
     *declined the work* (a refusal or an unusable request -- the inference contract's
@@ -2243,6 +2262,8 @@ def _default_llm_route_for_step(*, verb_name: Optional[str], step_name: Optional
         return "quick"
     if verb_name == "chat_general" and step_name == "llm_chat_general":
         return "chat"
+    if verb_name in {"town_forecast", "town_add_event"}:
+        return "quick_background"
     if verb_name in FAST_SINGLE_PASS_CHAT_VERBS or verb_name == "introspect_spark":
         return "quick"
     if verb_name == "memory_graph_suggest":
@@ -3056,7 +3077,9 @@ async def _attempt_mind_handoff_chat_stance_shortcut(
                     # Same observability write as the LLM-synthesis path below --
                     # without it, every Mind-handoff turn (this shortcut's whole
                     # purpose) would be invisible to the "what did stance decide"
-                    # query this table exists to answer.
+                    # query this table exists to answer. Enforce did not run, so
+                    # raw_* stays null. This step is chat_general, not
+                    # stance_react, so the hub grounding hop does not also publish.
                     await publish_chat_stance_classification(ctx, parsed_brief)
                     ctx["chat_stance_debug"] = build_chat_stance_debug_payload(
                         ctx=ctx,
@@ -3543,6 +3566,7 @@ async def call_step_services(
                         patch_error=patch_error,
                         finish_reason=finish_reason,
                         raw_content=raw_content if metacog_budget_ok else "",
+                        gateway_error=_gateway_error_name(llm_res),
                     )
                     if draft_mode == "fallback":
                         # The canned template carries this entry. When the model was
@@ -4595,7 +4619,15 @@ async def call_step_services(
                         semantic_fallback,
                     )
                     ctx["chat_stance_brief"] = parsed_brief.model_dump(mode="json")
-                    await publish_chat_stance_classification(ctx, parsed_brief)
+                    # synthesized_brief is the classifier dump from before
+                    # enforce_chat_stance_quality. The row's regime/mode stay
+                    # the effective brief; raw_* keeps the pre-mutation value.
+                    await publish_chat_stance_classification(
+                        ctx,
+                        parsed_brief,
+                        raw_interaction_regime=synthesized_brief.get("interaction_regime"),
+                        raw_task_mode=synthesized_brief.get("task_mode"),
+                    )
                     _session_id = str(ctx.get("session_id") or "")
                     if _session_id:
                         _prior_stance_cache_set(_session_id, {
@@ -4686,6 +4718,32 @@ async def call_step_services(
                 payload = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
                 merged_result[service] = payload
                 logs.append("ok <- CouncilService")
+
+
+            elif service == "TownEventService":
+                from orion.embodiment.town_event_tool import request_town_event
+                candidate = ctx.get("town_event")
+                if not isinstance(candidate, dict):
+                    from orion.cognition.cortex_payload_extract import extract_cortex_payload_text
+                    prior = ctx.get("prior_step_results") or []
+                    for prior_step in reversed(prior):
+                        result = prior_step.get("result") or {}
+                        if "LLMGatewayService" in result:
+                            import json as _json
+                            candidate = _json.loads(
+                                extract_cortex_payload_text(result["LLMGatewayService"], include_reasoning=False)
+                            )
+                            break
+                if not isinstance(candidate, dict):
+                    raise ValueError("town_add_event requires an event object")
+                if ctx.get("town_world_id"):
+                    candidate["world_id"] = ctx["town_world_id"]
+                if ctx.get("town_request_id"):
+                    candidate["correlation_id"] = ctx["town_request_id"]
+                merged_result[service] = await request_town_event(
+                    bus, candidate, producer="orion-cortex-exec", node=source.node or "unknown",
+                )
+                logs.append("ok <- TownEventService (simulation only)")
 
             elif service == "VerbRequestService":
                 candidate = None

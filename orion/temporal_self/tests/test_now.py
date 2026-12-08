@@ -65,7 +65,7 @@ def test_registry_refuses_a_kind_claimed_twice_an_unknown_kind_and_an_unknown_ru
 def test_new_kinds_never_fold_into_an_arc():
     assert S.EXPERIENCE_ONLY_KINDS == {"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                        "dream_day", "reverie_question", "intention_close", "day_letter",
-                                       "personality_choice", "goal_episode"}
+                                       "personality_choice", "goal_episode", "project_step", "rhythm_measure"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -76,7 +76,9 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "exceedance_id": 1, "scored_at": T, "hit_raw": False, "probability": 0.1, "n_paths": 40,
             "estimate_id": "e1", "created_at": T, "details": {"estimator": "family_c_pooled_run", "effect_z": 2.0},
             "day": "2026-11-17", "question_id": "q1",
-            "episode_id": "episode-artifact-1", "verdict": "failed", "verdict_at": T}
+            "episode_id": "episode-artifact-1", "verdict": "failed", "verdict_at": T,
+            "step_id": "step_1", "project_id": "proj_aaaaaaaaaaaa", "produced": 1,
+            "window_end": T, "measured_count": 1}
     tables = {S.ADAPTERS[k](base).source_table for k in S.EXPERIENCE_ONLY_KINDS}
     assert tables == S.EXPERIENCE_ONLY_TABLES
 
@@ -625,6 +627,10 @@ def test_patch7a_labels_fall_back_to_plain_words_without_a_stored_label():
     assert now_label("intention_close", "", None, {}) == "an intention closed"  # never "None"
     assert now_label("personality_choice", "", "chose", {}) == "Prime made a choice [chose]"
     assert now_label("personality_choice", "", "chose", {"alternatives": 4}) == "Prime chose one of 4 options"  # verdict word already in it
+    assert now_label("project_step", "", None, {"project_id": "proj_aaaaaaaaaaaa"}) == "project proj_aaaaaaaaaaaa step"
+    assert now_label("project_step", "", "not_produced", {}) == "a project step [not_produced]"
+    assert now_label("project_step", "no lasting trace", "not_produced", {"project_id": "proj_aaaaaaaaaaaa"}) == (
+        "project step: no lasting trace [not_produced]")
 
 
 

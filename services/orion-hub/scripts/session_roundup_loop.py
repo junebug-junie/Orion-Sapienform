@@ -82,9 +82,33 @@ _CUT_SHORT_RE = re.compile(r"^\s*\[cut short\b", re.IGNORECASE)
 # restart a resubmitted prompt differs by its fence only, and durable-runs keeps the run it already has.
 _FENCE_SECRET = secrets.token_hex(16)
 # A run with no end in sight this long after its own deadline: Hub stops waiting for it.
-OVERDUE_GRACE_SEC = 1800.0
+OVERDUE_GRACE_SEC = core.RECON_OVERDUE_GRACE_SEC
 # durable-runs unreachable this long: Hub logs session_roundup_durable_down (once a bucket) and status() shows it.
 DURABLE_DOWN_WARN_SEC = 1800.0
+# A round whose threads were released while its run had not ended (an overdue round, cancelled): counted as in
+# flight (it may still hold a GPU seat) until durable-runs shows the run final, or this long at most.
+# What binds what (Orion, PR #4205 r2 Q1): the run's admission deadline (bucket + run_deadline_sec) binds both the
+# turn budget (orion_timeout_sec) and this cap. durable-runs clips each attempt to min(timeout_sec, deadline - now)
+# and fails a run at a node boundary past it (admission_runtime.py execute / guard; tests
+# test_turn_limit_sent_to_hub_is_clamped_to_the_run_deadline, test_urgent_turn_running_at_its_deadline_fails_...),
+# and the pool refuses a grant past it (reason "deadline"). A drain starts only once a round is overdue, i.e.
+# OVERDUE_GRACE_SEC after that deadline, so a working durable-runs has already ended the turn and freed the seat.
+# The cap only bounds a broken durable-runs (worker stuck, run paused): seat counted until deadline + grace + cap.
+DRAIN_MAX_SEC = 3600.0
+# Ended durable-runs outages Hub remembers for the draft gate: well past its wait (24 h default; an outage that ended
+# before a PR's wait began counts nothing), bounded in count.
+DURABLE_OUTAGES_KEEP_SEC = 7 * 86400.0
+DURABLE_OUTAGES_KEEP = 200
+# Short outages add up: DURABLE_FLAP_COUNT or more ended in the last DURABLE_FLAP_WINDOW_SEC log
+# session_roundup_durable_flapping (once a bucket). session_roundup_durable_down needs 30 continuous minutes, so it
+# never fired for 2026-12-02's 31 outages of 0-5 min (Orion, PR #4134 r3 Q2).
+DURABLE_FLAP_WINDOW_SEC = 3600.0
+DURABLE_FLAP_COUNT = 3
+# Only these end the drain. A run that holds no seat right now (waiting_resource, paused, retrying) is still drained
+# until a cancel lands: a run whose cancel failed can be granted a seat later (Orion, PR #4205 r1 Q1). durable-runs
+# reports "cancelled" as soon as it accepts a cancel (it sets the run's control and releases its hold in the same
+# call, admission_runtime.control), so an accepted cancel ends the drain on the read right after it.
+_FINAL_RUN_STATUSES = ("completed", "failed", "cancelled", "abandoned")
 MIN_PROMPT_CHARS = 8000
 BUDGET_RESTORE_SEC = 86400.0
 UNPARSED_REASON = "orion_reply_unparsed"
@@ -301,10 +325,67 @@ async def release_threads(pool, roundup_id: str, thread_ids: Sequence[str]) -> N
                 roundup_id, list(thread_ids))
 
 
+def _with_stale_diff_note(thread, new, earlier, shown, old, number, err: str):
+    """This round's copy of a thread whose diff Hub could not refresh from GitHub: the attached diff stays, with a Hub
+    line on top saying so, so Orion never reads a possibly old diff as the pull request's head (Orion, PR #4134 r2
+    Q7). The stored turn is untouched."""
+    note = (f"[Hub could not read pull request #{int(number)} from GitHub at round time ({core.one_line(err, 160)}). "
+            "This is the diff attached earlier; the branch may have moved since. Read the current code with "
+            f"`gh pr diff {int(number)}` before asking about it, and say so in your answer if that read fails too.]\n")
+    stale = {**old, "text": note + str(old.get("text") or "")}
+    specs = [stale if s is old else s for s in shown["meta"]["spec"]]
+    swap = {**shown, "meta": {**shown["meta"], "spec": specs}}
+    return thread, [swap if t is shown else t for t in new], [swap if t is shown else t for t in earlier]
+
+
+def _all_with_stale_diff_note(cands, err: str):
+    """``_with_stale_diff_note`` for every PR thread of the round that has a diff attached (the whole refresh failed)."""
+    out = []
+    for thread, new, earlier in cands:
+        shown = _shown_spec_turn(thread, new, earlier) if thread.get("pr_number") else None
+        old = next((s for s in ((shown or {}).get("meta") or {}).get("spec") or []
+                    if s.get("kind") == core.ATTACHMENT_DIFF), None)
+        if shown is None or old is None or thread.get("pr_state") == "closed":
+            out.append((thread, new, earlier))
+            continue
+        out.append(_with_stale_diff_note(thread, new, earlier, shown, old, thread["pr_number"], err))
+    return out
+
+
+def _diff_heads(cands) -> Dict[str, Dict[str, Any]]:
+    """thread_id -> {"pr": number, "head": the commit this round's diff of that PR names in its header ("at head X"),
+    or None when the header names none}, for every PR thread of the round. The head Orion read, so a carried note
+    and an answer both say which code they were about (Orion, #4141 r2 Q1 and Q7). Threads with no PR are left out."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for thread, new, earlier in cands:
+        number = thread.get("pr_number")
+        if not number:
+            continue
+        shown = _shown_spec_turn(thread, new, earlier)
+        diff = next((s for s in ((shown or {}).get("meta") or {}).get("spec") or []
+                     if s.get("kind") == core.ATTACHMENT_DIFF), None)
+        # The header line, after any one-line Hub note put on top of it.
+        top = "\n".join(str((diff or {}).get("text") or "").split("\n", 3)[:3])
+        found = _DIFF_HEAD_RE.search(top)
+        out[thread["thread_id"]] = {"pr": int(number), "head": found.group(1) if found else None}
+    return out
+
+
+def _run_correlation_id(roundup_id: str) -> str:
+    """The round's durable run correlation id. In gpu_pool_events.turn_correlation_id it names only the run's own
+    GPU hold (holder durable-runs:<roundup id>), never the turn's model calls: those carry the turn's id
+    (turn_correlation_id in the record below), which is fresh per attempt."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"orion:session_roundup:{roundup_id}"))
+
+
 async def store_answer(pool, *, thread_id: str, roundup_id: str, body: str, meta: Dict[str, Any],
-                       status: str) -> Tuple[Dict[str, Any], Dict[str, Any], bool]:
+                       status: str, turn_id: Optional[str] = None) -> Tuple[Dict[str, Any], Dict[str, Any], bool]:
     """Orion's turn for one thread of a round, once. Returns (thread, turn, created). The thread
-    ends ``status``, or ``held`` when a session message arrived while Orion was reading."""
+    ends ``status``, or ``held`` when a session message arrived while Orion was reading.
+
+    ``turn_id``: when this answer also owns a ``body_change_review_event`` row, that row's primary key.
+    A second apply of the same round keeps the turn already stored.
+    """
     async with pool.acquire() as conn:
         async with conn.transaction():
             rec = await conn.fetchrow(
@@ -315,7 +396,7 @@ async def store_answer(pool, *, thread_id: str, roundup_id: str, body: str, meta
                 rec = await conn.fetchrow(
                     "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, roundup_id, meta, created_at) "
                     f"VALUES ($1, $2, 'orion', $3, $4, $5::jsonb, clock_timestamp()) RETURNING {_TURN_COLUMNS}",
-                    _new_id(), thread_id, body, roundup_id, json.dumps(meta))
+                    turn_id or _new_id(), thread_id, body, roundup_id, json.dumps(meta))
             thread = await conn.fetchrow(
                 "UPDATE orion_session_thread SET status = CASE WHEN EXISTS (SELECT 1 FROM orion_session_turn t "
                 "WHERE t.thread_id = $1 AND t.speaker = 'session' AND t.roundup_id IS NULL) THEN 'held' ELSE $2 END, "
@@ -328,6 +409,147 @@ async def store_answer(pool, *, thread_id: str, roundup_id: str, body: str, meta
     return _thread(thread), _turn(rec), created
 
 
+def _jsonb_param(value: Any) -> Optional[str]:
+    """A jsonb parameter. None stays SQL NULL (a preview that failed). A list or dict is JSON text."""
+    if value is None:
+        return None
+    return json.dumps(value)
+
+
+_LOAD_REVIEW_BRIEF = """
+SELECT turn_id, pr_number, thread_id, roundup_id, status, mapped_head_sha,
+       prompt_body_map, prompt_organ_ids, prompt_files, atlas_unavailable, fence_json, reason
+FROM body_change_review_event
+WHERE roundup_id = $1 AND thread_id = $2
+ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC
+LIMIT 1
+"""
+
+_UPSERT_REVIEW_BRIEF = """
+INSERT INTO body_change_review_event (
+    turn_id, pr_number, thread_id, roundup_id, status,
+    mapped_head_sha, prompt_body_map, prompt_organ_ids, prompt_files,
+    atlas_unavailable, fence_json, reason,
+    round_index, correlation_id, occurred_at
+) VALUES (
+    $1, $2, $3, $4, 'pending',
+    $5, $6::jsonb, $7::jsonb, $8::jsonb,
+    $9, $10::jsonb, $11,
+    $12, $13, $14
+)
+ON CONFLICT (turn_id) DO UPDATE SET
+    pr_number = EXCLUDED.pr_number,
+    thread_id = EXCLUDED.thread_id,
+    roundup_id = EXCLUDED.roundup_id,
+    mapped_head_sha = EXCLUDED.mapped_head_sha,
+    prompt_body_map = EXCLUDED.prompt_body_map,
+    prompt_organ_ids = EXCLUDED.prompt_organ_ids,
+    prompt_files = EXCLUDED.prompt_files,
+    atlas_unavailable = EXCLUDED.atlas_unavailable,
+    fence_json = CASE WHEN $15::boolean THEN EXCLUDED.fence_json
+                      ELSE body_change_review_event.fence_json END,
+    reason = CASE WHEN $16::boolean THEN EXCLUDED.reason
+                  ELSE body_change_review_event.reason END,
+    round_index = CASE WHEN $15::boolean THEN EXCLUDED.round_index
+                       ELSE body_change_review_event.round_index END,
+    correlation_id = CASE WHEN $15::boolean THEN EXCLUDED.correlation_id
+                          ELSE body_change_review_event.correlation_id END,
+    occurred_at = CASE WHEN $15::boolean THEN EXCLUDED.occurred_at
+                       ELSE body_change_review_event.occurred_at END,
+    updated_at = now()
+WHERE body_change_review_event.status = 'pending'
+"""
+
+_DROP_OTHER_PENDING_REVIEW_BRIEF = """
+DELETE FROM body_change_review_event
+WHERE roundup_id = $1 AND thread_id = $2 AND status = 'pending' AND turn_id <> $3
+"""
+
+_FAIL_PENDING_REVIEW_BRIEF = """
+UPDATE body_change_review_event
+SET status = 'failed', reason = $3, updated_at = now()
+WHERE roundup_id = $1 AND thread_id = $2 AND status = 'pending'
+"""
+
+_PRIOR_REVIEW_REASON = """
+SELECT reason FROM body_change_review_event
+WHERE thread_id = $1 AND roundup_id IS DISTINCT FROM $2
+  AND reason IS NOT NULL AND btrim(reason) <> ''
+ORDER BY created_at DESC
+LIMIT 1
+"""
+
+
+async def load_review_brief(pool, roundup_id: str, thread_id: str) -> Optional[Dict[str, Any]]:
+    """The brief row for this round and thread, pending first. None when Hub has not stored one."""
+    async with pool.acquire() as conn:
+        rec = await conn.fetchrow(_LOAD_REVIEW_BRIEF, roundup_id, thread_id)
+    if rec is None:
+        return None
+    row = dict(rec)
+    for key in ("prompt_body_map", "prompt_organ_ids", "prompt_files", "fence_json"):
+        _json_field(row, key)
+    return row
+
+
+async def upsert_review_brief_pending(
+    pool, *, turn_id: str, pr_number: int, thread_id: str, roundup_id: str,
+    mapped_head_sha: Optional[str], prompt_body_map: Any, prompt_organ_ids: Any,
+    prompt_files: Any = None, atlas_unavailable: bool = False,
+    fence_json: Any = None, reason: Optional[str] = None,
+    round_index: Optional[int] = None, correlation_id: Optional[str] = None,
+    occurred_at: Optional[datetime] = None, update_fence: bool = False,
+    update_reason: bool = False,
+) -> None:
+    """Insert the pending row, or refresh it while it is still pending.
+
+    ``update_fence`` false (prompt time): the map columns move, the fence stays as it was.
+    ``update_fence`` true (after a parsed answer): ``fence_json`` is stored, including SQL NULL when
+    the turn had no valid fence (a code-only brief). ``update_reason`` stores ``reason`` (a fence
+    that did not parse). A row already ``written`` is left alone. Any other pending row for this
+    round and thread is deleted, so a second turn id does not leave an orphan.
+    """
+    stored_reason = str(reason)[:500] if reason else None
+    async with pool.acquire() as conn:
+        await conn.execute(
+            _UPSERT_REVIEW_BRIEF, turn_id, int(pr_number), thread_id, roundup_id,
+            mapped_head_sha, _jsonb_param(prompt_body_map), _jsonb_param(prompt_organ_ids),
+            _jsonb_param(prompt_files), bool(atlas_unavailable),
+            _jsonb_param(fence_json), stored_reason,
+            round_index, correlation_id, occurred_at, bool(update_fence), bool(update_reason),
+        )
+        await conn.execute(_DROP_OTHER_PENDING_REVIEW_BRIEF, roundup_id, thread_id, turn_id)
+
+
+async def load_prior_review_reason(pool, thread_id: str, roundup_id: str) -> Optional[str]:
+    """The newest fence or brief failure on this thread from another round. None when there is none."""
+    async with pool.acquire() as conn:
+        rec = await conn.fetchrow(_PRIOR_REVIEW_REASON, thread_id, roundup_id)
+    if rec is None or not str(rec["reason"] or "").strip():
+        return None
+    return str(rec["reason"])[:300]
+
+
+async def fail_pending_review_brief(pool, roundup_id: str, thread_id: str, reason: str) -> None:
+    """Keep a pending row as failed, with ``reason``, instead of deleting it."""
+    async with pool.acquire() as conn:
+        await conn.execute(_FAIL_PENDING_REVIEW_BRIEF, roundup_id, thread_id, str(reason or "")[:500])
+
+
+async def drop_pending_review_brief(pool, roundup_id: str, thread_id: Optional[str] = None) -> None:
+    """Delete pending rows for a round that will not become a brief (unparsed, failed, or not in the prompt)."""
+    async with pool.acquire() as conn:
+        if thread_id is None:
+            await conn.execute(
+                "DELETE FROM body_change_review_event WHERE roundup_id = $1 AND status = 'pending'",
+                roundup_id)
+        else:
+            await conn.execute(
+                "DELETE FROM body_change_review_event WHERE roundup_id = $1 AND thread_id = $2 "
+                "AND status = 'pending'",
+                roundup_id, thread_id)
+
+
 async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[int], str],
                      strike: bool = True, refusal_text_for: Optional[Callable[[int], str]] = None,
                      meta_extra: Optional[Dict[str, Any]] = None
@@ -335,7 +557,8 @@ async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[
     """A failed round: its session turns are unread again, and each thread gets a Hub line that says so.
 
     ``strike`` (the round's own failure): the thread counts one failure; under the cap it is ``held``
-    again, at the cap it stays ``failed``. Not a strike (the body never ran it, ``core.is_body_refusal``):
+    again, at the cap it stays ``failed``. Not a strike (the body never ran it, ``core.is_body_refusal``; or durable-runs
+    dropped it, ``core.is_outage_failure``):
     ``held`` again, count unchanged. A thread whose previous round was ALSO a body refusal (its
     ``status_reason`` is one; a message or an answer clears it) gets no second Hub line: a hot week
     retries quietly instead of filling every chat window. ``text_for`` writes a strike's line,
@@ -369,7 +592,7 @@ async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[
                 thread = _thread(rec)
                 prior = thread.pop("prior_reason", None)
                 struck = bool(thread.pop("strike", 1))
-                if not struck and core.is_body_refusal(prior or "") and not meta_extra:
+                if not struck and core.is_quiet_retry(prior or "") and not meta_extra:
                     continue
                 turn = await conn.fetchrow(
                     "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, roundup_id, meta, created_at) "
@@ -688,6 +911,7 @@ class SessionRoundupLoop:
         max_concurrent: int = 3,
         diff_reader: Any = None,
         finalize_reserve_sec: float = 330.0,
+        review_brief_enabled: bool = False,
     ) -> None:
         self.enabled = enabled
         # The most rounds in flight at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT). Each round holds one agent-class
@@ -710,6 +934,9 @@ class SessionRoundupLoop:
         self._connections_provider = connections_provider
         self._commenter = commenter
         self.pr_comments = pr_comments
+        # Code-review body-change briefs (BODY_CHANGE_REVIEW_BRIEF_ENABLED). Off: the round-up still runs,
+        # and a fence is still peeled, but Hub stores no pending row and submits no pr.review_brief run.
+        self.review_brief_enabled = bool(review_brief_enabled)
         self.interval_sec = max(60.0, float(interval_sec))
         self.tick_sec = tick_sec
         self.orion_timeout_sec = orion_timeout_sec
@@ -723,9 +950,29 @@ class SessionRoundupLoop:
         # The budget each round in flight was built to (this process only): a sizing refusal of a round built
         # BEFORE another round's refusal already cut the budget does not cut it a second time.
         self._round_budget: Dict[str, int] = {}
+        # Rounds whose threads went back to held while their run was not yet final (an overdue round's cancel is
+        # seen by durable-runs at the run's next lease heartbeat, up to DURABLE_RUNS_LEASE_HEARTBEAT_SEC later): round
+        # id -> when. Counted in _in_flight so Hub never starts a round past max_concurrent while the old run still
+        # holds a seat (Orion, PR #4134 r2 Q6). This process only: a restart forgets it (the run's own deadline and
+        # durable-runs' cancel still end it).
+        self._draining: Dict[str, datetime] = {}
+        # round-up id -> _diff_heads of the threads it took (this process only; a restart forgets it, and the round's
+        # records then say the head was not recorded).
+        self._round_heads: Dict[str, Dict[str, Dict[str, Any]]] = {}
         # A durable-runs outage: when it began, and the bucket it was last logged in (_durable_seen).
         self._durable_down_since: Optional[datetime] = None
         self._durable_down_warned: Optional[datetime] = None
+        # The outages that ended (since, back), oldest first, those that ended in the last DURABLE_OUTAGES_KEEP_SEC
+        # (at most DURABLE_OUTAGES_KEEP): the draft gate extends its no-answer wait by every one (pr_draft_gate;
+        # Orion, PR #4205 r1 Q4). Hub memory only: a Hub restart forgets them (issue filed for a durable record).
+        self._durable_outages: List[Tuple[datetime, datetime]] = []
+        self._durable_flap_warned: Optional[datetime] = None
+        # durable-runs' boot id as last read from its /health: a changed id on a durable_back line means the outage
+        # was a restart, and Hub's log keeps that after durable-runs' own container (and log) is gone (Orion, PR #4268 r3 Q2).
+        self._durable_boot_id: Optional[str] = None
+        # When durable-runs last answered: a process that started after it is a restart, even one that crashed and
+        # started again before Hub's first failed call (its startup sweep can take minutes).
+        self._durable_last_ok: Optional[datetime] = None
         self.tz_name = tz_name
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -796,8 +1043,9 @@ class SessionRoundupLoop:
                         names = ", ".join(dropped[:40]) + (f" and {len(dropped) - 40} more" if len(dropped) > 40 else "")
                         text = text[:-1] + f" Not shown, or shown only in part: {names}.]"
                     if pr_number:
-                        text = text[:-1] + f" Full diff: `gh pr diff {int(pr_number)}`.]"
-                    notes.append(f"Hub cut the pull request diff to {core.DIFF_MAX_CHARS} characters.")
+                        text = text[:-1] + " " + core.diff_rest_note(int(pr_number)) + "]"
+                    notes.append(f"Hub cut the pull request diff to {core.DIFF_MAX_CHARS} characters"
+                                 + (f" (the rest: `gh pr diff {int(pr_number)}`)." if pr_number else "."))
                 specs.append({"path": path, "text": text, "cut": cut, "kind": core.ATTACHMENT_DIFF})
                 continue
             text, cut = core.cap_spec(text, core.SPEC_MAX_CHARS, path=path, branch=core.one_line(branch, 300))
@@ -901,9 +1149,54 @@ class SessionRoundupLoop:
         return self.last_tick
 
     async def _in_flight(self, pool) -> List[str]:
-        """The rounds in flight: every round-up id a ``reading`` thread carries (a thread is in one round at most)."""
-        return sorted({t["last_roundup_id"] for t in await threads_with_status(pool, core.STATUS_READING)
-                       if t.get("last_roundup_id")})
+        """The rounds in flight: every round-up id a ``reading`` thread carries (a thread is in one round at most),
+        plus every round still draining (``_draining``: its threads are held again, its run may still hold a seat)."""
+        reading = {t["last_roundup_id"] for t in await threads_with_status(pool, core.STATUS_READING)
+                   if t.get("last_roundup_id")}
+        return sorted(reading | set(self._draining))
+
+    async def _check_draining(self, roundup_id: str) -> Dict[str, Any]:
+        """A draining round: drop it once its run is final (or DRAIN_MAX_SEC passed); otherwise ask durable-runs to
+        cancel it again (the first cancel may have failed) and keep counting its seat. A run that holds no seat now
+        (waiting, paused) stays counted too: until a cancel lands it can still be granted one. A run durable-runs
+        says it does not have (404) stays counted until the cap: Hub saw this run before, and durable-runs never
+        deletes a run row (durable_admission_runs has no delete path), so a 404 here is an anomaly, not proof the
+        seat is free (Orion, PR #4205 r1 Q2)."""
+        since = self._draining.get(roundup_id) or self._clock()
+        try:
+            run = await self._durable.get_run(roundup_id)
+        except Exception as exc:  # noqa: BLE001 -- unreachable: keep counting the seat, ask again next tick
+            if (self._clock() - since).total_seconds() >= DRAIN_MAX_SEC:
+                return self._give_up_drain(roundup_id, "unreadable")
+            self._durable_seen(False, err=exc)
+            return {"waiting": roundup_id, "for": f"draining:durable_runs:{type(exc).__name__}"}
+        await self._durable_up()
+        status = str((run or {}).get("status") or "")
+        if run is not None and status in _FINAL_RUN_STATUSES:
+            self._draining.pop(roundup_id, None)
+            logger.info("session_roundup_seat_freed roundup=%s status=%s draining_sec=%.0f", roundup_id,
+                        status or "not_found", (self._clock() - since).total_seconds())
+            return {"drained": roundup_id, "status": status or "not_found"}
+        if (self._clock() - since).total_seconds() >= DRAIN_MAX_SEC:
+            return self._give_up_drain(roundup_id, status or ("not_found" if run is None else "unknown"))
+        if run is None:
+            logger.warning("session_roundup_drain_run_missing roundup=%s: durable-runs has no such run; its seat "
+                           "stays counted until the drain cap", roundup_id)
+            return {"waiting": roundup_id, "for": "draining:not_found"}
+        # The first cancel may have failed: ask again, and read the run right after (_cancel_run). A cancel that
+        # lands frees the slot in this tick.
+        if await self._cancel_run(roundup_id):
+            self._draining.pop(roundup_id, None)
+            logger.info("session_roundup_seat_freed roundup=%s status=cancelled draining_sec=%.0f", roundup_id,
+                        (self._clock() - since).total_seconds())
+            return {"drained": roundup_id, "status": "cancelled"}
+        return {"waiting": roundup_id, "for": f"draining:{status or 'unknown'}"}
+
+    def _give_up_drain(self, roundup_id: str, status: str) -> Dict[str, Any]:
+        self._draining.pop(roundup_id, None)
+        logger.warning("session_roundup_drain_gave_up roundup=%s status=%s: its run did not end within %ss of its "
+                       "cancel; Hub stops counting its seat", roundup_id, status, DRAIN_MAX_SEC)
+        return {"drained": roundup_id, "status": f"gave_up:{status}"}
 
     async def _tick(self, pool) -> Dict[str, Any]:
         from orion.schemas.session_roundup_run import session_roundup_bucket, session_roundup_run_id
@@ -915,6 +1208,9 @@ class SessionRoundupLoop:
         # Every round in flight advances on its own: one round's failure or slow run never blocks another.
         for roundup_id in await self._in_flight(pool):
             try:
+                if roundup_id in self._draining:
+                    results.append(await self._check_draining(roundup_id))
+                    continue
                 results.append(await self._poll(pool, roundup_id))
             except Exception as exc:  # noqa: BLE001 -- the next round still gets its step
                 logger.exception("session_roundup_poll_failed roundup=%s", roundup_id)
@@ -940,6 +1236,7 @@ class SessionRoundupLoop:
             return self._tick_result(results, in_flight, skip)
         due = sorted(fresh, key=lambda c: (c[1][0]["created_at"], c[0]["thread_id"]))
         slot = 1
+        taken = 0
         # Up to max_concurrent rounds at once, each with the oldest threads that fit its prompt. A thread in a
         # round is ``reading``, so it is never selected for a second round while the first is in flight.
         while due and len(in_flight) < self.max_concurrent:
@@ -955,6 +1252,7 @@ class SessionRoundupLoop:
                 results.append({"skipped": "nothing_fits", "due": len(due)})
                 break
             chosen = set(selection.thread_ids)
+            taken += len(chosen)
             await mark_round(pool, roundup_id, selection.thread_ids,
                              [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
             due = [c for c in due if c[0]["thread_id"] not in chosen]
@@ -970,9 +1268,16 @@ class SessionRoundupLoop:
         due_ids = {c[0]["thread_id"]: c[0].get("pr_number") for c in fresh}
         left = [t for t in await threads_with_status(pool, core.STATUS_HELD) if t["thread_id"] in due_ids]
         if left:
-            logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s",
+            # Arrivals vs taken (Orion, PR #4134 r3 Q5): due = threads due this tick, taken = put in a round, and how
+            # long the oldest left one has waited. Every round starts with the oldest due thread (core.select_for_prompt),
+            # so a thread is passed over only by threads that waited longer, plus younger ones that fit in a round's
+            # leftover room; oldest_wait_min shows when that bound is long because the queue is long.
+            left_ids = {t["thread_id"] for t in left}
+            waits = [(now - c[1][0]["created_at"]).total_seconds() / 60 for c in fresh if c[0]["thread_id"] in left_ids]
+            logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s due=%s taken=%s oldest_wait_min=%.0f",
                         ",".join(t["thread_id"] for t in left),
-                        ",".join(str(t["pr_number"]) for t in left if t.get("pr_number")) or "-", len(in_flight))
+                        ",".join(str(t["pr_number"]) for t in left if t.get("pr_number")) or "-", len(in_flight),
+                        len(fresh), taken, max(waits) if waits else 0.0)
         out = self._tick_result(results, in_flight, {} if results else {"skipped": "nothing_started"})
         out["left_held"] = [t["thread_id"] for t in left]
         return out
@@ -991,9 +1296,9 @@ class SessionRoundupLoop:
                     existing = await self._durable.get_run(roundup_id)
                 except Exception as exc:  # noqa: BLE001 -- durable-runs down: start nothing this tick
                     logger.warning("session_roundup_id_check_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
-                    self._durable_seen(False)
+                    self._durable_seen(False, err=exc)
                     return None
-                self._durable_seen(True)
+                await self._durable_up()
                 if existing is None:
                     return roundup_id, slot
             slot += 1
@@ -1065,15 +1370,16 @@ class SessionRoundupLoop:
         is untouched), and its header names the head commit. Best effort: on any error the attached diff stays,
         and its own header still names the commit it was taken at."""
         reader = self._diff_reader
-        if reader is None or (getattr(reader, "ready", lambda: None)() is not None):
+        if reader is None:
             return cands
-        from orion.session_threads import pr_message
-
+        not_ready = getattr(reader, "ready", lambda: None)()
+        if not_ready is not None:
+            return _all_with_stale_diff_note(cands, f"Hub's GitHub reader is not ready: {core.one_line(not_ready, 120)}")
         try:
             return await self._refresh_diffs(reader, cands)
-        except Exception as exc:  # noqa: BLE001 -- the attached diffs stay
+        except Exception as exc:  # noqa: BLE001 -- the attached diffs stay, each marked as possibly old
             logger.warning("session_roundup_diff_refresh_failed err=%s", type(exc).__name__)
-            return cands
+            return _all_with_stale_diff_note(cands, type(exc).__name__)
 
     async def _refresh_diffs(self, reader, cands):
         from orion.session_threads import pr_message
@@ -1094,18 +1400,23 @@ class SessionRoundupLoop:
                 try:
                     head = await reader.head_sha(client, int(number))
                     was = _DIFF_HEAD_RE.search(str(old.get("text") or "").split("\n", 1)[0])   # the header line only
-                    if not head or (was and head.startswith(was.group(1))):
+                    if not head:
+                        out.append(_with_stale_diff_note(thread, new, earlier, shown, old, number,
+                                                         "GitHub gave no head commit"))
+                        continue
+                    if was and head.startswith(was.group(1)):
                         out.append((thread, new, earlier))
                         continue
                     files = await reader.files(client, int(number))
                     text = pr_message.diff_attachment(int(number), await reader.diff(client, int(number)), files,
                                                       head_sha=head)
-                except Exception as exc:  # noqa: BLE001 -- the attached diff stays
+                except Exception as exc:  # noqa: BLE001 -- the attached diff stays, marked as possibly old
                     logger.warning("session_roundup_diff_refresh_failed pr=%s err=%s", number, type(exc).__name__)
-                    out.append((thread, new, earlier))
+                    out.append(_with_stale_diff_note(thread, new, earlier, shown, old, number, type(exc).__name__))
                     continue
                 if not text:
-                    out.append((thread, new, earlier))
+                    out.append(_with_stale_diff_note(thread, new, earlier, shown, old, number,
+                                                     f"the branch moved to {head[:12]} but GitHub gave an empty diff"))
                     continue
                 full = text
                 text, cut = core.cap_text(text, core.DIFF_MAX_CHARS, what="diff")
@@ -1114,7 +1425,7 @@ class SessionRoundupLoop:
                     if dropped:
                         names = ", ".join(dropped[:40]) + (f" and {len(dropped) - 40} more" if len(dropped) > 40 else "")
                         text = text[:-1] + f" Not shown, or shown only in part: {names}.]"
-                    text = text[:-1] + f" Full diff: `gh pr diff {int(number)}`.]"
+                    text = text[:-1] + " " + core.diff_rest_note(int(number)) + "]"
                 fresh = {"path": f"current head {head[:12]}, refreshed by Hub at round time", "text": text,
                          "cut": cut, "kind": core.ATTACHMENT_DIFF}
                 specs = [fresh if s is old else s for s in shown["meta"]["spec"]]
@@ -1125,14 +1436,15 @@ class SessionRoundupLoop:
                             [swap if t is shown else t for t in earlier]))
         return out
 
-    async def _carried(self, pool, roundup_id: str, thread_ids: Sequence[str]) -> List[Tuple[str, str, set]]:
-        """(earlier round-up id, its cut-short text, the threads pointing at it) for the given threads, oldest first
-        (core.carry_pointers). The text is read back from that round's durable run; one that cannot be read is
-        skipped (logged)."""
+    async def _carried(self, pool, roundup_id: str, thread_ids: Sequence[str]) -> List[Tuple[str, str, set, Dict]]:
+        """(earlier round-up id, its cut-short text, the threads pointing at it, what it covered: core.carry_covers)
+        for the given threads, oldest first (core.carry_pointers). The text is read back from that round's durable
+        run; one that cannot be read is skipped (logged)."""
         if not thread_ids:
             return []
-        pointers = core.carry_pointers(await thread_turns(pool, thread_ids), thread_ids, self._clock())
-        out: List[Tuple[str, str, set]] = []
+        turns = await thread_turns(pool, thread_ids)
+        pointers = core.carry_pointers(turns, thread_ids, self._clock())
+        out: List[Tuple[str, str, set, Dict]] = []
         from orion.schemas.session_roundup_run import SESSION_ROUNDUP_STEP_KEY
 
         for rid in sorted(set(pointers.values())):
@@ -1154,7 +1466,8 @@ class SessionRoundupLoop:
                         "at": self._clock().isoformat(), "roundup": roundup_id, "from": rid, "err": err,
                         "threads": tids}])[-20:]
                 continue
-            out.append((rid, text, {t for t, r in pointers.items() if r == rid}))
+            tids = {t for t, r in pointers.items() if r == rid}
+            out.append((rid, text, tids, core.carry_covers(turns, rid, sorted(tids))))
         return out
 
     async def _maybe_recon(self, pool) -> Optional[Dict[str, Any]]:
@@ -1168,12 +1481,9 @@ class SessionRoundupLoop:
         try:
             threads = await recent_threads(pool, hours=RECON_LOOKBACK_HOURS, limit=2000)
             turns = await thread_turns(pool, [t["thread_id"] for t in threads]) if threads else []
-            # A message can wait up to an hour for its bucket, then one whole round (deadline + grace): never call
-            # that overdue (with the 5 h deadline that is 6.5 h, past the 6 h default).
-            report = core.recon(threads, turns, now,
-                                answer_max_age_sec=max(core.RECON_ANSWER_MAX_AGE_SEC,
-                                                       3600 + self.run_deadline_sec + OVERDUE_GRACE_SEC),
-                                reading_max_age_sec=self.run_deadline_sec + OVERDUE_GRACE_SEC)
+            # The bounds the recon script uses too (core.recon_bounds): bucket wait + one whole round + grace.
+            answer_max, reading_max = core.recon_bounds(self.run_deadline_sec)
+            report = core.recon(threads, turns, now, answer_max_age_sec=answer_max, reading_max_age_sec=reading_max)
         except Exception as exc:  # noqa: BLE001
             logger.warning("session_roundup_recon_failed err=%s", type(exc).__name__)
             return None
@@ -1182,13 +1492,19 @@ class SessionRoundupLoop:
                       if (now - datetime.fromisoformat(u["at"])).total_seconds() <= core.CARRY_MAX_AGE_SEC]
         report["alert"] = bool(report["alert"] or unreadable)
         report["counts"] = {**report["counts"], "carry_unreadable": len(unreadable)}
-        self.last_recon = {"at": now.isoformat(), "alert": report["alert"], "counts": report["counts"],
+        bounds = {"run_deadline_sec": self.run_deadline_sec, "answer_max_age_sec": answer_max,
+                  "reading_max_age_sec": reading_max}
+        self.last_recon = {"at": now.isoformat(), "alert": report["alert"], "counts": report["counts"], "bounds": bounds,
                            "carry_unreadable": unreadable[-20:],
                            "overdue": report["overdue"][:20], "stuck": report["stuck"][:20],
                            "carry_expired": report["carry_expired"][:20]}
-        line = ("session_roundup_recon alert=%s overdue=%s stuck=%s recorded_failures=%s pending=%s carry_pending=%s "
+        # One line per hourly pass, alert or not, with the bounds it used: a quiet hour reads as "checked, fine",
+        # not as "never ran" (Orion, #4254 r1 Q3). INFO when calm, WARNING on an alert.
+        line = ("session_roundup_recon alert=%s overdue_after_h=%.2f stuck_after_h=%.2f run_deadline_sec=%.0f "
+                "overdue=%s stuck=%s recorded_failures=%s pending=%s carry_pending=%s "
                 "carry_expired=%s carry_unreadable=%s threads=%s")
-        args = (report["alert"], len(report["overdue"]), len(report["stuck"]), len(report["recorded_failures"]),
+        args = (report["alert"], answer_max / 3600, reading_max / 3600, float(self.run_deadline_sec),
+                len(report["overdue"]), len(report["stuck"]), len(report["recorded_failures"]),
                 report["pending"], len(report["carry_pending"]), len(report["carry_expired"]), len(unreadable),
                 ",".join(r["thread_id"] for r in report["overdue"] + report["stuck"]) or "-")
         (logger.warning if report["alert"] else logger.info)(line, *args)
@@ -1211,6 +1527,217 @@ class SessionRoundupLoop:
         cands.sort(key=lambda c: (c[1][0]["created_at"], c[0]["thread_id"]))
         return threads, cands
 
+    async def _with_body_change_previews(self, pool, roundup_id: str, cands):
+        """Stamp ``body_change_organs`` on each diff thread and store the prompt-time map.
+
+        The value is a list of organ ids, or None when the preview failed (the prompt then says
+        ``organs: NONE`` and names no id). ``body_change_atlas_unavailable`` is set when the atlas
+        itself could not be read, so ``(none)`` is not "touches nothing." A prior fence or brief
+        failure is ``body_change_prior_reason``. A row already stored for this round is reused, so a
+        restart does not show Orion a different map than the one already sent.
+        """
+        if not self.review_brief_enabled:
+            return cands
+        out = []
+        for thread, new, earlier in cands:
+            turns = list(new) + list(earlier)
+            if not thread.get("pr_number") or not core.turns_have_code_diff(turns):
+                out.append((thread, new, earlier))
+                continue
+            organs, atlas_down, prior = await self._ensure_brief_preview(pool, roundup_id, thread)
+            out.append(({
+                **thread,
+                "body_change_organs": organs,
+                "body_change_atlas_unavailable": atlas_down,
+                "body_change_prior_reason": prior,
+            }, new, earlier))
+        return out
+
+    async def _fetch_body_map_preview(self, pr_number: int) -> Optional[Dict[str, Any]]:
+        """The preview payload, or None when it failed. None is not an empty map."""
+        fn = getattr(self._durable, "body_map_preview", None)
+        if fn is None:
+            logger.warning("session_roundup_body_map_preview_failed pr=%s err=no_client", pr_number)
+            return None
+        try:
+            data = await fn(int(pr_number))
+        except Exception as exc:  # noqa: BLE001 -- a failed preview still lets the round-up run
+            logger.warning("session_roundup_body_map_preview_failed pr=%s err=%s", pr_number, type(exc).__name__)
+            return None
+        if not isinstance(data, dict) or data.get("error"):
+            err = data.get("error") if isinstance(data, dict) else "bad_payload"
+            logger.warning("session_roundup_body_map_preview_failed pr=%s err=%s", pr_number, core.one_line(err, 200))
+            return None
+        return data
+
+    async def _ensure_brief_preview(
+        self, pool, roundup_id: str, thread: Dict[str, Any],
+    ) -> Tuple[Optional[List[str]], bool, Optional[str]]:
+        """``(organ ids or None, atlas_unavailable, prior failure reason)``.
+
+        None organs means the preview failed. Stores the pending row, including the file list
+        Orion will cite, on the way.
+        """
+        tid = thread["thread_id"]
+        pr = int(thread["pr_number"])
+        prior: Optional[str] = None
+        try:
+            prior = await load_prior_review_reason(pool, tid, roundup_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_prior_failed roundup=%s thread=%s err=%s",
+                           roundup_id, tid, type(exc).__name__)
+        try:
+            row = await load_review_brief(pool, roundup_id, tid)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_load_failed roundup=%s thread=%s err=%s",
+                           roundup_id, tid, type(exc).__name__)
+            row = None
+        if row is not None:
+            organs = row.get("prompt_organ_ids")
+            shown = list(organs) if isinstance(organs, list) else None
+            return shown, bool(row.get("atlas_unavailable")), prior
+        preview = await self._fetch_body_map_preview(pr)
+        if preview is None:
+            organs = None
+            body_map: Any = []
+            sha = None
+            files = None
+            atlas_down = False
+        else:
+            organs = [str(item) for item in (preview.get("organ_ids") or []) if item]
+            body_map = preview.get("body_map") or []
+            sha = str(preview.get("mapped_head_sha") or "") or None
+            raw_files = preview.get("files")
+            shown = [str(path) for path in raw_files if str(path or "")] if isinstance(raw_files, list) else []
+            if shown:
+                files = shown
+                atlas_down = bool(preview.get("atlas_unavailable"))
+            else:
+                # No file list Orion was shown. NULL, so the writer fetches.
+                # This is not an atlas failure. Drop organ ids from a map that was
+                # not built against a diff. organs None tells Orion the map could
+                # not be read, which is not "touches nothing" and not "atlas down."
+                files = None
+                organs = None
+                body_map = []
+                atlas_down = False
+        try:
+            await upsert_review_brief_pending(
+                pool, turn_id=_new_id(), pr_number=pr, thread_id=tid, roundup_id=roundup_id,
+                mapped_head_sha=sha, prompt_body_map=body_map, prompt_organ_ids=organs,
+                prompt_files=files, atlas_unavailable=atlas_down,
+            )
+        except Exception as exc:  # noqa: BLE001 -- the prompt still goes out; the answer path inserts again
+            logger.warning("session_roundup_review_brief_upsert_failed roundup=%s thread=%s err=%s",
+                           roundup_id, tid, type(exc).__name__)
+        shown_n = "failed" if organs is None else str(len(organs))
+        logger.info(
+            "session_roundup_body_map_preview roundup=%s pr=%s organs=%s atlas_unavailable=%s",
+            roundup_id, pr, shown_n, atlas_down,
+        )
+        return organs, atlas_down, prior
+
+    async def _abandon_review_brief(self, pool, roundup_id: str, thread_id: Optional[str] = None) -> None:
+        """No brief for this round (or this thread): drop the pending row. Never raises."""
+        if not self.review_brief_enabled:
+            return
+        try:
+            await drop_pending_review_brief(pool, roundup_id, thread_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_drop_failed roundup=%s thread=%s err=%s",
+                           roundup_id, thread_id or "-", type(exc).__name__)
+
+    async def _fail_review_brief(self, pool, roundup_id: str, thread_id: str, reason: str) -> None:
+        """A fence was refused: keep the row as failed, with the reason. Never raises."""
+        if not self.review_brief_enabled:
+            return
+        try:
+            await fail_pending_review_brief(pool, roundup_id, thread_id, reason)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_fail_failed roundup=%s thread=%s err=%s",
+                           roundup_id, thread_id, type(exc).__name__)
+
+    async def _submit_review_brief(self, pool, *, roundup_id: str, thread: Dict[str, Any],
+                                   answer: core.ThreadAnswer, turn: Dict[str, Any],
+                                   round_index: int, turn_correlation_id: Optional[str]) -> None:
+        """Store the peeled fence on the pending row and submit ``pr.review_brief``. Never fails the round."""
+        if not self.review_brief_enabled or answer.unparsed or not thread.get("pr_number"):
+            return
+        turn_id = str(turn.get("turn_id") or "")
+        if not turn_id:
+            return
+        try:
+            row = await load_review_brief(pool, roundup_id, answer.thread_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_load_failed roundup=%s thread=%s err=%s",
+                           roundup_id, answer.thread_id, type(exc).__name__)
+            row = None
+        if row and row.get("status") == "written":
+            return
+        body_map = (row or {}).get("prompt_body_map")
+        if body_map is None:
+            body_map = []
+        organs = (row or {}).get("prompt_organ_ids") if row else None
+        sha = (row or {}).get("mapped_head_sha") if row else None
+        prompt_files = (row or {}).get("prompt_files") if row else None
+        atlas_down = bool((row or {}).get("atlas_unavailable")) if row else False
+        fence_error = str(answer.body_change_fence_error or "").strip() or None
+        correlation_id = str(turn_correlation_id or _run_correlation_id(roundup_id))
+        try:
+            await upsert_review_brief_pending(
+                pool, turn_id=turn_id, pr_number=int(thread["pr_number"]), thread_id=answer.thread_id,
+                roundup_id=roundup_id, mapped_head_sha=sha, prompt_body_map=body_map,
+                prompt_organ_ids=organs if isinstance(organs, list) else None,
+                prompt_files=prompt_files if isinstance(prompt_files, list) else None,
+                atlas_unavailable=atlas_down,
+                fence_json=answer.body_change_fence, reason=fence_error,
+                round_index=int(round_index),
+                correlation_id=correlation_id, occurred_at=self._clock(), update_fence=True,
+                update_reason=fence_error is not None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_upsert_failed roundup=%s thread=%s err=%s",
+                           roundup_id, answer.thread_id, type(exc).__name__)
+            return
+        from orion.schemas.durable_run import DurableRunRequestV1
+        from orion.schemas.pr_review_brief_run import (
+            PR_REVIEW_BRIEF_WORKFLOW, PrReviewBriefRunBriefV1, run_id_for,
+        )
+        from orion.schemas.resource_admission import ResourceRequirementV1
+
+        no_questions = bool(answer.no_questions or str(answer.text or "").strip() == core.NO_QUESTIONS)
+        try:
+            request = DurableRunRequestV1(
+                run_id=run_id_for(turn_id),
+                workflow=PR_REVIEW_BRIEF_WORKFLOW,
+                correlation_id=correlation_id,
+                brief=PrReviewBriefRunBriefV1(
+                    review_brief=PR_REVIEW_BRIEF_WORKFLOW,
+                    turn_id=turn_id,
+                    pr_number=int(thread["pr_number"]),
+                    thread_id=answer.thread_id,
+                    roundup_id=roundup_id,
+                    round_index=int(round_index),
+                    timeout_sec=120.0,
+                    no_questions=no_questions,
+                ),
+                admission=ResourceRequirementV1(
+                    resource="llm.route.agent", preferred_lane="agent", priority="background",
+                    deadline_at=self._clock() + timedelta(seconds=600),
+                ),
+            )
+            code, body = await self._durable.submit(request.model_dump(mode="json"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_submit_failed roundup=%s thread=%s err=%s",
+                           roundup_id, answer.thread_id, type(exc).__name__)
+            return
+        if code == 409 or code < 300:
+            logger.info("session_roundup_review_brief_submitted roundup=%s thread=%s pr=%s turn=%s http=%s",
+                        roundup_id, answer.thread_id, thread.get("pr_number"), turn_id, code)
+            return
+        logger.warning("session_roundup_review_brief_submit_failed roundup=%s thread=%s http=%s body=%s",
+                       roundup_id, answer.thread_id, code, core.one_line(body, 200))
+
     async def _submit(self, pool, roundup_id: str) -> Dict[str, Any]:
         """Submit the round's one durable run. The prompt is built from what ``mark_round`` stored, plus
         the threads' PR states and this process's budget, so a resubmit after a restart may differ; a 409
@@ -1228,25 +1755,49 @@ class SessionRoundupLoop:
                 await release_threads(pool, roundup_id, [t["thread_id"] for t in threads])
             return {"skipped": "round_has_no_turns", "roundup_id": roundup_id}
         nonce = fence_nonce(roundup_id)
-        cands = await self._with_current_diffs(await self._with_pr_states(cands))
+        cands = await self._with_body_change_previews(
+            pool, roundup_id, await self._with_current_diffs(await self._with_pr_states(cands)))
         # Earlier cut-short rounds these threads continue from: the pointer is on the threads' Hub lines, the work
         # on that round's durable run (GET /runs/<id>). Its text comes out of this round's budget.
         # Capped so the threads always keep at least MIN_PROMPT_CHARS (the carry shrinks, never the floor rises).
-        carry_room = max(0, min(core.CARRY_MAX_CHARS, self.budget_chars - MIN_PROMPT_CHARS - len(core.CARRY_NOTE) - 400))
         carries = await self._carried(pool, roundup_id, [c[0]["thread_id"] for c in cands])
-        carry_chars = len(core.carried_block([(r, t) for r, t, _ in carries], nonce=nonce, max_chars=carry_room))
+        # The covers line sits outside the carry's own cap: its room comes out of the carry's, not the threads'.
+        covers_chars = len(core.carry_covers_line({r: c for r, _, _, c in carries}))
+        carry_room = max(0, min(core.CARRY_MAX_CHARS,
+                                self.budget_chars - MIN_PROMPT_CHARS - len(core.CARRY_NOTE) - 400 - covers_chars))
+        carry_chars = len(core.carried_block([(r, t) for r, t, _, _ in carries], nonce=nonce, max_chars=carry_room,
+                                             covers={r: c for r, _, _, c in carries}))
+        if carries and not carry_chars and any(str(t or "").strip() for _, t, _, _ in carries):
+            # No room left for the notes at all (a small budget, or a very long covers line): they are not in
+            # this prompt, and this round's answer ends their pointer. Said, with a count (Orion, #4254 r1 Q6).
+            logger.warning("session_roundup_carry_dropped roundup=%s notes=%s from=%s covers_chars=%s budget_chars=%s",
+                           roundup_id, len(carries), ",".join(r for r, _, _, _ in carries), covers_chars,
+                           self.budget_chars)
         selection = core.select_for_prompt(cands, budget_chars=self.budget_chars - carry_chars, nonce=nonce)
         # Only the carried work of threads this round actually took (first fit may leave some held).
         chosen_ids = set(selection.thread_ids)
-        carried = [(r, t) for r, t, tids in carries if tids & chosen_ids]
-        for r, t, tids in carries:
+        if carry_chars:
+            # Carried text shrinks what is left for the threads (Orion's review of #4194, Q2): a line per round, so
+            # a round that took fewer threads because of a carry is visible next to session_roundup_left_held.
+            logger.info("session_roundup_carry_budget roundup=%s carry_chars=%s budget=%s threads_budget=%s taken=%s "
+                        "left_held=%s", roundup_id, carry_chars, self.budget_chars, self.budget_chars - carry_chars,
+                        len(selection.thread_ids), len(selection.left_held))
+        carried = [(r, t) for r, t, tids, _ in carries if tids & chosen_ids]
+        # What each carried note covered (thread, PR, head), for this round's threads only.
+        covers = {r: {tid: c.get(tid) or {} for tid in sorted(tids & chosen_ids)} for r, _, tids, c in carries
+                  if tids & chosen_ids}
+        for r, t, tids, _ in carries:
             if tids & chosen_ids:
                 logger.info("session_roundup_resumed roundup=%s from=%s threads=%s chars=%s", roundup_id, r,
                             ",".join(sorted(tids & chosen_ids)), len(t))
         if selection.left_held:
             await release_threads(pool, roundup_id, selection.left_held)
+            for tid in selection.left_held:
+                await self._abandon_review_brief(pool, roundup_id, tid)
         if not selection.sections:
             return {"skipped": "nothing_fits", "roundup_id": roundup_id}
+        heads = _diff_heads(cands)
+        self._round_heads[roundup_id] = {tid: heads[tid] for tid in selection.thread_ids if tid in heads}
         titles = "; ".join(core.one_line(c[0].get("title"), 120) for c in cands if c[0]["thread_id"] in selection.thread_ids)
         try:
             bucket = session_roundup_bucket(roundup_id)
@@ -1254,11 +1805,11 @@ class SessionRoundupLoop:
                 raise ValueError(f"not a round-up id: {roundup_id}")
             request = DurableRunRequestV1(
                 run_id=roundup_id, workflow=SESSION_ROUNDUP_WORKFLOW,
-                correlation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"orion:session_roundup:{roundup_id}")),
+                correlation_id=_run_correlation_id(roundup_id),
                 brief=SessionRoundupBriefV1(
                     roundup="session_roundup.orion_turn", roundup_id=roundup_id, thread_ids=selection.thread_ids,
                     prompt=core.roundup_prompt(selection.sections, nonce=nonce, work_minutes=self.work_minutes(),
-                                               carried=carried, carry_max_chars=carry_room),
+                                               carried=carried, carry_max_chars=carry_room, carry_covers=covers),
                     session_id=session_roundup_session_id(roundup_id), retrieval_query=titles[:1000] or None,
                     timeout_sec=self.orion_timeout_sec,
                 ),
@@ -1275,7 +1826,7 @@ class SessionRoundupLoop:
             code, body = await self._durable.submit(request.model_dump(mode="json"))
         except Exception as exc:  # noqa: BLE001 -- durable-runs down: the next tick submits again
             logger.warning("session_roundup_submit_failed roundup=%s err=%s", roundup_id, exc)
-            self._durable_seen(False)
+            self._durable_seen(False, err=exc)
             return {"waiting": roundup_id, "for": "durable_runs"}
         if code == 409:
             # The run already exists (a restart between submit and the read): adopt it.
@@ -1304,9 +1855,9 @@ class SessionRoundupLoop:
         try:
             run = await self._durable.get_run(roundup_id)
         except Exception as exc:  # noqa: BLE001 -- unreachable: ask again next tick
-            self._durable_seen(False)
+            self._durable_seen(False, err=exc)
             return {"waiting": roundup_id, "for": f"durable_runs:{type(exc).__name__}"}
-        self._durable_seen(True)
+        await self._durable_up()
         if run is None:
             if resubmit:   # marked but never submitted (a restart in between): submit it now
                 return await self._submit(pool, roundup_id)
@@ -1326,8 +1877,15 @@ class SessionRoundupLoop:
             if overdue is not None and overdue > 0:
                 # Stop the run too: its threads go back to held and are read by a new round, so a run left going
                 # would hold an agent seat for a reply Hub never reads (its id is never polled again).
-                await self._cancel_run(roundup_id)
-                return await self._fail(pool, roundup_id, f"orion_run_overdue:{status or 'unknown'}")
+                seat_free = await self._cancel_run(roundup_id)
+                result = await self._fail(pool, roundup_id, f"orion_run_overdue:{status or 'unknown'}")
+                if not seat_free:
+                    # Not confirmed final after the cancel (the cancel failed, or the read after it did): the run
+                    # may hold a seat now, or be granted one later, so it is counted until it ends (_check_draining),
+                    # whatever its status was before the cancel (Orion, PR #4205 r1 Q1). Set after
+                    # _fail, so a failed _fail leaves the threads reading and the round is polled as before.
+                    self._draining[roundup_id] = self._clock()
+                return result
             return {"waiting": roundup_id, "for": f"orion_run:{status or 'unknown'}"}
         from orion.harness.cut_short import CUT_SHORT_CODES
         from orion.schemas.session_roundup_run import SESSION_ROUNDUP_STEP_KEY
@@ -1340,29 +1898,93 @@ class SessionRoundupLoop:
         if step.get("cut_short") or debug.get("harness_grounding_status") in CUT_SHORT_CODES or _CUT_SHORT_RE.match(text):
             # Never posted. Its work stays on this run, and the threads' next round continues from it.
             return await self._fail(pool, roundup_id, CUT_SHORT_REASON, carry_run_id=roundup_id)
-        return await self._apply(pool, roundup_id, text, model=debug.get("fcc_model_label"))
+        return await self._apply(pool, roundup_id, text, model=debug.get("fcc_model_label"),
+                                 turn_correlation_id=step.get("turn_correlation_id"))
 
-    async def _cancel_run(self, roundup_id: str) -> None:
-        """Best effort: ask durable-runs to cancel an abandoned round's run. A failure is logged, never raised."""
+    async def _cancel_run(self, roundup_id: str) -> bool:
+        """Best effort: ask durable-runs to cancel an abandoned round's run. A failure is logged, never raised.
+        True only when a read right after the cancel shows the run final (it holds no seat and never will); False
+        when that is not confirmed: the cancel failed, the read failed, the run is not final yet, or durable-runs
+        says it has no such run (Hub saw it, so that is not proof)."""
         cancel = getattr(self._durable, "cancel", None)
         if cancel is None:
-            return
+            return True
         try:
             accepted = await cancel(roundup_id)
             logger.info("session_roundup_run_cancelled roundup=%s accepted=%s", roundup_id, bool(accepted))
         except Exception as exc:  # noqa: BLE001 -- the round is failed either way; the run's deadline still ends it
             logger.warning("session_roundup_run_cancel_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
+            return False
+        try:
+            run = await self._durable.get_run(roundup_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_run_cancel_unconfirmed roundup=%s err=%s", roundup_id, type(exc).__name__)
+            return False
+        return run is not None and str(run.get("status") or "") in _FINAL_RUN_STATUSES
 
-    def _durable_seen(self, up: bool) -> None:
+    async def _durable_up(self) -> None:
+        """durable-runs answered. When that ends an outage, log its boot (session_roundup_durable_boot): restarted=yes
+        when it booted during the outage or its boot id changed, so each durable_back line can be matched to a restart
+        or not after the fact (Orion, PR #4268 r3 Q2). Never fails the tick."""
+        last_ok = self._durable_last_ok
+        down_since = self._durable_seen(True)
+        self._durable_last_ok = self._clock()
+        if down_since is None or not hasattr(self._durable, "boot"):
+            return
+        try:
+            boot = await self._durable.boot() or {}
+        except Exception as exc:  # noqa: BLE001 -- a log line only
+            logger.info("session_roundup_durable_boot unknown err=%s", type(exc).__name__)
+            return
+        boot_id, started_raw = str(boot.get("boot_id") or ""), str(boot.get("started_at") or "")
+        try:
+            started = datetime.fromisoformat(started_raw.replace("Z", "+00:00")) if started_raw else None
+        except ValueError:
+            started = None
+        if started is not None and started.tzinfo is None:
+            started = None
+        # Compared with the last answer BEFORE the outage, not its first failed call: a process that crashed and
+        # started again before Hub noticed is still a restart. No last answer (Hub started during the outage) and no
+        # earlier boot id to compare: unknown, never a guess.
+        if started is not None and last_ok is not None and started > last_ok:
+            restarted = "yes"
+        elif boot_id and self._durable_boot_id and boot_id != self._durable_boot_id:
+            restarted = "yes"
+        elif started is not None and last_ok is not None:
+            restarted = "no"
+        else:
+            restarted = "unknown"
+        logger.info("session_roundup_durable_boot boot_id=%s started_at=%s last_ok=%s down_since=%s restarted=%s",
+                    boot_id or "-", started_raw or "-", last_ok.isoformat() if last_ok else "-",
+                    down_since.isoformat(), restarted)
+        if boot_id:
+            self._durable_boot_id = boot_id
+
+    def _durable_seen(self, up: bool, err: Optional[BaseException] = None) -> Optional[datetime]:
         """Track a durable-runs outage. While it lasts no round starts and none advances, so it is logged once
-        per bucket after DURABLE_DOWN_WARN_SEC and shown in status() (durable_down_since)."""
+        per bucket after DURABLE_DOWN_WARN_SEC and shown in status() (durable_down_since). The call that first
+        failed is logged with its error (session_roundup_durable_unreachable), so a short outage has a cause on
+        record (Orion, PR #4134 r2 Q5: two durable_back lines after the deploy had none)."""
         now = self._clock()
+        if not up and self._durable_down_since is None:
+            logger.info("session_roundup_durable_unreachable err=%s",
+                        core.one_line(f"{type(err).__name__}: {err}" if err is not None else "unknown", 300))
         if up:
             if self._durable_down_since is not None:
                 logger.info("session_roundup_durable_back down_for_min=%.0f",
                             (now - self._durable_down_since).total_seconds() / 60)
+                self._durable_outages = [o for o in self._durable_outages + [(self._durable_down_since, now)]
+                                         if (now - o[1]).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC][-DURABLE_OUTAGES_KEEP:]
+                count, down_sec = self._durable_flaps(now)
+                bucket = core.bucket_start(now, self.interval_sec)
+                if count >= DURABLE_FLAP_COUNT and self._durable_flap_warned != bucket:
+                    self._durable_flap_warned = bucket
+                    logger.warning("session_roundup_durable_flapping outages_1h=%d down_min_1h=%.0f: durable-runs keeps "
+                                   "dropping out; each outage delays applying finished rounds and starting new ones",
+                                   count, down_sec / 60)
+            ended = self._durable_down_since
             self._durable_down_since, self._durable_down_warned = None, None
-            return
+            return ended
         if self._durable_down_since is None:
             self._durable_down_since = now
         down_sec = (now - self._durable_down_since).total_seconds()
@@ -1371,6 +1993,11 @@ class SessionRoundupLoop:
             self._durable_down_warned = bucket
             logger.warning("session_roundup_durable_down since=%s minutes=%.0f: no PR review round starts or "
                            "advances until durable-runs answers", self._durable_down_since.isoformat(), down_sec / 60)
+
+    def _durable_flaps(self, now: datetime) -> Tuple[int, float]:
+        """Outages that ended in the last DURABLE_FLAP_WINDOW_SEC: how many, and their summed seconds down."""
+        recent = [(s, b) for s, b in self._durable_outages if (now - b).total_seconds() <= DURABLE_FLAP_WINDOW_SEC]
+        return len(recent), sum((b - s).total_seconds() for s, b in recent)
 
     def _overdue_sec(self, roundup_id: str) -> Optional[float]:
         """Seconds past the round's deadline plus grace (negative: not yet). None: id not a bucket."""
@@ -1381,10 +2008,14 @@ class SessionRoundupLoop:
             return None
         return (self._clock() - bucket).total_seconds() - self.run_deadline_sec - OVERDUE_GRACE_SEC
 
-    async def _apply(self, pool, roundup_id: str, text: str, *, model: Optional[str]) -> Dict[str, Any]:
+    async def _apply(self, pool, roundup_id: str, text: str, *, model: Optional[str],
+                     turn_correlation_id: Optional[str] = None) -> Dict[str, Any]:
         self._round_budget.pop(roundup_id, None)
+        # Read, not popped: an apply that raises part-way is applied again next tick with its heads (popped below).
+        heads = self._round_heads.get(roundup_id)
         threads, cands = await self._round(pool, roundup_id)
         if not threads:
+            self._round_heads.pop(roundup_id, None)
             return {"skipped": "round_already_applied", "roundup_id": roundup_id}
         # The prompt's order (the parser trusts headings only in that order), then any thread of the
         # round that has no turn left to show.
@@ -1408,19 +2039,39 @@ class SessionRoundupLoop:
         # The issue's area label, from the PR's diff file list (simple: Hub code -> area:hub, else area:infra).
         areas = {c[0]["thread_id"]: core.post_merge_area(list(c[1]) + list(c[2])) for c in cands
                  if c[0]["thread_id"] in post_merge}
+        diff_ids = {c[0]["thread_id"] for c in cands
+                    if c[0].get("pr_number") and core.turns_have_code_diff(list(c[1]) + list(c[2]))}
+        rounds_used = {c[0]["thread_id"]: int(c[0].get("question_rounds_used") or 0) for c in cands}
         counts = {"asked": 0, "no_questions": 0, "unparsed": 0, "closed": 0, "dropped_question_lines": 0,
                   "pr_comments": 0, "post_merge_issues": 0}
         # Which earlier cut-short round each thread's answer continued from (the recon reads it as resumed).
         resumed = core.carry_pointers(await thread_turns(pool, ordered), ordered, self._clock())
         next_at = core.next_roundup_at(self._clock(), self.interval_sec)
+        # The per-round record on each answer (Orion, #4141 r2 Q7; no migration: turn meta is JSONB). The turn row
+        # already has roundup_id. head_sha: the PR head this round's diff was cut at (None: no PR, or Hub restarted
+        # mid-round and lost it: head_recorded False). run_correlation_id joins gpu_pool_events.turn_correlation_id
+        # for the run's own GPU hold only (holder durable-runs:<roundup id>); no model call of the turn carries it.
+        # turn_correlation_id is the answering turn's own id (durable-runs harness_step_correlation_id, fresh per
+        # attempt): it joins harness_turn_trace.correlation_id (served model, timings) and the turn's model-call
+        # rows in gpu_pool_events (Orion, #4254 r1 Q4). None when durable-runs did not send it.
+        record = {"run_correlation_id": _run_correlation_id(roundup_id), "turn_correlation_id": turn_correlation_id,
+                  "round_threads": [a.thread_id for a in answers], "head_recorded": heads is not None}
         for answer in answers:
             meta: Dict[str, Any] = {"model": model} if model else {}
+            meta.update(record, head_sha=((heads or {}).get(answer.thread_id) or {}).get("head"))
             if resumed.get(answer.thread_id):
                 meta["resumed_from"] = resumed[answer.thread_id]
             if answer.unparsed and (not answer.closing or answer.shared):
                 # A parse accident is not Orion asking: keep the words, send them nowhere, read again. A
                 # reply shared by several threads holds the others' sections (and session text Orion quoted
                 # in them): it is NOT stored on this thread, only on the round's durable run.
+                # An unparsed turn writes no brief. A fence that did not parse keeps a failed row.
+                if answer.thread_id in diff_ids:
+                    if answer.body_change_fence_error:
+                        await self._fail_review_brief(
+                            pool, roundup_id, answer.thread_id, answer.body_change_fence_error)
+                    else:
+                        await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
                 kept = not answer.shared
                 thread, turn, hub, created = await requeue_unparsed(
                     pool, thread_id=answer.thread_id, roundup_id=roundup_id, body=answer.text if kept else None,
@@ -1437,6 +2088,12 @@ class SessionRoundupLoop:
                 continue
             if answer.unparsed:
                 meta["unparsed"] = True
+                if answer.thread_id in diff_ids:
+                    if answer.body_change_fence_error:
+                        await self._fail_review_brief(
+                            pool, roundup_id, answer.thread_id, answer.body_change_fence_error)
+                    else:
+                        await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
             if answer.no_questions:
                 meta["no_questions"] = True
             findings = (answer.thread_id in post_merge and not answer.closing and not answer.no_questions
@@ -1451,8 +2108,30 @@ class SessionRoundupLoop:
                 status = core.STATUS_CLOSED
             else:
                 status = core.STATUS_NO_QUESTIONS if answer.no_questions else core.STATUS_ASKED
+            brief_turn_id = None
+            submit_brief = False
+            # Decision 12: at most one brief per question round (≤3). A closing note is the
+            # answer phase, after those rounds. It does not get a brief.
+            if answer.closing:
+                if answer.thread_id in diff_ids:
+                    if answer.body_change_fence_error:
+                        await self._fail_review_brief(
+                            pool, roundup_id, answer.thread_id, answer.body_change_fence_error)
+                    else:
+                        await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
+            elif self.review_brief_enabled and answer.thread_id in diff_ids and not answer.unparsed:
+                try:
+                    existing_brief = await load_review_brief(pool, roundup_id, answer.thread_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("session_roundup_review_brief_load_failed roundup=%s thread=%s err=%s",
+                                   roundup_id, answer.thread_id, type(exc).__name__)
+                    existing_brief = None
+                if not (existing_brief and existing_brief.get("status") == "written"):
+                    submit_brief = True
+                    brief_turn_id = (existing_brief or {}).get("turn_id") or _new_id()
             thread, turn, created = await store_answer(pool, thread_id=answer.thread_id, roundup_id=roundup_id,
-                                                       body=answer.text, meta=meta, status=status)
+                                                       body=answer.text, meta=meta, status=status,
+                                                       turn_id=brief_turn_id)
             if answer.closing:
                 counts["closed"] += 1
                 counts["dropped_question_lines"] += answer.dropped_question_lines
@@ -1463,6 +2142,12 @@ class SessionRoundupLoop:
                 counts["unparsed" if answer.unparsed else status] += 1
             if created:
                 self._push_turn(thread, turn)
+            if submit_brief:
+                used = rounds_used.get(answer.thread_id, 0)
+                round_index = used if (answer.no_questions or answer.closing) else used + 1
+                await self._submit_review_brief(
+                    pool, roundup_id=roundup_id, thread=thread, answer=answer, turn=turn,
+                    round_index=round_index, turn_correlation_id=turn_correlation_id)
             if findings:
                 if await self._file_findings(pool, by_id[answer.thread_id], turn, answer, area=areas.get(answer.thread_id, "area:infra")):
                     counts["post_merge_issues"] += 1
@@ -1470,6 +2155,7 @@ class SessionRoundupLoop:
             if await self._comment(pool, by_id[answer.thread_id], turn, answer):
                 counts["pr_comments"] += 1
         logger.info("session_roundup_applied roundup=%s %s", roundup_id, counts)
+        self._round_heads.pop(roundup_id, None)
         return {"applied": roundup_id, **counts}
 
     async def _comment(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer) -> bool:
@@ -1477,9 +2163,13 @@ class SessionRoundupLoop:
         if (not self.pr_comments or self._commenter is None or not thread.get("pr_number")
                 or answer.no_questions or answer.unparsed or answer.closing or turn.get("pr_comment_url")):
             return False
+        questions = core.comment_questions(answer.text)
+        if not questions:
+            return False
         try:
             url = await self._commenter.post(
-                int(thread["pr_number"]), core.pr_comment_body(thread_id=thread["thread_id"], questions=answer.text),
+                int(thread["pr_number"]),
+                core.pr_comment_body(thread_id=thread["thread_id"], questions=questions),
                 branch=thread.get("branch"))
             if not url:
                 return False
@@ -1512,8 +2202,13 @@ class SessionRoundupLoop:
 
     async def _fail(self, pool, roundup_id: str, reason: str, *, carry_run_id: Optional[str] = None) -> Dict[str, Any]:
         next_at = core.next_roundup_at(self._clock(), self.interval_sec)
-        strike = not core.is_body_refusal(reason)
-        refusal_text_for = lambda n: core.body_refusal_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
+        strike = not core.is_quiet_retry(reason)
+        if core.is_outage_failure(reason):
+            # durable-runs dropped the run (cancelled, abandoned, hold lost): its outage, not the thread's
+            # (Orion, PR #4268 r3 Q5).
+            refusal_text_for = lambda n: core.outage_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
+        else:
+            refusal_text_for = lambda n: core.body_refusal_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
         if carry_run_id:
             # Out of time, not the thread's fault: no strike (a strike count would end the thread after 3 and leave
             # the message unanswered). The Hub line points the next round at this run; core.recon alerts if the
@@ -1521,6 +2216,7 @@ class SessionRoundupLoop:
             strike = False
             refusal_text_for = lambda n: core.cut_short_text(next_at=next_at, tz_name=self.tz_name)  # noqa: E731
         built = self._round_budget.pop(roundup_id, self.budget_chars)
+        heads = self._round_heads.pop(roundup_id, None) or {}
         if core.is_sizing_refusal(reason) and built > self.budget_chars:
             # Another round's refusal already cut the budget below what this round was built to: no strike,
             # no second cut. The next round is built to the cut budget.
@@ -1541,9 +2237,12 @@ class SessionRoundupLoop:
         failed = await fail_round(
             pool, roundup_id, reason=reason, strike=strike,
             text_for=lambda n: core.failure_text(reason=reason, failures=n, next_at=next_at, tz_name=self.tz_name),
-            refusal_text_for=refusal_text_for, meta_extra={"carry_run_id": carry_run_id} if carry_run_id else None)
+            refusal_text_for=refusal_text_for,
+            # carry_heads: which PR head each thread's cut-short work read, so the next round's carried note says it.
+            meta_extra={"carry_run_id": carry_run_id, "carry_heads": heads} if carry_run_id else None)
         for thread, turn in failed:
             self._push_turn(thread, turn)
+        await self._abandon_review_brief(pool, roundup_id)
         logger.warning("session_roundup_failed roundup=%s reason=%s strike=%s lines=%s carry=%s", roundup_id, reason,
                        strike, len(failed), carry_run_id or "-")
         return {"failed": roundup_id, "why": reason, "strike": strike, "threads": len(failed)}
@@ -1574,10 +2273,18 @@ class SessionRoundupLoop:
 
     def status(self) -> Dict[str, Any]:
         now = self._clock()
+        flaps = self._durable_flaps(now)
         return {"enabled": self.enabled, "interval_sec": self.interval_sec, "pr_comments": self.pr_comments,
                 "prompt_max_chars": self.prompt_max_chars, "budget_chars": self.budget_chars,
                 "max_concurrent": self.max_concurrent,
                 "durable_down_since": self._durable_down_since.isoformat() if self._durable_down_since else None,
+                "durable_last_outage": ({"since": self._durable_outages[-1][0].isoformat(),
+                                         "back": self._durable_outages[-1][1].isoformat()}
+                                        if self._durable_outages else None),
+                "durable_outages": [{"since": s.isoformat(), "back": b.isoformat()} for s, b in self._durable_outages
+                                    if (now - b).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC],
+                "durable_outages_1h": flaps[0],
+                "durable_down_min_1h": round(flaps[1] / 60, 1),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False},
                 "work_minutes": self.work_minutes(), "recon": self.last_recon}

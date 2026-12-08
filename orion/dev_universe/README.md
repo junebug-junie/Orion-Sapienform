@@ -1,0 +1,73 @@
+# Claude universe (sketch)
+
+A 3D map of recent Claude Code sessions, the work they touched, and where that work overlaps.
+Design: `docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`.
+
+## Run it
+
+On athena, from the repo root:
+
+```bash
+PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790 --allow-host athena
+```
+
+Then open `http://100.92.216.81:8790/` from any machine on the tailnet. Use `--host 127.0.0.1` to keep it on the host only.
+
+It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl`, which no container can see.
+
+## What you see
+
+- **Claude Prime**: the gold node in the centre. It does not run yet. Its panel shows repo-wide counts fetched from GitHub (open issues, issues waiting on Juniper, open PRs), labelled as repo state, not Prime's work.
+- **Galaxy**: one session, or a chain of sessions joined by compaction or a fork. The galaxy's distance from Prime grows with how long ago it was last active.
+- **Bodies orbiting a galaxy**: worktrees it worked in (green), PRs it linked (violet), specs it edited (blue), and issues it filed (orange). The issues are its parked findings.
+- **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files. The panel shows how many files they share and the Jaccard value behind the brightness. The panel also says, for the snapshot on screen, whether pairs sharing one file and pairs sharing two or more are more common than chance. Each snapshot computes that by dealing the same files out again at random between sessions 200 times (`overlap_baseline` in `snapshot.py`).
+
+Controls: drag to orbit, scroll to zoom, and W/A/S/D/Q/E to fly (Shift for speed). Click a node to fly to it and open its panel. **Dock** adds the node to the tray. **Copy context for Claude** copies pointers you can paste into any session: transcript paths, PR and issue numbers, spec paths. **Board** flattens the map into a top-down view.
+
+## Opening a live session
+
+Live sessions pulse on the map. The session panel says **Live**, with the session's status (idle or busy).
+
+A session started with plain `claude` on athena now runs inside its own tmux server (`cc-<worktree>-<4 hex>`), so it keeps running after the SSH window closes. Its panel has an **Open this session** button, which opens a browser tab attached to that exact session. You type and it answers. Closing the tab only detaches.
+
+- Setup, once per user: `scripts/install_claude_tmux.sh`. It adds a managed block to `~/.bashrc` and writes `~/.config/orion/claude-tmux.conf`. `--uninstall` removes both. It backs up `.bashrc` first. Run it again after this wrap changes, after a merge, or after the checkout moves. A tmux server already running keeps the conf it loaded at start. Kill that server, or start a new session, to pick up the new conf. athena is on tmux 3.4. The installer refuses tmux older than 3.4. The block records that checkout as `__orion_cc_repo`, so the resume list and the exit brief can import the helper. The inlined shell has no other path back to the repo. If that checkout is gone, the list prints one line, `claude-tmux: session brief helper missing (re-run scripts/install_claude_tmux.sh)`, and falls back to the tmux name. Run the installer again from the checkout you use now.
+- Escape hatch: `CLAUDE_NO_TMUX=1 claude`, or `command claude`. Scripted calls (`-p`, `--version`, subcommands) and shells without a terminal are never wrapped.
+- Reopening from a terminal: `claude-reopen` (or `claude-resume`) lists every Claude session in tmux. The state word is `waiting` (running, no window), `open` (running in another window; joining shares the screen), `brief` (Claude has ended, the brief is on the pane, and the pane is still alive), `ended` (the pane is dead, even when brief flags are still set), or `closed` (ended in the last 3 days). The menu prints `brief` as "ended, brief on screen". The label is the session's `/rename`, or its first prompt. The row also shows the tmux name and folder. A second, indented line shows the last prompt when it differs, and `open PRs: N` when the map snapshot has any pull request still open or still a draft. Picking a `brief`, `waiting`, or `open` session attaches, so you can read the brief and press r. Picking an ended or closed one runs `claude --resume <id>` in its folder. If that resume fails, the saved row stays in the list. An SSH login prints one line with the counts. A brief pane counts with the ended sessions, not as a session that is still running with no window.
+- When Claude exits, its tmux pane stays. **Enter** leaves. **`r`** resumes that session now when a shell is in `claude` or `claude-reopen`: the same `claude --resume <id>` in the saved folder, inside a new tmux wrap. The flag is a small file, `ended/<name>.resume`. The saved row is written back without that flag before Claude starts, and `.briefed` is cleared, so a failed resume stays listable. A browser-only tab has no shell waiting, so **`r`** there only closes the pane and leaves the flag file. The next list drops that flag, plus a leftover `.showing` or `.briefed`, for a closed row (no live tmux socket). The row stays listable in `claude-reopen`. A readable brief is written to `~/.orion/dev-universe/ended/<tmux-name>.brief.txt` even when the session id was not saved. It names the rename, prompts, workstream, handoffs, specs, issues, and PRs. Open and draft PRs get an Orion review line: `no thread` when Hub has no thread, `N/3` plus Hub's status when it does (`1/3 asked`), `post-merge` after a merged review was filed, `unavailable` when Hub does not answer, and `skipped` past the five the brief asks about. The brief also says when the map snapshot was built (`snapshot: <time>`), or `snapshot: missing`, or `snapshot: no row for this session`. The ended pane shows the brief. When the file is longer than the pane, the pane prints `(showing N of M lines)` and the full path; the rest of the text stays in `ended/<tmux-name>.brief.txt`. The first pane death writes Claude's exit status, renames the window to the session name (so the dead-pane fallback path is right for a session started before the window was named), and respawns the brief. A later death does not rewrite that status and does not respawn. `.showing` and `.briefed` are touched before the respawn, so a second death during the respawn keeps the first status and does not respawn again. If the respawn fails, both flag files are removed. Hooks in `scripts/claude_tmux_hook.sh` still save the id, folder, end time and exit status next to it. Plain `claude` returns Claude's own exit status when you leave. Resume does not.
+- Sessions started before this change are live, but they cannot be opened. Their terminal is a window on another machine.
+- Claude Code background sessions (`claude --bg`) are listed but not opened.
+
+**Key.** The terminal is a real shell into a Claude session, so it is locked. Pair a browser once with `/pair?key=<key>`. The key is in `~/.orion/dev-universe/key` (mode 600). Deleting that file rotates the key while the server runs: every browser must pair again, and every open terminal closes within 2 seconds. Two browsers can attach the same session at once, as with two tmux windows; the panel shows "also open in N other window(s)". Whatever any attached browser types lands in the transcript as Juniper's own turn, so every attach and detach is appended to `~/.orion/dev-universe/attach.jsonl` (mode 600) and printed: time, tmux session, browser (User-Agent), address, Origin, how many other browsers were attached, and why it detached (`browser_closed`, `key_rotated`, `session_ended`). Never mount this folder into a container: it holds the key. Every request must carry an allowed Host header. The terminal websocket also needs the exact Origin (scheme, host and port) and a 10-minute token that only the `/term` page carries. Only `cc-*` tmux servers can be attached, and their tmux prefix key is off, so a browser cannot open a plain shell through tmux. Third-party scripts are vendored in `static/vendor/`; nothing loads from a CDN.
+
+Live state comes from `claude agents --json`, joined to tmux panes by process id (`live.py`). The `brief` word is for the terminal list. The map's `live.json` keys off those `claude agents` process ids, so after Claude exits the map does not show Open for that session: the brief pane is not a Claude agent.
+
+## Data and privacy
+
+The page is read-only. The only writes are `~/.orion/dev-universe/snapshot.json`, a parse cache, and the attach log. None is committed.
+
+Anyone who can reach the server can read `/snapshot.json` and `/live.json`. No pairing is needed for those two; pairing guards only the terminal. Today that means every device on the tailnet, and every one of them is under Juniper's own login (checked 2026-12-02: 10 nodes, one login), plus Orion, which reads it on purpose. If a device that belongs to anyone else joins the tailnet, these two routes must move behind pairing first (#4199). The server enforces this at start: before it binds a non-loopback address it reads `tailscale status --json` and refuses to start when any peer belongs to another login, is shared in, or the list cannot be read. `--allow-foreign-peers` overrides. It checks once, at start; a device that joins later is caught at the next restart.
+
+`cost_estimate_usd` is Claude Code's own list-price estimate. It is not a bill, and it has not been checked against real billing. A resumed, forked or compacted session starts from its parent's running total, so summing it across sessions counts the parent again: on 2026-12-02 at least $475.67 of a $4,723.90 sum was such double counting, in 5 sessions. Never sum it. The map says "includes the session it continues" on those sessions.
+
+Per session, the snapshot holds:
+
+- the first and last prompt Juniper typed, cut to 200 characters (text Claude Code injects, such as usage-limit notes, is filtered out);
+- the folder it ran in (`cwd`), its git branch, its model, and the path of its transcript on athena;
+- `cost_estimate_usd`: Claude Code's own list-price estimate for the session's tokens (`totalCostUSD`). It is not a bill and has not been checked against real billing. The map shows it as "est. $N (not a bill)";
+- the files it edited, and the PR and issue numbers it touched.
+
+It holds no tool output and no assistant text. Repo-wide counts (open issues, issues waiting on Juniper, open PRs) sit in `repo`, with the time they were fetched from GitHub. They are not Claude Prime's work; `prime` holds only Prime's status.
+
+The transcript format is Claude Code's internal format, not a published contract. The parser counts lines it cannot read and shows that count in the page header.
+
+## Checks
+
+```bash
+PYTHONPATH=. python -m pytest -q orion/dev_universe/tests
+node --test orion/dev_universe/static/universe-core.test.js
+PYTHONPATH=. python orion/dev_universe/evals/run_snapshot_eval.py            # live, host only
+PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
+  node orion/dev_universe/evals/universe_browser_smoke.cjs http://127.0.0.1:8790 /tmp   # needs serve.py running
+node orion/dev_universe/evals/terminal_browser_smoke.cjs http://<host>:8790 "$(cat ~/.orion/dev-universe/key)" <live-session-id> /tmp   # a live cc-* session
+PYTHONPATH=. python orion/dev_universe/evals/terminal_loopback_smoke.py   # own server + throwaway tmux on loopback: attach, input, key rotation, attach log
+```

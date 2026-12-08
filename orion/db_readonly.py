@@ -23,8 +23,35 @@ credentials and mutating real data.
 from __future__ import annotations
 
 import logging
+import os
 
 logger = logging.getLogger("orion.db_readonly")
+
+READONLY_DSN_ENV = "ORION_READONLY_PG_DSN"
+
+
+def _root_env_value(key: str) -> str:
+    """``key`` from the repo-root ``.env`` (gitignored; registered in the root ``.env_example``),
+    for host scripts run without the variable exported. Empty when absent."""
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / ".env"
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith(f"{key}="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
+def readonly_dsn() -> str | None:
+    """A DSN for the ``orion_readonly`` role, or None. Read from ``ORION_READONLY_PG_DSN`` in the
+    environment, else from the repo-root ``.env`` (key registered in the root ``.env_example``).
+    A ``CHANGE_ME`` placeholder counts as unset. Callers that must not run as the superuser
+    refuse on None instead of falling back to ``postgres:postgres`` (Orion, PR #4319 Q10)."""
+    value = (os.environ.get(READONLY_DSN_ENV) or "").strip() or _root_env_value(READONLY_DSN_ENV)
+    return value if value and "CHANGE_ME" not in value else None
 
 
 def open_readonly_connection(

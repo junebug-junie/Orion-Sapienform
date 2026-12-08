@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
+from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
@@ -75,6 +76,12 @@ class SourceQuery:
     # that column is missing the query reads it as NULL (a KL row to every reader), so a database without the
     # migration costs only the field, never the whole chronicle window (Orion's review of #4086, question 8).
     surprise_kind_from: str | None = None
+    # (table, column) that may be absent. While missing, the SELECT reads it as NULL so one
+    # late column cannot fail the chronicle window. Same idea as surprise_kind_from.
+    optional_column: tuple[str, str] | None = None
+    # More columns that may be absent. Each missing name is read as NULL. A quoted
+    # copy of the name (a json key) is left alone.
+    optional_columns: tuple[tuple[str, str], ...] = ()
 
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
@@ -94,9 +101,10 @@ WHERE o.completed_at >= %(lo)s AND o.completed_at < %(hi)s
 """, slack=timedelta(days=1)),
     SourceQuery("visual_run", """
 SELECT c.chain_id, c.created_at, c.theme_key, c.terminal_reason, a.started_at AS attempt_started_at,
-  a.result_json->'detail'->>'state' AS thermal_state
+  a.result_json->'detail'->>'state' AS thermal_state,
+  a.stage_json->>'act_correlation_id' AS act_correlation_id
 FROM reverie_visual_chain c LEFT JOIN LATERAL (
-  SELECT started_at, result_json FROM reverie_visual_attempt a
+  SELECT started_at, result_json, stage_json FROM reverie_visual_attempt a
   WHERE a.result_json->>'chain_id' = c.chain_id ORDER BY started_at DESC LIMIT 1) a ON true
 WHERE c.created_at >= %(lo)s AND c.created_at < %(hi)s
 """, slack=timedelta(days=1)),
@@ -108,12 +116,17 @@ FROM reverie_visual_attempt
 WHERE started_at >= %(lo)s AND started_at < %(hi)s
   AND outcome IS NOT NULL AND outcome <> 'produced' AND outcome <> ALL(%(in_flight)s)
 """),
+    # A call made inside a hold is not a gpu_wait: it waits only for its own run's previous call, and
+    # since #4217 it reads 'background' like its run (Orion's review of #4265, round 2: without this,
+    # 7 days to 12-02 would have added 731 waits to 1,307, all the run waiting for itself). The
+    # predicate reads the call's own admitted event (orion/gpu_pool/priority_ceiling.py).
     SourceQuery("gpu_wait", """
 SELECT event_id, generated_at, event, holder, priority, work_class, waited_ms, turn_correlation_id
 FROM gpu_pool_events
 WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
   AND priority = 'background' AND holder NOT LIKE 'http:%%'
   AND (event = 'unavailable' OR (event = 'granted' AND waited_ms >= 500))
+  AND """ + not_a_hold_child_sql() + """
 """),
     SourceQuery("dream_cycle", """
 SELECT cycle_id, trigger, status, started_at, ended_at, pressure, replay_count, hypothesis_count,
@@ -181,9 +194,20 @@ WHERE created_at >= %(lo)s AND created_at < %(hi)s
   AND jsonb_typeof(entities::jsonb) = 'array' AND jsonb_array_length(entities::jsonb) > 0
 """),
     # Read by write time (idx_episode_memory_created): available at created_at, so no slack.
+    # Dream-channel rows share the dream.cycle run act (object_ref durable_run:<run_id>), same join as
+    # dream_day (issue #4514). Chat distill is upkeep with no grammar act — act_correlation_id stays NULL.
     SourceQuery("memory_episode", """
-SELECT memory_id::text AS memory_id, episode_id, purpose, occurred_at, created_at
-FROM episode_memory WHERE created_at >= %(lo)s AND created_at < %(hi)s AND occurred_at IS NOT NULL
+SELECT m.memory_id::text AS memory_id, m.episode_id, m.purpose, m.occurred_at, m.created_at,
+  a.act_correlation_id
+FROM episode_memory m
+LEFT JOIN LATERAL (
+  SELECT correlation_id AS act_correlation_id FROM grammar_acts
+  WHERE m.channel = 'dream' AND m.run_id IS NOT NULL
+    AND actor = 'dream.cycle' AND object_ref = 'durable_run:' || m.run_id
+  ORDER BY created_at ASC NULLS LAST, act_id ASC
+  LIMIT 1
+) a ON true
+WHERE m.created_at >= %(lo)s AND m.created_at < %(hi)s AND m.occurred_at IS NOT NULL
 """),
     # Seam S1. The label column is selected only where identity was confirmed; the adapter
     # enforces the same rule again.
@@ -331,9 +355,18 @@ WHERE claim_kind = 'experimental_effect' AND details->>'estimator' = 'family_c_p
 """, optional_table="prediction_effect_estimate"),
     # One night's day dream (day-dream spec Patch 2): one dream_day row a Denver day, available at created_at.
     SourceQuery("dream_day", """
-SELECT day, run_id, produced, note, memories_written, memory_ids, kept, dropped, new, items_dropped, refs_dropped,
-  day_text, created_at
-FROM dream_day WHERE created_at >= %(lo)s AND created_at < %(hi)s
+SELECT d.day, d.run_id, d.produced, d.note, d.memories_written, d.memory_ids, d.kept, d.dropped, d.new,
+  d.items_dropped, d.refs_dropped, d.day_text, d.created_at,
+  a.act_correlation_id
+FROM dream_day d
+LEFT JOIN LATERAL (
+  -- One act per run_id: retries/backfills can share object_ref; first open wins (deterministic).
+  SELECT correlation_id AS act_correlation_id FROM grammar_acts
+  WHERE actor = 'dream.cycle' AND object_ref = 'durable_run:' || d.run_id
+  ORDER BY created_at ASC NULLS LAST, act_id ASC
+  LIMIT 1
+) a ON true
+WHERE d.created_at >= %(lo)s AND d.created_at < %(hi)s
 """, optional_table="dream_day"),
     # A Prime thought: a closed prime/infer act, available at closed_at. Most close in seconds; one
     # closed 2.3 days late (live, to 11-15), so opened_at is widened by three days.
@@ -393,6 +426,55 @@ SELECT episode_id, field_target_id, first_artifact_id, first_ts, last_ts, verdic
   failure_discount_after, verdict_detail_json, verdict_rule
 FROM field_goal_episode WHERE verdict_at >= %(lo)s AND verdict_at < %(hi)s
 """, optional_table="field_goal_episode"),
+    # Swing B slice 2: one closed project step, available at closed_at (written once, never moved, so the
+    # window is exact). optional_table: manual_migration_orion_project_v2.sql may not be applied yet; a missing
+    # table skips this kind and must not fail the chronicle window.
+    # workdir: manual_migration_orion_project_v3.sql (REQUIRED-BY includes orion-durable-runs, so a
+    # deploy of this service applies v3). optional_column still reads workdir as NULL when the
+    # column is missing, so a database with the step table and without v3 does not fail the window.
+    # v4 is the correlation unique index (REQUIRED-BY orion-hub). This SELECT does not use it.
+    # project_title / project_why: the experience label names the project, not only the commit hash.
+    # orion_project is the v1 table. If it is missing, skip this kind rather than fail the window.
+    SourceQuery("project_step", """
+SELECT s.step_id, s.project_id, s.correlation_id, s.produced, s.artifact, s.note, s.closed_at, s.workdir,
+  p.title AS project_title, p.why AS project_why
+FROM orion_project_step s
+LEFT JOIN orion_project p ON p.project_id = s.project_id
+WHERE s.closed_at >= %(lo)s AND s.closed_at < %(hi)s
+""", optional_table="orion_project_step", also_requires=("orion_project",),
+                optional_column=("orion_project_step", "workdir")),
+    # Layer A1 close (#4503): one experience per daily measure window. Available at window_end
+    # (written once per Denver day, replaced on a same-day recompute, so the id is stable).
+    # optional_table: the measure table is created by manual_migration_rhythm_clock_measure_v1.sql.
+    # A database without it skips this kind and must not fail the chronicle window.
+    SourceQuery("rhythm_measure", """
+SELECT window_end,
+  count(*)::int AS clock_count,
+  count(*) FILTER (WHERE skip_reason IS NULL)::int AS measured_count,
+  count(*) FILTER (WHERE burst AND skip_reason IS NULL)::int AS burst_count,
+  count(*) FILTER (WHERE skip_reason IS NOT NULL)::int AS skipped_count,
+  max(load_holds_ge_10m) AS load_holds_ge_10m,
+  json_agg(json_build_object(
+    'id', clock_id,
+    'rate_period_sec', rate_period_sec,
+    'median_tick_gap_sec', median_tick_gap_sec,
+    'spread', spread,
+    'last_event_phase', last_event_phase,
+    'burst', burst,
+    'skip_reason', skip_reason,
+    'source_first_tick_at', source_first_tick_at,
+    'source_coverage_sec', source_coverage_sec,
+    'phase_carried_from', phase_carried_from
+  ) ORDER BY clock_id) AS clocks
+FROM rhythm_clock_measure
+WHERE window_end >= %(lo)s AND window_end < %(hi)s
+GROUP BY window_end
+HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
+""", optional_table="rhythm_clock_measure", optional_columns=(
+        ("rhythm_clock_measure", "source_first_tick_at"),
+        ("rhythm_clock_measure", "source_coverage_sec"),
+        ("rhythm_clock_measure", "phase_carried_from"),
+    )),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"
@@ -406,6 +488,18 @@ _SURPRISE_KIND_COL = re.compile(r"(?<![\w.])(?:a\.)?surprise_kind\b")
 def without_surprise_kind(sql: str) -> str:
     """The query with its surprise_kind column read as NULL (the table has no such column yet)."""
     return _SURPRISE_KIND_COL.sub("NULL::text AS surprise_kind", sql)
+
+
+def without_optional_column(sql: str, column: str) -> str:
+    """Read ``column`` (or ``alias.column``) as NULL. The table does not have it yet."""
+    pat = re.compile(rf"(?<![\w])(?:[A-Za-z_][\w]*\.)?{re.escape(column)}\b")
+    return pat.sub(f"NULL::text AS {column}", sql)
+
+
+def blank_unquoted_column(sql: str, column: str) -> str:
+    """Replace an unquoted ``column`` token with NULL. A quoted json key stays."""
+    pat = re.compile(rf"(?<!['\w.])(?:[A-Za-z_][\w]*\.)?{re.escape(column)}\b")
+    return pat.sub("NULL", sql)
 
 # One visit (sources.py "one visit", rule 1): the handoff loop's own same-passage links for these
 # stories (the statuses the Hub story card shows as "came from the door camera ..."). ``ambiguous``
@@ -484,6 +578,8 @@ class SourceReader:
         self._exclude = frozenset(exclude_kinds)
         self._has_surprise_kind: set[str] = set()  # tables seen WITH the column (a present column stays present)
         self._warned_surprise_kind: set[str] = set()
+        self._has_optional_column: set[tuple[str, str]] = set()
+        self._warned_optional_column: set[tuple[str, str]] = set()
 
     async def _surprise_kind_sql(self, conn: Any, q: SourceQuery) -> str:
         table = q.surprise_kind_from
@@ -499,6 +595,36 @@ class SourceReader:
                            "(apply services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql)",
                            table, q.kind)
         return without_surprise_kind(q.sql)
+
+    async def _column_present(self, conn: Any, spec: tuple[str, str]) -> bool:
+        if spec in self._has_optional_column:
+            return True
+        table, column = spec
+        present = await _fetch(conn, COLUMN_EXISTS_SQL, {"t": table, "c": column})
+        if present and present[0]["present"]:
+            self._has_optional_column.add(spec)
+            return True
+        return False
+
+    async def _optional_column_sql(self, conn: Any, q: SourceQuery, sql: str) -> str:
+        specs: list[tuple[str, str]] = []
+        if q.optional_column is not None:
+            specs.append(q.optional_column)
+        specs.extend(q.optional_columns)
+        for spec in specs:
+            if await self._column_present(conn, spec):
+                continue
+            table, column = spec
+            if spec not in self._warned_optional_column:
+                self._warned_optional_column.add(spec)
+                logger.warning(
+                    "temporal_self_source_column_missing table=%s column=%s kind=%s: read as NULL",
+                    table, column, q.kind)
+            if spec == q.optional_column:
+                sql = without_optional_column(sql, column)
+            else:
+                sql = blank_unquoted_column(sql, column)
+        return sql
 
     async def read(
         self, lo: datetime, hi: datetime, *, ticks: bool = True, kinds: Optional[Iterable[str]] = None,
@@ -521,7 +647,9 @@ class SourceReader:
                     if needed and not await _tables_present(conn, needed):
                         continue
                     qlo = lo - q.slack
-                    rows = await _fetch(conn, await self._surprise_kind_sql(conn, q), {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
+                    sql = await self._surprise_kind_sql(conn, q)
+                    sql = await self._optional_column_sql(conn, q, sql)
+                    rows = await _fetch(conn, sql, {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
                                                       "lo_key": _text_key(qlo - timedelta(days=1)),
                                                       "room_streams": sorted(ROOM_STREAMS),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})

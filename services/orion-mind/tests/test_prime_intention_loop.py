@@ -293,6 +293,56 @@ def test_a_concern_taken_on_frees_the_turn_concern_slot_for_the_next_promise():
     assert turn.opened_concern_id is not None and turn.thread_refused is None
 
 
+def test_a_project_step_closes_produced_from_the_step_log_without_a_chat_ping():
+    """Hub's already_delivered for notes_only is the step row. produced follows step_produced, not a chat ping."""
+    delivered = {"status": "already_delivered", "stored": True, "pinged": False, "step_produced": True,
+                 "detail": "project step closed produced=1 artifact=abc; no chat ping"}
+    rt = rt_with(take_on(), run={"status": "completed"}, deliver=delivered)
+    opened = T0 - timedelta(hours=2)
+    rt.state = PrimeStateV1(concerns=[PrimeConcernV1(
+        concern_id=CID, text="Ridge map: the next ridge is unmapped",
+        event_ref="project:proj_aaaaaaaaaaaa", opened_at=opened, last_evidence_at=opened)],
+        pending_changes=["a project is waiting"])
+    orig = rt.post_json
+
+    def post_json(url, body):
+        data = orig(url, body)
+        if url == ORDER and data.get("status") == "submitted":
+            data = {**data, "source": "project_step", "route": "notes_only", "route_target": None}
+        return data
+
+    rt.post_json = post_json
+    asyncio.run(rt.tick())
+    at(rt, 2)
+    assert rt.deliveries[-1].route == "notes_only" and rt.deliveries[-1].route_target is None
+    assert rt.intentions.done[-1].outcome == "carried" and rt.intentions.done[-1].pinged is False
+    assert "no chat ping" in rt.intentions.done[-1].note
+    assert make_acts(rt.bus)[-1][1]["outcome"]["value"] == 1.0
+    assert rt.state.concerns[0].graded == "settled"
+
+    quiet = {**delivered, "step_produced": False,
+             "detail": "project step closed produced=0 (no lasting trace); no chat ping"}
+    rt = rt_with(take_on(), run={"status": "completed"}, deliver=quiet)
+    rt.state = PrimeStateV1(concerns=[PrimeConcernV1(
+        concern_id=CID, text="Ridge map: the next ridge is unmapped",
+        event_ref="project:proj_aaaaaaaaaaaa", opened_at=opened, last_evidence_at=opened)],
+        pending_changes=["a project is waiting"])
+    orig = rt.post_json
+
+    def post_json_quiet(url, body):
+        data = orig(url, body)
+        if url == ORDER and data.get("status") == "submitted":
+            data = {**data, "source": "project_step", "route": "notes_only", "route_target": None}
+        return data
+
+    rt.post_json = post_json_quiet
+    asyncio.run(rt.tick())
+    at(rt, 2)
+    assert rt.intentions.done[-1].outcome == "carried" and rt.intentions.done[-1].pinged is False
+    assert make_acts(rt.bus)[-1][1]["outcome"]["value"] == 0.0
+    assert rt.state.concerns[0].graded is None
+
+
 def test_a_run_that_cannot_be_read_for_long_closes_not_carried():
     rt = rt_with(take_on())        # no RUN page: every read is a 404
     asyncio.run(rt.tick())

@@ -168,13 +168,6 @@
             role="button"
           >Field Channels</a>
           <a
-            id="moodArcStatusTabButton"
-            href="#mood-arc-status"
-            data-hash-target="#mood-arc-status"
-            class="px-3 py-1.5 text-xs font-semibold rounded-full bg-gray-800 text-gray-200 border border-gray-700 hover:bg-gray-700"
-            role="button"
-          >Mood Arc Status</a>
-          <a
             id="orionEnergyTabButton"
             href="#orion-energy"
             data-hash-target="#orion-energy"
@@ -247,6 +240,13 @@
             class="px-3 py-1.5 text-xs font-semibold rounded-full bg-gray-800 text-gray-200 border border-gray-700 hover:bg-gray-700"
             role="button"
           >GPU pool</a>
+          <a
+            id="hostReachTabButton"
+            href="#host-reach"
+            data-hash-target="#host-reach"
+            class="px-3 py-1.5 text-xs font-semibold rounded-full bg-gray-800 text-gray-200 border border-gray-700 hover:bg-gray-700"
+            role="button"
+          >Host reach</a>
           <a
             id="temporalSelfTabButton"
             href="#temporal-self"
@@ -1374,6 +1374,24 @@
         </div>
         <div class="rounded-xl border border-gray-800 bg-gray-950/40 overflow-hidden flex-1 min-h-[40rem]">
           <iframe id="gpuPoolPanelFrame" src="/gpu-pool" class="w-full h-full border-0 min-h-[48rem]" loading="lazy" title="GPU pool"></iframe>
+        </div>
+      </section>
+
+      <section id="host-reach" data-panel="host-reach" class="hidden w-full bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col gap-4 min-h-[56rem]">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <h2 class="text-xl font-bold text-white">Host reach</h2>
+            <p class="text-xs text-gray-400 max-w-xl">
+              Hourly census of running containers that can reach the host, compared to the decided registry. Red on drift, a failed census, or a run older than two hours.
+            </p>
+          </div>
+          <div class="flex items-center gap-2 flex-shrink-0">
+            <button id="hostReachPanelRefresh" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700" type="button">Refresh</button>
+            <a id="hostReachPanelStandaloneLink" href="/host-reach" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Open standalone</a>
+          </div>
+        </div>
+        <div class="rounded-xl border border-gray-800 bg-gray-950/40 overflow-hidden flex-1 min-h-[40rem]">
+          <iframe id="hostReachPanelFrame" src="/host-reach" class="w-full h-full border-0 min-h-[48rem]" loading="lazy" title="Host reach"></iframe>
         </div>
       </section>
 
@@ -3070,24 +3088,6 @@
             class="w-full h-full border-0 min-h-[52rem]"
             loading="lazy"
             title="Body Economy"
-          ></iframe>
-        </div>
-      </section>
-
-      <section id="mood-arc-status" data-panel="mood-arc-status" class="hidden w-full bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col gap-4 min-h-[56rem]">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h2 class="text-xl font-bold text-white">Mood Arc Status</h2>
-            <p class="text-xs text-gray-400 mt-0.5">Which mood-arc encoder is live on the field-anomaly consumer, live-enrichment coverage, and phi-v2's current (unbuilt) state.</p>
-          </div>
-        </div>
-        <div class="rounded-xl border border-gray-800 bg-gray-950/40 overflow-hidden flex-1 min-h-[40rem]">
-          <iframe
-            id="moodArcStatusFrame"
-            src="/static/mood-arc-status.html?v={{HUB_UI_ASSET_VERSION}}"
-            class="w-full h-full border-0 min-h-[40rem]"
-            loading="lazy"
-            title="Mood Arc Status"
           ></iframe>
         </div>
       </section>
@@ -4960,6 +4960,7 @@
   <script src="/static/js/self_observability.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub_surface_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/gpu_pool_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/host_reach_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/temporal_self_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/retro-tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/personality_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

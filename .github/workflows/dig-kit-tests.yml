@@ -3,6 +3,8 @@ name: dig-kit-tests
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/dig/**"
       - "orion/refs.py"
       - "orion/self_inventory.py"
@@ -38,6 +40,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/dig/**"
       - "orion/refs.py"
       - "orion/self_inventory.py"

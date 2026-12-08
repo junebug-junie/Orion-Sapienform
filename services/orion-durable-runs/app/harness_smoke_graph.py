@@ -161,6 +161,24 @@ def intention_carry_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Slim facts Hub needs to close a project_step without the carry prompt (GET /runs ``carry``).
+_CARRY_VIEW_KEYS = (
+    "source", "route", "workdir", "quote_ref", "head_before", "head_before_ok", "concern_id",
+)
+
+
+def intention_carry_view(brief: Any) -> dict[str, Any]:
+    """The carry brief fields Hub's notes_only close reads. The prompt stays off this view."""
+    if not isinstance(brief, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key in _CARRY_VIEW_KEYS:
+        value = brief.get(key)
+        if value not in (None, ""):
+            out[key] = value
+    return out
+
+
 def session_roundup_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     """session_roundup.orion_turn's finish detail. Hub reads the full text from ``GET /runs/{run_id}``."""
     out = _finish_detail(state, line="session_roundup", step_key=SESSION_ROUNDUP_STEP_KEY)
@@ -185,7 +203,8 @@ def _intention_step(brief: IntentionCarryBriefV1) -> dict[str, Any]:
     # guard). require_lookup=False: a promise may be kept by writing alone. The prompt already starts with
     # prime_concern:<id> (Hub builds it), so the hand-back settles the concern when the turn completes.
     return {"prompt": brief.prompt, "source_tag": f"{INTENTION_CARRY_TAG}:{brief.concern_id}",
-            "session_id": INTENTION_SESSION_ID, "retrieval_query": brief.retrieval_query, "require_lookup": False}
+            "session_id": INTENTION_SESSION_ID, "retrieval_query": brief.retrieval_query, "require_lookup": False,
+            "workdir": brief.workdir}
 
 
 def _session_roundup_step(brief: SessionRoundupBriefV1) -> dict[str, Any]:
@@ -234,7 +253,7 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
                                     carry_drafts: bool = False):
     """One admitted run, one harness turn: the graph harness.echo_smoke and consult.orion_turn share.
     ``step_args(brief)`` gives the turn's prompt, source_tag, session_id and optional
-    retrieval_query / require_lookup. ``retry_cut_short``: see the module docstring.
+    retrieval_query / require_lookup / workdir. ``retry_cut_short``: see the module docstring.
     ``in_flight_resends`` > 0: the step is duplicate-safe, so a turn whose listener vanished mid-reply is
     re-sent that many times per run without spending an attempt (``admitted_graph.listener_wait``).
     ``carry_prompt(carried, prompt)``: how a retry's prompt carries the earlier attempts' findings.

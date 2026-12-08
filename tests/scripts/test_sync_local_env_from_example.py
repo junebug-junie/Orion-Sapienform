@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import shutil
 import stat
@@ -860,3 +861,300 @@ def test_ok_line_names_host_and_env_root_and_a_scratch_root_does_not_certify(tmp
     assert " host=" in line and line.endswith(f"env_root={scratch.resolve()}")
     assert sync_mod.check_log_has_ok(head, log, env_root=scratch)
     assert not sync_mod.check_log_has_ok(head, log, env_root=work)   # the gate asks for the primary checkout
+
+
+# --- issue #4361: an unmerged removal must not leave the live .env short of main -------------
+
+MAIN_LIST = 'ZZ_CHANNELS=["a","gone","b"]\nZZ_ROUTES={"a":"A","gone":"G"}\n'
+
+
+def _removal_branch(tmp_path: Path, template: str) -> tuple[Path, Path]:
+    """main lists MAIN_LIST; feat/x commits `template`."""
+    up, work = _repo(tmp_path, {"svc": MAIN_LIST})
+    (work / "services" / "svc" / ".env_example").write_text(template, encoding="utf-8")
+    _g(work, "commit", "-qam", "change")
+    return up, work
+
+
+def _parity_blocks(up: Path, live: Path) -> list[str]:
+    import check_env_template_parity as parity
+
+    d = live / "services" / "svc"
+    (d / ".env_example").write_text((up / "services" / "svc" / ".env_example").read_text(), encoding="utf-8")
+    return parity.check_service(d)[0]
+
+
+def test_unmerged_removal_keeps_entries_main_lists(tmp_path, monkeypatch, capsys):
+    up, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS,ZZ_ROUTES", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == MAIN_LIST   # nothing to add, so not even reordered
+    assert "Held until merge" in out and "--force-keys ZZ_ROUTES --allow-untouched svc" in out
+    assert _parity_blocks(up, live) == []
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    assert "Held until merge" in out
+
+
+def test_add_and_remove_writes_the_addition_and_holds_the_removal(tmp_path, monkeypatch, capsys):
+    up, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b","new"]\nZZ_ROUTES={"a":"A2"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1, out   # the addition and the changed value are still required
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS,ZZ_ROUTES", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == 'ZZ_CHANNELS=["a","b","new","gone"]\nZZ_ROUTES={"a":"A2","gone":"G"}\n'
+    assert _parity_blocks(up, live) == []
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+
+
+def test_after_merge_the_printed_command_removes_the_entry(tmp_path, monkeypatch, capsys):
+    after = 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n'
+    _, work = _repo(tmp_path, {"svc": after})   # main already holds the removal
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path,
+                     "--force-keys", "ZZ_CHANNELS,ZZ_ROUTES", "--allow-untouched", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == after
+    assert "Held until merge" not in out
+
+
+def test_host_only_entry_is_not_held() -> None:
+    assert sync_mod.hold_main_entries('["a"]', '["a","host-only"]', '["a"]') == ('["a"]', [])
+
+
+def test_held_value_keeps_shell_quotes() -> None:
+    value, held = sync_mod.hold_main_entries("'[\"new\"]'", "'[\"gone\"]'", "'[\"gone\"]'")
+    assert (value, held) == ("'[\"new\",\"gone\"]'", ["gone"])
+
+
+@pytest.mark.parametrize("live_text", ["ZZ_OTHER=1\n", "ZZ_CHANNELS=\n", "ZZ_CHANNELS=[broken\n"])
+def test_missing_or_unreadable_live_value_is_not_written_short(tmp_path, monkeypatch, capsys, live_text):
+    _, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": live_text})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path,
+                     "--force-keys", "ZZ_CHANNELS,ZZ_ROUTES", "svc")
+    assert code == 0, out
+    values = sync_mod.parse_kv(_env(live, "svc"))
+    assert values["ZZ_CHANNELS"] == '["a","b","gone"]'
+    assert values["ZZ_ROUTES"] == '{"a":"A","gone":"G"}'
+
+
+def test_plain_sync_adding_a_missing_key_holds_main_entries(tmp_path, monkeypatch, capsys):
+    _, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": "ZZ_OTHER=1\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 0, out
+    assert sync_mod.parse_kv(_env(live, "svc"))["ZZ_CHANNELS"] == '["a","b","gone"]'
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "--all-keys", "svc")
+    assert code == 0, out
+
+
+def test_entry_main_added_after_the_clone_is_seen_before_planning(tmp_path, monkeypatch, capsys):
+    up, work = _repo(tmp_path, {"svc": 'ZZ_CHANNELS=["a"]\n'})
+    (up / "services" / "svc" / ".env_example").write_text('ZZ_CHANNELS=["a","late"]\n', encoding="utf-8")
+    _g(up, "commit", "-qam", "main adds an entry")
+    live = _live(tmp_path, {"svc": 'ZZ_CHANNELS=["late"]\n'})
+    monkeypatch.setenv("ORION_ALLOW_STALE_ENV_OVERWRITE", "1")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path,
+                     "--force-keys", "ZZ_CHANNELS", "--allow-untouched", "svc")
+    assert code == 0, out
+    assert sync_mod.parse_kv(_env(live, "svc"))["ZZ_CHANNELS"] == '["a","late"]'
+
+
+def test_unreadable_main_template_refuses_a_structured_overwrite(tmp_path, monkeypatch, capsys):
+    _, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+
+    def broken(*_a):
+        raise sync_mod.EnvCheckError("git show origin/main failed")
+
+    monkeypatch.setattr(sync_mod, "main_template", broken)
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS", "svc")
+    assert code == 1, out
+    assert "could not be read" in out
+    assert _env(live, "svc").read_text() == MAIN_LIST
+
+
+# --- Orion's review of PR #4365 ----------------------------------------------
+
+
+def test_gate_blocks_a_live_value_that_lost_its_shape(tmp_path) -> None:
+    for broken in ('ZZ_CHANNELS=a,b\nZZ_ROUTES={"a":"A","gone":"G"}\n', 'ZZ_CHANNELS=[broken\n'):
+        up, _ = _repo(tmp_path / str(len(broken)), {"svc": MAIN_LIST})
+        live = _live(tmp_path / str(len(broken)), {"svc": broken})
+        assert any("ZZ_CHANNELS is not a JSON list" in b for b in _parity_blocks(up, live))
+
+
+def test_shape_change_is_held_until_merge(tmp_path, monkeypatch, capsys):
+    up, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=a,b\nZZ_ROUTES={"a":"A","gone":"G"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == MAIN_LIST
+    assert sync_mod.SHAPE_HELD in out
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+
+
+def test_host_only_entry_survives_while_an_entry_is_held() -> None:
+    assert sync_mod.hold_main_entries('["a"]', '["a","gone","host"]', '["a","gone"]') == (
+        '["a","gone","host"]', ["gone"])
+    live = '{"a":"A","gone":"mine","host":"H"}'
+    assert sync_mod.hold_main_entries('{"a":"A"}', live, '{"a":"A","gone":"G"}') == (live, ["gone"])
+
+
+def test_shape_hold_never_reverts_an_applied_value_or_leaves_it_short() -> None:
+    h = sync_mod.hold_main_entries
+    assert h('{"a":"A"}', '{"a":"A"}', '["a"]') == ('{"a":"A"}', [])
+    assert h("a,b", "a,b", '["a","b"]') == ("a,b", [])
+    assert h('{"a":"A"}', '["a"]', '["a","b"]') == ('["a","b"]', [sync_mod.SHAPE_HELD])
+
+
+# --- issue #3979: JSON route-map entry drift must be named, not silent -------------
+
+_ROUTE_KIND = "memory.field_goals.proposed.v1"
+_ROUTE_EXAMPLE = (
+    f'SQL_WRITER_ROUTE_MAP_JSON={{"{_ROUTE_KIND}":"FieldGoalEpisodeSQL","other.kind.v1":"OtherSQL"}}\n'
+)
+_ROUTE_STALE = (
+    f'SQL_WRITER_ROUTE_MAP_JSON='
+    f'{{"{_ROUTE_KIND}":"FieldGoalProvenanceLogSQL","other.kind.v1":"OtherSQL","host.only.v1":"HostSQL"}}\n'
+)
+
+
+def test_sql_writer_route_map_json_is_in_default_sync_contract() -> None:
+    """Default sync must compare the route map; otherwise a stale kind is invisible."""
+    assert should_sync_key("SQL_WRITER_ROUTE_MAP_JSON", all_keys=False) is True
+    assert "SQL_WRITER_ROUTE_MAP_JSON" in sync_mod.SYNC_EXACT
+
+
+def test_json_object_entry_diffs_names_mismatched_kinds() -> None:
+    diffs = sync_mod.json_object_entry_diffs(
+        '{"memory.field_goals.proposed.v1":"FieldGoalEpisodeSQL","other.kind.v1":"OtherSQL"}',
+        '{"memory.field_goals.proposed.v1":"FieldGoalProvenanceLogSQL","other.kind.v1":"OtherSQL","host.only.v1":"HostSQL"}',
+    )
+    assert diffs == [
+        ("memory.field_goals.proposed.v1", "FieldGoalEpisodeSQL", "FieldGoalProvenanceLogSQL")
+    ]
+    assert sync_mod.json_object_entry_diffs(
+        '{"a":"A"}', '{"a":"A","host":"H"}'
+    ) == []
+    assert sync_mod.json_object_entry_diffs('["a"]', '["a"]') is None
+    assert sync_mod.json_template_live_not_object('{"a":"A"}', '{not json') is True
+    assert sync_mod.json_template_live_not_object('{"a":"A"}', '["a"]') is True
+    assert sync_mod.json_template_live_not_object('["a"]', '["b"]') is False
+    assert sync_mod.json_object_only_on_right('{"a":"A"}', '{"a":"A","host":"H"}') == [("host", "H")]
+
+
+def test_plan_file_reports_route_map_kind_drift_not_host_extras(tmp_path: Path) -> None:
+    svc = tmp_path / "orion-sql-writer"
+    svc.mkdir()
+    (svc / ".env_example").write_text(_ROUTE_EXAMPLE, encoding="utf-8")
+    (svc / ".env").write_text(_ROUTE_STALE, encoding="utf-8")
+    res = sync_mod.plan_file(svc / ".env", svc / ".env_example", all_keys=False)
+    assert any(_ROUTE_KIND in d for d in res.diverged)
+    assert any("FieldGoalProvenanceLogSQL" in d for d in res.diverged)
+    assert any("FieldGoalEpisodeSQL" in d for d in res.diverged)
+    assert res.entry_diverged == [f"orion-sql-writer: SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]"]
+    assert any("host.only" in line for line in res.live_only)
+    assert not any("host.only" in d for d in res.diverged)
+    assert not any("other.kind" in d for d in res.diverged)
+
+
+def test_check_holds_branch_route_retarget_while_live_matches_main(tmp_path, monkeypatch, capsys):
+    """Stacked branch: template moved, live still matches origin/main → hold, not fail."""
+    old = (
+        f'SQL_WRITER_ROUTE_MAP_JSON='
+        f'{{"{_ROUTE_KIND}":"FieldGoalProvenanceLogSQL","other.kind.v1":"OtherSQL"}}\n'
+    )
+    up, work = _repo(tmp_path, {"orion-sql-writer": old})
+    (work / "services" / "orion-sql-writer" / ".env_example").write_text(_ROUTE_EXAMPLE, encoding="utf-8")
+    _g(work, "commit", "-qam", "retarget field goal route")
+    live = _live(tmp_path, {"orion-sql-writer": _ROUTE_STALE})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 0, out
+    assert "Held until merge" in out
+    assert _ROUTE_KIND in out
+    assert "FAIL branch key differs from the live .env:" not in out
+    assert "FAIL JSON object entry differs from .env_example:" not in out
+    assert "host.only.v1" in out
+    assert "would drop" in out
+
+
+def test_check_fails_stale_route_after_main_already_retargeted(tmp_path, monkeypatch, capsys):
+    """After main has the new class, a live map still on the old class must FAIL by kind."""
+    _up, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = _live(tmp_path, {"orion-sql-writer": _ROUTE_STALE})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 1, out
+    assert f"SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]" in out
+    fail_section = out.split("Live-only JSON entries:")[0]
+    assert "host.only" not in fail_section
+    assert "host.only.v1" in out
+    assert "would drop" in out
+
+
+def test_check_cannot_check_when_in_scope_live_env_missing(tmp_path, monkeypatch, capsys):
+    """In-scope service with a template but no live .env is exit 2, not a vacuous pass."""
+    _, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = tmp_path / "live-empty"
+    live.mkdir()
+    (live / "services").mkdir()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 2, out
+    assert "Could not check:" in out
+    assert "no live .env" in out
+    assert "recorded:" in out and "cannot-run" in out
+
+
+def test_check_passes_when_only_host_extra_route_entries_differ(tmp_path, monkeypatch, capsys):
+    """Host-only live route entries must not fail --check when template kinds match."""
+    _, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = _live(tmp_path, {"orion-sql-writer": _ROUTE_STALE.replace(
+        "FieldGoalProvenanceLogSQL", "FieldGoalEpisodeSQL"
+    )})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 0, out
+    assert "FAIL JSON object entry" not in out
+    assert "Live-only JSON entries: 1" in out
+    assert "host.only.v1" in out
+    assert "would drop" in out
+
+
+def test_check_fails_untouched_in_scope_route_map_entry_drift(tmp_path, monkeypatch, capsys):
+    """After merge, default-scope --check must still fail a stale in-scope route kind."""
+    _, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = _live(tmp_path, {"orion-sql-writer": _ROUTE_STALE})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 1, out
+    assert "FAIL JSON object entry differs from .env_example:" in out
+    assert f"SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]" in out
+
+
+def test_check_fails_when_live_route_map_is_not_a_json_object(tmp_path, monkeypatch, capsys):
+    """A mangled map must be a named failure, not an unnamed diverge count."""
+    _, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = _live(tmp_path, {"orion-sql-writer": "SQL_WRITER_ROUTE_MAP_JSON={not json\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 1, out
+    assert "SQL_WRITER_ROUTE_MAP_JSON[not-a-json-object]" in out
+    assert "Diverged on keys this branch did not touch" not in out
+
+
+def test_force_keys_warns_when_it_drops_live_only_json_entries(tmp_path, monkeypatch, capsys):
+    """--force-keys still replaces the whole object, and names what that deletes."""
+    example = 'ZZ_ROUTES={"a":"A"}\n'
+    _, work = _repo(tmp_path, {"svc": example})
+    live = _live(tmp_path, {"svc": 'ZZ_ROUTES={"a":"A","host.only.v1":"HostSQL"}\n'})
+    code, out = _run(
+        monkeypatch, capsys, work, live, tmp_path,
+        "--allow-untouched", "--force-keys", "ZZ_ROUTES", "svc",
+    )
+    assert code == 0, out
+    assert "drops live-only" in out
+    assert "host.only.v1" in out
+    written = sync_mod.parse_kv(_env(live, "svc"))["ZZ_ROUTES"]
+    assert json.loads(written) == {"a": "A"}

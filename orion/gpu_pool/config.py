@@ -28,8 +28,8 @@ DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config" / "gpu_pool.yaml"
 # system work by priority instead of by arrival; shed by heat like system (shed.py SHEDDABLE).
 # The word is the scheduling one: work that keeps losing to higher-priority work is starved.
 # A config file that predates it still loads: the validator inserts it just above ``system``.
-PRIORITIES = ("urgent", "interactive", "perception", "starved", "system", "background")
-Priority = Literal["urgent", "interactive", "perception", "starved", "system", "background"]
+# The ordered list and Priority alias live in orion.physiology.scale (one source).
+from orion.physiology.scale import PRIORITIES, Priority
 # Pool-side swap preconditions (stage 4 spec, "Guards"). A guard named here must be one the
 # scheduler evaluates; the scheduler side lands with the actuation engine (stage 4.3).
 SwapGuard = Literal["thermal"]   # visual_baseline deleted in stage 5.4
@@ -72,8 +72,12 @@ class Defaults(BaseModel):
     # took 11-05..11-15 (1,650 durable-run holds: p50 337 s, p99 5,761 s, max 8,545 s). A
     # retryable hold (every durable run) is re-queued in its old place, not failed, so it may be
     # granted again at once when nothing of higher priority waits. Operator holds (the Hub button,
-    # interactive) are exempt. None = no cap (rollback).
+    # interactive) are exempt. None = no background cap (rollback for #3391 without touching system).
     background_max_hold_sec: float | None = Field(9000, gt=0)
+    # One-scale Q6 / issue #4305 (2026-12-04; Orion r3 on PR #4415): system-priority holds get their
+    # own clock, default same 9000 s. Independent of background_max_hold_sec so a bad system deploy
+    # can be rolled back without reopening the 25,126 s background hole. None = no system cap.
+    system_max_hold_sec: float | None = Field(9000, gt=0)
     swap_min_residency_sec: float = Field(600, ge=0)    # after a seat unloads, evicted residents stay this long
     actuate_ack_sec: float = Field(10, gt=0)            # no "accepted" within this -> actuator_unreachable
     # Urgent (docs/superpowers/specs/2026-09-28-urgent-curiosity-and-hardware-watch-design.md).

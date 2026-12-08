@@ -387,9 +387,14 @@ async def test_first_real_generation_opens_the_act_once(env, monkeypatch):
     first = await _run_on(env, bus, _req("prepare"))
     out = await _run_on(env, bus, _req("generate", attempt_id=first.attempt_id))
     assert out.status == "done"
-    assert env.store.rows[first.attempt_id]["stage_json"]["act_opened_at"] == NOW.isoformat()
+    stage = env.store.rows[first.attempt_id]["stage_json"]
+    assert stage["act_opened_at"] == NOW.isoformat()
+    # Orion PR #4516 r3 Q1: chronicle visual_run reads this key; renaming it breaks path (a) stamps.
+    assert stage["act_correlation_id"] == "corr-1"
     await _run_on(env, bus, _req("generate", attempt_id=first.attempt_id, correlation_id="corr-2"))
     assert bus.act_kinds() == ["act_opened"]
+    # First open wins: a retry must not overwrite the act's correlation id.
+    assert env.store.rows[first.attempt_id]["stage_json"]["act_correlation_id"] == "corr-1"
 
 
 def _fake_abandon(env, monkeypatch):

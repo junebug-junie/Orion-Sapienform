@@ -55,6 +55,23 @@ def test_ranges_break_outside_and_probabilities_record_the_event():
     assert rows["turn.self.fetches_outside"]["hit"] is False
 
 
+def test_dig_source_fetches_do_not_count_as_fetches_outside():
+    """Epic 0b: internal dig/self-model rows must not settle turn.self.fetches_outside."""
+    dig_only = [
+        {
+            "url": "python -P -m orion.dig know arturo",
+            "tool_name": "Bash",
+            "content_chars": 40,
+            "kind": "dig",
+        }
+    ]
+    rows = _by(settle(_bet(), _art(fetches=dig_only), NOW))
+    assert rows["turn.self.fetches_outside"]["hit"] is False
+
+    web = [{"url": "https://example.org/x", "tool_name": "WebFetch", "content_chars": 200}]
+    assert _by(settle(_bet(), _art(fetches=web), NOW))["turn.self.fetches_outside"]["hit"] is True
+
+
 def test_question_mark_only_counts_near_the_end():
     early = "Why? " + "x" * 400
     assert _by(settle(_bet(), _art(text=early), NOW))["turn.self.asks_question"]["hit"] is False

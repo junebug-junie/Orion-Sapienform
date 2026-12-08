@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orion.grammar.output_used import (
+    CHAT_QUIET_VOID_NOTE,
     UNOBSERVABLE_NOTE,
     UNUSED_NOTE,
     UseEvidence,
@@ -17,8 +18,44 @@ H = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
 GRACE = 120.0
 
 
-def _ev(first=None, observable=True, site="reverie"):
-    return UseEvidence(first_use_at=first, use_site=site, observable=observable)
+def _ev(first=None, observable=True, site="reverie", path=None):
+    return UseEvidence(first_use_at=first, use_site=site, observable=observable, use_path=path)
+
+
+def test_the_used_note_names_the_path_that_credited_the_use():
+    """Orion's review of #4263, round 3, question 2: the note reaches Orion verbatim, so a day-letter citation
+    (the downstream path) must not read as another organ citing the act's experience. The verdict word stays "used"."""
+    import orion.grammar.output_used as ou
+
+    at = H - timedelta(hours=1)
+    by_organ = output_used_grade(_ev(first=at, site="reverie", path="experience"), horizon_at=H, now=H, grace_sec=GRACE)
+    later = output_used_grade(_ev(first=at, site="thought_decision.day_citations", path="downstream"),
+                              horizon_at=H, now=H, grace_sec=GRACE)
+    assert by_organ.note == f"{ou.USED_NOTE} (reverie)"
+    assert later.note == f"{ou.USED_DOWNSTREAM_NOTE} (thought_decision.day_citations)"
+    assert "another organ" not in later.note
+    assert by_organ.note.split(":")[0] == later.note.split(":")[0] == "used"
+
+
+def test_arc_spread_experience_use_names_arc_in_the_note():
+    """issue #4490: path (a) via |arc: must not look like a model-named organ cite.
+    Orion PR #4516 r1 Q6: site carries the arc id so the note is inspectable."""
+    import orion.grammar.output_used as ou
+
+    at = H - timedelta(hours=1)
+    out = output_used_grade(
+        _ev(first=at, site="stance; arc:abcd1234", path=ou.USE_PATH_EXPERIENCE_ARC),
+        horizon_at=H, now=H, grace_sec=GRACE,
+    )
+    assert out is not None
+    assert out.note == f"{ou.USED_ARC_NOTE} (stance; arc:abcd1234)"
+    assert "via arc-spread" in out.note
+    assert "arc:abcd1234" in out.note
+    assert out.note.startswith("used:")
+    assert ou.USED_ARC_NOTE != ou.USED_NOTE
+    assert "experience_arc" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "|arc:" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "split_part" in ou.DUE_OUTPUT_USED_SQL.text
 
 
 def test_use_before_horizon_closes_used_at_first_use_even_before_horizon():
@@ -38,6 +75,28 @@ def test_observable_and_unused_at_horizon_is_a_real_zero():
     assert out is not None and out.value == 0.0 and out.source == "expired" and out.note == UNUSED_NOTE
     assert not is_void_note(out.note)
     assert act_outcome({"outcome_source": "expired", "outcome_note": out.note, "outcome_value": 0.0}) == "refuted"
+
+
+def test_observable_unused_with_no_juniper_chat_in_window_is_void():
+    """issue #4295: overnight unused must not teach 'nobody used it' when she never chatted."""
+    out = output_used_grade(
+        _ev(observable=True), horizon_at=H, now=H + timedelta(seconds=GRACE), grace_sec=GRACE,
+        juniper_chat_in_window=False,
+    )
+    assert out is not None and out.note == CHAT_QUIET_VOID_NOTE and is_void_note(out.note)
+    assert act_outcome({"outcome_source": "expired", "outcome_note": out.note, "outcome_value": 0.0}) is None
+    # Chat happened: real unused still grades.
+    used_path = output_used_grade(
+        _ev(observable=True), horizon_at=H, now=H + timedelta(seconds=GRACE), grace_sec=GRACE,
+        juniper_chat_in_window=True,
+    )
+    assert used_path is not None and used_path.note == UNUSED_NOTE and not is_void_note(used_path.note)
+    # Probe unread (None): keep the old unused close — empty fixtures must not void.
+    unread = output_used_grade(
+        _ev(observable=True), horizon_at=H, now=H + timedelta(seconds=GRACE), grace_sec=GRACE,
+        juniper_chat_in_window=None,
+    )
+    assert unread is not None and unread.note == UNUSED_NOTE
 
 
 def test_unobservable_at_horizon_is_void_and_never_graded():

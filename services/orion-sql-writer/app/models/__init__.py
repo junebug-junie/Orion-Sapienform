@@ -62,6 +62,8 @@ from .gpu_pool_event import GpuPoolEventSQL
 from .gpu_pool_state import GpuPoolStateSQL
 from .physiology_state import PhysiologyStateSQL
 from .want_ledger import WantLedgerSQL
+from .orion_record import OrionDockerCallSQL, OrionHostReachCensusSQL, OrionTurnStepSQL
+from .orion_project import OrionProjectSQL
 from .claude_tool_call_log import ClaudeToolCallLogSQL
 from .llm_call_usage import LlmCallUsageSQL
 from .transport_baseline_hourly import TransportBaselineHourlySQL
@@ -69,7 +71,6 @@ from .orion_energy_hourly import OrionEnergyHourlySQL
 from .orion_energy_attribution_hourly import OrionEnergyAttributionHourlySQL
 from .act_downstream_use import ActDownstreamUseSQL
 from .self_signal_outcome import SelfSignalHourSQL, SelfSignalOutcomeAssociationSQL
-from .field_channel_anomaly_score import FieldChannelAnomalyScoreSQL
 from .chat_stance_belief import ChatStanceBeliefLogSQL
 from .self_concept_history import SelfConceptHistorySQL
 from .disposition_naming import DispositionNamingSQL
@@ -77,6 +78,7 @@ from .self_sense_eval_log import SelfSenseEvalLogSQL
 from .evidence_unit import EvidenceUnitSQL
 from .social_room_turn import SocialRoomTurnSQL
 from .external_room_message import ExternalRoomMessageSQL
+from .town_sim import TownSimPredictionSQL, TownSimSceneSQL
 from .external_room_participant import ExternalRoomParticipantSQL
 from .endogenous_runtime_record import EndogenousRuntimeRecordSQL
 from .endogenous_runtime_audit import EndogenousRuntimeAuditSQL
@@ -178,6 +180,10 @@ __all__ = [
     "GpuPoolStateSQL",
     "PhysiologyStateSQL",
     "WantLedgerSQL",
+    "OrionDockerCallSQL",
+    "OrionTurnStepSQL",
+    "OrionHostReachCensusSQL",
+    "OrionProjectSQL",
     "ClaudeToolCallLogSQL",
     "LlmCallUsageSQL",
     "TransportBaselineHourlySQL",
@@ -186,7 +192,6 @@ __all__ = [
     "ActDownstreamUseSQL",
     "SelfSignalHourSQL",
     "SelfSignalOutcomeAssociationSQL",
-    "FieldChannelAnomalyScoreSQL",
     "JournalEntryIndexSQL",
     "ChatStanceBeliefLogSQL",
     "SelfConceptHistorySQL",

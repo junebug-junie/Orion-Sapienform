@@ -10,6 +10,8 @@ import logging
 logger = logging.getLogger("sql-writer.settings")
 
 DEFAULT_ROUTE_MAP: dict[str, str] = {
+    "town.sim.scene.resolved.v1": "TownSimSceneSQL",
+    "town.sim.prediction.scored.v1": "TownSimPredictionSQL",
     "collapse.mirror": "CollapseMirror",
     "collapse.mirror.entry.v2": "CollapseMirror",
     "metacog.entry.v1": "MetacogEntry",
@@ -46,6 +48,7 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "energy.importer.status.v1": "EnergyImporterStatusSQL",
     "biometrics.induction.v1": "BiometricsInductionSQL",
     "causal.geometry.snapshot.v1": "CausalGeometrySnapshotSQL",
+    "causal.geometry.snapshot.v2": "CausalGeometrySnapshotV2SQL",
     "bus.traffic.rollup.v1": "BusTrafficRollupSQL",
     "heartbeat.seat.rollup.v1": "HeartbeatSeatRollupSQL",
     "memory.field_goals.proposed.v1": "FieldGoalEpisodeSQL",
@@ -76,6 +79,11 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "physiology.state.v1": "PhysiologyStateSQL",
     # Body economy Patch C1: one row per shadow bid decision (durable-runs POST /physiology/bid).
     "physiology.want.decision.v1": "WantLedgerSQL",
+    # Docker door record mirror (safe-sandbox A2) + live host_reach census (D3).
+    "docker.door.call.v1": "OrionDockerCallSQL",
+    "harness.run.step.v1": "OrionTurnStepSQL",
+    "host.reach.census.v1": "OrionHostReachCensusSQL",
+    "orion.project.v1": "OrionProjectSQL",
     # Per-call token ledger (2026-10-29): one row per LLM call (llm-gateway, harness relay).
     "llm.call.usage.v1": "LlmCallUsageSQL",
     # Claude's tools in Hub chat (Patch 1b): one row per phase of each tool call (governor broker).
@@ -83,7 +91,6 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "transport_baseline.hourly.v1": "TransportBaselineHourlySQL",
     "self_signal.hour.v1": "SelfSignalHourSQL",
     "self_signal.outcome_association.v1": "SelfSignalOutcomeAssociationSQL",
-    "field_channel_anomaly.score.v1": "FieldChannelAnomalyScoreSQL",
     "chat_stance.belief.write.v1": "ChatStanceBeliefLogSQL",
     "self_concept.history.write.v1": "SelfConceptHistorySQL",
     "personality.naming.v1": "DispositionNamingSQL",
@@ -238,7 +245,6 @@ class Settings(BaseSettings):
             "orion:equilibrium:transport_baseline:hourly",
             "orion:equilibrium:self_signal:hour",
             "orion:equilibrium:self_signal:outcome_association",
-            "orion:field_channel:anomaly_score",
             "orion:chat_stance:belief:write",
             "orion:self_concept:history:write",
             "orion:personality:naming",
@@ -276,10 +282,13 @@ class Settings(BaseSettings):
             "orion:heartbeat:seat:rollup",
             "orion:memory:goals:proposed",
             "orion:substrate:dev_economics_ledger",
-            "orion:substrate:doc_semantic_drift","orion:substrate:juniper_affective_state",
+            "orion:substrate:doc_semantic_drift",
+            "orion:substrate:juniper_affective_state",
             "orion:affectgpt:assessment",
             "orion:vision:crops:sql-write",
             "orion:vision:unresolved:sql-write",
+            "orion:town:sim:scene:resolved",
+            "orion:town:sim:prediction:scored",
         ],
         alias="SQL_WRITER_SUBSCRIBE_CHANNELS"
     )
@@ -980,12 +989,47 @@ class Settings(BaseSettings):
     sql_writer_act_reply_base_rate_enabled: bool = Field(True, alias="SQL_WRITER_ACT_REPLY_BASE_RATE_ENABLED")
 
     @property
+    def route_map_degraded(self) -> bool:
+        """True when the env route map was unreadable and the defaults are in use.
+
+        Boot coverage checks must not inspect ``route_map`` alone in that case:
+        they would pass against defaults while every live override is gone.
+        """
+        self.route_map  # ensure parse + warn ran once
+        return bool(getattr(self, "_route_map_degraded", False))
+
+    @property
     def route_map(self) -> dict[str, str]:
+        raw = self.sql_writer_route_map_json
         try:
-            overrides = json.loads(self.sql_writer_route_map_json)
+            overrides = json.loads(raw)
         except Exception:
-            overrides = {}
+            self._mark_route_map_degraded(
+                "sql_writer_route_map_unreadable using DEFAULT_ROUTE_MAP only len=%s",
+                len(raw),
+            )
+            return dict(DEFAULT_ROUTE_MAP)
+        if not isinstance(overrides, dict):
+            self._mark_route_map_degraded(
+                "sql_writer_route_map_not_object using DEFAULT_ROUTE_MAP only type=%s",
+                type(overrides).__name__,
+            )
+            return dict(DEFAULT_ROUTE_MAP)
+        object.__setattr__(self, "_route_map_degraded", False)
         return {**DEFAULT_ROUTE_MAP, **overrides}
+
+    def _mark_route_map_degraded(self, message: str, *args: object) -> None:
+        """Log a bad route map once and flag boot/health as degraded.
+
+        ``route_map`` runs on every envelope. A warning per envelope would
+        hide the line. This does not raise: a mangled map must not take the
+        writer down. The same choice is in ``app/route_coverage.py``.
+        """
+        object.__setattr__(self, "_route_map_degraded", True)
+        if getattr(self, "_route_map_warned", False):
+            return
+        object.__setattr__(self, "_route_map_warned", True)
+        logger.warning(message, *args)
 
     @property
     def effective_stream_channels(self) -> list[str]:
@@ -1130,6 +1174,16 @@ class Settings(BaseSettings):
         # without the channel want_ledger stays empty while /physiology/bid looks healthy).
         if "orion:physiology:want:decision" not in channels:
             channels.append("orion:physiology:want:decision")
+        # Docker door record mirror + turn steps (safe-sandbox A2). SQL_WRITER_SUBSCRIBE_CHANNELS
+        # replaces rather than merges, so force-append for a stale operator .env.
+        if "orion:record:docker_call" not in channels:
+            channels.append("orion:record:docker_call")
+        if "orion:harness:run:step" not in channels:
+            channels.append("orion:harness:run:step")
+        if "orion:record:host_reach_census" not in channels:
+            channels.append("orion:record:host_reach_census")
+        if "orion:dig:project" not in channels:
+            channels.append("orion:dig:project")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:
@@ -1155,11 +1209,6 @@ class Settings(BaseSettings):
         ):
             if self_signal_channel not in channels:
                 channels.append(self_signal_channel)
-        # Same guarantee, same reason (field_channel_anomaly.score.v1 is a
-        # code-default route; the full score distribution is the calibration
-        # data for the telemetry_anomaly trigger threshold).
-        if "orion:field_channel:anomaly_score" not in channels:
-            channels.append("orion:field_channel:anomaly_score")
         # Same guarantee, same reason: walkway camera routes are code
         # defaults with no feature toggle.
         for walkway_channel in ("orion:vision:crops:sql-write", "orion:vision:unresolved:sql-write"):

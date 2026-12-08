@@ -1,25 +1,18 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 750,
+  "metric_count": 751,
   "_last_change": {
-    "change_count": 2,
+    "change_count": 5,
     "high_severity_count": 0,
     "changes": [
-      "medium added metric://bus_channel/orion-prediction/orion:prediction:street_rhythm_surprise",
-      "medium added metric://field_channel/orion-substrate-runtime/node:prediction.street_rhythm.prediction_error"
+      "medium added metric://bus_channel/orion-cortex-exec/orion:town:sim:event:request",
+      "medium added metric://bus_channel/orion-embodiment/orion:town:sim:event:result",
+      "medium added metric://bus_channel/orion-embodiment/orion:town:sim:prediction:scored",
+      "medium added metric://bus_channel/orion-embodiment/orion:town:sim:scene:resolved",
+      "medium added metric://bus_channel/orion-sql-writer/orion:town:sim:stored"
     ]
   },
   "definitions": {
-    "metric://brain_region/orion-field-digester/field_anomaly": {
-      "declared_consumers": [
-        "orion-hub"
-      ],
-      "upstream": [
-        "metric://bus_channel/orion-field-digester/orion:field_channel:anomaly_score"
-      ],
-      "notes": "Self tab / Self-Observability EKG region dimension",
-      "registry_source": "orion/schemas/brain_frame.py"
-    },
     "metric://brain_region/orion-substrate-runtime/honesty_metrics": {
       "declared_consumers": [
         "orion-hub"
@@ -558,6 +551,17 @@
       "notes": "kind=telemetry stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:state": {
+      "schema_id": "PhysicalBodyStateV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "*"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-bus-mirror/orion:bus:traffic:rollup": {
       "schema_id": "BusTrafficRollupV1",
       "all_producers": [
@@ -1001,6 +1005,19 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-cortex-exec/orion:town:sim:event:request": {
+      "schema_id": "TownSimEventRequestV1",
+      "all_producers": [
+        "orion-cortex-exec",
+        "orion-embodiment",
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-embodiment"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-cortex-exec/orion:verb:result": {
       "schema_id": "VerbResultV1",
       "all_producers": [
@@ -1183,6 +1200,39 @@
       ],
       "declared_consumers": [
         "orion-biometrics"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-docker-door/orion:record:docker_call": {
+      "schema_id": "DockerDoorCallV1",
+      "all_producers": [
+        "orion-docker-door"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-docker-door/orion:record:door_fault": {
+      "schema_id": "DoorFaultV1",
+      "all_producers": [
+        "orion-docker-door"
+      ],
+      "declared_consumers": [
+        "*"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-docker-door/orion:record:host_reach_census": {
+      "schema_id": "HostReachCensusV1",
+      "all_producers": [
+        "orion-docker-door"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1472,6 +1522,40 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:event:result": {
+      "schema_id": "TownSimEventResultV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:prediction:scored": {
+      "schema_id": "TownSimPredictionScoreV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:scene:resolved": {
+      "schema_id": "TownSimSceneResolvedV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-energy/orion:energy:bill:actual": {
       "schema_id": "EnergyBillActualV1",
       "all_producers": [
@@ -1651,25 +1735,12 @@
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot": {
-      "schema_id": "CausalGeometrySnapshotV1",
+      "schema_id": "CausalGeometrySnapshotV2",
       "all_producers": [
         "orion-field-digester"
       ],
       "declared_consumers": [
         "orion-sql-writer"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-field-digester/orion:field_channel:anomaly_score": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "all_producers": [
-        "orion-field-digester"
-      ],
-      "declared_consumers": [
-        "orion-equilibrium-service",
-        "orion-sql-writer",
-        "orion-substrate-runtime"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1874,6 +1945,17 @@
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:dig:project": {
+      "schema_id": "OrionProjectV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:harness:run:artifact": {
       "schema_id": "HarnessRunV1",
       "all_producers": [
@@ -1913,7 +1995,9 @@
         "orion-harness-governor"
       ],
       "declared_consumers": [
-        "orion-hub"
+        "orion-docker-door",
+        "orion-hub",
+        "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -3433,6 +3517,17 @@
         "orion-sql-writer"
       ],
       "notes": "kind=stream stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-sql-writer/orion:town:sim:stored": {
+      "schema_id": "TownSimStoredV1",
+      "all_producers": [
+        "orion-sql-writer"
+      ],
+      "declared_consumers": [
+        "orion-embodiment"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-sql-writer/orion:vision:street:events": {
@@ -5572,88 +5667,6 @@
         "metric://inner_state/orion-equilibrium-service/transport_baseline_hourly.v1"
       ],
       "notes": "scalar field on TransportBaselineHourlyV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "notes": "cadence=per_tick composition=shadow_declared_not_composed",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#mean_signed_deviation": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "value_kind": "level",
-      "rest": "0.0 = reconstruction errors cancel (the 'mixed' direction); positive = channels above what the encoder expects (elevated), negative = below (depressed). 0.0 is also the fallback when attribution_ok is false.",
-      "sparsity": "per_tick",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#recon_error_p95": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#recon_loss": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "value_kind": "level",
-      "rest": "mean squared reconstruction error of the latest 30-row (~60s) window of 37 field channels under the active mood-arc encoder. Calm = near the encoder's held-out median (v4: p50 0.0016, p95 0.0048); never exactly 0. The telemetry_anomaly trigger flags > p95 x EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_THRESHOLD_MULTIPLIER (3.0, uncalibrated).",
-      "sparsity": "per_tick",
-      "absent_means": "no row for a minute = scorer not loaded, inside its startup grace, or the buffer has under 30 rows -- not calm.",
-      "polarity": "higher_is_worse",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#threshold": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#threshold_multiplier": {
-      "schema_id": "FieldChannelAnomalyScoreV1",
-      "declared_consumers": [
-        "orion-substrate-runtime",
-        "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode"
-      ],
-      "upstream": [
-        "metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1"
-      ],
-      "notes": "scalar field on FieldChannelAnomalyScoreV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_corpus.v1": {
-      "schema_id": "FieldChannelCorpusRowV1",
-      "notes": "cadence=per_tick composition=no_cognition_consumer",
       "registry_source": "orion/inner_state_registry.py"
     },
     "metric://inner_state/orion-field-digester/field_state.v1": {

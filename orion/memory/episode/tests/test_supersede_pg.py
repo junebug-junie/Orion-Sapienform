@@ -362,6 +362,28 @@ def test_every_distill_run_leaves_one_append_only_audit_row_without_text():
     asyncio.run(_with_db(body))
 
 
+def test_dream_day_persist_leaves_supersede_audit_row():
+    async def body(pool, dsn):
+        from orion.memory.episode.store import persist_dream_memories
+        from orion.schemas.dream_day import DREAM_DAY_PROMPT_VERSION
+
+        result = _correction()
+        episode_id = "dream_day:2026-11-17"
+        plan = {"links": [], "held_links": [], "apply": "refused", "refused_because": ["apply_switch_off:TEST"],
+                "asked": 0, "check_errors": 0, "dense": "off", "check_version": s.CHECK_VERSION, "decisions": []}
+        async with pool.connection() as conn:
+            async with conn.transaction():
+                await persist_dream_memories(
+                    conn, episode_id=episode_id, run_id="dream-day-2026-11-17", result=result,
+                    model_route="memory_distill", prompt_version=DREAM_DAY_PROMPT_VERSION, now=T0,
+                    supersede_plan=plan)
+        rows = await _one(pool, "SELECT count(*) AS n FROM memory_supersede_run")
+        r = await _one(pool, "SELECT source, apply FROM memory_supersede_run")
+        assert rows["n"] == 1 and r["source"] == "dream_day" and r["apply"] == "refused"
+
+    asyncio.run(_with_db(body))
+
+
 def test_a_missing_audit_table_never_costs_the_memories():
     async def body(pool, dsn):
         async with pool.connection() as conn:
@@ -515,5 +537,60 @@ def test_pass_undo_stores_the_note_and_rewrites_the_manifest(tmp_path):
         written = manifest.read_text()
         assert await mod.cmd_undo(args) == 1
         assert manifest.read_text() == written
+
+    asyncio.run(_with_db(body))
+
+
+def test_rename_apply_stages_the_rename_then_restores_the_event_time():
+    """The Arturo apply's stage → apply_link → restore, against Postgres.
+
+    An update's invalid_at is the successor's occurred_at. The script puts the
+    rename moment there only for that call, then puts the event time back.
+    Until this test, that sequence had no database run except the live apply.
+    """
+    async def body(pool, _dsn):
+        from orion.memory.episode.rename_alias import ArturoPlan, RenamePair
+        from scripts.arturo_rename_supersede import apply_one
+
+        event = datetime(2026, 11, 8, 3, 57, tzinfo=timezone.utc)
+        due = datetime(2026, 11, 8, 16, 0, tzinfo=timezone.utc)
+        rename_at = datetime(2026, 11, 26, 21, 33, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 4, 16, 21, tzinfo=timezone.utc)
+        old_id = await _old_row(pool, "I want to ask Juniper if Arturo slept his first night.",
+                                purpose="follow_up")
+        async with pool.connection() as conn:
+            # The script copies referent.node_id. The episode migrations this harness applies
+            # stop before that column (manual_migration_referent_alias_v1.sql).
+            await conn.execute(
+                "ALTER TABLE episode_memory_referent ADD COLUMN IF NOT EXISTS node_id TEXT")
+            await conn.execute(
+                "UPDATE episode_memory SET occurred_at = %s, due_after = %s WHERE memory_id = %s",
+                (event, due, old_id))
+        new_id = str(uuid.uuid4())
+        pair = RenamePair(
+            old_id=old_id, new_id=new_id, label="follow_up", purpose="follow_up",
+            before="I want to ask Juniper if Arturo slept his first night.",
+            after="I want to ask Juniper if el Coco (formerly Arturo) slept his first night.",
+            allow_purpose=True)
+        plan = ArturoPlan(pending=(pair,), done=(), rename_id="rename",
+                          rename_statement="same dog", rename_at=rename_at)
+        async with pool.connection() as conn:
+            async with conn.transaction():
+                written = await apply_one(conn, pair, plan=plan, run_id="arturo-test", now=now)
+        assert written and written["invalid_at"] == rename_at.isoformat()
+        old = await _one(pool, "SELECT status, invalid_at, invalid_reason FROM episode_memory "
+                               "WHERE memory_id = %s", (old_id,))
+        new = await _one(pool, "SELECT status, occurred_at, due_after, supersedes_memory_id::text AS sup "
+                               "FROM episode_memory WHERE memory_id = %s", (new_id,))
+        assert old["status"] == "superseded" and old["invalid_reason"] == "update"
+        assert old["invalid_at"] == rename_at
+        assert new["status"] == "active" and new["sup"] == old_id
+        assert new["occurred_at"] == event and new["occurred_at"] != rename_at
+        assert new["due_after"] == due
+        created = await _one(pool, "SELECT count(*) AS n FROM episode_memory_event "
+                                   "WHERE memory_id = %s AND op = 'created'", (new_id,))
+        superseded = await _one(pool, "SELECT count(*) AS n FROM episode_memory_event "
+                                      "WHERE memory_id = %s AND op = 'superseded'", (old_id,))
+        assert created["n"] == 1 and superseded["n"] == 1
 
     asyncio.run(_with_db(body))

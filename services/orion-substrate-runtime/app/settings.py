@@ -592,11 +592,6 @@ class Settings(BaseSettings):
     drives_state_channel: str = Field(
         "orion:memory:drives:state", alias="EMBODIMENT_DRIVES_STATE_CHANNEL"
     )
-    # Consumed for the brain-frame honesty_metrics/field_anomaly dimensions.
-    # Producer: orion-field-digester's mood-arc reconstruction-error scorer.
-    field_channel_anomaly_score_channel: str = Field(
-        "orion:field_channel:anomaly_score", alias="FIELD_CHANNEL_ANOMALY_SCORE_CHANNEL"
-    )
     # Cabinet ambient spike cognition consumer (v2 step 2): subscribe to
     # orion:cabinet:ambient:spike, publish a grammar trace, bump
     # cabinet_ambient_audio_activity on the node for field digester.
@@ -713,20 +708,6 @@ class Settings(BaseSettings):
     perception_log_only_stream_ids: str = Field(
         "doorbell", alias="SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS"
     )
-    # Camera scene change scorer (PE retire Patch 3, 2026-11-24; design
-    # docs/superpowers/specs/2026-11-24-pe-retire-perception-and-alarms-design.md rev 4).
-    # rank_v2 (default): two-stage rank (orion/substrate/scene_change.py) -- each frame's raw
-    # 1 - cos ranked against the same stream's last 2 h, the trailing 5 min's smallest p ranked
-    # against the node's own 5-min minima over 24 h; value = max(0, -ln p2 - 1) nats, rows
-    # scale v2 / v2_partial. legacy_z: the old clipped EWMA z (clip(z, 0, 3) / 3), written as
-    # scale v1 -- a rollback only: v1 rows are not read by the contests or curiosity's bar, so
-    # under legacy_z both cameras read insufficient_history and never seed curiosity.
-    # Any other value reads as rank_v2 (logged). Deleted with the legacy z path by cleanup step
-    # 5b after the 7-day eval and #3806.
-    perception_scene_change_scorer: str = Field(
-        "rank_v2", alias="SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER"
-    )
-
     # Health monitor -> orion-notify attention alerts. Edge-triggered (fires only
     # on healthy->unhealthy transitions), not polled-and-spammed.
     health_check_interval_sec: float = Field(

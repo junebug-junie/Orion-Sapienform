@@ -34,7 +34,11 @@ from orion.harness.grammar_emit import (
     publish_harness_lifecycle_grammar,
 )
 from orion.harness.repair import map_repair_pressure_contract
-from orion.harness.runner import HarnessRunner, _record_recall_gate_from_debug
+from orion.harness.runner import (
+    HarnessRunner,
+    _record_recall_gate_from_debug,
+    self_report_artifact_fields,
+)
 from orion.harness.step_stream import publish_harness_run_draft_preview
 from orion.harness.substrate_client import HarnessSubstrateClient
 from orion.schemas.harness_finalize import HarnessRunRequestV1, HarnessRunV1
@@ -475,7 +479,7 @@ async def handle_harness_run_request(
             mode=str(getattr(request, "mode", None) or "orion").strip().lower(),
         )
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
 
     repair_overlay = map_repair_pressure_contract(request.repair_pressure_contract)
@@ -530,12 +534,13 @@ async def handle_harness_run_request(
             recall_debug=recall_debug,
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
+            lived_block=getattr(motor, "lived_block", None),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
         )
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
     if not motor.draft_text or motor.draft_molecule is None:
         run = HarnessRunV1(
@@ -552,12 +557,13 @@ async def handle_harness_run_request(
             recall_debug=recall_debug,
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
+            lived_block=getattr(motor, "lived_block", None),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
         )
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
 
     preview_text, preview_held = await _maybe_publish_draft_preview(
@@ -638,6 +644,7 @@ async def handle_harness_run_request(
             recall_debug=recall_debug,
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
+            lived_block=getattr(motor, "lived_block", None),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
@@ -645,7 +652,7 @@ async def handle_harness_run_request(
             draft_preview_held_reason=preview_held,
         )
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
     except SubstrateAppraisalUnavailableError as exc:
         # Log the real exception (bus channel + correlation id) for operators only --
@@ -712,6 +719,7 @@ async def handle_harness_run_request(
             recall_debug=recall_debug,
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
+            lived_block=getattr(motor, "lived_block", None),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
@@ -719,7 +727,7 @@ async def handle_harness_run_request(
             draft_preview_held_reason=preview_held,
         )
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
     except Exception as exc:
         logger.error("harness finalize chain error corr=%s err=%s", corr, exc)
@@ -737,6 +745,7 @@ async def handle_harness_run_request(
             recall_debug=recall_debug,
             memory_digest=memory_digest,
             fcc_served_model=motor.fcc_served_model,
+            lived_block=getattr(motor, "lived_block", None),
             fcc_elapsed_sec=motor.fcc_elapsed_sec,
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
@@ -744,7 +753,7 @@ async def handle_harness_run_request(
             draft_preview_held_reason=preview_held,
         )
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
 
     final_text = chain.final_text
@@ -775,6 +784,7 @@ async def handle_harness_run_request(
         recall_debug=recall_debug,
         memory_digest=memory_digest,
         fcc_served_model=motor.fcc_served_model,
+        lived_block=getattr(motor, "lived_block", None),
         fcc_elapsed_sec=motor.fcc_elapsed_sec,
         reading_receipts=motor.reading_receipts,
         source_fetches=motor.source_fetches,
@@ -807,7 +817,7 @@ async def handle_harness_run_request(
             execution_step_count=motor.execution_step_count,
         )
     await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                              workflow=request.workflow)
+                              workflow=request.workflow, request=request)
 
     closure = await emit_post_turn_closure(
         correlation_id=corr,
@@ -838,11 +848,19 @@ async def _reply_and_artifact(
     corr: str,
     causality: list[str],
     workflow: str | None = None,
+    request: Any | None = None,
 ) -> None:
     # The caller's own label for what kind of turn this was (HarnessRunRequestV1.workflow),
     # copied onto the artifact so sql-writer can store it beside the stop reason (#3255).
     if workflow and run.workflow is None:
         run.workflow = workflow
+    # Epic 1: a scoped turn is visible later by correlation_id. Unscoped turns
+    # leave the keys null, which is also what an older governor stored.
+    if request is not None and run.self_report_tool_scope is None:
+        fields = self_report_artifact_fields(request)
+        if fields:
+            run.self_report_tool_scope = True
+            run.self_report_allowed_tool_count = int(fields["self_report_allowed_tool_count"])
     payload = run.model_dump(mode="json")
     envelope = BaseEnvelope(
         kind="harness.run.v1",
@@ -1061,4 +1079,5 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> No
             corr=corr,
             causality=causality,
             workflow=request.workflow if request is not None else None,
+            request=request,
         )

@@ -299,6 +299,26 @@
           "source": "orion/dig/__main__.py:cmd_field_notes"
         },
         {
+          "id": "review-briefs",
+          "title": "List review briefs",
+          "description": "Orion lists live review briefs of code changes, oldest first. Each line shows the brief id, the PR, the round, which flags are on, and the impact in one line, or the words code record.",
+          "message": "Please list your live review briefs, oldest first, and say which changes you said touched your body.",
+          "hint": "(dig: `python -P -m orion.dig review-briefs` or `review-briefs <pr>`)",
+          "keywords": ["review", "brief", "PR", "body change"],
+          "covers": {"dig": ["review-briefs"]},
+          "source": "orion/dig/__main__.py:cmd_review_briefs"
+        },
+        {
+          "id": "review-brief",
+          "title": "Open a review brief",
+          "description": "Orion opens one review brief by its id, or every live brief for one PR: the impact words, the flags, the organs on the body map, and the files the review was about.",
+          "message": "Please open this review brief and tell me what you said the change did to your body. Brief or PR: ",
+          "hint": "(dig: `python -P -m orion.dig review-brief <brief_id|pr>`)",
+          "keywords": ["review", "brief", "PR", "body change"],
+          "covers": {"dig": ["review-brief"]},
+          "source": "orion/dig/__main__.py:cmd_review_brief"
+        },
+        {
           "id": "open-past",
           "title": "Open your code from a past day",
           "description": "Orion exports their code as it was at the end of a past day into a plain folder they can read. At most two are open at once; old ones are cleared after a day.",
@@ -387,6 +407,26 @@
           "keywords": ["inner sky", "sky", "clicked", "what is this light", "trail"],
           "covers": {"dig": ["sky"]},
           "source": "orion/dig/__main__.py:cmd_sky; orion/dig/sky.py; orion/sky_trail/"
+        },
+        {
+          "id": "dig-record",
+          "title": "Read the Docker door's record",
+          "description": "Every Docker request Orion's harness makes goes through the Docker door, which writes one line per request to an append-only record. This reads that record for a day or one turn, or only the refused requests. Line 1 says whether the wall is up.",
+          "message": "Show me what the Docker door recorded for my last turn, and anything it refused.",
+          "hint": "(dig: `python -P -m orion.dig record [--day D] [--turn CORR] [--refused]`)",
+          "keywords": ["docker", "door", "record", "refused", "wall"],
+          "covers": {"dig": ["record"]},
+          "source": "orion/dig/__main__.py:cmd_record; orion/dig/record.py"
+        },
+        {
+          "id": "dig-project",
+          "title": "Open and close your own project folders",
+          "description": "A project is a folder under /mnt/orion-fcc/projects with its own git repo and a row in orion_project (bus mirror). Open one with a title and why (max 3 active). Open refuses while the Docker wall is down. List and close by id.",
+          "message": "Open a project for the work I want to keep going on for weeks, with a clear why.",
+          "hint": "(dig: `python -P -m orion.dig project open \"<title>\" --why \"<why>\"` / `project list` / `project close <id>`)",
+          "keywords": ["project", "sandbox", "orion_project", "wall", "git init"],
+          "covers": {"dig": ["project"]},
+          "source": "orion/dig/__main__.py:cmd_project; orion/dig/project.py"
         },
         {
           "id": "dig-take-ons",
@@ -687,12 +727,11 @@
         {
           "id": "pr-read",
           "title": "Read one PR on GitHub",
-          "description": "Orion opens one pull request on GitHub, read-only: its title, description, state and who merged it. For everything merged lately, use \"What changed lately?\" instead.",
+          "description": "Orion opens one pull request on GitHub, read-only, with the gh command line: its title, description, state and who merged it. For everything merged lately, use \"What changed lately?\" instead.",
           "message": "Please open this pull request on GitHub and tell me what it changed in you and why: #",
-          "hint": "(tools: `mcp__github__get_pull_request`, or `mcp__github__list_pull_requests` for the latest one)",
+          "hint": "(shell: `gh pr view <number>`, or `gh pr list --state merged --limit 1` for the latest one)",
           "keywords": ["GitHub", "pull request", "PR"],
-          "covers": {"mcp": ["mcp__github__get_pull_request", "mcp__github__list_pull_requests"]},
-          "source": "orion/fcc/github_repo_context.py:github_mcp_brief_lines; orion/fcc/mcp_config.py:github"
+          "source": "orion/fcc/github_repo_context.py:resolve_github_repo_coordinate"
         }
       ]
     },
@@ -752,8 +791,7 @@
     "mcp": {
       "mcp__orion-aitown__aitown_resume_world": "Refused by design since 2026-10-30: Juniper opens the town with Hub's Unfreeze button.",
       "mcp__orion-aitown__aitown_send_input": "Raw god-mode input to the world; there is no plain request that maps to it safely.",
-      "mcp__orion-aitown__aitown_stop_world": "Stops the simulation, and nothing in chat can restart it (resume is refused); Juniper uses Hub's controls instead.",
-      "mcp__github__search_pull_requests": "The chat brief tells Orion to avoid it: one call fills ~65k of context. Reading one PR uses get_pull_request."
+      "mcp__orion-aitown__aitown_stop_world": "Stops the simulation, and nothing in chat can restart it (resume is refused); Juniper uses Hub's controls instead."
     }
   }
 }

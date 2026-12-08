@@ -470,6 +470,12 @@ class HarnessRunRequestV1(BaseModel):
     # Offers Orion made in the previous reply of this session (quotes), so the judge can say
     # whether this message accepts one. An offer opens no promise until it is accepted.
     pending_offers: list[str] = Field(default_factory=list, max_length=PROMISE_ITEMS_MAX)
+    # Project-step carry (Swing B slice 2): FCC cwd for this turn. None keeps HARNESS_FCC_WORKSPACE.
+    # ADDITIVE: this model ignores unknown keys, so an older governor drops the field and stays on
+    # the env workspace. Deploy the governor before Hub sends a path, or the step runs in the shared
+    # sandbox instead of the project folder. Only paths under /mnt/orion-fcc/projects/ are accepted
+    # (orion.dig.project.assert_workdir_under_root in default_fcc_runner); anything else raises.
+    workspace: str | None = Field(default=None, max_length=500)
 
 
 class HarnessRunCancelV1(BaseModel):
@@ -545,6 +551,10 @@ class HarnessRunV1(BaseModel):
     # ~/.fcc/.env route alias requested (e.g. "MODEL_SONNET"), which cannot
     # distinguish backends sharing one route. None when discovery never fired.
     fcc_served_model: str | None = None
+    # What the governor's compiled motor prompt held of the lived block, beside what cortex-exec
+    # sent (orion/substrate/relational/adapters/self_definition_ctx.py `lived_block_report`).
+    # Counts and flags only. Absent from an old governor image, which the post-deploy check flags.
+    lived_block: dict[str, Any] | None = None
     # Wall time for the FCC motor leg alone, seconds. The quantity
     # HARNESS_FCC_TIMEOUT_SEC (7200s) compares against, and therefore the one
     # that decides `grounding_status == "fcc_timeout"`. Optional because the
@@ -571,3 +581,9 @@ class HarnessRunV1(BaseModel):
     # Why a requested draft preview was held back (sensitive turn, structured
     # output, cut short). None when not requested or when it was published.
     draft_preview_held_reason: str | None = None
+    # Epic 1. True when this turn's tools were narrowed to the self-report
+    # allowlist. None when the turn was not scoped, and on a governor that
+    # predates the field. Query run_artifact->>'self_report_tool_scope'.
+    self_report_tool_scope: bool | None = None
+    # How many tool names that allowlist pre-approved. None when not scoped.
+    self_report_allowed_tool_count: int | None = None

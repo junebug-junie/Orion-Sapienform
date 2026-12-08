@@ -87,6 +87,7 @@ from orion.grammar.promise_acts import (
 )
 from orion.grammar.output_used import (
     ANY_OPEN_OUTPUT_USED_SQL,
+    CHAT_QUIET_VOID_NOTE,
     DUE_OUTPUT_USED_SQL,
     OUTPUT_USED_SIGNAL,
     UNOBSERVABLE_NOTE,
@@ -99,6 +100,7 @@ from orion.grammar.output_used import (
 from orion.grammar.line_engagement import LINE_ACTOR, LINE_REPLY_WINDOW_SEC, line_grade, line_id_of
 from orion.grammar.reply_base_rate import ReplyBaseRate, juniper_reply_base_rate
 from orion.grammar.reply_base_rate import applies as reply_base_rate_applies
+from orion.regulation.juniper_turns import JUNIPER_INGRESS_PREDICATE
 
 logger = logging.getLogger("orion.grammar.act_ledger")
 
@@ -1011,10 +1013,11 @@ class ResolveSummary:
     promise_item_unread: int = 0
     promise_condition_unread: int = 0
     # output_used (act consequence bets, orion/grammar/output_used.py): used by another organ / observable
-    # but unused at the horizon / unobservable (void, not graded).
+    # but unused at the horizon / unobservable (void, not graded) / chat-quiet void (issue #4295).
     closed_output_used: int = 0
     closed_output_unused: int = 0
     closed_output_unobservable: int = 0
+    closed_output_chat_quiet: int = 0
     closed_output_no_output: int = 0
     output_used_registry_unread: int = 0
 
@@ -1165,9 +1168,50 @@ def _one_close(conn: Any, commit: Any, event: GrammarEventV1 | None, act: ActV1,
         return False
 
 
+# issue #4295: did Juniper start a chat turn in (opened_at, horizon_at]? Ingress hop clock, not
+# chat_history_log.created_at (that row lands after the reply). False → quiet void instead of unused.
+# Returns (in_window, ever_had_ingress). ever_had_ingress=False → treat as unread (empty catalog /
+# test fixture), never void-by-accident. Bound casts stay timestamptz; resolver sessions use UTC
+# (sql-writer). Probe runs in a SAVEPOINT via _isolated so a missing table cannot abort the close.
+_JUNIPER_CHAT_IN_WINDOW_SQL = text(
+    f"""
+    SELECT
+      EXISTS (
+        SELECT 1 FROM cockpit_turn_sighting
+         WHERE {JUNIPER_INGRESS_PREDICATE}
+           AND ts > CAST(:opened AS timestamptz)
+           AND ts <= CAST(:horizon AS timestamptz)
+      ) AS in_window,
+      EXISTS (
+        SELECT 1 FROM cockpit_turn_sighting
+         WHERE {JUNIPER_INGRESS_PREDICATE}
+      ) AS ever_had
+    """
+)
+
+
+def _juniper_chat_in_window(conn: Any, *, opened_at: datetime | None, horizon_at: datetime,
+                            act_id: str) -> bool | None:
+    """True/False when the ingress table has history; None when unread / empty / error (keep unused)."""
+    if opened_at is None:
+        return None
+
+    def _probe() -> bool | None:
+        row = conn.execute(
+            _JUNIPER_CHAT_IN_WINDOW_SQL,
+            {"opened": _aware(opened_at), "horizon": _aware(horizon_at)},
+        ).mappings().first()
+        if row is None or not row["ever_had"]:
+            return None
+        return bool(row["in_window"])
+
+    return _isolated(conn, "chat_window", act_id, _probe, log_prefix="output_used")
+
+
 def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -> dict[str, int]:
     """Close open ``output_used`` acts that another organ used, or whose horizon (+ grace) passed."""
-    counts = {"examined": 0, "used": 0, "unused": 0, "unobservable": 0, "no_output": 0, "registry_unread": 0}
+    counts = {"examined": 0, "used": 0, "unused": 0, "unobservable": 0, "chat_quiet": 0,
+              "no_output": 0, "registry_unread": 0}
     # Cheap gate on grammar_acts alone: no open output_used act (every sweep until a family switches in
     # Patch 1b) means the experience joins never run.
     if conn.execute(ANY_OPEN_OUTPUT_USED_SQL).first() is None:
@@ -1196,9 +1240,18 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
             continue
         first = row["first_use_at"]
         evidence = UseEvidence(first_use_at=_aware(first) if first is not None else None,
-                               use_site=row["use_site"], observable=bool(row["observable"]))
-        outcome = output_used_grade(evidence, horizon_at=_aware(row["due_at"]), now=now,
-                                    grace_sec=EXPIRY_GRACE_SEC)
+                               use_site=row["use_site"], observable=bool(row["observable"]),
+                               use_path=row.get("use_path"))
+        due = _aware(row["due_at"])
+        start = row.get("start_at") if row.get("start_at") is not None else row.get("opened_at")
+        opened = _aware(start) if start is not None else None
+        # Only probe chat when a quiet void could change the close (observable + no use yet).
+        chat_in = None
+        if evidence.first_use_at is None and evidence.observable:
+            chat_in = _juniper_chat_in_window(conn, opened_at=opened, horizon_at=due,
+                                              act_id=str(row["act_id"]))
+        outcome = output_used_grade(evidence, horizon_at=due, now=now, grace_sec=EXPIRY_GRACE_SEC,
+                                    juniper_chat_in_window=chat_in)
         if outcome is None:
             continue
         if _one_close(conn, commit, None, _act_from_row(row), outcome, f"resolver:{row['act_id']}"):
@@ -1206,6 +1259,8 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
                 counts["used"] += 1
             elif outcome.note == UNOBSERVABLE_NOTE:
                 counts["unobservable"] += 1
+            elif outcome.note == CHAT_QUIET_VOID_NOTE:
+                counts["chat_quiet"] += 1
             else:
                 counts["unused"] += 1
     return counts
@@ -1331,6 +1386,7 @@ def resolve_due_acts(
                           closed_output_used=used_counts["used"],
                           closed_output_unused=used_counts["unused"],
                           closed_output_unobservable=used_counts["unobservable"],
+                          closed_output_chat_quiet=used_counts["chat_quiet"],
                           closed_output_no_output=used_counts["no_output"],
                           output_used_registry_unread=used_counts["registry_unread"])
 

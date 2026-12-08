@@ -1,0 +1,29 @@
+# Hub-owned durable Redis keys (no TTL). Checked in so Orion lanes and
+# operators can discover them without redis-cli archaeology (issue #4467).
+#
+# These are plain Redis strings on the Hub bus client, not bus channels —
+# they do not appear in orion/bus/channels.yaml.
+#
+# Cutover note (issue #4468): a bus-core standby restore carries these keys
+# only if the AOF/RDB snapshot includes them. If a cutover lands on an empty
+# or stale dataset, Hub re-seeds both AI Town train ledger keys on the next
+# scheduler tick that writes a decision. See
+# services/orion-bus/docs/2026-07-16-bus-core-standby-cutover-runbook.md
+# ("Hub no-TTL keys").
+
+keys:
+  - key: orion:hub:topic_foundry:aitown:last_train_decision
+    owner_module: services/orion-hub/scripts/topic_foundry_aitown_ledger.py
+    purpose: >
+      Latest AI Town train skip or trigger attempt (every tick that reaches
+      the AI Town train decision). Survives Hub recreate; no TTL.
+    written_by: record_aitown_train_decision
+    ttl: none
+
+  - key: orion:hub:topic_foundry:aitown:last_train_ok
+    owner_module: services/orion-hub/scripts/topic_foundry_aitown_ledger.py
+    purpose: >
+      Latest AI Town train that returned triggered=true with a non-empty
+      run_id. Means "Hub got a run_id back", not "embeds ran this tick".
+    written_by: record_aitown_train_decision
+    ttl: none

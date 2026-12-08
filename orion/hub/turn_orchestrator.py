@@ -19,6 +19,7 @@ from orion.hub.cockpit_emit import (
     emit_mind_enrichment_hop,
     emit_motor_boot_hop,
     emit_motor_hop_from_claude_step,
+    motor_boot_lived_summary,
     emit_progress_hop,
     emit_situation_hop,
     emit_slice_a_finalize_hops,
@@ -65,6 +66,24 @@ logger = logging.getLogger("orion.hub.turn_orchestrator")
 STANCE_RECENT_TURN_MAX_CHARS = 400
 
 DEFAULT_UNIFIED_TURN_FCC_MODEL_LABEL = "MODEL_SONNET"
+
+
+def _voice_note_status(thought: Any) -> str | None:
+    """The capsule's voice-note status (orion.personality.voice_mirror.voice_note_status), or None."""
+    capsule = getattr(thought, "grounding_capsule", None)
+    provenance = getattr(capsule, "provenance", None)
+    if isinstance(provenance, dict) and provenance.get("voice_note"):
+        return str(provenance["voice_note"])
+    return None
+
+
+def _motor_boot_voice_note(thought: Any, prompt: str) -> str | None:
+    """The voice_note recorded on the motor_boot sighting. ``prompt_failed`` when the sighting has no
+    prompt, so a turn is never credited with a note version over an empty prompt."""
+    status = _voice_note_status(thought)
+    if status is not None and not (prompt or "").strip():
+        return "prompt_failed"
+    return status
 
 
 def _resolve_fcc_model_label(payload: dict[str, Any], mode_tag: str) -> str:
@@ -428,12 +447,16 @@ _URGENT_PARTIAL_DRAFT_MAX_LEN = 8000
 _REPLY_TRANSIT_SLACK_SEC = 10.0
 
 
-def _held_turn_budgets(payload: dict[str, Any]) -> tuple[float | None, float | None]:
+def _held_turn_budgets(
+    payload: dict[str, Any], correlation_id: str | None = None
+) -> tuple[float | None, float | None]:
     """(inference_timeout_sec, reply_budget_sec) for the harness request.
 
     The caller (curiosity's held turns) may stamp a monotonic deadline at which it
     stops waiting. Measured here, after stance/recall, so the harness learns how long
-    it really has; the motor's budget is never allowed past it."""
+    it really has; the motor's budget is never allowed past it. A held turn logs one
+    ``held_turn_budget`` line: with the harness governor's ``reply received elapsed_sec``
+    it shows how much of the finalize reserve a turn really used."""
     inference = payload.get("inference_timeout_sec")
     deadline = payload.get("harness_reply_deadline_monotonic")
     if deadline is None:
@@ -447,6 +470,13 @@ def _held_turn_budgets(payload: dict[str, Any]) -> tuple[float | None, float | N
         reserve = float(payload.get("harness_finalize_reserve_sec") or 0.0)
         if reserve > 0 and reply_budget - reserve > 0:
             inference = min(inference, reply_budget - reserve)
+    logger.info(
+        "held_turn_budget corr=%s motor_sec=%s reply_budget_sec=%.1f finalize_gap_sec=%s",
+        correlation_id or "-",
+        "-" if inference is None else f"{float(inference):.1f}",
+        reply_budget,
+        "-" if inference is None else f"{reply_budget - float(inference):.1f}",
+    )
     return inference, reply_budget
 
 
@@ -1161,6 +1191,7 @@ async def _execute_unified_turn_body(
     client_meta: dict[str, Any] | None = None,
     urgent: bool = False,
     retrieval_query: str | None = None,
+    workspace: str | None = None,
     draft_preview: bool = False,
     stance_view_message: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -1758,7 +1789,7 @@ async def _execute_unified_turn_body(
         enabled=bool(getattr(cfg, "HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE", True)),
         progress_lines=progress_lines,
     )
-    inference_timeout_sec, reply_budget_sec = _held_turn_budgets(payload)
+    inference_timeout_sec, reply_budget_sec = _held_turn_budgets(payload, correlation_id)
     # Intention ledger D1 (shadow): the 5b judge sees Orion's open promises and the previous reply's
     # offers, so it can mark one kept or accepted. Judge only, never the motor. Only a turn that gets
     # this view can open promise acts (``_publish_promise_acts``), so this one test is the act-opening
@@ -1808,6 +1839,8 @@ async def _execute_unified_turn_body(
         draft_preview=bool(draft_preview),
         open_promises=list(promise_view.open_promises) if promise_view is not None else [],
         pending_offers=promise_view.offer_quotes if promise_view is not None else [],
+        # Only the curiosity path sets this (a project-step workdir). A chat payload cannot.
+        workspace=workspace,
     )
     harness_bus = harness_rpc_bus or bus
     if harness_step_relay is not None and harness_step_queue is not None:
@@ -1840,6 +1873,9 @@ async def _execute_unified_turn_body(
             exc_info=True,
         )
         motor_boot_prompt = ""
+    # A sighting with no prompt says so in voice_note too, so a turn is never recorded as carrying a
+    # note version over an empty prompt (Orion's review of PR #4346, Q2).
+    motor_boot_voice_note = _motor_boot_voice_note(thought, motor_boot_prompt)
     await _deliver_cockpit_frames(
         [
             emit_progress_hop(
@@ -1855,6 +1891,8 @@ async def _execute_unified_turn_body(
                 prompt=motor_boot_prompt,
                 producer="orion-hub",
                 assembled_by="hub_pre_dispatch",
+                voice_note=motor_boot_voice_note,
+                lived=motor_boot_lived_summary(thought),
             ),
         ],
         bus=bus,

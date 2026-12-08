@@ -1,0 +1,40 @@
+# Hermes-only. Do not deploy from athena or circe.
+# Post-pull rebuild / bring-up: mesh-utilities/common/exclude_services.txt
+# (athena) and include_services_circe.txt (circe allowlist) keep this off those hosts.
+services:
+  orion-body-runtime:
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+    container_name: ${PROJECT:-orion}-orion-body-runtime
+    build:
+      context: ../..
+      dockerfile: services/orion-body-runtime/Dockerfile
+    restart: unless-stopped
+    # Prefer environment: / defaults. Optional .env when present (compose v2.24+).
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SERVICE_NAME: ${SERVICE_NAME:-orion-body-runtime}
+      # Literal — must match devices: and decided host_reach (#4485). Not ${...}.
+      ORION_BODY_SERIAL_PORT: /dev/ttyUSB0
+      ORION_BODY_SERIAL_BAUD: "115200"
+      ORION_BUS_URL: ${ORION_BUS_URL:-}
+    # Hermes CH340 → Uno. Decided host_reach: issue #4485 (Juniper 2026-12-06).
+    # Literal path (not env): gate + mount stay devices:/dev/ttyUSB0. A different
+    # host path needs a new decided host_reach entry — do not override via .env.
+    devices:
+      - /dev/ttyUSB0:/dev/ttyUSB0
+    # Long-lived listen (--seconds 0). Bare Dockerfile stays idle.
+    # cli also refuses any resolved port other than /dev/ttyUSB0.
+    command:
+      [
+        "python",
+        "-m",
+        "app.cli",
+        "listen",
+        "--seconds",
+        "0",
+      ]

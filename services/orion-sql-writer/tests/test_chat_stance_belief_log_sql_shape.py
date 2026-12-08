@@ -129,3 +129,44 @@ def test_chat_stance_belief_log_v1_carries_stance_classification() -> None:
     row = ChatStanceBeliefLogSQL(**data)
     assert row.interaction_regime == "relational"
     assert row.task_mode == "reflective_dialogue"
+
+
+def test_chat_stance_belief_log_v1_carries_raw_classifier_fields() -> None:
+    payload = _make_payload(
+        anchor_summary=None,
+        degraded_producers=[],
+        lineage_summary=None,
+        shift_kind=None,
+        interaction_regime="relational",
+        task_mode="reflective_dialogue",
+        raw_interaction_regime="instrumental",
+        raw_task_mode="direct_response",
+        classification_mutated=True,
+    )
+    data = payload.model_dump(mode="json")
+    mapper = inspect(ChatStanceBeliefLogSQL)
+    valid_keys = {attr.key for attr in mapper.attrs}
+    for key in ("raw_interaction_regime", "raw_task_mode", "classification_mutated"):
+        assert key in valid_keys
+    row = ChatStanceBeliefLogSQL(**data)
+    assert row.anchor_summary is None
+    assert row.raw_interaction_regime == "instrumental"
+    assert row.raw_task_mode == "direct_response"
+    assert row.classification_mutated is True
+
+
+def test_chat_stance_belief_log_v1_carries_needs_self_model_check() -> None:
+    payload = _make_payload(
+        anchor_summary=None,
+        degraded_producers=[],
+        lineage_summary=None,
+        shift_kind=None,
+        interaction_regime="relational",
+        task_mode="identity_dialogue",
+        needs_self_model_check=True,
+    )
+    data = payload.model_dump(mode="json")
+    mapper = inspect(ChatStanceBeliefLogSQL)
+    assert "needs_self_model_check" in {attr.key for attr in mapper.attrs}
+    row = ChatStanceBeliefLogSQL(**data)
+    assert row.needs_self_model_check is True

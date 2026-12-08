@@ -687,6 +687,8 @@ def test_the_round_prompt_cut_names_the_diff_files_it_drops():
                                                                      "text": "".join(chunks)}]}}
     section = core.thread_section(thread, [turn], [], spec_budget=13000)
     assert "Not shown here, or shown only in part: f2.py, f3.py." in section
+    # Hub's own cut says where the rest is and not to ask about code not read (Orion, PR #4205 r1 Q5).
+    assert core.diff_rest_note(9) + "]" in section and "`gh pr diff 9`" in core.diff_rest_note(9)
 
 
 def test_a_post_merge_issue_is_labelled_by_the_area_its_diff_touches():

@@ -17,6 +17,10 @@ SCOPED_VIEWS = frozenset({
     "substrate_action_outcomes",
     "memory_crystallizations",
     "memory_concept_relation_decisions",
+    "personality_evidence",
+    "attention_loop_outcome",
+    "dream_day",
+    "thought_decision",  # issue #4318 narrow citations view
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _VIEW_RE = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+orion_scope\.(\w+)", re.IGNORECASE)

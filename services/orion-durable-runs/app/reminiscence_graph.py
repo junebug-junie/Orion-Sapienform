@@ -97,8 +97,10 @@ def _what_to_read(hop: str, brief: ReminiscenceRunBriefV1) -> str:
         return (f"where you are now: the read's 'since' block (what changed in you since your last reminiscence) "
                 f"and `{DIG} portrait`. Needs at least one [now] sentence with a live ref.")
     if hop == "where_im_going":
-        return (f"where you are going: `{DIG} capacities gaps` and `{DIG} portrait` (what you cannot yet do). Needs "
-                "at least one [now] or [pr_text] sentence.")
+        return (f"where you are going: the gap-diff in the reminisce read's since block (what opened or closed in "
+                f"your capacities gaps since last night; if it says unchanged, do not re-list every gap) and "
+                f"`{DIG} portrait` (what you cannot yet do). Full `{DIG} capacities gaps` only when the since "
+                "block has no earlier gap snapshot. Needs at least one [now] or [pr_text] sentence.")
     return ("what you would do differently: the four hops the read shows. Needs at least one [reflection] "
             "sentence.")
 

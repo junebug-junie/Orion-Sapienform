@@ -63,7 +63,8 @@ def run(mode, monkeypatch, scenario, **loop_kw):
 
         def make_loop(**kw):
             args = dict(enabled=True, pool_provider=lambda: pool, durable_client=w.durable,
-                        connections_provider=lambda: {"c1": {"queue": queue}}, commenter=w.commenter, clock=clock)
+                        connections_provider=lambda: {"c1": {"queue": queue}}, commenter=w.commenter, clock=clock,
+                        review_brief_enabled=False)
             args.update(loop_kw)
             args.update(kw)
             return srl.SessionRoundupLoop(**args)
@@ -635,6 +636,13 @@ def test_a_message_that_arrives_while_orion_is_reading_waits_for_the_next_round(
     run(mode, monkeypatch, scenario)
 
 
+# Two 2200-character spec threads, one left held. 9300 fit both only on the fake store's
+# short ids ("t1"). Postgres ids are 12 characters, and the body_change format line is in
+# every prompt, so selection at 9300 kept one thread (taken=1 due=3). 10500 fits two.
+# Three fit near 12000, so the third stays held. Same number for both stores.
+_TWO_THREAD_PACK_CHARS = 10500
+
+
 @pytest.mark.parametrize("mode", BOTH)
 def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplog):
     one_round(monkeypatch)
@@ -647,8 +655,11 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
         with caplog.at_level("INFO", logger="orion-hub.session_threads"):
             tick = await w.loop.tick()
         assert w.durable.submits[0]["thread_ids"] == ids[:2] and tick["left_held"] == [ids[2]]
-        assert len(w.durable.submits[0]["prompt"]) <= 9300
+        assert len(w.durable.submits[0]["prompt"]) <= _TWO_THREAD_PACK_CHARS
         assert any("session_roundup_left_held" in r.message and ids[2] in r.message for r in caplog.records)
+        # Arrivals vs taken, and how long the oldest left thread has waited (Orion, PR #4134 r3 Q5).
+        held_line = next(r.message for r in caplog.records if "session_roundup_left_held" in r.message)
+        assert " due=3 taken=2 oldest_wait_min=" in held_line
         assert [(await state(w, t))[0]["status"] for t in ids] == ["reading", "reading", "held"]
         # The round ends: its seat frees, and the waiting thread gets the next round at once.
         w.durable.finish(tick["started"], answer((ids[0], "1. q0?"), (ids[1], "1. q1?")))
@@ -660,7 +671,7 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
 
     # One round at a time: the third thread waits for a later round (with more rounds it gets its own, see
     # test_parallel_rounds_take_disjoint_threads_and_respect_the_cap).
-    run(mode, monkeypatch, scenario, prompt_max_chars=9300, max_concurrent=1)
+    run(mode, monkeypatch, scenario, prompt_max_chars=_TWO_THREAD_PACK_CHARS, max_concurrent=1)
 
 
 # --- review findings (2026-11-15) ----------------------------------------------------------------
@@ -732,7 +743,9 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.durable.runs[rid2] = {"status": "abandoned", "error": "retired"}
         assert (await w.loop.tick())["why"] == "orion_run_abandoned:retired"
         thread, _ = await state(w, tid)
-        assert thread["roundup_failures"] == 2   # abandoned is the run's own end: a strike
+        # Abandoned is durable-runs' end for a run it lost track of (its sweep found it past max age, after a
+        # restart): its outage, not the thread's, so no strike (Orion, PR #4268 r3 Q5; it was a strike before).
+        assert thread["roundup_failures"] == 1
         # A run still waiting for the pool well past its deadline is the body's: not a strike.
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
@@ -742,7 +755,7 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         assert tick["why"] == "orion_run_overdue:waiting_resource" and tick["strike"] is False
         thread, _ = await state(w, tid)
         # Count unchanged; the thread was held and, its round being of an older bucket, read again at once.
-        assert thread["roundup_failures"] == 2
+        assert thread["roundup_failures"] == 1
         assert thread["status"] == "reading" and thread["last_roundup_id"] == tick["started_rounds"][0] != rid
 
     run(mode, monkeypatch, scenario)
@@ -793,6 +806,33 @@ def test_a_hot_week_never_ends_a_thread_and_retries_quietly(mode, monkeypatch):
         assert thread["roundup_failures"] == 3 and thread["status"] == "failed"
         await w.loop.intake(session_id="sess-A", title="again", body="please retry", thread_id=tid)
         w.durable.replies = [answer((tid, "1. finally?"))]
+        w.clock.to_next_hour()
+        assert (await w.loop.tick())["asked"] == 1
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_durable_runs_outages_never_end_a_thread(mode, monkeypatch):
+    # Orion, PR #4268 r3 Q5: in a flapping night three rounds can fail inside one outage run. A run durable-runs
+    # cancelled, abandoned or lost the GPU hold of is not the thread's strike: held, count 0, one Hub line for the
+    # streak; the next good round asks as usual.
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        frames(w)
+        rows = [{"status": "cancelled", "error": "drain"}, {"status": "abandoned"},
+                {"status": "failed", "error": "HoldLost: gpu_hold_lost:heartbeat_late"}, {"status": "cancelled"}]
+        w.durable.replies = list(rows)
+        for row in rows:
+            w.clock.to_next_hour()
+            tick = await w.loop.tick()
+            assert tick["strike"] is False and core.is_outage_failure(tick["why"]), tick
+            thread, _ = await state(w, tid)
+            assert thread["status"] == "held" and thread["roundup_failures"] == 0
+        _, turns = await state(w, tid)
+        hub_lines = [t for t in turns if t["speaker"] == "hub" and (t["meta"] or {}).get("roundup_failed")]
+        assert len(hub_lines) == 1 and "durable-runs dropped the run" in hub_lines[0]["body"]
+        w.durable.replies = [answer((tid, "1. after the outage?"))]
         w.clock.to_next_hour()
         assert (await w.loop.tick())["asked"] == 1
 
@@ -1003,9 +1043,9 @@ def test_a_code_diff_is_kept_cut_with_the_gh_command_and_shown_as_a_diff(mode, m
         tid = got["thread"]["thread_id"]
         _, turns = await state(w, tid)
         [att] = turns[0]["meta"]["spec"]
-        assert att["kind"] == "diff" and att["cut"] and att["text"].endswith("Full diff: `gh pr diff 77`.]")
-        assert len(att["text"]) < core.DIFF_MAX_CHARS + 200
-        assert "Hub cut the pull request diff" in got["receipt"]["body"]
+        assert att["kind"] == "diff" and att["cut"] and att["text"].endswith(core.diff_rest_note(77) + "]")
+        assert len(att["text"]) < core.DIFF_MAX_CHARS + 300
+        assert "Hub cut the pull request diff" in got["receipt"]["body"] and "`gh pr diff 77`" in got["receipt"]["body"]
         w.clock.to_next_hour()
         w.durable.replies = [answer((tid, "NO QUESTIONS"))]
         await w.loop.tick()
@@ -1589,6 +1629,40 @@ def test_one_failed_round_does_not_block_the_other(mode, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", BOTH)
+def test_a_failed_round_keeps_its_threads_place_in_line(mode, monkeypatch):
+    """Orion, PR #4268 r1 Q4: the fairness bound (one round per OLDER thread) holds only if a round that dies does
+    not re-stamp its threads. The line is ordered by the oldest unread session message; a failed round only
+    clears that message's round id (its created_at stays) and adds a Hub line, which is never a candidate. So
+    the failed thread goes first again in the next bucket, ahead of a thread that arrived while it was read."""
+    async def scenario(w):
+        (old,) = await _send_many(w, 1)
+        w.clock.to_next_hour()
+        (rid,) = (await w.loop.tick())["started_rounds"]
+        w.clock.advance(seconds=60)
+        (young,) = [(await send_pr(w, pr=799, session="sess-y", branch="feat/young", spec="s" * 5000))["thread"]
+                    ["thread_id"]]
+        msg = lambda turns: next(t for t in turns if t["speaker"] == "session")   # noqa: E731
+        stamped = msg((await state(w, old))[1])["created_at"]
+        # The failure lands later than young's message, so a re-stamp would put old BEHIND young (no tie).
+        w.clock.advance(seconds=60)
+        w.durable.runs[rid] = {"status": "failed", "error": "boom"}
+        await w.loop.tick()
+        thread, turns = await state(w, old)
+        assert thread["status"] == "held" and msg(turns)["roundup_id"] is None
+        # The line's key (the oldest unread session message's time) is untouched, and still ahead of young's.
+        # Both modes: Postgres stamps messages with its own clock, the fake store with the test clock.
+        assert msg(turns)["created_at"] == stamped < msg((await state(w, young))[1])["created_at"]
+        if mode == "fake":
+            # Only where message times and the loop's clock agree: on Postgres the test clock runs ahead of the
+            # database's, so young is already due in the failing tick and starts its own round there.
+            w.clock.to_next_hour()
+            tick = await w.loop.tick()
+            assert w.durable.submits[-1]["thread_ids"] == [old] and tick["left_held"] == [young]
+
+    run(mode, monkeypatch, scenario, prompt_max_chars=9300, max_concurrent=1)
+
+
+@pytest.mark.parametrize("mode", BOTH)
 def test_two_sizing_refusals_in_flight_cut_the_budget_once(mode, monkeypatch):
     async def scenario(w):
         await _send_many(w, 2, spec_chars=25000)
@@ -1691,6 +1765,67 @@ def test_a_cut_short_round_is_no_strike_and_the_next_round_continues_from_it(mod
     run(mode, monkeypatch, scenario)
 
 
+def _cut_then_next_round_with_covers(w, monkeypatch, covers_len, cut=CUT):
+    """A cut-short round, then the next round with a covers line of ``covers_len`` chars. Returns the thread id and
+    the thread budget select_for_prompt was given in the second round."""
+    budgets = []
+    real_select = core.select_for_prompt
+    real_line = core.carry_covers_line
+
+    def spy(cands, *, budget_chars, nonce):
+        budgets.append(budget_chars)
+        return real_select(cands, budget_chars=budget_chars, nonce=nonce)
+
+    monkeypatch.setattr(core, "select_for_prompt", spy)
+    monkeypatch.setattr(core, "carry_covers_line",
+                        lambda covers: ("[Hub] " + "c" * covers_len + "\n") if real_line(covers) else "")
+
+    async def go():
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": cut, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        budgets.clear()
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        return tid, budgets[-1]
+    return go()
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_long_covers_line_shrinks_neither_the_notes_nor_the_thread_floor(mode, monkeypatch):
+    # Orion, #4254 r1 Q6: the covers line's room comes out of the carry's room, so a long line cannot push the
+    # carried notes out of a normal-sized prompt, nor take the threads below MIN_PROMPT_CHARS.
+    async def scenario(w):
+        w.loop.budget_chars = 20000
+        # Notes far longer than the carry cap, so they fill whatever room the carry has.
+        long_cut = CUT + "\n" + "\n".join(f"- note {i}: " + "n" * 60 for i in range(400))
+        tid, thread_budget = await _cut_then_next_round_with_covers(w, monkeypatch, 3000, cut=long_cut)
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "c" * 3000 in prompt and "off by one" in prompt   # the line and the notes are both there
+        assert thread_budget >= srl.MIN_PROMPT_CHARS
+        assert f"## thread:{tid}" in prompt
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_carried_notes_with_no_room_are_dropped_with_a_warning_not_silently(mode, monkeypatch, caplog):
+    # Orion, #4254 r1 Q6: with no room left the whole carry block is empty. The threads keep their floor, and the
+    # loss is a WARNING with the count of notes dropped.
+    caplog.set_level("WARNING", logger=srl.logger.name)
+
+    async def scenario(w):
+        w.loop.budget_chars = srl.MIN_PROMPT_CHARS + 2000
+        _, thread_budget = await _cut_then_next_round_with_covers(w, monkeypatch, 5000)
+        prompt = w.durable.submits[-1]["prompt"]
+        assert core.CARRY_NOTE not in prompt and "off by one" not in prompt
+        assert thread_budget == w.loop.budget_chars
+        assert "session_roundup_carry_dropped" in caplog.text and "notes=1" in caplog.text
+    run(mode, monkeypatch, scenario)
+
+
 @pytest.mark.parametrize("mode", BOTH)
 def test_a_carry_whose_run_is_gone_is_logged_and_counted_on_recon(mode, monkeypatch):
     # Orion review of #4141 (Q3): a live pointer to a run that can no longer be read starts from zero, but never
@@ -1715,6 +1850,27 @@ def test_a_carry_whose_run_is_gone_is_logged_and_counted_on_recon(mode, monkeypa
         await w.loop.tick()
         recon = w.loop.status()["recon"]
         assert recon["counts"]["carry_unreadable"] == 1 and recon["alert"] is True
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_carried_round_logs_what_the_carry_took_from_the_prompt_budget(mode, monkeypatch, caplog):
+    # Orion's review of #4194 (Q2): carried text comes out of the round's budget before threads are selected, so
+    # every round that carries says how much it took and how many threads still fit.
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": CUT, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        with caplog.at_level("INFO", logger="orion-hub.session_threads"):
+            w.durable.replies = [answer((tid, "1. Is it tested?"))]
+            w.clock.to_next_hour()
+            await w.loop.tick()
+        [line] = [r.getMessage() for r in caplog.records if "session_roundup_carry_budget" in r.getMessage()]
+        assert "taken=1 left_held=0" in line
+        carry = int(line.split("carry_chars=")[1].split()[0])
+        assert carry > 0 and f"threads_budget={w.loop.budget_chars - carry} " in line
     run(mode, monkeypatch, scenario)
 
 
@@ -1807,6 +1963,10 @@ def test_the_recon_runs_on_a_tick_and_is_on_the_status(mode, monkeypatch):
         await w.loop.tick()
         recon = w.loop.status()["recon"]
         assert recon["alert"] is False and recon["counts"]["pending"] == 1
+        # Orion, #4254 r1 Q3: the bounds the pass used are on the status, from the loop's own deadline.
+        assert recon["bounds"] == {"run_deadline_sec": w.loop.run_deadline_sec,
+                                   "answer_max_age_sec": core.recon_bounds(w.loop.run_deadline_sec)[0],
+                                   "reading_max_age_sec": core.recon_bounds(w.loop.run_deadline_sec)[1]}
     run(mode, monkeypatch, scenario)
 
 
@@ -1847,5 +2007,778 @@ def test_a_long_durable_runs_outage_is_logged_and_shown(mode, monkeypatch, caplo
         w.durable.down = False
         await w.loop.tick()
         assert w.loop.status()["durable_down_since"] is None
+        # Every ended outage is kept for the draft gate, not only the last (Orion, PR #4205 r1 Q4).
+        w.durable.down = True
+        w.clock.advance(minutes=20)
+        await w.loop.tick()
+        w.clock.advance(minutes=10)
+        w.durable.down = False
+        await w.loop.tick()
+        outages = w.loop.status()["durable_outages"]
+        assert len(outages) == 2 and outages[0]["since"] == since
+        assert w.loop.status()["durable_last_outage"] == outages[-1]
+        w.clock.advance(seconds=srl.DURABLE_OUTAGES_KEEP_SEC + 60)   # aged out at the next outage's end
+        w.durable.down = True
+        await w.loop.tick()
+        w.durable.down = False
+        await w.loop.tick()
+        assert len(w.loop.status()["durable_outages"]) == 1
 
     run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_overdue_round_whose_run_is_not_final_after_the_cancel_keeps_its_seat_counted(mode, monkeypatch, caplog):
+    """Orion, PR #4134 r2 Q6: the overdue path holds the threads again at once, but durable-runs ends a running step
+    only at its next lease heartbeat (or never, when the cancel call failed). Until the run is final its seat counts
+    in flight, so Hub never starts a round past max_concurrent while the old run still holds a GPU seat."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+        asked = []
+
+        async def slow_cancel(run_id):   # accepted, but the run stays running until a heartbeat sees it
+            asked.append(run_id)
+            return True
+
+        w.durable.cancel = slow_cancel
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "running"}
+        w.clock.advance(hours=5, minutes=40)
+        caplog.set_level("INFO", logger=srl.logger.name)
+        tick = await w.loop.tick()
+        assert tick["why"] == "orion_run_overdue:running"
+        assert not tick.get("started_rounds") and tick["in_flight"] == 1   # the old run's seat is still counted
+        assert (await state(w, tid))[0]["status"] == "held"
+        tick = await w.loop.tick()   # still running: asked to cancel again, still counted
+        assert tick["for"] == "draining:running" and asked == [rid, rid] and not tick.get("started_rounds")
+        w.durable.runs[rid] = {"status": "cancelled", "error": "cancelled"}
+        tick = await w.loop.tick()
+        assert tick["drained"] == rid and tick["status"] == "cancelled"
+        [rid2] = tick["started_rounds"]
+        assert rid2 != rid and (await state(w, tid))[0]["last_roundup_id"] == rid2
+        assert [r for r in caplog.records if "session_roundup_seat_freed" in r.getMessage()]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_draining_round_stops_counting_after_the_drain_cap(mode, monkeypatch):
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+
+        async def broken_cancel(run_id):
+            raise RuntimeError("cancel refused")
+
+        w.durable.cancel = broken_cancel
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "running"}
+        w.clock.advance(hours=5, minutes=40)
+        assert not (await w.loop.tick()).get("started_rounds")   # cancel failed: the seat is counted
+        w.clock.advance(seconds=srl.DRAIN_MAX_SEC)
+        tick = await w.loop.tick()
+        assert tick["drained"] == rid and tick["status"] == "gave_up:running" and tick["started_rounds"]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_overdue_run_whose_cancel_lands_is_not_drained(mode, monkeypatch):
+    """A cancel durable-runs accepts shows the run "cancelled" on the next read (control() sets it and releases the
+    hold in the same call), so a waiting or a running run whose cancel lands takes no round slot."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "waiting_resource"}
+        w.clock.advance(hours=5, minutes=40)
+        tick = await w.loop.tick()
+        assert w.durable.cancels == [rid] and tick["started_rounds"] and not w.loop._draining
+        rid2 = tick["started_rounds"][0]
+        w.durable.runs[rid2] = {"status": "running"}
+        w.clock.advance(hours=5, minutes=40)
+        tick = await w.loop.tick()
+        assert w.durable.runs[rid2]["status"] == "cancelled" and tick["started_rounds"] and not w.loop._draining
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_seatless_run_whose_cancel_failed_stays_counted_until_a_cancel_lands(mode, monkeypatch):
+    """Orion, PR #4205 r1 Q1: the cancel raised while the run was waiting_resource. It holds no seat now, but
+    durable-runs can still grant it one, so Hub keeps counting it (and asks to cancel again) until a read shows it
+    final. Before the fix the seatless status alone freed the slot and the run was never polled again."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+        real_cancel = FakeDurable.cancel.__get__(w.durable)
+        tries = []
+
+        async def broken_cancel(run_id):
+            tries.append(run_id)
+            raise RuntimeError("cancel refused")
+
+        w.durable.cancel = broken_cancel
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "waiting_resource"}
+        w.clock.advance(hours=5, minutes=40)
+        tick = await w.loop.tick()
+        assert tick["why"] == "orion_run_overdue:waiting_resource" and rid in w.loop._draining
+        assert not tick.get("started_rounds") and tick["in_flight"] == 1
+        w.durable.runs[rid] = {"status": "running"}   # durable-runs granted the never-cancelled run a seat
+        tick = await w.loop.tick()
+        assert tick["for"] == "draining:running" and not tick.get("started_rounds") and tries == [rid, rid]
+        w.durable.cancel = real_cancel
+        tick = await w.loop.tick()   # this cancel lands; the read right after it sees the run final: freed now
+        assert w.durable.runs[rid]["status"] == "cancelled"
+        assert tick["drained"] == rid and tick["status"] == "cancelled" and tick["started_rounds"]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_draining_run_durable_runs_cannot_find_stays_counted_until_the_cap(mode, monkeypatch, caplog):
+    """Orion, PR #4205 r1 Q2: durable-runs never deletes a run row, so a 404 for a run Hub already polled is an
+    anomaly. It is not taken as "final": the seat stays counted (logged) until the drain cap."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+
+        async def broken_cancel(run_id):
+            raise RuntimeError("cancel refused")
+
+        w.durable.cancel = broken_cancel
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "running"}
+        w.clock.advance(hours=5, minutes=40)
+        await w.loop.tick()
+        assert rid in w.loop._draining
+        del w.durable.runs[rid]
+        caplog.set_level("WARNING", logger=srl.logger.name)
+        tick = await w.loop.tick()
+        assert tick["for"] == "draining:not_found" and not tick.get("started_rounds")
+        assert [r for r in caplog.records if "session_roundup_drain_run_missing" in r.getMessage()]
+        w.clock.advance(seconds=srl.DRAIN_MAX_SEC)
+        tick = await w.loop.tick()
+        assert tick["drained"] == rid and tick["status"] == "gave_up:not_found" and tick["started_rounds"]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_overdue_run_missing_right_after_its_cancel_is_drained(mode, monkeypatch):
+    """_cancel_run: a run durable-runs cannot find right after the cancel is not confirmed final (Q2)."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+
+        async def vanishing_cancel(run_id):
+            w.durable.runs.pop(run_id, None)
+            return False
+
+        w.durable.cancel = vanishing_cancel
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "running"}
+        w.clock.advance(hours=5, minutes=40)
+        tick = await w.loop.tick()
+        assert rid in w.loop._draining and not tick.get("started_rounds")
+
+    run(mode, monkeypatch, scenario)
+
+
+class NotReadyDiffReader(FakeDiffReader):
+    def ready(self):
+        return "no_token"
+
+
+class BrokenClientDiffReader(FakeDiffReader):
+    def client(self):
+        raise RuntimeError("no connection")
+
+
+@pytest.mark.parametrize("reader_cls,err", [(NotReadyDiffReader, "Hub's GitHub reader is not ready: no_token"),
+                                            (BrokenClientDiffReader, "RuntimeError")])
+def test_a_reader_that_cannot_read_github_at_all_marks_every_attached_diff(monkeypatch, reader_cls, err):
+    async def scenario(w):
+        w.loop = w.make_loop(diff_reader=reader_cls("b" * 40, NEW_RAW))
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        await w.loop.intake(session_id="sess-B", title="a note", body="no PR here")
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert f"Hub could not read pull request #3456 from GitHub at round time ({err})" in prompt
+        assert prompt.count("Hub could not read pull request") == 1   # the note thread has no diff: no note
+
+    run("fake", monkeypatch, scenario)
+
+
+class EmptyDiffReader(FakeDiffReader):
+    async def diff(self, client, number):
+        return ""
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_empty_head_or_empty_diff_is_said_in_the_prompt(mode, monkeypatch):
+    async def scenario(w):
+        for reader, said in ((FakeDiffReader("", NEW_RAW), "GitHub gave no head commit"),
+                             (EmptyDiffReader("c" * 40, NEW_RAW), "the branch moved to cccccccccccc but GitHub gave an empty diff")):
+            w.loop = w.make_loop(diff_reader=reader)
+            w.loop._diff_reader = reader
+            w.durable.submits.clear()
+            tid = (await send_pr(w, spec=None, pr=3460 if said.startswith("GitHub") else 3461,
+                                 branch=f"feat/{len(said)}"))["thread"]["thread_id"]
+            await w.loop.intake(session_id="sess-A", title="t", body="diff attached", thread_id=tid,
+                                spec=[{"path": "1 file(s)", "text": OLD_DIFF.replace("3456", "x"), "kind": "diff"}])
+            w.clock.to_next_hour()
+            await w.loop.tick()
+            assert said in w.durable.submits[-1]["prompt"]
+            w.durable.finish(w.durable.submits[-1]["run_id"], answer((tid, core.NO_QUESTIONS)))
+            await w.loop.tick()
+
+    run(mode, monkeypatch, scenario)
+
+
+class FailingDiffReader(FakeDiffReader):
+    async def head_sha(self, client, number):
+        raise RuntimeError("github 502")
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_failed_diff_refresh_is_said_in_the_prompt_not_hidden(mode, monkeypatch):
+    """Orion, PR #4134 r2 Q7: a GitHub read that fails must be visible to the turn, so Orion never reviews an old
+    diff as if it were the pull request's head."""
+    async def scenario(w):
+        w.loop = w.make_loop(diff_reader=FailingDiffReader("b" * 40, NEW_RAW))
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "+old line" in prompt
+        assert "Hub could not read pull request #3456 from GitHub at round time (RuntimeError)" in prompt
+        assert "If a GitHub read (gh) fails" in prompt
+        _, turns = await state(w, tid)   # the stored attachment is untouched
+        assert not any("Hub could not read" in str(s.get("text")) for t in turns for s in (t.get("meta") or {}).get("spec") or [])
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_short_durable_runs_outages_add_up_to_a_flapping_warning(mode, monkeypatch, caplog):
+    """Orion, PR #4134 r3 Q2: 31 outages of 0-5 min in 3 h on 2026-12-02 never reached the 30-minute
+    session_roundup_durable_down line. Three ended in an hour log session_roundup_durable_flapping (once a
+    bucket), and status() counts them."""
+    async def scenario(w):
+        await send_pr(w)
+        w.clock.to_next_hour()
+        caplog.set_level("WARNING", logger=srl.logger.name)
+        for _ in range(srl.DURABLE_FLAP_COUNT):
+            w.durable.down = True
+            await w.loop.tick()
+            w.clock.advance(minutes=3)
+            w.durable.down = False
+            await w.loop.tick()
+            w.clock.advance(minutes=2)
+        flaps = [r.getMessage() for r in caplog.records if "session_roundup_durable_flapping" in r.getMessage()]
+        assert len(flaps) == 1 and flaps[0].startswith(f"session_roundup_durable_flapping outages_1h={srl.DURABLE_FLAP_COUNT} down_min_1h=9")
+        assert not [r for r in caplog.records if "session_roundup_durable_down" in r.getMessage()]
+        status = w.loop.status()
+        assert status["durable_outages_1h"] == srl.DURABLE_FLAP_COUNT and status["durable_down_min_1h"] == 9.0
+        # One more in the same bucket: not logged again.
+        w.durable.down = True
+        await w.loop.tick()
+        w.clock.advance(minutes=1)
+        w.durable.down = False
+        await w.loop.tick()
+        assert len([r for r in caplog.records if "session_roundup_durable_flapping" in r.getMessage()]) == 1
+        # An hour later the old ones have left the window.
+        w.clock.advance(seconds=srl.DURABLE_FLAP_WINDOW_SEC + 60)
+        assert w.loop.status()["durable_outages_1h"] == 0
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_each_durable_back_logs_whether_durable_runs_restarted(mode, monkeypatch, caplog):
+    """Orion, PR #4268 r3 Q2: once durable-runs is recreated its old log is gone, so nobody can match an earlier
+    durable_back to a restart. Hub logs durable-runs' boot (from /health) on each back line, in Hub's own log."""
+    async def scenario(w):
+        await send_pr(w)
+        w.clock.to_next_hour()
+        caplog.set_level("INFO", logger=srl.logger.name)
+
+        async def outage(boot):
+            w.durable.down = True
+            await w.loop.tick()
+            w.clock.advance(minutes=3)
+            w.durable.down = False
+            w.durable.boot_info = boot
+            await w.loop.tick()
+            w.clock.advance(minutes=2)
+            return [r.getMessage() for r in caplog.records if "session_roundup_durable_boot" in r.getMessage()][-1]
+
+        old = (w.clock.now - timedelta(days=1)).isoformat()
+        # Hub started during an outage: no earlier answer, no earlier boot id -- unknown, never "no".
+        assert (await outage({"boot_id": "aaa", "started_at": old})).endswith("restarted=unknown")
+        assert (await outage({"boot_id": "aaa", "started_at": old})).endswith("restarted=no")
+        assert "boot_id=aaa" in (await outage({"boot_id": "aaa", "started_at": old}))
+        # Booted inside the outage: a restart.
+        fresh = (w.clock.now + timedelta(minutes=1)).isoformat()
+        assert (await outage({"boot_id": "bbb", "started_at": fresh})).endswith("restarted=yes")
+        # Crashed and started again AFTER the last good answer but BEFORE Hub's first failed call (its startup
+        # sweep took minutes): still a restart (code review of r3).
+        w.clock.advance(minutes=5)
+        w.durable.boot_info = {"boot_id": "bbb2", "started_at": (w.clock.now - timedelta(minutes=1)).isoformat()}
+        w.durable.down = True
+        await w.loop.tick()
+        w.clock.advance(minutes=3)
+        w.durable.down = False
+        await w.loop.tick()
+        w.clock.advance(minutes=2)
+        line = [r.getMessage() for r in caplog.records if "session_roundup_durable_boot" in r.getMessage()][-1]
+        assert "boot_id=bbb2" in line and line.endswith("restarted=yes")
+        # A changed boot id is a restart even if the start time is unreadable.
+        assert (await outage({"boot_id": "ccc", "started_at": "not-a-time"})).endswith("restarted=yes")
+        # An older durable-runs with no boot on /health: unknown, never a guess.
+        assert (await outage(None)).endswith("restarted=unknown")
+        # No outage, no boot line.
+        n = len([r for r in caplog.records if "session_roundup_durable_boot" in r.getMessage()])
+        await w.loop.tick()
+        assert len([r for r in caplog.records if "session_roundup_durable_boot" in r.getMessage()]) == n
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_first_failed_durable_runs_call_is_logged_with_its_error(mode, monkeypatch, caplog):
+    """Orion, PR #4134 r2 Q5: two session_roundup_durable_back lines after the deploy had no cause on record."""
+    async def scenario(w):
+        await send_pr(w)
+        w.clock.to_next_hour()
+        w.durable.down = True
+        caplog.set_level("INFO", logger=srl.logger.name)
+        await w.loop.tick()
+        await w.loop.tick()
+        lines = [r.getMessage() for r in caplog.records if "session_roundup_durable_unreachable" in r.getMessage()]
+        assert lines == ["session_roundup_durable_unreachable err=RuntimeError: durable runs unreachable"]
+
+
+# --- Orion's second review of #4141: carried notes name their PR head; a per-round record on each answer ---------
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_carried_note_names_the_pr_head_it_read(mode, monkeypatch):
+    # Orion, #4141 r2 Q1: a carried note can talk about code that moved since. Hub says which PR head it read.
+    async def scenario(w):
+        reader = FakeDiffReader("aaaaaaaaaaaa0000000000000000000000000000", NEW_RAW)
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": CUT, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        rid1 = (await w.loop.tick())["failed"]
+        _, turns = await state(w, tid)
+        assert turns[-1]["meta"]["carry_heads"] == {tid: {"pr": 3456, "head": "aaaaaaaaaaaa"}}
+        # The branch moves before the next round: the note still says what it read, the diff header says the new head.
+        reader.head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        line = next(x for x in prompt.splitlines() if x.startswith("[Hub] What these notes covered"))
+        assert f"{rid1} covered thread:{tid} = PR #3456 at head aaaaaaaaaaaa" in line
+        # Said by Hub, above the fence, never inside the quoted notes.
+        assert prompt.index(line) < prompt.index("carried -- your (Orion's) unfinished working notes")
+        assert "at head bbbbbbbbbbbb" in prompt
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_each_answer_records_its_round_head_and_run(mode, monkeypatch):
+    # Orion, #4141 r2 Q7: a per-round record in the turn meta (no migration), so a review says what it read.
+    async def scenario(w):
+        reader = FakeDiffReader("aaaaaaaaaaaa0000000000000000000000000000", NEW_RAW)
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        sub = w.durable.submits[-1]
+        _, turns = await state(w, tid)
+        orion = [t for t in turns if t["speaker"] == "orion"][-1]
+        assert orion["roundup_id"] == sub["run_id"]
+        meta = orion["meta"]
+        assert meta["head_sha"] == "aaaaaaaaaaaa" and meta["head_recorded"] is True
+        assert meta["round_threads"] == [tid]
+        assert meta["run_correlation_id"] == sub["json"]["correlation_id"] == srl._run_correlation_id(sub["run_id"])
+        # Orion, #4254 r1 Q4: the turn's own id (joins harness_turn_trace and the turn's model calls in the pool).
+        assert meta["turn_correlation_id"] == f"turn-{sub['run_id']}"
+        assert w.loop._round_heads == {}   # nothing kept after the round is applied
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_round_applied_after_a_hub_restart_says_its_head_was_not_recorded(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [w.durable.PENDING]
+        w.clock.to_next_hour()
+        assert (await w.loop.tick())["for"] == "orion_run:running"
+        assert w.loop._round_heads
+        w.loop._round_heads.clear()   # what a Hub restart between submit and apply forgets
+        w.durable.finish(w.durable.submits[-1]["run_id"], answer((tid, "1. Is it tested?")))
+        await w.loop.tick()
+        _, turns = await state(w, tid)
+        meta = [t for t in turns if t["speaker"] == "orion"][-1]["meta"]
+        assert meta["head_recorded"] is False and meta["head_sha"] is None
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_recorded_head_is_the_one_orion_read_when_the_refresh_failed(mode, monkeypatch):
+    # With #4205's note on top of a diff Hub could not refresh, the head recorded is the attached diff's header head.
+    async def scenario(w):
+        reader = FakeDiffReader("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", NEW_RAW)
+
+        async def down(client, number):
+            raise RuntimeError("github down")
+        reader.head_sha = down
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert "Hub could not read pull request #3456" in w.durable.submits[-1]["prompt"]
+        _, turns = await state(w, tid)
+        assert [t for t in turns if t["speaker"] == "orion"][-1]["meta"]["head_sha"] == "aaaaaaaaaaaa"
+    run(mode, monkeypatch, scenario)
+
+
+# --- body-change review briefs (Task 5) --------------------------------------------------------
+
+_BRIEF_DIFF = "diff --git a/services/orion-hub/app/x.py b/services/orion-hub/app/x.py\n+x = 1\n"
+_ORGAN = "organ:aabbccddee"
+_FENCE = (
+    "```body_change\n"
+    "impact: NONE\n"
+    "organs: NONE\n"
+    "unverifiable: no\n"
+    "empty_shell_risk: no\n"
+    "live_checks: NONE\n"
+    "```"
+)
+
+
+def _preview(organ=_ORGAN, sha="deadbeefcaf0"):
+    return {
+        "files": ["services/orion-hub/app/x.py"],
+        "mapped_head_sha": sha,
+        "body_map": [{"organ_id": organ, "service": "orion-hub"}],
+        "organ_ids": [organ],
+        "error": None,
+    }
+
+
+async def _open_code_diff(w, pr=77):
+    got = await w.loop.intake(
+        session_id="sess-brief", session_name="wt-a", worktree="/wt/a", branch="feat/brief",
+        pr_number=pr, pr_url=f"https://github.com/o/r/pull/{pr}", title=f"feat: brief {pr}",
+        body="Please read the diff.",
+        spec=[{"path": "1 file(s)", "text": _BRIEF_DIFF, "kind": "diff"}])
+    return got["thread"]["thread_id"]
+
+
+def test_no_questions_and_a_fence_submits_a_brief_the_comment_never_sees(monkeypatch):
+    from orion.schemas.pr_review_brief_run import run_id_for
+
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        tick = await w.loop.tick()
+        assert tick["no_questions"] == 1 and tick["pr_comments"] == 0
+        prompt = w.durable.submits[-1]["prompt"]
+        assert _ORGAN in prompt and "use only these, or NONE" in prompt
+        _, turns = await state(w, tid)
+        orion = [t for t in turns if t["speaker"] == "orion"][-1]
+        assert orion["body"] == "NO QUESTIONS" and "body_change" not in orion["body"]
+        comment = core.pr_comment_body(thread_id=tid, questions=orion["body"])
+        assert "body_change" not in comment and "impact:" not in comment
+        assert w.commenter.posts == []
+        [brief] = w.durable.brief_submits
+        assert brief["workflow"] == "pr.review_brief"
+        assert brief["run_id"] == run_id_for(orion["turn_id"])
+        assert brief["brief"]["no_questions"] is True
+        assert brief["brief"]["turn_id"] == orion["turn_id"]
+        assert brief["brief"]["pr_number"] == 77 and brief["brief"]["thread_id"] == tid
+        assert brief["brief"]["timeout_sec"] == 120.0
+        assert brief["admission"]["resource"] == "llm.route.agent"
+        assert "fence" not in brief["brief"]
+        row = next(r for r in w.store.review_briefs if r["turn_id"] == orion["turn_id"])
+        assert row["status"] == "pending"
+        assert row["fence_json"]["impact"] is None and row["fence_json"]["organs"] == []
+        assert row["mapped_head_sha"] == "deadbeefcaf0"
+        assert row["prompt_organ_ids"] == [_ORGAN]
+        assert row["prompt_files"] == ["services/orion-hub/app/x.py"]
+        assert row["atlas_unavailable"] is False
+        assert row["round_index"] == 0 and row["occurred_at"] is not None
+        # A later prompt for the same round reuses the stored map. It does not preview again.
+        again, atlas_down, prior = await w.loop._ensure_brief_preview(
+            w.pool, row["roundup_id"], {"thread_id": tid, "pr_number": 77})
+        assert again == [_ORGAN] and atlas_down is False and prior is None
+        assert w.durable.preview_calls == [77]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_question_and_a_fence_is_posted_without_the_fence(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Why hourly?\n\n" + _FENCE))]
+        tick = await w.loop.tick()
+        assert tick["asked"] == 1 and tick["pr_comments"] == 1
+        body = w.commenter.posts[0][1]
+        assert "Why hourly" in body and "body_change" not in body and "impact:" not in body
+        [brief] = w.durable.brief_submits
+        assert brief["brief"]["no_questions"] is False and brief["brief"]["round_index"] == 1
+        assert w.store.review_briefs[-1]["fence_json"]["empty_shell_risk"] is False
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_parsed_answer_with_no_fence_still_submits_a_code_only_brief(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Why hourly?"))]
+        tick = await w.loop.tick()
+        assert tick["pr_comments"] == 1
+        assert "body_change" not in w.commenter.posts[0][1]
+        assert len(w.durable.brief_submits) == 1
+        assert w.store.review_briefs[-1]["fence_json"] is None
+        assert w.store.review_briefs[-1]["prompt_organ_ids"] == [_ORGAN]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_an_unparsed_reply_writes_no_brief(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = ["I forgot the heading\n\n" + _FENCE]
+        tick = await w.loop.tick()
+        assert tick["unparsed"] == 1
+        assert w.durable.brief_submits == []
+        assert w.store.review_briefs == []
+        assert w.durable.preview_calls == [77]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_failed_preview_instructs_organs_none_and_names_no_id(monkeypatch):
+    async def scenario(w):
+        w.durable.preview_exc = RuntimeError("preview down")
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "organs: NONE" in prompt and "Do not invent organ ids" in prompt
+        assert "organ:" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["prompt_organ_ids"] is None
+        assert row["mapped_head_sha"] is None
+        assert len(w.durable.brief_submits) == 1
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_closing_note_submits_no_review_brief(monkeypatch):
+    one_round(monkeypatch)
+
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Why hourly?\n\n" + _FENCE))]
+        first = await w.loop.tick()
+        assert first["asked"] == 1 and len(w.durable.brief_submits) == 1
+        await w.loop.intake(session_id="sess-brief", title="reply", body="The hour is the bucket.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "Noted.\n\n" + _FENCE))]
+        second = await w.loop.tick()
+        assert second["closed"] == 1 and second["pr_comments"] == 0
+        assert len(w.commenter.posts) == 1 and len(w.durable.brief_submits) == 1
+        assert not any(r["roundup_id"] == second["applied"] for r in w.store.review_briefs)
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_atlas_unavailable_is_named_and_a_built_empty_map_is_not(monkeypatch):
+    async def down(w):
+        w.durable.previews[77] = {
+            "files": ["services/orion-hub/app/x.py"],
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [],
+            "organ_ids": [],
+            "atlas_unavailable": True,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "atlas unavailable" in prompt
+        assert "touches nothing of mine" in prompt
+        assert "The map was built and this pull request touches no organ" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["atlas_unavailable"] is True
+        assert row["prompt_files"] == ["services/orion-hub/app/x.py"]
+        assert row["prompt_organ_ids"] == []
+
+    run("fake", monkeypatch, down, review_brief_enabled=True)
+
+    async def calm(w):
+        w.durable.previews[77] = {
+            "files": ["scripts/check.py"],
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [],
+            "organ_ids": [],
+            "atlas_unavailable": False,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "The map was built and this pull request touches no organ" in prompt
+        assert "atlas unavailable" not in prompt
+
+    run("fake", monkeypatch, calm, review_brief_enabled=True)
+
+
+def test_a_preview_without_files_is_not_a_calm_empty_map(monkeypatch):
+    async def missing(w):
+        w.durable.previews[77] = {
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [{"organ_id": _ORGAN, "service": "orion-hub"}],
+            "organ_ids": [_ORGAN],
+            "atlas_unavailable": False,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "Hub could not read a body map" in prompt
+        assert "atlas unavailable" not in prompt
+        assert "The map was built and this pull request touches no organ" not in prompt
+        assert "use only these" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["prompt_files"] is None
+        assert row["prompt_organ_ids"] is None
+        assert row["atlas_unavailable"] is False
+
+    run("fake", monkeypatch, missing, review_brief_enabled=True)
+
+    async def empty(w):
+        w.durable.previews[77] = {
+            "files": [],
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [],
+            "organ_ids": [],
+            "atlas_unavailable": False,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "Hub could not read a body map" in prompt
+        assert "atlas unavailable" not in prompt
+        assert "The map was built and this pull request touches no organ" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["prompt_files"] is None
+        assert row["prompt_organ_ids"] is None
+        assert row["atlas_unavailable"] is False
+
+    run("fake", monkeypatch, empty, review_brief_enabled=True)
+
+
+def test_a_bad_fence_keeps_a_failed_row_and_the_next_prompt_says_why(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        bad = "```body_change\nnot the five keys\n```"
+        w.durable.replies = [answer((tid, bad))]
+        tick = await w.loop.tick()
+        assert tick["unparsed"] == 1 and w.durable.brief_submits == []
+        failed = [r for r in w.store.review_briefs if r["status"] == "failed"]
+        assert len(failed) == 1 and "key: value" in (failed[0]["reason"] or "")
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "not kept as you wrote it" in prompt and "key: value" in prompt
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_the_flag_off_still_peels_and_submits_nothing(monkeypatch):
+    async def scenario(w):
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "body_change" in prompt and "Body map organ ids" not in prompt
+        _, turns = await state(w, tid)
+        assert [t for t in turns if t["speaker"] == "orion"][-1]["body"] == "NO QUESTIONS"
+        assert w.durable.brief_submits == [] and w.store.review_briefs == []
+        assert w.durable.preview_calls == []
+
+    run("fake", monkeypatch, scenario)
+
+
+def test_review_brief_flag_on_and_hub_does_not_import_body_atlas():
+    """Flag is on in example/compose/settings after Patch 1 verify-live."""
+    import inspect
+
+    example = (HUB_ROOT / ".env_example").read_text(encoding="utf-8")
+    compose = (HUB_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    main = (HUB_ROOT / "scripts" / "main.py").read_text(encoding="utf-8")
+    loop = (HUB_ROOT / "scripts" / "session_roundup_loop.py").read_text(encoding="utf-8")
+    client = (HUB_ROOT / "scripts" / "orion_day_order.py").read_text(encoding="utf-8")
+    settings = (HUB_ROOT / "app" / "settings.py").read_text(encoding="utf-8")
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=true" in example
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=${BODY_CHANGE_REVIEW_BRIEF_ENABLED:-true}" in compose
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED: bool = Field(default=True)" in settings
+    assert "review_brief_enabled=settings.BODY_CHANGE_REVIEW_BRIEF_ENABLED" in main
+    assert inspect.signature(srl.SessionRoundupLoop.__init__).parameters["review_brief_enabled"].default is False
+    assert "body_atlas" not in loop and "body_atlas" not in client

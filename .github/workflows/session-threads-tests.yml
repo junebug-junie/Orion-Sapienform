@@ -28,6 +28,17 @@ on:
       - "scripts/agent_board_lib.py"
       - ".claude/settings.json"
       - "tests/scripts/test_orion_session_thread_hooks.py"
+      - "scripts/session_roundup_recon.py"
+      - "tests/scripts/test_session_roundup_recon.py"
+      - "tests/test_roundup_github_read_only_contract.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_mesh_edge_hook.py"
+      - "scripts/gh_shim.sh"
+      - "tests/test_gh_shim.py"
+      - "scripts/install_gh_shim.sh"
+      - "tests/fixtures/gh_help_*.txt"
+      - "orion/harness/fcc_motor.py"
+      - "orion/harness/runner.py"
       - ".github/workflows/session-threads-tests.yml"
   push:
     branches: [main]
@@ -51,6 +62,17 @@ on:
       - "scripts/agent_board_lib.py"
       - ".claude/settings.json"
       - "tests/scripts/test_orion_session_thread_hooks.py"
+      - "scripts/session_roundup_recon.py"
+      - "tests/scripts/test_session_roundup_recon.py"
+      - "tests/test_roundup_github_read_only_contract.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_mesh_edge_hook.py"
+      - "scripts/gh_shim.sh"
+      - "tests/test_gh_shim.py"
+      - "scripts/install_gh_shim.sh"
+      - "tests/fixtures/gh_help_*.txt"
+      - "orion/harness/fcc_motor.py"
+      - "orion/harness/runner.py"
       - ".github/workflows/session-threads-tests.yml"
 
 concurrency:
@@ -84,6 +106,18 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
+      # A pull_request checkout has no origin/main ref, so tests/test_gh_shim.py's --check test (which reads
+      # origin/main:scripts/...) skipped on every PR. One shallow fetch gives it the ref.
+      # Three tries, then a failure that names the network, so a GitHub hiccup does not read as a code failure in
+      # the test step (Orion's review of PR #4366, round 2, Q6).
+      - name: Fetch origin/main for the gh shim --check test
+        run: |
+          for i in 1 2 3; do
+            git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main && exit 0
+            echo "git fetch origin/main failed (try $i of 3)" >&2; [ "$i" = 3 ] || sleep $((i * 10))
+          done
+          echo "::error title=origin/main fetch failed::git fetch of origin/main failed 3 times (network or auth). This is not a test failure; re-run the job."
+          exit 1
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -110,3 +144,9 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/scripts/test_orion_session_thread_hooks.py
+      - name: Round-up holds no GitHub write (the rule, tests/test_roundup_github_read_only_contract.py), recon script
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider --timeout=180 tests/test_roundup_github_read_only_contract.py \
+            tests/scripts/test_session_roundup_recon.py orion/fcc/tests/test_mesh_edge_hook.py tests/test_gh_shim.py

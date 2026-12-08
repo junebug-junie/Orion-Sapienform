@@ -54,14 +54,16 @@ def test_cameras_are_signal_only_and_their_branch_carries_the_scale_predicate() 
     for nid in CAMERAS:
         assert sql.history_read_mode(nid) == sql.SIGNAL_ONLY
         assert f"'{nid}'" in pe_branch  # excluded from the PE side
-    signal_only = [b for b in branches if "substrate_node_signal_history" in b and "pref" not in b]
-    assert len(signal_only) == 1
-    (branch,) = signal_only
+    signal = [b for b in branches if "substrate_node_signal_history" in b]
+    camera_branches = [b for b in signal if any(f"'{nid}'" in b for nid in CAMERAS)]
+    assert len(camera_branches) == 1
+    (branch,) = camera_branches
     assert all(f"'{nid}'" in branch for nid in CAMERAS)
     assert "AND scale IN ('v2', 'v2_partial')" in branch
-    # No camera is ever in the read-both union (old- and new-scale rows never share a window).
-    both = out.split("read_both_rows")[0].split("SELECT node_id, observed_at, value FROM (")[1]
-    assert not any(nid in both for nid in CAMERAS)
+    # The other signal branch (the alarms, #3831) has no scale predicate and no camera id, so
+    # old- and new-scale camera rows never share a window.
+    (alarm_branch,) = [b for b in signal if b is not branch]
+    assert "scale" not in alarm_branch and not any(nid in alarm_branch for nid in CAMERAS)
 
 
 def test_scale_constants() -> None:

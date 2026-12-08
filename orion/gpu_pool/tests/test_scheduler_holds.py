@@ -147,13 +147,8 @@ def test_children_are_never_recalled_on_their_own():
     assert {r.lease_id for r in of(Recall, run([h, c], crds=crds))} == {"h"}
 
 
-def test_a_long_system_hold_on_the_home_seat_is_never_capped():
-    # Only background holds have a clock (H6); the home seat itself has no max_hold_sec.
-    h = hold("granted", "agent", lease_id="h", priority="system", granted_at=T0 - timedelta(hours=8))
-    assert not of(Recall, run([h]))
-
-
 # --- H6: a background hold is taken back at defaults.background_max_hold_sec (#3391) -------
+# One-scale Q6 / issue #4305 (2026-12-04): system holds share the same clock.
 CAP = CFG.defaults.background_max_hold_sec
 
 
@@ -169,6 +164,30 @@ def test_a_background_hold_is_recalled_at_the_cap_and_not_before():
     [r] = of(Recall, run([at]))
     assert (r.lease_id, r.reason) == ("h", "background_max_hold")
     assert r.recall_by == T0 + timedelta(seconds=CFG.defaults.hold_clawback_grace_sec)
+
+
+def test_a_long_system_hold_on_the_home_seat_is_capped_like_background():
+    # The home seat itself still has no max_hold_sec; H6 is the priority-level clock.
+    under = hold("granted", "agent", lease_id="h", priority="system",
+                 granted_at=T0 - timedelta(seconds=CAP - 1))
+    assert not of(Recall, run([under]))
+    at = hold("granted", "agent", lease_id="h", priority="system",
+              granted_at=T0 - timedelta(seconds=CAP))
+    [r] = of(Recall, run([at]))
+    assert (r.lease_id, r.reason) == ("h", "background_max_hold")
+
+
+def test_system_h6_can_roll_back_without_disabling_background():
+    # Orion r3 Q1: independent system_max_hold_sec=None leaves background H6 on.
+    cfg = CFG.model_copy(update={"defaults": CFG.defaults.model_copy(update={"system_max_hold_sec": None})})
+    system = hold("granted", "agent", lease_id="s", priority="system",
+                  granted_at=T0 - timedelta(seconds=CAP * 3))
+    background = hold("granted", "agent", lease_id="b", priority="background",
+                      granted_at=T0 - timedelta(seconds=CAP))
+    assert not of(Recall, run([system], cfg=cfg))
+    assert [(r.lease_id, r.reason) for r in of(Recall, run([background], cfg=cfg))] == [
+        ("b", "background_max_hold")
+    ]
 
 
 def test_the_cap_is_for_any_work_class_and_a_hold_nobody_retries():
@@ -201,12 +220,16 @@ def test_a_capped_retryable_hold_keeps_its_place_in_the_queue():
     assert grants(run([capped, chat_turn])) == {"i": "agent"}
 
 
-def test_operator_and_non_background_holds_are_not_capped_by_it():
+def test_operator_and_interactive_holds_are_not_capped_by_it():
+    # system is capped (Q6); interactive / perception / urgent lifts are not.
     long_ago = T0 - timedelta(seconds=CAP * 3)
     operator = lease("agent", "granted", "agent", priority="background", kind="hold", operator=True,
                      lease_id="op", granted_at=long_ago)
     interactive = hold("granted", "agent", lease_id="i", priority="interactive", granted_at=long_ago)
-    assert not of(Recall, run([operator])) and not of(Recall, run([interactive]))
+    perception = hold("granted", "agent", lease_id="p", priority="perception", granted_at=long_ago)
+    assert not of(Recall, run([operator]))
+    assert not of(Recall, run([interactive]))
+    assert not of(Recall, run([perception]))
 
 
 def test_no_cap_when_the_default_is_none():

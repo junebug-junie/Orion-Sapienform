@@ -7,19 +7,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from orion.field_coherence import check_field_coherence
-from orion.schemas.telemetry.field_channel_corpus import FieldChannelCorpusRowV1
-from orion.field.action_warrant import action_warrant
-from orion.field.pressure import collect_field_channel_pressures
 from orion.field.queue_contention import (
     SOURCE_DURABLE,
     SOURCE_GPU_POOL,
     SOURCE_SEED,
     ewma_alpha,
 )
-from orion.telemetry.corpus_sink import InnerStateCorpusSink
 
-from app.anomaly_bus_publish import publish_anomaly_score
-from app.anomaly_scorer import FieldChannelAnomalyScorer
 from app.digestion.diffusion import get_learned_store
 from app.digestion.queue_contention import (
     default_queue_contention_age_readers,
@@ -33,21 +27,18 @@ from app.store import FieldDigesterStore, PendingDelta
 from app.tensor.field_state import empty_field_state, new_tick_id
 from app.tensor.reconcile import reconcile_field_state_with_lattice
 from app.tensor.update_rules import run_digestion_tick
-from orion.substrate.causal_geometry_producer import run_causal_geometry_production_cycle
+from orion.substrate.causal_geometry_producer import (
+    MEASUREMENT_TIMEOUT_SECONDS,
+    invalidate_in_flight_measurement,
+    run_causal_geometry_production_cycle,
+)
 
 logger = logging.getLogger("orion.field.digester")
 
-# Field-channel raw-substrate corpus collector (Item 1 v2, roadmap item 1
-# correction, 2026-07-13) -- off by default (FIELD_CHANNEL_CORPUS_PATH
-# empty). See orion/schemas/telemetry/field_channel_corpus.py's docstring
-# for why this captures raw FieldStateV1 channel pressures instead of the
-# post-composite mood_arc_corpus.v1 shape. Module-level singleton, same
-# pattern as orion-spark-introspector's _MOOD_ARC_SINK/_INNER_SINK -- but
-# built lazily on first _tick() call rather than at import time, since
-# unlike that service's Settings, this service's Settings.postgres_uri has
-# no default and get_settings() raises if POSTGRES_URI is unset at import
-# (tests construct FieldDigesterWorker without ever importing a real env).
-_FIELD_CHANNEL_SINK: "InnerStateCorpusSink | None" = None
+# The mood-arc anomaly scorer and the field_channel_corpus.v1 JSONL writer that
+# fed its training were retired 2026-12-02 (#4310): the v4 scorer flagged 100%
+# of windows every day, and nothing else read the corpus. Historical rows stay
+# under /mnt/telemetry/field_channels/corpus/. See orion/mood_arc/docs/DESIGN.md.
 
 
 def delta_digestion_enabled(target_kind: str, settings: Any) -> bool:
@@ -73,15 +64,8 @@ class FieldDigesterWorker:
         self._store = FieldDigesterStore(self._settings.postgres_uri)
         self._lattice = load_lattice(Path(self._settings.lattice_path))
         self._health_monitor = HealthMonitor(self._store, self._settings)
-        self._anomaly_scorer: FieldChannelAnomalyScorer | None = None
-        if self._settings.field_channel_anomaly_enabled:
-            self._anomaly_scorer = FieldChannelAnomalyScorer(
-                models_root=self._settings.field_channel_anomaly_models_root,
-                threshold_multiplier=self._settings.field_channel_anomaly_threshold_multiplier,
-                postgres_uri=self._settings.postgres_uri,
-                startup_grace_sec=self._settings.field_channel_anomaly_startup_grace_sec,
-            )
         self._stop = asyncio.Event()
+        self._causal_geometry_last_cycle: dict[str, Any] | None = None
 
     async def start(self) -> None:
         asyncio.create_task(self._poll_loop(), name="field-digester-poll")
@@ -90,8 +74,25 @@ class FieldDigesterWorker:
         asyncio.create_task(
             self._causal_geometry_producer_loop(), name="field-digester-causal-geometry-producer"
         )
-        if self._anomaly_scorer is not None:
-            asyncio.create_task(self._anomaly_loop(), name="field-digester-anomaly")
+
+    def causal_geometry_heartbeat_details(self) -> dict[str, Any]:
+        """Fold last producer cycle into SystemHealthV1.details. Does not change status.
+
+        A failed cycle still leaves the heartbeat `ok` (digestion ticks continue).
+        Juniper is not paged from this key unless a consumer of details is added.
+        """
+        last = getattr(self, "_causal_geometry_last_cycle", None)
+        if not last:
+            return {"causal_geometry": {"last_cycle": None}}
+        return {
+            "causal_geometry": {
+                "ok": bool(last.get("ok")),
+                "stage": last.get("stage"),
+                "error": last.get("error"),
+                "elapsed_seconds": last.get("elapsed_seconds"),
+                "snapshot_published": last.get("snapshot_published"),
+            }
+        }
 
     async def stop(self) -> None:
         self._stop.set()
@@ -161,76 +162,59 @@ class FieldDigesterWorker:
             node_name=self._settings.node_name,
             window_hours=self._settings.field_plasticity_producer_window_hours,
         )
+        self._causal_geometry_last_cycle = result
         if result["ok"]:
             logger.info(
                 "causal_geometry_production_cycle_completed snapshot_id=%s "
                 "snapshot_published=%s insufficient_data=%s candidates_found=%d "
-                "proposals_created=%d proposals_skipped_pending_duplicate=%d",
+                "proposals_created=%d proposals_skipped_pending_duplicate=%d elapsed_seconds=%s",
                 result["snapshot_id"],
                 result["snapshot_published"],
                 result["insufficient_data"],
                 result["candidates_found"],
                 result["proposals_created"],
                 result["proposals_skipped_pending_duplicate"],
+                result.get("elapsed_seconds"),
             )
         else:
             logger.warning(
-                "causal_geometry_production_cycle_failed stage=%s error=%s",
+                "causal_geometry_production_cycle_failed stage=%s error=%s elapsed_seconds=%s",
                 result["stage"],
                 result["error"],
+                result.get("elapsed_seconds"),
             )
 
     async def _causal_geometry_producer_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._causal_geometry_producer_tick)
+                await asyncio.wait_for(
+                    asyncio.to_thread(self._causal_geometry_producer_tick),
+                    timeout=float(MEASUREMENT_TIMEOUT_SECONDS) + 60.0,
+                )
+            except asyncio.TimeoutError:
+                timeout_sec = float(MEASUREMENT_TIMEOUT_SECONDS) + 60.0
+                invalidate_in_flight_measurement()
+                self._causal_geometry_last_cycle = {
+                    "ok": False,
+                    "stage": "timeout",
+                    "error": (
+                        f"wait_for exceeded {timeout_sec}s; orphan to_thread may still "
+                        "hold connections (asyncio.to_thread cannot cancel)"
+                    ),
+                    "snapshot_published": False,
+                    "elapsed_seconds": timeout_sec,
+                }
+                logger.warning(
+                    "causal_geometry_production_cycle_timeout timeout_sec=%s "
+                    "orphan_thread_cannot_be_cancelled=true",
+                    timeout_sec,
+                )
             except Exception:
                 logger.exception("field_digester_causal_geometry_producer_tick_failed")
             try:
                 await asyncio.wait_for(
                     self._stop.wait(),
                     timeout=float(self._settings.field_plasticity_producer_interval_hours) * 3600.0,
-                )
-            except asyncio.TimeoutError:
-                continue
-            except asyncio.CancelledError:
-                break
-
-    async def _anomaly_tick(self) -> None:
-        assert self._anomaly_scorer is not None
-        score = await asyncio.to_thread(self._anomaly_scorer.score_latest)
-        if score is None:
-            return
-        await publish_anomaly_score(
-            bus_url=self._settings.orion_bus_url,
-            bus_enabled=self._settings.orion_bus_enabled,
-            channel=self._settings.channel_field_channel_anomaly_score,
-            score=score,
-            service_name=self._settings.service_name,
-            service_version=self._settings.service_version,
-            node_name=self._settings.node_name,
-        )
-        if score.anomalous:
-            logger.info(
-                "field_channel_anomaly_flagged corr=%s recon_loss=%.6f threshold=%.6f "
-                "window_start=%s window_end=%s",
-                score.correlation_id,
-                score.recon_loss,
-                score.threshold,
-                score.window_start,
-                score.window_end,
-            )
-
-    async def _anomaly_loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                await self._anomaly_tick()
-            except Exception:
-                logger.exception("field_digester_anomaly_tick_failed")
-            try:
-                await asyncio.wait_for(
-                    self._stop.wait(),
-                    timeout=float(self._settings.field_channel_anomaly_check_interval_sec),
                 )
             except asyncio.TimeoutError:
                 continue
@@ -326,45 +310,6 @@ class FieldDigesterWorker:
             # its last warning value every 2s from then on, reproducing the
             # exact sawtooth this fix exists to eliminate).
             state.node_vector_updated_at.setdefault(node_id, {})["field_coherence_warning"] = state.generated_at
-
-        global _FIELD_CHANNEL_SINK
-        if _FIELD_CHANNEL_SINK is None:
-            _FIELD_CHANNEL_SINK = InnerStateCorpusSink(
-                self._settings.field_channel_corpus_path or "",
-                max_bytes=self._settings.corpus_sink_max_bytes,
-                max_rotated_files=self._settings.corpus_sink_rotated_keep,
-            )
-        if _FIELD_CHANNEL_SINK.enabled or self._anomaly_scorer is not None:
-            try:
-                channel_pressures, _provenance = collect_field_channel_pressures(
-                    state,
-                    staleness_threshold_sec=(
-                        self._settings.field_merge_staleness_threshold_sec
-                    ),
-                )
-                # action_warrant (orion/field/action_warrant.py), computed here from this
-                # tick's final state. Until 2026-11-07 the proposal runtime computed it from
-                # this same persisted state and the corpus/live scorer read it back from
-                # substrate_proposal_frames; that rung retired (ladder retirement PR 6).
-                # Absent (never 0.0) when no dimension is live enough to score.
-                warrant = action_warrant(state).score
-                if warrant is not None:
-                    channel_pressures["action_warrant"] = warrant
-                row = FieldChannelCorpusRowV1(
-                    generated_at=state.generated_at,
-                    tick_id=state.tick_id,
-                    channels=channel_pressures,
-                )
-                if _FIELD_CHANNEL_SINK.enabled:
-                    _FIELD_CHANNEL_SINK.append(row)
-                if self._anomaly_scorer is not None:
-                    # In-memory rolling buffer for live rescoring -- a
-                    # separate concern from the JSONL sink above (training-
-                    # data collection), so it runs even when that sink is
-                    # off. See app/anomaly_scorer.py.
-                    self._anomaly_scorer.append_row(row)
-            except Exception:
-                logger.warning("field_channel_corpus_append_failed", exc_info=True)
 
         if not fetched:
             self._store.save_field(state)

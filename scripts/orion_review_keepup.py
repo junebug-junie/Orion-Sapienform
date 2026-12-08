@@ -12,14 +12,17 @@ Cron runs this every 5 minutes (scripts/install_orion_review_keepup_cron.sh). Ea
    MAX_ATTEMPTS runs.
 4. Starts `claude -p` in the PR's worktree, cut at RUN_TIMEOUT_S, the prompt on stdin. It forks the
    owning session's transcript when one exists (the run starts with that session's memory of the PR);
-   when that resume fails within RESUME_FAIL_S, it starts fresh. A worktree with uncommitted changes
+   when that resume fails within RESUME_FAIL_S, it starts fresh. A second attempt always starts fresh, so
+   a retry does not repeat a fork that already failed. The reply's first line says which start it had. A worktree with uncommitted changes
    is skipped: another agent may be mid-edit there. One run per PR at a time (lock keyed by PR). Permission mode auto. Juniper, 2026-12-02: "Claude can do whatever to the PR. i still
    have final approval of the merge." The prompt forbids merge and deploy.
 
 At most MAX_PARALLEL runs at once. Logs: ~/.orion/review_keepup/ (keepup.log, one file per run).
 A PR labelled needs-juniper is never touched. The run's command line denies merge, deploy, force-push,
 docker, sudo and crontab (DENIED_TOOLS); the repo's hooks still load in -p mode. A last try that fails
-posts a PR comment. Kill switch: ORION_REVIEW_KEEPUP=0. --dry-run prints what it would start and starts nothing.
+posts a PR comment. While Claude's plan limit pauses keep-up, each PR whose Orion questions wait gets one
+comment per limit episode (again daily if it lasts). keepup.log records each run's tried= (command lines) and
+origin= (fork, fork_failed, fresh: what the output shows ran). Kill switch: ORION_REVIEW_KEEPUP=0. --dry-run prints what it would start and starts nothing.
 """
 from __future__ import annotations
 
@@ -32,7 +35,7 @@ import shlex
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -43,23 +46,70 @@ STATE_DIR = Path(os.environ.get("ORION_REVIEW_KEEPUP_DIR", "~/.orion/review_keep
 WAITER_LOCK_DIR = Path(os.environ.get("ORION_ANSWER_WAIT_LOCK_DIR", "~/.orion/session_threads_waiting")).expanduser()
 SESSIONS_DIR = Path(os.environ.get("CLAUDE_SESSIONS_DIR", "~/.claude/sessions")).expanduser()
 PROJECTS_DIR = Path(os.environ.get("CLAUDE_PROJECTS_DIR", "~/.claude/projects")).expanduser()
-GRACE_S = float(os.environ.get("ORION_REVIEW_KEEPUP_GRACE_S") or 600)
-LOOKBACK_H = float(os.environ.get("ORION_REVIEW_KEEPUP_LOOKBACK_H") or 168)
-MAX_PARALLEL = int(os.environ.get("ORION_REVIEW_KEEPUP_MAX_PARALLEL") or 3)
-MAX_ATTEMPTS = int(os.environ.get("ORION_REVIEW_KEEPUP_MAX_ATTEMPTS") or 2)
-RETRY_AFTER_S = float(os.environ.get("ORION_REVIEW_KEEPUP_RETRY_AFTER_S") or 1800)
-BUSY_STALE_S = float(os.environ.get("ORION_REVIEW_KEEPUP_BUSY_STALE_S") or 900)
-RESUME_FAIL_S = float(os.environ.get("ORION_REVIEW_KEEPUP_RESUME_FAIL_S") or 120)
-RUN_TIMEOUT_S = int(os.environ.get("ORION_REVIEW_KEEPUP_RUN_TIMEOUT_S") or 3600)
+_BAD_ENV: list[str] = []   # env values that did not parse; main() logs them (the sweep must not die at import)
+
+
+def _env_num(name: str, default: float, cast: type = float) -> Any:
+    """An env number, or `default` when it is unset or does not parse (recorded in _BAD_ENV)."""
+    raw = os.environ.get(name)
+    if not raw:
+        return cast(default)
+    try:
+        return cast(raw)
+    except ValueError:
+        _BAD_ENV.append(name)
+        return cast(default)
+
+
+GRACE_S = _env_num("ORION_REVIEW_KEEPUP_GRACE_S", 600)
+LOOKBACK_H = _env_num("ORION_REVIEW_KEEPUP_LOOKBACK_H", 168)
+MAX_PARALLEL = _env_num("ORION_REVIEW_KEEPUP_MAX_PARALLEL", 3, int)
+MAX_ATTEMPTS = _env_num("ORION_REVIEW_KEEPUP_MAX_ATTEMPTS", 2, int)
+RETRY_AFTER_S = _env_num("ORION_REVIEW_KEEPUP_RETRY_AFTER_S", 1800)
+BUSY_STALE_S = _env_num("ORION_REVIEW_KEEPUP_BUSY_STALE_S", 900)
+RESUME_FAIL_S = _env_num("ORION_REVIEW_KEEPUP_RESUME_FAIL_S", 120)
+RUN_TIMEOUT_S = _env_num("ORION_REVIEW_KEEPUP_RUN_TIMEOUT_S", 3600, int)
 CLAUDE_BIN = os.environ.get("ORION_REVIEW_KEEPUP_CLAUDE") or "claude"
 PERMISSION_MODE = os.environ.get("ORION_REVIEW_KEEPUP_PERMISSION_MODE") or "auto"
 # Hard denies on the run's command line, on top of the repo hooks a -p run still loads
 # (pr_draft_gate.py refuses gh pr merge; destructive_git_guard.py) and auto mode's own classifier.
-DENIED_TOOLS = ("Bash(gh pr merge:*)", "Bash(gh api:*merge*)", "Bash(scripts/safe_docker_build.sh:*)",
-                "Bash(./scripts/safe_docker_build.sh:*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
-                "Bash(git push --force-with-lease:*)", "Bash(git reset --hard:*)", "Bash(docker:*)",
-                "Bash(sudo:*)", "Bash(crontab:*)")
+_DENIED_COMMANDS = ("gh pr merge:*", "gh api *merge*", "scripts/safe_docker_build.sh:*",
+                    "./scripts/safe_docker_build.sh:*", "git push --force:*", "git push -f:*",
+                    "git push --force-with-lease:*", "git reset --hard:*", "docker:*", "sudo:*", "crontab:*", "psql:*")
+# Claude Code checks deny rules against the command AFTER PreToolUse hooks rewrite it. On athena the
+# user-level RTK hook (~/.claude/hooks/rtk-fcc-gate.sh) turns `gh pr merge 1` into `rtk gh pr merge 1`, so
+# a bare `Bash(gh pr merge:*)` never fires (live 2026-12-02: the merge help ran under that deny rule; the
+# same rule refused it once user settings were left out). Each rule therefore also gets its `rtk ` form,
+# and `rtk proxy` (RTK's unfiltered pass-through) is denied outright.
+DENIED_TOOLS = tuple(f"Bash({c})" for c in _DENIED_COMMANDS) + tuple(
+    f"Bash(rtk {c})" for c in _DENIED_COMMANDS) + ("Bash(rtk proxy:*)",)
+# run_job fills this into the prompt per try: Orion reads whether the answer had the author's memory.
+ORIGIN_SLOT = "<<KEEPUP_ORIGIN>>"
+ORIGIN_TEXT = {True: "forked from the author's transcript", False: "fresh start, without the author's transcript"}
 HOLD_LABELS = ("needs-juniper",)   # a PR waiting on Juniper's call: keep-up never touches it
+# Claude's plan limit (live 2026-12-02 13:20-15:20Z: "You've hit your 5-hour limit · resets 3:20pm (UTC)").
+# Every run in that window failed in seconds, spent its attempts, and posted a gave-up comment. A limit is
+# not a failed try: the run refunds its attempt and the sweep pauses until the reset.
+LIMIT_RE = re.compile(r"hit your [^\n]{0,40}limit", re.IGNORECASE)
+# What claude prints when --resume could not load the transcript (live 2026-12-02 22:10Z, PR #4020: "Failed to
+# resume session: This session was started in Code Mode ..."). The CLI prints it on a line of its own and exits
+# in about a second without running the model, so a reply that merely quotes it (PR #4327 is about it) must not
+# count: only a line that starts with it, in a try that never reached KEEPUP_DONE (Orion r2 on #4327, q2).
+RESUME_FAILED_RE = re.compile(r"^(?:Failed to resume session|No conversation found with session ID)",
+                              re.IGNORECASE | re.MULTILINE)
+def resume_failed(stdout: str, stderr: str) -> bool:
+    """The CLI could not load the transcript: its failure line is in the output and stdout holds no reply.
+    With --output-format text the model's reply is stdout, so a fork that resumed and then quoted the failure
+    (with or without KEEPUP_DONE, or cut at the timeout) has other stdout lines (Orion r3 on #4327, q1)."""
+    if not RESUME_FAILED_RE.search(stdout + "\n" + stderr):
+        return False
+    return not [ln for ln in stdout.splitlines() if ln.strip() and not RESUME_FAILED_RE.match(ln)]
+
+
+# One plan-limit notice per PR per limit episode; a limit lasting longer (a weekly one) is said again daily.
+PAUSE_NOTICE_EVERY_S = _env_num("ORION_REVIEW_KEEPUP_PAUSE_NOTICE_EVERY_S", 86400)
+RESET_RE = re.compile(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(UTC\)", re.IGNORECASE)
+LIST_TIMEOUT_S = _env_num("ORION_REVIEW_KEEPUP_LIST_TIMEOUT_S", 30)
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 
@@ -283,8 +333,13 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
         "- Never merge the PR. Never deploy (no scripts/safe_docker_build.sh up, no live writes). "
         "Never touch the primary checkout at " + str(lib.REPO_ROOT) + ".\n"
         "- Work only in this worktree. Follow CLAUDE.md.\n"
+        "- Live Postgres evidence: python3 scripts/orion_sql_read.py \"<one SELECT>\". It reads as orion_readonly, "
+        "Orion's own read role, so Orion can rerun every number you give. docker and psql are denied in this run "
+        "because they connect as the superuser. A table that answers 'permission denied' is cannot-check: say so, "
+        "and name the grant that would open it. Put the command in your evidence so the next session can rerun it.\n"
         "- Start your reply to Orion with this line: 'Keep-up run (unattended, standing in for the PR's "
-        "author session).' Orion and Juniper must be able to tell a stand-in's words from the author's.\n"
+        f"author session; {ORIGIN_SLOT}).' Orion and Juniper must be able to tell a stand-in's words from the "
+        "author's, and a run that holds the author's memory from one that started cold.\n"
         "- Answer every numbered question by number. Mark the PR ready only when every question has a real "
         "answer. If any answer waits on Juniper, or the design itself is undecided, change no code, say which "
         "questions wait on her, file a needs-juniper ticket, and leave the PR in draft.\n"
@@ -294,7 +349,10 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
 
 def command(owner: str, *, resume: bool) -> list[str]:
     """The claude command line; the prompt goes on stdin (an argument can be too long for exec)."""
+    # Code Mode on: sessions here run in it, and -p refuses to resume a Code Mode session without it
+    # (live 2026-12-02: "This session was started in Code Mode (experimental), which is off in this run").
     cmd = [CLAUDE_BIN, "-p", "--permission-mode", PERMISSION_MODE, "--output-format", "text",
+           "--settings", json.dumps({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}),
            "--disallowedTools", *DENIED_TOOLS]
     if resume and transcript_exists(owner):
         cmd += ["--resume", owner, "--fork-session"]
@@ -310,41 +368,200 @@ def run_job(job_path: Path) -> int:
     resume that fails within RESUME_FAIL_S (no transcript found, say) falls back to a fresh session."""
     job = json.loads(job_path.read_text(encoding="utf-8"))
     prompt, owner = job["prompt"], job.get("owner") or ""
-    tries = [True, False] if transcript_exists(owner) else [False]
-    code = 1
+    # Attempt 1 forks the author; a later attempt starts fresh. A fork that ran past RESUME_FAIL_S and still
+    # failed did start (it may have pushed or replied), so it gets no fresh rerun in this job, and the
+    # retry must not fork the same transcript into the same failure.
+    first = int(job.get("attempt") or 1) <= 1
+    tries = [True, False] if first and transcript_exists(owner) else [False]
+    code, origin, tried = 1, "fresh", []
     for resume in tries:
         cmd = command(owner, resume=resume)
+        tried.append("fork" if "--resume" in cmd else "fresh")   # intent: the real command line
         print(f"# {_now().isoformat()} {shlex.join(cmd)} <prompt on stdin>", flush=True)
         start = time.monotonic()
         try:
-            proc = subprocess.run(cmd, input=prompt, text=True, timeout=RUN_TIMEOUT_S, check=False,
-                                  capture_output=True)
-            code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+            proc = subprocess.run(cmd, input=prompt.replace(ORIGIN_SLOT, ORIGIN_TEXT[resume]), text=True,
+                                  timeout=RUN_TIMEOUT_S, check=False, capture_output=True)
+            # "\n" between: the CLI's resume-failure line on stderr must start a line for RESUME_FAILED_RE.
+            code, output = proc.returncode, (proc.stdout or "") + "\n" + (proc.stderr or "")
+            cold = resume_failed(proc.stdout or "", proc.stderr or "")
         except subprocess.TimeoutExpired as exc:
-            code, output = 124, f"{exc.stdout or ''}\n# cut at {RUN_TIMEOUT_S}s"
+            # A try that ran RUN_TIMEOUT_S got past the resume (a failed resume exits in about a second).
+            parts = [p.decode(errors="replace") if isinstance(p, bytes) else (p or "") for p in (exc.stdout, exc.stderr)]
+            code, output, cold = 124, f"{parts[0]}\n{parts[1]}\n# cut at {RUN_TIMEOUT_S}s", False
         print(output, flush=True)
+        # Observation, apart from intent: a fork try whose output says the resume failed ran cold (or not
+        # at all), whatever its exit code or run time.
+        origin = "fresh" if tried[-1] == "fresh" else ("fork_failed" if cold else "fork")
         if code == 0 or not resume or time.monotonic() - start > RESUME_FAIL_S:
             break
         print(f"# resume failed in {time.monotonic() - start:.0f}s (exit {code}); starting fresh", flush=True)
     done = "KEEPUP_DONE" in output and code == 0
-    log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code} done={done}")
+    reset = None if done else limit_reset_at(output, now=_now())
+    if reset is not None:
+        pause(reset, guessed=not RESET_RE.search(output))
+        refunded = bool(job.get("turn")) and refund_attempt(str(job["turn"]))
+        log(f"usage_limit pr={job.get('pr')} thread={job.get('thread')} tried={','.join(tried)} origin={origin} "
+            f"refunded={'yes' if refunded else 'no'} paused_until={reset.isoformat()}")
+        return code   # the next sweeps say the pause on every waiting PR (say_paused)
+    if paused_until(now=_now()) is None:   # a run that began before the pause proves nothing about the limit
+        end_pause_episode()
+    log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code} done={done} "
+        f"tried={','.join(tried)} origin={origin}")
     if not done and int(job.get("attempt") or 1) >= MAX_ATTEMPTS:
-        say_gave_up(job, code=code, tail=output[-600:])
+        say_gave_up({**job, "origin": origin}, code=code, tail=output[-600:])
     return code
+
+
+def limit_reset_at(output: str, *, now: datetime) -> datetime | None:
+    """When Claude's plan limit resets, from the run's output; None when the output names no limit. A limit
+    whose reset time cannot be read pauses for an hour."""
+    if not LIMIT_RE.search(output):
+        return None
+    found = RESET_RE.search(output)
+    if not found:
+        return now + timedelta(hours=1)
+    hour = int(found.group(1)) % 12 + (12 if found.group(3).lower() == "pm" else 0)
+    when = now.replace(hour=hour, minute=int(found.group(2) or 0), second=0, microsecond=0)
+    return when if when > now else when + timedelta(days=1)
+
+
+def _pause_path() -> Path:
+    return STATE_DIR / "paused_until"
+
+
+def paused_until(*, now: datetime) -> datetime | None:
+    try:
+        when = _when((_pause_path().read_text(encoding="utf-8").split() or [""])[0])
+    except OSError:
+        return None
+    return when if when and when > now else None
+
+
+def pause(until: datetime, *, guessed: bool = False) -> None:
+    """`guessed`: Claude's limit message named no reset time, so `until` is keep-up's own next check."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    _pause_path().write_text(until.isoformat() + (" guessed" if guessed else ""), encoding="utf-8")
+
+
+def pause_guessed() -> bool:
+    try:
+        return "guessed" in _pause_path().read_text(encoding="utf-8").split()[1:]
+    except OSError:
+        return False
+
+
+def refund_attempt(turn_id: str) -> bool:
+    """Take back the newest attempt of `turn_id`: the run never got to try. False when there was none."""
+    data = load_attempts()
+    past = sorted(data.get(turn_id) or [])
+    if not past:
+        return False
+    data[turn_id] = past[:-1]
+    if not data[turn_id]:
+        data.pop(turn_id)
+    tmp = _attempts_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.replace(_attempts_path())
+    return True
+
+
+def _notice_dir() -> Path:
+    return STATE_DIR / "paused_said"
+
+
+def _notice_stamp(until: datetime | None, guessed: bool) -> str:
+    """What a pause note promised: the stated reset time, or "guessed" (that note already says hourly tries)."""
+    return "guessed" if guessed or until is None else until.isoformat()
+
+
+def _notice_due(pr: int, *, now: float, until: datetime | None = None, guessed: bool = False) -> bool:
+    """True when PR `pr` has not been told about this limit episode, was told PAUSE_NOTICE_EVERY_S ago, or
+    was told a reset time that is no longer the one keep-up waits for (Orion r3 on #4327, q3: a stated reset
+    that passed and was hit again would otherwise leave the old "tries again at T" standing)."""
+    marker = _notice_dir() / f"pr-{pr}"
+    try:
+        if now - marker.stat().st_mtime >= PAUSE_NOTICE_EVERY_S:
+            return True
+        return until is not None and marker.read_text(encoding="utf-8").strip() != _notice_stamp(until, guessed)
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        log(f"paused_comment_failed pr={pr} err=marker:{type(exc).__name__}")
+        return False
+
+
+def end_pause_episode() -> None:
+    """A run ended without hitting the limit: the limit episode is over, and the next one is said again."""
+    try:
+        for marker in _notice_dir().glob("pr-*"):
+            marker.unlink(missing_ok=True)
+    except OSError as exc:   # never cost the run its run_ended line or its gave-up comment
+        log(f"pause_episode_end_failed err={type(exc).__name__}")
+
+
+def say_paused(thread: dict[str, Any], *, until: datetime, guessed: bool = False) -> bool:
+    """Keep-up is stopped by Claude's plan limit: say so on a PR whose Orion questions wait, once per PR per
+    limit episode (Orion, PR #4327 round 1), so a silent thread does not read as "nothing is coming". The
+    sweep calls this for every waiting PR while the pause holds; a run that ends without the limit ends the
+    episode (end_pause_episode). A guessed 1-hour reset re-pauses an hour later, inside the same episode."""
+    pr = int(thread["pr_number"])
+    marker = _notice_dir() / f"pr-{pr}"
+    try:
+        _notice_dir().mkdir(parents=True, exist_ok=True)
+        if _notice_due(pr, now=time.time(), until=until, guessed=guessed):
+            marker.unlink(missing_ok=True)   # told a day ago, or told another reset time: say it again
+        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            os.write(fd, _notice_stamp(until, guessed).encode())
+        finally:
+            os.close(fd)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        log(f"paused_comment_failed pr={pr} err=marker:{type(exc).__name__}")
+        return False
+    at = until.strftime('%Y-%m-%d %H:%M')
+    when = (f"Claude did not say when the limit resets, so this is a guess: keep-up tries again at {at} UTC "
+            "and every hour after that while the limit holds." if guessed else
+            f"Claude says the limit resets at {at} UTC; keep-up tries again then.")
+    body = (f"Keep-up is paused: Claude's plan limit was reached. {when} Orion's questions on this PR "
+            f"(thread {thread.get('thread_id')}) wait until a try gets through, unless a session answers first. "
+            f"This note comes once per pause, and again every {PAUSE_NOTICE_EVERY_S / 3600:g} h while the pause "
+            "lasts. Record: keepup.log in ~/.orion/review_keepup on athena.")
+    if _pr_comment({"pr": pr, "thread": thread.get("thread_id")}, body, what="paused_comment"):
+        return True
+    marker.unlink(missing_ok=True)   # not said: the next sweep tries again
+    return False
+
+
+def _pr_comment(job: dict[str, Any], body: str, *, what: str) -> bool:
+    """One gh pr comment. True only when gh says it posted; a failure is logged with gh's words."""
+    try:
+        proc = subprocess.run(["gh", "pr", "comment", str(int(job["pr"])), "--body-file", "-"], input=body,
+                              text=True, capture_output=True, timeout=30, check=False, cwd=str(lib.REPO_ROOT))
+    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError) as exc:
+        log(f"{what}_failed pr={job.get('pr')} err={type(exc).__name__}")
+        return False
+    if proc.returncode != 0:
+        log(f"{what}_failed pr={job.get('pr')} err={(proc.stderr or proc.stdout or '').strip()[:200]!r}")
+        return False
+    log(f"{what} pr={job.get('pr')} thread={job.get('thread')}")
+    return True
+
+
+_ORIGIN_SAID = {"fork": "forked from the author transcript",
+                "fork_failed": "a fork whose resume failed, so it ran without the author's transcript"}
 
 
 def say_gave_up(job: dict[str, Any], *, code: int, tail: str) -> None:
     """The last keep-up try for this Orion turn failed: say so on the PR, where Juniper reads, instead of
     leaving an exit code in a log nobody reads (a lapsed sign-in, issue #4183, lands here)."""
-    body = (f"Keep-up could not answer Orion's review (thread {job.get('thread')}) after {MAX_ATTEMPTS} tries; "
+    body = (f"Keep-up could not answer Orion's review (thread {job.get('thread')}) after {MAX_ATTEMPTS} tries "
+            f"(last try: {_ORIGIN_SAID.get(str(job.get('origin')), 'fresh start')}); "
             f"last exit {code}. Orion's questions still wait for a session. Log: {job.get('log') or STATE_DIR}\n\n"
             "Last output:\n\n" + "```text\n" + tail.replace("```", "'''") + "\n```")
-    try:
-        subprocess.run(["gh", "pr", "comment", str(int(job["pr"])), "--body-file", "-"], input=body, text=True,
-                       capture_output=True, timeout=30, check=False, cwd=str(lib.REPO_ROOT))
-        log(f"gave_up_comment pr={job.get('pr')} thread={job.get('thread')}")
-    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError):
-        log(f"gave_up_comment_failed pr={job.get('pr')}")
+    _pr_comment(job, body, what="gave_up_comment")
 
 
 def launch(thread: dict[str, Any], turn: dict[str, Any], worktree: str) -> int:
@@ -357,6 +574,7 @@ def launch(thread: dict[str, Any], turn: dict[str, Any], worktree: str) -> int:
     attempt = len(load_attempts().get(str(turn["turn_id"])) or []) + 1
     job.write_text(json.dumps({"prompt": build_prompt(thread, turn), "owner": str(thread.get("session_id") or ""),
                                "pr": thread.get("pr_number"), "thread": thread_id, "attempt": attempt,
+                               "turn": str(turn["turn_id"]),
                                "log": str(out)}), encoding="utf-8")
     # flock -o: the lock is not handed to claude's own children, so a straggler never holds it.
     argv = ["flock", "-n", "-o", str(run_lock(thread["pr_number"])),
@@ -444,15 +662,25 @@ def running_runs() -> int:
 
 def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
     now = _now()
-    resp = lib.request("GET", f"/api/session-threads?hours={LOOKBACK_H}&limit=300", timeout=10.0)
+    held = paused_until(now=now)
+    path = f"/api/session-threads?hours={LOOKBACK_H}&limit=300"
+    try:
+        resp = lib.request("GET", path, timeout=LIST_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 -- Hub slow for a moment (5 sweeps timed out at 10 s on 12-02): once more
+        time.sleep(5)
+        resp = lib.request("GET", path, timeout=LIST_TIMEOUT_S)
     threads = list(resp.get("threads") or [])
     attempts = load_attempts()
     slots = MAX_PARALLEL - running_runs()
     report: list[dict[str, Any]] = []
     seen_prs: set[int] = set()
+    guessed = held is not None and pause_guessed()
     for thread in threads:
         if thread.get("status") == "closed" or not thread.get("pr_number"):
             continue
+        if held is not None and not _notice_due(int(thread["pr_number"]), now=time.time(), until=held,
+                                                 guessed=guessed):
+            continue   # paused and this PR was already told: no Hub read needed (Orion r2 on #4327, q7)
         try:
             full, turns = lib.thread_view(str(thread["thread_id"]))
         except Exception as exc:  # noqa: BLE001 -- one thread's error never stops the sweep
@@ -462,6 +690,16 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
         turn = waiting_turn(thread, turns)
         why = decide(thread, turn, now=now, attempts=attempts)
         if why == "nothing_waiting":
+            continue
+        if held is not None:   # plan limit: start nothing; tell each waiting PR once per episode
+            row = {"pr": thread.get("pr_number"), "thread": thread.get("thread_id"),
+                   "turn": (turn or {}).get("turn_id"), "skip": "usage_limit", "paused_until": held.isoformat()}
+            pr = int(thread["pr_number"])
+            if (why in ("", "run_in_flight") and pr not in seen_prs and not dry_run
+                    and _notice_due(pr, now=time.time(), until=held, guessed=guessed) and not pr_gate(pr)):
+                seen_prs.add(pr)
+                row["notified"] = say_paused(thread, until=held, guessed=guessed)
+            report.append(row)
             continue
         if not why:
             why = pr_gate(int(thread["pr_number"]))
@@ -498,6 +736,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="print what would start; start nothing")
     parser.add_argument("--run-job", help=argparse.SUPPRESS)   # internal: the detached run
     args = parser.parse_args(argv)
+    for name in _BAD_ENV:
+        log(f"bad_env key={name} value_ignored=default_used")
     if args.run_job:
         return run_job(Path(args.run_job))
     if not enabled():

@@ -107,7 +107,7 @@ organs:
     # producer change), so against its 30-day history every ordinary scene read >= 0.9 (88% live, 11-15).
     salience_magnitude:
       office_session: visit_seconds
-    families: [vision.council, perception, perception.office, orion.look, orion.look_check, vision.ask]
+    families: [vision.council, perception, perception.office, orion.look, orion.look_check, vision.ask, autonomic]
     reads_now: null
     # Integration patch 7b looked and kept this exempt: no camera model step should cite other organs' experiences.
     exempt_read: "no model step of its own that could cite: a look (orion.look, orion.look_check) is a dig command inside a chat or curiosity turn that copies a frame or files a check, so its read of the now is that turn's organ's; vision.council and perception describe frames, and mixing other organs' experiences into perception would corrupt it; camera asks (vision.ask) are opened by rules in sql-writer. A cite here would be another organ's cite under the camera's name (#3429)"
@@ -169,7 +169,12 @@ organs:
     temporal_sources: [memory_episode, consolidation_window_close]
     families: [memory.consolidation, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
-    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note]
+    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
+    # pr.review_brief (code-review body-change Patch 1, 2026-12-05): memory owns the workflow. Durable-runs
+    # writes the dig ledger and the SQL mirror (body_change_review_event). Temporal source body_change_review
+    # lands in Patch 3; Patch 1 does not emit it. Dig and SQL are the Patch 1 surfaces. Not an exempt_workflows
+    # entry: the seam forbids a workflow that is both owned and exempt. Memory already emits other kinds, so
+    # exempt_emit is not available either (an organ cannot both emit and be exempt).
     # Integration patch 7b (#3429): reminiscence.episode's where_i_am_now hop (the one hop about the present) is
     # shown GET /temporal-self/now?organ=memory and posts the reply's [experience:<id>] tags to
     # /temporal-self/now/use. Episode distill, journal compose and field notes do not read: their evidence is a
@@ -180,7 +185,7 @@ organs:
     # count as chat's use (shown rows reader_organ=chat, run ref thought_decision:<corr>).
     stance_workflows: [chat, consult_orion_turn, session_roundup, endogenous_outreach]
     temporal_sources: [chat_turn]
-    families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup]
+    families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, turn]
     workflows: [consult.orion_turn, session_roundup.orion_turn]
     reads_now: null
     exempt_read: "the chat turn does not read the now: its stance reads the day frame's arcs, and those arc cites are stored as experience_use under each turn's own organ through POST /temporal-self/arcs/use (patch 7d). OPEN GAP: the Prime block shows the chat turn the now's top lines and nothing stores whether the reply used them (orion/hub/turn_orchestrator.py _log_prime_citations logs only; #4121)."
@@ -208,6 +213,16 @@ organs:
     # (at most two per sitting), not scores.
     families: [hub.retro_coplay, hub.retro_leisure, aitown.session, hub.retro_watch, orion.watch_choice,
                hub.retro_commentary, hub.retro_sitting]
+    # Living-world town sim bus (PR #4560 / design 2026-10-14): embodiment bridge + sql-writer wall.
+    # Not temporal-self kinds yet — town content stays behind the aitown memory wall; prediction scores
+    # may later feed calibration. Naming the channels here satisfies the integration gate until a
+    # TemporalSourceKind exists.
+    channels:
+      - "orion:town:sim:event:request"
+      - "orion:town:sim:event:result"
+      - "orion:town:sim:scene:resolved"
+      - "orion:town:sim:prediction:scored"
+      - "orion:town:sim:stored"
     # The line turn reads GET /temporal-self/now?organ=play, puts up to 3 items in its game block and records its
     # cites with POST /temporal-self/now/use (closes the play part of #3457).
     reads_now: services/orion-hub/scripts/retro_commentary.py
@@ -239,6 +254,7 @@ organs:
     # day_letter (integration patch 7a, #3429): one experience per written letter, its threads as refs
     # (orion_day_letter:<day>#thread<i>, the ref each thread's Prime concern carries). No magnitude.
     temporal_sources: [day_letter]
+    families: [orion_day.letter]
     workflows: [orion_day.letter]
     reads_now: null
     # Integration patch 4: the letter's input carries the daily organ roundup (orion/dig/organs.py), with the
@@ -269,6 +285,37 @@ organs:
     # discount state from field_goal_episode once a minute instead, so no state depends on what the now surfaces.
     temporal_sources: [goal_episode]
     reads_now: services/orion-attention-runtime/app/goal_now.py
+  projects:
+    # Swing B slice 2 (2026-12-06): one closed orion_project_step is one experience. Verdict produced when
+    # the step left a commit (produced column 1), not_produced when HEAD did not move. No magnitude: salience
+    # NULL. Before a step, Hub reads GET /temporal-self/now?organ=projects and closes that read with
+    # POST /temporal-self/now/use (orion/dig/project_now.py). The now hides this organ's own events, and
+    # only project_step emits project:<id>, so that cite list is often empty. When it is, Hub appends the
+    # last 1–3 orion_project_step rows for this project as "Already lived (project ledger):" (title, why,
+    # produced, artifact, note). The now read does not choose the step and it does not set produced.
+    # Produced still comes from git HEAD.
+    intention_sources: [project_step]
+    temporal_sources: [project_step]
+    reads_now: orion/dig/project_now.py
+  rhythm:
+    # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
+    # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience
+    # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
+    temporal_sources: [rhythm_measure]
+    reads_now: null
+    exempt_read: "the daily pass counts clock rows; it does not choose from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
+  physical_body:
+    # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
+    # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).
+    # Phase 1: contracts + state channel only. embodied_* TemporalSourceKind values and
+    # adapters land in Phase 4 (readers before first Pi emission). Cortex-side reads_now
+    # provisional path orion/embodiment/physical_now.py is planned then; until adapters
+    # exist this organ neither emits experience nor reads the now.
+    temporal_sources: []
+    exempt_emit: "Phase 1 contracts only (PhysicalBodyStateV1 + action/command/outcome). embodied_action / embodied_episode / embodied_observation / embodied_body_event TemporalSourceKind values + adapters ship in Phase 4 after Athena readers exist; Pi must not emit first (architecture v2 §16 deploy order)"
+    reads_now: null
+    exempt_read: "Phase 1 has no Cortex physical-goal path yet; reads_now module orion/embodiment/physical_now.py is planned for Phase 4/6 with high-level physical goals. The Pi control loop must never wait on Temporal Self (architecture v2 §16)"
+    channels: ["orion:physical_body:state"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
@@ -281,3 +328,7 @@ exempt_channels:
   "orion:stream:gpu_pool:event": "transport, not a new experience: a durable copy of the existing orion:gpu_pool:event payload (same GpuPoolEventV1 envelope) so sql-writer stops losing pool events while it restarts (#3920); the body organ's gpu_wait source still reads the same gpu_pool_events rows"
   "orion:stream:gpu_pool:event:dlq": "dead letters of the stream above (undecodable, or unwritable after max attempts); no organ reads it, an operator inspects it"
   "orion:heartbeat:seat:rollup": "telemetry, not experience: a 5-minute per-seat sum of the heartbeat's routed grammar atoms, stored for the field-demon replay (scripts/demon_network_replay.py, issue #3886); no organ reads it at runtime and it carries no content of its own"
+  "orion:record:docker_call": "audit, not experience: Docker door call mirror for Postgres queries (safe-sandbox A2); host JSONL is the copy of record; dig record and tripwires read the files"
+  "orion:record:door_fault": "audit, not experience: door write-fault counter signal while record appends fail (issue #4328 / safe-sandbox A2)"
+  "orion:record:host_reach_census": "audit, not experience: hourly live host_reach census from the door (safe-sandbox D3); Hub panel + orion_host_reach_census; host census-*.jsonl is the copy of record"
+  "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."

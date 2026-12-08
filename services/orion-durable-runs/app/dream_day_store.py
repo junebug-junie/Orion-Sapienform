@@ -38,6 +38,7 @@ from orion.schemas.dream_day import (
     DreamDayV1,
 )
 from orion.schemas.temporal_self import TemporalNowV1
+from orion.schemas.temporal_self import coerce_temporal_now
 
 logger = logging.getLogger("orion-durable-runs.dream_day")
 
@@ -146,7 +147,10 @@ async def read_now(run_id: str, *, base_url: str = SELF_URL, run_ref: Optional[s
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC) as client:
         resp = await client.get(f"{base_url}{NOW_ROUTE}", params=params)
         resp.raise_for_status()
-        return TemporalNowV1.model_validate(resp.json())
+        now = coerce_temporal_now(resp.json())
+        if now is None:
+            raise ValueError("temporal now did not validate")
+        return now
 
 
 # Any CLOSED read by the dream organ: a carry's or the day dream's (#3972; Orion's review of #4092, round 2). A read
@@ -290,7 +294,9 @@ async def known_referents(pool: Any) -> list[str]:
 # --------------------------------------------------------------------------- persist
 
 
-async def persist_dream_day(pool: Any, fields: dict[str, Any], result: ValidationResult, model_route: str) -> dict[str, Any]:
+async def persist_dream_day(pool: Any, fields: dict[str, Any], result: ValidationResult, model_route: str, *,
+                            supersede_links: list[dict[str, Any]] | None = None,
+                            supersede_plan: dict[str, Any] | None = None) -> dict[str, Any]:
     """Memories + the dream_day row, one transaction. ``produced`` counts the memory rows read back inside it."""
     from psycopg.types.json import Jsonb
 
@@ -309,7 +315,8 @@ async def persist_dream_day(pool: Any, fields: dict[str, Any], result: Validatio
                     raise _AlreadyWritten()
                 await persist_dream_memories(conn, episode_id=episode_id, run_id=fields["run_id"], result=result,
                                              model_route=model_route, prompt_version=DREAM_DAY_PROMPT_VERSION,
-                                             now=fields["created_at"])
+                                             now=fields["created_at"], supersede_links=supersede_links,
+                                             supersede_plan=supersede_plan)
                 n = 0
                 if ids:
                     n = int(dict(await (await conn.execute(COUNT_SQL, (ids,))).fetchone())["n"])

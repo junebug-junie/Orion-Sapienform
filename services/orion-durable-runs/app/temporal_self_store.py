@@ -390,14 +390,21 @@ _HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
 _HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
                        " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
                        " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
+# orion.prime.hunger.is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
+# and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
+_HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"
+                            " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
+                            " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
+                            " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
 HUNGER_SURPRISES_SQL = f"""
 SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats >= %(bar)s
   AND e.source_kind <> ALL(%(own)s) AND {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT}
-  -- Code-expanded cites do not count as attending to this surprise: a stance's arc cite (integration patch 7d,
-  -- citing_ref '...|arc:<id>') credits every event behind the arc (#4120), and a reverie seed cite ('...|seed:<ref>',
-  -- #4090) was written by code. Both marks: orion/schemas/temporal_self.py CODE_CITE_MARKS.
+  AND NOT {_HUNGER_HELD_OUTPUT_USED}
+  -- Code-expanded cites do not count as attending to this surprise (headline + Prime hunger refuse all
+  -- CODE_CITE_MARKS, #4186): a stance arc cite ('...|arc:<id>', #4097) and a reverie seed cite ('...|seed:<ref>',
+  -- #4090). output_used accepts arc cites and still refuses seed (#4120); that is a different consumer.
   AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id
                   AND {sql_model_cite("u.citing_ref")})
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC
@@ -408,7 +415,9 @@ LIMIT %(scan)s
 # rows dropped by NOT _HUNGER_OWN_THOUGHT; before it they are KL rows inside the first count).
 HUNGER_SKIPPED_SQL = f"""
 SELECT count(*) FILTER (WHERE NOT {_HUNGER_OUTCOME}) AS not_surprisal,
-  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND {_HUNGER_OWN_THOUGHT}) AS own_thought
+  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND {_HUNGER_OWN_THOUGHT}) AS own_thought,
+  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT} AND {_HUNGER_HELD_OUTPUT_USED})
+    AS output_used
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats IS NOT NULL
   AND e.source_kind <> ALL(%(own)s)
@@ -540,7 +549,7 @@ class ExperienceStore:
                             outcome_kinds: Iterable[str], juniper_lo: datetime
                             ) -> tuple[list[dict], dict[str, int], list[dict], Optional[str]]:
         """(qualifying surprise rows by s, largest first, at most HUNGER_SCAN_LIMIT; skip counts
-        {not_surprisal, own_thought}; Juniper's messages oldest first; the last message's chat_turn event id).
+        {not_surprisal, own_thought, output_used}; Juniper's messages oldest first; the last message's chat_turn event id).
         Read only."""
         async with self._pool.connection() as conn:
             async with conn.transaction():
@@ -550,7 +559,8 @@ class ExperienceStore:
                         "outcome_kinds": sorted(outcome_kinds), "scan": HUNGER_SCAN_LIMIT}
                 surprises = await (await conn.execute(HUNGER_SURPRISES_SQL, args)).fetchall()
                 sk = await (await conn.execute(HUNGER_SKIPPED_SQL, args)).fetchone()
-                skipped = {"not_surprisal": int(sk["not_surprisal"] or 0), "own_thought": int(sk["own_thought"] or 0)}
+                skipped = {"not_surprisal": int(sk["not_surprisal"] or 0), "own_thought": int(sk["own_thought"] or 0),
+                           "output_used": int(sk["output_used"] or 0)}
                 msgs = await (await conn.execute(HUNGER_JUNIPER_SQL, {"lo": juniper_lo})).fetchall()
                 event_id = None
                 if msgs:

@@ -367,8 +367,7 @@ These are bounded operational settings used by the mesh ops skill surfaces:
 
 - `SKILLS_MESH_OPS_TIMEOUT_SEC`
 - `ORION_ACTIONS_TAILSCALE_PATH`
-- `ORION_ACTIONS_SMARTCTL_PATH`
-- `ORION_ACTIONS_NVME_PATH`
+- `ORION_HOST_DISK_HEALTH_DIR` / `DISK_HEALTH_SNAPSHOT_MAX_AGE_SEC` (disk health reads the host's snapshot file; the host runs smartctl/nvme on `deploy/systemd/orion-disk-health-snapshot.timer`)
 - `ORION_ACTIONS_GITHUB_API_URL`
 - `GITHUB_TOKEN`
 - `ORION_ACTIONS_GITHUB_OWNER`

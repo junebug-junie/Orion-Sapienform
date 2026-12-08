@@ -64,25 +64,25 @@ services:
     volumes:
       - ${HUB_RETRO_SOCKET_HOST:-/dev/null}:/run/orion-retro:ro
       - ${HUB_RETRO_AUTH_HOST:-/dev/null}:/run/orion-retro-auth:ro
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-hub/templates:/app/templates
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-hub/static:/app/static
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-hub/templates:/app/templates:ro
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-hub/static:/app/static:ro
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:/repo:ro
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:/mnt/scripts/Orion-Sapienform:ro
-      - ${HOME}/.fcc:/root/.fcc:ro
+      # No ${HOME}/.fcc here: it holds operator secrets (ANTHROPIC_AUTH_TOKEN, GITHUB_PAT,
+      # FIRECRAWL_API_KEY) and nothing in the Hub reads it since agent-claude mode was
+      # removed (2026-12-03, issue #4407). The harness governor and embodiment mount it.
       # Deliberately NOT ${HOME}/.claude.json -- same reasoning as
       # orion-harness-governor's docker-compose.yml: a single-file bind mount of
       # a file Claude Code rewrites by atomic replace pins a stale inode and
-      # leaks host-global MCP servers into Orion's subprocess. The agent-claude
-      # subprocess reads HUB_AGENT_CLAUDE_CONFIG_DIR's own .claude.json anyway.
+      # leaks host-global MCP servers. The Hub spawns no claude (agent-claude mode was
+      # removed 2026-12-03), so nothing here needs a Claude config at all.
       # Orion's disposable FCC sandbox checkout (see orion/fcc/sandbox_sync.py). A
-      # standalone git clone, not a worktree -- no shared .git object store with the
-      # primary checkout at /mnt/scripts/Orion-Sapienform. Mounted rw so Orion can
-      # commit/push from inside it; the only path back to the real repo is git push
-      # to a non-main branch, gated by GitHub branch protection (PR + review required,
-      # force-push disabled). Mounted at the same absolute host path for the same
-      # reason as the /mnt/scripts/Orion-Sapienform :ro mount above (network_mode:
-      # host means no path translation needed).
-      - ${HUB_ORION_FCC_SANDBOX_HOST:-/mnt/orion-fcc}:/mnt/orion-fcc
+      # standalone git clone, not a worktree. READ-ONLY here (issue #4358, spec 2026-12-03
+      # A1): Orion writes this folder from the harness governor, including .git/config, so
+      # the Hub (real socket, host network) must never run git in it or write to it. The
+      # governor runs the sync now. Mounted at the same absolute host path as before
+      # (network_mode: host means no path translation needed).
+      - ${HUB_ORION_FCC_SANDBOX_HOST:-/mnt/orion-fcc}:/mnt/orion-fcc:ro
       # Content-addressed store for images Juniper attaches to a chat turn.
       # Bind-mounted at the same absolute path inside and out (network_mode: host,
       # so no path translation) and rw because the Hub writes uploads here. Without
@@ -118,7 +118,6 @@ services:
       # The shim above execs the real gh; HOME here is /root with no ~/.local/bin, so the real binary is mounted
       # beside it (scripts/gh_shim.sh looks there). Without it every gh call died with exit 127 (issue #4113).
       - ${HOME}/.local/bin/gh.real:/usr/local/bin/gh.real:ro
-      - ${HUB_AGENT_CLAUDE_BIN_HOST:-${HOME}/.local/bin/claude}:/usr/local/bin/claude:ro
       - /var/run/docker.sock:/var/run/docker.sock
       #- /mnt/telemetry/models/whisper/${WHISPER_MODEL_SIZE}:/root/.cache/huggingface/hub/models--distil-whisper--${WHISPER_MODEL_SIZE}
       # FIELD_PLASTICITY_SQL_DB_PATH lives on the same disk as Postgres (a sibling
@@ -137,6 +136,8 @@ services:
       # (asyncpg ignores it). Host networking makes the hub look like the Docker
       # gateway (172.18.0.1) by IP; the headroom alarm groups by this name.
       - PGAPPNAME=orion-hub
+      # Swing B: same projects root the governor uses (orion/dig/project.py).
+      - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
       # Orion's own GitHub identity. gh prefers GH_TOKEN over any login file.
       - ORION_GITHUB_TOKEN=${ORION_GITHUB_TOKEN:-}
       - GH_TOKEN=${ORION_GITHUB_TOKEN:-}
@@ -240,13 +241,14 @@ services:
       - HUB_SESSION_ROUNDUP_INTERVAL_SEC=${HUB_SESSION_ROUNDUP_INTERVAL_SEC:-900}
       - HUB_SESSION_ROUNDUP_TICK_SEC=${HUB_SESSION_ROUNDUP_TICK_SEC:-120}
       - HUB_SESSION_ROUNDUP_MAX_CONCURRENT=${HUB_SESSION_ROUNDUP_MAX_CONCURRENT:-3}
-      - HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC=${HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC:-1800}
-      - HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=${HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC:-10800}
+      - HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC=${HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC:-4320}
+      - HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=${HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC:-18000}
       - HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS=${HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS:-100000}
       - HUB_SESSION_ROUNDUP_PR_COMMENTS=${HUB_SESSION_ROUNDUP_PR_COMMENTS:-true}
       - HUB_SESSION_ROUNDUP_GITHUB_REPO=${HUB_SESSION_ROUNDUP_GITHUB_REPO:-junebug-junie/Orion-Sapienform}
       - HUB_SESSION_ROUNDUP_DURABLE_URL=${HUB_SESSION_ROUNDUP_DURABLE_URL:-http://127.0.0.1:8124}
       - HUB_SESSION_ROUNDUP_TZ=${HUB_SESSION_ROUNDUP_TZ:-America/Denver}
+      - BODY_CHANGE_REVIEW_BRIEF_ENABLED=${BODY_CHANGE_REVIEW_BRIEF_ENABLED:-true}
       # Backfill: a PR whose hook never reached Hub still gets a thread (scripts/session_pr_backfill.py).
       - HUB_SESSION_PR_BACKFILL_ENABLED=${HUB_SESSION_PR_BACKFILL_ENABLED:-true}
       - HUB_SESSION_PR_BACKFILL_INTERVAL_SEC=${HUB_SESSION_PR_BACKFILL_INTERVAL_SEC:-900}
@@ -256,27 +258,11 @@ services:
       - CHANNEL_CLAUDE_LIMIT=${CHANNEL_CLAUDE_LIMIT:-orion:substrate:claude_limit}
       - CHANNEL_ROOM_CLAUDE_REQUEST=${CHANNEL_ROOM_CLAUDE_REQUEST:-orion:room:claude:request}
       - CHANNEL_ROOM_CLAUDE_UTTERANCE=${CHANNEL_ROOM_CLAUDE_UTTERANCE:-orion:room:claude:utterance}
-      - HUB_AGENT_CLAUDE_ENABLED=${HUB_AGENT_CLAUDE_ENABLED:-true}
-      - HUB_FCC_ENV_PATH=/root/.fcc/.env
-      - HUB_FCC_SERVER_URL=${HUB_FCC_SERVER_URL:-http://127.0.0.1:8082}
-      - HUB_FCC_AUTH_TOKEN=${HUB_FCC_AUTH_TOKEN:-}
-      - HUB_AGENT_CLAUDE_BIN=claude
-      - HUB_AGENT_CLAUDE_WORKSPACE=${HUB_AGENT_CLAUDE_WORKSPACE:-/mnt/orion-fcc/repo}
-      - HUB_AGENT_CLAUDE_TIMEOUT_SEC=${HUB_AGENT_CLAUDE_TIMEOUT_SEC:-900}
-      - HUB_AGENT_CLAUDE_MAX_CONCURRENT=${HUB_AGENT_CLAUDE_MAX_CONCURRENT:-1}
-      - HUB_AGENT_CLAUDE_MCP_ENABLED=${HUB_AGENT_CLAUDE_MCP_ENABLED:-true}
       - HUB_AITOWN_ENABLED=${HUB_AITOWN_ENABLED:-true}
       - HUB_AITOWN_UI_URL=${HUB_AITOWN_UI_URL:-http://127.0.0.1:5173}
       - HUB_AITOWN_CONVEX_URL=${HUB_AITOWN_CONVEX_URL:-}
       - HUB_AITOWN_ADMIN_KEY=${HUB_AITOWN_ADMIN_KEY:-}
       - HUB_AITOWN_WORLD_ID=${HUB_AITOWN_WORLD_ID:-}
-      - HUB_AGENT_CLAUDE_STREAM_READ_LIMIT=${HUB_AGENT_CLAUDE_STREAM_READ_LIMIT:-8388608}
-      - HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS=${HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS:-65536}
-      - HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS=${HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS:-8192}
-      - HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS=${HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS:-16384}
-      - HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=${HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-90}
-      - HUB_AGENT_CLAUDE_CONTEXT_PRESSURE_PCT=${HUB_AGENT_CLAUDE_CONTEXT_PRESSURE_PCT:-70}
-      - ORION_FCC_MCP_TOOL_RESULT_MAX_CHARS=${ORION_FCC_MCP_TOOL_RESULT_MAX_CHARS:-12000}
       - HUB_ATTENTION_TRACKER_ENABLED=${HUB_ATTENTION_TRACKER_ENABLED:-true}
       - SUBSTRATE_TELEMETRY_BASE_URL=${SUBSTRATE_TELEMETRY_BASE_URL:-}
       - SUBSTRATE_TELEMETRY_READ_TOKEN=${SUBSTRATE_TELEMETRY_READ_TOKEN:-}

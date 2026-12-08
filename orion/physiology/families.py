@@ -22,6 +22,13 @@ FIXED_COST_FIELDS = frozenset({"seconds", "gpu_seconds", "tokens", "watts", "jun
 # take-on's rank is the age of the promise, so its want opens at the promise's time and no other promise's close
 # resets it.
 HUNGER_FROM: tuple[str, ...] = ("last_close", "want_opened")
+# Keys parse_families accepts. `priority` / `bids` are declared for the one-scale gate (PR #4415)
+# but not yet stored on FamilyConfig -- the market still uses written `tier` until a later step.
+# Refusing anything else stops an unread typo (e.g. `prioirty:`) from sitting inert for months.
+KNOWN_FAMILY_KEYS = frozenset({
+    "tier", "priority", "bids", "prior_weight", "deferrable_window_s", "lanes",
+    "placement", "fixed_cost", "note", "receptors", "weighted", "hunger_from",
+})
 
 
 @dataclass(frozen=True)
@@ -74,6 +81,9 @@ def parse_families(doc: Any) -> FamiliesConfig:
         body = body or {}
         if not isinstance(body, dict):
             raise ValueError(f"{name}: must be a mapping")
+        unknown = sorted(set(body) - KNOWN_FAMILY_KEYS)
+        if unknown:
+            raise ValueError(f"{name}: unknown key(s) {unknown}; known keys are {sorted(KNOWN_FAMILY_KEYS)}")
         tier = body.get("tier")
         if tier not in (0, 1, 2):
             raise ValueError(f"{name}: tier must be 0, 1 or 2, got {tier!r}")

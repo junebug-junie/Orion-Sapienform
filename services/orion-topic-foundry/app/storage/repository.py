@@ -271,32 +271,140 @@ def fetch_active_model_by_name(name: str) -> Optional[Dict[str, Any]]:
             return cur.fetchone()
 
 
+# zlib.crc32(b"topic_foundry_vector_host_mill") & 0x7FFFFFFF.
+# The mask keeps the key in the positive signed-32 range. Postgres takes a bigint.
+VECTOR_HOST_MILL_ADVISORY_LOCK_KEY = 1315557284
+
+# Holders older than this do not block the mill (issue #4479). Live complete
+# train spans peaked ~3.6 h; 4 h leaves margin without waiting on a restart.
+DEFAULT_MILL_HOLDER_MAX_AGE_SEC = 14400
+
+_RUN_INSERT_SQL = """
+INSERT INTO topic_foundry_runs (
+    run_id, model_id, dataset_id, specs, spec_hash, status, stage, stats, artifact_paths,
+    created_at, started_at, completed_at, error
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+# A queued run has not started, so its stage may still be empty. A running run holds
+# the shared vector-host mill while it is embedding (stage missing or "training")
+# or while drift holds it (stage "mill_hold"). Enriching reads segments that are
+# already written; it does not embed.
+# Age bound: coalesce(started_at, created_at) must be newer than now() - max_age.
+_MILL_HOLDER_SQL = """
+SELECT * FROM topic_foundry_runs
+WHERE (
+   status = 'queued'
+   OR (
+     status = 'running'
+     AND (
+       stage IS NULL
+       OR btrim(stage) = ''
+       OR lower(stage) = 'training'
+       OR lower(stage) = 'mill_hold'
+     )
+   )
+)
+AND coalesce(started_at, created_at) > (now() - make_interval(secs => %s))
+ORDER BY created_at ASC
+LIMIT 1
+"""
+
+
+def _mill_holder_max_age_sec(max_age_sec: Optional[int] = None) -> int:
+    # Floor at 1s: 0 would make every row "aged out" of the mill check and
+    # treat the mill as permanently free while residue still exists.
+    if max_age_sec is not None:
+        return max(1, int(max_age_sec))
+    try:
+        from app.settings import settings
+
+        return max(1, int(settings.topic_foundry_mill_holder_max_age_sec))
+    except Exception:  # noqa: BLE001 — settings import must not break repository load
+        return DEFAULT_MILL_HOLDER_MAX_AGE_SEC
+
+
+def _run_insert_params(run: RunRecord) -> tuple:
+    return (
+        str(run.run_id),
+        str(run.model_id),
+        str(run.dataset_id),
+        Json(run.specs.model_dump(mode="json")),
+        run.spec_hash,
+        run.status,
+        run.stage,
+        Json(run.stats),
+        Json(run.artifact_paths),
+        run.created_at,
+        run.started_at,
+        run.completed_at,
+        run.error,
+    )
+
+
+def _insert_run(cur, run: RunRecord) -> None:
+    cur.execute(_RUN_INSERT_SQL, _run_insert_params(run))
+
+
 def create_run(run: RunRecord) -> None:
+    """Insert a run with **no** mill check.
+
+    Do **not** call this from a request path. ``POST /runs/train`` must use
+    ``create_run_if_mill_free`` so a second train cannot race onto the shared
+    vector-host mill. Kept for tests and internal recovery helpers that already
+    hold their own concurrency story.
+    """
     with pg_conn() as conn:
         with conn.cursor() as cur:
+            _insert_run(cur, run)
+
+
+def fetch_vector_host_mill_holder(
+    *, max_age_sec: Optional[int] = None
+) -> Optional[Dict[str, Any]]:
+    """Oldest run that still needs the shared vector-host embedder, if any.
+
+    Rows older than ``max_age_sec`` (default from settings / 4 h) do not count
+    as holders — a stranded SIGKILL residue must not pin the mill forever
+    (issue #4479).
+    """
+    age = _mill_holder_max_age_sec(max_age_sec)
+    with pg_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(_MILL_HOLDER_SQL, (age,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def create_run_if_mill_free(
+    run: RunRecord, *, max_age_sec: Optional[int] = None
+) -> Optional[Dict[str, Any]]:
+    """Insert ``run`` unless another run already holds the vector-host mill.
+
+    The advisory lock and the holder read share one transaction, so two train
+    requests cannot both observe an empty mill and both insert. Returns the
+    holding row when the mill is busy, otherwise None after the insert.
+    """
+    age = _mill_holder_max_age_sec(max_age_sec)
+    with pg_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                """
-                INSERT INTO topic_foundry_runs (
-                    run_id, model_id, dataset_id, specs, spec_hash, status, stage, stats, artifact_paths,
-                    created_at, started_at, completed_at, error
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """,
-                (
-                    str(run.run_id),
-                    str(run.model_id),
-                    str(run.dataset_id),
-                    Json(run.specs.model_dump(mode="json")),
-                    run.spec_hash,
-                    run.status,
-                    run.stage,
-                    Json(run.stats),
-                    Json(run.artifact_paths),
-                    run.created_at,
-                    run.started_at,
-                    run.completed_at,
-                    run.error,
-                ),
+                "SELECT pg_advisory_xact_lock(%s)",
+                (VECTOR_HOST_MILL_ADVISORY_LOCK_KEY,),
             )
+            cur.execute(_MILL_HOLDER_SQL, (age,))
+            holder = cur.fetchone()
+            if holder:
+                return dict(holder)
+            _insert_run(cur, run)
+            return None
+
+
+def delete_run(run_id: UUID) -> None:
+    """Remove a run row (used to release ephemeral mill holds such as drift)."""
+    with pg_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM topic_foundry_runs WHERE run_id = %s", (str(run_id),))
 
 
 def update_run(run: RunRecord) -> None:
@@ -800,6 +908,28 @@ def update_segment_enrichment(segment_id: UUID, *, enrichment: Dict[str, Any], e
                     str(segment_id),
                 ),
             )
+
+
+def mark_segment_deferred(segment_id: UUID, *, deferrals: int) -> None:
+    """Record that a segment's enrichment was deferred `deferrals` times (Orion's review of #4265, r3 Q5).
+
+    Only on a segment that is still unenriched: enrichment_version = 'deferred:<n>', enriched_at stays
+    NULL, so every reader that keys on enriched_at still sees "not enriched". The count survives a
+    restart, which is what lets the per-segment cap end a segment that defers every pass."""
+    with pg_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE topic_foundry_segments
+                SET enrichment_version = %s
+                WHERE segment_id = %s AND enriched_at IS NULL
+                """,
+                (f"{DEFERRED_VERSION_PREFIX}{int(deferrals)}", str(segment_id)),
+            )
+
+
+# enrichment_version of a segment whose enrichment was deferred n times and is still unenriched.
+DEFERRED_VERSION_PREFIX = "deferred:"
 
 
 def fetch_boundary_cache(cache_key: str) -> Optional[Dict[str, Any]]:

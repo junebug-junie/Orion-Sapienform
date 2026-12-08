@@ -24,12 +24,15 @@ from orion.harness.finalize import (
 )
 from orion.harness.operator_brief import (
     HARNESS_EMERGENCE_DISCIPLINE,
+    HARNESS_EMERGENCE_SELF_REPORT_ORDER,
+    MOTOR_DISCIPLINES,
     HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE,
     HARNESS_RELATIONAL_TOOL_DISCIPLINE,
     HARNESS_SELF_REPORT_TOOL_DISCIPLINE,
     applies_self_report_tool_scope,
     harness_motor_instruction,
     invites_emergence_stance,
+    motor_discipline_name,
 )
 from orion.harness.tests.fixtures import make_appraisal, make_thought
 from orion.schemas.harness_finalize import HarnessRepairOverlayV1
@@ -106,14 +109,71 @@ def test_emergence_overlays_the_relational_discipline_and_keeps_honesty() -> Non
     assert _HONESTY in instruction
 
 
-def test_emergence_with_self_check_keeps_the_door_and_the_allowlist() -> None:
-    """Both flags: the want needs no check, a fact about Orion still uses the door."""
+def test_emergence_with_self_check_is_ordered_not_stacked() -> None:
+    """Orion r1 q8: both flags give one ordered instruction. The want needs no
+    check; only a stated fact about Orion goes through the door. The Epic 1
+    "Before you answer that claim, check" line is not in it."""
     thought = _thought(regime="relational", task_mode="identity_dialogue", self_check=True, emergence=True)
     instruction = harness_motor_instruction(thought=thought)
     assert instruction.startswith(HARNESS_EMERGENCE_DISCIPLINE.strip())
-    assert HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip() in instruction
+    assert HARNESS_EMERGENCE_SELF_REPORT_ORDER.strip() in instruction
+    assert "Before you answer that claim" not in instruction
+    assert HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip() not in instruction
+    # The door itself is intact: command, timeout, closed writes.
+    assert 'psql "$ORION_CURIOSITY_PG_DSN" -At --set=statement_timeout=5s -c \'SELECT ...\'' in instruction
+    assert "record_correction" in instruction
+    assert instruction.index("needs no check") < instruction.index("The command is:")
     # The deterministic tool scope is Epic 1's; the emergence flag does not move it.
     assert applies_self_report_tool_scope(thought) is True
+    assert motor_discipline_name(thought) == "emergence+self_report"
+
+
+def test_plain_self_report_text_is_epic_1_unchanged() -> None:
+    thought = _thought(regime="relational", task_mode="identity_dialogue", self_check=True)
+    instruction = harness_motor_instruction(thought=thought)
+    assert HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip() in instruction
+    assert "Before you answer that claim" in instruction
+    assert motor_discipline_name(thought) == "self_report"
+
+
+@pytest.mark.parametrize(
+    ("regime", "task_mode", "self_check", "emergence", "name"),
+    [
+        ("instrumental", "technical_collaboration", False, False, "instrumental"),
+        ("relational", "reflective_dialogue", False, False, "relational"),
+        ("relational", "identity_dialogue", False, True, "emergence+relational"),
+        ("instrumental", "technical_collaboration", True, True, "emergence+instrumental"),
+    ],
+)
+def test_motor_discipline_names_are_the_declared_set(regime, task_mode, self_check, emergence, name) -> None:
+    thought = _thought(regime=regime, task_mode=task_mode, self_check=self_check, emergence=emergence)
+    assert motor_discipline_name(thought) == name
+    assert name in MOTOR_DISCIPLINES
+
+
+def test_run_artifact_marker_is_stamped_true_or_false() -> None:
+    """Orion r1 q1/q9: a readable key on every turn with a stance; null only on an old governor."""
+    from types import SimpleNamespace
+
+    from orion.harness.runner import stance_contract_artifact_fields
+    from orion.schemas.harness_finalize import HarnessRunV1
+
+    flagged = SimpleNamespace(thought_event=_thought(regime="relational", task_mode="identity_dialogue", emergence=True))
+    plain = SimpleNamespace(thought_event=_thought(regime="instrumental", task_mode="direct_response"))
+    assert stance_contract_artifact_fields(flagged) == {
+        "invites_emergence": True,
+        "needs_self_model_check": False,
+        "motor_discipline": "emergence+relational",
+    }
+    assert stance_contract_artifact_fields(plain)["invites_emergence"] is False
+    assert stance_contract_artifact_fields(SimpleNamespace(thought_event=None)) == {}
+    base = dict(correlation_id="c", final_text="x", finalize_ran=False, step_count=0,
+                compliance_verdict="completed", grounding_status="grounded")
+    run = HarnessRunV1(**base, invites_emergence=True, motor_discipline="emergence+relational")
+    dumped = run.model_dump(mode="json")
+    assert dumped["invites_emergence"] is True
+    assert dumped["motor_discipline"] == "emergence+relational"
+    assert HarnessRunV1(**base).model_dump(mode="json")["invites_emergence"] is None
 
 
 def test_emergence_on_an_instrumental_turn_still_overlays() -> None:

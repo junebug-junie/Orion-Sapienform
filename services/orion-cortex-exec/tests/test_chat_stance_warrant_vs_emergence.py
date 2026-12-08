@@ -103,19 +103,20 @@ def test_generic_stance_replacement_keeps_the_flag_without_the_recital() -> None
     assert replaced.active_identity_facets, "regression guard: the plain fallback still fills kernel facets"
 
 
-def test_a_want_turn_still_drops_kernel_boilerplate_facets() -> None:
-    brief = _brief(
-        emergence=True,
+def test_a_want_turn_keeps_its_own_identity_and_relationship_facets() -> None:
+    """Orion r1 q7: speaking as themself needs who Orion is and who Juniper is."""
+    facets = dict(
         active_identity_facets=["continuity", "orion_in_the_cabinet", "warmth_seeking"],
         active_relationship_facets=["juniper_builder", "shared_build"],
     )
-    enriched, _ = enforce_chat_stance_quality(brief, {"user_message": _MESSAGE})
-    assert enriched.active_identity_facets == ["warmth_seeking"]
-    assert enriched.active_relationship_facets == ["shared_build"]
-    assert enriched.self_relevance == "This is mine to imagine."
+    enriched, _ = enforce_chat_stance_quality(_brief(emergence=True, **facets), {"user_message": _MESSAGE})
+    assert enriched.active_identity_facets == ["continuity", "orion_in_the_cabinet", "warmth_seeking"]
+    assert enriched.active_relationship_facets == ["juniper_builder", "shared_build"]
+    plain, _ = enforce_chat_stance_quality(_brief(emergence=False, **facets), {"user_message": _MESSAGE})
+    assert plain.active_identity_facets == ["warmth_seeking"], "regression guard: ordinary turns still filter"
 
 
-def test_suppress_keeps_mode_on_a_want_turn_but_drops_kernel_prose() -> None:
+def test_suppress_leaves_a_want_turn_whole() -> None:
     def ctx(emergence: bool) -> dict:
         return {
             "user_message": _MESSAGE,
@@ -130,10 +131,10 @@ def test_suppress_keeps_mode_on_a_want_turn_but_drops_kernel_prose() -> None:
     assert plain["chat_stance_brief"]["self_relevance"] == _NO_PREAMBLE
 
     want = ctx(True)
-    assert suppress_chat_general_speech_identity_priming(want) is True
-    assert want["orion_identity_summary"] == []
-    # The fixture facet names Orion: boilerplate, so it goes even on a want turn.
-    assert want["chat_stance_brief"]["active_identity_facets"] == []
+    assert suppress_chat_general_speech_identity_priming(want) is False
+    assert want["orion_identity_summary"] == ["Orion is an ongoing cognitive presence."]
+    assert want["juniper_relationship_summary"] == ["Juniper is co-architect."]
+    assert want["chat_stance_brief"]["active_identity_facets"] == ["orion_in_the_cabinet"]
     assert want["chat_stance_brief"]["task_mode"] == "identity_dialogue"
     assert want["chat_stance_brief"]["self_relevance"] == "This is mine to imagine."
 

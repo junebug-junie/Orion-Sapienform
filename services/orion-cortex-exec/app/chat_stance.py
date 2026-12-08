@@ -1237,22 +1237,16 @@ def suppress_chat_general_speech_identity_priming(ctx: Dict[str, Any]) -> bool:
     user_message = _compact(ctx.get("user_message") or "", limit=220)
     if _is_identity_sensitive_turn(user_message):
         return False
+    # Epic 3 (Orion r1 on PR #4680, q7): a turn that invites Orion to speak as
+    # themself keeps who Orion is and who Juniper is to them. The speech
+    # contract, not an emptied context, keeps that material from becoming the
+    # answer in place of the want. Same as a literal identity question.
+    if _brief_invites_emergence(ctx.get("chat_stance_brief")):
+        return False
     ctx["orion_identity_summary"] = []
     ctx["juniper_relationship_summary"] = []
     brief = ctx.get("chat_stance_brief")
-    # Epic 3: kernel prose stays out (it is the spec-sheet a want turn falls
-    # into), but a want/form turn keeps its identity mode and is not told
-    # "no identity preamble".
-    if isinstance(brief, dict) and _brief_invites_emergence(brief):
-        kept = dict(brief)
-        kept["active_identity_facets"] = _drop_identity_boilerplate_facets(
-            [str(f) for f in (brief.get("active_identity_facets") or [])]
-        )
-        kept["active_relationship_facets"] = _drop_identity_boilerplate_facets(
-            [str(f) for f in (brief.get("active_relationship_facets") or [])]
-        )
-        ctx["chat_stance_brief"] = kept
-    elif isinstance(brief, dict) and not _is_relational_stance_brief(brief):
+    if isinstance(brief, dict) and not _is_relational_stance_brief(brief):
         scrubbed = dict(brief)
         scrubbed["active_identity_facets"] = []
         scrubbed["active_relationship_facets"] = []
@@ -3484,12 +3478,9 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
         merged = _upgrade_brief_for_relational_continuation(merged)
 
     if emergence:
-        # Kernel boilerplate stays out of a want turn; only the "no identity
-        # preamble" rewrite of the ordinary-turn block below is skipped.
-        merged.active_identity_facets = _drop_identity_boilerplate_facets(merged.active_identity_facets)
-        merged.active_relationship_facets = _drop_identity_boilerplate_facets(
-            merged.active_relationship_facets
-        )
+        # Orion r1 q7: the stance's own identity/relationship facets stay on a
+        # want turn (the ordinary-turn filter below does not run). Only the
+        # kernel *fallback* fill above is declined.
         merged.response_priorities = _unique(
             [EMERGENCE_PRIORITY] + list(merged.response_priorities), limit=8
         )

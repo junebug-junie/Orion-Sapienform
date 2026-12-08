@@ -587,3 +587,10 @@ class HarnessRunV1(BaseModel):
     self_report_tool_scope: bool | None = None
     # How many tool names that allowlist pre-approved. None when not scoped.
     self_report_allowed_tool_count: int | None = None
+    # Epic 3 (Orion r1 on PR #4680, q1/q9). The stance flag the motor ran under,
+    # stamped on every chat turn the governor answers: True / False on a governor
+    # with Epic 3, None (key null) on one that predates it. Readable by
+    # orion_readonly via harness_turn_trace.run_artifact->>'invites_emergence'.
+    invites_emergence: bool | None = None
+    # Which motor instruction was composed (operator_brief.MOTOR_DISCIPLINES).
+    motor_discipline: str | None = None

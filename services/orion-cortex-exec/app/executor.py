@@ -4753,11 +4753,12 @@ async def call_step_services(
                     if semantic_fallback:
                         logs.append("warn <- chat stance brief semantic guard enriched/replaced brief")
                     logger.info(
-                        "chat_stance_brief_quality_guard frame=%s identity_facets=%s relationship_facets=%s semantic_fallback=%s",
+                        "chat_stance_brief_quality_guard frame=%s identity_facets=%s relationship_facets=%s semantic_fallback=%s invites_emergence=%s",
                         parsed_brief.conversation_frame,
                         len(parsed_brief.active_identity_facets),
                         len(parsed_brief.active_relationship_facets),
                         semantic_fallback,
+                        parsed_brief.invites_emergence,
                     )
                     ctx["chat_stance_brief"] = parsed_brief.model_dump(mode="json")
                     # synthesized_brief is the classifier dump from before

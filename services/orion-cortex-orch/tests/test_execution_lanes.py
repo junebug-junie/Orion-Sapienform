@@ -64,6 +64,12 @@ def test_resolve_journal_compose() -> None:
     assert d.lane == "background" and d.reason == "verb_background"
 
 
+def test_classify_and_foundry_are_background_even_in_brain_mode() -> None:
+    for verb in ("memory_turn_classify", "topic_foundry_extract"):
+        d = resolve_execution_lane(_req(mode="brain", verb=verb))
+        assert d.lane == "background" and d.reason == "verb_background"
+
+
 def test_explicit_lane_spark_wins_over_verb_chat() -> None:
     d = resolve_execution_lane(_req(verb="chat_general", options={"execution_lane": "spark"}))
     assert d.lane == "spark" and d.reason == "explicit_options" and d.explicit

@@ -1,6 +1,6 @@
 # Orion Vector Writer
 
-The **Vector Writer** service subscribes to vector upsert envelopes and persists them into the Vector DB (ChromaDB/Qdrant) for semantic recall. It only writes vectors provided by upstream services and never requests embeddings itself.
+The **Vector Writer** service subscribes to vector upsert envelopes and persists them into the Vector DB (ChromaDB; there is no Qdrant code) for semantic recall. It only writes vectors provided by upstream services and never requests embeddings itself.
 
 ## Contracts
 

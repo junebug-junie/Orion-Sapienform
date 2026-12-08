@@ -147,7 +147,8 @@ def test_printout_caps_keep_the_file_path():
 
 def dig_help_cap() -> int:
     """The one cap on `dig help` length; test_capacities_cmd.py reads it from here."""
-    return 5750
+    # 5750 -> 6000 (2026-12-07): `library` added three lines (reference shelf, PR #4027; main was at 5834).
+    return 6000
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

@@ -11,7 +11,7 @@
 
 - Before: the only `orion_project_step` row was a smoke row. Lifetime real closes: 0.
 - After: `step_6bd466ca3bbf4c0e` (corr `50eefd8f-f98a-5166-8096-19ff4580f78c`, produced 1, commit `93b4195`, aware `closed_at` 2026-12-08 04:31:20+00) came from Prime's own take-on.
-- Swing 2: every Bash-capable harness turn now names the project folders. Before, nothing in the turn did, and the default cwd is the repo checkout. That is why Orion built hang-person in a repo worktree.
+- Swing 2: every non-reading harness turn (chat, curiosity, Prime carry, dream, reverie; gated by `reading_only` and `HARNESS_FCC_DIG_BRIEF_ENABLED`) now names the project folders. Before, nothing in the turn did, and the default cwd is the repo checkout. That is why Orion built hang-person in a repo worktree.
 
 ## Current architecture
 

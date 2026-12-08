@@ -17,7 +17,7 @@ from orion.reference_library.shelf import (
     Passage,
     SearchResult,
     ShelfError,
-    forbidden_roots,
+    shelf_forbidden as _shelf_forbidden,
     library_gate,
     load_shelf,
     open_passage,
@@ -27,14 +27,6 @@ from orion.reference_library.store import live_connect, write_receipts
 
 LINE_CHARS = 240
 
-# Where the repo is mounted inside the harness container. The running code there is a copy
-# at /app, so walking up from this file finds /app, not these. Orion's FCC sandbox clone is
-# a repo checkout too. Paths that do not exist on a host are harmless in the guard.
-MOUNTED_REPOS = (
-    Path("/repo"),
-    Path("/mnt/scripts/Orion-Sapienform"),
-    Path("/mnt/orion-fcc/repo"),
-)
 
 
 class LibraryError(Exception):
@@ -50,12 +42,8 @@ def _repo_root() -> Path:
 
 
 def shelf_forbidden(home: Path | None = None) -> list[Path]:
-    """The running repo, every mounted repo and its worktrees, and the session directories."""
-    home = Path.home() if home is None else home
-    roots = forbidden_roots(_repo_root(), home)
-    for repo in MOUNTED_REPOS:
-        roots.extend(forbidden_roots(repo, home))
-    return roots
+    """The guard list for this process. See ``orion.reference_library.shelf.shelf_forbidden``."""
+    return _shelf_forbidden(_repo_root(), Path.home() if home is None else home)
 
 
 def _cut(text: str) -> str:

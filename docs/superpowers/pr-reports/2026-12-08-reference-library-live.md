@@ -110,7 +110,14 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --force-recreate
 
 - The receipt word no longer says `stored` when nothing was written. A list, a miss, or the off switch now saves `nothing_to_store`. A hit with an empty `REFERENCE_LIBRARY_DSN` saves `not_connected`. Only committed rows say `stored`. This is item 1 of issue #4733.
 - A search with no hits now prints the shelf size: `no hits in N document(s)`, or `The shelf is empty: 0 document(s)`. The payload carries `shelf_documents`.
-- The root guard now also blocks the repo mounts the harness uses (`/repo`, `/mnt/scripts/Orion-Sapienform`, the sandbox clone `/mnt/orion-fcc/repo`). In the container the code is a copy at `/app`, so the old guard blocked only `/app`.
+- The root guard now also blocks the repo mounts the harness uses (`/repo`, `/mnt/scripts/Orion-Sapienform`, the sandbox clone `/mnt/orion-fcc/repo`). In the container the code is a copy at `/app`, so the old guard blocked only `/app`. The guard lives in `orion/reference_library/shelf.py` (`shelf_forbidden`), so the dig command and the ingest command use the same list.
+
+## Review findings fixed
+
+- Finding (review subagent on the keep-up commit): the ingest command `python -m orion.reference_library` still used the old guard.
+  - Fix: both callers use `shelf_forbidden`.
+  - Evidence: 56 passed (`orion/dig/tests/test_library_cmd.py`, `orion/reference_library/tests`, `orion/dig/tests/test_dig.py`, the env test).
+- Minor, not changed: on the host the guard list holds every sibling worktree under `/mnt/scripts` (about 280 paths), so each shelf file is checked about 280 times. The container does not mount `/mnt/scripts`, so live dig is unaffected.
 - Tests: `orion/dig/tests/test_library_cmd.py` checks the saved result file in the live state (flag on, empty shelf, empty DSN), the `not_connected` path, and the guard list. 31 passed with `orion/reference_library/tests`.
 
 ## Risks / concerns

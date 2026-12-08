@@ -98,6 +98,24 @@ def forbidden_roots(repo: Path, home: Path) -> list[Path]:
     return roots
 
 
+# Where the repo is mounted inside the harness container. The running code there is a copy
+# at /app, so walking up from the code finds /app, not these. Orion's FCC sandbox clone is
+# a repo checkout too. Paths that do not exist on a host are harmless in the guard.
+MOUNTED_REPOS = (
+    Path("/repo"),
+    Path("/mnt/scripts/Orion-Sapienform"),
+    Path("/mnt/orion-fcc/repo"),
+)
+
+
+def shelf_forbidden(running_repo: Path, home: Path) -> list[Path]:
+    """The running repo, every mounted repo and its worktrees, and the session directories."""
+    roots = forbidden_roots(running_repo, home)
+    for repo in MOUNTED_REPOS:
+        roots.extend(forbidden_roots(repo, home))
+    return list(dict.fromkeys(roots))
+
+
 def assert_library_root(root: Path, forbidden: list[Path]) -> Path:
     """Resolve ``root`` and refuse the repo, a worktree, or a session directory."""
     resolved = root.expanduser().resolve()

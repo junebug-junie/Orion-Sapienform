@@ -1,6 +1,6 @@
 # Swing B slice 2: project steps as governor turns
 
-Status: IMPLEMENTATION on `feat/swing-b-project-steps`. Juniper answers 2026-12-06: (1) Prime tick auto-opens `project:<id>` concerns for active projects; (2) step closes via step-log + commit hash (`notes_only` = no chat ping). Builds on parent Swing B and slice-1 design `2026-12-06-orion-projects-sandbox-swing-b-design.md`.
+Status: LIVE (PR #4520 + PR #4526 merged and deployed). Acceptance 8 proven live: first real Prime step 2026-12-08: `step_6bd466ca3bbf4c0e`, corr `50eefd8f-f98a-5166-8096-19ff4580f78c`, commit `93b4195` in `proj_ff75fc8a0158`, issue #4579. Juniper answers 2026-12-06: (1) Prime tick auto-opens `project:<id>` concerns for active projects; (2) step closes via step-log + commit hash (`notes_only` = no chat ping). Builds on parent Swing B and slice-1 design `2026-12-06-orion-projects-sandbox-swing-b-design.md`.
 Date: 2026-12-06.
 Related: issue #4462, PR #4461 (slice 1 live).
 

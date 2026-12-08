@@ -8,6 +8,15 @@
 # orion-llm-gateway still gets the gateway's own token row (llm_call_usage, with correlation id) and its
 # window counts, but nothing says which verb asked or what came back.
 #
+# HTTP caller identity (decision, ref: "#4260", Juniper, 2026-12-07): the OpenAI and Anthropic
+# doors record a client header, not one API key per caller. Send `X-Orion-Caller: <name>`
+# (letters, digits, `.`, `_`, `-`; 1-64 chars; must start with a letter or digit). The gateway
+# stores holder as `<door>/<name>` (`http:openai/ai-town`, `http:anthropic/some-script`). No
+# header, or a name that does not match, keeps the door label (`http:openai`, `http:anthropic`).
+# The `http:` prefix stays so the admission cue still skips these calls. Operator evals keep
+# `X-Orion-Operator-Holder: operator:<name>` on operator work classes; that header wins when
+# it is accepted. AI Town's Convex client does not send this header yet (upstream clone, #4616).
+#
 # zones:  path prefixes that ARE the rail or serve it. Not scanned. "prefix: reason", or
 #         "prefix: {reason, ref, decided_by, decided_on}". A zone new since the merge base (a new or wider
 #         prefix) needs the mapping form, like a decided entry, and is printed for review.

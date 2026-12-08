@@ -3190,7 +3190,8 @@ channels:
     kind: "event"
     schema_id: "CompressionStalenessMarkV1"
     message_kind: "graph.compression.stale.v1"
-    # Nothing publishes this. The listener only consumes it. Issue #4623.
+    # The listener attaches with subscribe(channel) and reads the pubsub.
+    # Nothing publishes this yet, so the queue stays empty until a producer exists. Issue #4623.
     producer_services: []
     consumer_services: ["orion-graph-compression"]
     stability: "experimental"

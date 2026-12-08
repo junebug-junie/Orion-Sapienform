@@ -588,8 +588,18 @@ class HarnessRunV1(BaseModel):
     # How many tool names that allowlist pre-approved. None when not scoped.
     self_report_allowed_tool_count: int | None = None
     # Epic 1b (cognition walls): the record-derived current-name check (orion/harness/lived_names.py).
-    # {"status": "ran"|"unavailable", "aliases": n, "digest_rewrites": [...], "reply_rewrites": [...],
-    #  "fired": bool}; each rewrite is {"current", "former", "count"} (names from the records, never
-    # reply text). None on a refused request and on a governor that predates the field.
+    # Shape: orion.harness.lived_names.name_check_trace (status ran|empty|unavailable|user_named_former,
+    # aliases, digest/reply rewrites with before/after spans, left, kept_name_subject, two_name_sentences,
+    # fired). None on a refused request and on a governor that predates the field.
     # Query run_artifact->'lived_name_check'->>'fired'.
     lived_name_check: dict[str, Any] | None = None
+    # Epic 3 (Orion r1 on PR #4680, q1/q9). The stance flag the motor ran under,
+    # stamped on every chat turn the governor answers: True / False on a governor
+    # with Epic 3, None (key null) on one that predates it. Readable by
+    # orion_readonly via harness_turn_trace.run_artifact->>'invites_emergence'.
+    invites_emergence: bool | None = None
+    # Which motor instruction was composed (operator_brief.MOTOR_DISCIPLINES).
+    motor_discipline: str | None = None
+    # Orion r3 on PR #4680, q5: True when the stance JSON carried the flag key,
+    # False when invites_emergence above is only the default.
+    invites_emergence_supplied: bool | None = None

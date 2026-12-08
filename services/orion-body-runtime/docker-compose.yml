@@ -22,19 +22,22 @@ services:
       ORION_BODY_SERIAL_PORT: /dev/ttyUSB0
       ORION_BODY_SERIAL_BAUD: "115200"
       ORION_BUS_URL: ${ORION_BUS_URL:-}
+      ORION_NODE_NAME: ${ORION_NODE_NAME:-hermes}
+      # Outbox + action dedupe (SQLite) on a named volume: survives restarts.
+      ORION_BODY_STORE_PATH: /data/body.sqlite
+      ORION_BODY_CONTROL_SOCKET: /run/orion-body/control.sock
+      ORION_BODY_DRIVE_LOG: /data/body_drive_log.jsonl
+    volumes:
+      - orion-body-data:/data
     # Hermes CH340 → Uno. Decided host_reach: issue #4485 (Juniper 2026-12-06).
     # Literal path (not env): gate + mount stay devices:/dev/ttyUSB0. A different
     # host path needs a new decided host_reach entry — do not override via .env.
     devices:
       - /dev/ttyUSB0:/dev/ttyUSB0
-    # Long-lived listen (--seconds 0). Bare Dockerfile stays idle.
-    # cli also refuses any resolved port other than /dev/ttyUSB0.
-    command:
-      [
-        "python",
-        "-m",
-        "app.cli",
-        "listen",
-        "--seconds",
-        "0",
-      ]
+    # Daemon: owns the port, publishes PhysicalBodyState + outcomes via the
+    # local outbox, serves the attended-nudge control socket. Bare Dockerfile
+    # stays idle. cli also refuses any resolved port other than /dev/ttyUSB0.
+    command: ["python", "-m", "app.cli", "run"]
+
+volumes:
+  orion-body-data:

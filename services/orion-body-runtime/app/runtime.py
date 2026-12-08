@@ -1,0 +1,449 @@
+"""orion-body-runtime daemon: the single owner of the Uno serial port.
+
+Loop (one thread; the outbox pump runs on a second thread):
+1. Keep the serial link up. Port missing or unplugged -> report unreachable
+   and retry; never crash-loop, never resend an old command.
+2. On a v2 boot (or v2 telemetry without a boot line) send "hello" to open
+   the Uno session. Motion is refused until the hello reply arrives.
+3. Track telemetry -> BodyTracker -> PhysicalBodyStateV1. Publish on every
+   meaningful change, else heartbeat (1 s while not idle, 5 s idle). All
+   events go through the local outbox first.
+4. Motion requests arrive on the local control socket (attended operator
+   today). Each passes motion_gate.admit, gets a fresh seq, and is followed to
+   a terminal outcome (completed / timeout / interrupted / stopped / failed /
+   rejected) that is published as PhysicalBodyOutcomeV1.
+
+Nothing here retries motion. A lost link fails the in-flight command; the
+firmware session check refuses anything formed before a reboot anyway.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+from app.body_state import ActiveCommand, BodyTracker, signature
+from app.bus import OUTCOME_CHANNEL, STATE_CHANNEL, BusPublisher, envelope_json
+from app.motion_gate import Admission, GateView, MotionRequest, admit
+from app.serial_protocol import (
+    BootBanner, HelloReply, MotorAck, MotorNak, Telemetry, format_hello, format_motor_v2,
+    format_stop, parse_line,
+)
+from app.store import HEARTBEAT_MAX_AGE_S, BodyStore
+from app.transport import Transport
+from orion.schemas.physical_body import PhysicalBodyOutcomeV1
+
+ACTIVE_HEARTBEAT_S = 1.0
+IDLE_HEARTBEAT_S = 5.0  # orion/embodiment/physical_body_freshness.py LIVE_MAX_AGE_S depends on this
+SNAPSHOT_EVERY_S = 0.2
+BOOT_WAIT_S = 2.5        # Uno resets when the port opens; boot line follows
+HELLO_RETRY_S = 1.0
+ACK_TIMEOUT_S = 0.3
+SETTLE_AFTER_TTL_S = 0.4
+REOPEN_BACKOFF_S = 2.0
+NETWORK_UP_WINDOW_S = 15.0
+
+
+def log(msg: str) -> None:
+    print(f"body-runtime {msg}", flush=True)
+
+
+@dataclass
+class Pending:
+    req: MotionRequest
+    seq: int
+    cmd_id: str
+    session: str
+    sent_mono: float
+    ttl_s: float
+    on_done: Optional[Callable[[dict], None]]
+    acked: bool = False
+    ack_mono: Optional[float] = None
+    applied: Optional[tuple[int, int]] = None
+
+
+class Runtime:
+    def __init__(
+        self, *, transport: Transport, store: BodyStore, publisher: BusPublisher, port: str,
+        wall: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic,
+        node: Optional[str] = None,
+    ) -> None:
+        self.t = transport
+        self.store = store
+        self.pub = publisher
+        self.wall = wall
+        self.mono = mono
+        self.tracker = BodyTracker(port=port, **({"node": node} if node else {}))
+        self.pending: Optional[Pending] = None
+        self.next_seq = 1
+        self._open_at: Optional[float] = None
+        self._next_open_try = 0.0
+        self._next_hello = 0.0
+        self._last_snap = -1e9
+        self._last_pub = -1e9
+        self._last_sig: Optional[tuple] = None
+        self._last_bus_ok = -1e9
+        self._last_ping = -1e9
+        self._ctl: Optional[socket.socket] = None
+        self._clients: dict[socket.socket, bytes] = {}
+        self._next_prune = 0.0
+
+    # ------------------------------------------------------------------ link
+    def _ensure_link(self) -> None:
+        if self.tracker.link_open or self.mono() < self._next_open_try:
+            return
+        try:
+            self.t.open()
+        except OSError as exc:
+            self._next_open_try = self.mono() + REOPEN_BACKOFF_S
+            if self.tracker.link_error != str(exc):
+                log(f"serial open failed: {exc}")
+            self.tracker.on_link(False, self.wall(), error=str(exc))
+            return
+        self.tracker.on_link(True, self.wall())
+        self.tracker.hello = None
+        self._open_at = self.mono()
+        self._next_hello = self.mono() + BOOT_WAIT_S
+        log(f"serial opened port={self.tracker.port}")
+
+    def _link_lost(self, why: str) -> None:
+        log(f"serial lost: {why}")
+        try:
+            self.t.close()
+        except OSError:
+            pass
+        self.tracker.on_link(False, self.wall(), error=why)
+        self._next_open_try = self.mono() + REOPEN_BACKOFF_S
+        if self.pending:
+            self._finish("failed", f"serial_disconnect: {why}")
+
+    def _send(self, data: bytes) -> bool:
+        try:
+            self.t.write(data)
+            return True
+        except OSError as exc:
+            self._link_lost(f"write: {exc}")
+            return False
+
+    def _maybe_hello(self) -> None:
+        tr = self.tracker
+        if not tr.link_open or tr.link_ready or self.mono() < self._next_hello:
+            return
+        if tr.proto == 1:
+            return  # legacy firmware: report it, never open a motion session
+        self._next_hello = self.mono() + HELLO_RETRY_S
+        self._send(format_hello())
+
+    # ----------------------------------------------------------------- lines
+    def _on_line(self, line: str) -> None:
+        p = parse_line(line)
+        now_w, now_m = self.wall(), self.mono()
+        if isinstance(p, Telemetry):
+            prev_session = self.tracker.hello.session if self.tracker.hello else None
+            self.tracker.on_telemetry(p, now_w, now_m)
+            if prev_session and p.proto == 2 and p.session != prev_session:
+                log(f"uno session changed {prev_session} -> {p.session}")
+                if self.pending:
+                    self._finish("failed", "uno_session_changed")
+                self._next_hello = now_m  # re-open the new session promptly
+            self._track_pending(p)
+        elif isinstance(p, BootBanner):
+            log(f"uno boot {p.version} proto={p.proto} session={p.session} reset={p.reset}")
+            self.tracker.on_boot(p, now_w)
+            if self.pending:
+                self._finish("failed", "uno_rebooted")
+            self._next_hello = now_m
+        elif isinstance(p, HelloReply):
+            self.tracker.on_hello(p)
+            self.next_seq = p.last_seq + 1
+            log(f"uno session open {p.session} fw={p.fw} fault={p.fault} estop={p.estop}")
+        elif isinstance(p, MotorAck):
+            pd = self.pending
+            if pd and p.cmd_id == pd.cmd_id and p.seq == pd.seq:
+                pd.acked = True
+                pd.ack_mono = now_m
+                self.tracker.last_ack_rtt_ms = round((now_m - pd.sent_mono) * 1000, 1)
+                self._outcome(pd, "accepted", "uno ack")
+        elif isinstance(p, MotorNak):
+            pd = self.pending
+            if pd and p.cmd_id == pd.cmd_id:
+                self._finish("rejected", f"uno_nak:{p.reason}")
+        elif isinstance(p, str) and p.startswith("err"):
+            log(f"uno {p}")
+
+    def _track_pending(self, t: Telemetry) -> None:
+        pd = self.pending
+        if pd is None or not pd.acked:
+            return
+        if t.mode == "estop":
+            self._finish("stopped_by_safety", "uno reports estop")
+        elif t.mode == "rc":
+            self._finish("interrupted_manual_takeover", "rc sticks took over")
+        elif t.mode == "pi" and t.seq == pd.seq and pd.applied is None:
+            pd.applied = (t.left, t.right)
+            self._outcome(pd, "applied", "uno telemetry shows command applied")
+
+    # --------------------------------------------------------------- motion
+    def gate_view(self, req: MotionRequest) -> GateView:
+        tr = self.tracker
+        t = tr.telemetry
+        return GateView(
+            link_ready=tr.link_open and tr.link_ready, proto=tr.proto,
+            telemetry_age_s=tr.telemetry_age(self.mono()), uno_mode=t.mode if t else None,
+            uno_fault=t.fault if t else 0, busy=self.pending is not None,
+            network_up=self.network_up(), dedupe_known=self.store.dedupe_known(),
+            prior_status=self.store.action_status(req.action_id),
+        )
+
+    def request_motion(self, req: MotionRequest, on_done: Optional[Callable[[dict], None]] = None) -> Admission:
+        view = self.gate_view(req)
+        adm = admit(req, view)
+        if not adm.ok:
+            log(f"motion refused action_id={req.action_id} source={req.source} reason={adm.reason}")
+            if not adm.reason.startswith("duplicate_action_id"):
+                self.store.record_action(req.action_id, req.source, "rejected")
+            self._emit_outcome(req, None, "rejected", f"gate:{adm.reason}")
+            if on_done:
+                on_done({"status": "rejected", "reason": f"gate:{adm.reason}", "action_id": req.action_id})
+            return adm
+        session = self.tracker.hello.session  # link_ready implies hello
+        seq = self.next_seq
+        self.next_seq += 1
+        cmd_id = uuid.uuid4().hex[:12]
+        self.store.record_action(req.action_id, req.source, "in_flight")
+        self.pending = Pending(req=req, seq=seq, cmd_id=cmd_id, session=session, sent_mono=self.mono(),
+                               ttl_s=req.ttl_ms / 1000.0, on_done=on_done)
+        self.tracker.active = ActiveCommand(req.source, req.action_id, req.who, req.correlation_id)
+        log(f"motion send action_id={req.action_id} seq={seq} cmd={cmd_id} l={req.left} r={req.right} ttl={req.ttl_ms}")
+        self._send(format_motor_v2(session, seq, cmd_id, req.left, req.right, req.ttl_ms))
+        return adm
+
+    def _pending_housekeeping(self) -> None:
+        pd = self.pending
+        if pd is None:
+            return
+        now = self.mono()
+        if not pd.acked and now - pd.sent_mono > ACK_TIMEOUT_S:
+            self._finish("failed", "no_ack_from_uno")
+        elif now - pd.sent_mono > pd.ttl_s + SETTLE_AFTER_TTL_S:
+            if pd.applied is not None:
+                self._finish("completed", "ttl elapsed after applied output")
+            else:
+                self._finish("timeout", "uno acked but telemetry never showed the command applied")
+
+    def _finish(self, status: str, reason: str) -> None:
+        pd = self.pending
+        if pd is None:
+            return
+        self.pending = None
+        self.tracker.active = None
+        if self.tracker.link_open:
+            self._send(format_stop())
+        self.store.record_action(pd.req.action_id, pd.req.source, status)
+        self._outcome(pd, status, reason)
+        log(f"motion {status} action_id={pd.req.action_id} reason={reason}")
+        if pd.on_done:
+            pd.on_done({"status": status, "reason": reason, "action_id": pd.req.action_id,
+                        "seq": pd.seq, "cmd_id": pd.cmd_id,
+                        "applied": list(pd.applied) if pd.applied else None})
+
+    def _outcome(self, pd: Pending, status: str, reason: str) -> None:
+        self._emit_outcome(pd.req, pd, status, reason)
+
+    def _emit_outcome(self, req: MotionRequest, pd: Optional[Pending], status: str, reason: str) -> None:
+        applied = pd.applied if pd else None
+        if status in ("applied", "completed") and applied is None:
+            status = "unknown"
+        ev = [f"who:{req.who}", f"source:{req.source}"]
+        if pd:
+            ev += [f"uno_session:{pd.session}", f"seq:{pd.seq}"]
+        out = PhysicalBodyOutcomeV1(
+            action_id=req.action_id, command_id=pd.cmd_id if pd else None,
+            correlation_id=req.correlation_id, status=status, reason=reason,
+            applied_left=applied[0] if applied else None, applied_right=applied[1] if applied else None,
+            evidence_refs=ev,
+        )
+        event_id = f"pbo-{req.action_id}-{status}"
+        self.store.enqueue(event_id, OUTCOME_CHANNEL,
+                           envelope_json(out, event_id=event_id, node=self.tracker.node,
+                                         correlation_id=req.correlation_id))
+
+    # -------------------------------------------------------------- publish
+    def network_up(self) -> bool:
+        return self.mono() - self._last_bus_ok <= NETWORK_UP_WINDOW_S
+
+    def _publish_cadence(self) -> None:
+        now = self.mono()
+        if now - self._last_snap < SNAPSHOT_EVERY_S:
+            return
+        self._last_snap = now
+        tr = self.tracker
+        tr.network_up = self.network_up()
+        tr.outbox_unsent = self.store.unsent_count()
+        tr.outbox_dropped = self.store.dropped_total()
+        snap = tr.snapshot(self.wall(), now)
+        sig = signature(snap)
+        changed = sig != self._last_sig
+        every = IDLE_HEARTBEAT_S if snap.control_mode == "SAFE_IDLE" else ACTIVE_HEARTBEAT_S
+        if not changed and now - self._last_pub < every:
+            return
+        if changed:
+            log(f"state {snap.control_mode}/{snap.command_owner} uno={snap.uno.availability} "
+                f"serial={snap.serial.availability} ready={(snap.serial.value or {}).get('ready')}")
+        self._last_sig = sig
+        self._last_pub = now
+        self.store.enqueue(snap.event_id, STATE_CHANNEL,
+                           envelope_json(snap, event_id=snap.event_id, node=tr.node,
+                                         correlation_id=snap.correlation_id),
+                           droppable=not changed)
+
+    def pump_once(self) -> int:
+        """Publish waiting outbox rows oldest first. Returns rows handled."""
+        if not self.pub.enabled:
+            return 0
+        if self.mono() - self._last_ping > 5.0:
+            self._last_ping = self.mono()
+            if self.pub.ping():
+                self._last_bus_ok = self.mono()
+        handled = 0
+        for row in self.store.pending(50):
+            if row.droppable and self.wall() - row.created_at > HEARTBEAT_MAX_AGE_S:
+                self.store.drop_stale_heartbeat(row.rowid)
+                handled += 1
+                continue
+            if not self.pub.publish(row.channel, row.body):
+                return handled
+            self._last_bus_ok = self.mono()
+            self.store.mark_sent(row.rowid)
+            handled += 1
+        return handled
+
+    # -------------------------------------------------------------- control
+    def open_control_socket(self, path: str) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(path)
+        os.chmod(path, 0o600)
+        s.listen(4)
+        s.setblocking(False)
+        self._ctl = s
+        log(f"control socket {path}")
+
+    def _serve_control(self) -> None:
+        if self._ctl is None:
+            return
+        try:
+            while True:
+                c, _ = self._ctl.accept()
+                c.setblocking(False)
+                self._clients[c] = b""
+        except BlockingIOError:
+            pass
+        for c in list(self._clients):
+            try:
+                chunk = c.recv(4096)
+            except BlockingIOError:
+                continue
+            except OSError:
+                self._drop_client(c)
+                continue
+            if not chunk:
+                self._drop_client(c)
+                continue
+            buf = self._clients.get(c, b"") + chunk
+            if b"\n" not in buf:
+                self._clients[c] = buf[:8192]
+                continue
+            line = buf.split(b"\n", 1)[0]
+            self._clients[c] = b""
+            self._handle_request(c, line)
+
+    def _drop_client(self, c: socket.socket) -> None:
+        self._clients.pop(c, None)
+        try:
+            c.close()
+        except OSError:
+            pass
+
+    def _reply(self, c: socket.socket, obj: dict) -> None:
+        try:
+            c.setblocking(True)
+            c.sendall((json.dumps(obj, sort_keys=True) + "\n").encode())
+        except OSError:
+            pass
+        self._drop_client(c)
+
+    def _handle_request(self, c: socket.socket, line: bytes) -> None:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            self._reply(c, {"status": "rejected", "reason": "bad_json"})
+            return
+        op = msg.get("op")
+        if op == "status":
+            snap = self.tracker.snapshot(self.wall(), self.mono())
+            self._reply(c, {"status": "ok", "state": snap.model_dump(mode="json"),
+                            "outbox_unsent": self.store.unsent_count(), "bus_up": self.network_up()})
+            return
+        if op != "nudge":
+            self._reply(c, {"status": "rejected", "reason": "unknown_op"})
+            return
+        try:
+            req = MotionRequest(
+                source="attended_operator",
+                action_id=str(msg.get("action_id") or f"attended-{uuid.uuid4().hex}"),
+                left=int(msg["left"]), right=int(msg["right"]), ttl_ms=int(msg["ttl_ms"]),
+                correlation_id=str(msg.get("correlation_id") or uuid.uuid4()),
+                who=str(msg.get("who") or "unknown"), i_am_present=bool(msg.get("i_am_present")),
+            )
+        except (KeyError, TypeError, ValueError):
+            self._reply(c, {"status": "rejected", "reason": "bad_request"})
+            return
+        # Client gets its reply when the command reaches a terminal outcome.
+        self._clients.pop(c, None)
+        self.request_motion(req, on_done=lambda res: self._reply(c, res))
+
+    # ----------------------------------------------------------------- loop
+    def step(self, read_timeout: float = 0.05) -> None:
+        self._ensure_link()
+        if self.tracker.link_open:
+            try:
+                lines = self.t.read_lines(read_timeout)
+            except OSError as exc:
+                self._link_lost(str(exc))
+                lines = []
+            for line in lines:
+                self._on_line(line)
+            self._maybe_hello()
+        elif read_timeout > 0:
+            time.sleep(min(read_timeout, 0.05))
+        self._pending_housekeeping()
+        self._serve_control()
+        self._publish_cadence()
+
+    def run_forever(self, stop: threading.Event | None = None) -> None:
+        stop = stop or threading.Event()
+
+        def pump() -> None:
+            while not stop.is_set():
+                n = self.pump_once()
+                stop.wait(0.1 if n else 0.5)
+
+        th = threading.Thread(target=pump, name="outbox-pump", daemon=True)
+        th.start()
+        log(f"run bus={'on' if self.pub.enabled else 'OFF (ORION_BUS_URL empty)'} node={self.tracker.node}")
+        while not stop.is_set():
+            self.step()
+            if self.mono() >= self._next_prune:
+                self._next_prune = self.mono() + 3600
+                self.store.prune()

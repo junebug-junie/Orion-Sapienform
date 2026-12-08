@@ -5,6 +5,9 @@ on:
     paths:
       - "services/orion-body-runtime/**"
       - "firmware/orion-body-uno/**"
+      - "orion/schemas/physical_body.py"
+      - "orion/embodiment/**"
+      - "orion/body_atlas/physical_body_declared.py"
       - "docs/hardware/**"
       - "mesh-utilities/common/exclude_services.txt"
       - "mesh-utilities/common/include_services_circe.txt"
@@ -16,6 +19,9 @@ on:
     paths:
       - "services/orion-body-runtime/**"
       - "firmware/orion-body-uno/**"
+      - "orion/schemas/physical_body.py"
+      - "orion/embodiment/**"
+      - "orion/body_atlas/physical_body_declared.py"
       - "docs/hardware/**"
       - "mesh-utilities/common/exclude_services.txt"
       - "mesh-utilities/common/include_services_circe.txt"
@@ -31,9 +37,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install pytest
+      - name: Install runtime deps
         run: pip install -r services/orion-body-runtime/requirements.txt
-      - name: Protocol unit tests
+      - name: Firmware core host test build (same header the Uno compiles)
+        run: g++ -std=c++17 -Wall -Wextra -Werror -o /tmp/obp_sim firmware/orion-body-uno/tests/obp_sim.cpp
+      - name: Runtime + safety proofs against the real firmware core
         working-directory: services/orion-body-runtime
         env:
           PYTHONPATH: .
@@ -51,7 +59,16 @@ jobs:
           grep -E '^[[:space:]]*devices:' /tmp/body-compose.yml
           grep -F '/dev/ttyUSB0' /tmp/body-compose.yml
           grep -F 'app.cli' /tmp/body-compose.yml
-          grep -F 'listen' /tmp/body-compose.yml
+          grep -E '^[[:space:]]*- run
+      - name: Firmware tree present + host_reach decided
+        run: |
+          test -f firmware/orion-body-uno/orion_body_uno_v2/orion_body_uno_v2.ino
+          test -f docs/hardware/orion-body-wiring.md
+          ! grep -E 'listen --seconds' services/orion-body-runtime/Dockerfile
+          grep -F 'orion-body-runtime idle' services/orion-body-runtime/Dockerfile
+          pip install -q PyYAML
+          python3 -c "import yaml; from pathlib import Path; e=yaml.safe_load(Path('config/integration/host_reach.yaml').read_text())['services']['services/orion-body-runtime/docker-compose.yml:orion-body-runtime']['devices:/dev/ttyUSB0']; assert e['status']=='decided' and e['ref']=='#4485', e; print('host_reach body-runtime decided ok')"
+ /tmp/body-compose.yml
       - name: Firmware tree present + host_reach decided
         run: |
           test -f firmware/orion-body-uno/orion_body_uno_rc_pi_v1.ino
@@ -60,3 +77,17 @@ jobs:
           grep -F 'orion-body-runtime idle' services/orion-body-runtime/Dockerfile
           pip install -q PyYAML
           python3 -c "import yaml; from pathlib import Path; e=yaml.safe_load(Path('config/integration/host_reach.yaml').read_text())['services']['services/orion-body-runtime/docker-compose.yml:orion-body-runtime']['devices:/dev/ttyUSB0']; assert e['status']=='decided' and e['ref']=='#4485', e; print('host_reach body-runtime decided ok')"
+
+  firmware-compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install AVR core
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr
+      - name: Compile orion_body_uno_v2 for the Uno
+        run: arduino-cli compile --fqbn arduino:avr:uno firmware/orion-body-uno/orion_body_uno_v2
+      - name: E_STOP sense stays off until the latch is fitted (issue #4449)
+        run: grep -E '^#define ESTOP_SENSE_FITTED 0$' firmware/orion-body-uno/orion_body_uno_v2/orion_body_uno_v2.ino

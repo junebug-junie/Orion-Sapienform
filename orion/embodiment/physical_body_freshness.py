@@ -1,0 +1,109 @@
+"""Athena-side freshness rule for PhysicalBodyStateV1 (issue #4606).
+
+The Pi publishes state on every mode/fault/owner change and as a heartbeat
+(about 1 s while driving, at most every 5 s while idle). Readers must never
+invent calm from silence, so the last received state is classified by its
+age, not trusted forever:
+
+- ``never_published``: nothing received since this reader started. Unknown,
+  not idle.
+- ``live``: last state is younger than ``LIVE_MAX_AGE_S`` (two idle
+  heartbeats plus slack).
+- ``stale``: older than that but younger than ``UNREACHABLE_AGE_S``.
+  The last values are kept and every leaf is shown as ``stale``.
+- ``unreachable``: older than ``UNREACHABLE_AGE_S``. Hermes (or its
+  bus path) went quiet after being seen. Last values are kept, not zeroed.
+
+Pure functions only; Hub and Cortex readers share them.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Literal, Optional
+
+from orion.schemas.physical_body import PhysicalBodyStateV1
+
+# Pi idle heartbeat is 5 s (services/orion-body-runtime/app/runtime.py
+# IDLE_HEARTBEAT_S). Two missed beats plus 2 s of transport slack.
+LIVE_MAX_AGE_S = 12.0
+UNREACHABLE_AGE_S = 60.0
+
+FreshnessStatus = Literal["never_published", "live", "stale", "unreachable"]
+
+_LEAVES = ("pi", "uno", "serial", "motor_driver", "battery", "e_stop", "camera", "audio")
+# Leaves whose availability describes absent hardware, not a live reading.
+# Age cannot make them stale.
+_AGELESS = frozenset({"not_fitted", "expected_offline"})
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def classify(
+    state: Optional[PhysicalBodyStateV1], *, now: Optional[datetime] = None
+) -> tuple[FreshnessStatus, Optional[float]]:
+    """Return (status, age_seconds) for the newest received state."""
+
+    if state is None:
+        return "never_published", None
+    now_utc = _utc(now or datetime.now(timezone.utc))
+    age = max(0.0, (now_utc - _utc(state.observed_at)).total_seconds())
+    if age <= LIVE_MAX_AGE_S:
+        return "live", age
+    if age <= UNREACHABLE_AGE_S:
+        return "stale", age
+    return "unreachable", age
+
+
+def newer(a: Optional[PhysicalBodyStateV1], b: PhysicalBodyStateV1) -> bool:
+    """True when ``b`` should replace ``a``. Outbox replay can deliver old
+    states late; ordering is by the Pi's observed_at, never arrival order."""
+
+    if a is None:
+        return True
+    return _utc(b.observed_at) > _utc(a.observed_at)
+
+
+def project(
+    state: Optional[PhysicalBodyStateV1], *, now: Optional[datetime] = None
+) -> dict[str, Any]:
+    """Reader view: status + age + the last state with leaves aged honestly.
+
+    When the state is not live, every measured leaf reads ``stale`` (or
+    ``unreachable`` past the unreachable age) with its last value kept.
+    ``not_fitted`` / ``expected_offline`` leaves keep their availability.
+    """
+
+    status, age = classify(state, now=now)
+    if state is None:
+        return {
+            "status": status,
+            "age_s": None,
+            "live_max_age_s": LIVE_MAX_AGE_S,
+            "unreachable_age_s": UNREACHABLE_AGE_S,
+            "state": None,
+        }
+    body = state.model_dump(mode="json")
+    if status != "live":
+        aged = "stale" if status == "stale" else "unreachable"
+        for name in _LEAVES:
+            leaf = body.get(name)
+            if not isinstance(leaf, dict):
+                continue
+            if leaf.get("availability") in _AGELESS:
+                continue
+            if leaf.get("observed_at") is None:
+                leaf["availability"] = "unknown"
+                leaf["reason"] = f"reader: body state {status}, leaf never observed"
+                continue
+            leaf["availability"] = aged
+            leaf["reason"] = f"reader: last body state {age:.0f}s old"
+    return {
+        "status": status,
+        "age_s": age,
+        "live_max_age_s": LIVE_MAX_AGE_S,
+        "unreachable_age_s": UNREACHABLE_AGE_S,
+        "state": body,
+    }

@@ -1,0 +1,228 @@
+"""Live body tracker: serial facts in, PhysicalBodyStateV1 out.
+
+Honesty rules:
+- A leaf is "observed" only from a fresh reading. Old readings become
+  "stale" (with their last observed_at), a closed port is "unreachable",
+  and a never-seen part is "unknown". Nothing is zeroed or invented.
+- battery and e_stop come from the declared Atlas: not_fitted until the
+  hardware exists (issues #4448 / #4449).
+- control mode/owner always comes from resolve_control_owner, fed from
+  what the Uno reports plus which source sent the live command.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Optional
+
+from app.serial_protocol import BootBanner, HelloReply, Telemetry
+from orion.body_atlas.physical_body_declared import declared_parts_by_role
+from orion.embodiment.physical_body_control import ControlInputs, resolve_control_owner
+from orion.schemas.physical_body import PhysicalBodyLeafV1, PhysicalBodyStateV1
+
+SOURCE = "orion-body-runtime"
+# Uno telemetry runs ~14-21 Hz. Older than this and we no longer know what it does.
+UNO_FRESH_S = 1.0
+
+
+def _ts(wall: float) -> datetime:
+    return datetime.fromtimestamp(wall, tz=timezone.utc)
+
+
+@dataclass
+class ActiveCommand:
+    source: str
+    action_id: str
+    who: str
+    correlation_id: str
+
+
+@dataclass
+class BodyTracker:
+    port: str
+    node: str = field(default_factory=lambda: os.environ.get("ORION_NODE_NAME") or os.uname().nodename)
+    link_open: bool = False
+    link_ready: bool = False
+    link_last_open_wall: Optional[float] = None
+    link_error: Optional[str] = None
+    boot: Optional[BootBanner] = None
+    boot_wall: Optional[float] = None
+    hello: Optional[HelloReply] = None
+    telemetry: Optional[Telemetry] = None
+    telemetry_wall: Optional[float] = None
+    telemetry_mono: Optional[float] = None
+    last_ack_rtt_ms: Optional[float] = None
+    outbox_unsent: int = 0
+    outbox_dropped: int = 0
+    network_up: bool = False
+    active: Optional[ActiveCommand] = None
+
+    # --- facts in -------------------------------------------------------
+    def on_link(self, open_: bool, wall: float, error: Optional[str] = None) -> None:
+        self.link_open = open_
+        self.link_error = error
+        if open_:
+            self.link_last_open_wall = wall
+        else:
+            self.link_ready = False
+
+    def on_boot(self, b: BootBanner, wall: float) -> None:
+        self.boot = b
+        self.boot_wall = wall
+        self.hello = None
+        self.link_ready = False
+
+    def on_hello(self, h: HelloReply) -> None:
+        self.hello = h
+        self.link_ready = h.proto == 2
+
+    def on_telemetry(self, t: Telemetry, wall: float, mono: float) -> None:
+        self.telemetry = t
+        self.telemetry_wall = wall
+        self.telemetry_mono = mono
+        if t.proto == 2 and self.hello is not None and t.session != self.hello.session:
+            # Uno rebooted or rotated its session (E_STOP): the session we
+            # opened is gone. Nothing sent before this point can drive.
+            self.link_ready = False
+            self.hello = None
+
+    def telemetry_age(self, mono: float) -> Optional[float]:
+        return None if self.telemetry_mono is None else max(0.0, mono - self.telemetry_mono)
+
+    @property
+    def proto(self) -> Optional[int]:
+        if self.telemetry is not None:
+            return self.telemetry.proto
+        if self.boot is not None:
+            return self.boot.proto
+        return None
+
+    # --- state out ------------------------------------------------------
+    def control_inputs(self, mono: float) -> tuple[ControlInputs, Optional[str]]:
+        """Map Uno-reported mode + command source to the Phase 1 resolver."""
+        t = self.telemetry
+        age = self.telemetry_age(mono)
+        if t is None or age is None or age > UNO_FRESH_S:
+            return ControlInputs(), "uno telemetry not fresh; owner unknown, shown as SAFE_IDLE"
+        latch_fitted = declared_parts_by_role()["e_stop"].facts.get("fitted") == "true"
+        note = None
+        fault = bool(t.fault)
+        if t.mode == "estop" and not latch_fitted:
+            fault, note = True, "uno reports estop but Atlas latch not_fitted; treated as fault"
+        if t.mode == "pi" and self.active is None:
+            fault, note = True, "uno in pi mode with no runtime command in flight"
+        a = self.active if t.mode == "pi" else None
+        return (
+            ControlInputs(
+                e_stop_latched=(t.mode == "estop" and latch_fitted),
+                firmware_fault=fault,
+                rc_active=(t.mode == "rc"),
+                hub_lease_live=bool(a and a.source == "attended_operator"),
+                orion_command_live=bool(a and a.source == "orion"),
+                hub_lease_id=(f"attended:{a.who}:{a.correlation_id}" if a and a.source == "attended_operator" else None),
+                orion_action_id=(a.action_id if a and a.source == "orion" else None),
+            ),
+            note,
+        )
+
+    def snapshot(self, wall: float, mono: float) -> PhysicalBodyStateV1:
+        now = _ts(wall)
+        inputs, note = self.control_inputs(mono)
+        owner = resolve_control_owner(inputs)
+        t = self.telemetry
+        age = self.telemetry_age(mono)
+        t_obs = _ts(self.telemetry_wall) if self.telemetry_wall else None
+
+        try:
+            load1 = round(os.getloadavg()[0], 2)
+        except OSError:
+            load1 = None
+        pi = PhysicalBodyLeafV1(
+            availability="observed", observed_at=now, source=SOURCE,
+            value={"node": self.node, "uptime_s": _uptime(), "load1": load1,
+                   "outbox_unsent": self.outbox_unsent, "outbox_dropped": self.outbox_dropped,
+                   "bus_up": self.network_up},
+        )
+
+        if self.link_open:
+            serial = PhysicalBodyLeafV1(
+                availability="observed", observed_at=now, source=SOURCE,
+                value={"port": self.port, "proto": self.proto, "ready": self.link_ready,
+                       "session": self.hello.session if self.hello else None,
+                       "telemetry_age_ms": None if age is None else round(age * 1000),
+                       "last_ack_rtt_ms": self.last_ack_rtt_ms},
+            )
+        elif self.link_last_open_wall is not None:
+            serial = PhysicalBodyLeafV1(
+                availability="unreachable", observed_at=_ts(self.link_last_open_wall), source=SOURCE,
+                reason=self.link_error or "serial port closed", value={"port": self.port},
+            )
+        else:
+            serial = PhysicalBodyLeafV1(
+                availability="unknown", source=SOURCE,
+                reason=self.link_error or "serial port never opened", value={"port": self.port},
+            )
+
+        if t is None:
+            uno = PhysicalBodyLeafV1(availability="unknown", source=SOURCE, reason="no uno telemetry yet")
+            motor = PhysicalBodyLeafV1(availability="unknown", source=SOURCE, reason="no uno telemetry yet")
+        else:
+            fresh = age is not None and age <= UNO_FRESH_S
+            avail = "observed" if fresh else "stale"
+            reason = None if fresh else f"last uno telemetry {age:.1f}s ago"
+            uno = PhysicalBodyLeafV1(
+                availability=avail, observed_at=t_obs, source=SOURCE, reason=reason,
+                value={"firmware": self.hello.fw if self.hello else (self.boot.version if self.boot else None),
+                       "proto": t.proto, "session": t.session, "boot_reset": self.boot.reset if self.boot else None,
+                       "fault": t.fault, "up_ms": t.up_ms, "mode": t.mode, "last_seq": t.seq},
+            )
+            motor = PhysicalBodyLeafV1(
+                availability=avail, observed_at=t_obs, source=SOURCE, reason=reason,
+                value={"applied_left": t.left, "applied_right": t.right, "steer": t.steer,
+                       "throttle": t.throttle, "uno_mode": t.mode},
+            )
+
+        battery = PhysicalBodyLeafV1(
+            availability="not_fitted", source="body_atlas:declared",
+            reason="no battery sense path (issue #4448 allowance)",
+        )
+        e_stop = PhysicalBodyLeafV1(
+            availability="not_fitted", source="body_atlas:declared",
+            reason="STBY latch not fitted (issue #4449); soft stop only",
+            value={"firmware_sense": t.estop if t else None},
+        )
+        prov = {"producer": SOURCE, "node": self.node, "owner_reason": owner.reason}
+        if note:
+            prov["note"] = note
+        return PhysicalBodyStateV1(
+            event_id=f"pbs-{uuid.uuid4().hex}",
+            correlation_id=self.active.correlation_id if self.active else None,
+            observed_at=now,
+            control_mode=owner.mode,
+            command_owner=owner.owner,
+            pi=pi, uno=uno, serial=serial, motor_driver=motor, battery=battery, e_stop=e_stop,
+            active_action_id=self.active.action_id if self.active else None,
+            provenance=prov,
+        )
+
+
+def signature(s: PhysicalBodyStateV1) -> tuple:
+    """What counts as a meaningful change (publish now, not on the heartbeat)."""
+    uno_v = s.uno.value or {}
+    return (
+        s.control_mode, s.command_owner, s.active_action_id,
+        s.pi.availability, s.uno.availability, s.serial.availability, s.motor_driver.availability,
+        uno_v.get("session"), uno_v.get("fault"), uno_v.get("mode"),
+        (s.serial.value or {}).get("ready"),
+    )
+
+
+def _uptime() -> Optional[float]:
+    try:
+        with open("/proc/uptime", encoding="ascii") as fh:
+            return round(float(fh.read().split()[0]), 1)
+    except (OSError, ValueError):
+        return None

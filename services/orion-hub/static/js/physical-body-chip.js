@@ -1,0 +1,67 @@
+// Body presence chip: the Hermes car's state as the Hub last heard it.
+// Reads GET /api/physical-body/state (scripts/physical_body_presence.py).
+// "never published" and "stale" are shown as such, never as idle/calm.
+(function () {
+  "use strict";
+
+  const URL = "/api/physical-body/state";
+  const POLL_MS = 5000;
+  const COLORS = {
+    live: "border-emerald-600/50 bg-emerald-700/20 text-emerald-200",
+    stale: "border-amber-600/50 bg-amber-700/20 text-amber-200",
+    unreachable: "border-rose-600/50 bg-rose-700/20 text-rose-200",
+    never_published: "border-gray-600 bg-gray-700/40 text-gray-300",
+  };
+
+  function leaf(state, name) {
+    const l = state && state[name];
+    return name + "=" + (l && l.availability ? l.availability : "unknown");
+  }
+
+  function chipText(data) {
+    const status = (data && data.status) || "unknown";
+    if (status === "never_published") return "Body: never published";
+    const age = data.age_s == null ? "?" : Math.round(data.age_s) + "s";
+    const s = data.state || {};
+    return "Body: " + status + " " + age + " · " + (s.control_mode || "?") + "/" + (s.command_owner || "?");
+  }
+
+  function chipTitle(data) {
+    const s = (data && data.state) || {};
+    const lines = [
+      "status: " + ((data && data.status) || "unknown"),
+      ["uno", "serial", "e_stop", "battery"].map(function (n) { return leaf(s, n); }).join(" "),
+    ];
+    const last = data && data.outcomes && data.outcomes[0];
+    lines.push(last ? "last outcome: " + last.status + " (" + last.reason + ")" : "last outcome: none");
+    lines.push("received " + ((data && data.received_count) || 0) + ", invalid " + ((data && data.invalid_count) || 0));
+    return lines.join("\n");
+  }
+
+  async function refresh() {
+    const chip = document.getElementById("physicalBodyChip");
+    if (!chip) return;
+    let data;
+    try {
+      const resp = await fetch(URL);
+      data = await resp.json();
+    } catch (err) {
+      chip.textContent = "Body: hub read failed";
+      chip.title = String(err && err.message ? err.message : err);
+      return;
+    }
+    const color = COLORS[data.status] || COLORS.never_published;
+    chip.className = "rounded-full border px-2 py-0.5 text-[10px] " + color;
+    chip.textContent = chipText(data);
+    chip.title = chipTitle(data);
+  }
+
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { chipText: chipText, chipTitle: chipTitle };
+    return;
+  }
+  document.addEventListener("DOMContentLoaded", function () {
+    refresh();
+    setInterval(refresh, POLL_MS);
+  });
+})();

@@ -600,3 +600,33 @@ def test_tiny_floor_is_raised_so_cut_lines_keep_words():
         out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=floor)
         assert stamp["floor_chars"] == ca.MIN_FLOOR_CHARS
         assert "First sentence here." in str(out[0].snippet)
+
+
+# --- Orion r3 on PR #4741, q1: one turn, one line --------------------------------------------
+
+
+def test_same_turn_from_two_chat_backends_renders_once(monkeypatch):
+    rows = [_row("t-1", "is the fan stalled again", "Checking the cabinet fan now.", 1_700_000_000.0)]
+    cands = _candidates(monkeypatch, rows)
+    # FalkorDB copy of the same chat_history_log row: same turn id, text from the same columns.
+    falkor = {**cands[0], "source": "falkor_chat", "source_ref": "falkordb", "uri": "t-1",
+              "text": cands[0]["text"] + " ", "score": 0.5, "tags": ["falkor", "chat", "chatturn", "author:user"]}
+    bundle, _ = render_continuity_bundle(candidates=cands + [falkor], profile=dict(CONTINUITY_PROFILE), query_text="")
+    stamp = bundle.stats.diagnostic["continuity_authorship"]
+    assert stamp["fusion_selected_ids"] == ["t-1"]
+    assert stamp["duplicate_turn_ids"] == 0
+    assert bundle.rendered.count("is the fan stalled again") == 1
+
+
+def test_stamp_counts_a_turn_id_selected_twice(monkeypatch):
+    from app.fusion import _bound_continuity_self_echo
+
+    rows = [_row("t-1", "is the fan stalled again", "Checking.", 1_700_000_000.0),
+            _row("t-2", "and the closet temp", "Reading it.", 1_700_000_060.0)]
+    bundle, _ = _render(monkeypatch, rows)
+    # A path that bypasses fusion's turn-id key (e.g. a new source) would leave two items with
+    # one id; the stamp must count it so acceptance fails.
+    first = bundle.items[0]
+    bundle.items = [first, first.model_copy()] + list(bundle.items[1:])
+    stamp = _bound_continuity_self_echo(bundle, dict(CONTINUITY_PROFILE))
+    assert stamp["duplicate_turn_ids"] == 1

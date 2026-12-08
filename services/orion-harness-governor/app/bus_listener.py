@@ -387,6 +387,16 @@ def _recall_fields_from_thought(thought: Any) -> tuple[dict[str, Any] | None, st
     authorship = provenance.get("continuity_authorship")
     if isinstance(authorship, dict):
         recall_debug["continuity_authorship"] = authorship
+    elif str(capsule.continuity_digest or "").strip() and not provenance.get("pcr_ran"):
+        # The bound and its stamp run only inside PCR recall (recall worker: RECALL_PCR_ENABLED
+        # and the continuity phase). A thread without pcr_ran came from a path with no bound at
+        # all: a different alarm from a lost stamp, so it gets its own flag (Orion r3 on PR #4741, q3).
+        recall_debug["continuity_without_pcr"] = True
+        logger.warning(
+            "continuity_without_pcr corr_id=%s continuity_chars=%s",
+            getattr(thought, "correlation_id", None),
+            len(str(capsule.continuity_digest or "")),
+        )
     elif str(capsule.continuity_digest or "").strip():
         # A continuity thread reached the prompt with no record of who wrote it. That is how the
         # PR #4679 deploy went dark for hours (recall sent the stamp on diagnostic replies only).

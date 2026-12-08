@@ -17,6 +17,10 @@ render_transcript_user_only: true
 # Postgres), which sql_chat already fetches. In this profile they rendered a second time,
 # untagged, past the user-only lean: Juniper's Hub turns 74e983da / beef7d21 / 4cfbce70 on
 # 2026-12-08 showed Orion at 0.95 of the thread. Off here only; other profiles keep falkor.
+# Policy, not an outage trade: falkor_chat text is read from chat_history_log by
+# sql_chat.fetch_chat_turns_by_id, so it can never hold a turn sql_chat lacks, and when Postgres
+# is down both are empty together. Fusion also keys both backends by turn id (fusion.py
+# CHAT_TURN_ID_SOURCES), so turning this back on cannot double a turn.
 enable_falkor_chat: false
 relevance:
   backend_weights:

@@ -171,7 +171,7 @@ The post-pull rebuild list for this diff also names orion-actions, orion-cortex-
 
 ## Risks / concerns
 
-- Severity: low. Concern: with FalkorDB off, continuity has one chat source; if sql_chat fails, the thread is empty instead of falling back. Mitigation: FalkorDB lines were copies of the same rows, so they added no turns.
+- Severity: low. Concern: with FalkorDB off, continuity has one chat source. There is no lost fallback: FalkorDB chat text is read from the same Postgres rows by `sql_chat.fetch_chat_turns_by_id`, so when sql_chat cannot read Postgres, FalkorDB lines are empty too. Live 24 h: 0 turns reached continuity only through FalkorDB. The profile line is policy and says so in a comment.
 - Severity: low. Concern: live proof is UNVERIFIED until deploy. Mitigation: after deploy run `python3 scripts/measure_continuity_self_echo.py --since <deploy UTC>`; expect stamped_turns > 0 and turns_with_unknown_lines 0.
 - Severity: medium. Concern: the belief lane still shows Orion's old replies. Mitigation: measured and reported apart; decision in issue #4743 (needs-juniper).
 - Issues opened: issue #4743, issue #4745. Issues closed: none.

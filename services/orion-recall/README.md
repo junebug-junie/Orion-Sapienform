@@ -1253,7 +1253,11 @@ measured: `make eval-memory-scoreboard` (weekly; `ARGS=--phases retrieval` for t
 `chat.continuity.v1` sets `enable_falkor_chat: false`: FalkorDB chat turns copy
 chat_history_log rows that sql_chat already fetches, and they rendered untagged with Orion's
 whole reply. Other profiles keep FalkorDB. FalkorDB candidates (recency feed and the entity
-injector) carry the same `author:` tags as sql_chat, from the row's columns.
+injector) carry the same `author:` tags as sql_chat, from the row's columns. This is policy, not
+an outage trade: FalkorDB chat text is read from chat_history_log by
+`sql_chat.fetch_chat_turns_by_id`, so it never holds a turn sql_chat lacks. Fusion keys sql_chat
+and falkor_chat candidates by turn id (`fusion.CHAT_TURN_ID_SOURCES`), so one turn renders once
+whatever backends are on; the stamp's `duplicate_turn_ids` counts any id selected twice.
 
 `scripts/measure_continuity_self_echo.py` options: `--workflow` (default `chat`; a trailing `%`
 matches a prefix, e.g. `session_roundup%`). Set `ORION_READONLY_PG_DSN` (else `ORION_CURIOSITY_PG_DSN`; orion_readonly on conjourney only; holds a
@@ -1261,8 +1265,13 @@ password, never commit it) to read over TCP where `docker exec` is refused. It p
 when turns had a continuity block and none carried the stamp, `turns_flagged_stamp_missing` (the
 governor's `run_artifact.recall_debug.continuity_authorship_missing`), an upper-bound share that
 counts unknown chars as Orion's, and belief-digest chat lines apart (`belief_*`). Its `acceptance`
-block (`pass`, `reasons`) fails on missing stamps, a bound that ran off (measure_only), reply text
-removed from a user line, leaked pairs, over-allowance and unknown lines; `--strict` exits 1 on a fail.
+block (`verdict`, `pass`, `reasons`) fails on missing stamps, a bound that ran off (measure_only),
+reply text removed from a user line, leaked pairs, over-allowance, unknown lines, duplicate turn ids
+and a continuity thread without PCR (governor flag `continuity_without_pcr`). It also prints
+`stamped_turns`, `turns_flagged_stamp_missing` and the governor's `continuity_authorship_missing`
+log lines for the window (`docker logs`; `unavailable` where docker cannot be read).
+`--strict` exits 1 on a fail. A window with no continuity block is verdict `nothing_to_judge`:
+a NOTE on stderr and exit 0, never exit 1.
 Run it with `--since` after a deploy. Every line the bound cuts ends with an ellipsis and is listed
 in the stamp's `orion_cut_line_ids`; a floor below 40 chars is treated as 40.
 

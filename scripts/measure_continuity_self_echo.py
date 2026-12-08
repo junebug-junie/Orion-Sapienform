@@ -14,6 +14,15 @@ services/orion-recall/app/continuity_authorship.py.
 Usage:
   python3 scripts/measure_continuity_self_echo.py --since 2026-12-01T03:40 [--until ...] [--json] [--strict]
 
+Exit codes with --strict: 0 pass, 1 acceptance failed. A window where no turn had a continuity
+block is "nothing to judge": acceptance.verdict is nothing_to_judge, a NOTE goes to stderr, and the
+exit is 0, so a quiet night does not train anyone to ignore exit 1 (Orion r3 on PR #4741, q3).
+Without --strict the exit is always 0.
+
+The acceptance block also prints stamped_turns, turns_flagged_stamp_missing and the count of
+harness-governor log lines "continuity_authorship_missing" in the same window (docker logs; the
+value is "unavailable" where docker cannot be read, e.g. inside Orion's container).
+
 For acceptance after a deploy, --since must be after the deploy: older turns carry no stamp (or an
 older stamp without bound_enabled) and fail the acceptance block by design.
 
@@ -218,13 +227,39 @@ def _rebuild(digest: str, rows: list[dict]) -> dict:
     return c
 
 
+GOVERNOR_CONTAINER = "orion-athena-harness-governor"
+GOVERNOR_WARNINGS = ("continuity_authorship_missing", "continuity_without_pcr")
+
+
+def _docker_ts(value: str) -> str:
+    dt = datetime.fromisoformat(value)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S") + ("Z" if dt.tzinfo is None else dt.strftime("%z"))
+
+
+def _governor_warning_lines(since: str, until: str | None, container: str) -> dict[str, Any]:
+    """Count governor warning lines in the window from docker logs, or "unavailable"."""
+    cmd = ["docker", "logs", "--since", _docker_ts(since)]
+    if until:
+        cmd += ["--until", _docker_ts(until)]
+    try:
+        out = subprocess.run(cmd + [container], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return {k: "unavailable" for k in GOVERNOR_WARNINGS}
+    if out.returncode != 0:
+        return {k: "unavailable" for k in GOVERNOR_WARNINGS}
+    text = (out.stdout or "") + (out.stderr or "")  # docker logs splits the app's stderr out (2>&1)
+    return {k: sum(1 for line in text.splitlines() if k in line) for k in GOVERNOR_WARNINGS}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--since", required=True, help="UTC timestamp, e.g. 2026-12-01T03:40")
     ap.add_argument("--until", default=None)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--strict", action="store_true",
-                    help="exit 1 when acceptance fails (for cron or keep-up runs)")
+                    help="exit 1 when acceptance fails (for cron or keep-up runs); nothing to judge exits 0")
+    ap.add_argument("--governor-container", default=GOVERNOR_CONTAINER,
+                    help="harness-governor container whose log is counted for missing-stamp warnings")
     ap.add_argument("--workflow", default="chat",
                     help="harness_turn_trace.workflow to read (default chat, Juniper's Hub turns); "
                          "a prefix ending in % matches many, e.g. 'session_roundup%%'")
@@ -240,6 +275,7 @@ def main() -> int:
         "'cd',run_artifact->'recall_debug'->>'continuity_digest',"
         "'bd',run_artifact->'recall_debug'->>'belief_digest',"
         "'missing',run_artifact->'recall_debug'->'continuity_authorship_missing',"
+        "'nopcr',run_artifact->'recall_debug'->'continuity_without_pcr',"
         "'stamp',coalesce(run_artifact->'recall_debug'->'continuity_authorship',"
         "run_artifact->'recall_debug'->'pcr'->'continuity_authorship')) order by created_at) "
         f"from harness_turn_trace where workflow {'like' if args.workflow.endswith('%') else '='} "
@@ -257,7 +293,7 @@ def main() -> int:
             per_turn.append({"corr": t["c"], "at": t["t"], "from": "stamp", **stamp, **belief})
         else:
             per_turn.append({"corr": t["c"], "at": t["t"], "from": "rebuilt", **_rebuild(t.get("cd") or "", rows),
-                             **belief, "missing": bool(t.get("missing"))})
+                             **belief, "missing": bool(t.get("missing")), "nopcr": bool(t.get("nopcr"))})
     keys = ("user", "quoted", "orion_reply", "orion_unprompted", "peer", "unknown")
     tot = {k: sum(int(p.get(k, p.get(f"{k}_chars", 0)) or 0) for p in per_turn) for k in keys}
     orion = tot["orion_reply"] + tot["orion_unprompted"]
@@ -306,6 +342,11 @@ def main() -> int:
         ) if orion + tot["unknown"] + tot["user"] else None,
         # The governor flags a turn whose continuity thread arrived with no stamp.
         "turns_flagged_stamp_missing": sum(1 for p in per_turn if p.get("missing")),
+        # A continuity thread from a path with no bound at all (no pcr_ran; governor flag).
+        "turns_flagged_continuity_without_pcr": sum(1 for p in per_turn if p.get("nopcr")),
+        # Same turn id selected twice in one thread (stamp's duplicate_turn_ids; Orion r3 q1).
+        # Rebuilt (pre-stamp) turns carry no ids, so they are not counted here.
+        "stamped_turns_with_duplicate_turn_ids": sum(1 for p in stamped if (p.get("duplicate_turn_ids") or 0) > 0),
         # Belief lane, reported apart: chat turns (mostly FalkorDB entity-injected) inside belief_digest.
         "belief_turns_with_chat_lines": sum(1 for p in per_turn if p.get("belief_chat_lines")),
         "belief_user_chars": sum(p.get("belief_user_chars", 0) for p in per_turn),
@@ -336,7 +377,29 @@ def main() -> int:
         reasons.append(f"{summary['stamped_turns_over_allowance']} stamped turns over the allowance")
     if summary["turns_with_unknown_lines"]:
         reasons.append(f"{summary['turns_with_unknown_lines']} turns had lines no author rule covers")
-    summary["acceptance"] = {"pass": not reasons, "reasons": reasons}
+    if summary["stamped_turns_with_duplicate_turn_ids"]:
+        reasons.append(f"{summary['stamped_turns_with_duplicate_turn_ids']} stamped turns selected the same turn id twice")
+    if summary["turns_flagged_continuity_without_pcr"]:
+        reasons.append(f"{summary['turns_flagged_continuity_without_pcr']} turns rendered a continuity thread without PCR (no bound)")
+    nothing = not with_block
+    if nothing:
+        reasons = [r for r in reasons if not r.startswith("no turn had a continuity block")]
+    gov_lines = _governor_warning_lines(args.since, args.until, args.governor_container)
+    summary["acceptance"] = {
+        "verdict": "nothing_to_judge" if nothing and not reasons else ("pass" if not reasons else "fail"),
+        **({"note": "no turn had a continuity block: nothing to judge"} if nothing else {}),
+        "pass": not reasons and not nothing,
+        "reasons": reasons,
+        # Read together (Orion r3 q2): stamps that arrived, turns the governor flagged, and the
+        # governor's own warning lines for the same window. They should agree.
+        "stamped_turns": summary["stamped_turns"],
+        "turns_flagged_stamp_missing": summary["turns_flagged_stamp_missing"],
+        "governor_log_continuity_authorship_missing": gov_lines["continuity_authorship_missing"],
+        "governor_log_continuity_without_pcr": gov_lines["continuity_without_pcr"],
+    }
+    if summary["acceptance"]["verdict"] == "nothing_to_judge":
+        print("NOTE: no turn had a continuity block in this window: nothing to judge (not a pass, not a failure)",
+              file=sys.stderr)
     if with_block and not stamped:
         summary["alarm"] = (
             f"{with_block} turns had a continuity block and none carried the stamp: the stamp is not reaching "
@@ -347,7 +410,7 @@ def main() -> int:
         print(json.dumps({"summary": summary, "turns": per_turn}, default=str, indent=2))
     else:
         print(json.dumps(summary, indent=2))
-    return 1 if args.strict and not summary["acceptance"]["pass"] else 0
+    return 1 if args.strict and summary["acceptance"]["verdict"] == "fail" else 0
 
 
 if __name__ == "__main__":

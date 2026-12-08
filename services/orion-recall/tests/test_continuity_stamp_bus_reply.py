@@ -353,7 +353,7 @@ def test_measure_script_dsn_env_order(monkeypatch):
     assert mod._dsn().endswith("localhost:55432/conjourney")
 
 
-def _main_with(monkeypatch, mod, traces, *extra):
+def _main_with(monkeypatch, mod, traces, *extra, full=False, gov=None):
     import contextlib
     import io
     import json as _json
@@ -361,10 +361,14 @@ def _main_with(monkeypatch, mod, traces, *extra):
     monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-08T00:00", "--json", *extra])
     calls = iter([traces, []])
     monkeypatch.setattr(mod, "_q", lambda sql: next(calls))
+    monkeypatch.setattr(mod, "_governor_warning_lines",
+                        lambda *a: gov or {k: "unavailable" for k in mod.GOVERNOR_WARNINGS})
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
         code = mod.main()
     acceptance = _json.loads(buf.getvalue())["summary"]["acceptance"]
+    if not full:
+        acceptance = {"pass": acceptance["pass"], "reasons": acceptance["reasons"]}
     return (acceptance, code) if extra else acceptance
 
 
@@ -392,10 +396,15 @@ def test_acceptance_fails_on_measure_only_and_on_removed_leaks(monkeypatch):
     missing = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]", "stamp": None}])
     assert missing["pass"] is False
     assert missing["reasons"][0] == "1 turns with a continuity block carried no stamp"
-    none = _main_with(monkeypatch, mod, [])
-    assert none == {"pass": False, "reasons": ["no turn had a continuity block: nothing to judge"]}
-    # --strict turns a failed acceptance into exit code 1 (cron / keep-up use).
-    assert _main_with(monkeypatch, mod, [], "--strict")[1] == 1
+    none = _main_with(monkeypatch, mod, [], full=True)
+    assert none["pass"] is False and none["reasons"] == []
+    assert none["verdict"] == "nothing_to_judge"
+    assert none["note"] == "no turn had a continuity block: nothing to judge"
+    # Nothing to judge is not a failure: --strict exits 0, so a quiet night never reads as the
+    # alarm (Orion r3 on PR #4741, q3). A real failure still exits 1.
+    assert _main_with(monkeypatch, mod, [], "--strict")[1] == 0
+    assert _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]",
+                                          "stamp": {**base, "bound_enabled": False}}], "--strict")[1] == 1
     ok_strict = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]", "stamp": dict(base)}], "--strict")
     assert ok_strict == ({"pass": True, "reasons": []}, 0)
 
@@ -413,3 +422,60 @@ def test_stamp_only_reply_has_no_source_gating_when_recall_debug_lacks_it(monkey
     monkeypatch.setattr(worker, "process_recall", _no_gating)
     reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=False), bus=_Bus()))
     assert set(reply.payload["debug"]["decision"]["recall_debug"]) == {"pcr"}
+
+
+def test_acceptance_fails_on_duplicate_turn_ids_and_on_continuity_without_pcr(monkeypatch):
+    mod = _measure_module()
+    base = {"schema": "continuity_authorship.v1", "user_chars": 50, "orion_unprompted_chars": 10,
+            "orion_reply_chars": 0, "orion_share": 0.17, "bound_enabled": True, "max_share": 0.25,
+            "over_allowance": False, "unknown_chars": 0}
+    dup = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]",
+                                         "stamp": {**base, "duplicate_turn_ids": 1}}])
+    assert dup == {"pass": False, "reasons": ["1 stamped turns selected the same turn id twice"]}
+    nopcr = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "Older_user_turn: \"hi\"",
+                                           "stamp": None, "nopcr": True}])
+    assert "1 turns rendered a continuity thread without PCR (no bound)" in nopcr["reasons"]
+
+
+def test_acceptance_prints_stamp_counts_and_governor_log_lines(monkeypatch):
+    mod = _measure_module()
+    base = {"schema": "continuity_authorship.v1", "user_chars": 50, "orion_unprompted_chars": 10,
+            "orion_reply_chars": 0, "orion_share": 0.17, "bound_enabled": True, "max_share": 0.25,
+            "over_allowance": False, "unknown_chars": 0}
+    traces = [{"c": "a", "t": "x", "cd": "[Recent thread]", "stamp": dict(base)},
+              {"c": "b", "t": "x", "cd": "[Recent thread]", "stamp": None, "missing": True}]
+    gov = {"continuity_authorship_missing": 1, "continuity_without_pcr": 0}
+    acc = _main_with(monkeypatch, mod, traces, full=True, gov=gov)
+    assert acc["stamped_turns"] == 1
+    assert acc["turns_flagged_stamp_missing"] == 1
+    assert acc["governor_log_continuity_authorship_missing"] == 1
+    assert acc["governor_log_continuity_without_pcr"] == 0
+    assert acc["verdict"] == "fail"
+
+
+def test_governor_warning_lines_count_docker_logs_or_report_unavailable(monkeypatch):
+    import subprocess as _sp
+
+    mod = _measure_module()
+    seen = {}
+
+    def _run(cmd, **kw):
+        seen["cmd"] = cmd
+        return _sp.CompletedProcess(cmd, 0, stdout="ok\n",
+                                    stderr="WARNING continuity_authorship_missing corr_id=a\n"
+                                           "WARNING continuity_authorship_missing corr_id=b\n"
+                                           "WARNING continuity_without_pcr corr_id=c\n")
+
+    monkeypatch.setattr(mod.subprocess, "run", _run)
+    got = mod._governor_warning_lines("2026-12-08T14:37", "2026-12-08T20:00", "gov")
+    assert got == {"continuity_authorship_missing": 2, "continuity_without_pcr": 1}
+    assert seen["cmd"] == ["docker", "logs", "--since", "2026-12-08T14:37:00Z",
+                           "--until", "2026-12-08T20:00:00Z", "gov"]
+
+    def _missing(cmd, **kw):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(mod.subprocess, "run", _missing)
+    assert set(mod._governor_warning_lines("2026-12-08T14:37", None, "gov").values()) == {"unavailable"}
+    monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **kw: _sp.CompletedProcess(cmd, 1, "", "denied"))
+    assert set(mod._governor_warning_lines("2026-12-08T14:37", None, "gov").values()) == {"unavailable"}

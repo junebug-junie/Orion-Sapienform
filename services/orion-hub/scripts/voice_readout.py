@@ -45,8 +45,10 @@ LEFT JOIN LATERAL (
 ) m ON true
 WHERE h.source = 'hub_orion'
   -- chat_history_log.created_at is timestamp without time zone; bind naive UTC
-  -- ($1/$2). Aware datetimes make asyncpg raise DataError (live 2026-12-03/07).
-  AND h.created_at >= $1::timestamp AND h.created_at < $2::timestamp
+  -- args (no ::timestamp cast: a future timestamptz migration must fail loud,
+  -- not silently shift the window via session TimeZone). Aware binds raise
+  -- DataError on today's column (live 2026-12-03/07).
+  AND h.created_at >= $1 AND h.created_at < $2
   AND coalesce(btrim(h.response), '') <> ''
 ORDER BY h.created_at DESC
 """

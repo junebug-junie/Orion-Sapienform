@@ -365,7 +365,7 @@ class TownSimBridge:
     async def proposal_loop(self) -> None:
         while not self.worker._stop.is_set():
             try:
-                if getattr(self.settings, "town_orion_propose_enabled", True) and self.worker._world_id:
+                if getattr(self.settings, "town_orion_propose_enabled", False) and self.worker._world_id:
                     await self.propose_event()
             except Exception:
                 log.warning("town event proposal failed", exc_info=True)

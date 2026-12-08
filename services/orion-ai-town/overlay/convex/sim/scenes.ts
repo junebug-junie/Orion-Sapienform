@@ -21,7 +21,7 @@ import {
   validateLiveResults,
   validateScene,
 } from './core';
-import { scoreSubmittedPrediction } from './predict';
+import { openPredictionRow, scoreSubmittedPrediction } from './predict';
 import { defaultWorldId, ensureState, loadState, saveState } from './store';
 
 async function sceneRow(ctx: { db: any }, worldId: any, conversationId: string) {
@@ -119,6 +119,24 @@ export const begin = internalMutation({
       posted: 0,
       live: !!args.live,
       error: null,
+    });
+    // Open a forecast keyed to this conversation id so commitScene can score it.
+    // Same targetId join as quest forecasts (event id) — closes the dead lane.
+    const legalIds = legal.map((r: { id: string }) => r.id);
+    await openPredictionRow(ctx, {
+      worldId,
+      targetId: args.conversationId,
+      request: {
+        kind: 'scene',
+        purpose: choice.purpose,
+        legal: legalIds,
+        legal_meanings: Object.fromEntries(
+          legal.map((r: { id: string; title: string }) => [r.id, r.title]),
+        ),
+        participants: args.participants,
+        // 15 min: NPC writer + live chats can outlast the quest's 3 min window.
+        deadline: Date.now() + 900_000,
+      },
     });
     return await ctx.db.get(id);
   },

@@ -15,7 +15,7 @@ Stacked on draft PR #4551 (scenes).
 
 - **A7 (injection), unit path passed.** Juniper and Orion injects create events with the right `source`. Orion's 6th event of the day is refused by the bridge before Convex. Core allows `juniper` / `orion` / `mirror` inject; only `sim` is tick-owned.
 - **A8 (wall), structural passed.** Town sim channels are not chat/social turn rails. Migration creates isolated tables and does not grant `orion_readonly`. Live 24h crystallizations check remains **UNVERIFIED**.
-- **A6 (prediction signal), scaffolding only.** Convex `sim/predict` opens, submits, scores Brier vs resample and base-rate baselines. ≥50 scored scenes + signal verdict needs a live run — **UNVERIFIED**.
+- **A6 (prediction signal), join wired; live accrual still UNVERIFIED.** `scenes.begin` opens a forecast on `conversationId`; `commitScene` scores that same id. Quest opens use inject `eventId`; `tick` scores that same id on resolve (`questResolutions`). Unit legs pass; one contract test locks the shared-target join. Live ≥50 scored rows + signal verdict remain **UNVERIFIED** until enablement — and at heads before this join, scored count stayed 0 forever (not "two weeks of opens").
 
 ## Current architecture
 
@@ -75,7 +75,7 @@ ok (after commit, re-run to record clean HEAD line)
 ## Evals run
 
 ```text
-No new eval harness in this PR. A6 live Brier signal needs ≥50 scored scenes on circe — UNVERIFIED.
+No new eval harness in this PR. A6 live Brier signal needs ≥50 scored scenes on circe after the open→submit→score join is enabled — UNVERIFIED (do not read as a calendar wait; without the join the count stays 0).
 A5 scene-writer live LLM compare remains UNVERIFIED (PR 3).
 ```
 
@@ -111,12 +111,19 @@ After merge + Convex push + SQL migration (Juniper):
 
 Until then leave `EMBODIMENT_TOWN_SIM_ENABLED=false`.
 
+Enablement checklist (verify-live on issue #4572-style comment after flag on):
+
+1. Migration applied; `town_sim_scene_resolved` / `town_sim_prediction_score` exist.
+2. 24 h census: unacknowledged `simOutbox` rows ≈ 0; row counts in both `town_sim_*` tables.
+3. At least one scored row each for a scene `conversationId` and a quest `eventId` (same ids the open used).
+4. Keep `EMBODIMENT_TOWN_ORION_PROPOSE_ENABLED=false` until Juniper picks the propose loop.
+
 ## Risks / concerns
 
 - Severity: medium
-- Concern: A6 signal unknown until live scored scenes exist; background `town_add_event` proposals need GPU lane budget
-- Mitigation: feature flag off by default; caps; dead-signal verdict field on scores
-- Issues filed: none yet (weather provider/region deferred to PR 5)
+- Concern: A6 signal unknown until live scored scenes exist after enablement; propose loop still undecided
+- Mitigation: sim flag off by default; propose default now false; caps; dead-signal verdict field on scores; open→score join wired in this round
+- Issues: #4609 closed by this join; remaining #4610 #4611 #4612 #4613 #4614; prior #4592 #4593 #4594
 
 ## PR link
 

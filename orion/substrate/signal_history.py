@@ -25,7 +25,7 @@ Patch 2 (alarms off the prediction-error slot) moves the three alarms (``MOVED_S
 Patch 3 (cameras off the prediction-error slot, 2026-11-24) moves the two cameras too:
   * their value is camera scene change (orion/substrate/scene_change.py), in nats, written to
     ``signal_value`` (unclamped) with ``signal_kind`` ``scene_change`` and ``signal_scale``
-    (``v2`` / ``v2_partial``; ``v1`` under the legacy_z rollback scorer).
+    (``v2`` / ``v2_partial``; older ``v1`` clipped-z rows remain in the table but are not ranked).
   * their history rows carry ``scale``; every reader reads them signal_only with
     ``scale IN ('v2','v2_partial')`` (orion/prediction/signal_history_sql.py).
   * a consumer that needs a 0..1 size (the dynamics pressure seed, node salience) uses

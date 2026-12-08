@@ -1,7 +1,8 @@
 // Driver for tests/test_sim_scenes.py (A2–A4 core halves; A3 echo helpers).
 import {
   SimError, applyEvent, breezeFallback, checkEntities, choosePurpose, createState,
-  isPartnerEcho, legalResults, resolveScene, tick, validateLiveResults, validateScene,
+  freezeSceneIntent, isPartnerEcho, legalResults, resolveScene, tick,
+  validateLiveResults, validateScene,
 } from './core.ts';
 import type { Purpose, Scene, State } from './core.ts';
 import { SIM_CAST, SIM_SEED } from './seed.ts';
@@ -255,6 +256,64 @@ out.live = {
   const a = choosePurpose(JSON.parse(JSON.stringify(s0)), ['mara_vale', 'nico_sable']);
   const b = choosePurpose(JSON.parse(JSON.stringify(s0)), ['mara_vale', 'nico_sable']);
   out.purpose_replay = a.purpose === b.purpose && a.state.rng === b.state.rng;
+}
+
+// Visitor lead: trade_news/deceive are not rolled (no beliefs to tell). Any other
+// empty non-breeze draw remaps to breeze. A4 non-breeze denominator is post-remap.
+{
+  const visitorId = Object.keys(s0.characters).find((id) => s0.characters[id].visitor)!;
+  const residentId = Object.keys(s0.characters).find((id) => !s0.characters[id].visitor)!;
+  let newsOrDeceive = 0;
+  let emptyNonBreeze = 0;
+  let remapped = 0;
+  const purposes: Record<string, number> = {};
+  let cursor: State = JSON.parse(JSON.stringify(s0));
+  for (let i = 0; i < 60; i++) {
+    const rolled = freezeSceneIntent(cursor, [visitorId, residentId]);
+    cursor = rolled.state;
+    purposes[rolled.purpose] = (purposes[rolled.purpose] || 0) + 1;
+    if (rolled.purpose === 'trade_news' || rolled.purpose === 'deceive') newsOrDeceive += 1;
+    if (rolled.remappedToBreeze) remapped += 1;
+    if (rolled.purpose !== 'breeze' && rolled.legal.length === 0) emptyNonBreeze += 1;
+  }
+  // Two visitors: ask_favor/quest_step legal lists are empty → remap when drawn.
+  let vvRemapped = 0;
+  let vvCursor: State = JSON.parse(JSON.stringify(s0));
+  const visitors = Object.keys(s0.characters).filter((id) => s0.characters[id].visitor);
+  for (let i = 0; i < 40; i++) {
+    const rolled = freezeSceneIntent(vvCursor, visitors.slice(0, 2));
+    vvCursor = rolled.state;
+    if (rolled.remappedToBreeze) vvRemapped += 1;
+  }
+  const rawNews = legalResults(s0, [visitorId, residentId], 'trade_news');
+  out.visitor_remap = {
+    news_or_deceive_rolls: newsOrDeceive,
+    empty_non_breeze: emptyNonBreeze,
+    remapped,
+    vv_remapped: vvRemapped,
+    purposes,
+    tell_ids: rawNews.filter((r) => r.id.startsWith('tell_')).map((r) => r.id),
+  };
+}
+
+// Generator: t0 offers repair while fact unmet (broken flag may be unset);
+// already-fixed generators do not offer repair again.
+{
+  const atT0 = legalResults(quested, ['cam_lin', 'sofia_bell'], 'quest_step');
+  const fixed = applyEvent(quested, {
+    source: 'sim', kind: 'repair', title: 'already fixed',
+    effects: [
+      { op: 'fact_set', target: 'generator.fixed', value: true },
+      { op: 'place_flag', target: 'workshop.broken', value: false },
+    ],
+  }).state;
+  const afterFixed = legalResults(fixed, ['cam_lin', 'sofia_bell'], 'quest_step');
+  out.repair_gate = {
+    t0_broken_flag: quested.places.workshop?.flags?.broken === true,
+    t0_fact_fixed: quested.facts['generator.fixed'] === true,
+    t0_offers_repair: atT0.some((r) => r.id === 'repair_generator'),
+    after_fixed_offers_repair: afterFixed.some((r) => r.id === 'repair_generator'),
+  };
 }
 
 // Entity rule still flags ghosts.

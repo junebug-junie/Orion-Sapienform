@@ -1,4 +1,4 @@
-.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch check-rhythm-registry
+.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch check-rhythm-registry causal-geometry-channel-census
 
 SERVICE ?=
 ARGS ?=
@@ -484,6 +484,11 @@ check-sql-migrations-applied-quiet:
 # where a silent 127 into a cron log is the failure mode that matters most.
 postgres-headroom:
 	$(METRIC_PYTHON) scripts/check_postgres_connection_headroom.py --gate --verbose
+
+# Post-deploy (needs live Postgres). Prints per-source Layer 1 channel counts
+# from fetch_surprise_channels. Not a CI gate.
+causal-geometry-channel-census:
+	@$(METRIC_PYTHON) scripts/causal_geometry_channel_census.py
 
 # Sentience Striving Program instrument gate. Re-runs every claim in
 # orion/sentience_striving_program/instruments.yaml against live repo + database

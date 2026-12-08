@@ -581,3 +581,9 @@ class HarnessRunV1(BaseModel):
     # Why a requested draft preview was held back (sensitive turn, structured
     # output, cut short). None when not requested or when it was published.
     draft_preview_held_reason: str | None = None
+    # Epic 1. True when this turn's tools were narrowed to the self-report
+    # allowlist. None when the turn was not scoped, and on a governor that
+    # predates the field. Query run_artifact->>'self_report_tool_scope'.
+    self_report_tool_scope: bool | None = None
+    # How many tool names that allowlist pre-approved. None when not scoped.
+    self_report_allowed_tool_count: int | None = None

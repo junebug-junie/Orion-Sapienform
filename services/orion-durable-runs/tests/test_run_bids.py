@@ -71,6 +71,7 @@ def test_a_run_becomes_a_want_that_joins_its_act():
     assert w.opened_at == T0 and w.window.latest == deadline
     assert want_for_run(_req(), 0) is None                                   # tier 0 never bids
     assert want_for_run(_req("reading.turn", None), 2) is None               # not a want family
+    assert want_for_run(_req("pr.review_brief", None), 2) is None            # code-only brief write, no act
     assert want_for_run({**_req(), "brief": {"urgent": {"subject": "cabinet_ac"}}}, 2) is None   # a reflex
 
 

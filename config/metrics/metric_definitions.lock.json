@@ -1,6 +1,6 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 750,
+  "metric_count": 751,
   "_last_change": {
     "change_count": 5,
     "high_severity_count": 0,
@@ -549,6 +549,17 @@
         "orion-sql-writer"
       ],
       "notes": "kind=telemetry stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:state": {
+      "schema_id": "PhysicalBodyStateV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "*"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-bus-mirror/orion:bus:traffic:rollup": {
@@ -1724,7 +1735,7 @@
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot": {
-      "schema_id": "CausalGeometrySnapshotV1",
+      "schema_id": "CausalGeometrySnapshotV2",
       "all_producers": [
         "orion-field-digester"
       ],

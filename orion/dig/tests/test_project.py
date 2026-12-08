@@ -741,9 +741,30 @@ def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_r
         workdir="/mnt/orion-fcc/projects/proj_111111111111"))
     assert step.artifact == "abc1234"
     assert any("INSERT INTO orion_project_step" in sql for sql in conn.executed)
+    assert isinstance(conn.existing["closed_at"], datetime)
+    assert conn.existing["closed_at"].tzinfo is not None
+    assert isinstance(step.closed_at, datetime)
+    assert step.closed_at.tzinfo is not None
+    assert conn.existing["closed_at"] is step.closed_at
     again = asyncio.run(store.record_step(
         "proj_111111111111", "corr-9", 0, note="no lasting trace"))
     assert again.step_id == step.step_id and again.produced == 1
+
+
+def test_require_aware_refuses_naive_closed_at() -> None:
+    with pytest.raises(pr.ProjectError, match="timezone-aware"):
+        pr._require_aware(datetime(2026, 12, 6, 19, 52, 12))
+
+
+def test_closed_at_from_db_coerces_naive_with_utc() -> None:
+    """Read path keeps the row usable; write path still refuses naive (Orion PR #4526 r3 Q2)."""
+    naive = datetime(2026, 12, 6, 19, 52, 12)
+    got = pr._closed_at_from_db(naive)
+    assert got == naive.replace(tzinfo=timezone.utc)
+    aware = datetime(2026, 12, 6, 19, 52, 12, tzinfo=timezone.utc)
+    assert pr._closed_at_from_db(aware) is aware
+    assert pr._closed_at_from_db("2026-12-06T19:52:12") == aware
+    assert pr._closed_at_from_db(None) is None
 
 
 def test_psql_store_closes_connection_on_query_error() -> None:

@@ -42,6 +42,7 @@ sys.path.insert(0, str(REPO))
 
 from orion.substrate import demon  # noqa: E402
 from orion.substrate import whole_body_structure as wbs  # noqa: E402
+from orion.substrate.causal_geometry_channels import load  # noqa: E402
 from orion.substrate.causal_geometry_engine import (  # noqa: E402
     DEFAULT_POSTGRES_URI,
     compute_pairwise_results,
@@ -56,122 +57,6 @@ TOP_MODES = 8
 STABLE_SIMILARITY = wbs.STABLE_SIMILARITY
 PREVIEW_MODES = 6
 MAX_ORGANS = 8
-
-
-# --- load ---------------------------------------------------------------------------------
-
-
-def _bucket(ts: datetime) -> int:
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return int(ts.timestamp() // BUCKET)
-
-
-def load(uri: str, since: datetime) -> tuple[np.ndarray, list[str], dict[str, str], np.ndarray, dict]:
-    """Return (values (T, n), names, group per name, bucket index (T,), source row counts)."""
-    import psycopg2
-
-    sums: dict[str, dict[int, float]] = {}
-    cnts: dict[str, dict[int, int]] = {}
-    group: dict[str, str] = {}
-    counted: set[str] = set()  # count channels: an empty bucket is 0, not missing
-    rows_seen: dict[str, int] = {}
-
-    def add(name: str, grp: str, b: int, v: float, *, count: bool = False) -> None:
-        group[name] = grp
-        if count:
-            counted.add(name)
-        sums.setdefault(name, {})
-        cnts.setdefault(name, {})
-        sums[name][b] = sums[name].get(b, 0.0) + v
-        cnts[name][b] = cnts[name].get(b, 0) + 1
-
-    conn = psycopg2.connect(uri)
-    bus_ok: set[int] = set()
-    try:
-        cur = conn.cursor()
-
-        cur.execute(
-            "SELECT timestamp::timestamptz, pressures FROM orion_biometrics_summary "
-            "WHERE node = 'athena' AND timestamp::timestamptz >= %s", (since,))
-        rows = cur.fetchall()
-        rows_seen["orion_biometrics_summary"] = len(rows)
-        for ts, pressures in rows:
-            for k, v in (pressures or {}).items():
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    add(f"body:{k}", "body", _bucket(ts), float(v))
-
-        cur.execute(
-            "SELECT bucket_start, channel_counts, partial FROM bus_traffic_rollup_5m "
-            "WHERE bucket_start >= %s", (since,))
-        rows = cur.fetchall()
-        rows_seen["bus_traffic_rollup_5m"] = len(rows)
-        bus_rows = []
-        for ts, counts, partial in rows:
-            if partial:
-                continue
-            b = _bucket(ts)
-            bus_ok.add(b)
-            bus_rows.append((b, counts or {}))
-        bus_names = sorted({k for _, c in bus_rows for k in c})
-        for b, c in bus_rows:
-            for k in bus_names:
-                # Body telemetry that rides the bus is body, not mind (review 2026-11-24).
-                grp = "body" if k.startswith("orion:biometrics") else "mind"
-                add(f"bus:{k}", grp, b, float(np.log1p(c.get(k, 0))))
-
-        def counts_query(sql: str, label: str, grp: str, name_fn) -> None:
-            cur.execute(sql, (since,))
-            rows = cur.fetchall()
-            rows_seen[label] = len(rows)
-            for row in rows:
-                add(name_fn(row), grp, _bucket(row[0]), 1.0, count=True)
-
-        counts_query("SELECT created_at FROM attention_salience_trace WHERE created_at >= %s",
-                     "attention_salience_trace", "mind", lambda r: "mind:salience_traces")
-        counts_query("SELECT opened_at, actor FROM grammar_acts WHERE opened_at >= %s",
-                     "grammar_acts", "mind", lambda r: f"mind:act:{r[1]}")
-        counts_query("SELECT min(ts), correlation_id FROM cockpit_turn_sighting WHERE ts >= %s "
-                     "GROUP BY correlation_id", "cockpit_turn_sighting", "mind", lambda r: "mind:turns")
-        counts_query("SELECT completed_at FROM curiosity_run_outcomes WHERE completed_at >= %s",
-                     "curiosity_run_outcomes", "mind", lambda r: "mind:curiosity_runs")
-        counts_query("SELECT timestamp FROM chat_message WHERE role = 'user' AND timestamp >= %s",
-                     "chat_message(user)", "world", lambda r: "world:juniper_messages")
-        counts_query("SELECT created_at, stream_id, event_type FROM vision_events WHERE created_at >= %s",
-                     "vision_events", "world", lambda r: f"world:vision:{r[1]}:{r[2]}")
-
-        cur.execute("SELECT minute, beats FROM hub_attention_minute WHERE minute >= %s", (since,))
-        rows = cur.fetchall()
-        rows_seen["hub_attention_minute"] = len(rows)
-        for ts, beats in rows:
-            add("world:hub_attention_beats", "world", _bucket(ts), float(beats or 0), count=True)
-
-        cur.execute("SELECT ts, cooling_watts FROM home_cooling_sample WHERE ts >= %s "
-                    "AND cooling_watts IS NOT NULL AND NOT coalesce(stale, false)", (since,))
-        rows = cur.fetchall()
-        rows_seen["home_cooling_sample"] = len(rows)
-        for ts, w in rows:
-            add("world:cooling_watts", "world", _bucket(ts), float(w))
-    finally:
-        conn.close()
-
-    b0 = _bucket(since)
-    b1 = _bucket(datetime.now(timezone.utc)) - 1  # last closed bucket
-    idx = np.arange(b0, b1 + 1)
-    names = sorted(sums)
-    x = np.full((len(idx), len(names)), np.nan)
-    for j, name in enumerate(names):
-        s, c = sums[name], cnts[name]
-        is_count = name in counted
-        col = np.zeros(len(idx)) if is_count else np.full(len(idx), np.nan)
-        for b, v in s.items():
-            if b0 <= b <= b1:
-                col[b - b0] = v if is_count else v / c[b]
-        if name.startswith("bus:"):
-            missing = np.array([b not in bus_ok for b in idx])
-            col[missing] = np.nan
-        x[:, j] = col
-    return x, names, group, idx, rows_seen
 
 
 # --- features over windows ----------------------------------------------------------------
@@ -464,16 +349,7 @@ def _active(raw_col: np.ndarray, name: str) -> bool:
 
 
 def _merge(x: np.ndarray, names: list[str], group: dict) -> tuple[np.ndarray, list[str], dict, dict]:
-    groups = wbs.merge_copies(x)
-    merged = wbs.merged_series(x, groups)
-    new_names, new_group, merged_sets = [], dict(group), []
-    for g in groups:
-        name = names[g[0]] if len(g) == 1 else f"{names[g[0]]}(+{len(g) - 1} copies)"
-        new_names.append(name)
-        new_group[name] = group[names[g[0]]]
-        if len(g) > 1:
-            merged_sets.append([names[i] for i in g])
-    return merged, new_names, new_group, {"before": len(names), "after": len(groups), "groups": merged_sets}
+    return wbs.merge_named_copies(x, names, group)
 
 
 # --- main ---------------------------------------------------------------------------------

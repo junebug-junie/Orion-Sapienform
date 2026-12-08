@@ -428,7 +428,7 @@ class Settings(BaseSettings):
             raise ValueError(f"CORE_PAGE_FOLD_ROUTE={v!r}: the page fold never runs on the fast or metacog lanes")
         return route
 
-    @field_validator("field_note_not_before")
+    @field_validator("field_note_not_before", "review_brief_not_before")
     @classmethod
     def _not_before_is_utc(cls, v: datetime) -> datetime:
         # An env value with no offset means UTC; every comparison with it is then aware (review 2026-11-04).
@@ -473,6 +473,25 @@ class Settings(BaseSettings):
     # motor 60 s and the first live run timed out (pr-field-note-3104, 2026-11-04). 900 -> 540 s of motor.
     # A cap, not a cost: a typical note ends long before it. tests/test_pr_field_note_budget.py gates it.
     field_note_turn_timeout_sec: float = Field(900.0, ge=60.0, le=3600.0, alias="PR_FIELD_NOTES_TURN_TIMEOUT_SEC")
+    # Code-review body-change briefs, Patch 1. Hub submits pr.review_brief after a parsed answer.
+    # false -> the preview route answers empty and the run writes nothing (rollback: set false, restart).
+    # Default false until the migration is applied and one live round shows the preview log,
+    # one written brief, and one dig line. The writer cutoff is the later of NOT_BEFORE and
+    # REVIEWS_BEGAN_AT (review_cutoff). An earlier env does not backfill. The ledger dir is
+    # the same self mount as the field notes (compose does not add a second mount).
+    review_brief_enabled: bool = Field(True, alias="BODY_CHANGE_REVIEW_BRIEF_ENABLED")
+    review_brief_not_before: datetime = Field(datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc),
+                                              alias="BODY_CHANGE_REVIEW_NOT_BEFORE")
+    review_brief_ledger_dir: str = Field("/mnt/orion-fcc/self", alias="BODY_CHANGE_REVIEW_LEDGER_DIR")
+    # Deployed main, read-only in this container, so the body map can scan importers. The live atlas
+    # still needs FALKORDB_URI; without it service paths map as atlas_gap, atlas_unavailable is set,
+    # and they carry no organ id.
+    review_brief_now_root: str = Field("/mnt/scripts/Orion-Sapienform", alias="ORION_DIG_NOW_ROOT")
+    # Same FalkorDB the harness governor uses for the live body. No password in this URL.
+    # The atlas reads os.environ, not this field. Compose injects both keys. The preview route
+    # copies them into the process environment when they are missing, so a .env load is enough.
+    falkordb_uri: str = Field("redis://orion-athena-falkordb:6379", alias="FALKORDB_URI")
+    falkordb_bus_graph: str = Field("orion_bus_synapse", alias="FALKORDB_BUS_GRAPH")
     # Daily reminiscence, Patch 2 (docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md, section 6):
     # every REMINISCENCE_POLL_SEC, inside the Denver window [REMINISCENCE_HOUR_LOCAL, REMINISCENCE_END_HOUR_LOCAL),
     # submit one reminiscence.episode run for today (five hop turns and one cross-read turn on the agent
@@ -550,6 +569,13 @@ class Settings(BaseSettings):
     # start. GET /rhythm/clocks still reads the registry and any stored rows.
     # Rollback is the same switch (false, restart).
     rhythm_measure_enabled: bool = Field(False, alias="RHYTHM_MEASURE_ENABLED")
+    # Drop rhythm_clock_measure rows whose window ended more than this many days
+    # ago. 30 matches gpu_pool_events. 0 keeps every row. The measure pass deletes.
+    rhythm_measure_retention_days: int = Field(30, ge=0, alias="RHYTHM_MEASURE_RETENTION_DAYS")
+    # Separate from the measure loop. false: the chronicle does not insert
+    # rhythm_measure into temporal_self_event. The measure table can still be
+    # written. Leave this false until the now readers know the census.
+    rhythm_census_emit_enabled: bool = Field(False, alias="RHYTHM_CENSUS_EMIT_ENABLED")
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

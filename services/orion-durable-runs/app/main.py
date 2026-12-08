@@ -607,7 +607,8 @@ def _build_chronicle():
                                             ("retro_look", s.temporal_self_retro_look_enabled),
                                             ("street_event", s.temporal_self_street_episodes_enabled),
                                             ("office_session", s.temporal_self_office_sessions_enabled),
-                                            ("faculty_status_changed", s.self_monitor_enabled)) if not on)),
+                                            ("faculty_status_changed", s.self_monitor_enabled),
+                                            ("rhythm_measure", s.rhythm_census_emit_enabled)) if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book())
 
 
@@ -690,7 +691,10 @@ async def lifespan(app: FastAPI):
         if _settings.rhythm_measure_enabled:
             from app.rhythm_measure_loop import RhythmMeasureLoop
 
-            rhythm_measure = RhythmMeasureLoop(pool=_checkpointer_cm)
+            rhythm_measure = RhythmMeasureLoop(
+                pool=_checkpointer_cm,
+                retention_days=_settings.rhythm_measure_retention_days,
+            )
             _rhythm_measure_task = asyncio.create_task(
                 rhythm_measure.run_forever(_stop), name="rhythm-measure")
         else:
@@ -1818,6 +1822,25 @@ def _admission():
     if admission is None:
         raise HTTPException(503, "durable resource admission is disabled")
     return admission
+
+
+@app.get("/body-map-preview/{pr_number}")
+async def body_map_preview(pr_number: int):
+    """Hub's sync preview: full file list, head SHA, body map, organ ids. Empty organ ids on failure.
+
+    ``BODY_CHANGE_REVIEW_BRIEF_ENABLED=false`` answers empty and does not call GitHub.
+    """
+    if pr_number < 1:
+        raise HTTPException(400, "pr_number must be >= 1")
+    from app.pr_review_brief_preview import preview_pr, publish_atlas_env
+
+    publish_atlas_env(_settings.falkordb_uri, _settings.falkordb_bus_graph)
+    result = await asyncio.to_thread(
+        preview_pr, pr_number, repo=_settings.field_note_github_repo, root=_settings.review_brief_now_root,
+        enabled=_settings.review_brief_enabled)
+    if result.get("error"):
+        logger.warning("body_map_preview_failed pr=%s error=%s", pr_number, result["error"])
+    return result
 
 
 @app.post("/runs", status_code=202)

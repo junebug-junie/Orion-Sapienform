@@ -53,6 +53,10 @@ from orion.schemas.harness_step_run import HARNESS_ECHO_SMOKE_STEP_KEY, HARNESS_
 from app.pr_field_note_graph import build_pr_field_note_graph, finish_detail as pr_field_note_finish_detail
 from app.pr_field_note_ledger import FieldNoteLedger
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_STEP_KEY, PR_FIELD_NOTE_WORKFLOW
+from app.pr_review_brief_graph import (
+    build_pr_review_brief_graph, finish_detail as pr_review_brief_finish_detail, runtime_deps as pr_review_brief_deps,
+)
+from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW
 from app.reminiscence_graph import build_reminiscence_graph, finish_detail as reminiscence_finish_detail, pending_step
 from app.reminiscence_ledger import ReminiscenceLedger
 from app.reminiscence_now import ReminiscenceNow
@@ -311,6 +315,10 @@ class AdmissionRuntime:
             PR_FIELD_NOTE_WORKFLOW: build_pr_field_note_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
                 ledger=FieldNoteLedger(getattr(settings, "field_note_ledger_dir", "/mnt/orion-fcc/self"))),
+            # Code-review briefs: no harness turn and no pool hold. The node writes the dig line
+            # and the SQL mirror. Admission is stored because POST /runs requires it.
+            PR_REVIEW_BRIEF_WORKFLOW: build_pr_review_brief_graph(
+                admission_deps, runner._checkpointer, deps=pr_review_brief_deps(settings, self.pool)),
             # Daily reminiscence Patch 2: six steps on the same seam, each checked against Orion's ledger.
             REMINISCENCE_WORKFLOW: build_reminiscence_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
@@ -318,8 +326,11 @@ class AdmissionRuntime:
                 # Integration patch 7b: the memory organ reads Orion's now in the where_i_am_now hop.
                 now=ReminiscenceNow(enabled=bool(getattr(settings, "reminiscence_now_enabled", True)))),
             # The day dream Patch 2: one turn that reads the closed Denver day; code keeps what it remembers.
-            DREAM_DAY_WORKFLOW: build_dream_day_graph(self._dream_day_deps(runner), admission_deps,
-                                                      runner._checkpointer),
+            DREAM_DAY_WORKFLOW: build_dream_day_graph(
+                self._dream_day_deps(runner), admission_deps, runner._checkpointer,
+                call_llm=lambda prompt, **kw: runner._call_memory_distill_llm(prompt, **kw),
+                link=(lambda result, ask, **kw: self._plan_supersede(result, ask, **kw))
+                if getattr(settings, "memory_supersede_enabled", False) else None),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
@@ -424,6 +435,8 @@ class AdmissionRuntime:
             return session_roundup_finish_detail(state)
         if workflow == PR_FIELD_NOTE_WORKFLOW:
             return pr_field_note_finish_detail(state)
+        if workflow == PR_REVIEW_BRIEF_WORKFLOW:
+            return pr_review_brief_finish_detail(state)
         if workflow == REMINISCENCE_WORKFLOW:
             return reminiscence_finish_detail(state)
         if workflow == DREAM_DAY_WORKFLOW:
@@ -511,11 +524,12 @@ class AdmissionRuntime:
 
         return await persist_episode(self.pool, **kwargs, referent_policy=self._referent_policy())
 
-    async def _plan_supersede(self, result, ask, *, episode_id=None) -> dict:
+    async def _plan_supersede(self, result, ask, *, episode_id=None, deadline_mono=None) -> dict:
         """Issue #3587: which older live memories this episode's memories correct (checked, not applied).
         Issue #3659: never acts degraded. No meaning index, an index failure, a failed model answer,
         or no passing precision eval for this check version: the plan proposes, holds its links, and
-        logs why; the persist step applies nothing."""
+        logs why; the persist step applies nothing. ``deadline_mono`` (PR #4553 r2) stops new asks
+        when the node's wall-clock budget is spent and keeps already-decided links."""
         from datetime import datetime, timezone
 
         from orion.introspect.semantic_index import SearchConfig
@@ -542,11 +556,12 @@ class AdmissionRuntime:
                                        apply_gate=gate,
                                        # Apply-only switch (#4101/#4147): off = propose and hold, never apply.
                                        apply_switch=(bool(getattr(s, "memory_supersede_apply", False)),
-                                                     "MEMORY_SUPERSEDE_APPLY"))
+                                                     "MEMORY_SUPERSEDE_APPLY"),
+                                       deadline_mono=deadline_mono)
         logger.info("episode_supersede_planned episode_id=%s links=%s held=%s asked=%s check_errors=%s dense=%s "
-                    "apply=%s refused_because=%s", episode_id, len(plan["links"]), len(plan["held_links"]),
-                    plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
-                    ",".join(plan["refused_because"]) or "-")
+                    "apply=%s refused_because=%s ask_ms=%s", episode_id, len(plan["links"]),
+                    len(plan["held_links"]), plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
+                    ",".join(plan["refused_because"]) or "-", plan.get("ask_ms"))
         return plan
 
     def _referent_policy(self):
@@ -1836,6 +1851,10 @@ class AdmissionRuntime:
                 **({"pr_field_note": {"pr_number": (values.get("brief") or {}).get("pr_number"),
                                       "outcome": values.get("outcome"), "note_id": values.get("note_id")}}
                    if workflow == PR_FIELD_NOTE_WORKFLOW else {}),
+                **({"pr_review_brief": {"pr_number": (values.get("brief") or {}).get("pr_number"),
+                                        "turn_id": (values.get("brief") or {}).get("turn_id"),
+                                        "outcome": values.get("outcome"), "brief_id": values.get("brief_id")}}
+                   if workflow == PR_REVIEW_BRIEF_WORKFLOW else {}),
                 **({"reminiscence": {k: (values.get("brief") or {}).get(k) for k in ("episode", "period_start", "period_end")}
                     | {"outcome": values.get("outcome"), "hop_ids": values.get("hop_ids"),
                        "next_step": pending_step(values)}}

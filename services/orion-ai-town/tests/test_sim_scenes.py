@@ -158,22 +158,85 @@ def test_overlay_ships_scenes_module():
     schema = (_SIM / "schema.ts").read_text(encoding="utf-8")
     assert "simScenes:" in schema
 
-def test_message_uuid_index_matches_upstream():
-    """Orion R2 Q2: duplicate-message guard must use upstream's real index."""
-    upstream = _SERVICE / "upstream" / "convex" / "schema.ts"
-    if not upstream.is_file():
-        pytest.skip("upstream checkout absent")
-    schema = upstream.read_text(encoding="utf-8")
+def _upstream_pin_source() -> str | None:
+    """Same resolve order as test_pre_rebuild._upstream_source."""
+    if os.environ.get("AITOWN_UPSTREAM_GIT"):
+        return os.environ["AITOWN_UPSTREAM_GIT"]
+    if (_SERVICE / "upstream" / ".git").exists():
+        return str(_SERVICE / "upstream")
+    return "https://github.com/a16z-infra/ai-town.git" if os.environ.get("CI") else None
+
+
+_REF = re.search(
+    r"^AITOWN_UPSTREAM_REF=([0-9a-f]{40})$",
+    (_SERVICE / ".env_example").read_text(encoding="utf-8"),
+    re.M,
+).group(1)
+
+
+@pytest.fixture(scope="module")
+def upstream_pin(tmp_path_factory):
+    """Pinned upstream tree for schema/conversation proofs (Orion R3 Q1)."""
+    local_schema = _SERVICE / "upstream" / "convex" / "schema.ts"
+    local_conv = _SERVICE / "upstream" / "convex" / "aiTown" / "conversation.ts"
+    if local_schema.is_file() and local_conv.is_file():
+        return _SERVICE / "upstream"
+    src = _upstream_pin_source()
+    if not src:
+        if os.environ.get("AITOWN_REQUIRE_TOOLS") == "1":
+            pytest.fail("no upstream clone available (set AITOWN_UPSTREAM_GIT)")
+        pytest.skip("no upstream clone available (set AITOWN_UPSTREAM_GIT)")
+    root = tmp_path_factory.mktemp("aitown_upstream_pin")
+    dest = root / "upstream"
+    subprocess.run(["git", "clone", "-q", src, str(dest)], check=True)
+    subprocess.run(
+        ["git", "-C", str(dest), "checkout", "-q", "--detach", _REF],
+        check=True,
+    )
+    return dest
+
+
+def test_message_uuid_index_matches_upstream(upstream_pin):
+    """Orion R3 Q1: duplicate-message guard must use upstream's real index."""
+    schema = (upstream_pin / "convex" / "schema.ts").read_text(encoding="utf-8")
     assert ".index('messageUuid', ['conversationId', 'messageUuid'])" in schema
     patch = _PATCH.read_text(encoding="utf-8")
     assert "withIndex('messageUuid'" in patch
     assert "q.eq('conversationId'" in patch and "eq('messageUuid'" in patch
+    assert "live_picker:" in patch
+    assert "recordHookFallback" in patch
 
 
-def test_begin_documents_fresh_conversation_ids():
+def test_begin_documents_fresh_conversation_ids(upstream_pin):
+    """Orion R3 Q1: upstream allocates a fresh conversation id per meeting."""
     scenes = (_SIM / "scenes.ts").read_text(encoding="utf-8")
     assert "allocId('conversations')" in scenes or "fresh conversation id" in scenes
-    upstream_conv = _SERVICE / "upstream" / "convex" / "aiTown" / "conversation.ts"
-    if upstream_conv.is_file():
-        assert "allocId('conversations')" in upstream_conv.read_text(encoding="utf-8")
+    conv = (upstream_pin / "convex" / "aiTown" / "conversation.ts").read_text(encoding="utf-8")
+    assert "allocId('conversations')" in conv
+
+
+def test_visitor_skips_news_purposes_and_remaps_empty(report):
+    v = report["visitor_remap"]
+    assert v["news_or_deceive_rolls"] == 0
+    assert v["tell_ids"] == []
+    assert v["empty_non_breeze"] == 0
+    assert v["vv_remapped"] >= 1
+
+
+def test_repair_generator_gated_on_unfixed_fact(report):
+    g = report["repair_gate"]
+    assert g["t0_fact_fixed"] is False
+    assert g["t0_broken_flag"] is False
+    assert g["t0_offers_repair"] is True
+    assert g["after_fixed_offers_repair"] is False
+
+
+def test_abandon_and_fallback_census_contract():
+    scenes = (_SIM / "scenes.ts").read_text(encoding="utf-8")
+    assert "orphan: left" in scenes
+    assert "withPriorPickerError" in scenes or "picker:" in scenes
+    assert 'hook_fallback:' in scenes
+    assert "live_picker:" in _PATCH.read_text(encoding="utf-8")
+    hooks = (_SIM / "hooks.ts").read_text(encoding="utf-8")
+    assert "abandonIncomplete" in hooks
 

@@ -40,6 +40,15 @@ are the past hours; weight = 0.5 ** (age / 60 days).
                                sensor still train every other rule without reading as "not looking". It
                                is an era flag, so it also absorbs base-rate drift between then and now;
                                harmless, since a live origin is always after the sensor started.
+    Integrity (not a feature): GET /reachable → silent_tracker counts hours with a Hub chat_message in
+    [h-15m, h-5m) and no hub_attention_minute in that same window (#3926). Ends at h-5m for the same
+    composing-spill reason as the looking features (HUB_GAP). The reachable loop refreshes it once an
+    hour (also on /health via last_pass). It speaks status=silent_tracker only when message_hours is at
+    least SILENT_TRACKER_MIN_MESSAGE_HOURS and silent_rate is at least SILENT_TRACKER_RATE_FLOOR. One
+    structural miss stays status=ok: the browser drops beats unless the page is visible, focused, and
+    had input in the last 120s, so a message can sit in the 10-minute window with the nearest minute
+    just outside (live 2026-12-01, 1/21). The payload prints message_hours, attention_minutes, and each
+    silent hour's own message count and attention-minute count.
     Office camera and walkway/doorbell presence were tested and dropped (1.2-1.4x, no replay gain).
 
 Grade: log loss per hour. The unit of the test is the local DAY (its mean log loss), because hours
@@ -137,6 +146,22 @@ HUB_MIN_DAYS = 14                            # the first pre-registered live rea
 HUB_MIN_ON_HOURS = 20                        # fewer hours with a looking input on: the Hub barely ran, no P
 FULL_DAY_HOURS = 20                          # a local day with fewer graded hours is a stub (deploy day, outage)
 HUB_WINDOW = "v2:[h-20m,h-5m),[h-65m,h-20m)" # stored per row: v1 rows (before #3945) used [h-15m,h),[h-60m,h-15m)
+# Silent-tracker integrity (#3926): hours with a Hub chat_message in [h-15m, h-5m) but no
+# hub_attention_minute in that same window. Healthy tracker → silent_hours ~= 0. Same h-5m end as the
+# looking features (HUB_GAP): a message that lands in the last 5 min can be compose spill after her
+# hands left the keyboard, which must not count as "tracker silent while she typed".
+SILENT_TRACKER_LOOK = timedelta(minutes=15)
+SILENT_TRACKER_END = HUB_GAP  # compose spill; same cut as looking features
+SILENT_TRACKER_WINDOW = "v2:[h-15m,h-5m)"
+SILENT_TRACKER_DAYS = 14
+# Do not call the tracker broken on a thin sample. Same order as HUB_MIN_ON_HOURS: the Hub clock
+# withholds a grade below 20 hub-on hours. Live 2026-12-07 had 21 message hours in this window.
+SILENT_TRACKER_MIN_MESSAGE_HOURS = 20
+# Share floor, not "exactly 0". One miss in ~20 message hours is what the input/focus/120s gate
+# already did on 2026-12-01 (rate ≈ 0.048) and that hour stays in the 14-day window until it rolls
+# off. 0.15 is 3 silent hours out of 20: above that one structural miss, below a writer that misses
+# most message hours. Under the floor, status stays ok and the warning does not fire.
+SILENT_TRACKER_RATE_FLOOR = 0.15
 # An hour is outreach-exposed when an unsolicited Orion message landed in [h - HUB_REACH, h + 1 h): far
 # enough back that a notification could have opened the Hub inside the looking windows, and through the
 # hour itself, where it could have drawn her reply. Exposure, not "her message was a reply", so dropping
@@ -156,6 +181,139 @@ def _ns_td(td: timedelta) -> int:
 
 def hour_floor(ts: datetime) -> datetime:
     return ts.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+
+def _in_window(ns: np.ndarray, lo: int, hi: int) -> int:
+    if not len(ns):
+        return 0
+    return int(np.searchsorted(ns, hi, side="left") - np.searchsorted(ns, lo, side="left"))
+
+
+def _silent_tracker_result(
+    *,
+    silent: int,
+    checked: int,
+    message_hours: int,
+    attention_minutes: int,
+    silent_origins: list,
+    lookback_days: int,
+    hub_since: datetime | None,
+) -> dict:
+    """Status is a claim about a big enough sample, not a raw zero-check.
+
+    ``attention_minutes`` counts hub minutes inside every checked hour's window (those windows do
+    not overlap). ``silent_origins`` lists only the silent hours, each with its own message count
+    and attention-minute count, so a reader who cannot open ``chat_message`` can still see both
+    denominators for the hour the check flagged.
+    """
+    rate = (silent / message_hours) if message_hours else None
+    if hub_since is None:
+        status = "no_sensor"
+    elif checked == 0:
+        status = "no_hours"
+    elif message_hours <= 0:
+        status = "ok"
+    elif message_hours < SILENT_TRACKER_MIN_MESSAGE_HOURS:
+        status = "thin_sample"
+    elif rate is not None and rate >= SILENT_TRACKER_RATE_FLOOR:
+        status = "silent_tracker"
+    else:
+        status = "ok"
+    return {
+        "silent_hours": silent,
+        "checked_hours": checked,
+        "message_hours": message_hours,
+        "attention_minutes": attention_minutes,
+        "silent_rate": rate,
+        "min_message_hours": SILENT_TRACKER_MIN_MESSAGE_HOURS,
+        "rate_floor": SILENT_TRACKER_RATE_FLOOR,
+        "window": SILENT_TRACKER_WINDOW,
+        "lookback_days": lookback_days,
+        "hub_since": hub_since.isoformat() if hub_since is not None else None,
+        "status": status,
+        "silent_origins": silent_origins,
+    }
+
+
+def count_silent_tracker_hours(
+    messages: Sequence[datetime],
+    hub_minutes: Sequence[datetime],
+    *,
+    until: datetime,
+    hub_since: datetime | None,
+    lookback_days: int = SILENT_TRACKER_DAYS,
+) -> dict:
+    """Count hour origins where Juniper messaged from the Hub in ``[h-15m, h-5m)`` but no
+    ``hub_attention_minute`` fell in that window (issue #3926).
+
+    ``chat_message`` rows with ``role = 'user'`` outside Orion sessions *are* Hub messages
+    (``store.JUNIPER_MESSAGE_SQL``). A message in that window means she was on the Hub; a missing
+    attention minute means the tracker may have missed that hour. The window ends at ``h-5m``
+    (``SILENT_TRACKER_END``, same as HUB_GAP) so compose-spill after she hit send does not count
+    as silence.
+
+    ``status`` is ``silent_tracker`` only when ``message_hours`` >= ``SILENT_TRACKER_MIN_MESSAGE_HOURS``
+    and ``silent_rate`` >= ``SILENT_TRACKER_RATE_FLOOR``. Fewer message hours is ``thin_sample`` (counts
+    still returned, no alarm). A rate under the floor is ``ok`` even when ``silent_hours`` > 0, so one
+    structural miss does not alarm for the rest of the 14-day window. ``attention_minutes`` is the
+    minute count across every checked window. Each entry in ``silent_origins`` carries that hour's
+    ``messages`` and ``attention_minutes``.
+
+    Only origins whose check window has closed (``h <= hour_floor(until)``) and whose window start
+    is at or after ``hub_since`` are checked. Not a forecast input — integrity only. Mobile client
+    beats are sparse; a phone-only hour can false-positive until messages carry client. This does
+    not see Hub log lines (``hub_attention_write_failed``); a skipped heartbeat and a failed upsert
+    look the same here.
+    """
+    empty_kwargs = dict(
+        silent=0, checked=0, message_hours=0, attention_minutes=0, silent_origins=[],
+        lookback_days=lookback_days, hub_since=hub_since,
+    )
+    if hub_since is None:
+        return _silent_tracker_result(**empty_kwargs)
+    # Window [h-15m, h-5m) needs h - 15m >= hub_since so the sensor could have written.
+    first = hour_floor(hub_since + SILENT_TRACKER_LOOK)
+    if first < hub_since + SILENT_TRACKER_LOOK:
+        first += timedelta(hours=1)
+    last = hour_floor(until)  # inclusive: at top of hour h the window [h-15m, h-5m) is closed
+    start = max(first, last - timedelta(days=lookback_days) + timedelta(hours=1))
+    if start > last:
+        return _silent_tracker_result(**empty_kwargs)
+
+    msg_ns = np.array(sorted(_ns(m) for m in messages), dtype=np.int64) if messages else np.empty(0, dtype=np.int64)
+    hub_ns = np.array(sorted(_ns(m) for m in hub_minutes), dtype=np.int64) if hub_minutes else np.empty(0, dtype=np.int64)
+    look_ns = int(SILENT_TRACKER_LOOK.total_seconds() * 1_000_000_000)
+    end_ns = int(SILENT_TRACKER_END.total_seconds() * 1_000_000_000)
+
+    silent = message_hours = checked = attention_minutes = 0
+    silent_origins: list[dict] = []
+    h = start
+    while h <= last:
+        h_ns = _ns(h)
+        lo = h_ns - look_ns
+        hi = h_ns - end_ns  # [h-15m, h-5m); closed at h so the window has finished
+        n_msg = _in_window(msg_ns, lo, hi)
+        n_hub = _in_window(hub_ns, lo, hi)
+        checked += 1
+        attention_minutes += n_hub
+        if n_msg:
+            message_hours += 1
+            if n_hub == 0:
+                silent += 1
+                silent_origins.append({
+                    "origin": h.isoformat(),
+                    "window_start": (h - SILENT_TRACKER_LOOK).isoformat(),
+                    "window_end": (h - SILENT_TRACKER_END).isoformat(),
+                    "messages": n_msg,
+                    "attention_minutes": 0,
+                })
+        h += timedelta(hours=1)
+
+    return _silent_tracker_result(
+        silent=silent, checked=checked, message_hours=message_hours,
+        attention_minutes=attention_minutes, silent_origins=silent_origins,
+        lookback_days=lookback_days, hub_since=hub_since,
+    )
 
 
 def state_bucket(hours_since: float | None) -> int:
@@ -496,6 +654,57 @@ class Reachable:
     def __init__(self, store):
         self.store = store
         self.last_pass: dict = {}
+        self._silent_logged_hour: datetime | None = None
+        self._silent_cache_hour: datetime | None = None
+        self._silent_cache: dict | None = None
+
+    def silent_tracker(self, now: datetime, *, fresh: bool = False, log: bool = False) -> dict:
+        """Integrity count for the closed hours before ``now``.
+
+        The 60-second reachable loop calls this once an hour (cached on the hour) and emits the
+        hourly log lines when ``log=True``. ``GET /reachable`` passes ``fresh=True`` so a reader sees
+        a current count, but it does not emit warning logs (to avoid a human/agent GET consuming the
+        only push channel).
+        """
+        hour = hour_floor(now)
+        if not fresh and self._silent_cache is not None and self._silent_cache_hour == hour:
+            if log:
+                self._log_silent_tracker(self._silent_cache, hour)
+            return self._silent_cache
+        look_start = now - timedelta(days=SILENT_TRACKER_DAYS) - SILENT_TRACKER_LOOK
+        silent = count_silent_tracker_hours(
+            self.store.juniper_messages(look_start, now),
+            self.store.juniper_hub_minutes(look_start, now),
+            until=now,
+            hub_since=self.store.juniper_hub_since(),
+        )
+        self._silent_cache = silent
+        self._silent_cache_hour = hour
+        if log:
+            self._log_silent_tracker(silent, hour)
+        return silent
+
+    def _log_silent_tracker(self, silent: dict, hour: datetime) -> None:
+        if self._silent_logged_hour == hour:
+            return
+        self._silent_logged_hour = hour
+        logger.info(
+            "reachable_silent_tracker status=%s silent_hours=%s message_hours=%s "
+            "attention_minutes=%s silent_rate=%s min_message_hours=%s rate_floor=%s window=%s",
+            silent.get("status"), silent.get("silent_hours"), silent.get("message_hours"),
+            silent.get("attention_minutes"), silent.get("silent_rate"),
+            silent.get("min_message_hours"), silent.get("rate_floor"), silent.get("window"),
+        )
+        if silent.get("status") != "silent_tracker":
+            return
+        origins = silent.get("silent_origins") or []
+        shown = ",".join(str(o.get("origin")) for o in origins[:6])
+        logger.warning(
+            "reachable_silent_tracker status=silent_tracker silent_hours=%s message_hours=%s "
+            "attention_minutes=%s silent_rate=%s origins=%s",
+            silent.get("silent_hours"), silent.get("message_hours"),
+            silent.get("attention_minutes"), silent.get("silent_rate"), shown,
+        )
 
     def _verdict(self, now: datetime) -> dict:
         since = now - timedelta(days=VERDICT_DAYS)
@@ -523,7 +732,10 @@ class Reachable:
             msgs = self.store.juniper_messages(r["origin"], r["window_end"])
             happened, n = outcome(msgs, r["origin"])
             settled += self.store.settle_reachable(r["forecast_id"], happened, n, now)
-        self.last_pass = {"at": now, "issued": issued, "settled": settled}
+        # Integrity (#3926) rides the loop that already runs every 60s. The count itself refreshes
+        # once per hour and lands on last_pass, which /health already returns. No separate cron.
+        silent = self.silent_tracker(now, log=True)
+        self.last_pass = {"at": now, "issued": issued, "settled": settled, "silent_tracker": silent}
         return self.last_pass
 
     def live(self, now: datetime | None = None) -> dict:
@@ -533,5 +745,7 @@ class Reachable:
         v = self._verdict(now)
         if current is not None:
             current = {**current, "served_p": served_p(current, current["served"])}
+        # Integrity only (#3926): not a forecast input. Fresh so a GET is not stuck on the hourly cache.
+        silent = self.silent_tracker(now, fresh=True, log=False)
         return {"model": MODEL, "baseline": BASELINE, "current": current, "grade": v,
-                "window_days": VERDICT_DAYS}
+                "window_days": VERDICT_DAYS, "silent_tracker": silent}

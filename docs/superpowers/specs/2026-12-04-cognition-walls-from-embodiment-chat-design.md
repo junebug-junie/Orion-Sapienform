@@ -15,7 +15,7 @@ the cognitive walls; this doc turns that read into an epic series.
 
 **Related designs (do not reinvent):**
 
-- [`2026-09-10-self-report-tool-discipline-design.md`](./2026-09-10-self-report-tool-discipline-design.md) — Patch B still unshipped
+- [`2026-09-10-self-report-tool-discipline-design.md`](./2026-09-10-self-report-tool-discipline-design.md) — Patch A shipped; Patch B's build contract is [`2026-12-06-epic-1-self-report-tool-allowlist-design.md`](./2026-12-06-epic-1-self-report-tool-allowlist-design.md)
 - [`2026-12-02-authored-self-claims-design.md`](./2026-12-02-authored-self-claims-design.md) — authored self-claims as facts
 - [`2026-06-26-orion-relational-stance-design.md`](./2026-06-26-orion-relational-stance-design.md) — stance pipeline
 - Memory supersession lineage (#3617, #3709, #4101) — corrections must disagree with and retire what they correct
@@ -45,7 +45,9 @@ This is not one bug. It is five walls that share a night:
 Build as **epics**, not one cathedral. Epic **0a** makes classification
 publish fire on the hub `stance_react` path; **0b** makes tool use
 queryable. Epic 1 ships Patch B **plus** a deterministic tool allowlist
-(depends on 0b). Epic 2 fixes rename supersession (Arturo class) and can
+(depends on 0b). Build contract:
+[`2026-12-06-epic-1-self-report-tool-allowlist-design.md`](./2026-12-06-epic-1-self-report-tool-allowlist-design.md).
+Household digs stay Epic 1b. Epic 2 fixes rename supersession (Arturo class) and can
 run in parallel with 0a. Epic 3 splits warrant from emergence. Epic 4
 attacks continuity self-echo (needs an authorship rule). Epic 5 is
 optional model/lane pressure — last, not first.
@@ -183,6 +185,9 @@ Also:
 - `harness_grounding_status` dual field stays a follow-up with metric gate.
 
 ### Epic 1 — Self-report + lived-fact tool discipline
+
+Build contract for the self-report half (household digs stay Epic 1b):
+[`2026-12-06-epic-1-self-report-tool-allowlist-design.md`](./2026-12-06-epic-1-self-report-tool-allowlist-design.md).
 
 - Today’s “gate” is **prose**, not tool removal:
   `is_relational_motor_stance()` only chooses which instruction string enters
@@ -400,9 +405,10 @@ correlation_id. Blocks measurement of Epics 1–5.
 
 ### Epic 1 — Self-report Patch B
 
-Finish `2026-09-10-self-report-tool-discipline-design.md` Patch B. Orthogonal
-signal + third harness discipline. Warm tone, self-model check allowed.
-Control: pure greeting still no tools.
+Build contract: `2026-12-06-epic-1-self-report-tool-allowlist-design.md`.
+Orthogonal `needs_self_model_check` on the stance slice, a third discipline
+string, and a deterministic allowlist. Household digs stay Epic 1b.
+Control: pure greeting still uses today's relational toolset.
 
 ### Epic 1b — Lived-fact dig on relational turns
 

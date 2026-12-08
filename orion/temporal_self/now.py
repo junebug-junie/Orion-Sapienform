@@ -24,6 +24,7 @@ registry file and orion-durable-runs reads rows and stores what this returns.
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -49,7 +50,10 @@ from orion.schemas.temporal_self import (
     TemporalNowItemV1,
     TemporalNowV1,
     TemporalSourceKind,
+    coerce_temporal_now,  # re-export; definition lives in schemas (thin readers)
 )
+
+logger = logging.getLogger(__name__)
 
 NOW_MAX_PINNED = 3  # a need's content rows a reader may pin into its now (build_now ``pinned``)
 USE_WINDOW = timedelta(hours=24)  # a use counts for the metric when cited within 24 h of the event

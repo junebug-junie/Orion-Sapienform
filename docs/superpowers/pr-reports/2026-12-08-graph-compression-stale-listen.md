@@ -86,4 +86,4 @@ scripts/safe_docker_build.sh orion-graph-compression up -d --build
 
 ## PR link
 
-(filled when the draft is open)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4690

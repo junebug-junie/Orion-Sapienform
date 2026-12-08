@@ -142,3 +142,33 @@ def test_same_run_id_same_act_and_correlation():
     rid = uuid4()
     assert act_emit.run_act(rid).act_id == act_emit.run_act(rid).act_id
     assert act_emit.run_correlation_id(rid) == act_emit.run_correlation_id(str(rid))
+
+
+def test_run_llm_calls_lease_under_the_acts_correlation_id(harness, monkeypatch):
+    # Issue #4740: 62 topic_foundry.run acts in 30 days, none charged energy: every LLM call leased the
+    # GPU under its own envelope id. During the run the client names the act; after it, nothing.
+    from app.services import llm_client
+
+    seen = []
+    monkeypatch.setattr(training, "_compute_stats",
+                        lambda labels, segments: seen.append(llm_client.RUN_LEASE_TURN.get()) or {})
+    run_id = _run()
+    assert seen == [act_emit.run_correlation_id(run_id)]
+    assert llm_client.RUN_LEASE_TURN.get() is None
+
+
+def test_llm_client_sends_the_run_turn_as_the_gateway_lease_option(monkeypatch):
+    from app.services import llm_client
+
+    client = llm_client.TopicFoundryLLMClient()
+    monkeypatch.setattr(client, "_use_bus", lambda: True)
+    sent = []
+    monkeypatch.setattr(client, "_bus_chat_result",
+                        lambda **kw: sent.append(kw.get("lease_turn_id")) or SimpleNamespace(content='{"a": 1}', text=None, raw={}))
+    token = llm_client.RUN_LEASE_TURN.set("run-corr")
+    try:
+        assert client.request_json(system_prompt="s", user_prompt="u", temperature=0.1) == {"a": 1}
+    finally:
+        llm_client.RUN_LEASE_TURN.reset(token)
+    client.request_json(system_prompt="s", user_prompt="u", temperature=0.1)
+    assert sent == ["run-corr", None]

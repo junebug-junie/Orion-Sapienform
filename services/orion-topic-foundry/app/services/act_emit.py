@@ -11,15 +11,14 @@ post-pull rebuild of this service) leaves the act open; app/services/run_recover
 row at startup (possibly as `complete`, if it has segments), and orion-sql-writer expires the act at
 0 at its horizon. Deploy-interrupted runs grade 0 on purpose: the run did not finish in one go.
 
-GPU cost join: NOT POSSIBLE YET. The act carries a correlation id derived from the run id, but the
-run's LLM calls each keep their own per-call envelope id (live 10-16..23: 17,449 orion-topic-foundry
-leases, 17,449 distinct ids), and orion-llm-gateway leases under the envelope id. Sharing one
-envelope id across a run's ~200 sequential calls was tried and rejected in review: orion-bus-mirror
-would read each gateway reply -> next request as a cross-organ causal hop with think time as its
-latency, for up to an hour per run, polluting bus_synaptic_prediction_error's hop baselines.
-Follow-up: the gateway forwards an explicit turn id (e.g. options.turn_correlation_id) to the pool
-as the lease's turn_correlation_id, with the envelope id still fresh per call; then pass the run's
-correlation there.
+GPU cost join (issue #4740): the act carries a correlation id derived from the run id, and every LLM
+call the run makes sends it as options["gateway_lease_turn_id"] (app/services/llm_client.py
+RUN_LEASE_TURN). orion-cortex-exec forwards that option and orion-llm-gateway stamps it on the GPU
+lease as turn_correlation_id, so the act ledger's close fill charges the act its leases' slot-seconds
+and watt-hours. Each call still has its own envelope id: sharing one envelope id across a run's
+~200 sequential calls was rejected in review (orion-bus-mirror would read each reply -> next request
+as a causal hop). Known limit: the run's embeddings (the vector host) take no GPU pool lease, so
+their energy is not in the act.
 
 The event is built here, not with orion.grammar.acts.act_opened_event: that helper only knows the
 hub and thought producer identities. ``build_act`` is reused as is. Gated by

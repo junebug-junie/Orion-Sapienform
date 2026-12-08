@@ -152,6 +152,28 @@ CALLER_POOL_WAIT_OPTION = "gateway_pool_wait_sec"
 CALLER_POOL_WAIT_MAX_SEC = 900.0
 
 
+# A caller's own turn id for the GPU lease (issue #4740): options["gateway_lease_turn_id"] is stamped on
+# the lease as its turn_correlation_id instead of the envelope's correlation id. The act ledger charges an
+# act the leases that carry its correlation id (orion/grammar/act_ledger.py fill_close_cost), so a
+# multi-call act (a topic-foundry run, a leisure Zelda session) names itself here while each call keeps
+# a fresh envelope id and reply channel. Sharing one envelope id across a run's calls was rejected in
+# review: orion-bus-mirror would read each reply -> next request as a causal hop. Absent, empty, not a
+# string or longer than the lease field's 128 chars = the envelope id, as before.
+LEASE_TURN_OPTION = "gateway_lease_turn_id"
+LEASE_TURN_MAX_LEN = 128
+
+
+def caller_lease_turn_id(options: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The caller's lease turn id, or None (then the lease carries the envelope's correlation id)."""
+    raw = (options or {}).get(LEASE_TURN_OPTION)
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value or len(value) > LEASE_TURN_MAX_LEN:
+        return None
+    return value
+
+
 def caller_pool_wait_sec(options: Optional[Dict[str, Any]]) -> Optional[float]:
     """The caller's own seat wait in seconds (capped at CALLER_POOL_WAIT_MAX_SEC), or None."""
     raw = (options or {}).get(CALLER_POOL_WAIT_OPTION)

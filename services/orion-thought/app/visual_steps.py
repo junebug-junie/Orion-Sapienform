@@ -362,10 +362,13 @@ async def prepare_step(bus, req: ReverieVisualStepRequestV1, *,
 # ── generate ────────────────────────────────────────────────────────────────
 
 
-async def _generate_and_store(prompt: str, attempt_id: str, hold: GpuLeaseRefV1, bus: Any) -> StoredVisualArtifact:
+async def _generate_and_store(prompt: str, attempt_id: str, hold: GpuLeaseRefV1, bus: Any,
+                              lease_turn_id: str | None = None) -> StoredVisualArtifact:
     # Attached under the run's validated diffusion hold (GPU pool stage 5.4): no second wait, and
     # the child lease outlives a hold the run gives back while diffusion is still running.
-    png_bytes = await vc.generate_visual_bytes(prompt, correlation_id=attempt_id, hold=hold, bus=bus)
+    # The lease carries the act's correlation id when there is one (issue #4740): the act ledger
+    # charges an act the leases that carry its correlation id, and the attempt id is on no act.
+    png_bytes = await vc.generate_visual_bytes(prompt, correlation_id=lease_turn_id or attempt_id, hold=hold, bus=bus)
     return await asyncio.to_thread(
         store_visual_artifact, png_bytes, base_dir=settings.visual_chain_storage_dir
     )
@@ -444,7 +447,11 @@ async def _generate_work(attempt_id: str, plan: vc.VisualPlan, observed: dict, h
             # Hard ceiling, the same bound past which a claim treats the attempt's GPU
             # work as gone: a diffusion hop can outlive its socket timeout, and an
             # unbounded wait here would wedge the single-flight lock until restart.
-            stored = await asyncio.wait_for(_generate_and_store(plan.prompt, attempt_id, hold, bus),
+            # The act this render belongs to: the one an earlier generate of this attempt opened
+            # (its id is stored beside the marker), else this step's own (it opened the act just now).
+            act_corr = marked["stage_json"].get("act_correlation_id") or act_correlation_id
+            stored = await asyncio.wait_for(_generate_and_store(plan.prompt, attempt_id, hold, bus,
+                                                                lease_turn_id=act_corr),
                                             timeout=_in_flight_window_sec())
         except asyncio.TimeoutError:
             logger.error("visual step generate wedged attempt=%s: no diffusion exit after %.0fs",

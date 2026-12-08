@@ -353,9 +353,12 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   it is told to continue from them. The last attempt keeps the honest cut-short text. Each turn is a tier-2
   want in Orion's body economy (`durable.consult_orion_turn`, act `ask`, 30-minute window): its
   bid binds, so a busy, expensive agent lane can hold a turn for up to half an hour.
-- **In Hub chat**, turns show live. On page load, every brief still waiting for Juniper comes back
-  in full, and every other consult touched in the last 48 h is one collapsed line with its status
-  (failures say why); a click opens the status and the turns. None of it enters Orion's context.
+- **In Hub chat**, live turns of one consult fold into a single line (who spoke last, how many
+  turns, the first sentence). A click opens the chain. A click folds it again. A double-click
+  or a drag selects text and does not fold it. A brief waiting for her answer stays open. On page load, every brief
+  still waiting comes back in full, and every other consult touched in the last 48 h is one
+  collapsed line with its status (failures say why); a click opens the status and the turns.
+  None of it enters Orion's context.
 - **Claude's turns** go to `orion-room-companion` on the room channels (room id `consult:<id>`).
   Claude reads a read-only `git archive` export of the deployed code (Read/Grep/Glob, no `.git`;
   `scripts/export_consult_source.py`, refreshed by the post-pull rebuild) and is the skeptic.

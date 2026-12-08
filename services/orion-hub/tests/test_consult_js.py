@@ -16,6 +16,10 @@ FAKE_DOM = r"""
 function el(tag) {
   const node = {tag, children: [], dataset: {}, style: {}, handlers: {}, _text: "", className: "", value: "",
     appendChild(c) { c.parent = node; node.children.push(c); return c; },
+    contains(other) {
+      if (other === node) return true;
+      return node.children.some(c => (c.contains ? c.contains(other) : c === other));
+    },
     get childNodes() { return node.children; },
     addEventListener(k, f) { node.handlers[k] = f; },
     remove() { if (node.parent) node.parent.children = node.parent.children.filter(x => x !== node); },
@@ -99,6 +103,74 @@ def test_show_the_conversation_lists_the_turns():
       return all(conv).map(n => n.textContent).filter(t => t === "hi" || t === "why?");
     """)
     assert got == ["hi", "why?"]
+
+
+def test_live_turns_of_one_consult_fold_into_one_line_and_a_click_opens_the_chain():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion",
+        llm_response: "Consult open. I re-ran everything today.\\n\\n## What I want"});
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Claude",
+        llm_response: "The lease is fine. More text."});
+      api.onFrame({kind: "consult_turn", consult_id: "c2", speaker: "Orion", llm_response: "Other consult."});
+      const chains = conv.children.filter(c => c.dataset.role === "consult-chain");
+      const chain = chains.find(c => c.dataset.consultId === "c1");
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      const closed = detail.style.display;
+      const bodies = all(detail).map(n => n.textContent);
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      const opened = detail.style.display;
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      return [chains.map(c => c.dataset.consultId), preview.textContent, closed, opened, detail.style.display,
+        bodies.indexOf("Consult open. I re-ran everything today.\\n\\n## What I want") >= 0,
+        bodies.indexOf("The lease is fine. More text.") >= 0,
+        all(chain).some(n => "turnId" in n.dataset || "messageBody" in n.dataset)];
+    """)
+    assert got[0] == ["c1", "c2"]
+    assert got[1] == "Consult · Claude · 2 · The lease is fine."
+    assert got[2] == "none" and got[3] == "" and got[4] == "none"
+    assert got[5] is True and got[6] is True and got[7] is False
+
+
+def test_a_double_click_keeps_the_consult_open_so_a_word_can_be_copied():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      chain.handlers.click();
+      const afterFirst = detail.style.display;
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      return [afterFirst, detail.style.display];
+    """)
+    assert got == ["", ""]
+
+
+def test_selecting_text_in_an_open_consult_does_not_fold_it():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      globalThis.getSelection = () => ({isCollapsed: false, anchorNode: body});
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      const stayedOpen = detail.style.display;
+      globalThis.getSelection = () => ({isCollapsed: true, anchorNode: body});
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      return [stayedOpen, detail.style.display];
+    """)
+    assert got == ["", "none"]
 
 
 def test_waiting_briefs_load_on_page_open_and_turn_frames_render():

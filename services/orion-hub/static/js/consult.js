@@ -5,11 +5,16 @@
   // Orion takes a plumbing question to Claude before Juniper. Each turn arrives
   // live on the chat socket as kind "consult_turn"; the brief as
   // "consult_brief", with Yes / No / No-because buttons that POST to
-  // /api/consults/{id}/decision. Hub chat keeps no history across a reload, so
-  // on page load GET /api/consults?recent_hours=48 brings back: every brief
-  // still waiting for her answer (in full, with its buttons), and every other
-  // consult touched in the last 48 h as ONE collapsed line with its status,
-  // failures included. A click opens its status and turns.
+  // /api/consults/{id}/decision. Live turns of one consult fold into a single
+  // line (who spoke last, how many turns, the first sentence). A click opens
+  // the chain. A click folds it again. A double-click or a drag selects text
+  // and does not fold it.
+  // A brief waiting for her answer stays open. Hub chat keeps no history
+  // across a reload, so on page load GET /api/consults?recent_hours=48 brings
+  // back: every brief still waiting for her answer (in full, with its
+  // buttons), and every other consult touched in the last 48 h as ONE
+  // collapsed line with its status, failures included. A click opens its
+  // status and turns.
   //
   // Not in Orion's context: consult rows carry no turnId and no
   // data-message-body, so the memory bridge and Ask Claude skip them, and
@@ -40,10 +45,49 @@
 
   function body(doc, text) {
     const el = doc.createElement("div");
-    el.className = "text-sm text-white";
+    el.className = "text-sm text-white select-text";
     el.style.whiteSpace = "pre-wrap";
     el.textContent = String(text || "");
     return el;
+  }
+
+  function speakerColour(speaker) {
+    if (speaker === "Claude") return "text-amber-300";
+    if (speaker === "Orion") return "text-green-300";
+    return "text-slate-400";
+  }
+
+  function firstSentence(text) {
+    const flat = String(text || "").replace(/\s+/g, " ").trim();
+    if (!flat) return "";
+    const end = flat.search(/[.!?](\s|$)/);
+    const sentence = end === -1 ? flat : flat.slice(0, end + 1);
+    return sentence.length > 140 ? sentence.slice(0, 139) + "…" : sentence;
+  }
+
+  function selectionInside(el) {
+    let sel = null;
+    try { sel = global.getSelection && global.getSelection(); } catch (_e) { sel = null; }
+    if (!sel || sel.isCollapsed || !sel.anchorNode) return false;
+    return typeof el.contains === "function" && el.contains(sel.anchorNode);
+  }
+
+  function childWith(parent, key) {
+    const kids = parent.children || [];
+    for (let i = 0; i < kids.length; i++) {
+      if (kids[i].dataset && kids[i].dataset[key]) return kids[i];
+    }
+    return null;
+  }
+
+  function findChain(container, consultId) {
+    if (!consultId) return null;
+    const kids = container.children || [];
+    for (let i = 0; i < kids.length; i++) {
+      const n = kids[i];
+      if (n.dataset && n.dataset.role === "consult-chain" && n.dataset.consultId === consultId) return n;
+    }
+    return null;
   }
 
   function refText(consultId) {
@@ -67,17 +111,57 @@
     const container = conversation(doc);
     if (!container) return null;
     const speaker = String(frame.speaker || "");
-    const div = doc.createElement("div");
-    div.className = "mb-3 pl-3 border-l-2 border-slate-600";
-    div.dataset.role = "consult";
-    div.dataset.consultId = String(frame.consult_id || "");
-    div.dataset.sender = speaker;
-    const colour = speaker === "Claude" ? "text-amber-300" : (speaker === "Orion" ? "text-green-300" : "text-slate-400");
-    div.appendChild(label(doc, "Consult · " + speaker, colour));
-    div.appendChild(body(doc, frame.llm_response));
-    container.appendChild(div);
+    const consultId = String(frame.consult_id || "");
+    const text = String(frame.llm_response || "");
+    let chain = findChain(container, consultId);
+    if (!chain) {
+      chain = doc.createElement("div");
+      chain.className = "mb-3 pl-3 border-l-2 border-slate-600 cursor-pointer";
+      chain.title = "Click to open or fold. Drag to copy.";
+      chain.dataset.role = "consult-chain";
+      chain.dataset.consultId = consultId;
+      const preview = doc.createElement("div");
+      preview.className = "text-xs font-semibold";
+      preview.dataset.consultPreview = consultId || "1";
+      const detail = doc.createElement("div");
+      detail.dataset.consultDetail = consultId || "1";
+      detail.style.display = "none";
+      chain.appendChild(preview);
+      chain.appendChild(detail);
+      // A lone click opens or folds. A second click inside this window is a
+      // double-click, which the browser uses to select a word, so that pair
+      // must not fold the text out from under the selection.
+      let pending = null;
+      chain.addEventListener("click", function () {
+        if (selectionInside(chain)) {
+          if (pending) { clearTimeout(pending); pending = null; }
+          return;
+        }
+        if (pending) { clearTimeout(pending); pending = null; return; }
+        pending = setTimeout(function () {
+          pending = null;
+          if (selectionInside(chain)) return;
+          detail.style.display = detail.style.display === "none" ? "" : "none";
+        }, 400);
+      });
+      container.appendChild(chain);
+    }
+    const detail = childWith(chain, "consultDetail");
+    const turn = doc.createElement("div");
+    turn.className = "mt-2";
+    turn.dataset.role = "consult";
+    turn.dataset.consultId = consultId;
+    turn.dataset.sender = speaker;
+    turn.appendChild(label(doc, "Consult · " + speaker, speakerColour(speaker)));
+    turn.appendChild(body(doc, text));
+    detail.appendChild(turn);
+    const count = (detail.children || []).length;
+    const preview = childWith(chain, "consultPreview");
+    preview.className = "text-xs font-semibold " + speakerColour(speaker);
+    preview.textContent = "Consult · " + speaker + (count > 1 ? " · " + count : "") + " · " + firstSentence(text);
+    chain.dataset.sender = speaker;
     scroll(container);
-    return div;
+    return chain;
   }
 
   async function postDecision(fetchFn, consultId, decision, reason) {

@@ -9,18 +9,18 @@ import pytest
 
 HUB_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = HUB_ROOT.parents[1]
-# Hub's scripts package must win over repo-root scripts/ (see tests/conftest.py).
-for key in list(sys.modules):
-    if key == "scripts" or key.startswith("scripts."):
-        del sys.modules[key]
-sys.path = [p for p in sys.path if Path(p).resolve() not in {REPO_ROOT.resolve(), HUB_ROOT.resolve()}]
-sys.path.insert(0, str(REPO_ROOT))
-sys.path.insert(0, str(HUB_ROOT))
-sys.path.insert(0, str(HUB_ROOT / "tests"))
+for _p in (str(REPO_ROOT), str(HUB_ROOT), str(HUB_ROOT / "tests")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from orion.session_threads import core  # noqa: E402
 from scripts import session_roundup_loop as srl  # noqa: E402
 from test_session_roundup_loop import BOTH, run, send_pr, state  # noqa: E402
+
+# Do not purge sys.modules["scripts*"] here: in the full Hub suite that leaves
+# session_thread_routes.store pointing at a different module object than FakeStore
+# patches (PR #4729 CI: AttributeError pool.fetchrow on a dummy object).
+# Hub path isolation belongs to tests/conftest.py.
 
 
 @pytest.mark.parametrize("mode", BOTH)

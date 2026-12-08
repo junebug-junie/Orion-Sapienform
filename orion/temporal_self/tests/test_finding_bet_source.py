@@ -35,6 +35,7 @@ def test_a_095_miss_is_ln_20_and_wakes_the_surprise_need():
     assert e.source_table == "prediction_turn_self_bet" and e.verdict == "missed"
     assert e.payload["surprise_nats"] == pytest.approx(math.log(20))
     assert e.payload["surprise_kind"] == "surprisal"
+    assert e.correlation_id == "finding:ab12cd34"   # Orion review pt 11: joins back to the bet and its run
     assert is_outcome_surprisal(e.source_kind, e.payload)
     assert e.payload["surprise_nats"] >= SURPRISE_BAR_NATS
     needs = surprise_needs({"surprises": [_as_hunger_row(e)]})
@@ -57,10 +58,12 @@ def test_a_weak_miss_stays_below_the_bar():
     assert surprise_needs({"surprises": [_as_hunger_row(e)]}) == []
 
 
-def test_a_void_bet_is_recorded_with_no_surprise():
-    e = S.finding_bet(_row("void", void_reason="self_graded:grammar_acts", observed=None))
-    assert e.verdict == "void" and "surprise_nats" not in e.payload and "surprise_kind" not in e.payload
-    assert e.payload["void_reason"] == "self_graded:grammar_acts"
+def test_a_void_bet_is_not_experience():
+    """Orion review pt 11: nothing reads a void finding bet as experience, so none is emitted; the reader skips it."""
+    assert S.finding_bet(_row("void", void_reason="self_graded:grammar_acts", observed=None)) is None
+    reader = (REPO / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    query = reader.split('SourceQuery("finding_bet"')[1].split("SourceQuery(")[0]
+    assert "s.status IN ('happened', 'not_happened')" in query
 
 
 def test_rows_that_are_not_finding_bets_or_not_settled_are_dropped():

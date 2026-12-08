@@ -1493,8 +1493,10 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
     """One settled curiosity finding bet (swing A, orion/curiosity/finding_bet.py): a prediction_turn_self_bet row
     of faculty curiosity.finding, joined to Hub's clause (curiosity_finding_bet). Time: settled_at, when the world
     answered. A graded bet carries surprise_nats = outcome_surprisal(stated_p, hit) and surprise_kind 'surprisal'
-    (orion.prime.hunger.is_outcome_surprisal reads that flag; hunger.py is not changed). A void bet carries no
-    surprise: the world did not answer the question that was asked. Label: the clause's own fields and its one
+    (orion.prime.hunger.is_outcome_surprisal reads that flag; hunger.py is not changed). A void bet is not
+    experience: the world did not answer the question, and nothing downstream reads a void event (Orion review pt 11),
+    so it returns None; void rates live in orion-prediction's /health (turn_self_bets.finding_bets). correlation_id
+    is the bet's own 'finding:<run_id>', so the event joins back to its row and its run. Label: the clause's own fields and its one
     line of why (the run's words, clipped), so the surprise need can name the finding."""
     from orion.curiosity.finding_bet import FACULTY, bet_surprisal
 
@@ -1503,22 +1505,18 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
     status = str(row.get("status") or "")
     run_id = str(row.get("run_id") or str(row.get("correlation_id") or "").removeprefix("finding:"))
     p = _finite(row.get("stated_p"))
-    if status not in ("happened", "not_happened", "void") or p is None or not run_id:
+    if status not in ("happened", "not_happened") or p is None or not run_id:
         return None
+    hit = status == "happened"
     payload: dict[str, Any] = {"run_id": run_id, "stated_p": p, "observed": _finite(row.get("observed")),
-                               "expected": row.get("expected_text"), "deadline": _iso(row.get("deadline"))}
-    if status == "void":
-        payload["void_reason"] = row.get("void_reason")
-        word = "void"
-    else:
-        hit = status == "happened"
-        payload.update(hit=hit, surprise_nats=bet_surprisal(p, hit), surprise_kind="surprisal")
-        word = "held" if hit else "missed"
+                               "expected": row.get("expected_text"), "deadline": _iso(row.get("deadline")),
+                               "hit": hit, "surprise_nats": bet_surprisal(p, hit), "surprise_kind": "surprisal"}
+    word = "held" if hit else "missed"
     expected = f" {row['expected_text']}" if row.get("expected_text") else ""
     label = f"finding bet{expected} at {p:.0%} {word}: {row.get('why') or 'no why'}"
     return _event(
         kind="finding_bet", table="prediction_turn_self_bet", ref=row.get("bet_id"), at=row.get("settled_at"),
-        tz_name=tz_name, subject_ref=None, correlation_id=None,
+        tz_name=tz_name, subject_ref=None, correlation_id=row.get("correlation_id") or f"finding:{run_id}",
         related_refs=[f"curiosity_run:{run_id}"], label=clip(label), verdict=word, payload=payload,
     )
 

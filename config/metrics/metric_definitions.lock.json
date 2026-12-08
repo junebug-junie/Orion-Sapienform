@@ -2,15 +2,11 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 752,
   "_last_change": {
-    "change_count": 6,
-    "high_severity_count": 4,
+    "change_count": 2,
+    "high_severity_count": 1,
     "changes": [
-      "high   removed metric://bus_channel/orion-graph-compression/orion:graph:compression:stale",
-      "high   routing_changed metric://bus_channel/orion-actions/orion:cortex:request (all_producers: \u2026ns', 'orion-hub', 'orion\u2026 -> \u2026ns', 'orion-graph-compression', 'orion-hub', 'orion\u2026)",
       "high   routing_changed metric://bus_channel/orion-body-runtime/orion:physical_body:state (declared_consumers: ['*'] -> ['orion-hub'])",
-      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026ns', 'orion-hub'] -> \u2026ns', 'orion-graph-compression', 'orion-hub'])",
-      "medium added metric://bus_channel/orion-body-runtime/orion:physical_body:outcome",
-      "medium added metric://bus_channel/unknown/orion:graph:compression:stale"
+      "medium added metric://bus_channel/orion-body-runtime/orion:physical_body:outcome"
     ]
   },
   "definitions": {

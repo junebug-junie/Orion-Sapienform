@@ -45,8 +45,10 @@ LOCK_FILE = ".pr_review_briefs.lock"
 DESIGN_PREFIX = "docs/superpowers/"
 LABELS = ("pr_diff", "review_answer", "reflection")
 FACTUAL_LABELS = ("pr_diff", "review_answer")
+REFUSED_IMPACT_MAX = 1200
 # organ: + 10 hex, the atlas id shape (field notes uses the same).
 _ORGAN_ID = re.compile(r"\borgan:[0-9a-f]{10}\b")
+_REF_JOINERS = frozenset({"and", "&"})
 _TAG = re.compile(r"\[\s*(" + "|".join(LABELS) + r")\b([^\]]*)\]")
 
 
@@ -108,6 +110,9 @@ class BodyChangeReviewBriefV1(BaseModel):
     impact: str | None = None
     # Why impact is null when a fence was peeled and then refused. Empty when nothing was refused.
     refusal_reason: str | None = None
+    # Orion's impact words when they were refused. Not checked, never an impact. Kept so a
+    # later fix can re-run the claim check, and so a reader sees what the review said (#4635).
+    refused_impact: str | None = None
     live_checks: list[str] = Field(default_factory=list)
     claims: list[ClaimV1] = Field(default_factory=list)
     mapped_head_sha: str  # prompt-time head the map was built from
@@ -189,7 +194,9 @@ def parse_impact(
         sentence = text[m.end():end].strip()
         if not sentence:
             raise ReviewBriefError(f"label [{m.group(1)}] has no sentence after it")
-        refs = [r for r in re.split(r"[\s,;]+", m.group(2).lstrip(" :")) if r]
+        # "and" or "&" between paths is a separator, not a file (issue #4635).
+        refs = [r for r in re.split(r"[\s,;]+", m.group(2).lstrip(" :"))
+                if r and r.lower() not in _REF_JOINERS]
         label = cast(Literal["pr_diff", "review_answer", "reflection"], m.group(1))
         out.append((label, refs, sentence))
     return out
@@ -355,7 +362,9 @@ def validate_and_build_brief(
         reasons.append("fence organs rejected: " + ", ".join(rejected[:5]))
     if claim_error is not None:
         reasons.append(str(claim_error))
+    refused_impact: str | None = None
     if rejected or claim_error is not None:
+        refused_impact = impact[:REFUSED_IMPACT_MAX] if impact else None
         impact = None
         claims_in = []
     elif impact is None:
@@ -406,6 +415,7 @@ def validate_and_build_brief(
         flags=flags,
         impact=stored_impact,
         refusal_reason=refusal,
+        refused_impact=refused_impact,
         live_checks=live_checks,
         claims=claims,
         mapped_head_sha=mapped_head_sha,
@@ -496,6 +506,7 @@ def earlier_review_section(records: list[BodyChangeReviewBriefV1], pr_number: in
                 "flags": rec.flags.model_dump(),
                 "live_checks": list(rec.live_checks),
                 "refusal_reason": rec.refusal_reason,
+                "refused_impact": rec.refused_impact,
             }
             for rec in rows
         ],
@@ -585,6 +596,9 @@ def earlier_review_lines(section: dict) -> list[str]:
         lines.append(f"  live_checks: {_check_print(brief.get('live_checks') or [])}")
         if brief.get("refusal_reason"):
             lines.append(f"  reason: {_cut(brief['refusal_reason'], _EARLIER_IMPACT_CHARS)}")
+        if brief.get("refused_impact"):
+            lines.append(
+                f"  refused words, not checked: {_earlier_impact_print(brief['refused_impact'])}")
     if extra:
         noun = "brief" if len(extra) == 1 else "briefs"
         lines.append(f"{len(extra)} more {noun} in the file")

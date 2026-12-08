@@ -204,7 +204,9 @@ def body_change_fence_note(
         f"(or the single line `{no_questions}`), end this thread's section with one markdown fence. "
         "The opening line's info string is exactly body_change and nothing else. The closing line is "
         "only the fence marks. Inside, only these five lines:",
-        "impact: one to three sentences, or NONE",
+        "impact: one to three sentences, or NONE. Each sentence starts with a label: "
+        "[pr_diff path ...] (files this PR changed), [review_answer] or [reflection]. "
+        "At least one is [pr_diff] or [review_answer].",
         "organs: comma-separated organ ids from the list below, or NONE",
         "unverifiable: yes or no",
         "empty_shell_risk: yes or no",

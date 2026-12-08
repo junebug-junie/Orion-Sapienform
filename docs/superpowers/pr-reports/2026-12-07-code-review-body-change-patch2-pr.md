@@ -66,11 +66,23 @@ pytest services/orion-hub/tests/test_session_threads_core.py::test_the_prompt_ca
   1 passed
 ```
 
+Issue #4635 commit (writer keeps refused words):
+
+```text
+pytest orion/body_atlas/tests orion/dig/tests/test_field_note_cmd.py orion/dig/tests/test_review_brief_cmd.py   361 passed
+pytest services/orion-hub/tests/test_session_threads_core.py tests/test_session_roundup_loop.py   234 passed, 74 skipped
+pytest services/orion-durable-runs/tests/test_pr_field_note_graph.py   9 passed
+Live replay: the 31 refused fences in body_change_review_event.fence_json, run through the new writer:
+  4 now pass (the word "and" between paths), 27 still refused, all 27 keep their words in refused_impact.
+```
+
 ## Evals run
 
 ```text
 python orion/body_atlas/evals/run_field_note_truth_eval.py
   PASS (prior brief visible in the earlier-review section)
+python orion/body_atlas/evals/run_review_brief_truth_eval.py
+  PASS
 ```
 
 ## Docker/build/smoke checks
@@ -99,7 +111,8 @@ The field-note turn reads dig from the sandbox clone. This section is live for O
 
 - Severity: low
 - Concern: issue #4463 stays open. Patches 3–5 are not in this PR. A brief id still cannot be a field-note ref (issue #4636).
-- Concern: most live briefs have no impact sentence because the claim check dropped the words (issue #4635). The packet prints that stored row. It does not restore the dropped words. The ledger never stored the fence text, so those refused rows cannot be replayed from the file. PR #4553's surviving impact is round 3, brief `rb:4553:148ca44514`. Round 2 of that PR has no impact, so the packet prints one detailed block and one summary line.
+- Concern (issue #4635, fixed going forward in this PR): the claim check dropped Orion's words. 17 of 31 live refusals were prose with no label, because Hub's `impact:` line never asked for labels. That line now names `[pr_diff path ...]`, `[review_answer]` and `[reflection]`. The parser now treats `and` or `&` between paths as a separator. A refused impact is now stored in a new `refused_impact` field and printed as `refused words, not checked:`. It is never the impact, so the note prompt still sees `code record`. The 31 rows already in the ledger were written without that field. Their words still exist in the SQL mirror (`body_change_review_event.fence_json`). Filling them back into the ledger is a production write, so it waits on Juniper.
+- Concern: `refused_impact` is a new field on a model that refuses unknown fields. A reader on old code skips a new row as unreadable (never fatal). Deploy the readers (orion-durable-runs, the sandbox dig clone) with or before the Hub writer. PR #4553's surviving impact is round 3, brief `rb:4553:148ca44514`. Round 2 of that PR has no impact, so the packet prints one detailed block and one summary line.
 - Concern: the container proof is UNVERIFIED until this commit is on the sandbox (issue #4637). The proof has to print `orion.dig.__file__` in the container that writes the note. PR #4554 has no impact sentence.
 - Mitigation: a quiet brief is one summary line. A missing ledger file is named. The prompt does not ask the note turn to run the live checks, and it says unverifiable is not a settled fact.
 

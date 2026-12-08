@@ -1574,6 +1574,8 @@ def _brief_lines(rec, *, current: bool = False) -> list[str]:
         lines.append(f"roundup: {rec.roundup_id}")
     if rec.refusal_reason:
         lines.append(f"reason: {rec.refusal_reason}")
+    if rec.refused_impact:
+        lines.append(f"refused words, not checked: {rec.refused_impact}")
     return lines
 
 

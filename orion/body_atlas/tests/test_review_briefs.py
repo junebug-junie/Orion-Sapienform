@@ -173,15 +173,55 @@ def test_pr_diff_ref_must_be_a_file_in_this_pr():
     assert "pr_diff refs must be files" in (rec.refusal_reason or "")
 
 
-def test_the_word_and_between_paths_is_not_a_file():
-    """Hub's old example wrote ``and`` between paths. The parser treats that word as a filename."""
+def test_the_word_and_between_paths_is_a_separator():
+    """Hub's old example wrote ``and`` between paths. Orion copied it on live reviews (#4635)."""
     rec = _brief(fence=_fence(
         organs=[HUB],
-        impact=f"[pr_diff {HUB_FILE} and {NEW_FILE}] The hub file changed in this diff.",
+        impact=f"[pr_diff {HUB_FILE} and {NEW_FILE} & {HUB_FILE}] The hub file changed in this diff.",
     ))
+    assert rec.flags.claims_refused is False and rec.refusal_reason is None
+    assert rec.claims[0].refs == [HUB_FILE, NEW_FILE, HUB_FILE]
+    assert rec.impact and rec.impact.startswith("[pr_diff]")
+    assert rec.refused_impact is None
+
+
+def test_a_refused_impact_keeps_its_words_as_refused():
+    """A label miss drops the impact. The words stay readable, marked as refused (#4635)."""
+    words = "Nothing I perceive changes; the merge adds one metric with no producer."
+    rec = _brief(fence=_fence(organs=[HUB], impact=words))
     assert rec.impact is None and rec.claims == []
     assert rec.flags.claims_refused is True
-    assert "and" in (rec.refusal_reason or "")
+    assert "label" in (rec.refusal_reason or "")
+    assert rec.refused_impact == words
+    lines = rb.earlier_review_lines(rb.earlier_review_section([rec], 12))
+    text = "\n".join(lines)
+    assert "impact: code record" in text
+    assert "refused words, not checked: Nothing I perceive" in text
+
+
+def test_a_long_refused_impact_is_capped():
+    rec = _brief(fence=_fence(organs=[HUB], impact="x " * 2000))
+    assert rec.refused_impact is not None
+    assert len(rec.refused_impact) <= rb.REFUSED_IMPACT_MAX
+
+
+def test_an_old_ledger_row_without_refused_words_still_loads(tmp_path):
+    row = _brief().model_dump()
+    row.pop("refused_impact")
+    path = tmp_path / "pr_review_briefs.jsonl"
+    import json
+    path.write_text(json.dumps(row) + "\n")
+    records, skipped = rb.load(path)
+    assert skipped == 0 and records[0].refused_impact is None
+
+
+def test_the_fence_note_names_the_impact_labels():
+    """Most live refusals were prose with no label. The impact line must ask for labels."""
+    from orion.session_threads.body_change_fence import body_change_fence_note
+    note = body_change_fence_note(["organ:aaaaaaaaaa"])
+    impact_line = next(l for l in note.splitlines() if l.startswith("impact:"))
+    for tag in ("[pr_diff", "[review_answer]", "[reflection]"):
+        assert tag in impact_line
 
 
 def test_hub_organ_does_not_cover_only_the_new_service_path():

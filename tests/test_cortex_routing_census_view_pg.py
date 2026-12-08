@@ -270,3 +270,66 @@ def test_proof_line_query_and_all_null_token_share(census_db):
     finally:
         conn.rollback()
         conn.close()
+
+
+def _load_check():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "check_cortex_census_view_live", REPO / "scripts/check_cortex_census_view_live.py")
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    return check
+
+
+def _readonly_runner(admin: dict):
+    """Runs one query as orion_readonly and answers like psql -At: (rc, 'a|b|t') or (1, error text)."""
+    def run(query: str):
+        conn = _connect(admin)
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SET ROLE orion_readonly")
+                cur.execute(query)
+                rows = cur.fetchall()
+        except psycopg2.Error as exc:
+            return 1, f"ERROR:  {str(exc).strip()}"
+        finally:
+            conn.rollback()
+            conn.close()
+
+        def cell(v):
+            return "" if v is None else ("t" if v is True else "f" if v is False else str(v))
+        return 0, "\n".join("|".join(cell(v) for v in row) for row in rows)
+    return run
+
+
+def test_deploy_step_drill_apply_and_recheck_end_to_end(census_db):
+    """Orion r1 on PR #4689, q1: the drill. Drop the view, then revoke its grant, then revoke the base
+    table grant, on a throwaway database. The real SQL file is applied; the recheck reads as orion_readonly."""
+    check = _load_check()
+    run = _readonly_runner(census_db)
+    applies = {"n": 0}
+
+    def apply():
+        applies["n"] += 1
+        _psql(census_db, path=SQL_PATH)
+
+    _exec(census_db, "INSERT INTO llm_call_usage (recorded_at, recorder, holder, path, verb) VALUES "
+                     "(now() - interval '1 day', 'gateway', 'cortex-exec', 'bus_rpc', 'v'), "
+                     "(now() - interval '1 day', 'gateway', 'orion-mind', 'bus_rpc', '')")
+
+    def step():
+        return check.deploy_step(run, "2026-12-08T00:00:00Z", apply=apply, hosts_sql_db=lambda: True,
+                                 apply_held=lambda _sha: False)
+
+    assert step().startswith("ok ") and applies["n"] == 0
+    _exec(census_db, "DROP VIEW public.cortex_routing_census_7d")
+    line = step()
+    assert line.startswith("applied ok ") and "match=yes" in line, line
+    assert applies["n"] == 1
+    _exec(census_db, "REVOKE SELECT ON public.cortex_routing_census_7d FROM orion_readonly")
+    line = step()
+    assert line.startswith("applied ok ") and applies["n"] == 2, line
+    _exec(census_db, "REVOKE SELECT ON public.llm_call_usage FROM orion_readonly")
+    line = step()
+    assert line.startswith("failed reason=base_grant_missing"), line
+    assert "permission denied for table llm_call_usage" in line and applies["n"] == 2

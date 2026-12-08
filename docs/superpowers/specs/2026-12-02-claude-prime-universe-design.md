@@ -201,6 +201,14 @@ Terminal rules for Patch 1 (Orion's review of #4192):
 - Hub never proxies `/term`, `/term/ws` or `/pair`, and Hub's origin is never added to the terminal's allowed origins. Hub pages load scripts from CDNs (`inner-sky.js` imports three.js from jsdelivr; templates load cdn.tailwindcss.com and cdnjs), so any route Hub serves is reachable by third-party code. **Open this session** keeps opening a new tab on the map server's origin. `/term` already sends `frame-ancestors 'none'`, so it cannot be framed.
 - The vendoring rule covers the map server's own pages only (`test_no_page_loads_third_party_script_from_any_own_file`). It does not need to extend to Hub as long as the two rules above hold. Patch 1 adds a test that Hub has no route proxying `/term`.
 
+**Patch 1 as built (2026-12-08, issue #4193).** One branch did all of Patch 1 plus what Juniper asked for on 12-08:
+
+- Cursor sessions (`orion/dev_universe/cursor_sessions.py`) join the snapshot with `source: "cursor"` and draw in teal.
+- Every session has a `display_title`: rename, then Claude Code's `ai-title`, then the first prompt; for Cursor the cursor-agent chat name, then the first prompt; headless runs are named by their PR.
+- A sessions table (`/sessions`, `/sessions.json`) with Open for live cc-* sessions and Resume for ended ones (`POST /resume`: paired cookie, exact Origin, Host, and a page token fetched from `/sessions/token`; every launch logged to `attach.jsonl`).
+- A systemd user unit (`orion/dev_universe/systemd/`) and SessionStart/SessionEnd poke hooks plus a folder-mtime watcher.
+- The Hub tab reads `/sessions.json` server-side (`GET /api/dev-universe/sessions`) instead of in the browser: Hub is https on the tailnet and the map server is plain http, so a browser fetch or frame from Hub is blocked as mixed content. For the same reason the 3D map frame only renders when Hub is opened over http; over https the tab links to the map in a new tab. Hub's Open and Resume open the map server's own `/sessions?focus=<id>` page, because a cross-site link does not carry the SameSite=Strict pairing cookie. No CORS header was added to the map server.
+
 Then:
 
 - **Patch 2:** handoff pages and spawning through the Agent SDK. Billing must be checked first.

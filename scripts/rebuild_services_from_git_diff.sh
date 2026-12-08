@@ -562,6 +562,36 @@ sync_readonly_view() {
     rebuild_log "READONLY_VIEW $line"
 }
 
+# The cortex-routing census view (issue #4639). CREATE VIEW is a SELECT, so the
+# migration auto-apply allowlist refuses the file, and the sky-trail READONLY_VIEW
+# step above does not apply it (that step's blind-column contract is for
+# substrate_action_outcomes). scripts/check_cortex_census_view_live.py --deploy
+# re-applies scripts/sql/2026-12-07_cortex_routing_census_7d.sql when the view is
+# missing or orion_readonly cannot SELECT it. Never fails the run. Kill switch:
+# ORION_POST_PULL_CENSUS_VIEW=0.
+sync_census_view() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
+    local line errf err helper="$REPO_ROOT/scripts/check_cortex_census_view_live.py"
+    if [ "${ORION_POST_PULL_CENSUS_VIEW:-1}" = "0" ]; then
+        line="skipped reason=disabled (ORION_POST_PULL_CENSUS_VIEW=0)"
+    elif [ ! -f "$helper" ]; then
+        line="failed reason=helper_missing"
+    else
+        errf=$(mktemp 2>/dev/null) || errf=""
+        line=$(cd "$REPO_ROOT" && ORION_REBUILD_LOG="$REBUILD_LOG" python3 "$helper" --deploy </dev/null 2>"${errf:-/dev/null}") || true
+        line=$(printf '%s\n' "$line" | awk 'NF' | tail -n 1)
+        if [ -z "$line" ]; then
+            err=""
+            [ -n "$errf" ] && err=$(awk 'NF' "$errf" 2>/dev/null | tail -n 1 | cut -c1-200)
+            line="failed reason=helper_printed_nothing${err:+ stderr=$err}"
+        fi
+        [ -n "$errf" ] && rm -f "$errf"
+    fi
+    echo "rebuild_services_from_git_diff.sh: CENSUS_VIEW $line"
+    rebuild_log "CENSUS_VIEW $line"
+}
+
 # Orion's read-only role must not read an experiment arm, and every table it reads must be named by a grant file
 # (#4190, #4085, #4279, #4280). scripts/check_orion_readonly_blind_live.py --line prints one ok|failed line; it goes
 # to the run log as BLIND_GATE, where scripts/check_rebuild_log.py reports two same failures in a row at session
@@ -668,6 +698,7 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
         rebuild_log "NOTHING base=$LOG_BASE (no affected services on this host)"
     fi
     sync_readonly_view
+    sync_census_view
     check_blind_gate
     sync_gh_shim
     record_deploy_state
@@ -1100,6 +1131,7 @@ fi
 if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     echo "rebuild_services_from_git_diff.sh: failures:$FAILED" >&2
     sync_readonly_view
+    sync_census_view
     check_blind_gate
     sync_gh_shim
     record_deploy_state
@@ -1110,6 +1142,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
 fi
 
 sync_readonly_view
+sync_census_view
 check_blind_gate
 sync_gh_shim
 record_deploy_state

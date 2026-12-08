@@ -2,16 +2,10 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 756,
   "_last_change": {
-    "change_count": 7,
-    "high_severity_count": 2,
+    "change_count": 1,
+    "high_severity_count": 0,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-actions/orion:grammar:event (all_producers: \u2026rion-vision-frame-router\u2026 -> \u2026rion-vision-council', 'orion-vision-frame-router\u2026)",
-      "high   routing_changed metric://bus_channel/orion-body-runtime/orion:physical_body:state (declared_consumers: ['*'] -> ['orion-hub'])",
-      "medium added metric://bus_channel/orion-body-runtime/orion:physical_body:outcome",
-      "medium added metric://bus_channel/orion-cortex-orch/orion:session_threads:review_claim:request",
-      "medium added metric://bus_channel/orion-substrate-runtime/orion:vision:room:look:request",
-      "medium added metric://bus_channel/orion-vision-window/orion:vision:room:events",
-      "medium added metric://field_channel/orion-substrate-runtime/node:substrate.room_arrival.alarm"
+      "medium added metric://bus_channel/orion-cortex-orch/orion:session_threads:review_claim:request"
     ]
   },
   "definitions": {

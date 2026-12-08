@@ -54,7 +54,7 @@
         sessionGalaxy.set(sid, g.id);
         const sess = (snap.sessions || []).find((s) => s.id === sid) || { id: sid };
         add({
-          id: 'session:' + sid, kind: 'session', galaxy: g.id, label: sess.title || sid.slice(0, 8), data: sess,
+          id: 'session:' + sid, kind: 'session', galaxy: g.id, label: sess.display_title || sess.title || sid.slice(0, 8), data: sess,
           center: c, orbit: n === 1 ? null : { radius: 3.5, angle0: (2 * Math.PI * i) / n, incl: 0, speed: 0.05 },
         });
         if (i > 0) edges.push({ a: 'session:' + g.sessions[i - 1], b: 'session:' + sid, kind: 'lineage' });
@@ -118,8 +118,8 @@
   // from snapshot.overlap_baseline (files dealt out again at random between sessions).
   // A level counts as "more than chance" when at most 5% of shuffled deals reach it.
   function baselineText(b) {
-    if (!b) return 'Chance baseline: not in this snapshot (an older server built it).';
-    if (b.status !== 'ok') return 'Chance baseline skipped: ' + (b.reason || b.status) + '.';
+    if (!b) return 'No chance floor computed: not in this snapshot (an older server built it). Treat these overlaps as unchecked.';
+    if (b.status !== 'ok') return 'No chance floor computed (' + (b.reason || b.status) + '; issue #4675), so these overlaps are not checked against chance: one shared file can be a coincidence.';
     const parts = [1, 2].map((m) => {
       const x = b['shared_ge_' + m];
       if (!x) return null;

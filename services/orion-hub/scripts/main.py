@@ -41,6 +41,7 @@ from scripts.world_pulse_read_routes import page_router as reading_page_router, 
 from scripts.exo_exploration_routes import router as exo_exploration_router
 from scripts.self_brain_routes import router as self_brain_router
 from scripts.inner_sky_routes import router as inner_sky_router
+from scripts.dev_universe_routes import router as dev_universe_router
 from scripts.chat_attachments import router as chat_attachments_router
 from scripts.hub_surface_routes import router as hub_surface_router, page_router as hub_surface_page_router
 from scripts.hub_surface_routes import _engine as hub_surface_engine
@@ -265,6 +266,7 @@ def render_hub_index_html(*, memory_pool_ok: bool | None = None) -> str:
         "wsBaseOverride": settings.HUB_WS_BASE_OVERRIDE or "",
         "autoDefaultEnabled": bool(settings.HUB_AUTO_DEFAULT_ENABLED),
         "aitownEnabled": bool(getattr(settings, "HUB_AITOWN_ENABLED", False)),
+        "devUniverseUrl": str(getattr(settings, "HUB_DEV_UNIVERSE_URL", "") or "").rstrip("/"),
         "worldPulseFixtureRunEnabled": bool(settings.WORLD_PULSE_UI_FIXTURE_RUN_ENABLED),
         "memoryGraphSuggestFetchTimeoutMs": hub_client_fetch_timeout_ms(
             settings, escalation_enabled=mg_escalation
@@ -2382,6 +2384,7 @@ app.include_router(reading_page_router)
 app.include_router(exo_exploration_router)
 app.include_router(self_brain_router)
 app.include_router(inner_sky_router)
+app.include_router(dev_universe_router)
 app.include_router(chat_attachments_router)
 app.include_router(hub_surface_router)
 app.include_router(hub_surface_page_router)

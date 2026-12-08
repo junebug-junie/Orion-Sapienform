@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { OrbitControls } from '/static/vendor/OrbitControls.js';
 
 const U = window.UniverseCore;
+// Cursor galaxies and sessions get their own teal, so Cursor work is told apart from Claude work.
+const CURSOR_COLORS = { galaxy: 0x2fc7b4, session: 0x7fe8da };
 const COLORS = { prime: 0xffd27a, galaxy: 0x9fb4ff, session: 0xbfe0ff, worktree: 0x6fd6a8, pr: 0xc89bff, spec: 0x7fd3ff, issue: 0xff8f70 };
 const SIZES = { prime: 9, galaxy: 5.5, session: 1.6, worktree: 1.1, pr: 1.0, spec: 1.0, issue: 0.8 };
 const EDGE_COLORS = { prime: 0x2a3566, orbit: 0x3b4a80, shared: 0xffd27a, lineage: 0xbfe0ff, overlap: 0xff6b6b };
@@ -78,7 +80,8 @@ function build() {
   disposeWorld(); objects = new Map(); pickables.length = 0;
   const model = state.model;
   for (const n of model.nodes) {
-    const color = new THREE.Color(COLORS[n.kind] || 0xffffff);
+    const isCursor = n.data && n.data.source === 'cursor' && CURSOR_COLORS[n.kind];
+    const color = new THREE.Color(isCursor ? CURSOR_COLORS[n.kind] : (COLORS[n.kind] || 0xffffff));
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
     const size = SIZES[n.kind] || 1;
     sprite.scale.setScalar(size * 4);
@@ -87,7 +90,8 @@ function build() {
     world.add(sprite); world.add(core);
     let label = null;
     if (n.kind === 'galaxy' || n.kind === 'prime') {
-      label = textSprite(n.kind === 'prime' ? 'Claude Prime (not running yet)' : n.label, n.kind === 'prime' ? '#ffd27a' : '#c9d4ff');
+      const cursorGalaxy = n.kind === 'galaxy' && n.data.source === 'cursor';
+      label = textSprite(n.kind === 'prime' ? 'Claude Prime (not running yet)' : (cursorGalaxy ? 'Cursor · ' : '') + n.label, n.kind === 'prime' ? '#ffd27a' : cursorGalaxy ? '#7fe8da' : '#c9d4ff');
       world.add(label);
     }
     objects.set(n.id, { node: n, sprite, core, label, size });
@@ -222,6 +226,8 @@ renderer.domElement.addEventListener('pointerup', (ev) => {
 });
 
 // ---------- panels ----------
+// POSIX shell quoting, as sessions_table.shell_command does.
+const shq = (v) => (/^[\w@%+=:,.\/-]+$/.test(v) ? v : "'" + String(v).replace(/'/g, "'\"'\"'") + "'");
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function kindName(k) { return { prime: 'Prime', galaxy: 'Galaxy', session: 'Session', worktree: 'Worktree', pr: 'PR', spec: 'Spec', issue: 'Issue' }[k] || k; }
 function linkList(ids) {
@@ -262,13 +268,14 @@ function select(id) {
       if (list.length) h += '<p class="k">' + esc(kindName(kind)) + 's (' + list.length + ')</p>' + linkList(list.map((b) => b.id));
     }
   } else if (n.kind === 'session') {
-    h += liveBlock(d.id);
+    h += '<p><span class="k">Source</span> ' + (d.source === 'cursor' ? '<span style="color:#7fe8da">Cursor</span>' : 'Claude Code') + (d.title_source ? ' · <span class="k">title from ' + esc(String(d.title_source).replace('_', ' ')) + '</span>' : '') + ' · <a href="/sessions?focus=' + encodeURIComponent(d.id) + '">in the sessions table</a></p>';
+    h += d.source === 'cursor' ? '<p class="k">Cursor sessions are not in Claude Code\'s live list. The sessions table shows them running when they were resumed into tmux.</p>' : liveBlock(d.id);
     if (d.transcript_missing) h += '<p class="k">Just started: no transcript yet (Claude writes it at the first message).</p>';
     else h += '<p><span class="k">First prompt</span><br>' + esc(d.title) + '</p>';
     if (d.last_prompt && d.last_prompt !== d.title) h += '<p><span class="k">Last prompt</span><br>' + esc(d.last_prompt) + '</p>';
     h += '<p><span class="k">Active</span> ' + esc(U.ago(d.first_at, now)) + ' → ' + esc(U.ago(d.last_at, now)) + ' · ' + d.human_turns + ' prompts · ' + esc(d.model || '?') + (d.cost_estimate_usd != null ? ' · <span title="Claude Code\'s own list-price estimate for this session\'s tokens. Not a bill.">est. $' + esc(String(d.cost_estimate_usd)) + ((d.derived_from || []).length ? ', includes the session it continues' : '') + ' (not a bill)</span>' : '') + '</p>';
     if (d.files_total > (d.files || []).length) h += '<p class="k">Showing ' + d.files.length + ' of ' + d.files_total + ' edited files</p>';
-    h += '<p><span class="k">Main workstream</span> ' + esc(d.workstream) + '<br><span class="k">Resume</span> <code>claude --resume ' + esc(d.id) + '</code>' + (d.transcript_path ? '<br><span class="k">Transcript</span> <code>' + esc(d.transcript_path) + '</code>' : '') + '</p>';
+    h += '<p><span class="k">Main workstream</span> ' + esc(d.workstream) + '<br><span class="k">Resume</span> <code>' + (d.cwd ? 'cd ' + esc(shq(d.cwd)) + ' && ' : '') + (d.source === 'cursor' ? 'cursor-agent' : 'claude') + ' --resume ' + esc(d.id) + '</code>' + (d.transcript_path ? '<br><span class="k">Transcript</span> <code>' + esc(d.transcript_path) + '</code>' : '') + '</p>';
     if (Object.keys(d.peers_in || {}).length) h += '<p><span class="k">Messages from other sessions</span> ' + esc(Object.entries(d.peers_in).map(([k, v]) => k + ' ×' + v).join(', ')) + '</p>';
     if (d.files && d.files.length) h += '<details><summary class="k">Files edited (' + d.files.length + ')</summary><ul>' + d.files.map((f) => '<li><code>' + esc(f) + '</code></li>').join('') + '</ul></details>';
   } else {
@@ -371,6 +378,10 @@ async function pollLive() {
     state.live = await r.json();
   } catch (err) { state.live = { status: 'unavailable', error: String(err), sessions: [] }; }
   state.liveIdx = new Map((state.live.sessions || []).map((s) => [s.session_id, s]));
+  // The server rebuilt the snapshot (a session started or ended): load it, without forcing another rebuild.
+  const built = state.live.snapshot_built_at;
+  if (built && state.snapBuiltAt && built !== state.snapBuiltAt && state.model) { state.snapBuiltAt = built; load(false); }
+  else if (built) state.snapBuiltAt = built;
   // Search also reads live names (cc-main-9f40): redo it when they change.
   const sig = (state.live.sessions || []).map((s) => s.session_id + (s.open ? s.open.tmux : '') + (s.name || '')).sort().join('|');
   if (sig !== state.liveSig) { state.liveSig = sig; if (state.model && q.value) runSearch(q.value); }

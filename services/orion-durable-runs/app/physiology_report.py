@@ -1303,7 +1303,10 @@ def fold_holder(holder: Optional[str], workflow: Optional[str] = None) -> str:
 
 
 #: Plain words for the two gateway HTTP holders (same map as orion/physiology/heat_archaeology.py
-#: HOLDER_LABELS; orion-llm-gateway pool_placement.py names them).
+#: HOLDER_LABELS; orion-llm-gateway pool_placement.py names them). Exact keys only.
+#: ``http:openai/ai-town`` misses this map and the report prints the raw holder, so
+#: near-duplicate names become separate top-N rows. Widen before a client sends
+#: X-Orion-Caller. Issue #4616.
 HOLDER_WORDS = {"http:anthropic": "harness turns", "http:openai": "AI Town"}
 
 

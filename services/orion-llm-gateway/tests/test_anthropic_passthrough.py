@@ -306,6 +306,19 @@ class TestAnthropicPassthroughHTTP:
         assert pool.calls[0]["min_ctx_tokens"] > 64
         assert pool.releases == ["ok"]
 
+    @patch("app.passthrough_proxy.httpx.AsyncClient")
+    def test_caller_header_names_the_anthropic_holder(
+        self, mock_client_cls: MagicMock, client: TestClient, configured_routes: Any
+    ) -> None:
+        mock_client_cls.return_value = _post_client(200, b'{"content":[{"type":"text","text":"OK"}]}')
+        response = client.post(
+            "/v1/messages",
+            headers={"anthropic-version": "2023-06-01", "X-Orion-Caller": "my-script"},
+            json={"model": "llamacpp/agent", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert response.status_code == 200
+        assert configured_routes.calls[0]["holder"] == "http:anthropic/my-script"
+
     @pytest.mark.parametrize("content", [1, {"text": "invalid block container"}])
     def test_invalid_hook_context_never_takes_a_lease(
         self, client: TestClient, content: Any, configured_routes: Any
@@ -404,3 +417,7 @@ class TestAnthropicPassthroughHTTP:
         assert "POST" in options.headers.get("allow", "").upper() or "POST" in options.headers.get(
             "Access-Control-Allow-Methods", ""
         )
+        # A browser preflight must not be able to send a caller name. curl does not use this list.
+        allowed = options.headers.get("access-control-allow-headers", "")
+        assert "x-orion-caller" not in allowed
+        assert "x-orion-operator-holder" not in allowed

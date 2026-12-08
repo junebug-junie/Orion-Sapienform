@@ -2451,7 +2451,7 @@ def cmd_library(args: list[str], out: Out, environ=None) -> str:
     from orion.dig import library as shelf_cmd
 
     try:
-        lines, payload = shelf_cmd.run(args, environ=environ)
+        lines, payload = shelf_cmd.run(args, environ=environ, dig_id=out.dig)
     except shelf_cmd.LibraryError as exc:
         raise DigError(str(exc)) from exc
     path = out.write("library", payload)

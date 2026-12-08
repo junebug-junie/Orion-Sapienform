@@ -8,6 +8,15 @@
 # orion-llm-gateway still gets the gateway's own token row (llm_call_usage, with correlation id) and its
 # window counts, but nothing says which verb asked or what came back.
 #
+# HTTP caller identity (decision, ref: "#4260", Juniper, 2026-12-07): the OpenAI and Anthropic
+# doors record a client header, not one API key per caller. Send `X-Orion-Caller: <name>`
+# (letters, digits, `.`, `_`, `-`; 1-64 chars; must start with a letter or digit). The gateway
+# stores holder as `<door>/<name>` (`http:openai/ai-town`, `http:anthropic/some-script`). No
+# header, or a name that does not match, keeps the door label (`http:openai`, `http:anthropic`).
+# The `http:` prefix stays so the admission cue still skips these calls. Operator evals keep
+# `X-Orion-Operator-Holder: operator:<name>` on operator work classes; that header wins when
+# it is accepted. AI Town's Convex client does not send this header yet (upstream clone, #4616).
+#
 # zones:  path prefixes that ARE the rail or serve it. Not scanned. "prefix: reason", or
 #         "prefix: {reason, ref, decided_by, decided_on}". A zone new since the merge base (a new or wider
 #         prefix) needs the mapping form, like a decided entry, and is printed for review.
@@ -54,6 +63,13 @@ bypass:
     ref: "#4192"
     decided_by: "keepup stand-in for session 0ec53823 (Juniper's merge of #4192 is the decision)"
     decided_on: "2026-12-02"
+  orion/dev_universe/resume.py:
+    rails: [claude]
+    status: decided
+    reason: "The sessions table's Resume button restarts an existing interactive session: 'claude --resume <id>' (or 'cursor-agent --resume <id>') in a new cc-* tmux server, so Juniper can type into her own ended session again in the browser terminal. Not the same class as live.py: this starts a model-calling agent, but the code passes no prompt and reads no model output; every prompt in that session is typed by Juniper in the terminal. Headless runs (claude -p) are refused. orion/dev_universe/tests/test_resume_route.py::test_resume_never_passes_a_prompt fails if a later patch adds a prompt argument, and such a patch needs a new decision here. Every launch is logged to ~/.orion/dev-universe/attach.jsonl."
+    ref: "#4685"
+    decided_by: "juniper, by merging PR #4685 (entry written by the building session; not decided until that merge)"
+    decided_on: "2026-12-08"
 
   # --- decided: Claude outside FCC chat, not Orion's cognition (Juniper, 2026-12-07, #4162)
   services/orion-room-companion/app/claude_session.py:

@@ -44,10 +44,13 @@ SCHEMA = "orion.dev_universe.snapshot.v1"  # v1: repo counts moved out of prime 
 # orion/dev_economics/claude_code_ingest.py (5: it now rejects isMeta harness turns),
 # and when a SessionRecord field is renamed, because the cache stores records by field
 # name (6: cost_usd became cost_estimate_usd).
-PARSER_VERSION = 6
+# 7: custom-title and ai-title records are read; Cursor transcripts join the cache.
+PARSER_VERSION = 7
 DEFAULT_PROJECTS_ROOT = Path.home() / ".claude" / "projects"
 DEFAULT_PROJECT_GLOB = "*Orion-Sapienform*"
 DEFAULT_STATE_DIR = Path.home() / ".orion" / "dev-universe"
+DEFAULT_CURSOR_ROOT = Path.home() / ".cursor" / "projects"
+DEFAULT_CURSOR_CHATS = Path.home() / ".cursor" / "chats"
 REPO_PARENT = "/mnt/scripts"
 REPO_NAME = "Orion-Sapienform"
 GH_REPO_URL = "https://github.com/junebug-junie/Orion-Sapienform"
@@ -100,6 +103,22 @@ class SessionRecord:
     bad_lines: int = 0
     # True for a live session with no transcript yet (Claude writes it at the first message).
     transcript_missing: bool = False
+    # Which tool wrote the transcript: "claude" (Claude Code) or "cursor" (Cursor agent).
+    source: str = "claude"
+    # /rename (custom-title record) and Claude Code's own generated title (ai-title record).
+    custom_title: str | None = None
+    ai_title: str | None = None
+    # The title people see, and where it came from: rename, cursor_name, claude_title,
+    # first_prompt or id. Set by apply_titles after parsing, never cached.
+    display_title: str | None = None
+    title_source: str | None = None
+    # Cursor only: True when cursor-agent has this chat in ~/.cursor/chats and can resume it.
+    cli_resumable: bool | None = None
+    # The first prompt of a scripted run (claude -p, entrypoint sdk-cli), which has no typed
+    # prompt. Used only as a title of last resort, marked as headless.
+    scripted_prompt: str | None = None
+    # A scripted run: see is_headless. Set by apply_titles, read by the sessions table.
+    headless: bool = False
 
 
 def worktree_of(path: str) -> tuple[str, str, str] | None:
@@ -149,23 +168,53 @@ def _result_text(item: dict) -> str:
     return ""
 
 
+class WorkEvidence:
+    """Where a session worked: edits count 3, other path mentions count 1.
+    Shared by the Claude and Cursor parsers so both pick workstreams the same way."""
+
+    def __init__(self) -> None:
+        self.evidence: Counter[str] = Counter()
+        self.edits: Counter[str] = Counter()
+        self.roots: dict[str, str] = {}
+        self.files: dict[str, None] = {}
+
+    def edit(self, path: str, cwd: str | None) -> None:
+        wt = worktree_of(_resolve(path, cwd))
+        if wt:
+            self.evidence[wt[0]] += 3
+            self.edits[wt[0]] += 1
+            self.roots.setdefault(wt[0], wt[2])
+            self.files[wt[1]] = None
+
+    def mention(self, text: str) -> None:
+        for m in _WT_RE.finditer(text):
+            wt = worktree_of(m.group(0))
+            if wt:
+                self.evidence[wt[0]] += 1
+                self.roots.setdefault(wt[0], wt[2])
+
+    def finish(self, rec: SessionRecord) -> None:
+        rec.files = [f for f in self.files if f]
+        rec.specs = [f for f in self.files if f.startswith("docs/superpowers/specs/")]
+        rec.workstream_evidence = dict(self.evidence.most_common(8))
+        rec.edit_evidence = dict(self.edits.most_common(8))
+        rec.workstream = pick_workstream(self.evidence, rec.cwd, edits=self.edits)
+        rec.worktree_roots = {k: self.roots[k] for k in rec.workstream_evidence if k in self.roots}
+        if rec.cwd and rec.workstream not in rec.worktree_roots:
+            wt = worktree_of(rec.cwd)
+            if wt and wt[0] == rec.workstream:
+                rec.worktree_roots[rec.workstream] = wt[2]
+
+
 def parse_session_file(path: Path) -> SessionRecord:
     """One pass over one transcript. Never raises on content; counts bad lines."""
     rec = SessionRecord(id=path.stem, transcript_path=str(path))
-    evidence: Counter[str] = Counter()
-    edits: Counter[str] = Counter()
-    roots: dict[str, str] = {}
-    files: dict[str, None] = {}
+    work = WorkEvidence()
     pending_issue_calls: set[str] = set()
     # A REPL script run in the background answers "(dispatched #N)"; its output, with the
     # issue URL, arrives later inside a Poll result as <event kind="repl-eval" eval="N">.
     pending_issue_evals: set[str] = set()
 
-    def note_edit(wt: tuple[str, str, str]) -> None:
-        evidence[wt[0]] += 3
-        edits[wt[0]] += 1
-        roots.setdefault(wt[0], wt[2])
-        files[wt[1]] = None
     prs: dict[int, None] = {}
     issues: dict[int, None] = {}
     with path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -206,6 +255,12 @@ def parse_session_file(path: Path) -> SessionRecord:
                     prs[int(obj.get("prNumber"))] = None
                 except (TypeError, ValueError):
                     pass
+            elif kind == "custom-title":
+                if isinstance(obj.get("customTitle"), str) and obj["customTitle"].strip():
+                    rec.custom_title = _clip(obj["customTitle"], 120)
+            elif kind == "ai-title":
+                if isinstance(obj.get("aiTitle"), str) and obj["aiTitle"].strip():
+                    rec.ai_title = _clip(obj["aiTitle"], 120)
             elif kind == "cost-state":
                 try:
                     rec.cost_estimate_usd = round(float(obj.get("totalCostUSD")), 4)
@@ -218,9 +273,7 @@ def parse_session_file(path: Path) -> SessionRecord:
             elif kind == "file-history-delta":
                 tp = obj.get("trackingPath")
                 if isinstance(tp, str):
-                    wt = worktree_of(_resolve(tp, rec.cwd))
-                    if wt:
-                        note_edit(wt)
+                    work.edit(tp, rec.cwd)
             elif kind == "user":
                 msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
                 content = msg.get("content")
@@ -236,6 +289,11 @@ def parse_session_file(path: Path) -> SessionRecord:
                         if rec.title is None:
                             rec.title = _clip(text)
                         rec.last_prompt = _clip(text)
+                elif isinstance(content, str):
+                    if rec.scripted_prompt is None and origin.get("kind") != "peer" and not obj.get("isMeta"):
+                        text = _strip_wrapper_tags(content)
+                        if text:
+                            rec.scripted_prompt = _clip(text)
                 elif isinstance(content, list):
                     for item in content:
                         if not (isinstance(item, dict) and item.get("type") == "tool_result"):
@@ -269,31 +327,63 @@ def parse_session_file(path: Path) -> SessionRecord:
                     if item.get("name") in _EDIT_TOOLS:
                         fp = (item.get("input") or {}).get("file_path") or (item.get("input") or {}).get("notebook_path")
                         if isinstance(fp, str):
-                            wt = worktree_of(_resolve(fp, rec.cwd))
-                            if wt:
-                                note_edit(wt)
+                            work.edit(fp, rec.cwd)
                         continue
                     text = _tool_input_text(item)
                     if "gh issue create" in text and item.get("id"):
                         pending_issue_calls.add(item["id"])
-                    for m in _WT_RE.finditer(text):
-                        wt = worktree_of(m.group(0))
-                        if wt:
-                            evidence[wt[0]] += 1
-                            roots.setdefault(wt[0], wt[2])
+                    work.mention(text)
     rec.prs = sorted(prs)
     rec.issues_filed = sorted(issues)
-    rec.files = [f for f in files if f]
-    rec.specs = [f for f in files if f.startswith("docs/superpowers/specs/")]
-    rec.workstream_evidence = dict(evidence.most_common(8))
-    rec.edit_evidence = dict(edits.most_common(8))
-    rec.workstream = pick_workstream(evidence, rec.cwd, edits=edits)
-    rec.worktree_roots = {k: roots[k] for k in rec.workstream_evidence if k in roots}
-    if rec.cwd and rec.workstream not in rec.worktree_roots:
-        wt = worktree_of(rec.cwd)
-        if wt and wt[0] == rec.workstream:
-            rec.worktree_roots[rec.workstream] = wt[2]
+    work.finish(rec)
     return rec
+
+
+def apply_titles(sessions: list[SessionRecord], *, claude_root: Path | None = None,
+                 cursor_names: dict[str, str] | None = None, cursor_cli_ids: set[str] | None = None,
+                 rename_lookup=None) -> None:
+    """Give every session one display title, in this order:
+
+    Claude: its /rename (custom-title record, else custom-title.json through
+    session_brief.load_rename), then Claude Code's own generated title (ai-title),
+    then the first prompt. Cursor: the chat name cursor-agent saved (skipping the
+    default "New Agent"), then the first prompt. Last resort: the short id."""
+    cursor_names = cursor_names or {}
+    if rename_lookup is None and claude_root is not None:
+        from orion.dev_universe.session_brief import load_rename
+
+        def rename_lookup(sid: str, cwd: str | None) -> str | None:
+            try:
+                return load_rename(sid, claude_projects_root=claude_root, cwd=cwd)
+            except Exception:  # noqa: BLE001 - a broken rename file must not drop the session
+                return None
+    for s in sessions:
+        options: list[tuple[str, str | None]]
+        if s.source == "cursor":
+            s.cli_resumable = s.id in (cursor_cli_ids or set())
+            options = [("cursor_name", cursor_names.get(s.id)), ("first_prompt", s.title)]
+        else:
+            s.headless = is_headless(s.entrypoint, s.scripted_prompt, s.title)
+            rename = s.custom_title or (rename_lookup(s.id, s.cwd) if rename_lookup else None)
+            options = [("rename", rename), ("claude_title", s.ai_title), ("first_prompt", s.title),
+                       ("headless_prompt", f"headless: {s.scripted_prompt}" if s.headless and s.scripted_prompt else None)]
+        for src, value in options:
+            if value and value.strip():
+                s.display_title, s.title_source = _clip(value, TITLE_CHARS), src
+                break
+        else:
+            s.display_title, s.title_source = f"session {s.id[:8]}", "id"
+
+
+def is_headless(entrypoint: str | None, scripted_prompt: str | None, typed_prompt: str | None,
+                source: str = "claude") -> bool:
+    """A scripted run (claude -p), such as Orion's PR keep-up. One predicate for the
+    "headless:" title and for the sessions table's flag, badge, prompt clipping and Resume
+    refusal, so the two can never disagree. Either signal is enough: Claude Code's
+    entrypoint "sdk-cli", or a session whose only prompt is a scripted one (no typed prompt)."""
+    if source == "cursor":
+        return False
+    return entrypoint == "sdk-cli" or bool(scripted_prompt and not typed_prompt)
 
 
 def _top(counts: dict[str, int]) -> str | None:
@@ -342,6 +432,12 @@ def load_cache(path: Path) -> dict[str, Any]:
     return {"parser_version": PARSER_VERSION, "files": {}}
 
 
+def _parser_for(path: Path):
+    from orion.dev_universe import cursor_sessions
+
+    return cursor_sessions.parse_cursor_file if cursor_sessions.is_cursor_transcript(path) else parse_session_file
+
+
 def parse_all(files: Iterable[Path], cache: dict[str, Any]) -> tuple[list[SessionRecord], dict[str, int]]:
     stats = {"files": 0, "parsed": 0, "from_cache": 0, "unreadable": 0, "bad_lines": 0}
     out: list[SessionRecord] = []
@@ -361,7 +457,7 @@ def parse_all(files: Iterable[Path], cache: dict[str, Any]) -> tuple[list[Sessio
             stats["from_cache"] += 1
         else:
             try:
-                rec = parse_session_file(f)
+                rec = _parser_for(f)(f)
             except OSError:
                 stats["unreadable"] += 1
                 continue
@@ -399,7 +495,7 @@ def fetch_github() -> dict[str, Any]:
     return out
 
 
-def worktree_branch(root: str) -> str | None:
+def _worktree_branch_uncached(root: str) -> str | None:
     """Current branch of the worktree at root, or None when it is gone or unreadable."""
     path = Path(root)
     if not path.is_dir():
@@ -412,6 +508,21 @@ def worktree_branch(root: str) -> str | None:
     if proc.returncode != 0:
         return None
     return proc.stdout.strip() or None
+
+
+_BRANCH_CACHE: dict[str, tuple[float, str | None]] = {}
+BRANCH_CACHE_SECONDS = 60.0
+
+
+def worktree_branch(root: str) -> str | None:
+    """Current branch of the worktree at root, cached for a minute. A rebuild poked by a
+    new session runs one git call per worktree otherwise (about 2.5 s on athena)."""
+    hit = _BRANCH_CACHE.get(root)
+    if hit and time.time() - hit[0] < BRANCH_CACHE_SECONDS:
+        return hit[1]
+    value = _worktree_branch_uncached(root)
+    _BRANCH_CACHE[root] = (time.time(), value)
+    return value
 
 
 def overlaps(sessions: list[SessionRecord], galaxy_of: dict[str, str], min_shared: int = 1) -> list[dict[str, Any]]:
@@ -539,10 +650,13 @@ def lineage_galaxies(sessions: list[SessionRecord]) -> list[dict[str, Any]]:
         anchor = min(roots_of.get(key) or {m.id for m in members})
         members.sort(key=lambda s: s.first_at or "")
         newest = max(members, key=lambda s: s.last_at or "")
-        label = newest.workstream if newest.workstream != "main" else (newest.title or f"new session {newest.id[:8]}")
+        named = newest.display_title if newest.title_source not in (None, "id") else None
+        label = newest.workstream if newest.workstream != "main" else (
+            named or newest.title or f"new session {newest.id[:8]}")
         out.append({
             "id": f"galaxy:{anchor}",
             "label": _clip(label, 60),
+            "source": newest.source,
             "workstream": newest.workstream,
             "sessions": [m.id for m in members],
             "last_at": newest.last_at,
@@ -562,6 +676,14 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
             _branches[root] = branch_of(root)
         return _branches[root]
 
+    # A headless run (a PR keep-up run, say) opens with the same boilerplate every time; the
+    # PR it worked on says more. Needs GitHub titles, so it happens here, not in apply_titles.
+    for s in sessions:
+        if s.title_source == "headless_prompt" and s.prs:
+            n = s.prs[0]
+            pr_title = (gh["prs"].get(n) or {}).get("title")
+            s.display_title = _clip(f"headless: PR #{n} {pr_title or ''}".strip(), TITLE_CHARS)
+            s.title_source = "headless_pr"
     galaxies = lineage_galaxies(sessions)
     galaxy_of = {sid: g["id"] for g in galaxies for sid in g["sessions"]}
 
@@ -643,17 +765,52 @@ def live_placeholder(live: dict[str, Any], now: datetime) -> SessionRecord:
     rec = SessionRecord(id=live["session_id"], transcript_path="", cwd=live.get("cwd"),
                         first_at=first, last_at=now.isoformat(), transcript_missing=True)
     rec.workstream = pick_workstream({}, rec.cwd)
+    rec.display_title, rec.title_source = (live.get("name") or f"new session {rec.id[:8]}"), "live_name" if live.get("name") else "id"
     return rec
+
+
+def cached_github(state_dir: Path, max_age: float, fetch=None) -> dict[str, Any]:
+    """GitHub titles and states, reused from state_dir/github.json while younger than
+    max_age seconds. A rebuild poked by a new session must not wait on three gh calls.
+    Only a successful fetch is reused; a failure is fetched again next time."""
+    fetch = fetch or fetch_github
+    path = state_dir / "github.json"
+    if max_age > 0:
+        try:
+            if time.time() - path.stat().st_mtime < max_age:
+                data = json.loads(path.read_text())
+                if data.get("status") == "ok":
+                    data["prs"] = {int(k): v for k, v in (data.get("prs") or {}).items()}
+                    data["issues"] = {int(k): v for k, v in (data.get("issues") or {}).items()}
+                    return data
+        except (OSError, ValueError, AttributeError):
+            pass
+    gh = fetch()
+    if gh.get("status") == "ok":
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(gh))
+        tmp.replace(path)
+    return gh
 
 
 def run(*, root: Path = DEFAULT_PROJECTS_ROOT, project_glob: str = DEFAULT_PROJECT_GLOB,
         state_dir: Path = DEFAULT_STATE_DIR, window_days: float = 14.0, github: bool = True,
-        live: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+        live: dict[str, dict[str, Any]] | None = None, cursor_root: Path | None = DEFAULT_CURSOR_ROOT,
+        cursor_chats: Path | None = DEFAULT_CURSOR_CHATS, github_max_age: float = 0.0) -> dict[str, Any]:
+    from orion.dev_universe import cursor_sessions
+
     state_dir.mkdir(parents=True, exist_ok=True)
     cache_path = state_dir / "parse-cache.json"
     cache = load_cache(cache_path)
     since = time.time() - window_days * 86400
-    sessions, stats = parse_all(iter_session_files(root, project_glob, since), cache)
+    files = list(iter_session_files(root, project_glob, since))
+    if cursor_root is not None:
+        files += list(cursor_sessions.iter_cursor_files(cursor_root, project_glob, since))
+    sessions, stats = parse_all(files, cache)
+    stats["cursor_files"] = sum(1 for f in files if cursor_sessions.is_cursor_transcript(f))
+    chats = cursor_sessions.load_cursor_chats(cursor_chats) if cursor_chats is not None else {}
+    apply_titles(sessions, claude_root=root, cursor_names={k: v for k, v in chats.items() if v},
+                 cursor_cli_ids=set(chats))
     # Sessions with no typed prompt and no work are harness noise (e.g. a hook-only run),
     # unless they are running right now.
     live = _live_now() if live is None else live
@@ -664,7 +821,8 @@ def run(*, root: Path = DEFAULT_PROJECTS_ROOT, project_glob: str = DEFAULT_PROJE
     tmp = cache_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cache))
     tmp.replace(cache_path)
-    gh = fetch_github() if github else {"status": "skipped", "error": None, "prs": {}, "issues": {}}
+    gh = (cached_github(state_dir, github_max_age) if github
+          else {"status": "skipped", "error": None, "prs": {}, "issues": {}})
     snap = build_snapshot(sessions, gh, stats=stats, window_days=window_days)
     out = state_dir / "snapshot.json"
     tmp = out.with_suffix(".tmp")

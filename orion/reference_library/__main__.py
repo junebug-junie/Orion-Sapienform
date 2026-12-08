@@ -1,8 +1,9 @@
-"""Load the shelf from ``REFERENCE_LIBRARY_ROOT``.
+"""Load the shelf from ``REFERENCE_LIBRARY_ROOT`` and store a Postgres copy.
 
-Search itself reads that directory. This command checks the root and prints
-how many documents and passages it holds, so Juniper can see the shelf before
-a dig uses it. It does not write memory.
+Search itself reads that directory. This command checks the root, prints how
+many documents and passages it holds, and replaces changed rows in the shelf
+copy. It does not write memory. A missing database prints ``copy not stored``.
+The printed count is still the directory.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import sys
 from pathlib import Path
 
 from orion.reference_library.shelf import ShelfError, forbidden_roots, library_gate, load_shelf
+from orion.reference_library.store import copy_shelf, live_connect
 
 
 def _repo_root() -> Path:
@@ -36,7 +38,17 @@ def main(argv: list[str] | None = None) -> int:
     except ShelfError as exc:
         print(f"library: {exc}", file=sys.stderr)
         return 1
-    print(f"library: {len(documents)} document(s), {len(passages)} passage(s), root {root.resolve()}")
+    status = copy_shelf(
+        documents,
+        passages,
+        dsn=os.environ.get("REFERENCE_LIBRARY_DSN"),
+        connect=live_connect,
+    )
+    copy = "copy stored" if status == "stored" else "copy not stored"
+    print(
+        f"library: {len(documents)} document(s), {len(passages)} passage(s), "
+        f"{copy}, root {root.resolve()}"
+    )
     return 0
 
 

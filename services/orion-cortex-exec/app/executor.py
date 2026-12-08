@@ -114,8 +114,16 @@ from .chat_stance import (
     strip_self_definition_lines,
 )
 from .admission_cue import admission_cue_for_settings
+from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
 from orion.situational.context import build_situation_for_ctx
 from .world_context import fetch_latest_world_context_capsule
+
+_EMERGENCE_TAGS = frozenset({EMERGENCE_PRIORITY, EMERGENCE_HAZARD})
+
+
+def _prior_stance_tags(values: list[str]) -> list[str]:
+    """First four priority/hazard tags carried to the next turn, minus Epic 3's per-turn tags."""
+    return [v for v in values if v not in _EMERGENCE_TAGS][:4]
 from .world_context_capsule_cache import get_world_context_capsule_cache
 from .llm_lane import resolve_llm_lane_for_step
 
@@ -2773,6 +2781,10 @@ async def run_recall_step(
                     for hoist_key in ("compare_summary", "anchor_plan_summary", "selected_evidence_cards"):
                         if recall_dbg.get(hoist_key) is not None:
                             debug[hoist_key] = recall_dbg.get(hoist_key)
+                    # Epic 4: continuity thread authorship + self-echo bound, stamped by recall.
+                    pcr_dbg = recall_dbg.get("pcr")
+                    if isinstance(pcr_dbg, dict) and isinstance(pcr_dbg.get("continuity_authorship"), dict):
+                        debug["continuity_authorship"] = pcr_dbg["continuity_authorship"]
         from orion.cognition.recall_query import recall_ctx_merge_from_reply, recall_profile_prompt_flags
 
         memory_digest = bundle.rendered if hasattr(bundle, "rendered") else ""
@@ -4745,11 +4757,12 @@ async def call_step_services(
                     if semantic_fallback:
                         logs.append("warn <- chat stance brief semantic guard enriched/replaced brief")
                     logger.info(
-                        "chat_stance_brief_quality_guard frame=%s identity_facets=%s relationship_facets=%s semantic_fallback=%s",
+                        "chat_stance_brief_quality_guard frame=%s identity_facets=%s relationship_facets=%s semantic_fallback=%s invites_emergence=%s",
                         parsed_brief.conversation_frame,
                         len(parsed_brief.active_identity_facets),
                         len(parsed_brief.active_relationship_facets),
                         semantic_fallback,
+                        parsed_brief.invites_emergence,
                     )
                     ctx["chat_stance_brief"] = parsed_brief.model_dump(mode="json")
                     # synthesized_brief is the classifier dump from before
@@ -4766,8 +4779,10 @@ async def call_step_services(
                         _prior_stance_cache_set(_session_id, {
                             "interaction_regime": parsed_brief.interaction_regime,
                             "task_mode": parsed_brief.task_mode,
-                            "response_priorities": list(parsed_brief.response_priorities[:4]),
-                            "response_hazards": list(parsed_brief.response_hazards[:4]),
+                            # Epic 3 tags are this turn's contract, not a carry-over:
+                            # kept out so they do not crowd the next turn's priorities.
+                            "response_priorities": _prior_stance_tags(parsed_brief.response_priorities),
+                            "response_hazards": _prior_stance_tags(parsed_brief.response_hazards),
                         })
                     _md = ctx.get("metadata") if isinstance(ctx.get("metadata"), dict) else {}
                     _repair_contract = None

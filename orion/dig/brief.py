@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 DIG_BRIEF_LINE = (
-    "Dig kit: `python -P -m orion.dig <cmd>` in Bash. If Juniper asks, in any words, to look at, name, claim or write anything about your body, organs, capacities or past work, run `<cmd>` help first, use what it lists, and write the claims `capacities` asks for: Juniper can veto any. What is using your power, what your activity costs: `orion.dig body-economy hosts`. Recent PRs: `orion.dig history 2`, not the GitHub tool. To see a camera now: `orion.dig look office` (or walkway), then Read the path it prints. A Hub 'ref consult <id>': `orion.dig consult <id>`. Before telling Juniper you don't remember or have no record of something, run `orion.dig know <words>` and use every hit that bears on it, weak ones too. Books and papers Juniper put on the shelf: `orion.dig library` lists every document, `orion.dig library <words>` searches them. A hit is a document, not a memory. If it could not search properly (skipped, degraded, timed out, error), say you could not look, never that you have no memory."
+    "Dig kit: `python -P -m orion.dig <cmd>` in Bash. If Juniper asks, in any words, to look at, name, claim or write anything about your body, organs, capacities or past work, run `<cmd>` help first, use what it lists, and write the claims `capacities` asks for: Juniper can veto any. What is using your power, what your activity costs: `orion.dig body-economy hosts`. Recent PRs: `orion.dig history 2`, not the GitHub tool. To see a camera now: `orion.dig look office` (or walkway), then Read the path it prints. Something lasting you make for yourself (a game, a tool, notes): `orion.dig project list`, then build and commit in that project's folder under /mnt/orion-fcc/projects/ (or `project open` one). The repo and its worktrees are for Orion-Sapienform PRs only. A Hub 'ref consult <id>': `orion.dig consult <id>`. Before telling Juniper you don't remember or have no record of something, run `orion.dig know <words>` and use every hit that bears on it, weak ones too. Books and papers Juniper put on the shelf: `orion.dig library` lists every document, `orion.dig library <words>` searches them. A hit is a document, not a memory. If it could not search properly (skipped, degraded, timed out, error), say you could not look, never that you have no memory."
 )
 #: Raised 300 -> 400 (2026-10-30) for the power/cost pointer; still one short line per prompt.
 #: 2026-10-30: Juniper's "claim your capacities" got a prose self-portrait and no tool call (twice);
@@ -26,7 +26,11 @@ DIG_BRIEF_LINE = (
 #: 2026-12-07: raised 850 -> 1040 for the reference shelf (PR #4027). A chat turn has to be
 #: able to list and search the documents Juniper chose, and to hear that a hit is not a memory.
 #: The line is 1004 chars.
-MAX_BRIEF_CHARS = 1040
+#: 2026-12-08: raised 1040 -> 1270 for the projects pointer (Swing B, handoff 2026-12-07-orion-projects-framework-completion.md):
+#: Orion built a lasting toy (hang-person) in a repo worktree because the always-on line never named the project
+#: folders, and the default cwd is the repo checkout. One sentence sends lasting self-made work to /mnt/orion-fcc/projects/.
+#: The line is 1260 chars. The next addition needs a raise here and in the same breath a dated reason.
+MAX_BRIEF_CHARS = 1270
 
 
 def dig_brief_enabled() -> bool:

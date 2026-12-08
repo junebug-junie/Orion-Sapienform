@@ -5,11 +5,16 @@
   // Orion takes a plumbing question to Claude before Juniper. Each turn arrives
   // live on the chat socket as kind "consult_turn"; the brief as
   // "consult_brief", with Yes / No / No-because buttons that POST to
-  // /api/consults/{id}/decision. Hub chat keeps no history across a reload, so
-  // on page load GET /api/consults?recent_hours=48 brings back: every brief
-  // still waiting for her answer (in full, with its buttons), and every other
-  // consult touched in the last 48 h as ONE collapsed line with its status,
-  // failures included. A click opens its status and turns.
+  // /api/consults/{id}/decision. Live turns of one consult fold into a single
+  // line (who spoke last, how many turns, the first sentence). A click on that
+  // line opens the chain and a second click folds it. Clicks in the open text,
+  // double-clicks and drags select text and never fold it.
+  // A brief waiting for her answer stays open. Hub chat keeps no history
+  // across a reload, so on page load GET /api/consults?recent_hours=48 brings
+  // back: every brief still waiting for her answer (in full, with its
+  // buttons), and every other consult touched in the last 48 h as ONE
+  // collapsed line with its status, failures included. A click opens its
+  // status and turns.
   //
   // Not in Orion's context: consult rows carry no turnId and no
   // data-message-body, so the memory bridge and Ask Claude skip them, and
@@ -40,10 +45,54 @@
 
   function body(doc, text) {
     const el = doc.createElement("div");
-    el.className = "text-sm text-white";
+    el.className = "text-sm text-white select-text";
     el.style.whiteSpace = "pre-wrap";
     el.textContent = String(text || "");
     return el;
+  }
+
+  function speakerColour(speaker) {
+    if (speaker === "Claude") return "text-amber-300";
+    if (speaker === "Orion") return "text-green-300";
+    return "text-slate-400";
+  }
+
+  function firstSentence(text) {
+    const flat = String(text || "").replace(/\s+/g, " ").trim();
+    if (!flat) return "";
+    const end = flat.search(/[.!?](\s|$)/);
+    const sentence = end === -1 ? flat : flat.slice(0, end + 1);
+    return sentence.length > 140 ? sentence.slice(0, 139) + "…" : sentence;
+  }
+
+  // A selection touches the chain if either end of it is inside, or it spans
+  // the chain. A drag that starts outside and ends inside still counts.
+  function selectionInside(el) {
+    let sel = null;
+    try { sel = global.getSelection && global.getSelection(); } catch (_e) { sel = null; }
+    if (!sel || sel.isCollapsed) return false;
+    const has = typeof el.contains === "function";
+    if (has && sel.anchorNode && el.contains(sel.anchorNode)) return true;
+    if (has && sel.focusNode && el.contains(sel.focusNode)) return true;
+    try { return typeof sel.containsNode === "function" && sel.containsNode(el, true); } catch (_e) { return false; }
+  }
+
+  function childWith(parent, key) {
+    const kids = parent.children || [];
+    for (let i = 0; i < kids.length; i++) {
+      if (kids[i].dataset && kids[i].dataset[key]) return kids[i];
+    }
+    return null;
+  }
+
+  function findChain(container, consultId) {
+    if (!consultId) return null;
+    const kids = container.children || [];
+    for (let i = 0; i < kids.length; i++) {
+      const n = kids[i];
+      if (n.dataset && n.dataset.role === "consult-chain" && n.dataset.consultId === consultId) return n;
+    }
+    return null;
   }
 
   function refText(consultId) {
@@ -62,22 +111,125 @@
     if (container) container.scrollTop = container.scrollHeight;
   }
 
-  function renderTurn(frame, doc) {
+  function renderTurn(frame, doc, fetchFn) {
     doc = doc || global.document;
     const container = conversation(doc);
     if (!container) return null;
     const speaker = String(frame.speaker || "");
-    const div = doc.createElement("div");
-    div.className = "mb-3 pl-3 border-l-2 border-slate-600";
-    div.dataset.role = "consult";
-    div.dataset.consultId = String(frame.consult_id || "");
-    div.dataset.sender = speaker;
-    const colour = speaker === "Claude" ? "text-amber-300" : (speaker === "Orion" ? "text-green-300" : "text-slate-400");
-    div.appendChild(label(doc, "Consult · " + speaker, colour));
-    div.appendChild(body(doc, frame.llm_response));
-    container.appendChild(div);
+    const consultId = String(frame.consult_id || "");
+    // The consult loop always sends an id (scripts/consult_loop.py _push_turn). A frame
+    // without one cannot be folded or named, so it is dropped.
+    if (!consultId) return null;
+    const text = String(frame.llm_response || "");
+    // A consult shown as a summary line at page load whose turns arrive live: the live chain
+    // replaces it, and a later page-load pass must not paint the summary again.
+    shownSummaries.add(consultId);
+    container.children && Array.prototype.slice.call(container.children).forEach(function (n) {
+      if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) n.remove();
+    });
+    let chain = findChain(container, consultId);
+    const isNew = !chain;
+    if (!chain) {
+      chain = doc.createElement("div");
+      chain.className = "mb-3 pl-3 border-l-2 border-slate-600 cursor-pointer";
+      chain.title = "Click the top line to open or fold. Drag to copy.";
+      chain.dataset.role = "consult-chain";
+      chain.dataset.consultId = consultId;
+      const preview = doc.createElement("div");
+      preview.className = "text-xs font-semibold";
+      preview.dataset.consultPreview = consultId;
+      const detail = doc.createElement("div");
+      detail.dataset.consultDetail = consultId;
+      detail.style.display = "none";
+      chain.appendChild(preview);
+      chain.appendChild(detail);
+      // A click on the top line opens or folds. A click inside the open text
+      // never folds: that text is for reading and copying, and a double-click
+      // there must select a word, not fold the text out from under it. The
+      // 2nd and 3rd click of a double- or triple-click (event.detail, counted
+      // by the browser with the OS double-click time) never fold either, and
+      // neither does a click that ends a text selection in the chain.
+      chain.addEventListener("click", function (e) {
+        if (e && e.detail > 1) return;
+        if (e && e.target && typeof detail.contains === "function" && detail.contains(e.target)) return;
+        if (selectionInside(chain)) return;
+        detail.style.display = detail.style.display === "none" ? "" : "none";
+      });
+    }
+    // Each new turn moves the chain to the bottom of the thread, where the chat scrolls,
+    // so a consult that advances is seen advancing.
+    container.appendChild(chain);
+    const detail = childWith(chain, "consultDetail");
+    const turnNo = Number(frame.turn_no) || 0;
+    if (!(turnNo && hasTurn(detail, turnNo))) placeTurn(detail, turnRow(doc, consultId, speaker, text, turnNo));
+    refreshPreview(chain);
+    // A chain that starts past turn 1 (the page loaded mid-consult) fetches the turns before it,
+    // so replacing the page-load summary line never hides the consult's earlier turns.
+    if (isNew && turnNo > 1) chain.backfill = backfill(chain, consultId, doc, fetchFn || (global.fetch && global.fetch.bind(global)));
     scroll(container);
-    return div;
+    return chain;
+  }
+
+  function turnRow(doc, consultId, speaker, text, turnNo) {
+    const turn = doc.createElement("div");
+    turn.className = "mt-2";
+    turn.dataset.role = "consult";
+    turn.dataset.consultId = consultId;
+    turn.dataset.sender = speaker;
+    if (turnNo) turn.dataset.turnNo = String(turnNo);
+    turn.appendChild(label(doc, "Consult · " + speaker, speakerColour(speaker)));
+    turn.appendChild(body(doc, text));
+    return turn;
+  }
+
+  function hasTurn(detail, turnNo) {
+    return Array.prototype.some.call(detail.children || [], function (n) {
+      return n.dataset && Number(n.dataset.turnNo) === turnNo;
+    });
+  }
+
+  // Rows stay in turn order. A row with no turn number goes last.
+  function placeTurn(detail, row) {
+    const no = Number(row.dataset.turnNo) || 0;
+    const kids = Array.prototype.slice.call(detail.children || []);
+    const after = no ? kids.find(function (n) { return n.dataset && Number(n.dataset.turnNo) > no; }) : null;
+    if (after) detail.insertBefore(row, after);
+    else detail.appendChild(row);
+  }
+
+  // The line shows the latest turn: its speaker, the turn count, its first sentence.
+  function refreshPreview(chain) {
+    const detail = childWith(chain, "consultDetail");
+    const preview = childWith(chain, "consultPreview");
+    const rows = Array.prototype.filter.call(detail.children || [], function (n) { return n.dataset && n.dataset.role === "consult"; });
+    const last = rows[rows.length - 1];
+    if (!last) return;
+    const speaker = String(last.dataset.sender || "");
+    const lastBody = last.children && last.children[1];
+    const text = lastBody ? lastBody.textContent : "";
+    preview.className = "text-xs font-semibold " + speakerColour(speaker);
+    preview.textContent = "Consult · " + speaker + (rows.length > 1 ? " · " + rows.length : "") + " · " + firstSentence(text);
+    chain.dataset.sender = speaker;
+  }
+
+  async function backfill(chain, consultId, doc, fetchFn) {
+    if (!fetchFn) return 0;
+    try {
+      const resp = await fetchFn("/api/consults/" + encodeURIComponent(consultId));
+      const data = resp.ok ? await resp.json() : null;
+      const detail = childWith(chain, "consultDetail");
+      let added = 0;
+      (data && data.turns || []).forEach(function (t) {
+        const no = Number(t.turn_no) || 0;
+        if (!no || hasTurn(detail, no)) return;
+        placeTurn(detail, turnRow(doc, consultId, String(t.speaker || ""), t.text || t.error || "", no));
+        added++;
+      });
+      refreshPreview(chain);
+      return added;
+    } catch (_e) {
+      return 0;
+    }
   }
 
   async function postDecision(fetchFn, consultId, decision, reason) {

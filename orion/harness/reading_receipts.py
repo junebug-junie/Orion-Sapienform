@@ -16,7 +16,8 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from orion.dig.invocation import command_position, dig_invocation, shell_tokens
+from orion.cognition.cortex_payload_extract import looks_like_error_text
+from orion.dig.invocation import command_position, dig_invocations, shell_tokens
 from orion.schemas.reading import (
     DurableReadingReceiptV1,
     ReadingRecommendationOutcomeV1,
@@ -44,9 +45,12 @@ _CONTEXT_FETCH_TOOL = mcp_tool(CONTEXT_MODE_PLUGIN, "ctx_fetch_and_index")
 _INTROSPECT_TOOL_PREFIX = f"mcp__{ORION_INTROSPECT}__"
 # Patch A's self-model door: the harness brief names this env var for psql.
 _SELF_MODEL_PG_DSN_TOKEN = "ORION_CURIOSITY_PG_DSN"
-# Epic 0b emission gate (Orion r2 on PR #4453). Default off so governor cannot
-# emit dig/self_model rows before prediction's outside_web_fetch.v1 settle is
-# live. Flip on deliberately after prediction deploys (same wave is fine).
+# Epic 0b emission gate (Orion r2 on PR #4453). It defaulted off until
+# prediction's outside_web_fetch.v1 settle was live. That settle is live, and
+# the protection for fetches_outside bets now lives in the consumer:
+# orion.schemas.reading.is_outside_source_fetch keeps only kind=web_fetch rows
+# (prediction turn_self_bets.py). So the default is on (PR #4665); "false"
+# still turns internal rows off.
 INTERNAL_SOURCE_FETCHES_ENV = "HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED"
 # Introspect tools that count as self_model. reading_results is world-facing
 # (outside reading corpus) and must not inflate a self_model census.
@@ -61,7 +65,7 @@ SELF_MODEL_INTROSPECT_TOOLS = _SELF_MODEL_INTROSPECT_TOOLS
 def internal_source_fetches_enabled(environ: Optional[dict] = None) -> bool:
     """Whether dig/self_model rows are recorded into source_fetches."""
     env = environ if environ is not None else os.environ
-    return str(env.get(INTERNAL_SOURCE_FETCHES_ENV, "false")).strip().lower() in (
+    return str(env.get(INTERNAL_SOURCE_FETCHES_ENV, "true")).strip().lower() in (
         "1", "true", "yes", "on",
     )
 _FETCH_TOOLS = {
@@ -94,6 +98,10 @@ class _PendingCall:
     url: str
     tool_name: str = ""
     fetch_kind: SourceFetchKind = "web_fetch"
+    # internal_read only: every (kind, query identity) this tool_use ran. For
+    # internal_read, url/fetch_kind above only mirror invocations[0]; rows are
+    # built from this list.
+    invocations: list[tuple[SourceFetchKind, str]] = field(default_factory=list)
 
 
 def _content_blocks(step: dict[str, Any]) -> list[dict[str, Any]]:
@@ -204,30 +212,57 @@ def _argv_end(tokens: list[str], start: int) -> int:
     return end
 
 
-def _self_model_bash_query(command: Any) -> str | None:
-    """Bash that opens the Patch A self-model Postgres door (not dig).
+def _self_model_bash_queries(command: Any) -> list[tuple[int, str]]:
+    """Every Bash command that opens the Patch A self-model Postgres door.
 
-    Requires a ``psql`` in command position whose *own argv* carries the
+    Returns (token index, scrubbed query identity) in line order. Requires a
+    ``psql`` in command position whose *own argv* carries the
     ``ORION_CURIOSITY_PG_DSN`` token (Orion r2): ``psql -c "SELECT 1"; echo
-    "$ORION_CURIOSITY_PG_DSN"`` must not mint a receipt. Dig invocations that
-    also mention the DSN stay dig (``dig_invocation`` wins upstream). One Bash
-    tool_use yields at most one self_model row (first matching psql).
+    "$ORION_CURIOSITY_PG_DSN"`` must not mint a receipt. One ``psql`` process
+    is one entry, even with several ``-c`` queries (one door opening).
 
     Lexing is ``orion.dig.invocation.shell_tokens`` / ``command_position`` —
-    same helpers as dig (Orion r3).
+    same helpers as dig (Orion r3), so token indexes line up with
+    ``dig_invocations``.
     """
     if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
-        return None
+        return []
     tokens = shell_tokens(command)
     if tokens is None:
-        return None
+        return []
+    out: list[tuple[int, str]] = []
     for i, tok in enumerate(tokens):
         if not command_position(tokens, i) or not _PSQL_RE.fullmatch(tok):
             continue
         argv = tokens[i:_argv_end(tokens, i)]
         if any(_SELF_MODEL_PG_DSN_TOKEN in part for part in argv):
-            return _scrub_query_identity(shlex.join(argv))
-    return None
+            out.append((i, _scrub_query_identity(shlex.join(argv))))
+    return out
+
+
+def _self_model_bash_query(command: Any) -> str | None:
+    """First self-model ``psql`` on the line (see ``_self_model_bash_queries``)."""
+    found = _self_model_bash_queries(command)
+    return found[0][1] if found else None
+
+
+def internal_bash_reads(command: Any) -> list[tuple[SourceFetchKind, str]]:
+    """Every dig and self-model invocation one Bash command runs, in line order.
+
+    Issue #4506: one entry per invocation, not one per Bash tool_use. A line
+    with two digs, or a dig and a self-model ``psql``, yields two entries. Each
+    command word is classified on its own, so a dig is never hidden by a psql
+    on the same line, nor the reverse. A loop body counts once (the line is
+    read, not run). A dig inside ``bash -c`` counts; a psql inside one does not
+    (unchanged from Epic 0b).
+    """
+    found: list[tuple[int, int, SourceFetchKind, str]] = []
+    for order, (pos, invocation) in enumerate(dig_invocations(command)):
+        found.append((pos, order, "dig", _scrub_query_identity(invocation)))
+    for pos, identity in _self_model_bash_queries(command):
+        found.append((pos, 0, "self_model", identity))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [(kind, identity) for _, _, kind, identity in found]
 
 
 def self_model_bash_query(command: Any) -> str | None:
@@ -597,7 +632,7 @@ class ReadingReceiptTracker:
     ) -> None:
         self.binding = binding
         self.retain_text = retain_text
-        # None → env gate (default off). Tests pass True explicitly.
+        # None → env gate (default on). Tests pass True explicitly.
         self.record_internal_reads = (
             internal_source_fetches_enabled()
             if record_internal_reads is None
@@ -656,46 +691,39 @@ class ReadingReceiptTracker:
             )
             return
         # Epic 0b: dig / self-model reads share source_fetches with web fetches.
-        # Gated by HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED (default off) so a
-        # governor deploy before prediction cannot poison fetches_outside grades.
-        # One Bash tool_use → at most one internal row (dig wins over self_model;
-        # dig_invocation returns the first dig on the line). That is the Epic 0b
-        # volume definition: "Bash call containing ≥1 dig", not per-invocation.
+        # Gated by HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED (default on). The
+        # kind filter in is_outside_source_fetch keeps these rows out of
+        # prediction's fetches_outside grades.
+        # Issue #4506: one internal row per invocation. A Bash tool_use with
+        # two digs, or a dig and a self-model psql, yields two rows that share
+        # tool_use_id and differ by invocation_index (and usually by url).
         if not self.record_internal_reads:
             return
         if name == "Bash":
             args = arguments if isinstance(arguments, dict) else {}
-            command = args.get("command")
-            invocation = dig_invocation(command)
-            if invocation:
+            reads = internal_bash_reads(args.get("command"))
+            if reads:
                 self._pending[tool_use_id] = _PendingCall(
                     "internal_read",
                     tool_use_id,
-                    _scrub_query_identity(invocation),
+                    reads[0][1],
                     tool_name=name,
-                    fetch_kind="dig",
-                )
-                return
-            self_model_query = _self_model_bash_query(command)
-            if self_model_query:
-                self._pending[tool_use_id] = _PendingCall(
-                    "internal_read",
-                    tool_use_id,
-                    self_model_query,
-                    tool_name=name,
-                    fetch_kind="self_model",
+                    fetch_kind=reads[0][0],
+                    invocations=reads,
                 )
                 return
         if _is_self_model_introspect(name):
             identity = _introspect_query(name, arguments)
             if identity is None:
                 return
+            query = _scrub_query_identity(identity)
             self._pending[tool_use_id] = _PendingCall(
                 "internal_read",
                 tool_use_id,
-                _scrub_query_identity(identity),
+                query,
                 tool_name=name,
                 fetch_kind="self_model",
+                invocations=[("self_model", query)],
             )
 
     def _observe_tool_result(self, block: dict[str, Any]) -> None:
@@ -732,16 +760,31 @@ class ReadingReceiptTracker:
             # whether rows were rich. Never retain content_text (result rows
             # can name people; command identity is scrubbed separately).
             # Do not put these in _successful_fetch_urls (reading source_read).
+            # One row per command site (#4506). The tool_result is one body for
+            # the whole Bash call and cannot be split by command, so internal
+            # rows carry content_chars=0 rather than bytes another command may
+            # have produced (Orion r1 on PR #4665). Not None: an older Hub
+            # validates content_chars as a required int inside HarnessRunV1.
+            # A row means "this command site ran in a Bash call that returned
+            # output without is_error", not "this command succeeded": a failed
+            # psql piped through head exits 0 and still mints its row.
             if not block.get("is_error") and body.strip():
-                self._successful_fetches.append(
-                    SourceFetchEvidenceV1(
-                        url=pending.url,
-                        tool_name=pending.tool_name,
-                        content_chars=len(body.strip()),
-                        kind=pending.fetch_kind,
-                        content_text=None,
-                    )
+                error_lines = sum(
+                    1 for line in body.splitlines() if looks_like_error_text(line)
                 )
+                for index, (fetch_kind, query) in enumerate(pending.invocations):
+                    self._successful_fetches.append(
+                        SourceFetchEvidenceV1(
+                            url=query,
+                            tool_name=pending.tool_name,
+                            content_chars=0,
+                            kind=fetch_kind,
+                            content_text=None,
+                            tool_use_id=raw_id,
+                            invocation_index=index,
+                            result_error_lines=error_lines,
+                        )
+                    )
             return
 
         recommendation = self._recommendations[pending.key]

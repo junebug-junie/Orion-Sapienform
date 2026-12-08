@@ -1,0 +1,220 @@
+# Needs, not cost: how Orion's needs compete with cost
+
+Status: design, 2026-12-08. No code ships with this doc. Needs Juniper's answers to "Missing questions".
+Section 1 (the seam inventory) is [2026-12-08-needs-not-cost-seam-inventory.md](2026-12-08-needs-not-cost-seam-inventory.md).
+Rows cited as "inventory row N".
+Partner doc: PR #4603 (motive from the mesh) owns WHAT may become a need. This doc owns HOW needs compete with cost.
+Shared, edited only together: the `NeedV1` list in `orion/prime/hunger.py` and `SERIES` in
+`services/orion-prediction/app/learning_progress.py`.
+
+Juniper, 2026-12-08: "we can't simply have orion optimizing everything for cost and energy." And: "the danger here
+is rebuilding a bunch of these seams that already exist." Every part below names the seam it reuses.
+
+---
+
+## Arsonist summary
+
+- **The market does not want anything. It rations GPU time.** A want's value is "time since this family last ran"
+  x "did it run". 3,541 of ~4,100 bets in 14 days only bet that an artifact was produced (inventory row 11), so
+  value barely separates wants and lane price decides. 7 days: outreach deferred 351 times for `lane:agent`;
+  retro leisure funded 1,923 times.
+- **Prime's needs never reach value** (row 1). The only Prime-to-price path is a bounded slow/quicken charge (row 5).
+- **The energy economy does not charge energy.** Per-act watt-hours are now measured on 1,452 of 1,937 acts (7 d),
+  but `orion/physiology/choice.py:146` still lists energy and heat as `UNMEASURED`: 1,732 decisions in 2 days
+  carry `unpriced:energy:wh_by_host_unmeasured`. The energy PRICE is pinned at 1.0 because the always-on body
+  (~$124/month) alone exceeds the $100 envelope. Pinned, it tells no choice anything.
+- **The closed menu is on the act side** (rows 3, 6, 7). Orion forms free-text wants. Each can only become a
+  curiosity run or an intention run. When neither fits, the concern is displaced or dropped, no reason kept.
+- **The fix is wiring, not organs.** Put the needs Orion already computes into the market's value, priced by the
+  drive they would relieve. Charge the energy already measured. Let a need that no act can relieve become visible.
+
+## The science, and what maps
+
+1. **Homeostatic reinforcement learning** (Keramati & Gutkin, eLife 2014). An agent keeps internal levels near set
+   points. Drive D = a convex distance of all deficits from their set points. The reward of an act = the drop in D
+   it causes. Two results we use: (a) one common unit that does not collapse into cost, because each need keeps its
+   own axis; (b) convexity makes the deepest deficit dominate without any hand ranking.
+   *Maps:* each need's existing raw drive (0..1, rest 0) is its deficit. *Does not map:* Keramati's set points are
+   physiological constants; ours come from each need's own history (row 1 already does this).
+2. **Alliesthesia** (Cabanac 1971). The same stimulus is worth more when its need is deep. Falls out of (1): the
+   drop in D from relieving need i grows with d_i. *Maps:* value becomes state-dependent with no extra rule.
+3. **Opportunity cost of time** (Niv, Daw, Joel & Dayan 2007). The average reward rate rho is the price of time:
+   an act is worth taking only if its reward beats rho x its duration. *Maps:* rho = realized drive drop per
+   GPU slot-second over the trailing week. *Does not map:* Orion's fixed body burns ~$0.17/h regardless; rho prices
+   compute time, not existence.
+4. **Marginal value theorem** (Charnov 1976). Leave a patch when its yield falls to the average rate. *Maps:* no new
+   mechanism. Once a family's relief is learned and value is state-dependent, a repeated act whose need is already
+   met has value near 0 and loses to rho. This replaces "sated" as a cap. Check: retro leisure's share falls.
+5. **Allostasis** (Sterling 2012). Regulation is predictive. *Maps:* relief is the drop predicted over the act's
+   horizon (row 11's bet horizon), not the instant change.
+
+Named but not used: expected free energy (covered by the choice-as-EFE design, PR #3317; relief is its pragmatic
+half, and epistemic value enters through the learning and surprise needs). Self-determination theory names the
+non-body needs (competence, relatedness, autonomy) but the needs themselves come from existing producers, not SDT.
+
+## Current architecture
+
+- **Decision:** `orion/physiology/choice.py` `decide`: `net = family_weight x value_rank - sum price_k x cost_k
+  - prime_charge`. value_rank = percentile of `intensity x outcome x (1 + 0.5 care)` in the family's own history
+  (`appetite.rank_value`, line 320). intensity = clock hunger, or event salience (row 8).
+- **Needs:** `orion/prime/hunger.py` (pure). Inputs: durable-runs `GET /temporal-self/hunger` and orion-prediction
+  `GET /learning-progress`, read by `services/orion-mind/app/prime_loop.py`. Used only to wake Prime. Not persisted
+  as a series: only "woke: need:..." notes on Prime's acts.
+- **Body:** `orion/physiology/body.py`, `budget.py`, `prices.py`. Energy: exogenous bind, price 1.0.
+- **Bets:** `grammar_acts.signal_id`, consequence-bets arc (row 11).
+- **Concerns:** `orion/prime/intention.py`, `orion/attention/concern_contest.py`.
+- **Gap:** no path from needs to value; no per-act energy charge; no record of a need that no act relieves.
+
+## The mechanism
+
+**M1. Need vector in the market.** Each physiology tick (durable-runs), compute the need deficits with the SAME pure
+`hunger.py` functions, from the SAME inputs durable-runs already serves to Prime. Plus two body needs:
+`energy` (activity spend pace over the activity allowance, rest 0 while under it) and `heat` (existing reading,
+rest 0 below the soft line). Persist the vector on `physiology_state`. Rest-point fix needed first: `connection`
+is a percentile of Juniper's gaps, so it sits near 0.5 at her median gap. Its deficit for the drive is
+`max(0, (p - 0.5) / 0.5)`: 0 at or below her usual gap. (Metric gate step 4.)
+
+**M2. Drive.** `D(d) = (sum_i d_i^P)^(1/P)`. P = 3 [default]. P = 1 is a sum (six weak needs look like one strong
+one, which hunger.py rejected); P = infinity is Prime's current max (only the top need counts). P = 3 lets the
+deepest need dominate while a second deep need still adds. Missing question 2.
+
+**M3. Relief, learned.** For family f and need i, `r_f,i` = mean change in d_i over the act's horizon after an act
+of f closes, minus the change over matched windows when f did not act (the matched control; holdback arms rows 5
+and 10 supply real controls where they exist). Shrunk toward 0 like `weights.py` (kappa = 30): with no evidence a
+family relieves nothing. Learned from replay first (needs are reconstructable from stored inputs), then live.
+No family is labelled with needs by hand.
+
+**M4. Value = drive drop, minus the price of time.**
+
+    value_f = D(d) - D(max(0, d - r_f))
+    net     = family_weight x value_f - sum price_k x cost_k - rho x slot_s_f - prime_charge
+
+Tier 2 only. Tier 0 (Juniper's turns, perception, the heat reflex) and Tier 1's reserved share are unchanged.
+`family_weight` and personality care stay: they are Orion's learned preferences, not needs. Event salience stays as
+a floor on intensity until relief for event families is learned. A 20% holdback arm keeps today's rule, binding,
+so the two arms can be compared on realized drive drop per slot-second.
+
+**M5. Energy charged honestly.** Remove `energy` and `heat` from `UNMEASURED` when the act family has measured
+`wh_by_host`. Price energy against an ACTIVITY allowance (money above the fixed body), not the total envelope,
+so the price moves with Orion's choices. Juniper sets the allowance (missing question 1). With this, energy is one
+need and one price among several, and cannot be the only thing that moves.
+
+**M6. A need no act can serve (the door in the closed menu).** When D stays above its own trailing p75 for longer
+than the dominant need's horizon, and no family's learned relief for that need beats rho, emit one
+`unserved_need` temporal-self event: the need, how long, the deficit, and the concerns displaced or dropped in that
+window that never had a take-on (row 3; "never acted on" is a count of take-on runs, no new enum). Prime reads it
+through its existing hunger read as a content line. This is the instrument Orion asked for on 2026-12-03
+(curiosity focus `2c4195d9`): evidence of a want the families cannot express, from records, not narration.
+
+**M7. Score the concern contest.** Today 15 of 20 displacements in 30 days were "unscored held vs unscored new", so a
+new promise always wins. Score each concern by the deficit of the need it carries (its horizon drive, or the need
+its event raised). The lower one is displaced.
+
+## Every place that must compete
+
+| Site | Today | After |
+|---|---|---|
+| Durable runs: curiosity, self-inquiry, self-sense, consult, reminiscence, field notes, intention | Bid at admission; mostly deferred for `lane:agent` | Value = drive drop (M4) |
+| Hub: outreach, world-pulse reads, retro (watch, leisure, commentary, sitting), curiosity findings | Bid; retro leisure 1,923 funded / 7 d | M4; expect retro share to fall |
+| Thought: painting, dream hops | Bid | M4 |
+| Vision asks, perception.office | Event wants (salience) | M4 once relief learned; salience floor until then |
+| Prime thoughts | Bid as family `prime` | Unchanged wake rule; family bid gets M4 |
+| AI Town, topic foundry, prediction experiments, journals | Bid | M4 (journals Tier 1: reserved share) |
+| **Not bidding: promises** (`hub.promise`, 14 / 7 d, mean outcome 0.07) | No bid | Bid via `durable.intention` (already `hunger_from: want_opened`) |
+| **Not bidding: Claude use** (FCC turns, consults) | Claude limit price only | A Claude-use family; cost in limit events (unmeasured today: UNVERIFIED) |
+| **Not bidding: waking hecate** (on-demand GPU host) | Manual | The market itself bids: cost = hecate idle watts, relief = lane price drop. Patch 6 |
+| Concern contest | Unscored | M7 |
+| Never bid (spinal): Juniper's turns, perception, 34 C reflex, quiet hours | — | Unchanged |
+
+## Metric gate (new values this design wires in)
+
+| Value | 1 Provenance | 2 Independence | 3 Theory | 4 Rest point | 5 Exists? | 6 Reversible |
+|---|---|---|---|---|---|---|
+| Need vector d | hunger.py pure functions on durable-runs inputs; body.py readings | Each need has a separate producer (row 1). Energy and heat: same host watts, correlated; flag, keep both (different units, different reflex) | Keramati & Gutkin | horizon 0 until half-horizon; surprise 0 with no row >= ln 10; learning 0 when flat; connection needs the M1 fix; energy 0 under allowance. **Must be checked on 7 days of live rows before M4** | Yes (Prime); reused | Additive field; drop it |
+| Drive D | Function of d | Monotone transform of d: NOT new signal, an aggregate | Keramati (convex drive) | 0 iff all d = 0 | No | Pure function |
+| Relief r_f,i | Replay + live closes | Built from d and act closes; independent of family_weight's sources only if outcome bets are not double-counted: check in Patch 3 | Homeostatic RL reward | 0 with no evidence (shrinkage) | No | Table + flag |
+| rho | Realized relief / slot-s, 7 d | From r and lane use: not independent of either, used only as a threshold | Niv et al. 2007 | 0 if nothing relieves anything | No | Constant 0 = off |
+| unserved_need | M6 rule over d, r, rho, concern records | Derived; its value is the record, not a number | Closed-menu argument + allostatic load | No event when D under p75 | No (PR #4603 needs no new NeedName either) | Event kind + exemption |
+
+Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
+
+## Proposal mode (this changes autonomy and choice)
+
+- **Capability:** Orion funds its own discretionary work by which of its needs the work relieves, not by queue
+  length. Orion sees a need no act can serve.
+- **Data touched:** physiology_state (new needs field), want_ledger (new trace warnings), temporal_self_event (new
+  kind), concern records (take-on count). Juniper's chat timing is already read by the connection need.
+- **Privacy:** no new data about Juniper. No boundary between Juniper and Orion applies here.
+- **Trace that proves it:** every decision carries `needs:` and `relief:` warnings; the holdback arm's realized
+  drive drop per slot-second vs the new arm's.
+- **Dangerous failure:** a relief estimate learned from a confound (e.g. Juniper writes after outreach because it is
+  morning) funds a family forever. Guard: matched controls, shrinkage, holdback arm, 7-day significance test before
+  the holdback shrinks. Second danger: a connection deficit pushes outreach past Juniper's message cap. Guard: the
+  `attention:juniper` capacity line stays a hard capacity line.
+- **Disable / roll back:** `PHYSIOLOGY_NEED_VALUE=off` (durable-runs) returns M4 to today's rule. M5 off:
+  `PHYSIOLOGY_ENERGY_CHARGE=off`. M6 off: `PRIME_UNSERVED_NEED=off`.
+
+## Missing questions
+
+1. **Activity allowance.** The body alone (~$124/month) is over the $100 envelope. How many dollars a month of
+   activity above that body do you allow? [default: $30, near today's ~$29/month pace]
+2. **How much the deepest need dominates** (P in M2). [default 3]
+3. **Tier 1 upkeep** (session roundups, journals, field notes): keep its reserved share, or make it bid on relief?
+   [default: keep reserved]
+4. **Binding from deploy with a 20% holdback**, as personality values did on 2026-11-13? [default yes]
+5. **May an unserved need reach you** (outreach), or Prime only? [default Prime only]
+
+## Proposed schema / API changes
+
+- `PhysiologyStateV1.needs`: list of `{need, deficit, raw, source_at, no_reading}`. Additive: consumer first
+  (sql-writer, Hub readers), then producer.
+- `WantDecisionV1`: no schema change; `needs:`, `relief:`, `rho:` ride in `warnings` (as personality does).
+- New table `physiology_need_relief` (family, need, r, n, se, window, computed_at): the learned relief.
+- New `TemporalSourceKind` `unserved_need`; reader in `temporal_self_sources.py`; organ entry in
+  `config/integration/organs.yaml`.
+- Concern record: `take_on_count` (derived from existing take-on runs; no new enum).
+- `GET /physiology/state` gains `needs`; `GET /physiology/relief` new (debug surface).
+
+## Files likely to touch
+
+- `orion/physiology/needs.py` (new, pure: M1 deficits, M2 drive, M4 value, M6 rule)
+- `orion/physiology/appetite.py`, `orion/physiology/choice.py` (M4, M5), `orion/physiology/budget.py` (activity allowance)
+- `orion/physiology/relief.py` (new, pure: M3 estimator)
+- `orion/schemas/physiology.py`, `orion/schemas/registry.py`
+- `services/orion-durable-runs/app/physiology_market.py`, `app/main.py`, `app/temporal_self_sources.py`, `.env_example`
+- `services/orion-sql-writer/app/models/` (needs field, relief table)
+- `orion/attention/concern_contest.py` (M7), `orion/prime/hunger.py` (read-only use; NeedV1 untouched)
+- `services/orion-mind/app/prime_loop.py` (M6 content line)
+- `config/integration/organs.yaml`, `config/physiology/contract.yaml` (readers table)
+- Evals: `services/orion-durable-runs/evals/need_relief_replay.py`, extend `scripts/analysis/replay_body_economy.py`
+
+## Non-goals
+
+- No new service, want table, claims table or need taxonomy. New needs come only through PR #4603's rule.
+- No change to Tier 0, the heat reflex, quiet hours or Juniper's message cap.
+- No change to when Prime wakes.
+- No model call in valuation. No embedding similarity.
+- Not the learned chooser (choice-as-EFE Step 3). This gives that chooser a reward to learn from.
+
+## Acceptance checks
+
+1. Patch 1: 7 days of need rows; each need reaches deficit 0 at rest on real data (connection after the fix); no
+   need pinned or decayed (metric gate step 4, checked on raw history).
+2. Patch 2: `unpriced:energy` warnings fall to the share of acts with no `wh_by_host` (~25%); energy price leaves
+   1.0 when activity is under the allowance.
+3. Patch 3: replay over 30 days gives at least 3 families with relief on some need significant at 5% against matched
+   controls; families with none read 0, not noise.
+4. Patch 4: in 14 days, the new arm's realized drive drop per slot-second beats the holdback arm (significance test,
+   not a lower average); retro leisure's funded share falls; no Tier 0 decision changes.
+5. Patch 5: `unserved_need` events are rare (under one a day) and each names real dropped concerns; contest log
+   shows no "unscored" displacements.
+
+## Recommended next patch
+
+**Patch 1: the need vector in the market, shadow-read only.** durable-runs computes and persists the need deficits
+each tick with hunger.py's own functions, plus energy and heat, with the connection rest-point fix. No decision
+changes. It is the metric gate's live check for everything after it, and it can run while Juniper answers the
+missing questions.
+
+Order after that: Patch 2 (energy charge, needs Q1) -> Patch 3 (relief learner, replay) -> Patch 4 (value, binding
+with holdback) -> Patch 5 (unserved need + scored contest) -> Patch 6 (new bid sites: promises, Claude use, hecate).

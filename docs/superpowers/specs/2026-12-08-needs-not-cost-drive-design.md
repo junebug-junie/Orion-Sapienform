@@ -102,8 +102,13 @@ need and one price among several, and cannot be the only thing that moves.
 **M6. A need no act can serve (the door in the closed menu).** When D stays above its own trailing p75 for longer
 than the dominant need's horizon, and no family's learned relief for that need beats rho, emit one
 `unserved_need` temporal-self event: the need, how long, the deficit, and the concerns displaced or dropped in that
-window that never had a take-on (row 3; "never acted on" is a count of take-on runs, no new enum). Prime reads it
-through its existing hunger read as a content line. This is the instrument Orion asked for on 2026-12-03
+window that never had a take-on (row 3; "never acted on" is a count of take-on runs, no new enum). Prime sees it
+through an existing seam, not hunger's surprise read: the market posts an event want of family `prime` (row 8;
+64 such wants in 7 days) whose `event_ref` is the `unserved_need` row and whose salience is the strict-below
+percentile of this stretch's length among past stretches (`event_wants.py`). hunger.py already turns a funded,
+unheld `prime` event want into a horizon content line, and only one in the top tenth may wake Prime. No
+hunger.py change and no invented probability. (It is not an outcome surprisal: no p was stated, so it must not
+pass `is_outcome_surprisal`. Thanks to PR #4603's author for the check.) This is the instrument Orion asked for on 2026-12-03
 (curiosity focus `2c4195d9`): evidence of a want the families cannot express, from records, not narration.
 
 **M7. Score the concern contest.** Today 15 of 20 displacements in 30 days were "unscored held vs unscored new", so a
@@ -170,7 +175,7 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
   (sql-writer, Hub readers), then producer.
 - `WantDecisionV1`: no schema change; `needs:`, `relief:`, `rho:` ride in `warnings` (as personality does).
 - New table `physiology_need_relief` (family, need, r, n, se, window, computed_at): the learned relief.
-- New `TemporalSourceKind` `unserved_need`; reader in `temporal_self_sources.py`; organ entry in
+- New `TemporalSourceKind` `unserved_need` (never an outcome surprisal; reaches Prime as a `prime` event want); reader in `temporal_self_sources.py`; organ entry in
   `config/integration/organs.yaml`.
 - Concern record: `take_on_count` (derived from existing take-on runs; no new enum).
 - `GET /physiology/state` gains `needs`; `GET /physiology/relief` new (debug surface).
@@ -184,7 +189,6 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 - `services/orion-durable-runs/app/physiology_market.py`, `app/main.py`, `app/temporal_self_sources.py`, `.env_example`
 - `services/orion-sql-writer/app/models/` (needs field, relief table)
 - `orion/attention/concern_contest.py` (M7), `orion/prime/hunger.py` (read-only use; NeedV1 untouched)
-- `services/orion-mind/app/prime_loop.py` (M6 content line)
 - `config/integration/organs.yaml`, `config/physiology/contract.yaml` (readers table)
 - Evals: `services/orion-durable-runs/evals/need_relief_replay.py`, extend `scripts/analysis/replay_body_economy.py`
 

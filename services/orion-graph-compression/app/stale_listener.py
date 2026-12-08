@@ -1,15 +1,19 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
+
+from pydantic import ValidationError
+
+from orion.core.bus.resilience import run_subscription
+from orion.schemas.graph_compression import CompressionStalenessMarkV1
 
 if TYPE_CHECKING:
     from orion.core.bus.async_service import OrionBusAsync
     from app.store import CompressionStore
 
 logger = logging.getLogger("orion.graph-compression.stale_listener")
-RECONNECT_SLEEP_S = 1.0
+LISTENER_NAME = "graph_compression_stale"
 
 # orion:rdf:enqueue subscription and its _GRAPH_TO_SCOPE mapping removed
 # 2026-07-28: orion-rdf-writer (the only other consumer of that channel) was
@@ -24,18 +28,37 @@ RECONNECT_SLEEP_S = 1.0
 # OrionBusAsync.subscribe is an async context manager. It takes channel names
 # and yields a pubsub. Passing the handler as a second argument made Redis
 # treat a function as a channel name, so the listener never attached
-# (issue #4623).
+# (issue #4623). run_subscription is the shared resubscribe loop: backoff from
+# 1 s doubling to 60 s, failure counters, and a ping watchdog for a deaf socket.
 
 
-async def _enqueue(store: "CompressionStore", envelope: Any) -> None:
+def handle_stale_message(store: "CompressionStore", codec: Any, msg: dict[str, Any]) -> bool:
+    """Decode one pubsub message, check it against the registered schema, enqueue it.
+
+    Returns True when a row was offered to the store. A mark that fails
+    CompressionStalenessMarkV1 (for example no reason or no source_service) is
+    logged and dropped: nothing is stamped on it that the sender did not send.
+    """
+    decoded = codec.decode(msg.get("data"))
+    if not decoded.ok or decoded.envelope is None:
+        logger.warning("stale_mark_rejected reason=decode_failed error=%s", decoded.error)
+        return False
     try:
-        payload = envelope.payload or {}
-        scope = payload.get("scope")
-        region_id = payload.get("region_id")
-        reason = payload.get("reason", "explicit_stale_mark")
-        store.enqueue_stale(scope=scope, region_id=region_id, reason=reason)
-    except Exception as exc:
-        logger.warning("stale_listener_explicit_handle_error reason=%s", exc)
+        mark = CompressionStalenessMarkV1.model_validate(decoded.envelope.payload or {})
+    except ValidationError as exc:
+        logger.warning(
+            "stale_mark_rejected reason=schema_invalid errors=%s",
+            [".".join(str(p) for p in e["loc"]) for e in exc.errors()],
+        )
+        return False
+    # stale_queue rows are deleted on the next worker tick, so the sender and
+    # its timestamp live in this log line, not in a column.
+    logger.info(
+        "stale_mark_received source_service=%s ts=%s scope=%s region_id=%s reason=%s",
+        mark.source_service, mark.ts, mark.scope, mark.region_id, mark.reason,
+    )
+    store.enqueue_stale(scope=mark.scope, region_id=mark.region_id, reason=mark.reason)
+    return True
 
 
 async def run_stale_listener(
@@ -44,25 +67,12 @@ async def run_stale_listener(
     store: "CompressionStore",
     channel_stale: str,
 ) -> None:
-    """
-    Subscribes to orion:graph:compression:stale — explicit staleness marks
-    from other services. A dropped socket resubscribes, the same way the
-    other bus listeners do.
-    """
-    while True:
-        try:
-            async with bus.subscribe(channel_stale) as pubsub:
-                logger.info("stale_listener_started channels=[%s]", channel_stale)
-                async for raw in bus.iter_messages(pubsub):
-                    try:
-                        decoded = bus.codec.decode(raw.get("data"))
-                    except Exception as exc:
-                        logger.warning("stale_listener_decode_error reason=%s", exc)
-                        continue
-                    if decoded.ok and decoded.envelope is not None:
-                        await _enqueue(store, decoded.envelope)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("stale_listener_reconnecting reason=%s", exc)
-            await asyncio.sleep(RECONNECT_SLEEP_S)
+    """Listen on orion:graph:compression:stale and enqueue each valid mark."""
+    logger.info("stale_listener_started channels=[%s]", channel_stale)
+    await run_subscription(
+        bus,
+        channel_stale,
+        lambda msg: handle_stale_message(store, bus.codec, msg),
+        stop_event=None,
+        name=LISTENER_NAME,
+    )

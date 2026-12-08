@@ -1,6 +1,6 @@
 # Needs, not cost: how Orion's needs compete with cost
 
-Status: design, 2026-12-08. No code ships with this doc. Needs Juniper's answers to "Missing questions".
+Status: design, 2026-12-08. No code ships with this doc. Juniper took the defaults on 2026-12-08 (see "Juniper's answers").
 Section 1 (the seam inventory) is [2026-12-08-needs-not-cost-seam-inventory.md](2026-12-08-needs-not-cost-seam-inventory.md).
 Rows cited as "inventory row N".
 Partner doc: PR #4603 (motive from the mesh) owns WHAT may become a need. This doc owns HOW needs compete with cost.
@@ -214,6 +214,18 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
    wrote both). Trusted set-point sources: body readings (`orion/physiology/body.py`), Juniper's chat rhythm
    (`chat_history_log`), and values Juniper set in config she approved (energy envelope and allowance, the message
    cap, `config/physiology/consent.yaml`, family tiers).
+
+## Juniper's answers (2026-12-08): defaults
+
+1. Activity allowance: $30/month above the always-on body.
+2. Drive exponent P = 3.
+3. Tier 1 upkeep keeps its reserved share.
+4. Binding from deploy, with a 20% holdback arm on today's rule.
+5. A need no act can serve may reach Juniper, as a question, only under Q6's guards.
+6. Yes, under the two guards. A promise Orion made to itself in a curiosity run is its own prose, so it gets
+   no horizon wake (PR #4603's position, and what the guard says as written). Known effect: on 2026-12-08 all 3
+   held concerns were self-promises, so horizon wakes stop until a concern of a legal origin is held. Patch 1's
+   origin count is the live check.
 
 ## Proposed schema / API changes
 

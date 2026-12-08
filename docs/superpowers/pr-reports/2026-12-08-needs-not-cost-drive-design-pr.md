@@ -1,6 +1,6 @@
 # PR report: needs, not cost (design + seam inventory)
 
-Partner design: PR #4603 (motive from the mesh). That doc owns WHICH gaps may start a need; this one owns HOW needs compete with cost.
+Partner design: PR #4603 (motive from the mesh). Implementation of the partner half: PR #4711. That doc owns WHICH gaps may start a need; this one owns HOW needs compete with cost.
 
 ## Summary
 
@@ -79,6 +79,7 @@ No restart required.
 - Severity: medium. Concern: a relief estimate learned from a confound funds a family forever. Mitigation: matched controls, shrinkage to 0, 20% holdback, significance test.
 - Severity: medium. Concern: guard 1 removes horizon wakes for Orion-authored concerns; horizon wakes Prime most. Mitigation: count held concerns by origin before shipping (UNVERIFIED today).
 - UNVERIFIED: which want_ledger decisions bind (every row says shadow=t); how often Prime sends regulate charges.
+- Partner swing B (juniper.page_help series) is BLOCKED: no route returns prompt-side logprobs (PR #4711). This design does not depend on it; the epistemic term uses per-family bet series.
 - Issues opened / closed: none.
 
 ## PR link

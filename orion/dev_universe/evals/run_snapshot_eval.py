@@ -28,6 +28,10 @@ CHECKS = {
     "github_ok": lambda s, m: s["sources"]["github"]["status"] == "ok",
     # Parse damage: a few torn last lines are normal (a session mid-write); 50+ means the format changed.
     "bad_lines_lt_50": lambda s, m: s["sources"]["transcripts"]["bad_lines"] < 50,
+    # Every session needs a display title a person can read (the sessions table's first column).
+    "display_titled_share_eq_1": lambda s, m: m["display_titled_share"] == 1.0,
+    # A bare id is the last resort; most sessions must be named by a rename, a title, or a prompt.
+    "id_only_titles_le_0_05": lambda s, m: m["id_only_title_share"] <= 0.05,
 }
 
 
@@ -38,6 +42,10 @@ def metrics(s: dict) -> dict:
         "sessions": len(sessions),
         "galaxies": len(s["galaxies"]),
         "titled_share": round(sum(1 for x in sessions if x["title"]) / n, 3),
+        "display_titled_share": round(sum(1 for x in sessions if (x.get("display_title") or "").strip()) / n, 3),
+        "id_only_title_share": round(sum(1 for x in sessions if x.get("title_source") == "id") / n, 3),
+        "by_source": dict(Counter(x.get("source", "claude") for x in sessions)),
+        "title_sources": dict(Counter(f"{x.get('source', 'claude')}:{x.get('title_source')}" for x in sessions)),
         "worktree_share": round(sum(1 for x in sessions if x["workstream"] != "main") / n, 3),
         "bodies": dict(Counter(b["kind"] for b in s["bodies"])),
         "untitled_prs": sum(1 for b in s["bodies"] if b["kind"] == "pr" and not b.get("title")),

@@ -70,11 +70,12 @@ COOKIE = "du_key"
 MIN_REFRESH_SECONDS = 15.0
 LIVE_TTL_SECONDS = 3.0
 # How often an open terminal checks that the pairing key has not been rotated.
-KEY_WATCH_SECONDS = 2.0
+KEY_WATCH_SECONDS = 1.0
 # How often the freshness watcher looks for a new or ended session (a poke file, or a
 # transcript folder whose mtime moved), and the least time between two rebuilds it starts.
 WATCH_SECONDS = 2.0
 WATCH_MIN_REBUILD_SECONDS = 4.0
+WATCH_TASK = web.AppKey("watch_task", asyncio.Task)
 RESUME_TOKEN_NAME = "@resume"  # never a tmux name (those start with cc-), so the two tokens cannot be swapped
 
 
@@ -145,10 +146,11 @@ class FreshnessWatch:
         return moved
 
 
-def watch_folders(claude_root: Path, cursor_root: Path, project_glob: str) -> Callable[[], list[Path]]:
+def watch_folders(projects_root: Path, cursor_root: Path, project_glob: str) -> Callable[[], list[Path]]:
+    """projects_root: ~/.claude/projects. cursor_root: ~/.cursor/projects."""
     def folders() -> list[Path]:
-        out = [claude_root, cursor_root]
-        out += [p for p in claude_root.glob(project_glob) if p.is_dir()] if claude_root.is_dir() else []
+        out = [projects_root, cursor_root]  # the roots: a new project folder moves their mtime
+        out += [p for p in projects_root.glob(project_glob) if p.is_dir()] if projects_root.is_dir() else []
         out += [p / "agent-transcripts" for p in cursor_root.glob(project_glob)] if cursor_root.is_dir() else []
         return out
     return folders
@@ -553,18 +555,20 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                     last_build = time.time()
                     await loop.run_in_executor(None, lambda: snapshots.get(refresh=True, min_age=0.0))
                     lives.at = 0.0
+                    print(f"freshness rebuild: a session started or ended; snapshot rebuilt in "
+                          f"{time.time() - last_build:.1f} s", flush=True)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # a failed rebuild is retried at the next change, never fatal
                 print(f"freshness rebuild failed: {exc}", flush=True)
 
     async def start_watch(app_):
-        app_["watch_task"] = asyncio.create_task(watch_loop(app_))
+        app_[WATCH_TASK] = asyncio.create_task(watch_loop(app_))
 
     async def stop_watch(app_):
-        app_["watch_task"].cancel()
+        app_[WATCH_TASK].cancel()
         try:
-            await app_["watch_task"]
+            await app_[WATCH_TASK]
         except asyncio.CancelledError:
             pass
 

@@ -481,7 +481,7 @@ def fetch_github() -> dict[str, Any]:
     return out
 
 
-def worktree_branch(root: str) -> str | None:
+def _worktree_branch_uncached(root: str) -> str | None:
     """Current branch of the worktree at root, or None when it is gone or unreadable."""
     path = Path(root)
     if not path.is_dir():
@@ -494,6 +494,21 @@ def worktree_branch(root: str) -> str | None:
     if proc.returncode != 0:
         return None
     return proc.stdout.strip() or None
+
+
+_BRANCH_CACHE: dict[str, tuple[float, str | None]] = {}
+BRANCH_CACHE_SECONDS = 60.0
+
+
+def worktree_branch(root: str) -> str | None:
+    """Current branch of the worktree at root, cached for a minute. A rebuild poked by a
+    new session runs one git call per worktree otherwise (about 2.5 s on athena)."""
+    hit = _BRANCH_CACHE.get(root)
+    if hit and time.time() - hit[0] < BRANCH_CACHE_SECONDS:
+        return hit[1]
+    value = _worktree_branch_uncached(root)
+    _BRANCH_CACHE[root] = (time.time(), value)
+    return value
 
 
 def overlaps(sessions: list[SessionRecord], galaxy_of: dict[str, str], min_shared: int = 1) -> list[dict[str, Any]]:
@@ -647,6 +662,14 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
             _branches[root] = branch_of(root)
         return _branches[root]
 
+    # A headless run (a PR keep-up run, say) opens with the same boilerplate every time; the
+    # PR it worked on says more. Needs GitHub titles, so it happens here, not in apply_titles.
+    for s in sessions:
+        if s.title_source == "headless_prompt" and s.prs:
+            n = s.prs[0]
+            pr_title = (gh["prs"].get(n) or {}).get("title")
+            s.display_title = _clip(f"headless: PR #{n} {pr_title or ''}".strip(), TITLE_CHARS)
+            s.title_source = "headless_pr"
     galaxies = lineage_galaxies(sessions)
     galaxy_of = {sid: g["id"] for g in galaxies for sid in g["sessions"]}
 

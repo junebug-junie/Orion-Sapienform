@@ -54,6 +54,13 @@ bypass:
     ref: "#4192"
     decided_by: "keepup stand-in for session 0ec53823 (Juniper's merge of #4192 is the decision)"
     decided_on: "2026-12-02"
+  orion/dev_universe/resume.py:
+    rails: [claude]
+    status: decided
+    reason: "The sessions table's Resume button starts 'claude --resume <id>' (or 'cursor-agent --resume <id>') inside a new cc-* tmux server, so Juniper can type into her own ended session again in the browser terminal. The code sends no prompt and reads no model output; the session is Juniper's interactive Claude Code, the same thing the shell wrapper's claude-reopen starts. Every launch is logged to ~/.orion/dev-universe/attach.jsonl. Nothing to route through cortex."
+    ref: "#4193"
+    decided_by: "session-roster build for Juniper's 2026-12-08 request (sessions table with resume); the PR reviewer reads this entry"
+    decided_on: "2026-12-08"
 
   # --- unreviewed: Claude outside FCC chat
   services/orion-room-companion/app/claude_session.py:

@@ -1,0 +1,118 @@
+"""Sessions table rows: live state, branch, resume plan, filters, payload shape."""
+
+from __future__ import annotations
+
+import json
+
+from orion.dev_universe import live as live_mod
+from orion.dev_universe import sessions_table as st
+
+SID = "11111111-2222-3333-4444-555555555555"
+SID2 = "66666666-7777-8888-9999-000000000000"
+CUR = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+def snapshot():
+    return {
+        "built_at": "2026-12-08T03:00:00+00:00", "window_days": 14,
+        "sources": {"github": {"status": "ok"}},
+        "sessions": [
+            {"id": SID, "source": "claude", "display_title": "Sky map", "title_source": "rename", "title": "fix sky",
+             "last_prompt": "ship it", "first_at": "2026-12-07T01:00:00Z", "last_at": "2026-12-08T02:00:00Z",
+             "workstream": "sky", "cwd": "/mnt/scripts/Orion-Sapienform", "branch": "main", "model": "claude-opus-5-5",
+             "human_turns": 4, "prs": [7], "issues_filed": [9], "cost_estimate_usd": 1.5, "derived_from": [{"id": "x"}],
+             "worktree_roots": {"sky": "/mnt/scripts/Orion-Sapienform-sky"}, "entrypoint": "cli"},
+            {"id": SID2, "source": "claude", "title": "old work", "last_at": "2026-12-01T00:00:00Z",
+             "workstream": "gone", "cwd": "/mnt/scripts/Orion-Sapienform-gone", "prs": [], "issues_filed": []},
+            {"id": CUR, "source": "cursor", "display_title": "Cursor chat", "title_source": "first_prompt",
+             "last_at": "2026-12-08T01:00:00Z", "workstream": "main", "cwd": "/mnt/scripts/Orion-Sapienform",
+             "prs": [], "issues_filed": [], "cli_resumable": False},
+        ],
+        "bodies": [
+            {"id": "worktree:sky", "kind": "worktree", "branch": "feat/sky"},
+            {"id": "pr:7", "kind": "pr", "state": "DRAFT", "title": "Sky", "url": "https://github.com/x/y/pull/7"},
+            {"id": "issue:9", "kind": "issue", "state": "OPEN", "title": "bug"},
+        ],
+    }
+
+
+EXISTS = {"/mnt/scripts/Orion-Sapienform", "/mnt/scripts/Orion-Sapienform-sky"}
+
+
+def rows(live=None, resumed=None):
+    return st.build_rows(snapshot(), live or {"status": "ok", "sessions": []}, resumed or {},
+                         folder_exists=lambda p: p in EXISTS)
+
+
+def test_row_carries_metadata_branch_of_its_worktree_and_github_state():
+    r = rows()[0]
+    assert r["id"] == SID and r["title"] == "Sky map" and r["title_source"] == "rename"
+    assert r["branch"] == "feat/sky"  # the worktree it worked in, not the folder it started in
+    assert r["prs"] == [{"number": 7, "state": "DRAFT", "title": "Sky", "url": "https://github.com/x/y/pull/7"}]
+    assert r["issues"][0]["number"] == 9 and r["prompts"] == 4 and r["cost_includes_parent"] is True
+    assert r["resume"] == {"available": True, "why_not": None, "argv": ["claude", "--resume", SID],
+                           "shell": f"cd /mnt/scripts/Orion-Sapienform && claude --resume {SID}"}
+
+
+def test_sorted_newest_first():
+    assert [r["id"] for r in rows()] == [SID, CUR, SID2]
+
+
+def test_live_and_tmux_states_block_resume_and_offer_open():
+    live = {"status": "ok", "sessions": [{"session_id": SID, "kind": "interactive", "status": "busy",
+                                          "open": {"tmux": "cc-sky-1a2b", "attached": 1}}]}
+    r = rows(live=live)[0]
+    assert r["live"]["state"] == "live" and r["live"]["tmux"] == "cc-sky-1a2b"
+    assert not r["resume"]["available"] and "Already running" in r["resume"]["why_not"]
+    r2 = [x for x in rows(resumed={CUR: {"tmux": "cc-main-9f40", "attached": 0, "dead": False}}) if x["id"] == CUR][0]
+    assert r2["live"] == {"state": "tmux", "status": "waiting", "tmux": "cc-main-9f40", "attached": 0, "why_not_open": None}
+    dead = [x for x in rows(resumed={CUR: {"tmux": "cc-main-9f40", "attached": 0, "dead": True}}) if x["id"] == CUR][0]
+    assert dead["live"]["state"] == "ended"
+
+
+def test_unreadable_live_list_says_unknown_not_ended():
+    assert rows(live={"status": "unavailable", "sessions": []})[0]["live"]["state"] == "unknown"
+
+
+def test_missing_folder_and_app_made_cursor_chat_refuse_resume_with_a_reason():
+    by = {r["id"]: r for r in rows()}
+    assert not by[SID2]["resume"]["available"]
+    assert "no longer exists" in by[SID2]["resume"]["why_not"]
+    assert by[SID2]["resume"]["shell"].startswith("cd /mnt/scripts/Orion-Sapienform-gone && claude --resume")
+    assert "Cursor app" in by[CUR]["resume"]["why_not"]
+    assert by[CUR]["resume"]["argv"] == ["cursor-agent", "--resume", CUR]
+
+
+def test_filters_by_words_source_and_running():
+    rs = rows(resumed={CUR: {"tmux": "cc-main-9f40", "attached": 0, "dead": False}})
+    assert [r["id"] for r in st.filter_rows(rs, q="sky #7")] == [SID]
+    assert [r["id"] for r in st.filter_rows(rs, source="cursor")] == [CUR]
+    assert [r["id"] for r in st.filter_rows(rs, live="running")] == [CUR]
+    assert len(st.filter_rows(rs, live="ended")) == 2
+    assert len(st.filter_rows(rs, limit=1)) == 1
+
+
+def test_payload_shape_counts_and_never_a_cost_total():
+    p = st.sessions_payload(snapshot(), {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True)
+    assert p["schema"] == "orion.dev_universe.sessions.v1"
+    assert p["counts"] == {"total": 3, "shown": 3, "claude": 2, "cursor": 1, "running": 0}
+    assert "Not a bill" in p["cost_note"]
+    assert "total_cost" not in json.dumps(p) and "cost_total" not in json.dumps(p)
+    for key in ("id", "source", "title", "live", "last_at", "first_at", "workstream", "branch", "model", "prompts",
+                "prs", "issues", "cost_estimate_usd", "last_prompt", "resume", "folder"):
+        assert key in p["sessions"][0], key
+
+
+def test_tmux_resumed_reads_resume_ids_from_pane_start_commands(tmp_path):
+    (tmp_path / "cc-sky-1a2b").touch()
+    (tmp_path / "cc-main-9f40").touch()
+    (tmp_path / "not-cc").touch()
+
+    def run(cmd):
+        name = cmd[2]
+        if name == "cc-sky-1a2b":
+            return f"0\t1\tclaude --resume {SID.upper()}\n"
+        return "1\t0\tclaude\n"
+
+    got = live_mod.tmux_resumed(run=run, socket_dir=tmp_path)
+    assert got == {SID: {"tmux": "cc-sky-1a2b", "attached": 1, "dead": False}}

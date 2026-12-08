@@ -1,24 +1,48 @@
 # Claude universe (sketch)
 
-A 3D map of recent Claude Code sessions, the work they touched, and where that work overlaps.
+A 3D map of recent Claude Code and Cursor sessions, the work they touched, and where that work overlaps. A sessions table lists the same sessions as rows, with a button that gets you back into each one.
 Design: `docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`.
 
 ## Run it
 
-On athena, from the repo root:
+It runs as a systemd user unit on athena, from the primary main checkout. Install or update it after a merge:
+
+```bash
+orion/dev_universe/systemd/install.sh            # --replace also stops a hand-started server on the port; --check changes nothing
+```
+
+The unit restarts the server when it fails, waiting longer each time (5 s up to 5 min). Without linger, a user unit stops when athena's last login ends; the installer prints the one `sudo loginctl enable-linger athena` command when linger is off. Logs: `journalctl --user -u orion-dev-universe`.
+
+By hand, from the repo root:
 
 ```bash
 PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790 --allow-host athena
 ```
 
-Then open `http://100.92.216.81:8790/` from any machine on the tailnet. Use `--host 127.0.0.1` to keep it on the host only.
+Then open `http://100.92.216.81:8790/` (map) or `http://100.92.216.81:8790/sessions` (table) from any machine on the tailnet. Use `--host 127.0.0.1` to keep it on the host only.
 
-It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl`, which no container can see.
+It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl` and `~/.cursor/projects/*Orion-Sapienform*/agent-transcripts/`, which no container can see.
+
+## Sessions table
+
+`/sessions` lists the newest 100 sessions (filter by words, by Claude or Cursor, by running or ended; up to 1000). Each row has the title, source, state, last active (relative, and in Mountain time), start time, worktree and branch, model, prompt count, PRs (with state) and issues, Claude Code's cost estimate (not a bill, never summed), and the last prompt. The data is `/sessions.json`, open like `/snapshot.json`.
+
+The last column gets you back in:
+
+- **Open**: the session runs in a cc-* tmux server. Opens the browser terminal, as on the map.
+- **Resume**: the session has ended. Starts `claude --resume <id>` (or `cursor-agent --resume <id>`) in the folder it ran in, inside a new cc-* tmux server with the same tmux config as the shell wrapper, then opens the terminal on it. The tmux server runs in its own systemd scope, so restarting the map server does not kill it. Resume is refused, with the reason on the row, when the session is already running, when its folder is gone (a removed worktree), or when a Cursor chat was made in the Cursor app (cursor-agent can only resume its own chats). Resume needs a paired browser, the exact Origin, an allowed Host, and a page token from `/sessions/token`; it is a POST, so a link or an image cannot start a session. Every launch is written to `attach.jsonl` as `resume_launch`.
+- **Copy command**: always there. The plain shell line, for example `cd /mnt/scripts/Orion-Sapienform-sky && claude --resume <id>`.
+
+**Titles.** Claude: the `/rename` title, then Claude Code's own generated title (`ai-title` records), then the first typed prompt. A headless run (`claude -p`, such as a PR keep-up run) is named by the PR it worked on. Cursor: the cursor-agent chat name, unless it is the default "New Agent", then the first prompt. Each row says where its title came from.
+
+**Freshness.** A new or ended session shows up within about 10 seconds. The Claude Code `SessionStart` and `SessionEnd` hooks (`scripts/hooks/dev_universe_poke.py`) touch `~/.orion/dev-universe/poke`, and the server also watches the transcript folders' mtimes (Cursor has no hooks). It checks every second and rebuilds the snapshot, reusing GitHub titles from the last fetch (`github.json`, one TTL). Measured on athena 12-08: 3 to 8 s from poke to a new snapshot; a new interactive session was listed 7.8 s after it started.
+
+**Hub.** Hub's **Sessions** tab shows the same table. Hub reads `/sessions.json` on its own server (`HUB_DEV_UNIVERSE_URL`), because Hub is https and this server is plain http, and a browser blocks that mix. Open and Resume in Hub open this server's `/sessions?focus=<id>` page in a new tab, where you click again: Hub never proxies `/term`, `/pair`, `/sessions/token` or `/resume`, and a cross-site link does not carry the pairing cookie. The 3D map frames in Hub only when Hub is opened over http.
 
 ## What you see
 
 - **Claude Prime**: the gold node in the centre. It does not run yet. Its panel shows repo-wide counts fetched from GitHub (open issues, issues waiting on Juniper, open PRs), labelled as repo state, not Prime's work.
-- **Galaxy**: one session, or a chain of sessions joined by compaction or a fork. The galaxy's distance from Prime grows with how long ago it was last active.
+- **Galaxy**: one session, or a chain of sessions joined by compaction or a fork. Blue galaxies are Claude Code sessions; teal ones, labelled "Cursor ·", are Cursor agent sessions. Cursor sessions are not in Claude Code's live list, so they do not pulse; the sessions table shows them running when they were resumed into tmux. The galaxy's distance from Prime grows with how long ago it was last active.
 - **Bodies orbiting a galaxy**: worktrees it worked in (green), PRs it linked (violet), specs it edited (blue), and issues it filed (orange). The issues are its parked findings.
 - **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files. The panel shows how many files they share and the Jaccard value behind the brightness. The panel also says, for the snapshot on screen, whether pairs sharing one file and pairs sharing two or more are more common than chance. Each snapshot computes that by dealing the same files out again at random between sessions 200 times (`overlap_baseline` in `snapshot.py`).
 
@@ -43,9 +67,9 @@ Live state comes from `claude agents --json`, joined to tmux panes by process id
 
 ## Data and privacy
 
-The page is read-only. The only writes are `~/.orion/dev-universe/snapshot.json`, a parse cache, and the attach log. None is committed.
+The map and table are read-only. The only writes are `~/.orion/dev-universe/snapshot.json`, a parse cache, a GitHub title cache (`github.json`), the poke file, and the attach log. None is committed. Resume is the one action that starts something: a `claude` or `cursor-agent` process in tmux.
 
-Anyone who can reach the server can read `/snapshot.json` and `/live.json`. No pairing is needed for those two; pairing guards only the terminal. Today that means every device on the tailnet, and every one of them is under Juniper's own login (checked 2026-12-02: 10 nodes, one login), plus Orion, which reads it on purpose. If a device that belongs to anyone else joins the tailnet, these two routes must move behind pairing first (#4199). The server enforces this at start: before it binds a non-loopback address it reads `tailscale status --json` and refuses to start when any peer belongs to another login, is shared in, or the list cannot be read. `--allow-foreign-peers` overrides. It checks once, at start; a device that joins later is caught at the next restart.
+Anyone who can reach the server can read `/snapshot.json`, `/sessions.json` and `/live.json`. No pairing is needed for those two; pairing guards only the terminal. Today that means every device on the tailnet, and every one of them is under Juniper's own login (checked 2026-12-02: 10 nodes, one login), plus Orion, which reads it on purpose. If a device that belongs to anyone else joins the tailnet, these two routes must move behind pairing first (#4199). The server enforces this at start: before it binds a non-loopback address it reads `tailscale status --json` and refuses to start when any peer belongs to another login, is shared in, or the list cannot be read. `--allow-foreign-peers` overrides. It checks once, at start; a device that joins later is caught at the next restart.
 
 `cost_estimate_usd` is Claude Code's own list-price estimate. It is not a bill, and it has not been checked against real billing. A resumed, forked or compacted session starts from its parent's running total, so summing it across sessions counts the parent again: on 2026-12-02 at least $475.67 of a $4,723.90 sum was such double counting, in 5 sessions. Never sum it. The map says "includes the session it continues" on those sessions.
 
@@ -58,6 +82,8 @@ Per session, the snapshot holds:
 
 It holds no tool output and no assistant text. Repo-wide counts (open issues, issues waiting on Juniper, open PRs) sit in `repo`, with the time they were fetched from GitHub. They are not Claude Prime's work; `prime` holds only Prime's status.
 
+Cursor sessions come from `~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl`: the text inside `<user_query>` is the prompt (Cursor's injected "Briefly inform the user…" follow-ups are skipped), the first `<timestamp>` is the start, the file mtime is the last activity, edits come from `StrReplace`/`Write`-like tool calls, and PRs from PR links and `gh pr <verb> N` commands. Cursor writes no model name, so the model reads "unknown". Chat names come from `~/.cursor/chats/*/<id>/store.db`.
+
 The transcript format is Claude Code's internal format, not a published contract. The parser counts lines it cannot read and shows that count in the page header.
 
 ## Checks
@@ -65,6 +91,9 @@ The transcript format is Claude Code's internal format, not a published contract
 ```bash
 PYTHONPATH=. python -m pytest -q orion/dev_universe/tests
 node --test orion/dev_universe/static/universe-core.test.js
+node --test orion/dev_universe/static/sessions-core.test.js
+PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
+  node orion/dev_universe/evals/sessions_browser_smoke.cjs http://127.0.0.1:8790 "$(cat ~/.orion/dev-universe/key)" /tmp   # needs serve.py running; never clicks Resume
 PYTHONPATH=. python orion/dev_universe/evals/run_snapshot_eval.py            # live, host only
 PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
   node orion/dev_universe/evals/universe_browser_smoke.cjs http://127.0.0.1:8790 /tmp   # needs serve.py running

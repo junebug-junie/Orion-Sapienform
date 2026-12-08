@@ -245,21 +245,22 @@ def test_refused_fold_health_and_logs_hold_error_kinds_not_page_sentences():
 
 
 def test_sanitized_fold_strips_exception_reprs_and_keeps_check_kinds_separate():
-    """Orion PR #4540 r1: exception fields and nested check must not re-derive from outer errors."""
+    """Orion PR #4540: exception fields and nested check must not re-derive from outer errors."""
     result = FoldResult(
         at="2026-12-07T00:00:00+00:00", decision="rejected", page="page:juniper",
         errors=["vetoed_claim_returned: 1"],
         check={"ok": True, "errors": [], "word_count": 10},
         attempt_error="IntegrityError: duplicate key value with Boston",
         her_words_error="TimeoutError: reading quotes timed out",
-        guard_error="RuntimeError: boom",
-        error="ValueError: bad",
+        # Live producer shape at core_page_fold store failure (Orion PR #4540 r3 Q2).
+        guard_error="store: IntegrityError: duplicate key value with Boston",
+        error="bus publish failed",
     )
     out = result.as_dict(with_text=False)
     assert out["attempt_error"] == "IntegrityError"
     assert out["her_words_error"] == "TimeoutError"
-    assert out["guard_error"] == "RuntimeError"
-    assert out["error"] == "ValueError"
+    assert out["guard_error"] == "IntegrityError"   # not the "store" prefix
+    assert out["error"] == "bus publish failed"     # colon-free constant kept whole
     assert "Boston" not in json.dumps(out)
     # her_words_error adds her_words_unreadable at the top level only
     assert out["error_kinds"] == ["her_words_unreadable", "vetoed_claim_returned"]

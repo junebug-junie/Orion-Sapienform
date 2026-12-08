@@ -129,11 +129,13 @@ class FoldResult:
             out["error_counts"] = error_counts(errors)
             if self.her_words_error and HER_WORDS_UNREADABLE not in out["error_counts"]:
                 out["error_counts"] = dict(out["error_counts"], **{HER_WORDS_UNREADABLE: 1})
-            # Exception reprs can echo a choked-on value; keep the type name only (Orion PR #4540 r1).
+            # Exception reprs can echo a choked-on value; keep the type name only (Orion PR #4540).
+            # Shapes: "IntegrityError: …", "store: IntegrityError: …", or a constant like
+            # "bus publish failed" (no colon — kept whole; no page text).
             for key in ("error", "guard_error", "attempt_error", "her_words_error"):
                 val = out.get(key)
                 if val:
-                    out[key] = str(val).split(":", 1)[0].strip()
+                    out[key] = _exception_type_only(val)
             check = out.get("check")
             if isinstance(check, dict):
                 check = dict(check)
@@ -144,6 +146,25 @@ class FoldResult:
                 check["error_counts"] = error_counts(check_errors)
                 out["check"] = check
         return out
+
+
+def _exception_type_only(val: str) -> str:
+    """Sanitize an exception-field string for with_text=False logs/health.
+
+    Prefer the exception class name from ``Type: msg`` or ``store: Type: msg``. A colon-free
+    constant (``bus publish failed``) is kept whole — it holds no page text.
+    """
+    s = str(val).strip()
+    if ":" not in s:
+        return s
+    parts = [p.strip() for p in s.split(":") if p.strip()]
+    for part in parts:
+        # Exception types are identifiers (no spaces); skip short prefixes like ``store``.
+        if " " in part:
+            continue
+        if part[:1].isupper() or part.endswith(("Error", "Exception")):
+            return part
+    return parts[0] if parts else s
 
 
 class CorePageFolder:

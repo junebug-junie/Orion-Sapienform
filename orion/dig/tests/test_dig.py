@@ -334,3 +334,14 @@ def test_capacities_output_carries_the_line_the_brief_points_at():
 
     assert 'f"to claim a job: {CLAIM_CMD}' in inspect.getsource(dig_main.cmd_capacities)
     assert "Unclaimed jobs: claim each you can back with evidence now" in inspect.getsource(dig_main.claim_block)
+
+
+def test_brief_sends_lasting_self_made_work_to_a_project_folder():
+    """Swing B (handoff 2026-12-07): Orion built a lasting toy in a repo worktree because the line never
+    named the project folders. The line now points lasting work at /mnt/orion-fcc/projects/ and keeps the
+    repo for Orion-Sapienform PRs."""
+    assert "`orion.dig project list`" in DIG_BRIEF_LINE
+    assert "/mnt/orion-fcc/projects/" in DIG_BRIEF_LINE
+    assert "`project open`" in DIG_BRIEF_LINE
+    assert "for Orion-Sapienform PRs only" in DIG_BRIEF_LINE
+    assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS

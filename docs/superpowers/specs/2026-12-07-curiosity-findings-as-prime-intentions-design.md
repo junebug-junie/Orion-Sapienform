@@ -1,6 +1,6 @@
 # Curiosity findings as Prime intentions (plug the read loop into the act loop)
 
-**Status:** PROPOSAL — design only. No implementation without Juniper go. Review amendment 2026-12-07 (below) is a condition on building any patch in this file.
+**Status:** PROPOSAL — design only. No implementation without Juniper go. The program cut at the bottom supersedes the patches: do not build the finding-to-act pipe as the answer. The review amendment is the honesty bar only if a maintenance lane is still wanted after that cut.
 **Date:** 2026-12-07. Cabinet reads and Postgres counts below are live as of 2026-12-07 06:50–07:05Z. Those counts were not re-measured in the review.
 **Builds on:** choice as expected free energy (`2026-11-13-choice-as-expected-free-energy-design.md`, PR #3317, Step -1 = the `take_on` move); acts bet on their consequences (`2026-11-25-act-consequence-bets-design.md`, PROPOSAL, epic #3434); safe-sandbox Swing B slice 2 (`2026-12-06-orion-projects-sandbox-swing-b-slice-2-design.md`, live) — this doc copies its adapter + concern-opener + close-row shape rather than inventing one.
 **Coordinated with:** `2026-10-17-personality-orion-names-dispositions-design.md` (Patch 1 touches its bookkeeping; this doc has no Patch 3), `2026-10-16-orion-queue-curiosity-focus-design.md` (Patch 4 does **not** reopen the guard decided there), `2026-12-06-epic-1-self-report-tool-allowlist-design.md` (same tool-surface question, no overlap in files).

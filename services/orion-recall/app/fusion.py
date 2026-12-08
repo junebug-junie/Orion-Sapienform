@@ -791,7 +791,8 @@ def _bound_continuity_self_echo(bundle: MemoryBundleV1, profile: Dict[str, Any])
     stamp["fusion_selected_ids"] = [it.id for it in selected]
     # Same turn id selected more than once (fusion dedupes chat backends by turn id, so any
     # value above 0 means a path that bypasses that key). Acceptance fails on it (r3 q1).
-    stamp["duplicate_turn_ids"] = len(selected) - len({it.id for it in selected})
+    chat_ids = [it.id for it in selected if str(it.source or "").strip().lower() in CHAT_TURN_ID_SOURCES]
+    stamp["duplicate_turn_ids"] = len(chat_ids) - len(set(chat_ids))
     stamp["rendered_ids"] = [it.id for it in rendered_items]
     stamp["not_rendered_ids"] = [it.id for it in selected if it.id not in emitted][:12]
     stamp["latest_user_line_kept"] = latest_user is None or latest_user in emitted

@@ -29,7 +29,9 @@ It does not change FalkorDB use in any other recall profile, and the belief lane
 - `measure_continuity_self_echo.py` counts any continuity line from a source other than `sql_chat` as unknown and flags the turn, so a second source cannot hide.
 - `service_rebuild_paths.yaml`: a recall profile edit now rebuilds orion-recall (it opens those YAML files itself).
 - FalkorDB candidates (recency feed and entity injector) carry author tags; the measure script reads the belief digest apart, can read over TCP as orion_readonly, and raises an alarm when nothing is stamped.
-- The governor logs `continuity_authorship_missing` and flags the turn when a recent thread arrives with no stamp.
+- The governor logs `continuity_authorship_missing` and flags the turn when a recent thread arrives with no stamp, only when PCR ran. A thread with no PCR run gets its own flag, `continuity_without_pcr` (Orion r3).
+- Fusion keys sql_chat and FalkorDB chat candidates by turn id, so one turn renders once whatever backends are on. The stamp counts `duplicate_turn_ids`; acceptance fails on any (Orion r3).
+- Acceptance prints `stamped_turns`, `turns_flagged_stamp_missing` and the governor's warning-line counts for the window (`docker logs`, or `unavailable`). `--strict` with no continuity block is verdict `nothing_to_judge`, exit 0 (Orion r3).
 - Follows PR #4679 (Epic 4 self-echo bound), which deployed 2026-12-08 14:37Z.
 
 ## Outcome moved
@@ -159,6 +161,17 @@ Not run. Build and deploy are for after merge.
   - Fix: none; readers default to empty already. Listed under Compatibility notes.
   - Evidence: `executor.py` 2934-2944 uses `.get(..., {})`.
 
+- Finding (r3 review, medium): `_docker_ts` wrote `+0000`, which docker refuses, so an offset `--since` printed "unavailable".
+  - Fix: convert to UTC and always write `Z`.
+  - Evidence: `test_governor_warning_lines_count_docker_logs_or_report_unavailable` (offset cases).
+- Finding (r3 review, low): a no-PCR turn also counted as "carried no stamp" and could trigger the wrong alarm.
+  - Fix: no-PCR turns are left out of the owed-stamp count and the alarm; they have their own reason.
+  - Evidence: `test_acceptance_fails_on_duplicate_turn_ids_and_on_continuity_without_pcr` asserts the exact reasons.
+- Finding (r3 review, low): `duplicate_turn_ids` counted any repeated id, not only chat turn ids.
+  - Fix: count only sql_chat / falkor_chat items.
+  - Evidence: fusion.py diff.
+- Finding (r3 review, low, accepted): sql_chat no longer merges two rows with identical text and different ids. Cosmetic (one extra line); live 7 days: id equals correlation_id on all 131 chat rows, 0 repeats.
+
 ## Restart required
 
 ```bash
@@ -174,7 +187,9 @@ The post-pull rebuild list for this diff also names orion-actions, orion-cortex-
 - Severity: low. Concern: with FalkorDB off, continuity has one chat source. There is no lost fallback: FalkorDB chat text is read from the same Postgres rows by `sql_chat.fetch_chat_turns_by_id`, so when sql_chat cannot read Postgres, FalkorDB lines are empty too. Live 24 h: 0 turns reached continuity only through FalkorDB. The profile line is policy and says so in a comment.
 - Severity: low. Concern: live proof is UNVERIFIED until deploy. Mitigation: after deploy run `python3 scripts/measure_continuity_self_echo.py --since <deploy UTC>`; expect stamped_turns > 0 and turns_with_unknown_lines 0.
 - Severity: medium. Concern: the belief lane still shows Orion's old replies. Mitigation: measured and reported apart; decision in issue #4743 (needs-juniper).
-- Issues opened: issue #4743, issue #4745. Issues closed: none.
+- Severity: low. Concern: in mixed-source profiles (assist, chat.general), a sql_chat line now merges with a vector or timeline item that carries the same correlation_id; the higher score wins, which may drop the copy with author tags. Mitigation: removes a duplicate; continuity is sql_chat only; belief profiles set sql_chat_top_k 0.
+- Live check (Orion r3 q3): over 7 days, 2,093 harness_turn_trace rows had a continuity thread and every one had `pcr_ran` true; 41 rows without `pcr_ran` had no continuity thread. `RECALL_PCR_ENABLED` is true live. No live path rendered a continuity thread without the bound.
+- Issues opened: issue #4743, issue #4745 (commented: it covers the host cron only, Orion's own entry point asked for). Issues closed: none.
 
 ## PR link
 

@@ -434,7 +434,7 @@ def test_acceptance_fails_on_duplicate_turn_ids_and_on_continuity_without_pcr(mo
     assert dup == {"pass": False, "reasons": ["1 stamped turns selected the same turn id twice"]}
     nopcr = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "Older_user_turn: \"hi\"",
                                            "stamp": None, "nopcr": True}])
-    assert "1 turns rendered a continuity thread without PCR (no bound)" in nopcr["reasons"]
+    assert nopcr == {"pass": False, "reasons": ["1 turns rendered a continuity thread without PCR (no bound)"]}
 
 
 def test_acceptance_prints_stamp_counts_and_governor_log_lines(monkeypatch):
@@ -467,6 +467,9 @@ def test_governor_warning_lines_count_docker_logs_or_report_unavailable(monkeypa
                                            "WARNING continuity_without_pcr corr_id=c\n")
 
     monkeypatch.setattr(mod.subprocess, "run", _run)
+    # docker refuses +0000; an offset is converted to UTC with Z (review finding on r3).
+    assert mod._docker_ts("2026-12-08T08:37:00-06:00") == "2026-12-08T14:37:00Z"
+    assert mod._docker_ts("2026-12-08T14:37:00+00:00") == "2026-12-08T14:37:00Z"
     got = mod._governor_warning_lines("2026-12-08T14:37", "2026-12-08T20:00", "gov")
     assert got == {"continuity_authorship_missing": 2, "continuity_without_pcr": 1}
     assert seen["cmd"] == ["docker", "logs", "--since", "2026-12-08T14:37:00Z",

@@ -43,7 +43,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -232,8 +232,11 @@ GOVERNOR_WARNINGS = ("continuity_authorship_missing", "continuity_without_pcr")
 
 
 def _docker_ts(value: str) -> str:
+    """docker logs accepts Z or +00:00, not +0000: always UTC with Z (naive input is UTC, as hosts run UTC)."""
     dt = datetime.fromisoformat(value)
-    return dt.strftime("%Y-%m-%dT%H:%M:%S") + ("Z" if dt.tzinfo is None else dt.strftime("%z"))
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _governor_warning_lines(since: str, until: str | None, container: str) -> dict[str, Any]:
@@ -358,8 +361,11 @@ def main() -> int:
     reasons = []
     if not with_block:
         reasons.append("no turn had a continuity block: nothing to judge")
-    if len(stamped) < with_block:
-        reasons.append(f"{with_block - len(stamped)} turns with a continuity block carried no stamp")
+    # A no-PCR thread owes no stamp (no bound ran); it has its own reason below, not this one.
+    nopcr = sum(1 for p in per_turn if p.get("nopcr"))
+    owed = with_block - nopcr
+    if len(stamped) < owed:
+        reasons.append(f"{owed - len(stamped)} turns with a continuity block carried no stamp")
     off = sum(1 for p in stamped if not p.get("bound_enabled"))
     if off:
         reasons.append(f"{off} stamped turns ran with the bound off (measure_only)")
@@ -400,9 +406,9 @@ def main() -> int:
     if summary["acceptance"]["verdict"] == "nothing_to_judge":
         print("NOTE: no turn had a continuity block in this window: nothing to judge (not a pass, not a failure)",
               file=sys.stderr)
-    if with_block and not stamped:
+    if owed > 0 and not stamped:
         summary["alarm"] = (
-            f"{with_block} turns had a continuity block and none carried the stamp: the stamp is not reaching "
+            f"{owed} turns had a continuity block and none carried the stamp: the stamp is not reaching "
             "harness_turn_trace (check recall's bus reply and the governor log continuity_authorship_missing)"
         )
         print(f"WARNING: {summary['alarm']}", file=sys.stderr)

@@ -49,6 +49,10 @@ MemoryStore = importlib.import_module(f"{_PKG}.store").MemoryStore
 # on-demand path (a hold waits after_wait_sec, the pool loads gpu2). With the live warm default the
 # seat loads on its own after 900 s of diffusion quiet, which is what the pool's own tests pin.
 CFG = cold(load_pool_config())
+# Owner gap sharing off (orion/gpu_pool/scheduler.py H7, owner_gap_wait_sec 0): an owner call recalls a
+# borrowing hold at once. Tests of the recall path itself use this; with H7 on (the live default) a recall
+# happens only after an owner call waits owner_gap_wait_sec, which the recall tests do not stage.
+PRE_H7 = CFG.model_copy(update={"defaults": CFG.defaults.model_copy(update={"owner_gap_wait_sec": 0})})
 PROFILES = load_profiles()
 SOURCE = ServiceRef(name="durable-tests-gpu-pool")
 # What circe's llama.cpp servers report today (same table as services/orion-gpu-pool/tests).
@@ -90,7 +94,9 @@ class _PoolSideBus:
 
 class InProcessPool:
     def __init__(self, *, clock: Clock | None = None, down=(), live=None, can_load: bool = False,
-                 mode: str = "observe"):
+                 mode: str = "observe", cfg=None):
+        cfg = cfg or CFG
+        self.cfg = cfg
         self.clock = clock or Clock()
         self.down = set(down)
         self.live = dict(live or LIVE)
@@ -106,10 +112,10 @@ class InProcessPool:
             _, file, slots, ctx = self.live[role]
             return Probe(True, {"model_path": f"/models/gguf/{file}", "total_slots": slots,
                                 "default_generation_settings": {"n_ctx": ctx}, "modalities": {"vision": False}},
-                         checked_at=self.clock(), backend=CFG.roles[role].backend)
+                         checked_at=self.clock(), backend=cfg.roles[role].backend)
 
-        self.rt = PoolRuntime(cfg=CFG, profiles=PROFILES, store=MemoryStore(),
-                              graph=build_lease_graph(lambda: CFG, MemorySaver()), bus=_PoolSideBus(self),
+        self.rt = PoolRuntime(cfg=cfg, profiles=PROFILES, store=MemoryStore(),
+                              graph=build_lease_graph(lambda: cfg, MemorySaver()), bus=_PoolSideBus(self),
                               prober=prober, now=self.clock, probe_interval_sec=0, mode=mode)
         # Stage 5.7: every seat with a launch block is actuated (no list). ``can_load`` reads the swap
         # guards clear (cabinet cool); otherwise they stay unread and block every load, so a fixture
@@ -123,7 +129,7 @@ class InProcessPool:
             if role in self.down:
                 continue
             await self.rt.on_announce(LlmWorkerAnnounceV1(host="circe", role=role, profile_name=profile,
-                                                          port=CFG.roles[role].port, announced_at=self.rt.now()))
+                                                          port=self.cfg.roles[role].port, announced_at=self.rt.now()))
 
     async def boot(self):
         await self.rt.start()

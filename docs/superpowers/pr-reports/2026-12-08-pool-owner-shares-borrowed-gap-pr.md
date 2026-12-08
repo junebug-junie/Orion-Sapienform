@@ -77,6 +77,10 @@ Not run. Pure-Python scheduler change; no Dockerfile, compose or dependency chan
 
 ## Review findings fixed
 
+- Finding (CI, durable-runs graph resume + contracts): 7 durable-runs tests failed. They test the recall path and expected an owner call to recall a borrowing hold at once. Under H7 the owner call runs in the gap and the hold stays.
+  - Fix: `services/orion-durable-runs/tests/pool_fixture.py` gains `PRE_H7` (owner_gap_wait_sec 0) and `InProcessPool(cfg=...)`. The 7 recall-path tests use `PRE_H7`. New test `test_owner_call_shares_the_gap_of_a_borrowing_run_instead_of_recalling_it` pins H7 end to end: owner granted, run keeps its hold and completes, no recall.
+  - Evidence: full durable-runs suite against a throwaway postgres:16, 1460 passed, 1 skipped.
+
 - Finding: on a 2-slot role, an owner call in a gap could be charged to the owner's own hold, stalling the owner's run.
   - Fix: `charged()` puts gap-sharing borrowing holds first at equal priority (off: old order).
   - Evidence: `test_owner_call_in_a_gap_is_charged_to_the_borrowing_hold_not_the_owners_own_run`.

@@ -115,6 +115,15 @@ These are proposed additions to `SERIES` (shared list). The partner design signe
 
 After that, "a self that is updating" means Orion getting better at predicting her and at predicting what its own theories say. It no longer means only room temperature.
 
+### E. One currency with the partner design: concern bets
+
+Both designs run on the same mechanism: a stated chance, and nats when it misses. Live data from `grammar_acts` (actor `prime`, last 30 days):
+
+- **Prime's concerns are already bets.** There are 47 concern acts. Their mean outcome is 0.25 on the 32 older rows and 0.07 on the 15 rows that already carry `surprise_kind = 'surprisal'`. Holding a concern is a bet that it will be served. An unresolved drop is the miss. That miss is already an outcome surprisal, so it is a legal need source under this doc's rule. It needs no new experience kind and no percentile. The partner design's "unserved need" should be this row, with an honest stated chance from Prime that it can serve the concern.
+- **Flat value has the same cause.** In the same window, all 333 `prime_thought` bets are `artifact_produced` with outcome 1.00. A bet that always pays carries no information, so value cannot separate wants. Finding bets (A) and concern bets are the informative bets. The partner design prices an act by the information in its bet, not by whether it ran.
+
+The split is unchanged. This doc says which misses may become needs. The partner design says what acts are worth, by what their bets could teach.
+
 ### Dropped from rev 1
 
 - The kind-list motive filter.

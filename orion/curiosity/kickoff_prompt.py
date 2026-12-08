@@ -1336,7 +1336,7 @@ def _finding_bet_section(*, run_id: str) -> list[str]:
         "    SET",
         '      t.bet_observable = "SELECT ... one read-only query that returns one number",',
         '      t.bet_expected = "> 5",     // or "< x", "== x", "between a b"',
-        '      t.bet_deadline = "3d",     // a duration from 1h to 14d, or an ISO time',
+        '      t.bet_deadline = "3d",     // a duration from one hour to fourteen days, or an ISO time',
         "      t.bet_stated_p = 0.8,      // your chance that expected holds, strictly between 0 and 1",
         '      t.bet_why = "one line tying this bet to the finding"',
         "",

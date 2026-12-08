@@ -14,9 +14,10 @@ services/orion-recall/app/continuity_authorship.py.
 Usage:
   python3 scripts/measure_continuity_self_echo.py --since 2026-12-01T03:40 [--until ...] [--json]
 
-Read-only. Set ORION_READONLY_DSN (a postgres:// DSN for the orion_readonly role) to run over TCP
-where docker exec is not allowed (Orion's container); the script refuses any other role and runs the
-same query checks inside a READ ONLY transaction. Otherwise every query goes through scripts/orion_sql_read.py: Orion's own read role
+Read-only. When ORION_READONLY_PG_DSN (root .env_example) or else ORION_CURIOSITY_PG_DSN (Orion's
+container) is set, it runs over TCP where docker exec is not allowed; it refuses any role but
+orion_readonly and any database but conjourney, and runs the same query checks inside a READ ONLY
+transaction. Otherwise every query goes through scripts/orion_sql_read.py: Orion's own read role
 (orion_readonly), one SELECT, inside a READ ONLY transaction. Keep-up runs and Orion can run it
 (or rerun the same SQL) with the same eyes. Run it after the recall / cortex-exec /
 harness-governor deploy to confirm the stamp, and whenever the share needs a fresh read.
@@ -44,8 +45,11 @@ TAGGED_SOURCES = {"sql_chat", "falkor_chat"}
 # Optional TCP path (Orion r1 on PR #4741, q3): Orion's container cannot docker exec, so a DSN for the
 # orion_readonly role runs the same checked query over TCP. Never a wider role: refused unless
 # current_user is orion_readonly. The DSN holds a password: set it in the environment, never commit it.
-DSN_ENV = "ORION_READONLY_DSN"
+# Existing keys only (Orion r2 on PR #4741, q1): ORION_READONLY_PG_DSN is the root .env_example key the
+# analysis scripts use; Orion's container carries ORION_CURIOSITY_PG_DSN, which connects as orion_readonly.
+DSN_ENVS = ("ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
 READ_ROLE = "orion_readonly"
+READ_DATABASE = "conjourney"
 LABELLED = re.compile(r"^(Orion(?: \([^)]*\))?|[^:]{1,48} \(in the room, not Orion\)): (.*)$", re.DOTALL)
 
 
@@ -75,10 +79,12 @@ def _q_dsn(sql: str, dsn: str) -> Any:
         cur = conn.cursor()
         cur.execute("BEGIN READ ONLY")
         cur.execute("SET LOCAL statement_timeout = '60s'")
-        cur.execute("select current_user")
-        role = cur.fetchone()[0]
+        cur.execute("select current_user, current_database()")
+        role, database = cur.fetchone()
         if role != READ_ROLE:
-            raise SystemExit(f"refused: {DSN_ENV} connects as {role!r}; only {READ_ROLE} is allowed")
+            raise SystemExit(f"refused: the DSN connects as {role!r}; only {READ_ROLE} is allowed")
+        if database != READ_DATABASE:
+            raise SystemExit(f"refused: the DSN opens database {database!r}; only {READ_DATABASE} is allowed")
         cur.execute(query)
         row = cur.fetchone()
         value = row[0] if row else None
@@ -90,8 +96,16 @@ def _q_dsn(sql: str, dsn: str) -> Any:
             conn.close()
 
 
+def _dsn() -> str:
+    for key in DSN_ENVS:
+        value = os.environ.get(key, "").strip()
+        if value and "CHANGE_ME" not in value:
+            return value
+    return ""
+
+
 def _q(sql: str) -> Any:
-    dsn = os.environ.get(DSN_ENV, "").strip()
+    dsn = _dsn()
     if dsn:
         return _q_dsn(sql, dsn)
     out = subprocess.run([*SQL_READ, sql], check=True, capture_output=True, text=True).stdout.strip()
@@ -294,6 +308,27 @@ def main() -> int:
         "belief_unknown_chars": sum(p.get("belief_unknown_chars", 0) for p in per_turn),
         **{f"{k}_chars": v for k, v in tot.items()},
     }
+    # Acceptance (Orion r2 on PR #4741, q3). A measure_only stamp (bound off) or a removed leak is a fail.
+    reasons = []
+    if not with_block:
+        reasons.append("no turn had a continuity block: nothing to judge")
+    if len(stamped) < with_block:
+        reasons.append(f"{with_block - len(stamped)} turns with a continuity block carried no stamp")
+    off = sum(1 for p in stamped if not p.get("bound_enabled"))
+    if off:
+        reasons.append(f"{off} stamped turns ran with the bound off (measure_only)")
+    # Reply text that reached a user line upstream (the bound removed it; its presence means the
+    # upstream lean failed). orion_reply_chars is not used: an empty-prompt Orion row is legit.
+    leaked = sum(1 for p in stamped if p.get("leaked_reply_chars_removed") or p.get("user_lines_releaned"))
+    if leaked:
+        reasons.append(f"{leaked} stamped turns carried Orion reply text in a user line")
+    if summary["turns_with_leaked_pairs"]:
+        reasons.append(f"{summary['turns_with_leaked_pairs']} unstamped turns rendered a leaked ExactUserText/OrionResponse pair")
+    if summary["stamped_turns_over_allowance"]:
+        reasons.append(f"{summary['stamped_turns_over_allowance']} stamped turns over the allowance")
+    if summary["turns_with_unknown_lines"]:
+        reasons.append(f"{summary['turns_with_unknown_lines']} turns had lines no author rule covers")
+    summary["acceptance"] = {"pass": not reasons, "reasons": reasons}
     if with_block and not stamped:
         summary["alarm"] = (
             f"{with_block} turns had a continuity block and none carried the stamp: the stamp is not reaching "

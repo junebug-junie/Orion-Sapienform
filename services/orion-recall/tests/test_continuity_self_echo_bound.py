@@ -542,3 +542,22 @@ def test_opening_of_a_body_with_no_sentence_end_is_capped_at_the_floor():
     assert stamp["orion_openings_chars"] <= 2 * 280
     assert stamp["over_allowance"] is False
     assert stamp["orion_unprompted_chars"] <= stamp["allowance_chars"]
+
+
+
+def test_every_cut_line_ends_with_the_ellipsis_and_is_named():
+    # Orion r2 on PR #4741, q7: a cut at the opening sentence used to drop text with no mark.
+    items = [
+        ca_item("o_old", 'Orion: "OLD opening sentence here. ' + LONG_REPLY + '"', ca.ORION_UNPROMPTED, 100.0),
+        ca_item("o_new", 'Orion: "NEW opening sentence here. ' + LONG_REPLY + '"', ca.ORION_UNPROMPTED, 200.0),
+        ca_item("o_short", 'Orion: "Short and whole."', ca.ORION_UNPROMPTED, 150.0),
+    ]
+    out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=280)
+    by_id = {it.id: str(it.snippet) for it in out}
+    assert stamp["bound_fired"] is True
+    assert sorted(stamp["orion_cut_line_ids"]) == ["o_new", "o_old"]
+    for rid in stamp["orion_cut_line_ids"]:
+        assert by_id[rid].endswith(ca._ELLIPSIS), by_id[rid]
+    assert "Short and whole." in by_id["o_short"] and ca._ELLIPSIS not in by_id["o_short"]
+    assert "OLD opening sentence here." in by_id["o_old"]
+    assert stamp["over_allowance"] is False

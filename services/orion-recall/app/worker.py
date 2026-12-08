@@ -3058,6 +3058,8 @@ async def process_recall(
                 {
                     "latency_breakdown_ms": timing_breakdown_ms,
                     "selected_ids_source": selected_ids_source,
+                    # Small; rides the stamp-only bus reply so live turns show which backends ran.
+                    "source_gating": source_gating,
                     **({"lived_memory": lived_debug} if lived_debug else {}),
                     **({"eligible_belief_count": eligible_belief_count} if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} else {}),
                     **({"pcr": pcr_debug} if pcr_debug else {}),
@@ -3265,11 +3267,15 @@ async def handle_recall(env: BaseEnvelope, *, bus) -> BaseEnvelope:
         # the stamp: the full decision stays diagnostic-only.
         stamp = ((decision.recall_debug or {}).get("pcr") or {}).get("continuity_authorship")
         if isinstance(stamp, dict):
+            stamp_debug: Dict[str, Any] = {"pcr": {"continuity_authorship": stamp}}
+            gating = (decision.recall_debug or {}).get("source_gating")
+            if isinstance(gating, dict):
+                stamp_debug["source_gating"] = gating
             debug_payload = {
                 "decision": {
                     "corr_id": decision.corr_id,
                     "profile": decision.profile,
-                    "recall_debug": {"pcr": {"continuity_authorship": stamp}},
+                    "recall_debug": stamp_debug,
                 }
             }
     return build_reply_envelope(bundle, env, debug=debug_payload)

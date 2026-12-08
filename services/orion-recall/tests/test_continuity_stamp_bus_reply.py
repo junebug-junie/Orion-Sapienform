@@ -114,8 +114,10 @@ def test_stamp_reaches_the_bus_reply_with_diagnostic_off(monkeypatch):
     decision = reply.payload["debug"]["decision"]
     # Only the stamp: the full decision stays diagnostic-only.
     assert set(decision) == {"corr_id", "profile", "recall_debug"}
-    assert set(decision["recall_debug"]) == {"pcr"}
+    assert set(decision["recall_debug"]) == {"pcr", "source_gating"}
     assert set(decision["recall_debug"]["pcr"]) == {"continuity_authorship"}
+    # Live turns show the FalkorDB gating (Orion r2 on PR #4741, q5).
+    assert decision["recall_debug"]["source_gating"]["falkor_chat"] == "disabled_by_profile_or_global"
 
 
 def test_diagnostic_on_still_gets_the_full_payload(monkeypatch):
@@ -226,7 +228,7 @@ def test_measure_script_refuses_a_dsn_for_another_role(monkeypatch):
             self.sql.append(sql)
 
         def fetchone(self):
-            return ("postgres",) if self.sql[-1] == "select current_user" else ('[{"x": 1}]',)
+            return ("postgres", "conjourney") if self.sql[-1].startswith("select current_user") else ('[{"x": 1}]',)
 
     class _Conn:
         autocommit = False
@@ -271,14 +273,16 @@ def test_measure_script_dsn_success_path(monkeypatch):
     mod = _measure_module()
 
     class _Cur:
-        def __init__(self, result):
-            self.sql, self.result = [], result
+        def __init__(self, result, database="conjourney"):
+            self.sql, self.result, self.database = [], result, database
 
         def execute(self, sql):
             self.sql.append(sql)
 
         def fetchone(self):
-            return ("orion_readonly",) if self.sql[-1] == "select current_user" else (self.result,)
+            if self.sql[-1].startswith("select current_user"):
+                return ("orion_readonly", self.database)
+            return (self.result,)
 
     for result in ('[{"x": 1}]', [{"x": 1}]):  # a driver that returns text, one that parses json
         cur = _Cur(result)
@@ -288,7 +292,7 @@ def test_measure_script_dsn_success_path(monkeypatch):
         assert mod._q_dsn("select 1", "postgresql://orion_readonly@x/db") == [{"x": 1}]
         assert conn.autocommit is True
         assert cur.sql[0] == "BEGIN READ ONLY"
-        assert cur.sql.index("select current_user") < cur.sql.index("select 1")
+        assert cur.sql.index("select current_user, current_database()") < cur.sql.index("select 1")
         assert cur.sql[-1] == "ROLLBACK" and closed == [1]
 
 
@@ -309,3 +313,72 @@ def _measure_module():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_measure_script_refuses_another_database(monkeypatch):
+    import types
+
+    import pytest
+
+    mod = _measure_module()
+
+    class _Cur:
+        def __init__(self):
+            self.sql = []
+
+        def execute(self, sql):
+            self.sql.append(sql)
+
+        def fetchone(self):
+            return ("orion_readonly", "postgres")
+
+    cur = _Cur()
+    conn = types.SimpleNamespace(autocommit=False, cursor=lambda: cur, close=lambda: None)
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda dsn: conn))
+    with pytest.raises(SystemExit, match="only conjourney"):
+        mod._q_dsn("select 1", "postgresql://orion_readonly@x/postgres")
+    assert "select 1" not in cur.sql
+
+
+def test_measure_script_dsn_env_order(monkeypatch):
+    mod = _measure_module()
+    for key in mod.DSN_ENVS:
+        monkeypatch.delenv(key, raising=False)
+    assert mod._dsn() == ""
+    monkeypatch.setenv("ORION_CURIOSITY_PG_DSN", "postgresql://orion_readonly:pw@db/conjourney")
+    assert mod._dsn().endswith("@db/conjourney")
+    monkeypatch.setenv("ORION_READONLY_PG_DSN", "postgresql://orion_readonly:CHANGE_ME@localhost:55432/conjourney")
+    assert mod._dsn().endswith("@db/conjourney")  # a CHANGE_ME placeholder counts as unset
+    monkeypatch.setenv("ORION_READONLY_PG_DSN", "postgresql://orion_readonly:pw@localhost:55432/conjourney")
+    assert mod._dsn().endswith("localhost:55432/conjourney")
+
+
+def _main_with(monkeypatch, mod, traces):
+    import contextlib
+    import io
+    import json as _json
+
+    monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-08T00:00", "--json"])
+    calls = iter([traces, []])
+    monkeypatch.setattr(mod, "_q", lambda sql: next(calls))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        mod.main()
+    return _json.loads(buf.getvalue())["summary"]["acceptance"]
+
+
+def test_acceptance_fails_on_measure_only_and_on_removed_leaks(monkeypatch):
+    mod = _measure_module()
+    base = {"schema": "continuity_authorship.v1", "user_chars": 50, "orion_unprompted_chars": 40,
+            "orion_reply_chars": 0, "orion_share": 0.44, "bound_enabled": True, "max_share": 0.25,
+            "over_allowance": False, "unknown_chars": 0}
+    ok = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]", "stamp": dict(base)}])
+    assert ok == {"pass": True, "reasons": []}
+    off = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]",
+                                         "stamp": {**base, "bound_enabled": False}}])
+    assert off["pass"] is False and "bound off" in off["reasons"][0]
+    leak = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]",
+                                          "stamp": {**base, "leaked_reply_chars_removed": 300}}])
+    assert leak["pass"] is False and "reply text" in leak["reasons"][0]
+    none = _main_with(monkeypatch, mod, [])
+    assert none["pass"] is False and "nothing to judge" in none["reasons"][0]

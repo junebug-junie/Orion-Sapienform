@@ -245,6 +245,8 @@ _OPENING = re.compile(r"^.*?[.!?](?=\s|$)", re.DOTALL)
 # Juniper's user-only line cap (render_transcript_user_only, snippet_dedupe): same here.
 USER_LINE_MAX_CHARS = 280
 _ELLIPSIS = "…"
+# What a cut line ends with: a space and the ellipsis.
+_MARK = " " + _ELLIPSIS
 
 
 def opening_sentence_len(body: str, cap: Optional[int] = None) -> int:
@@ -276,13 +278,18 @@ def _newest_first(items: List[MemoryItemV1], idxs: List[int]) -> List[int]:
 
 
 def _cut(body: str, budget: int, opening: int) -> str:
+    """`body` cut to `budget` chars. Every cut ends with an ellipsis, so the model can see the line
+    was shortened (Orion r2 on PR #4741, q7); the ellipsis counts inside the budget."""
     if budget >= len(body):
         return body
-    if budget <= opening:
-        # The opening sentence ends at a sentence mark; no ellipsis, so the line stays in budget.
-        return body[:budget].rstrip() if budget < opening else body[:opening].rstrip()
+    head = body[:opening].rstrip()
+    if budget < opening + len(_MARK):
+        # Not even the opening sentence plus the mark fits: fit_to_budget cuts at a word and marks it.
+        return fit_to_budget(head, min(budget, max(1, len(head) - 1)))
     cut = fit_to_budget(body, budget)
-    return cut if len(cut) <= budget else body[:opening].rstrip()
+    if len(cut) <= budget and len(cut) > len(head) + len(_MARK):
+        return cut
+    return head + _MARK
 
 
 def apply_self_echo_bound(
@@ -331,11 +338,20 @@ def apply_self_echo_bound(
     orion_total = mid["orion_reply_chars"] + mid["orion_unprompted_chars"]
     share_allowance = int(share / (1.0 - share) * mid["user_chars"])
     bodies = {i: str(out[i].snippet).partition(": ")[2] for i in orion_idx}
-    openings = {i: opening_sentence_len(bodies[i], floor) for i in orion_idx}
-    base = {i: min(len(bodies[i]), openings[i]) for i in orion_idx}
+    # A line longer than its opening keeps the opening plus room for the cut mark, and the two
+    # together stay within floor_chars.
+    openings = {}
+    for i in orion_idx:
+        whole = opening_sentence_len(bodies[i], floor)
+        openings[i] = whole if len(bodies[i]) <= whole else opening_sentence_len(bodies[i], max(1, floor - len(_MARK)))
+    base = {
+        i: len(bodies[i]) if len(bodies[i]) <= openings[i] else min(len(bodies[i]), openings[i] + len(_MARK))
+        for i in orion_idx
+    }
     floor_total = sum(base.values())
     allowed = max(share_allowance, floor, floor_total)
     clamped = 0
+    cut_ids: List[str] = []
     fired = bool(orion_idx) and orion_total > allowed
     if fired:
         budget = dict(base)
@@ -351,6 +367,7 @@ def apply_self_echo_bound(
             label = str(out[idx].snippet).partition(": ")[0]
             out[idx] = out[idx].model_copy(update={"snippet": f"{label}: {_cut(body, budget[idx], openings[idx])}"})
             clamped += 1
+            cut_ids.append(str(out[idx].id))
 
     after = measure(out)
     return out, {
@@ -377,6 +394,8 @@ def apply_self_echo_bound(
         "bound_fired": fired,
         "bound_enabled": True,
         "orion_lines_clamped": clamped,
+        # Which lines the bound shortened (each ends with the ellipsis).
+        "orion_cut_line_ids": cut_ids,
         "orion_lines_dropped": empty_dropped,
     }
 

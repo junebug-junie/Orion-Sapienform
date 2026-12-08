@@ -109,7 +109,7 @@ Not run. Build and deploy are for after merge.
   - Fix: governor warning log plus `continuity_authorship_missing` flag; measure script `alarm`.
   - Evidence: `test_missing_stamp_with_a_continuity_thread_is_loud`; live run prints the alarm today.
 - Finding (Orion r1): Orion's container cannot run orion_sql_read.py.
-  - Fix: `ORION_READONLY_DSN` TCP path, orion_readonly only, BEGIN READ ONLY first, same query checks.
+  - Fix: `ORION_READONLY_PG_DSN` / `ORION_CURIOSITY_PG_DSN` TCP path, orion_readonly only, BEGIN READ ONLY first, same query checks.
   - Evidence: `test_measure_script_dsn_success_path`, `test_measure_script_refuses_a_dsn_for_another_role`.
 - Finding (Orion r1): falkor_chat lines were untagged.
   - Fix: author tags in the adapter and the entity injector; measure script treats falkor_chat as tagged.

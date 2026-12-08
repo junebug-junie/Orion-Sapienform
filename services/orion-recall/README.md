@@ -1256,7 +1256,7 @@ whole reply. Other profiles keep FalkorDB. FalkorDB candidates (recency feed and
 injector) carry the same `author:` tags as sql_chat, from the row's columns.
 
 `scripts/measure_continuity_self_echo.py` options: `--workflow` (default `chat`; a trailing `%`
-matches a prefix, e.g. `session_roundup%`). Set `ORION_READONLY_DSN` (orion_readonly only; holds a
+matches a prefix, e.g. `session_roundup%`). Set `ORION_READONLY_PG_DSN` (else `ORION_CURIOSITY_PG_DSN`; orion_readonly on conjourney only; holds a
 password, never commit it) to read over TCP where `docker exec` is refused. It prints an `alarm`
 when turns had a continuity block and none carried the stamp, `turns_flagged_stamp_missing` (the
 governor's `run_artifact.recall_debug.continuity_authorship_missing`), an upper-bound share that

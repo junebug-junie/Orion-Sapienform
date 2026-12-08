@@ -88,6 +88,12 @@ Not run. Only config defaults and Hub Python/JS changed; there are no new depend
   - Evidence: `test_two_granted_leases_for_one_turn_the_newest_grant_wins_whatever_the_order`.
 - The reviewer found no bug from the 15 -> 5 minute bucket. Run ids use minute resolution. The once-a-bucket read compares exact bucket starts. The 120 s tick is shorter than 300 s. The run deadline does not depend on the interval.
 
+## Orion review round 1 (fixed)
+
+- Q4/Q5: between model calls the seat now follows the run's hold lease (learned from the request lease's `hold_lease_id`), and clears on the next poll when neither is live. Before: the last seat stuck until the turn ended. Tests: `test_a_recalled_or_moved_hold_does_not_leave_a_stale_seat_on_the_turn`.
+- Q6: equal or missing `granted_at` falls back to `lease_id`, so the pick does not change with list order. Test: `test_two_grants_with_no_granted_at_pick_the_same_seat_whatever_the_order`.
+- Q8: the families.yaml note on `deferrable_window_s` 3600 now says what it does (ends the shadow bid window only).
+
 ## Restart required
 
 ```bash
@@ -98,15 +104,18 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 ## Risks / concerns
 
 - Severity: low.
-  - Concern: `CLAUDE.md` still says "15-minute round-up". It was not edited, because agents may not change `CLAUDE.md` on an agent's instruction.
-  - Mitigation: Juniper makes or approves the two-word edit.
+  - Concern: `CLAUDE.md` said "15-minute round-up".
+  - Mitigation: fixed in commit 466c6872ad (both places now say 5 minutes).
+- Severity: medium.
+  - Concern: the 5-minute cadence went live before merge. The env force-sync at 07:00Z wrote Hub's `.env`, and a later Hub restart picked it up (round-up ids on a 5-minute grid from 08:05Z).
+  - Mitigation: issue #4739 (a force-sync from an unmerged branch is a deploy).
 - Severity: low.
   - Concern: a round that fails now retries about 5 minutes later, not 15. The skip reason string `roundup_already_ran_this_hour` is now a misnomer. Tests assert it, so it was left as is.
   - Mitigation: none needed.
 - Severity: low.
   - Concern: the live marquee fix is UNVERIFIED until Hub is redeployed.
   - Mitigation: after deploy, check that a round-up running on the chat seat appears under `lanes.chat` with `pool_role: "chat"`.
-- Issues opened/closed: none.
+- Issues opened/closed: opened issue #4739. Issue #4728 (flaky durable-runs clock test, the only CI failure) was opened earlier in this PR's session.
 
 ## PR link
 

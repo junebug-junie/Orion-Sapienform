@@ -11,10 +11,18 @@ Read-only, as orion_readonly (scripts/orion_sql_read.py). For each family closed
 * acts: closed acts;
 * joined: acts with at least one terminal lease carrying the act's correlation id inside
   [opened_at - 10 min, closed_at + 10 min] (the fill's own lookback is wider; this is a floor);
-* wh: acts whose cost_json.wh_by_host is a JSON object (energy measured).
+* wh: acts whose cost_json.wh_by_host is a NON-EMPTY JSON object (energy measured; ``{}`` does not count).
 
-GATE (--require A,B): every required family has acts and joined > 0 and wh > 0. Exit 1 otherwise.
-Run after the deploy of the fix, with --since at the deploy time:
+GATE (--require A,B), per required family, rates not bare counts (Orion's review of PR #4757, Q4):
+* at least --min-acts closed acts (default 3), else "cannot judge" (a failure: widen --since);
+* joined / acts >= --min-join-rate (default 0.5: a leisure session refused at start or a run that
+  failed before its first model call has no lease, so 1.0 is not expected; the measured control
+  hub.retro_watch read 24/48 = 0.5 over 2026-12-01..08);
+* wh / joined >= --min-wh-rate (default 0.8: an expired painting whose producer never closed keeps no
+  cost, 38 of 348 in 30 d).
+Exit 1 when any required family fails. Window: hub.retro_leisure closes ~1.5 acts a day, so start
+--since at the deploy and run it 3 or more days later. gpu_pool_events keeps 30 days, so --since
+must be within the last 30 days. Run after the deploy of the fix:
 
     python3 services/orion-sql-writer/evals/act_lease_join_by_family.py --since '2026-12-09 00:00+00' \
         --require topic_foundry.run,hub.retro_leisure,thought.dream_hop,thought.painting
@@ -44,7 +52,8 @@ def family_sql(since: str, families: tuple[str, ...]) -> str:
         "    and g.event in ('released','expired','aborted') "
         "    and g.generated_at between coalesce(a.opened_at, a.closed_at) - interval '10 min' "
         "                          and a.closed_at + interval '10 min')) joined, "
-        "count(*) filter (where jsonb_typeof(a.cost_json->'wh_by_host') = 'object') wh "
+        "count(*) filter (where jsonb_typeof(a.cost_json->'wh_by_host') = 'object' "
+        "  and a.cost_json->'wh_by_host' <> '{}'::jsonb) wh "
         f"from grammar_acts a where a.actor in ({fam}) and a.closed_at >= '{ts}'::timestamptz "
         "and a.correlation_id is not null group by 1 order by 1"
     )
@@ -59,17 +68,18 @@ def parse(out: str) -> dict[str, tuple[int, int, int]]:
     return rows
 
 
-def gate(rows: dict[str, tuple[int, int, int]], required: list[str]) -> list[str]:
+def gate(rows: dict[str, tuple[int, int, int]], required: list[str], *, min_acts: int = 3,
+         min_join_rate: float = 0.5, min_wh_rate: float = 0.8) -> list[str]:
     """The failures, in words. Empty = pass."""
     bad = []
     for fam in required:
         acts, joined, wh = rows.get(fam, (0, 0, 0))
-        if acts == 0:
-            bad.append(f"{fam}: no closed acts in the window (cannot judge)")
-        elif joined == 0:
-            bad.append(f"{fam}: {acts} acts, none joined to a lease")
-        elif wh == 0:
-            bad.append(f"{fam}: {joined} acts joined to a lease, none with wh_by_host")
+        if acts < min_acts:
+            bad.append(f"{fam}: {acts} closed acts in the window, fewer than {min_acts} (cannot judge)")
+        elif joined / acts < min_join_rate:
+            bad.append(f"{fam}: {joined}/{acts} acts joined to a lease, under {min_join_rate:.2f}")
+        elif joined == 0 or wh / joined < min_wh_rate:
+            bad.append(f"{fam}: {wh}/{joined} joined acts with wh_by_host, under {min_wh_rate:.2f}")
     return bad
 
 
@@ -77,6 +87,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--since", required=True, help="closed_at lower bound, e.g. '2026-12-09 00:00+00'")
     ap.add_argument("--require", default="", help="comma-separated families that must pass the gate")
+    ap.add_argument("--min-acts", type=int, default=3)
+    ap.add_argument("--min-join-rate", type=float, default=0.5)
+    ap.add_argument("--min-wh-rate", type=float, default=0.8)
     args = ap.parse_args()
     out = subprocess.run([sys.executable, str(READER), family_sql(args.since, FAMILIES)],
                          capture_output=True, text=True, check=True).stdout
@@ -85,7 +98,8 @@ def main() -> int:
     for fam in FAMILIES:
         acts, joined, wh = rows.get(fam, (0, 0, 0))
         print(f"{fam}|{acts}|{joined}|{wh}")
-    bad = gate(rows, [f.strip() for f in args.require.split(",") if f.strip()])
+    bad = gate(rows, [f.strip() for f in args.require.split(",") if f.strip()], min_acts=args.min_acts,
+               min_join_rate=args.min_join_rate, min_wh_rate=args.min_wh_rate)
     for line in bad:
         print("FAIL " + line)
     return 1 if bad else 0

@@ -16,10 +16,18 @@ def test_sql_joins_on_the_acts_own_correlation_id_and_escapes_literals():
     assert "'o''brien'" in sql and "'2026-12-09 00:00+00'::timestamptz" in sql
 
 
-def test_gate_names_each_way_a_family_can_fail():
-    rows = ev.parse("topic_foundry.run|65|0|0\nhub.retro_leisure|4|3|0\nthought.dream_hop|5|5|5\nnoise line\n")
+def test_an_empty_wh_map_is_not_counted_as_measured():
+    # Orion's review of PR #4757, Q4: {} is a JSON object too.
+    assert "<> '{}'::jsonb" in ev.family_sql("2026-12-09", ("x",))
+
+
+def test_gate_uses_rates_and_a_minimum_sample():
+    rows = ev.parse("topic_foundry.run|65|0|0\nhub.retro_leisure|10|9|5\nthought.dream_hop|5|5|5\n"
+                    "thought.painting|10|6|6\nprime|2|2|2\nnoise line\n")
     assert rows["thought.dream_hop"] == (5, 5, 5)
-    bad = ev.gate(rows, ["topic_foundry.run", "hub.retro_leisure", "thought.dream_hop", "prime"])
-    assert bad == ["topic_foundry.run: 65 acts, none joined to a lease",
-                   "hub.retro_leisure: 3 acts joined to a lease, none with wh_by_host",
-                   "prime: no closed acts in the window (cannot judge)"]
+    bad = ev.gate(rows, ["topic_foundry.run", "hub.retro_leisure", "thought.dream_hop", "thought.painting",
+                         "prime", "aitown.session"])
+    assert bad == ["topic_foundry.run: 0/65 acts joined to a lease, under 0.50",
+                   "hub.retro_leisure: 5/9 joined acts with wh_by_host, under 0.80",
+                   "prime: 2 closed acts in the window, fewer than 3 (cannot judge)",
+                   "aitown.session: 0 closed acts in the window, fewer than 3 (cannot judge)"]

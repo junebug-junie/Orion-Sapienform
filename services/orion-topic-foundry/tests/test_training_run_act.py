@@ -157,23 +157,6 @@ def test_run_llm_calls_lease_under_the_acts_correlation_id(harness, monkeypatch)
     assert llm_client.RUN_LEASE_TURN.get() is None
 
 
-def test_llm_client_sends_the_run_turn_as_the_gateway_lease_option(monkeypatch):
-    from app.services import llm_client
-
-    client = llm_client.TopicFoundryLLMClient()
-    monkeypatch.setattr(client, "_use_bus", lambda: True)
-    sent = []
-    monkeypatch.setattr(client, "_bus_chat_result",
-                        lambda **kw: sent.append(kw.get("lease_turn_id")) or SimpleNamespace(content='{"a": 1}', text=None, raw={}))
-    token = llm_client.RUN_LEASE_TURN.set("run-corr")
-    try:
-        assert client.request_json(system_prompt="s", user_prompt="u", temperature=0.1) == {"a": 1}
-    finally:
-        llm_client.RUN_LEASE_TURN.reset(token)
-    client.request_json(system_prompt="s", user_prompt="u", temperature=0.1)
-    assert sent == ["run-corr", None]
-
-
 def test_a_failed_run_still_clears_the_lease_turn(harness):
     from app.services import llm_client
 

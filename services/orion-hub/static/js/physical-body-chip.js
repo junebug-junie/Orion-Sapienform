@@ -18,6 +18,10 @@
     return name + "=" + (l && l.availability ? l.availability : "unknown");
   }
 
+  function fmtAge(v) {
+    return v == null ? "?" : Math.round(v) + "s";
+  }
+
   function chipText(data) {
     const status = (data && data.status) || "unknown";
     if (status === "never_published") return "Body: never published";
@@ -30,6 +34,7 @@
     const s = (data && data.state) || {};
     const lines = [
       "status: " + ((data && data.status) || "unknown"),
+      "age by hub clock " + fmtAge(data && data.received_age_s) + ", by Pi clock " + fmtAge(data && data.observed_age_s),
       ["uno", "serial", "e_stop", "battery"].map(function (n) { return leaf(s, n); }).join(" "),
     ];
     const last = data && data.outcomes && data.outcomes[0];

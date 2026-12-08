@@ -65,6 +65,16 @@ def test_backlog_replay_of_old_state_is_not_live():
     assert classify(recent, now=now, last_received_at=now)[0] == "live"
 
 
+def test_projection_shows_both_ages_so_clock_offset_is_visible():
+    from orion.embodiment.physical_body_freshness import project
+
+    now = T0 + timedelta(seconds=40)
+    # Pi clock 40 s behind: observed_at looks 40 s old on arrival.
+    out = project(_state(T0), now=now, last_received_at=now)
+    assert out["received_age_s"] == 0 and out["observed_age_s"] == 40
+    assert out["status"] == "live"  # 40 s - 30 s skew tolerance = 10 s <= 12 s
+
+
 def test_newer_orders_by_observed_at_not_arrival():
     a, b = _state(T0 + timedelta(seconds=5)), _state(T0)
     assert newer(None, b)

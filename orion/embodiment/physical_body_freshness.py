@@ -45,6 +45,23 @@ def _utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
+def ages(
+    state: PhysicalBodyStateV1,
+    *,
+    now: datetime,
+    last_received_at: Optional[datetime] = None,
+) -> tuple[float, Optional[float]]:
+    """(observed_age_s by the Pi's observed_at, received_age_s by the reader clock).
+
+    Their difference right after arrival is transit time plus Pi-vs-reader
+    clock offset; a reader can show it so "clocks disagree" is visible."""
+
+    now_utc = _utc(now)
+    obs_age = (now_utc - _utc(state.observed_at)).total_seconds()
+    rx_age = None if last_received_at is None else (now_utc - _utc(last_received_at)).total_seconds()
+    return obs_age, rx_age
+
+
 def classify(
     state: Optional[PhysicalBodyStateV1],
     *,
@@ -109,6 +126,8 @@ def project(
         return {
             "status": status,
             "age_s": None,
+            "observed_age_s": None,
+            "received_age_s": None,
             "live_max_age_s": LIVE_MAX_AGE_S,
             "unreachable_age_s": UNREACHABLE_AGE_S,
             "state": None,
@@ -128,9 +147,14 @@ def project(
                 continue
             leaf["availability"] = aged
             leaf["reason"] = f"reader: last body state {age:.0f}s old"
+    obs_age, rx_age = ages(state, now=_utc(now or datetime.now(timezone.utc)), last_received_at=last_received_at)
     return {
         "status": status,
         "age_s": age,
+        # Shown separately so a Pi clock offset (observed_age_s far from
+        # received_age_s) reads differently from silence (both growing).
+        "observed_age_s": obs_age,
+        "received_age_s": rx_age,
         "live_max_age_s": LIVE_MAX_AGE_S,
         "unreachable_age_s": UNREACHABLE_AGE_S,
         "state": body,

@@ -1,4 +1,4 @@
-"""session_roundup.orion_turn: Orion's periodic read (every 15 min) of the messages coding sessions sent, as one durable run.
+"""session_roundup.orion_turn: Orion's periodic read (every 5 min) of the messages coding sessions sent, as one durable run.
 
 Hub's round-up loop (services/orion-hub/scripts/session_roundup_loop.py) holds every message a coding
 session sends for the bucket. Once a bucket (15 min), when at least one thread is held, it submits runs of this

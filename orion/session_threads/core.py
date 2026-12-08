@@ -1,7 +1,7 @@
 """Session threads: the pure rules. No I/O.
 
 A coding session sends Orion a message: a PR's design spec, a PR's code diff, or a note. Hub holds it,
-and at each round-up (every 15 minutes by default) Orion reads the held threads, as many per turn as fit
+and at each round-up (every 5 minutes by default) Orion reads the held threads, as many per turn as fit
 one prompt and a few turns at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT), and comes back with questions per thread. Every pull request a session opens is sent (2026-11-25, Juniper: "all
 submitted prs get orion's review"). Store and loop:
 services/orion-hub/scripts/session_roundup_loop.py. Design:

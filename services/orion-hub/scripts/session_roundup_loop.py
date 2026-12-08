@@ -1,4 +1,4 @@
-"""Session threads: coding sessions write to Orion; Orion asks questions at each round-up (15 min).
+"""Session threads: coding sessions write to Orion; Orion asks questions at each round-up (5 min).
 
 Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
 Pure rules (caps, the round-up bucket, receipt, prompt, parser, PR comment text): ``orion/session_threads/core.py``.
@@ -8,7 +8,7 @@ Pure rules (caps, the round-up bucket, receipt, prompt, parser, PR comment text)
    attachment with ``kind: "diff"``). Hub stores it as a
    ``session`` turn, stores its own receipt as a ``hub`` turn, and shows both in Hub chat. The receipt
    is Hub's, never Orion's, and says Orion has NOT read the message. No GPU.
-2. **The round-up** (``tick``): every bucket (``HUB_SESSION_ROUNDUP_INTERVAL_SEC``, 15 min by default) Hub takes the held
+2. **The round-up** (``tick``): every bucket (``HUB_SESSION_ROUNDUP_INTERVAL_SEC``, 5 min by default) Hub takes the held
    threads whose message arrived before the bucket started and submits durable runs
    (``session_roundup.orion_turn``), oldest threads first, each prompt holding as many threads as fit. Up to
    ``HUB_SESSION_ROUNDUP_MAX_CONCURRENT`` rounds are in flight at once (one agent GPU lease each), and each round in

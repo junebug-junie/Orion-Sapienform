@@ -263,8 +263,8 @@ class Settings(BaseSettings):
     # (HUB_CURIOSITY_INVESTIGATION_ENABLED + HUB_CURIOSITY_KICKOFF_VIA_CORTEX), like consults.
     # Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
     HUB_SESSION_ROUNDUP_ENABLED: bool = Field(default=True)
-    # One round-up per bucket of this many seconds (900: every 15 minutes, aligned to UTC).
-    HUB_SESSION_ROUNDUP_INTERVAL_SEC: float = Field(default=900.0)
+    # One round-up per bucket of this many seconds (300: every 5 minutes, aligned to UTC; was 900 until 2026-12-08).
+    HUB_SESSION_ROUNDUP_INTERVAL_SEC: float = Field(default=300.0)
     HUB_SESSION_ROUNDUP_TICK_SEC: float = Field(default=120.0)
     # The most round-ups in flight at once. Each holds one agent-class GPU lease (seats: circe gpu1 agent,
     # gpu2 agent-gpu2, hecate agent-deep when lent, circe gpu0 chat when lent; never gpu3). 3 = one per agent seat;

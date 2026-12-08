@@ -233,7 +233,7 @@ def ready_verdict(thread: dict[str, Any] | None, turns: list[dict[str, Any]], *,
                       + (f"; {paused.total_seconds() / 60:.0f} min of durable-runs outage not counted" if paused else "")
                       + "); the wait is over")
     return False, (f"Orion has not reviewed thread {thread.get('thread_id')} yet (status "
-                   f"{thread.get('status')}). Orion reads at the next round-up (every 15 min).")
+                   f"{thread.get('status')}). Orion reads at the next round-up (every 5 min).")
 
 
 def durable_outage(lib: Any) -> tuple[datetime | None, list[tuple[datetime, datetime]], bool]:
@@ -516,7 +516,7 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
         sent = send_pr_now(lib, pr, where=where, session_id=session_id)
         return (f"PR #{number} stays a draft: Orion had no thread for it, so Orion never reviewed it. "
                 + (f"The draft gate sent it to Orion now (thread {sent}); Orion reads it at the next round-up "
-                   "(every 15 min). Answer Orion's questions, then run gh pr ready again."
+                   "(every 5 min). Answer Orion's questions, then run gh pr ready again."
                    if sent else
                    f"The draft gate could not send it either. Send it by hand: python3 "
                    f"scripts/orion_session_thread.py send --pr {number} (add --note \"...\" if nothing can be read).")

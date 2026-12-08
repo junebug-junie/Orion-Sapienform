@@ -278,7 +278,7 @@ families:
     # held. 3600 s: the next hour's round-up replaces a turn that waited that long. Bids are shadow (not a
     # binding family in app/run_bids.py): the hourly cadence is Juniper's rule, so the market does not hold it.
     # Agent lanes: the run asks for llm.route.agent with agent preferred. No receptors.
-    # 2026-11-30: TIER 1 (Juniper). Every PR is now reviewed by Orion at a 15-minute round-up, so this run
+    # 2026-11-30: TIER 1 (Juniper). Every PR is now reviewed by Orion at a round-up (every 15 min then; every 5 min since 2026-12-08), so this run
     # gates PR flow and is no longer discretionary. The lease also asks for system priority (Hub
     # session_roundup_loop.py): the pool queue orders by priority, then age, and ignores tier.
     tier: 1

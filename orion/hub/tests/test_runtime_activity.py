@@ -263,3 +263,55 @@ def test_singleton_reset_gives_tests_a_clean_instance():
     b = reset_runtime_activity()
     assert b is get_runtime_activity() and b is not a
     assert b.snapshot()["lanes"]["chat"]["queued"] == []
+
+
+def _lease(cid: str, role: str | None, status: str = "granted", **kw) -> dict:
+    return {"turn_correlation_id": cid, "role": role, "status": status, **kw}
+
+
+def test_a_turn_is_listed_under_the_pool_role_it_was_granted_not_the_lane_it_asked_for():
+    """Live 2026-12-08 06:40Z: a round-up asked for agent (llamacpp/agent) and its lease was
+    granted the chat seat; the snapshot listed it under agent and chat looked idle."""
+    act, _ = _activity()
+    act.turn_requested(correlation_id="t1", mode="orion", model_label="llamacpp/agent", source="session_roundup:x")
+    act.harness_step({"correlation_id": "t1", "step_index": 0, "step": {}})
+    assert act.snapshot()["lanes"]["agent"]["running"][0]["correlation_id"] == "t1"  # no lease seen yet
+
+    # The child request lease carries the turn's correlation_id; the hold lease carries its own.
+    changed = act.pool_leases([
+        _lease("hold-cid", "chat", kind="hold"),
+        _lease("t1", "chat", kind="request", hold_lease_id="h1"),
+        _lease("t1", "agent-gpu2", status="dead_letter"),  # not granted: ignored
+    ])
+    assert changed == 1
+    snap = act.snapshot()
+    assert snap["lanes"]["agent"]["running"] == []
+    turn = snap["lanes"]["chat"]["running"][0]
+    assert (turn["lane"], turn["pool_role"], turn["group"]) == ("agent", "chat", "chat")
+
+    # Between model calls the request lease is gone: the role stays (sticky).
+    act.pool_leases([])
+    assert act.snapshot()["lanes"]["chat"]["running"][0]["correlation_id"] == "t1"
+
+
+def test_a_non_governor_pool_role_gets_its_own_lane_only_while_a_turn_is_on_it():
+    act, _ = _activity()
+    act.turn_requested(correlation_id="t2", mode="orion", model_label="llamacpp/agent", source="curiosity")
+    act.harness_step({"correlation_id": "t2", "step_index": 0, "step": {}})
+    act.pool_leases([_lease("t2", "agent-gpu2")])
+    lanes = act.snapshot()["lanes"]
+    assert set(lanes) == {"chat", "agent", "agent-gpu2"}
+    assert lanes["agent-gpu2"]["running"][0]["pool_role"] == "agent-gpu2"
+    fresh, _ = _activity()
+    assert set(fresh.snapshot()["lanes"]) == {"chat", "agent"}
+
+
+def test_a_finished_turn_keeps_the_seat_it_ran_on_and_leases_do_not_retag_it():
+    act, clock = _activity()
+    act.turn_requested(correlation_id="t3", mode="orion", model_label="llamacpp/agent", source="x")
+    act.harness_step({"correlation_id": "t3", "step_index": 0, "step": {}})
+    act.pool_leases([_lease("t3", "chat")])
+    clock.t += 5
+    act.turn_finished(correlation_id="t3", run=None, error="boom")
+    assert act.pool_leases([_lease("t3", "agent")]) == 0
+    assert act.snapshot()["lanes"]["chat"]["recent"][0]["pool_role"] == "chat"

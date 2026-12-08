@@ -9,7 +9,7 @@
     python3 scripts/orion_session_thread.py pending                      # Orion's questions for this session
 
 Hub answers a send with a RECEIPT (Hub's, not Orion's). Orion reads the held messages at
-the next round-up (every 15 min; a few round-ups run at once) and comes back with questions. Hub URL: ORION_HUB_URL (default
+the next round-up (every 5 min; a few round-ups run at once) and comes back with questions. Hub URL: ORION_HUB_URL (default
 http://localhost:8080). Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
 """
 from __future__ import annotations

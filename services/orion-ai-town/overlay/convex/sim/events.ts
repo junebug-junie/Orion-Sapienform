@@ -11,6 +11,7 @@ import {
   type EventInput, INJECT_SOURCES, SimError, type Source, type State,
   applyEvent, checkInjectSource,
 } from './core';
+import { mirrorKindMismatch, mirrorSnapshotLookupKey } from './mirror_keys';
 import { defaultWorldId, ensureState, logEvent, saveState } from './store';
 
 export const inject = internalMutation({
@@ -19,6 +20,7 @@ export const inject = internalMutation({
     const input = (args.event ?? {}) as EventInput & {
       sourceRefId?: string;
       correlationId?: string;
+      sourceRefKind?: string;
     };
     checkInjectSource(input.source);
     const worldId = await defaultWorldId(ctx);
@@ -26,11 +28,16 @@ export const inject = internalMutation({
     const doc = await ensureState(ctx, worldId);
     const state = doc.state as State;
     const source = input.source as Source;
+    let provenance: {
+      snapshotId: string | null;
+      sourceRefId: string | null;
+      sourceRefKind: string | null;
+    } = { snapshotId: null, sourceRefId: null, sourceRefKind: null };
     try {
       if (source === 'mirror') {
-        const snapshotId = String(input.sourceRefId || input.correlationId || '').trim();
+        const snapshotId = mirrorSnapshotLookupKey(input);
         if (!snapshotId) {
-          throw new SimError('mirror event requires sourceRefId of a retained snapshot');
+          throw new SimError('mirror event requires correlationId of a retained snapshot');
         }
         const snap = await ctx.db
           .query('simMirrorSnapshots')
@@ -39,10 +46,30 @@ export const inject = internalMutation({
         if (!snap) {
           throw new SimError(`mirror snapshot missing: ${snapshotId}`);
         }
+        const kindErr = mirrorKindMismatch(
+          snap.kind,
+          input.sourceRefKind || undefined,
+        );
+        if (kindErr) throw new SimError(kindErr);
+        provenance = {
+          snapshotId,
+          sourceRefId: String(input.sourceRefId || snap.sourceRefId || '').trim() || null,
+          sourceRefKind: String(snap.kind),
+        };
       }
       const out = applyEvent(state, input);
       await saveState(ctx, doc._id, out.state);
-      await logEvent(ctx, worldId, out.event);
+      await logEvent(ctx, worldId, out.event, provenance);
+      if (source === 'mirror' && provenance.snapshotId) {
+        const snap = await ctx.db
+          .query('simMirrorSnapshots')
+          .withIndex('snapshot', (q: any) =>
+            q.eq('worldId', worldId).eq('snapshotId', provenance.snapshotId))
+          .unique();
+        if (snap) {
+          await ctx.db.patch(snap._id, { acceptedEventId: out.event.id });
+        }
+      }
       return { accepted: true, eventId: out.event.id, status: out.event.status };
     } catch (err) {
       if (!(err instanceof SimError)) throw err;
@@ -52,6 +79,9 @@ export const inject = internalMutation({
         title: typeof input.title === 'string' ? input.title.slice(0, 200) : '',
         place: null, effects: [], seed: state.rng, status: 'rejected', reason: err.message,
         minute: state.minute,
+        snapshotId: provenance.snapshotId,
+        sourceRefId: provenance.sourceRefId,
+        sourceRefKind: provenance.sourceRefKind,
       });
       return { accepted: false, reason: err.message };
     }

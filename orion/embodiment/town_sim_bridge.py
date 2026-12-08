@@ -131,8 +131,11 @@ class TownSimBridge:
         if request.quest:
             event["quest"] = request.quest.model_dump(mode="json")
         if request.source == "mirror" and request.source_ref is not None:
-            # Convex refuses mirror inject when the snapshot row is missing (A9).
+            # correlationId is the retain snapshotId (sha256). sourceRefId is the
+            # external digest item_id or weather snapshot id for A9 audit rows.
+            # Convex looks up the snapshot by correlationId (see mirror_keys.ts).
             event["sourceRefId"] = request.source_ref.id
+            event["sourceRefKind"] = request.source_ref.kind
             event["correlationId"] = request.correlation_id
         result = await asyncio.to_thread(aitown_client.convex_mutation, "sim/events:inject", {"event": event})
         if not result or not result.get("accepted"):
@@ -439,8 +442,14 @@ class TownSimBridge:
                 "sourceRefId": request.source_ref.id if request.source_ref else "",
             },
         )
-        if retained and retained.get("created") is False:
-            log.info("mirror digest already retained; skipping republish %s", request.correlation_id)
+        # Skip only when retain already succeeded AND inject already accepted.
+        # created:false with no acceptedEventId means a prior publish failed — retry.
+        if retained and retained.get("created") is False and retained.get("acceptedEventId"):
+            log.info(
+                "mirror digest already accepted; skipping republish %s event=%s",
+                request.correlation_id,
+                retained.get("acceptedEventId"),
+            )
             return
         await self._publish_mirror(request)
 
@@ -478,9 +487,13 @@ class TownSimBridge:
                 "sourceRefId": snapshot["snapshot_id"],
             },
         )
-        # Design §5: reacquiring the same observation does not create another event.
-        if retained and retained.get("created") is False:
-            log.info("mirror weather already retained; skipping republish %s", snapshot["snapshot_id"])
+        # Design §5: skip only when the same observation already produced an event.
+        if retained and retained.get("created") is False and retained.get("acceptedEventId"):
+            log.info(
+                "mirror weather already accepted; skipping republish %s event=%s",
+                snapshot["snapshot_id"],
+                retained.get("acceptedEventId"),
+            )
             return
         await self._publish_mirror(request)
 

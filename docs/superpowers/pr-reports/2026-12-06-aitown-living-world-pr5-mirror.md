@@ -115,3 +115,9 @@ https://github.com/junebug-junie/Orion-Sapienform/pull/4562
 - Mirror inject requires a retained `simMirrorSnapshots` row (`sourceRefId`); `getSnapshot` remains the reader for inspectors.
 - Category map keyed to live `sources.yaml` ids; `local_conditions` refused on the digest rail.
 - Unit test covers digest publish → handle → inject self-delivery; live `simEvents`/`accepted=true` still UNVERIFIED until enablement.
+
+## Orion r3 follow-ups (this branch)
+
+- Inject looks up mirror snapshots by `correlationId` (retain `snapshotId`), not digest `item_id` (`mirror_keys.ts` + Node driver).
+- Accepted `simEvents` rows store `snapshotId` / `sourceRefId` / `sourceRefKind`; inject checks `snap.kind`.
+- Dedupe skips republish only when `created: false` **and** `acceptedEventId` is set; orphan retains retry. Inject patches `acceptedEventId` on accept.

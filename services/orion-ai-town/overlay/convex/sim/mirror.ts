@@ -20,7 +20,14 @@ export const retainSnapshot = internalMutation({
       .query('simMirrorSnapshots')
       .withIndex('snapshot', (q) => q.eq('worldId', worldId).eq('snapshotId', args.snapshotId))
       .unique();
-    if (existing) return { ok: true, created: false, snapshotId: args.snapshotId };
+    if (existing) {
+      return {
+        ok: true,
+        created: false,
+        snapshotId: args.snapshotId,
+        acceptedEventId: existing.acceptedEventId ?? null,
+      };
+    }
     await ctx.db.insert('simMirrorSnapshots', {
       worldId,
       snapshotId: args.snapshotId,
@@ -31,8 +38,9 @@ export const retainSnapshot = internalMutation({
       acquiredAt: new Date().toISOString(),
       fields: args.fields,
       sourceRefId: args.sourceRefId,
+      acceptedEventId: null,
     });
-    return { ok: true, created: true, snapshotId: args.snapshotId };
+    return { ok: true, created: true, snapshotId: args.snapshotId, acceptedEventId: null };
   },
 });
 

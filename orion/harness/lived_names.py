@@ -172,6 +172,9 @@ def name_check_trace(status: str, aliases: Sequence[NameAlias], *, digest: Any =
         "reply_rewrites": detail.hits,
         "reply_spans": detail.spans,
         "left": detail.left,
+        # Sentences whose subject is the former name before a being verb ("Arturo Sol is no more"): left
+        # as written, counted here so a reader can find them (Orion r2 b).
+        "kept_name_subject": detail.left.get("name_subject", 0),
         "skipped_user_named": sum(h["count"] for h in held.hits) if held else 0,
         "two_name_sentences": two_name_sentences(reply_before or "", aliases) if aliases else 0,
         "fired": bool(digest_hits) or bool(detail.hits),

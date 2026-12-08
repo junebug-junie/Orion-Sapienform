@@ -137,7 +137,7 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 
 - q1: a pair whose former name shares a word with an active `person` name is never loaded. A one-word former name ("Arturo") is never replaced: it keeps its word and gains "(now el Coco)".
 - q2: pairs come only from rows the reviewed rename pass wrote (`prompt_version LIKE 'rename_alias.%'`). A "(formerly X)" that Orion or the distiller writes is not a rule. Revoking a pair is retiring that row.
-- q3: a former name that is the subject of an auxiliary verb ("Arturo Sol is no more") is annotated, "Arturo Sol (now el Coco) is no more", never replaced. Eval fixture case added.
+- q3: superseded by round 2 (below).
 - q4: `skipped_user_named` counts what the exemption held back.
 - q6/q7: `chat_history_log.response` is the rewritten text (governor final_text -> hub `llm_response` -> `publish_chat_history`). `reply_spans` and `digest_spans` keep each changed sentence before and after.
 - q8: status `empty` (read worked, no pairs) is distinct from `ran`, with a warning log. `scripts/check_lived_name_check.py` fails when rename rows exist but no pairs load, or when most turns read `unavailable`.
@@ -145,6 +145,15 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 - q10: the prompt drop reads stored cites like the output check, so a rename sentence citing the rename record stays. Notes `alias_sentences_dropped` and `alias_page_all_dropped` land in `memory_page_fold_attempt.error_kinds`.
 - q11: a head word alone ("Coco") is case-sensitive; lowercase "coco" is not the dog.
 - q12: `Refs #4428` instead of `Fixes`.
+
+## Orion round 2 (PR #4671) changes
+
+Replacing is now the narrow case. Evidence: of the 4 replies on 2026-12-03 that said a former name, the real slips were 3 mentions; 2 were possessives ("Arturo Sol's prescription", "Arturo Sol's jurisdiction") and 1 was an object ("fall on Arturo Sol").
+
+- Replaced: only a full former name used as a possessive. "Arturo Sol's prescription" -> "el Coco's prescription".
+- Left as written and counted (`kept_name_subject` on the trace): a former name that is the subject of an auxiliary or being verb. "Arturo Sol is no more" stays exactly as written.
+- Annotated, "<former> (now <current>)": every other use, including objects ("I miss Arturo Sol (now el Coco)") and any one-word former name. The old name always stays.
+- The replay eval now checks shapes, not pinned strings: untouched means output == input; annotate means every former-name mention is still there and "(now ...)" was added; replace means no former name is left and putting it back gives the input again.
 
 ## Coverage
 

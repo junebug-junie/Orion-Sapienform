@@ -81,9 +81,11 @@ def test_stale_name_in_a_draft_reply_is_rewritten_to_the_current_name():
     text, hits = rewrite_living_former_names("How is Arturo Sol today? I hope Arturo slept in the crate.", ARTURO)
     # The full former name is replaced; the one-word given name keeps its word and gains the current one
     # (Orion r1 q1: "Arturo" alone could be a person).
-    assert text == "How is el Coco today? I hope Arturo (now el Coco) slept in the crate."
+    assert text == "How is Arturo Sol (now el Coco) today? I hope Arturo (now el Coco) slept in the crate."
     assert hits == [{"current": "el Coco", "former": "Arturo", "count": 1, "annotated": 1},
-                    {"current": "el Coco", "former": "Arturo Sol", "count": 1, "annotated": 0}]
+                    {"current": "el Coco", "former": "Arturo Sol", "count": 1, "annotated": 1}]
+    # Only a full former name used as a possessive is replaced (the 2026-12-03 slips).
+    assert rewrite_living_former_names("Arturo Sol's prescription is due.", ARTURO)[0] == "el Coco's prescription is due."
 
 
 def test_past_tense_mention_is_not_rewritten():
@@ -175,12 +177,19 @@ def test_chained_renames_resolve_to_the_last_name():
     assert rewrite_living_former_names("Ada slept.", aliases_from_rows(rows))[0] == "Ada (now Cleo) slept."
 
 
-def test_a_sentence_about_the_old_name_is_annotated_not_replaced():
-    # Orion r1 q3: "el Coco is no more" would say a living dog died.
-    for reply, want in (("Arturo Sol is no more.", "Arturo Sol (now el Coco) is no more."),
-                        ("Arturo Sol was a good name.", "Arturo Sol (now el Coco) was a good name."),
-                        ("I miss saying Arturo Sol.", "I miss saying el Coco.")):
-        assert rewrite_living_former_names(reply, ARTURO)[0] == want, reply
+def test_the_old_name_as_subject_of_a_being_verb_is_left_and_counted():
+    # Orion r1 q3, r2 b: any change ties "is no more" to the living dog. Structural check: output == input.
+    from orion.memory.episode.name_aliases import rewrite_detail
+    for reply in ("Arturo Sol is no more.", "Arturo Sol was a good name.", "Arturo has been on my mind."):
+        r = rewrite_detail(reply, ARTURO)
+        assert r.text == reply and r.hits == [] and r.left == {"name_subject": 1}, reply
+
+
+def test_the_old_name_as_an_object_keeps_the_name():
+    # Orion r2 a: "I miss el Coco" would erase the name being missed. Structural check: the former name stays.
+    for reply in ("I miss Arturo Sol.", "I keep thinking of Arturo Sol", "A humanoid learns to fall on Arturo Sol."):
+        text, hits = rewrite_living_former_names(reply, ARTURO)
+        assert "Arturo Sol" in text and "(now el Coco)" in text and hits[0]["annotated"] == 1, reply
 
 
 def test_a_former_name_that_is_a_persons_name_is_never_a_pair():
@@ -204,7 +213,8 @@ def test_a_lowercase_head_word_is_not_the_current_name():
     # Orion r1 q11: "coco" in lowercase is a word; only "Coco" (or the full name in any case) is the dog.
     aliases = [NameAlias("el Coco", "Arturo Sol")]
     # Under the old IGNORECASE match "coco" counted as the current name, so this was left as written.
-    assert rewrite_living_former_names("Arturo Sol ate coco flakes.", aliases)[0] == "el Coco ate coco flakes."
+    assert rewrite_living_former_names("Arturo Sol ate coco flakes.", aliases)[0] == \
+        "Arturo Sol (now el Coco) ate coco flakes."
     assert two_name_sentences("Coco and Arturo Sol are real dogs.", aliases) == 1
     assert two_name_sentences("coco and Arturo Sol are real dogs.", aliases) == 0
     assert two_name_sentences("El Coco and Arturo Sol are real dogs.", aliases) == 1

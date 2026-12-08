@@ -59,15 +59,15 @@ async def _run(final_text, *, aliases=ALIASES, status="ran", capsule=None, degra
 
 @pytest.mark.asyncio
 async def test_stale_name_in_the_reply_is_rewritten_and_traced():
-    run, _ = await _run("I bet Arturo Sol curled up by the heater.")
-    assert run.final_text == "I bet el Coco curled up by the heater."
+    run, _ = await _run("I bet Arturo Sol's bed is by the heater.")
+    assert run.final_text == "I bet el Coco's bed is by the heater."
     check = run.lived_name_check
     assert check["fired"] is True and check["status"] == "ran" and check["aliases"] == 2
     assert check["reply_rewrites"] == [{"current": "el Coco", "former": "Arturo Sol", "count": 1, "annotated": 0}]
     # The words before the rewrite stay on the run artifact (Orion r1 q6): chat_history_log.response gets
     # the rewritten final_text (hub turn_orchestrator llm_response), so this is the only copy of the original.
-    assert check["reply_spans"] == [{"before": "I bet Arturo Sol curled up by the heater.",
-                                     "after": "I bet el Coco curled up by the heater."}]
+    assert check["reply_spans"] == [{"before": "I bet Arturo Sol's bed is by the heater.",
+                                     "after": "I bet el Coco's bed is by the heater."}]
     # Queryable as JSON on the run artifact.
     assert run.model_dump(mode="json")["lived_name_check"]["fired"] is True
 
@@ -86,16 +86,18 @@ async def test_turn_with_no_household_names_is_untouched():
     run, _ = await _run(reply)
     assert run.final_text == reply
     assert run.lived_name_check == {"status": "ran", "aliases": 2, "digest_rewrites": [], "digest_spans": [],
-                                    "reply_rewrites": [], "reply_spans": [], "left": {}, "skipped_user_named": 0,
+                                    "reply_rewrites": [], "reply_spans": [], "left": {}, "kept_name_subject": 0,
+                                    "skipped_user_named": 0,
                                     "two_name_sentences": 0, "fired": False}
 
 
 @pytest.mark.asyncio
-async def test_a_sentence_about_the_old_name_keeps_it_and_adds_the_current_one():
-    # Orion r1 q3: "el Coco is no more" would say a living dog died. The subject keeps its words.
-    run, _ = await _run("Arturo Sol is no more, and I keep thinking about that.")
-    assert run.final_text == "Arturo Sol (now el Coco) is no more, and I keep thinking about that."
-    assert run.lived_name_check["reply_rewrites"][0]["annotated"] == 1
+async def test_a_sentence_about_the_old_name_is_left_and_counted():
+    # Orion r1 q3, r2 b: any change ties "is no more" to the living dog. Output == input; the trace counts it.
+    reply = "Arturo Sol is no more, and I keep thinking about that."
+    run, _ = await _run(reply)
+    assert run.final_text == reply
+    assert run.lived_name_check["kept_name_subject"] == 1 and run.lived_name_check["fired"] is False
 
 
 @pytest.mark.asyncio
@@ -141,8 +143,8 @@ async def test_memory_digest_and_core_page_are_rewritten_before_the_motor():
 
 @pytest.mark.asyncio
 async def test_degraded_passthrough_is_rewritten_too():
-    run, _ = await _run("Arturo is snoring.", degraded=True)
-    assert run.final_text == "Arturo (now el Coco) is snoring."
+    run, _ = await _run("I hear Arturo snoring.", degraded=True)
+    assert run.final_text == "I hear Arturo (now el Coco) snoring."
     assert run.lived_name_check["reply_rewrites"][0]["former"] == "Arturo"
 
 
@@ -150,9 +152,9 @@ def test_gate_helper_rewrites_only_with_the_turns_aliases():
     from app.bus_listener import _gate_claims
 
     motor = HarnessMotorResult(draft_text="", grammar_receipts=[])
-    assert _gate_claims("Arturo is here.", motor, "c") == "Arturo is here."
+    assert _gate_claims("Here comes Arturo.", motor, "c") == "Here comes Arturo."
     motor.name_aliases = ALIASES
-    assert _gate_claims("Arturo is here.", motor, "c") == "Arturo (now el Coco) is here."
+    assert _gate_claims("Here comes Arturo.", motor, "c") == "Here comes Arturo (now el Coco)."
 
 
 @pytest.mark.asyncio
@@ -191,7 +193,7 @@ async def test_finalize_failure_path_counts_the_draft_rewrite():
         correlation_id="00000000-0000-4000-8000-0000000000c2", thought_event=thought,
         user_message="how is he?", permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(),
     )
-    draft = "Arturo is asleep."
+    draft = "I hear Arturo sleeping."
     molecule = build_draft_molecule(
         correlation_id=request.correlation_id, thought=thought, draft_text=draft,
         grammar_receipts=[], coalition_snapshot=build_coalition_snapshot(thought),
@@ -203,6 +205,6 @@ async def test_finalize_failure_path_counts_the_draft_rewrite():
             patch.object(bus_listener, "run_harness_finalize_chain", AsyncMock(side_effect=RuntimeError("boom"))), \
             patch.object(bus_listener, "load_turn_aliases", AsyncMock(return_value=(list(ALIASES), "ran"))):
         run = await bus_listener.handle_harness_run_request(AsyncMock(), request, reply_to="r")
-    assert run.final_text is None and run.draft_text == "Arturo (now el Coco) is asleep."
+    assert run.final_text is None and run.draft_text == "I hear Arturo (now el Coco) sleeping."
     assert run.lived_name_check["reply_rewrites"] == [{"current": "el Coco", "former": "Arturo", "count": 1,
                                                       "annotated": 1}]

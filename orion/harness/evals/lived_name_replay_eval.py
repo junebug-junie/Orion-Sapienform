@@ -35,24 +35,50 @@ FIXTURE_ALIASES = [
     {"old_statement": "Juniper told me her wife is adamant that Arturo goes to the crate.",
      "new_statement": "Juniper told me her wife is adamant that el Coco (formerly Arturo) goes to the crate."},
 ]
-# (prompt, reply, expected rewrite count, expected text or None). Shapes of the 2026-12-03 slips plus the
-# cases that must stay.
+# (prompt, reply, expected shape). Shapes of the 2026-12-03 replies plus the cases that must stay. The shape is
+# checked structurally (``shape_ok``), not as a pinned string (Orion r2 on PR #4671):
+#   untouched  output == input
+#   annotate   every former-name mention of the input is still in the output, and "(now <current>)" was added
+#   replace    no former name is left, and putting the former name back where the current one now stands
+#              gives the input again (nothing else changed)
 FIXTURE_REPLIES = [
-    ("car-bot?", "A car-bot body could carry Arturo Sol's prescription to the vet.", 1,
-     "A car-bot body could carry el Coco's prescription to the vet."),
-    ("4D presence", "Arturo Sol and el Coco are real dogs.", 0, None),        # both named: left, counted
-    ("tell me", "He was named Arturo Sol before you renamed him.", 0, None),
-    ("goodnight", "Goodnight. Give the kids a hug.", 0, None),
+    ("car-bot?", "A car-bot body could carry Arturo Sol's prescription to the vet.", "replace"),   # live 30999f3f
+    ("kitchen?", "Is it allowed in the kitchen at 3am, or is that Arturo Sol's jurisdiction?", "replace"),  # 8d4cb6d4
+    ("G1?", "A humanoid mostly learns how to fall on Arturo Sol.", "annotate"),                    # live 30999f3f
+    ("4D presence", "Arturo Sol and el Coco are real dogs.", "untouched"),   # both named: left, counted (#4670)
+    ("tell me", "He was named Arturo Sol before you renamed him.", "untouched"),
+    ("goodnight", "Goodnight. Give the kids a hug.", "untouched"),
     # A one-word former name keeps its word (it could be a person's: Orion r1 q1).
-    ("crate?", "I hope Arturo slept well. Did Arturo claim the crate?", 2,
-     "I hope Arturo (now el Coco) slept well. Did Arturo (now el Coco) claim the crate?"),
-    ("Arturo Sol is no more.", "Did he ever turn around for Arturo?", 0, None),   # her own message says it
-    ("night", "*Arturo Sol is no more.* I heard that.", 0, None),             # her words, quoted in italics
-    # Orion mourns the old name on its own, with no quote and no former name in her message (Orion r1 q3):
-    # "el Coco is no more" would say a living dog died, so the subject keeps its words.
-    ("how was your day?", "Arturo Sol is no more, and I keep coming back to that.", 1,
-     "Arturo Sol (now el Coco) is no more, and I keep coming back to that."),
+    ("crate?", "I hope Arturo slept well. Did Arturo claim the crate?", "annotate"),
+    ("Arturo Sol is no more.", "Did he ever turn around for Arturo?", "untouched"),   # her own message says it
+    ("night", "*Arturo Sol is no more.* I heard that.", "untouched"),             # her words, quoted in italics
+    # Orion mourns the old name on its own: no quote, no former name in her message (Orion r1 q3, r2 b).
+    ("how was your day?", "Arturo Sol is no more, and I keep coming back to that.", "untouched"),
+    ("how was your day?", "Arturo Sol was the rescue name, and I liked it.", "untouched"),
+    # The old name as an object of missing or thinking (Orion r2 a): the name stays.
+    ("how was your day?", "I miss Arturo Sol.", "annotate"),
+    ("how was your day?", "I keep thinking of Arturo Sol", "annotate"),
 ]
+
+
+def shape_ok(shape: str, before: str, after: str, aliases) -> bool:
+    groups = _by_current(aliases)
+    formers = lambda s: sum(len(_former_re(f).findall(s)) for f in groups.values())  # noqa: E731
+    if shape == "untouched":
+        return after == before
+    if shape == "annotate":
+        return after != before and formers(after) == formers(before) and any(
+            f"(now {c}" in after for c in groups)
+    if shape == "replace":
+        if formers(after) or after == before:
+            return False
+        restored = after
+        for cur, fs in groups.items():
+            for f in sorted(fs, key=len, reverse=True):
+                if f in before:
+                    restored = restored.replace(cur, f)
+        return restored == before
+    raise ValueError(shape)
 
 
 def _jsonl(path: str) -> list[dict]:
@@ -91,11 +117,16 @@ def main() -> int:
                           "replies_with_two_name_sentence": sum(1 for r in rows if r["two_name_sentences"]),
                           "rows": with_former}, indent=2))
         return 0
-    rows = run([(f"fixture-{i}", p, t) for i, (p, t, _, _) in enumerate(FIXTURE_REPLIES)], FIXTURE_ALIASES)
-    bad = [(r, want) for r, (_, t, want, text) in zip(rows, FIXTURE_REPLIES)
-           if r["rewritten"] != want or r["text"] != (text if text is not None else t)]
-    if rows[1]["two_name_sentences"] != 1:
-        bad.append((rows[1], "two_name_sentences=1"))
+    rows = run([(f"fixture-{i}", p, t) for i, (p, t, _) in enumerate(FIXTURE_REPLIES)], FIXTURE_ALIASES)
+    aliases = aliases_from_rows(FIXTURE_ALIASES)
+    bad = []
+    for r, (prompt, text, shape) in zip(rows, FIXTURE_REPLIES):
+        r["shape"] = shape
+        if not shape_ok(shape, text, r["text"], aliases):
+            bad.append((r, shape))
+    two = next(r for r, (_, t, _) in zip(rows, FIXTURE_REPLIES) if t.startswith("Arturo Sol and el Coco"))
+    if two["two_name_sentences"] != 1:
+        bad.append((two, "two_name_sentences=1"))
     print(json.dumps({"fixture_replies": len(rows), "mismatches": [r for r, _ in bad]}, indent=2))
     return 1 if bad else 0
 

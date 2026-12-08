@@ -322,11 +322,10 @@ def alias_note(aliases: Sequence[NameAlias]) -> Optional[str]:
             + ". Use the current name; add \"(formerly ...)\" at most once.")
 
 
-# A former name right before an auxiliary verb is the subject of its sentence ("Arturo Sol is no more",
-# "Arturo Sol is curled up"). The predicate may be about the name, not the dog: "el Coco is no more" would
-# say a living dog died (PR #4671, Orion r1 q3). So the subject keeps the words as written and gains the
-# current name: "Arturo Sol (now el Coco) is no more". That never asserts something new of the current
-# name; it only says which one the old name is. Closed grammatical class, not a topic list.
+# A former name right before an auxiliary or being verb is the subject of its sentence ("Arturo Sol is no
+# more", "Arturo Sol was the rescue name"). The predicate may be about the name, not the dog: any change
+# ties it to the living dog (PR #4671, Orion r1 q3, r2 b). So that sentence is left as written and counted
+# (left["name_subject"]). Closed grammatical class, not a topic list.
 _SUBJECT = re.compile(r"^\s+(?:is|was|are|were|has|had|have|will|would|can|could|isn['’]t|wasn['’]t|hasn['’]t)\b",
                       re.IGNORECASE)
 _POSSESSIVE = re.compile(r"^['’]s\b")
@@ -350,14 +349,17 @@ class Rewrite:
 def rewrite_detail(text: str, aliases: Sequence[NameAlias]) -> Rewrite:
     """A reply's former names spoken as living, given the current name, with what changed and what was left.
 
-    Left alone: a mention inside quotes, code or a link, one with a past/former marker right before it,
-    and any mention in a sentence that also says the current name. Otherwise:
+    Left as written (counted in ``left`` by reason): a mention inside quotes, code or a link ("quoted"); one
+    with a past/former marker right before it ("marked"); any mention in a sentence that also says the
+    current name ("beside_current"); and a former name that is the subject of an auxiliary or being verb
+    ("name_subject", see ``_SUBJECT``). Otherwise:
 
-    - replaced by the current name: a multi-word former name ("Arturo Sol") that is not a sentence subject;
-    - annotated, "<former> (now <current>)": a sentence subject (see ``_SUBJECT``), and any one-word former
-      name ("Arturo"). A one-word given name can be someone else's (Orion r1 q1): the annotation keeps the
-      word, so a wrong guess stays readable as a wrong guess instead of erasing the person. Pairs whose former
-      name is an active person's name are never loaded at all (``aliases_from_rows``)."""
+    - replaced by the current name: only a multi-word former name used as a possessive ("Arturo Sol's
+      prescription" -> "el Coco's prescription"). That is the slip the 2026-12-03 replies made (2 of 3).
+    - annotated, "<former> (now <current>)": every other use ("I miss Arturo Sol" -> "I miss Arturo Sol (now
+      el Coco)"). The former name stays, so a sentence about the old name keeps it (Orion r2 a), and a
+      one-word given name that may be a person's stays readable (Orion r1 q1). Pairs whose former name is an
+      active person's name are never loaded at all (``aliases_from_rows``)."""
     left: dict[str, int] = {}
     if not text or not aliases:
         return Rewrite(text, [], [], left)
@@ -374,12 +376,13 @@ def rewrite_detail(text: str, aliases: Sequence[NameAlias]) -> Rewrite:
             for m in _former_re(formers).finditer(sentence):
                 at = start + m.start()
                 reason = ("quoted" if _inside(at, protected) else "marked" if _marked(sentence, m.start())
-                          else "beside_current" if beside else None)
+                          else "beside_current" if beside
+                          else "name_subject" if _SUBJECT.match(sentence[m.end():]) else None)
                 if reason:
                     left[reason] = left.get(reason, 0) + 1
                     continue
-                annotate = len(m.group(0).split()) < 2 or bool(_SUBJECT.match(sentence[m.end():]))
                 poss = _POSSESSIVE.match(sentence[m.end():])
+                annotate = len(m.group(0).split()) < 2 or not poss
                 stop = start + m.end() + (len(poss.group(0)) if poss and annotate else 0)
                 new = (f"{m.group(0)}{poss.group(0)} (now {current}{poss.group(0)})" if poss
                        else f"{m.group(0)} (now {current})") if annotate else current

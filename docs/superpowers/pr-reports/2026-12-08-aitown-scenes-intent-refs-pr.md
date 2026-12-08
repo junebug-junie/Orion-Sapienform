@@ -82,7 +82,8 @@ bash services/orion-ai-town/scripts/post_rebuild.sh
 - Severity: low
 - Concern: circe currently has this file applied as a dirty overlay so Convex could push before merge
 - Mitigation: merge this PR, then re-run pre_rebuild/post_rebuild so git and live match
-- Issues filed: none
+- Circe root disk hit 100% from a leftover agent `/tmp` Convex copy (deleted; ~19G free / 78% afterward). Watch space before rebuild. Telemetry volume still holds multi-GB `db.sqlite3.pre-compact-*` backups.
+- Issues filed: issue #4700 (overlay convex CI typecheck), issue #4701 (open-quests cap unused / in-memory day caps)
 
 ## PR link
 

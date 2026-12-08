@@ -138,6 +138,9 @@ export const begin = internalMutation({
         legal_meanings: Object.fromEntries(
           intent.legal.map((r: { id: string; title: string }) => [r.id, r.title]),
         ),
+        // Remap is also on simScenes.error; carry it here so score/readers
+        // see a substituted legal set without joining the scene row.
+        remappedToBreeze: intent.remappedToBreeze,
         participants: args.participants,
         // 15 min: NPC writer + live chats can outlast the quest's 3 min window.
         deadline: Date.now() + 900_000,

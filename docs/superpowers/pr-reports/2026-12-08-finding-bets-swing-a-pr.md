@@ -180,6 +180,42 @@ No Docker build was run. Hub placement, the grader inside its container, and the
 - Finding (minor): the model was never told which tables it could read.
   - Fix: the prompt says only tables the read role can see. Permission errors get their own void reason, `permission_denied`.
 
+## Orion review round 1
+
+Orion reviewed PR #4711 with 11 points. Seven are fixed in this PR, one commit each. Three are recorded as deliberate v1 choices.
+
+### Fixed
+
+- (3) Finding bets leaked into turn-bet aggregates. Commit 7377f7f4c5.
+  - `store.turn_self_bets()`, `evals/run_turn_surprise_replay_eval.py` and `scripts/analysis/reverie_patch0_measure.py` (both queries) now skip faculty `curiosity.finding`. `live_summary` drops those rows too. A separate `finding_bets` block reports them.
+  - Already safe: `orion/prediction/tests/surprisal_golden.py` and `scripts/smoke_reverie_seeds.py` name turn faculties. `orion/self_monitor/collect.py` and `services/orion-thought/app/reverie_seeds.py` were fixed in the first commit.
+  - Test: `services/orion-prediction/tests/test_finding_bets_not_in_turn_aggregates.py`. It checks that adding finding rows leaves `live_summary` equal, and that every turn-bet reader carries the exclusion.
+  - No published calibration number moved. Live on 2026-12-08: 0 of 58,282 `prediction_turn_self_bet` rows have faculty `curiosity.finding`.
+- (4) The prompt showed `bet_stated_p = 0.8` as an example. Commit 7f3e042a15.
+  - The example is now a `<P>` placeholder. The prompt asks for an honest chance and says an inflated P that misses is a calibration error.
+  - The prompt states the arithmetic. A miss costs -ln(1 - P) nats. Prime wakes at ln 10 (2.30 nats), so only a miss at P >= 0.9 wakes it. A miss at 0.8 is 1.61 nats. The 0.22 in Orion's note is the hit surprisal at 0.8, -ln 0.8. A test checks these numbers.
+- (5) The prompt listed no readable tables. Commit 0ab0cc991f.
+  - Listing them is cheap, so the void-rate fallback was not needed. Live: 113 tables, about 2,400 characters of names.
+  - Hub reads them with `has_table_privilege('orion_readonly', ...)` over `pg_class`. It caches the list for one hour, and a failure is not cached. The self-grading deny set is removed before printing.
+- (6) A statement timeout voided as `query_error`. Commit c3e624bc80. `QueryCanceled` still voids, now with its own `void_reason` `timeout`.
+- (8) `_schedule_finding_bet` returned silently with no pool. Commit ecabe2b4ba. It now logs `finding_bet_skipped_no_pool run_id=...` and counts it. Hub `/health` shows `curiosity_finding_bets: {scheduled, skipped_no_pool}`.
+- (10) The earlier-bets list showed each stated chance, which anchors the next one. Commit 41b3b62a31.
+  - Each line now shows the query, the expected value, and held, missed or void. A test asserts no percentage appears.
+  - New pure helper in `orion/curiosity/finding_bet.py`: `one_per_observable_thread_day`, with `independence_key` and `normalize_observable`. It keeps at most one bet per (normalized query, thread, UTC day). The thread is `curiosity_finding_register.nearest_ref`, or the run itself when it has none.
+  - Two consumers use it. The kickoff list shows a re-bet once. The prediction summary computes the finding hit rate and Brier score on the independent set; `n_graded_all` keeps the raw count.
+- (11) Chronicle events for void bets. Commit 4f0d925260.
+  - Nothing read a void finding-bet event. The adapter and the durable-runs reader now skip void rows. Void rates by reason stay in prediction `/health` (`turn_self_bets.finding_bets.counts`).
+  - Graded events carry `correlation_id = 'finding:<run_id>'`.
+
+### Recorded as deliberate v1 choices
+
+- (1)/(2) The deny set is by table, not by row and time.
+  - The design says "rows written by the curiosity or intention lane after placement". The static table set is stricter for the listed tables: it voids a bet even when nothing was written in the window. It is equal for every other table.
+  - The scope is the bet author's own lanes (curiosity, intention/project), plus the act ledger, the bet tables, and turn records.
+  - Other organs' tables (`want_ledger`, `episode_memory`, `vision_events`, ...) are legal observables. That is deliberate.
+- (7) One bet per run, by construction. `:TurnOutcome` has one set of `bet_*` properties, so a second finding has no clause slot. This is a known limit, not silent loss: the run's one clause is placed or recorded as `no_bet`.
+- (9) The observable is one SELECT in v1, deliberately, for safety. Substrate-node, health-route and test observables are deferred.
+
 ## Restart required
 
 After merge, from the clean primary `main` checkout. Post-pull auto-apply runs the two migrations (`curiosity_finding_bet` first, because Hub needs it):

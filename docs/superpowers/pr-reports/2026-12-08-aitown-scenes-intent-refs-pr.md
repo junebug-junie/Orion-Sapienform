@@ -21,7 +21,8 @@ Convex push and frontend image typecheck can succeed for living-world PR3–PR5 
 
 ## Files changed
 
-- `services/orion-ai-town/overlay/convex/sim/scenes.ts`: bind forecast open to `intent.*`
+- `services/orion-ai-town/overlay/convex/sim/scenes.ts`: bind forecast open to `intent.*`; carry `remappedToBreeze` on the prediction request
+- `services/orion-ai-town/tests/test_predict_join.py`: regression asserts for `intent.legal` / `intent.purpose` / remap field
 - `services/orion-embodiment/docker-compose.yml`: pass `EMBODIMENT_TOWN_SIM_*` from host `.env` (defaults false / empty)
 
 ## Schema / bus / API changes
@@ -65,7 +66,9 @@ Frontend image `up --build` still needs this merge before clean rebuild from mai
 
 ## Review findings fixed
 
-- Finding: none yet (draft)
+- Finding: prediction request omitted `remappedToBreeze` (only `simScenes.error` had it)
+  - Fix: add `remappedToBreeze: intent.remappedToBreeze` on open; strengthen `test_predict_join` substring regression
+  - Evidence: commit on this PR; issues #4702 (CI typecheck), #4703 (enablement gaps)
 
 ## Restart required
 

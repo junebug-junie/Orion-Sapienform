@@ -180,11 +180,16 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 3. **Tier 1 upkeep** (session roundups, journals, field notes): keep its reserved share, or make it bid on relief?
    [default: keep reserved]
 4. **Binding from deploy with a 20% holdback**, as personality values did on 2026-11-13? [default yes]
-5. **May an unserved need reach you** (outreach), or Prime only? [default Prime only]
+5. **May an unserved need reach you** (outreach), or Prime only? [default: as a question to you, only under Q6's guards]
 6. **May a standing deficit with no surprise reach Prime?** Surprise goes silent on a need Orion has learned it
-   cannot serve (M6). [default: yes, as a content line on the need's own drive once D stays above its own p75 for a
-   full horizon, through the existing `prime` event-want route. PR #4603's author disagrees: their rule allows
-   only missed predictions.]
+   cannot serve (M6). [default: yes. PR #4603 now agrees, under two guards: (1) the set point comes from outside
+   Orion's own prose (body limits, Juniper's rhythm, values Juniper set), never from a preference Orion wrote,
+   which would be the "dark room" trap; (2) a deficit no act can serve becomes a question to Juniper, and
+   hunger's halving stops it repeating as a wake. Anchor: in active inference the risk term is the distance from
+   preference, separate from the forecast, so it stays high when Orion forecasts failure.]
+   Two knock-ons. Guard 2 changes Q5's default to "may reach Juniper, as a question". Guard 1 puts the
+   `horizon` need in doubt: its set point is a concern's horizon, and concerns are Orion's own writing, except
+   promises made to Juniper. Proposed reading: promises qualify, Orion-authored concerns do not.
 
 ## Proposed schema / API changes
 

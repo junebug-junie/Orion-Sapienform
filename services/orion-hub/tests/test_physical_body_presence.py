@@ -166,7 +166,7 @@ def test_route_returns_projection(monkeypatch) -> None:
     assert body["state"] is None
     assert body["outcomes"] == []
 
-    now = datetime.now(timezone.utc)
+    now = T0  # same clock as the cache
     cache.ingest_state(_state(now, "evt-live"))
     cache.ingest_outcome(_outcome("a1", "stopped_by_safety"))
     body = client.get("/api/physical-body/state").json()

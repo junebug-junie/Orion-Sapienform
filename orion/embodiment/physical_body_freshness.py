@@ -28,6 +28,10 @@ from orion.schemas.physical_body import PhysicalBodyStateV1
 # IDLE_HEARTBEAT_S). Two missed beats plus 2 s of transport slack.
 LIVE_MAX_AGE_S = 12.0
 UNREACHABLE_AGE_S = 60.0
+# How far the Pi clock may run behind the reader before an old observed_at
+# counts against liveness. Covers normal NTP skew; a late outbox replay of an
+# hour-old state is far past it and reads stale, not live.
+CLOCK_SKEW_TOLERANCE_S = 30.0
 
 FreshnessStatus = Literal["never_published", "live", "stale", "unreachable"]
 
@@ -58,8 +62,15 @@ def classify(
     if state is None:
         return "never_published", None
     now_utc = _utc(now or datetime.now(timezone.utc))
-    ref = _utc(last_received_at) if last_received_at is not None else _utc(state.observed_at)
-    age = max(0.0, (now_utc - ref).total_seconds())
+    obs_age = (now_utc - _utc(state.observed_at)).total_seconds()
+    if last_received_at is None:
+        age = max(0.0, obs_age)
+    else:
+        rx_age = (now_utc - _utc(last_received_at)).total_seconds()
+        # Silence is measured on the reader clock (a fast Pi clock cannot keep
+        # a silent body live); an old observation (backlog replay) cannot read
+        # live either, beyond the skew tolerance.
+        age = max(0.0, rx_age, obs_age - CLOCK_SKEW_TOLERANCE_S)
     if age <= LIVE_MAX_AGE_S:
         return "live", age
     if age <= UNREACHABLE_AGE_S:

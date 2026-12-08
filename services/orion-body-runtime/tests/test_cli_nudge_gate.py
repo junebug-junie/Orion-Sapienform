@@ -42,9 +42,12 @@ def test_nudge_sends_to_daemon_and_logs(tmp_path, monkeypatch, capsys):
     assert got["req"]["left"] == 11 and got["req"]["who"] == "tester"
     row = json.loads(log_path.read_text().strip())
     assert row["correlation_id"] == "corr-1" and row["action_id"] == got["req"]["action_id"]
+    assert row["verdict"] == "completed"
 
 
 def test_nudge_daemon_down_exit_3(tmp_path, monkeypatch):
     monkeypatch.setenv("ORION_BODY_DRIVE_LOG", str(tmp_path / "drive.jsonl"))
     monkeypatch.setenv("ORION_BODY_CONTROL_SOCKET", str(tmp_path / "missing.sock"))
     assert cli.main(["nudge", "--i-am-present"]) == 3
+    row = json.loads((tmp_path / "drive.jsonl").read_text().strip())
+    assert row["verdict"] == "daemon_unreachable"

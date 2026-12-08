@@ -241,7 +241,9 @@ class Runtime:
             self._finish("failed", "no_ack_from_uno")
         elif now - pd.sent_mono > pd.ttl_s + SETTLE_AFTER_TTL_S:
             if pd.applied is not None:
-                self._finish("completed", "ttl elapsed after applied output")
+                # No encoders on this car: "completed" means the Uno applied the
+                # output and its TTL ran out. Motion itself is not observed.
+                self._finish("completed", "applied_output_ttl_elapsed (no encoders: wheel motion not observed)")
             else:
                 self._finish("timeout", "uno acked but telemetry never showed the command applied")
 

@@ -55,6 +55,16 @@ def test_pi_clock_ahead_cannot_keep_silent_body_live():
     assert classify(ahead, now=T0 + timedelta(seconds=30))[0] == "live"  # the old, wrong reading
 
 
+def test_backlog_replay_of_old_state_is_not_live():
+    """After an outage the Pi releases queued rows; an hour-old state that
+    arrives now must not read live."""
+    old = _state(T0)
+    now = T0 + timedelta(hours=1)
+    assert classify(old, now=now, last_received_at=now)[0] == "unreachable"
+    recent = _state(now - timedelta(seconds=2))
+    assert classify(recent, now=now, last_received_at=now)[0] == "live"
+
+
 def test_newer_orders_by_observed_at_not_arrival():
     a, b = _state(T0 + timedelta(seconds=5)), _state(T0)
     assert newer(None, b)

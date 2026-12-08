@@ -37,5 +37,20 @@ def test_prune_keeps_dedupe_for_window():
     assert s.action_status("a1") is None
 
 
+def test_overflow_drops_heartbeats_then_states_keeps_outcomes(monkeypatch):
+    import app.store as store_mod
+
+    monkeypatch.setattr(store_mod, "OUTBOX_MAX_UNSENT", 3)
+    s = BodyStore(":memory:")
+    s.enqueue("o1", store_mod.OUTCOME_CHANNEL_NAME, "outcome-1")
+    s.enqueue("s1", "orion:physical_body:state", "state-1")
+    s.enqueue("h1", "orion:physical_body:state", "hb", droppable=True)
+    s.enqueue("s2", "orion:physical_body:state", "state-2")  # over by 1 -> heartbeat goes
+    assert [r.event_id for r in s.pending()] == ["o1", "s1", "s2"]
+    s.enqueue("s3", "orion:physical_body:state", "state-3")  # over by 1 -> oldest state goes
+    assert [r.event_id for r in s.pending()] == ["o1", "s2", "s3"]
+    assert s.dropped_total() == 2
+
+
 def test_stale_heartbeat_dropped_by_runtime_pump_rule():
     assert HEARTBEAT_MAX_AGE_S <= 15

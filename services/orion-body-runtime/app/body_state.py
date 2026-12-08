@@ -200,7 +200,12 @@ class BodyTracker:
                 availability=avail, observed_at=t_obs, source=SOURCE, reason=reason,
                 value={"firmware": self.hello.fw if self.hello else (self.boot.version if self.boot else None),
                        "proto": t.proto, "session": t.session, "boot_reset": self.boot.reset if self.boot else None,
-                       "fault": t.fault, "up_ms": t.up_ms, "mode": t.mode, "last_seq": t.seq},
+                       "fault": t.fault,
+                       # Fault bits the Uno reported when this session opened
+                       # (e.g. 2 = watchdog reset). hello clears them on the
+                       # Uno, so this is where the evidence survives.
+                       "session_open_fault": self.hello.fault if self.hello else None,
+                       "up_ms": t.up_ms, "mode": t.mode, "last_seq": t.seq},
             )
             motor = PhysicalBodyLeafV1(
                 availability=avail, observed_at=t_obs, source=SOURCE, reason=reason,
@@ -238,7 +243,7 @@ def signature(s: PhysicalBodyStateV1) -> tuple:
     return (
         s.control_mode, s.command_owner, s.active_action_id,
         s.pi.availability, s.uno.availability, s.serial.availability, s.motor_driver.availability,
-        uno_v.get("session"), uno_v.get("fault"), uno_v.get("mode"),
+        uno_v.get("session"), uno_v.get("fault"), uno_v.get("mode"), uno_v.get("session_open_fault"),
         (s.serial.value or {}).get("ready"),
     )
 

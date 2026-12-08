@@ -30,6 +30,7 @@ DEDUPE_WINDOW_S = 24 * 3600
 HEARTBEAT_MAX_AGE_S = 10.0
 OUTBOX_MAX_UNSENT = 20000
 SENT_RETENTION_S = 24 * 3600
+OUTCOME_CHANNEL_NAME = "orion:physical_body:outcome"
 
 
 @dataclass(frozen=True)
@@ -102,11 +103,12 @@ class BodyStore:
             unsent = self._db.execute("SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL").fetchone()[0]
             over = unsent - OUTBOX_MAX_UNSENT
             if over > 0:
-                # Drop droppable rows first, then the oldest of the rest.
+                # Drop heartbeats first, then the oldest state changes. Drive
+                # outcomes (the record of what the body did) go last.
                 self._db.execute(
                     "DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE sent_at IS NULL "
-                    "ORDER BY droppable DESC, id ASC LIMIT ?)",
-                    (over,),
+                    "ORDER BY droppable DESC, (channel = ?) ASC, id ASC LIMIT ?)",
+                    (OUTCOME_CHANNEL_NAME, over),
                 )
                 self._meta_add("outbox_dropped", over)
             return inserted

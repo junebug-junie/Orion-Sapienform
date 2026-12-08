@@ -182,29 +182,33 @@ def cmd_nudge(args: argparse.Namespace) -> int:
         "action_id": action_id,
         "i_am_present": True,
     }
-    log_path = append_drive_log(record)
-    print(f"drive_log={log_path} action_id={action_id} correlation_id={correlation_id}", file=sys.stderr)
     req = dict(record, op="nudge")
     sock_path = os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET)
+    buf = b""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(5.0)
             s.connect(sock_path)
             s.sendall((json.dumps(req) + "\n").encode())
-            buf = b""
             while b"\n" not in buf:
                 chunk = s.recv(4096)
                 if not chunk:
                     break
                 buf += chunk
     except OSError as exc:
+        # The log line carries the verdict, so a nudge that never reached the
+        # daemon is recorded as exactly that, not as a drive.
+        append_drive_log(dict(record, verdict="daemon_unreachable", verdict_reason=str(exc)))
         print(f"daemon not reachable at {sock_path}: {exc}", file=sys.stderr)
         return 3
-    print(buf.decode().strip())
     try:
         res = json.loads(buf)
     except ValueError:
+        append_drive_log(dict(record, verdict="no_reply"))
         return 3
+    log_path = append_drive_log(dict(record, verdict=res.get("status"), verdict_reason=res.get("reason")))
+    print(f"drive_log={log_path} action_id={action_id} correlation_id={correlation_id}", file=sys.stderr)
+    print(buf.decode().strip())
     return 0 if res.get("status") == "completed" else 1
 
 

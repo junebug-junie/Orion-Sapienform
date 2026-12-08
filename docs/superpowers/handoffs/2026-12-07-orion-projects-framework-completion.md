@@ -39,10 +39,8 @@ Older Part C shapes in `2026-11-15-orion-integration-and-a-life-design.md` lose 
 
 ## What is *not* done (the thin loop)
 
-- Almost no production `orion_project_step` history (smoke/verify only).
-- Orion does not yet default to the dig project folder for creative work; habit + hooks steer them to repo worktrees.
-- Issue #4579 still open: prove one real Prime → Hub `notes_only` close with a non-smoke correlation id.
-- Spec status lines on slice-1 / slice-2 docs are stale relative to merge (update when closing the arc).
+- One real production step row (`step_6bd466ca3bbf4c0e`, 2026-12-08); every other row is smoke/verify.
+- Orion does not yet default to the dig project folder for creative work; habit + hooks steer them to repo worktrees. The brief sentence in this branch targets that; live check is issue #4681.
 - Nearby open follow-ups (not required to call B “working,” but part of the sandbox home): issue #4475 backup of `/mnt/orion-fcc`, issue #4476 prune closed folders, issue #4477 wall attest outside governor, issue #4441 host-reach write-prefix (blocked on who may stamp `decided`).
 
 ## Big swings to complete the arc

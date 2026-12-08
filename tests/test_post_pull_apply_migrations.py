@@ -843,3 +843,30 @@ def test_required_by_lists_the_consumers(world, capsys):
     assert ap.main(["--required-by", "--repo", str(world.repo), a, b]) == 0
     assert capsys.readouterr().out.split() == ["orion-hub", "orion-sql-writer"]
     assert world.called() == []
+
+
+# --------------------------------------------------------------------------- GRANT SELECT to orion_readonly
+
+def test_reference_library_migration_passes_the_auto_apply_scan():
+    """PR #4710 follow-up: the shelf migration must apply on pull, with no hand step."""
+    text = (REPO_ROOT / "services/orion-sql-db/manual_migration_reference_library_v1.sql").read_text()
+    assert d.auto_apply_refusals(text, set()) == []
+
+
+@pytest.mark.parametrize("stmt", [
+    "GRANT SELECT ON public.a TO orion_readonly;",
+    "GRANT SELECT ON TABLE public.a, public.b TO orion_readonly;",
+])
+def test_select_grant_to_orion_readonly_is_allowed(stmt):
+    assert d.auto_apply_refusals(HDR + stmt) == []
+
+
+@pytest.mark.parametrize("stmt", [
+    "GRANT SELECT ON a TO public;",
+    "GRANT SELECT ON a TO orion_readonly, postgres;",
+    "GRANT ALL ON a TO orion_readonly;",
+    "GRANT INSERT ON a TO orion_readonly;",
+    "GRANT SELECT ON a TO orion_readonly WITH GRANT OPTION;",
+])
+def test_other_grants_are_still_refused(stmt):
+    assert d.auto_apply_refusals(HDR + stmt) != []

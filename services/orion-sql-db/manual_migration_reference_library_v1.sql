@@ -1,7 +1,8 @@
 -- ORION-MIGRATION-REQUIRED-BY: none the shelf is read by the dig command from the library directory; no service boot queries these tables
 -- Reference shelf (PR #4027). Documents Juniper chose. A row is not a memory.
--- Additive DDL only. The grant is hand-applied:
---   scripts/sql/2026-12-07_grant_orion_readonly_reference_library.sql
+-- Additive DDL plus a SELECT-only grant to orion_readonly: the post-pull auto-apply runs it.
+-- The same grant also lives in scripts/sql/2026-12-07_grant_orion_readonly_reference_library.sql
+-- (the blind gate reads grant files).
 
 CREATE TABLE IF NOT EXISTS reference_document (
     document_id     text PRIMARY KEY,
@@ -29,7 +30,7 @@ CREATE TABLE IF NOT EXISTS reference_passage (
 CREATE INDEX IF NOT EXISTS idx_reference_passage_document ON reference_passage (document_id, ordinal);
 
 CREATE TABLE IF NOT EXISTS reference_library_receipt (
-    receipt_id   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    receipt_id   bigserial PRIMARY KEY,
     dig_id       text NOT NULL,
     kind         text NOT NULL,
     passage_id   text,
@@ -43,3 +44,5 @@ CREATE TABLE IF NOT EXISTS reference_library_receipt (
         (kind = 'used' AND use_kind IS NOT NULL) OR (kind <> 'used' AND use_kind IS NULL)
     )
 );
+
+GRANT SELECT ON public.reference_document, public.reference_passage, public.reference_library_receipt TO orion_readonly;

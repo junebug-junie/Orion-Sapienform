@@ -589,6 +589,10 @@ _AUTO_ALTER_ACTION = re.compile(
 _AUTO_INSERT = re.compile(
     r"^insert into " + _QID + r" ?(?:\([^()]*\) )?values ?\(.*\) on conflict(?: ?\([^()]*\))? do nothing$",
     re.I | re.S)
+# The one GRANT a pull may apply: read-only SELECT on named tables to Orion's read-only role. It adds no
+# write path and no other role. Checked before _ANYWHERE, which refuses the word SELECT.
+_AUTO_GRANT = re.compile(
+    r"^grant select on (?:table )?" + _QID + r"(?: ?, ?" + _QID + r")* to orion_readonly$", re.I)
 _ANYWHERE = re.compile(
     r"\b(?:cascade|execute|select|returning|call|copy|generated)\b", re.I)
 # `word(`: allowed only for type modifiers, constraint syntax, and the table name a statement
@@ -634,7 +638,7 @@ def auto_apply_refusals(text: str, existing_tables: Optional[set[str]] = None) -
     DDL with an inert remainder:
       CREATE TABLE, CREATE [UNIQUE] INDEX, CREATE SEQUENCE, COMMENT ON, the file's own balanced
       BEGIN/COMMIT, ALTER TABLE ADD COLUMN / ADD CONSTRAINT / ALTER COLUMN SET DEFAULT, and
-      INSERT ... VALUES (...) ON CONFLICT DO NOTHING.
+      INSERT ... VALUES (...) ON CONFLICT DO NOTHING, and GRANT SELECT ON <tables> TO orion_readonly.
     Refused anywhere: function calls other than now() (except inside CREATE TABLE, or an index on a
     table this file creates: no existing row is touched), GENERATED columns, CASCADE, EXECUTE, SELECT,
     RETURNING, CALL, COPY, SET/RESET (a file must not lift the wrapper's lock_timeout), any
@@ -659,6 +663,8 @@ def auto_apply_refusals(text: str, existing_tables: Optional[set[str]] = None) -
     opened = 0
     for st in split_statements(text):
         t = st.text
+        if not st.bodies and _AUTO_GRANT.match(t.strip()):
+            continue
         if st.bodies:
             reasons.append(f"dollar-quoted body (DO block or function): {_head(t)}")
             continue

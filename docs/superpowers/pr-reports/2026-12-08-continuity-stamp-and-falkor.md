@@ -20,7 +20,7 @@ Once deployed, each Hub chat turn's log will show who wrote the recent-thread bl
 
 ## What this does not do
 
-It does not change FalkorDB use in any other recall profile, and the belief lane still shows Orion's old replies (issue #4743). It does not touch the "RECENT CONVERSATION" block (issue #4668). It does not change cortex-exec. The governor gains only a warning log and a flag when a recent thread arrives with no stamp. It is not verified on the running system until orion-recall is deployed and the measuring script shows stamped turns.
+It does not change FalkorDB use in any other recall profile, and the belief lane still shows Orion's old replies (issue #4743). It does not touch the "RECENT CONVERSATION" block (issue #4668). In cortex-exec it changes only which recall debug fields are copied (only those recall sent). The governor gains only a warning log and a flag when a recent thread arrives with no stamp. It is not verified on the running system until orion-recall is deployed and the measuring script shows stamped turns.
 
 ## Summary
 
@@ -102,6 +102,25 @@ Not run. Build and deploy are for after merge.
 
 ## Review findings fixed
 
+- Finding (Orion r2): the script read a DSN key that does not exist.
+  - Fix: `ORION_READONLY_PG_DSN`, then `ORION_CURIOSITY_PG_DSN` (Orion's container); no new key. Also checks `current_database() = conjourney`.
+  - Evidence: `test_measure_script_dsn_env_order`, `test_measure_script_refuses_another_database`.
+- Finding (Orion r2): the pass condition could pass a measure_only stamp or a removed leak.
+  - Fix: `acceptance` block with reasons; `--strict` exits 1 on a fail.
+  - Evidence: `test_acceptance_fails_on_measure_only_and_on_removed_leaks`; live run before deploy fails with "7 turns ... carried no stamp" and "4 unstamped turns rendered a leaked pair".
+- Finding (Orion r2): "loses no turns" was not shown from data.
+  - Fix: checked 459 continuity recalls over 24 hours; 0 turns reached continuity only through FalkorDB.
+  - Evidence: evidence README, Orion r2 section.
+- Finding (Orion r2): live turns showed no source gating, and cortex-exec wrote empty measurements.
+  - Fix: the stamp-only reply carries `source_gating`; cortex-exec hoists each field only when recall sent it.
+  - Evidence: `test_stamp_only_reply_writes_no_empty_measurements`, `test_full_diagnostic_reply_still_hoists_measurements`.
+- Finding (Orion r2): cuts at the opening sentence carried no mark.
+  - Fix: every cut ends with an ellipsis inside its budget, at a sentence or word boundary; stamp lists `orion_cut_line_ids`; floor below 40 treated as 40.
+  - Evidence: `test_every_cut_line_ends_with_the_ellipsis_and_is_named`, `test_cut_never_ends_mid_word_when_the_opening_sits_at_the_floor`, `test_body_with_no_sentence_end_is_cut_at_a_word_with_the_mark`, `test_tiny_floor_is_raised_so_cut_lines_keep_words`.
+- Finding (Orion r2): no recurring reader for a missing stamp.
+  - Fix: ticketed (issue #4745); `--strict` gives a cron job an exit code.
+  - Evidence: issue #4745.
+
 - Finding (Orion r1): enable_falkor_chat might also turn off belief-lane entity injection.
   - Fix: none needed; belief recall runs on its own profile. Pinned by a test on the real profiles.
   - Evidence: `test_falkor_off_in_continuity_leaves_belief_entity_injection_on`; `test_pcr_purposeful_entity_injection.py` passes.
@@ -145,6 +164,7 @@ Not run. Build and deploy are for after merge.
 ```bash
 scripts/safe_docker_build.sh orion-recall up -d             # profile YAML is baked into the image: rebuild
 scripts/safe_docker_build.sh orion-harness-governor up -d   # missing-stamp warning
+scripts/safe_docker_build.sh orion-cortex-exec up -d        # hoist only what recall sent
 ```
 
 The post-pull rebuild list for this diff also names orion-actions, orion-cortex-exec, orion-cortex-orch, orion-hub and orion-thought, because they read recall profiles. Only orion-recall changes behavior.
@@ -154,7 +174,7 @@ The post-pull rebuild list for this diff also names orion-actions, orion-cortex-
 - Severity: low. Concern: with FalkorDB off, continuity has one chat source; if sql_chat fails, the thread is empty instead of falling back. Mitigation: FalkorDB lines were copies of the same rows, so they added no turns.
 - Severity: low. Concern: live proof is UNVERIFIED until deploy. Mitigation: after deploy run `python3 scripts/measure_continuity_self_echo.py --since <deploy UTC>`; expect stamped_turns > 0 and turns_with_unknown_lines 0.
 - Severity: medium. Concern: the belief lane still shows Orion's old replies. Mitigation: measured and reported apart; decision in issue #4743 (needs-juniper).
-- Issues opened: issue #4743. Issues closed: none.
+- Issues opened: issue #4743, issue #4745. Issues closed: none.
 
 ## PR link
 

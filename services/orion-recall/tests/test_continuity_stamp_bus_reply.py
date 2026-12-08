@@ -353,18 +353,19 @@ def test_measure_script_dsn_env_order(monkeypatch):
     assert mod._dsn().endswith("localhost:55432/conjourney")
 
 
-def _main_with(monkeypatch, mod, traces):
+def _main_with(monkeypatch, mod, traces, *extra):
     import contextlib
     import io
     import json as _json
 
-    monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-08T00:00", "--json"])
+    monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-08T00:00", "--json", *extra])
     calls = iter([traces, []])
     monkeypatch.setattr(mod, "_q", lambda sql: next(calls))
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
-        mod.main()
-    return _json.loads(buf.getvalue())["summary"]["acceptance"]
+        code = mod.main()
+    acceptance = _json.loads(buf.getvalue())["summary"]["acceptance"]
+    return (acceptance, code) if extra else acceptance
 
 
 def test_acceptance_fails_on_measure_only_and_on_removed_leaks(monkeypatch):
@@ -376,9 +377,39 @@ def test_acceptance_fails_on_measure_only_and_on_removed_leaks(monkeypatch):
     assert ok == {"pass": True, "reasons": []}
     off = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]",
                                          "stamp": {**base, "bound_enabled": False}}])
-    assert off["pass"] is False and "bound off" in off["reasons"][0]
+    assert off == {"pass": False, "reasons": ["1 stamped turns ran with the bound off (measure_only)"]}
     leak = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]",
-                                          "stamp": {**base, "leaked_reply_chars_removed": 300}}])
-    assert leak["pass"] is False and "reply text" in leak["reasons"][0]
+                                          "stamp": {**base, "leaked_reply_chars_removed": 300, "user_lines_releaned": 1}}])
+    assert leak == {"pass": False, "reasons": [
+        "1 stamped turns had Orion reply chars removed from a user line",
+        "1 stamped turns had a user line still carrying the pair label",
+    ]}
+    over = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]",
+                                          "stamp": {**base, "over_allowance": True, "unknown_lines": 1}}])
+    assert over == {"pass": False, "reasons": [
+        "1 stamped turns over the allowance", "1 turns had lines no author rule covers",
+    ]}
+    missing = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]", "stamp": None}])
+    assert missing["pass"] is False
+    assert missing["reasons"][0] == "1 turns with a continuity block carried no stamp"
     none = _main_with(monkeypatch, mod, [])
-    assert none["pass"] is False and "nothing to judge" in none["reasons"][0]
+    assert none == {"pass": False, "reasons": ["no turn had a continuity block: nothing to judge"]}
+    # --strict turns a failed acceptance into exit code 1 (cron / keep-up use).
+    assert _main_with(monkeypatch, mod, [], "--strict")[1] == 1
+    ok_strict = _main_with(monkeypatch, mod, [{"c": "a", "t": "x", "cd": "[Recent thread]", "stamp": dict(base)}], "--strict")
+    assert ok_strict == ({"pass": True, "reasons": []}, 0)
+
+
+def test_stamp_only_reply_has_no_source_gating_when_recall_debug_lacks_it(monkeypatch):
+    worker = _wire(monkeypatch, falkor_calls=[])
+    real = worker.process_recall
+
+    async def _no_gating(q, **kw):
+        bundle, decision = await real(q, **kw)
+        rd = dict(decision.recall_debug or {})
+        rd.pop("source_gating", None)
+        return bundle, decision.model_copy(update={"recall_debug": rd})
+
+    monkeypatch.setattr(worker, "process_recall", _no_gating)
+    reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=False), bus=_Bus()))
+    assert set(reply.payload["debug"]["decision"]["recall_debug"]) == {"pcr"}

@@ -247,6 +247,9 @@ USER_LINE_MAX_CHARS = 280
 _ELLIPSIS = "…"
 # What a cut line ends with: a space and the ellipsis.
 _MARK = " " + _ELLIPSIS
+_SENTENCE_MARK = re.compile(r"[.!?]$")
+# Below this a cut line could keep nothing but the mark; the bound treats a smaller floor as this.
+MIN_FLOOR_CHARS = 40
 
 
 def opening_sentence_len(body: str, cap: Optional[int] = None) -> int:
@@ -279,17 +282,16 @@ def _newest_first(items: List[MemoryItemV1], idxs: List[int]) -> List[int]:
 
 def _cut(body: str, budget: int, opening: int) -> str:
     """`body` cut to `budget` chars. Every cut ends with an ellipsis, so the model can see the line
-    was shortened (Orion r2 on PR #4741, q7); the ellipsis counts inside the budget."""
+    was shortened (Orion r2 on PR #4741, q7); the ellipsis counts inside the budget. A cut ends at a
+    sentence end when the opening sentence fits, else at a word boundary (fit_to_budget)."""
     if budget >= len(body):
         return body
     head = body[:opening].rstrip()
-    if budget < opening + len(_MARK):
-        # Not even the opening sentence plus the mark fits: fit_to_budget cuts at a word and marks it.
-        return fit_to_budget(head, min(budget, max(1, len(head) - 1)))
     cut = fit_to_budget(body, budget)
-    if len(cut) <= budget and len(cut) > len(head) + len(_MARK):
-        return cut
-    return head + _MARK
+    whole_opening = bool(_SENTENCE_MARK.search(head)) and len(head) + len(_MARK) <= budget
+    if whole_opening and not (len(cut) <= budget and len(cut) > len(head) + len(_MARK)):
+        return head + _MARK
+    return cut
 
 
 def apply_self_echo_bound(
@@ -312,7 +314,8 @@ def apply_self_echo_bound(
     without an author tag pass through untouched and count as `unknown`."""
     before = measure(items)
     share = clamp_share(max_share)
-    floor = max(0, int(floor_chars))
+    # A floor smaller than one short phrase would leave cut lines holding only the ellipsis.
+    floor = max(MIN_FLOOR_CHARS, int(floor_chars))
     out: List[MemoryItemV1] = []
     orion_idx: List[int] = []
     empty_dropped = releaned = 0

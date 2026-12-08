@@ -1260,7 +1260,11 @@ matches a prefix, e.g. `session_roundup%`). Set `ORION_READONLY_PG_DSN` (else `O
 password, never commit it) to read over TCP where `docker exec` is refused. It prints an `alarm`
 when turns had a continuity block and none carried the stamp, `turns_flagged_stamp_missing` (the
 governor's `run_artifact.recall_debug.continuity_authorship_missing`), an upper-bound share that
-counts unknown chars as Orion's, and belief-digest chat lines apart (`belief_*`).
+counts unknown chars as Orion's, and belief-digest chat lines apart (`belief_*`). Its `acceptance`
+block (`pass`, `reasons`) fails on missing stamps, a bound that ran off (measure_only), reply text
+removed from a user line, leaked pairs, over-allowance and unknown lines; `--strict` exits 1 on a fail.
+Run it with `--since` after a deploy. Every line the bound cuts ends with an ellipsis and is listed
+in the stamp's `orion_cut_line_ids`; a floor below 40 chars is treated as 40.
 
 `RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED=false` keeps the measurement and turns the cap and
 relabel off. Gate write-up and live numbers:

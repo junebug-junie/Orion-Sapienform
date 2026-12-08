@@ -322,3 +322,13 @@ PR #4679 deployed at 14:37Z (recall), 14:33Z (cortex-exec), 14:36Z (governor). T
   strip it is a memory decision: issue #4743.
 - Governor: a continuity thread that arrives with no stamp logs `continuity_authorship_missing` and
   sets `run_artifact.recall_debug.continuity_authorship_missing`.
+
+### Orion r2 on PR #4741: does turning FalkorDB off lose any turns?
+
+Checked from live data. For every chat.continuity.v1 recall in the 24 hours to 2026-12-08 19:55Z
+(459 rows of recall_telemetry), I rebuilt the set the chat-log fetch returns (the 6 newest
+chat_history_log rows in the 120 minutes before the recall, minus the active turn) and compared it
+with the chat ids recall selected. Turns that reached continuity only through FalkorDB: **0**.
+Every selected chat id was in the chat-log set; the FalkorDB lines were second copies (the same
+turn id appears twice in selected_ids). Limit: this checks selected lines, not FalkorDB candidates
+that fusion did not pick.

@@ -12,7 +12,10 @@ never from the label in front of the text. Authorship rule:
 services/orion-recall/app/continuity_authorship.py.
 
 Usage:
-  python3 scripts/measure_continuity_self_echo.py --since 2026-12-01T03:40 [--until ...] [--json]
+  python3 scripts/measure_continuity_self_echo.py --since 2026-12-01T03:40 [--until ...] [--json] [--strict]
+
+For acceptance after a deploy, --since must be after the deploy: older turns carry no stamp (or an
+older stamp without bound_enabled) and fail the acceptance block by design.
 
 Read-only. When ORION_READONLY_PG_DSN (root .env_example) or else ORION_CURIOSITY_PG_DSN (Orion's
 container) is set, it runs over TCP where docker exec is not allowed; it refuses any role but
@@ -220,6 +223,8 @@ def main() -> int:
     ap.add_argument("--since", required=True, help="UTC timestamp, e.g. 2026-12-01T03:40")
     ap.add_argument("--until", default=None)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--strict", action="store_true",
+                    help="exit 1 when acceptance fails (for cron or keep-up runs)")
     ap.add_argument("--workflow", default="chat",
                     help="harness_turn_trace.workflow to read (default chat, Juniper's Hub turns); "
                          "a prefix ending in % matches many, e.g. 'session_roundup%%'")
@@ -319,9 +324,12 @@ def main() -> int:
         reasons.append(f"{off} stamped turns ran with the bound off (measure_only)")
     # Reply text that reached a user line upstream (the bound removed it; its presence means the
     # upstream lean failed). orion_reply_chars is not used: an empty-prompt Orion row is legit.
-    leaked = sum(1 for p in stamped if p.get("leaked_reply_chars_removed") or p.get("user_lines_releaned"))
-    if leaked:
-        reasons.append(f"{leaked} stamped turns carried Orion reply text in a user line")
+    removed = sum(1 for p in stamped if p.get("leaked_reply_chars_removed"))
+    if removed:
+        reasons.append(f"{removed} stamped turns had Orion reply chars removed from a user line")
+    labelled = sum(1 for p in stamped if p.get("user_lines_releaned"))
+    if labelled:
+        reasons.append(f"{labelled} stamped turns had a user line still carrying the pair label")
     if summary["turns_with_leaked_pairs"]:
         reasons.append(f"{summary['turns_with_leaked_pairs']} unstamped turns rendered a leaked ExactUserText/OrionResponse pair")
     if summary["stamped_turns_over_allowance"]:
@@ -339,7 +347,7 @@ def main() -> int:
         print(json.dumps({"summary": summary, "turns": per_turn}, default=str, indent=2))
     else:
         print(json.dumps(summary, indent=2))
-    return 0
+    return 1 if args.strict and not summary["acceptance"]["pass"] else 0
 
 
 if __name__ == "__main__":

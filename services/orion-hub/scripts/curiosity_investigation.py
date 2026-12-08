@@ -132,7 +132,7 @@ from .curiosity_finding_register import (
     per_prior_list,
     score_and_record,
 )
-from .curiosity_finding_bets import place_finding_bet, read_prior_bets
+from .curiosity_finding_bets import place_finding_bet, read_prior_bets, read_readable_tables
 from .self_question_door import demote_after_finding
 from .curiosity_offer_decisions import (
     load_prior_test_history,
@@ -1690,6 +1690,15 @@ class CuriosityInvestigation:
         tasks.add(task)
         task.add_done_callback(tasks.discard)
 
+    async def _read_readable_tables(self) -> tuple[str, ...]:
+        """Tables a finding bet may read (cached an hour in curiosity_finding_bets). Never raises."""
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        try:
+            return await asyncio.wait_for(read_readable_tables(pool), timeout=5.0)
+        except Exception:  # noqa: BLE001
+            return ()
+
     async def _read_prior_finding_bets(self, view: Any) -> list:
         """Settled finding bets for this kickoff: the continued thread's, else the most recent. Never raises."""
         provider = getattr(self, "_pool_provider", None)
@@ -3014,6 +3023,7 @@ class CuriosityInvestigation:
             consult_outcomes=consult_outcomes,
             now=now_read,
             prior_finding_bets=await self._read_prior_finding_bets(view),
+            readable_tables=await self._read_readable_tables(),
         )
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
         if today_fact:

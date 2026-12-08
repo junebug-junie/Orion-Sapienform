@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
-from orion.curiosity.finding_bet import (FACULTY, FindingBetDecision, independence_key,
+from orion.curiosity.finding_bet import (FACULTY, SELF_GRADING_TABLES, FindingBetDecision, independence_key,
                                          one_per_observable_thread_day, read_bet)
 
 logger = logging.getLogger("orion.hub.curiosity_finding_bets")
@@ -106,6 +106,41 @@ def _prior(row: Any, kin: bool) -> Optional[PriorFindingBet]:
         return None
 
 
+# Tables the grader's read role (orion_readonly) may SELECT, minus the self-grading deny set, for the kickoff
+# (Orion review pt 5): the run picks an observable from what will actually read, instead of guessing and voiding.
+READABLE_TABLES_SQL = """
+SELECT c.relname AS name
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relkind IN ('r', 'v', 'm', 'p')
+  AND has_table_privilege('orion_readonly', c.oid, 'SELECT')
+ORDER BY 1
+"""
+READABLE_TABLES_TTL_SEC = 3600.0   # grants change by hand, rarely; one catalog read an hour is plenty
+_readable_cache: dict[str, Any] = {"at": None, "tables": ()}
+
+
+async def read_readable_tables(pool: Any, *, monotonic: Any = None) -> tuple[str, ...]:
+    """Readable, legal observable tables, cached for an hour. () on any failure (no pool, no role); a failure
+    is not cached, so the next kickoff tries again."""
+    import time
+
+    clock = monotonic or time.monotonic
+    at = _readable_cache["at"]
+    if at is not None and clock() - at < READABLE_TABLES_TTL_SEC:
+        return _readable_cache["tables"]
+    if pool is None:
+        return ()
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(READABLE_TABLES_SQL)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("curiosity_readable_tables_unreadable err=%s", f"{type(exc).__name__}: {exc}"[:200])
+        return ()
+    tables = tuple(str(r["name"]) for r in rows if str(r["name"]) not in SELF_GRADING_TABLES)
+    _readable_cache.update(at=clock(), tables=tables)
+    return tables
+
+
 async def read_prior_bets(pool: Any, continued_run_id: Optional[str], limit: int = PRIOR_LIMIT
                           ) -> list[PriorFindingBet]:
     """Settled finding bets for the kickoff: the continued thread's first, else the most recent. [] on any
@@ -158,5 +193,5 @@ async def place_finding_bet(pool: Any, reader: Any, run_id: str, line: str,
         return None
 
 
-__all__ = ["INSERT_BET_SQL", "KIN_BETS_SQL", "PRIOR_LIMIT", "PriorFindingBet", "RECENT_BETS_SQL", "bet_row",
-           "place_finding_bet", "read_prior_bets"]
+__all__ = ["INSERT_BET_SQL", "KIN_BETS_SQL", "PRIOR_LIMIT", "PriorFindingBet", "READABLE_TABLES_SQL", "RECENT_BETS_SQL", "bet_row",
+           "place_finding_bet", "read_prior_bets", "read_readable_tables"]

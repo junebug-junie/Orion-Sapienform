@@ -1266,7 +1266,7 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
     ]
 
 
-def _outcome_section(*, run_id: str, focus: bool = False) -> list[str]:
+def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Sequence[str] = ()) -> list[str]:
     """How a decision made inside the turn crosses back out of it.
 
     Absence is the safe default and is stated as such: a turn that ran out of
@@ -1320,10 +1320,10 @@ def _outcome_section(*, run_id: str, focus: bool = False) -> list[str]:
         "may be in the middle of something. So say WHY it is worth an "
         "interruption, not what to say.",
         "",
-    ] + _finding_bet_section(run_id=run_id)
+    ] + _finding_bet_section(run_id=run_id, readable_tables=readable_tables)
 
 
-def _finding_bet_section(*, run_id: str) -> list[str]:
+def _finding_bet_section(*, run_id: str, readable_tables: Sequence[str] = ()) -> list[str]:
     """Swing A (motive from the mesh): a finding ends in a bet on a measurement Orion did not write, or says
     it has none. Code parses the clause (orion/curiosity/finding_bet.py) and orion-prediction grades it at the
     deadline by running the query read-only. Nothing is inferred from prose."""
@@ -1353,6 +1353,7 @@ def _finding_bet_section(*, run_id: str) -> list[str]:
         "bet too, as does any other error or anything but exactly one number. A clause that "
         "does not parse places no bet.",
         "",
+    ] + _readable_tables_lines(readable_tables) + [
         "Why it matters. A right bet at the chance you stated wakes nothing. A confident bet "
         "that misses is real news about your own understanding, and it reaches Prime as a "
         "surprise. The arithmetic: a miss costs minus ln(1 - P) nats, and Prime wakes at ln 10, "
@@ -1362,6 +1363,16 @@ def _finding_bet_section(*, run_id: str) -> list[str]:
         "actually believe, and use a low P when you are unsure.",
         "",
     ]
+
+
+def _readable_tables_lines(readable_tables: Sequence[str] = ()) -> list[str]:
+    """The tables the grader can read, minus the self-grading ones (orion-hub curiosity_finding_bets
+    .read_readable_tables, Orion review pt 5). Empty when Hub could not read the catalog: then the rule above stands."""
+    tables = [str(t) for t in (readable_tables or ()) if t]
+    if not tables:
+        return []
+    return ["TABLES YOUR BET MAY READ (the read role can see them, and none is your own lane): "
+            + ", ".join(tables) + ".", ""]
 
 
 def _prior_finding_bets_section(prior_finding_bets: Sequence = ()) -> list[str]:
@@ -1583,6 +1594,7 @@ def build_kickoff_prompt(
     consult_outcomes: Sequence = (),
     now=None,
     prior_finding_bets: Sequence = (),
+    readable_tables: Sequence[str] = (),
 ) -> str:
     """Assemble the whole invitation.
 
@@ -1692,7 +1704,8 @@ def build_kickoff_prompt(
         if contractor_peer_enabled:
             lines += _role_and_help_section(own_graph=own_graph, run_id=run_id)
             lines += _review_role_section(run_id=run_id)
-        lines += _outcome_section(run_id=run_id, focus=writable and focus is not None)
+        lines += _outcome_section(run_id=run_id, focus=writable and focus is not None,
+                                  readable_tables=readable_tables)
 
     lines += _prior_finding_bets_section(prior_finding_bets)
     lines.append(_INSTRUCTION)

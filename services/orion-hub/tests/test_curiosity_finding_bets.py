@@ -156,3 +156,52 @@ def test_a_re_bet_of_the_same_query_on_the_same_thread_and_day_shows_once():
             {**_settled("cc3300", "happened", 9.0), "thread": "ref:y"}]
     pool = _Pool(kin=rows, recent=[])
     assert [b.run_id for b in asyncio.run(fbets.read_prior_bets(pool, "aa1100"))] == ["aa1100", "cc3300"]
+
+
+class _CatalogPool:
+    def __init__(self, names=None, fail=False):
+        self.names, self.fail, self.calls = names or [], fail, 0
+
+    def acquire(self):
+        pool = self
+
+        class _Ctx:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def fetch(self, sql, *args):
+                pool.calls += 1
+                assert sql == fbets.READABLE_TABLES_SQL
+                if pool.fail:
+                    raise RuntimeError('role "orion_readonly" does not exist')
+                return [{"name": n} for n in pool.names]
+        return _Ctx()
+
+
+def test_readable_tables_drop_the_deny_set_and_are_cached_an_hour():
+    """Orion review pt 5: the kickoff lists what the grader can read, minus the self-grading tables."""
+    fbets._readable_cache.update(at=None, tables=())
+    clock = [100.0]
+    pool = _CatalogPool(["chat_history_log", "grammar_acts", "want_ledger", "prediction_turn_self_bet"])
+    got = asyncio.run(fbets.read_readable_tables(pool, monotonic=lambda: clock[0]))
+    assert got == ("chat_history_log", "want_ledger")
+    clock[0] += 3000
+    assert asyncio.run(fbets.read_readable_tables(pool, monotonic=lambda: clock[0])) == got and pool.calls == 1
+    clock[0] += 1000
+    asyncio.run(fbets.read_readable_tables(pool, monotonic=lambda: clock[0]))
+    assert pool.calls == 2
+    fbets._readable_cache.update(at=None, tables=())
+    bad = _CatalogPool(fail=True)
+    assert asyncio.run(fbets.read_readable_tables(bad)) == () and fbets._readable_cache["at"] is None
+    assert asyncio.run(fbets.read_readable_tables(None)) == ()
+
+
+def test_the_bet_ask_lists_the_readable_tables():
+    ask = "\n".join(_finding_bet_section(run_id=RUN, readable_tables=("chat_history_log", "want_ledger")))
+    assert "TABLES YOUR BET MAY READ" in ask and "chat_history_log, want_ledger." in ask
+    assert "TABLES YOUR BET MAY READ" not in "\n".join(_finding_bet_section(run_id=RUN))
+    assert "SELECT c.relname" in fbets.READABLE_TABLES_SQL and "has_table_privilege('orion_readonly'" in \
+        fbets.READABLE_TABLES_SQL

@@ -52,7 +52,14 @@ def test_paintings_are_split_by_signal_and_totalled():
     assert "a.signal_id" in ev.family_sql("2026-12-09", ("thought.painting",))
 
 
-def test_stamp_sql_counts_leases_whose_turn_is_no_act():
+def test_stamp_sql_reports_expected_window_share_and_matches():
     sql = ev.stamp_sql("2026-12-09")
-    assert "not exists (select 1 from grammar_acts a where a.correlation_id = g.turn_correlation_id)" in sql
-    assert "'orion-topic-foundry'" in sql and "'orion-hub-retro'" in sql and "'orion-thought'" in sql
+    assert "(l.holder = 'orion-topic-foundry' and w.actor in ('topic_foundry.run'))" in sql
+    assert "a.correlation_id = l.turn_correlation_id" in sql
+
+
+def test_a_stamp_naming_a_real_but_wrong_act_fails():
+    rows = [("orion-topic-foundry", "topic_foundry.run", 3000), ("orion-thought", "thought.painting", 50),
+            ("orion-hub-retro", "hub.chat_reply", 2)]
+    assert ev.wrong_family(rows) == ["orion-hub-retro: 2 leases name a hub.chat_reply act (not hub.retro_leisure)"]
+    assert "join grammar_acts a on a.correlation_id = g.turn_correlation_id" in ev.stamp_actor_sql("2026-12-09")

@@ -206,7 +206,7 @@ def test_full_report_fills_every_section_from_rows():
     units = {u.unit: u for u in rep.unit_costs}
     assert units["1 kWh"].status == "derived" and units["1 kWh"].usd == 0.1255
     assert units["100 W for 2 h on athena"].heat_c == pytest.approx(0.6425, abs=1e-3)
-    paint = units["one reverie_diffusion run (painting) on circe"]
+    paint = units["one reverie_diffusion run (painting render run, not the per-act cost) on circe"]
     # GPU-only meter put on the whole-machine footing: 0.363 W·h x circe's fitted 2.35, an estimate
     assert paint.status == "derived" and paint.wh_component == 0.363 and paint.overhead_factor == pytest.approx(2.35, abs=0.01)
     # priced at the newest marginal rate, like the act rows (energy_run_cost's own usd is tiered)
@@ -498,7 +498,7 @@ def test_report_sql_on_postgres():
                 # 60 fit hours + the "now" hour (1150 W; its CPU idle is the host's own median, 100 W)
                 assert circe.overhead_fitted is True and circe.overhead_factor == pytest.approx(2.0, abs=0.05)
                 assert circe.overhead_hours == 61 and circe.overhead_r2 > 0.99
-                paint = next(u for u in rep.unit_costs if u.unit == "one reverie_diffusion run (painting) on circe")
+                paint = next(u for u in rep.unit_costs if u.unit == "one reverie_diffusion run (painting render run, not the per-act cost) on circe")
                 assert paint.wh_component == 0.4 and paint.status == "derived"
                 assert paint.wh == pytest.approx(0.4 * circe.overhead_factor, abs=1e-3)
                 gpu1 = next(c for c in circe.cards if c.card == "gpu1")
@@ -730,7 +730,7 @@ def test_a_run_cost_with_no_factor_is_not_passed_off_as_whole_machine():
     rows = full_rows()
     rows[pr.RUN_COST_SQL] = [{"workload_kind": "reverie_diffusion", "node": "janus", "n": 3, "kwh": 0.0003, "usd": 4e-05}]
     u = next(u for u in _build(rows).unit_costs if u.unit.startswith("one reverie_diffusion run"))
-    assert u.unit == "one reverie_diffusion run (painting) on janus"
+    assert u.unit == "one reverie_diffusion run (painting render run, not the per-act cost) on janus"
     assert u.status == "not_measured" and u.wh is None and u.usd is None and u.wh_component == 0.3
     assert "whole machine at the wall is unknown" in u.source
 

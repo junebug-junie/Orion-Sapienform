@@ -285,8 +285,10 @@ FROM energy_run_cost
 WHERE window_start >= %(since)s AND window_start < %(until)s AND energy_kwh IS NOT NULL
 GROUP BY 1, 2 ORDER BY 1, 2
 """
-#: Plain words for a run kind (the reverie diffusion run is one painting).
-RUN_KIND_WORDS = {"reverie_diffusion": "painting"}
+#: Plain words for a run kind (the reverie diffusion run is one painting). Since issue #4740 a thought.painting
+#: act carries its own whole-machine cost, so this GPU-above-baseline run row says it is not that figure
+#: (Orion's review of PR #4757, round 3): the per-act cost is on the act (grammar_acts.cost_json).
+RUN_KIND_WORDS = {"reverie_diffusion": "painting render run, not the per-act cost"}
 ACT_COST_SQL = """
 SELECT actor, cost_json->'wh_by_host' AS wh_by_host, cost_json->'usd' AS usd,
        cost_json->'heat_c_by_host' AS heat_c_by_host

@@ -33,11 +33,17 @@ artifact_produced (producer close, mean 1.6 min), 46 output_used (the lane began
 2026-11-30; every one had its producer close, and the fill runs at that deferred close; 38 were then
 closed as expired at the 24 h horizon, which keeps the stored cost). Expected wh/joined: ~0.99 for both.
 
-STAMPS (report, not gated): for the holders that now name an act on their leases (orion-topic-foundry,
-orion-hub-retro, orion-thought), the terminal leases since --since and how many carry a turn id that is
-no act's correlation id. A wrong stamp would move watt-hours silently; gateway logs (journald) keep
-about one day on athena, so this count comes from gpu_pool_events (30 days), not from logs.
-orion-hub-retro also serves co-play and commentary; its unmatched count includes their stand-alone calls.
+STAMPS (report; a wrong-family stamp fails the run): for each holder that now names an act on its leases,
+* leases: terminal leases since --since;
+* expected: those that ended inside one of the holder's own family act windows. A correct stamp can match
+  no more. Live 2026-12-01..08 (before the fix): orion-topic-foundry 3696 of 11417 (~32%: most calls run
+  outside a training run, e.g. enrichment passes, and stay unmatched for good), orion-hub-retro 1078 of
+  1078 (leisure planner; co-play and retro_watch lease under other holders), orion-thought 117 of 118;
+* matched: those whose turn id is some act's correlation id (0 for all three before the fix).
+After the deploy expect matched close to expected per holder. Then the cross-tab holder x actor of the
+matched leases: an actor outside the holder's family is a stamp naming a REAL but wrong act, which the
+matched count alone cannot show; any such row is a FAIL. Gateway logs (journald) keep about one day on
+athena, so all of this comes from gpu_pool_events (30 days), readable as orion_readonly.
 Exit 1 when any required family fails. Window: hub.retro_leisure closes ~1.5 acts a day, so start
 --since at the deploy and run it 3 or more days later. gpu_pool_events keeps 30 days, so --since
 must be within the last 30 days. Run after the deploy of the fix:
@@ -58,7 +64,9 @@ READER = REPO / "scripts" / "orion_sql_read.py"
 FAMILIES = ("topic_foundry.run", "hub.retro_leisure", "thought.dream_hop", "thought.painting", "prime",
             "hub.retro_watch")
 SPLIT_BY_SIGNAL = ("thought.painting",)
-STAMP_HOLDERS = ("orion-topic-foundry", "orion-hub-retro", "orion-thought")
+# Each stamping holder and the act families its leases should name.
+STAMP_HOLDERS = {"orion-topic-foundry": ("topic_foundry.run",), "orion-hub-retro": ("hub.retro_leisure",),
+                 "orion-thought": ("thought.dream_hop", "thought.painting")}
 
 
 def family_sql(since: str, families: tuple[str, ...]) -> str:
@@ -104,16 +112,50 @@ def _with_totals(rows: dict[str, tuple[int, int, int]]) -> dict[str, tuple[int, 
     return {**rows, **{k: (v[0], v[1], v[2]) for k, v in totals.items()}}
 
 
-def stamp_sql(since: str, holders: tuple[str, ...] = STAMP_HOLDERS) -> str:
-    """holder|leases|unmatched: terminal leases since --since, and those whose turn id is no act's."""
-    hs = ",".join("'" + h.replace("'", "''") + "'" for h in holders)
+def _lit(values) -> str:
+    return ",".join("'" + str(v).replace("'", "''") + "'" for v in values)
+
+
+def stamp_sql(since: str, holders: dict[str, tuple[str, ...]] | None = None) -> str:
+    """holder|leases|expected|matched: terminal leases since --since; EXPECTED = those that ended inside one
+    of the holder's own family act windows (opened_at - 10 min .. closed_at + 10 min), the most a correct
+    stamp can match (calls outside a run, e.g. a manual enrichment, have no act); MATCHED = those whose
+    turn id is some act's correlation id."""
+    holders = holders or STAMP_HOLDERS
+    ts = since.replace("'", "''")
+    fam_case = " or ".join(f"(l.holder = '{h}' and w.actor in ({_lit(f)}))" for h, f in holders.items())
+    all_fams = sorted({a for f in holders.values() for a in f})
+    return (
+        f"with l as (select distinct g.lease_id, g.holder, g.turn_correlation_id, g.generated_at from gpu_pool_events g "
+        f"  where g.holder in ({_lit(holders)}) and g.event in ('released','expired','aborted') "
+        f"  and g.generated_at >= '{ts}'::timestamptz), "
+        f"w as (select actor, opened_at, closed_at from grammar_acts where actor in ({_lit(all_fams)}) "
+        f"  and closed_at >= '{ts}'::timestamptz - interval '1 day') "
+        "select l.holder, count(*), "
+        "count(*) filter (where exists (select 1 from w where l.generated_at between "
+        f"  coalesce(w.opened_at, w.closed_at) - interval '10 min' and w.closed_at + interval '10 min' and ({fam_case}))), "
+        "count(*) filter (where exists (select 1 from grammar_acts a where a.correlation_id = l.turn_correlation_id)) "
+        "from l group by 1 order by 1"
+    )
+
+
+def stamp_actor_sql(since: str, holders: dict[str, tuple[str, ...]] | None = None) -> str:
+    """holder|actor|leases: matched stamps crossed by the act they name. A stamp that names a REAL but wrong
+    act (another family's) shows here as an actor outside the holder's family."""
+    holders = holders or STAMP_HOLDERS
     ts = since.replace("'", "''")
     return (
-        "select g.holder, count(distinct g.lease_id), count(distinct g.lease_id) filter (where not exists "
-        "(select 1 from grammar_acts a where a.correlation_id = g.turn_correlation_id)) "
-        f"from gpu_pool_events g where g.holder in ({hs}) and g.event in ('released','expired','aborted') "
-        f"and g.generated_at >= '{ts}'::timestamptz group by 1 order by 1"
+        "select g.holder, a.actor, count(distinct g.lease_id) from gpu_pool_events g "
+        "join grammar_acts a on a.correlation_id = g.turn_correlation_id "
+        f"where g.holder in ({_lit(holders)}) and g.event in ('released','expired','aborted') "
+        f"and g.generated_at >= '{ts}'::timestamptz group by 1, 2 order by 1, 2"
     )
+
+
+def wrong_family(rows: list[tuple[str, str, int]], holders: dict[str, tuple[str, ...]] | None = None) -> list[str]:
+    holders = holders or STAMP_HOLDERS
+    return [f"{h}: {n} leases name a {actor} act (not {', '.join(holders[h])})"
+            for h, actor, n in rows if h in holders and actor not in holders[h]]
 
 
 def gate(rows: dict[str, tuple[int, int, int]], required: list[str], *, min_acts: int = 3,
@@ -147,14 +189,24 @@ def main() -> int:
         for key in [fam] + sorted(k for k in rows if k.startswith(fam + "[")):
             acts, joined, wh = rows.get(key, (0, 0, 0))
             print(f"{key}|{acts}|{joined}|{wh}")
-    stamps = subprocess.run([sys.executable, str(READER), stamp_sql(args.since)],
-                            capture_output=True, text=True, check=True).stdout
-    print("holder|leases|turn_id_matches_no_act")
-    for line in stamps.splitlines():
-        if line.count("|") == 2:
-            print(line.strip())
     bad = gate(rows, [f.strip() for f in args.require.split(",") if f.strip()], min_acts=args.min_acts,
                min_join_rate=args.min_join_rate, min_wh_rate=args.min_wh_rate)
+    stamps = subprocess.run([sys.executable, str(READER), stamp_sql(args.since)],
+                            capture_output=True, text=True, check=True).stdout
+    print("holder|leases|expected_in_family_window|matched_an_act")
+    for line in stamps.splitlines():
+        if line.count("|") == 3:
+            print(line.strip())
+    cross = subprocess.run([sys.executable, str(READER), stamp_actor_sql(args.since)],
+                           capture_output=True, text=True, check=True).stdout
+    print("holder|actor_named|leases")
+    cross_rows = []
+    for line in cross.splitlines():
+        parts = line.strip().split("|")
+        if len(parts) == 3 and parts[2].isdigit():
+            cross_rows.append((parts[0], parts[1], int(parts[2])))
+            print(line.strip())
+    bad += wrong_family(cross_rows)
     for line in bad:
         print("FAIL " + line)
     return 1 if bad else 0

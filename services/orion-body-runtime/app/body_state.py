@@ -21,7 +21,7 @@ from typing import Optional
 from app.serial_protocol import BootBanner, HelloReply, Telemetry
 from orion.body_atlas.physical_body_declared import declared_parts_by_role
 from orion.embodiment.physical_body_control import ControlInputs, resolve_control_owner
-from orion.schemas.physical_body import PhysicalBodyLeafV1, PhysicalBodyStateV1
+from orion.schemas.physical_body import CHANGE_KIND_PRIORITY, PhysicalBodyLeafV1, PhysicalBodyStateV1
 
 SOURCE = "orion-body-runtime"
 # Uno telemetry runs ~14-21 Hz. Older than this and we no longer know what it does.
@@ -58,6 +58,9 @@ class BodyTracker:
     outbox_unsent: int = 0
     outbox_dropped: int = 0
     network_up: bool = False
+    # Phase 4: age (s) of the oldest outbox row still waiting for sql-writer's durable ack.
+    # None when durable acks are off (ORION_BODY_REQUIRE_DURABLE_ACK=0): not measured.
+    durable_lag_s: Optional[float] = None
     active: Optional[ActiveCommand] = None
 
     # --- facts in -------------------------------------------------------
@@ -167,7 +170,7 @@ class BodyTracker:
             availability="observed", observed_at=now, source=SOURCE,
             value={"node": self.node, "uptime_s": _uptime(), "load1": load1,
                    "outbox_unsent": self.outbox_unsent, "outbox_dropped": self.outbox_dropped,
-                   "bus_up": self.network_up},
+                   "bus_up": self.network_up, "durable_lag_s": self.durable_lag_s},
         )
 
         if self.link_open:
@@ -246,6 +249,57 @@ def signature(s: PhysicalBodyStateV1) -> tuple:
         uno_v.get("session"), uno_v.get("fault"), uno_v.get("mode"), uno_v.get("session_open_fault"),
         (s.serial.value or {}).get("ready"),
     )
+
+
+def change_events(prev: PhysicalBodyStateV1, cur: PhysicalBodyStateV1) -> list[dict]:
+    """Phase 4 change kinds from two successive snapshots (spec §4.1).
+
+    link_lost / link_restored: serial observed <-> unreachable (never-opened "unknown" is neither).
+    session_opened: the hello session changed to a new one (fw, session_open_fault, boot_reset).
+    control_changed: control_mode changed.
+    fault: Uno fault bits went from zero to non-zero.
+    """
+    out: list[dict] = []
+    ps, cs = prev.serial.availability, cur.serial.availability
+    if ps == "observed" and cs == "unreachable":
+        out.append({"kind": "link_lost", "from": ps, "to": cs, "detail": {"reason": cur.serial.reason}})
+    elif ps == "unreachable" and cs == "observed":
+        out.append({"kind": "link_restored", "from": ps, "to": cs, "detail": {}})
+    psess = (prev.serial.value or {}).get("session")
+    csess = (cur.serial.value or {}).get("session")
+    if csess and csess != psess:
+        uv = cur.uno.value or {}
+        out.append({"kind": "session_opened", "from": psess, "to": csess, "detail": {
+            "fw": uv.get("firmware"), "session_open_fault": uv.get("session_open_fault"),
+            "boot_reset": uv.get("boot_reset")}})
+    if prev.control_mode != cur.control_mode:
+        out.append({"kind": "control_changed", "from": prev.control_mode, "to": cur.control_mode, "detail": {
+            "from_owner": prev.command_owner, "to_owner": cur.command_owner,
+            "owner_reason": (cur.provenance or {}).get("owner_reason")}})
+    pf = (prev.uno.value or {}).get("fault")
+    cf = (cur.uno.value or {}).get("fault")
+    if cf and not pf:
+        out.append({"kind": "fault", "from": str(pf or 0), "to": str(cf), "detail": {"fault": cf}})
+    return out
+
+
+def with_change(snap: PhysicalBodyStateV1, events: list[dict]) -> PhysicalBodyStateV1:
+    """Mark a snapshot as a change row: the first kind in CHANGE_KIND_PRIORITY is primary, the rest
+    go in change_detail["also"]."""
+    if not events:
+        return snap
+    ordered = sorted(events, key=lambda e: CHANGE_KIND_PRIORITY.index(e["kind"]))
+    primary, rest = ordered[0], ordered[1:]
+    detail = dict(primary.get("detail") or {})
+    if rest:
+        detail["also"] = [{"kind": e["kind"], "from": e.get("from"), "to": e.get("to"),
+                           "detail": e.get("detail") or {}} for e in rest]
+    data = snap.model_dump()
+    data.update(change_kind=primary["kind"],
+                change_from=None if primary.get("from") is None else str(primary["from"]),
+                change_to=None if primary.get("to") is None else str(primary["to"]),
+                change_detail=detail)
+    return PhysicalBodyStateV1.model_validate(data)
 
 
 def _uptime() -> Optional[float]:

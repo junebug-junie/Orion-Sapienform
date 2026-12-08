@@ -168,6 +168,15 @@ TemporalSourceKind = Literal[
     # faculty curiosity.finding). surprise_nats = outcome_surprisal(stated_p, hit), payload surprise_kind
     # 'surprisal', so Prime hunger reads it as an outcome surprisal. Experience only (no arc folds it).
     "finding_bet",
+    # Body car Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3), organ
+    # physical_body. Context kinds (arcs.CONTEXT_KINDS): bound to the arc open when they happened.
+    # embodied_action: one CONSEQUENTIAL terminal embodied_action row (failure, timeout, safety stop, takeover, a gate
+    # refusal of an Orion-source action, or a witnessed drive). A completed unwitnessed drive emits nothing.
+    # embodied_body_event: link_lost, a faulted session_opened, control_changed to RC_CONTROL / E_STOP, fault.
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first of these events (Phase 4 deploy step 1).
+    "embodied_action",
+    "embodied_body_event",
 ]
 
 ArcKind = Literal[

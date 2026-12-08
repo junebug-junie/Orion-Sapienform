@@ -1,0 +1,105 @@
+"""Body car Phase 4 experience kinds (spec 2026-12-08-body-car-phase4-experience-spec.md section 4.3)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from orion.temporal_self import sources as S
+from orion.temporal_self.arcs import AVAILABLE_AT_KINDS, CONTEXT_KINDS, _DAY_CONTEXT_KINDS, event_available_at
+from orion.temporal_self.now import MAGNITUDE_RULES, magnitude, now_label
+
+T = datetime(2026, 12, 8, 18, 0, tzinfo=timezone.utc)
+
+
+def _action(status="completed", **kw):
+    row = {"action_id": "attended-1", "body_id": "hermes-car", "node": "hermes", "source": "attended_operator",
+           "who": "hermes", "correlation_id": "c1", "requested": {"left": 40, "right": 40, "ttl_ms": 200},
+           "applied": {"left": 40, "right": 40}, "status": status, "reason": "r", "motion_observed": None,
+           "witness_reason": None, "started_at": T, "ended_at": T + timedelta(milliseconds=300),
+           "stored_at": T + timedelta(seconds=2)}
+    row.update(kw)
+    return row
+
+
+def _body(kind, to=None, frm=None, detail=None):
+    return {"event_id": f"pbs-{kind}", "body_id": "hermes-car", "node": "hermes", "kind": kind, "from_value": frm,
+            "to_value": to, "detail": detail or {}, "observed_at": T, "stored_at": T + timedelta(seconds=1)}
+
+
+def test_a_completed_unwitnessed_drive_emits_nothing():
+    assert S.embodied_action(_action()) is None
+    assert S.embodied_action(_action(witness_reason="policy_off")) is None
+    assert S.embodied_action(_action(status="applied")) is None  # not terminal
+
+
+def test_attended_refusals_stay_out_but_an_orion_gate_refusal_is_felt():
+    refused = dict(status="rejected", reason="gate:link_not_ready", applied={})
+    assert S.embodied_action(_action(**refused)) is None
+    ev = S.embodied_action(_action(source="orion", **refused))
+    assert ev is not None and ev.verdict == "rejected"
+
+
+def test_consequential_terminals_emit_with_a_witness_honest_label():
+    for status in ("failed", "timeout", "stopped_by_safety", "interrupted_manual_takeover"):
+        ev = S.embodied_action(_action(status=status))
+        assert ev is not None and ev.source_kind == "embodied_action" and ev.source_table == "embodied_action"
+        assert "motion not observed" in ev.label and "moved" not in ev.label
+    stuck = S.embodied_action(_action(motion_observed=False, witness_reason="witnessed"))
+    assert stuck is not None and "witness saw no motion" in stuck.label
+    moved = S.embodied_action(_action(motion_observed=True, witness_reason="witnessed"))
+    assert moved.label == "drove 0.2 s at 40/40 (attended by hermes) — applied, motion witnessed"
+    assert moved.event_id == "embodied_action:attended-1" and moved.related_refs == ["body:hermes-car"]
+
+
+def test_the_spec_label_shape_for_an_unwitnessed_drive():
+    assert S.embodied_action_label(_action()) == "drove 0.2 s at 40/40 (attended by hermes) — applied, motion not observed"
+
+
+def test_body_events_only_now_worthy_kinds_emit():
+    assert S.embodied_body_event(_body("link_lost")) is not None
+    assert S.embodied_body_event(_body("fault", to="0x04")) is not None
+    assert S.embodied_body_event(_body("control_changed", to="RC_CONTROL", frm="SAFE_IDLE")) is not None
+    assert S.embodied_body_event(_body("control_changed", to="E_STOP", frm="HUB_MANUAL")) is not None
+    assert S.embodied_body_event(_body("control_changed", to="SAFE_IDLE", frm="RC_CONTROL")) is None
+    assert S.embodied_body_event(_body("link_restored")) is None
+    assert S.embodied_body_event(_body("session_opened", detail={"session_open_fault": 0, "fw": "v2"})) is None
+    assert S.embodied_body_event(_body("session_opened", detail={"session_open_fault": "0x00"})) is None
+    faulted = S.embodied_body_event(_body("session_opened", detail={"session_open_fault": "0x02", "fw": "v2"}))
+    assert faulted is not None and faulted.verdict == "session_opened" and "fault" in faulted.label
+
+
+def test_registrations_context_day_and_available_at():
+    assert {"embodied_action", "embodied_body_event"} <= CONTEXT_KINDS
+    assert "embodied_body_event" in _DAY_CONTEXT_KINDS and "embodied_action" not in _DAY_CONTEXT_KINDS
+    assert {"embodied_action", "embodied_body_event"} <= AVAILABLE_AT_KINDS
+    assert not ({"embodied_action", "embodied_body_event"} & S.EXPERIENCE_ONLY_KINDS)
+    # A row stored late (outbox replay) is ordered by its store time, so it still folds.
+    ev = S.embodied_action(_action(status="failed", stored_at=T + timedelta(hours=1)))
+    assert event_available_at(ev) == T + timedelta(hours=1)
+
+
+def _mag(rule, ev):
+    return magnitude(rule, {"payload": ev.payload, "verdict": ev.verdict})
+
+
+def test_magnitude_rules_rank_body_rows_against_each_other():
+    assert {"action_outcome_magnitude", "body_event_magnitude"} <= set(MAGNITUDE_RULES)
+    a = "action_outcome_magnitude"
+    assert _mag(a, S.embodied_action(_action(status="stopped_by_safety"))) == 3.0
+    assert _mag(a, S.embodied_action(_action(status="interrupted_manual_takeover"))) == 3.0
+    assert _mag(a, S.embodied_action(_action(status="timeout"))) == 2.0
+    assert _mag(a, S.embodied_action(_action(motion_observed=True, witness_reason="witnessed"))) == 1.0
+    b = "body_event_magnitude"
+    assert _mag(b, S.embodied_body_event(_body("fault", to="0x04"))) == 3.0
+    assert _mag(b, S.embodied_body_event(_body("control_changed", to="E_STOP"))) == 3.0
+    assert _mag(b, S.embodied_body_event(_body("control_changed", to="RC_CONTROL"))) == 2.0
+    assert _mag(b, S.embodied_body_event(_body("link_lost"))) == 1.0
+
+
+def test_now_label_and_template_never_claim_motion_without_a_witness():
+    ev = S.embodied_action(_action(status="failed"))
+    assert now_label("embodied_action", ev.label, ev.verdict, ev.payload).startswith("embodied action: drive 0.2 s")
+    assert "motion not observed" in now_label("embodied_action", "", "completed", {"status": "completed"})
+    assert "motion witnessed" in now_label("embodied_action", "", None,
+                                           {"status": "completed", "motion_observed": True,
+                                            "witness_reason": "witnessed"})

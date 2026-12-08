@@ -29,8 +29,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from app.body_state import ActiveCommand, BodyTracker, signature
-from app.bus import OUTCOME_CHANNEL, STATE_CHANNEL, BusPublisher, envelope_json
+from app.body_state import ActiveCommand, BodyTracker, _ts, change_events, signature, with_change
+from app.bus import OUTCOME_CHANNEL, STATE_CHANNEL, AckListener, BusPublisher, envelope_json
 from app.motion_gate import Admission, GateView, MotionRequest, admit
 from app.serial_protocol import (
     BootBanner, HelloReply, MotorAck, MotorNak, Telemetry, format_hello, format_motor_v2,
@@ -68,13 +68,15 @@ class Pending:
     acked: bool = False
     ack_mono: Optional[float] = None
     applied: Optional[tuple[int, int]] = None
+    applied_wall: Optional[float] = None  # Pi wall clock when telemetry first showed it applied
 
 
 class Runtime:
     def __init__(
         self, *, transport: Transport, store: BodyStore, publisher: BusPublisher, port: str,
         wall: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic,
-        node: Optional[str] = None,
+        node: Optional[str] = None, require_durable_ack: bool = True,
+        ack_listener: Optional[AckListener] = None,
     ) -> None:
         self.t = transport
         self.store = store
@@ -96,6 +98,14 @@ class Runtime:
         self._clients: dict[socket.socket, bytes] = {}
         self._client_since: dict[socket.socket, float] = {}
         self._next_prune = 0.0
+        # Phase 4 durable ack. Off (ORION_BODY_REQUIRE_DURABLE_ACK=0): a row is done at PUBLISH.
+        self.require_ack = require_durable_ack
+        self.ack_listener = ack_listener
+        self._prev_snap = None
+        self._bus_up: Optional[bool] = None   # None until the first ping/publish result
+        self._reconcile_due = False
+        self.acks_received = 0
+        self.rejects_received = 0
 
     # ------------------------------------------------------------------ link
     def _ensure_link(self) -> None:
@@ -194,6 +204,7 @@ class Runtime:
             self._finish("interrupted_manual_takeover", "rc sticks took over")
         elif t.mode == "pi" and t.seq == pd.seq and pd.applied is None:
             pd.applied = (t.left, t.right)
+            pd.applied_wall = self.wall()
             self._outcome(pd, "applied", "uno telemetry shows command applied")
 
     # --------------------------------------------------------------- motion
@@ -278,12 +289,20 @@ class Runtime:
             action_id=req.action_id, command_id=pd.cmd_id if pd else None,
             correlation_id=req.correlation_id, status=status, reason=reason,
             applied_left=applied[0] if applied else None, applied_right=applied[1] if applied else None,
+            observed_at=_ts(self.wall()),
             evidence_refs=ev,
+            # Phase 4 typed copies of the evidence_refs strings. who is self-declared (issue #4511).
+            # motion_observed / witness stay unset: the Uno ack is not motion.
+            source=req.source, who=req.who,
+            requested_left=req.left, requested_right=req.right, requested_ttl_ms=req.ttl_ms,
+            uno_session=pd.session if pd else None, seq=pd.seq if pd else None,
+            applied_at=_ts(pd.applied_wall) if pd and pd.applied_wall is not None and applied else None,
         )
         event_id = f"pbo-{req.action_id}-{status}"
         self.store.enqueue(event_id, OUTCOME_CHANNEL,
                            envelope_json(out, event_id=event_id, node=self.tracker.node,
-                                         correlation_id=req.correlation_id))
+                                         correlation_id=req.correlation_id),
+                           needs_ack=self.require_ack, now=self.wall())
 
     # -------------------------------------------------------------- publish
     def network_up(self) -> bool:
@@ -298,9 +317,12 @@ class Runtime:
         tr.network_up = self.network_up()
         tr.outbox_unsent = self.store.unsent_count()
         tr.outbox_dropped = self.store.dropped_total()
+        tr.durable_lag_s = self.durable_lag_s()
         snap = tr.snapshot(self.wall(), now)
+        prev, self._prev_snap = self._prev_snap, snap
+        events = change_events(prev, snap) if prev is not None else []
         sig = signature(snap)
-        changed = sig != self._last_sig
+        changed = sig != self._last_sig or bool(events)
         every = IDLE_HEARTBEAT_S if snap.control_mode == "SAFE_IDLE" else ACTIVE_HEARTBEAT_S
         if not changed and now - self._last_pub < every:
             return
@@ -309,29 +331,97 @@ class Runtime:
                 f"serial={snap.serial.availability} ready={(snap.serial.value or {}).get('ready')}")
         self._last_sig = sig
         self._last_pub = now
+        if changed and events:
+            snap = with_change(snap, events)
+            log(f"change {snap.change_kind} {snap.change_from} -> {snap.change_to} event_id={snap.event_id}")
+        # Only change rows sql-writer stores (change_kind set) wait for a durable ack. Other
+        # changes (e.g. a new active_action_id) are publish-only, like heartbeats.
         self.store.enqueue(snap.event_id, STATE_CHANNEL,
                            envelope_json(snap, event_id=snap.event_id, node=tr.node,
                                          correlation_id=snap.correlation_id),
-                           droppable=not changed)
+                           droppable=not changed,
+                           needs_ack=self.require_ack and snap.change_kind is not None,
+                           now=self.wall())
+
+    def durable_lag_s(self) -> Optional[float]:
+        """Age of the oldest row still waiting for a durable ack (0.0 when none). None when off."""
+        if not self.require_ack:
+            return None
+        oldest = self.store.oldest_unacked_created_at()
+        return 0.0 if oldest is None else round(max(0.0, self.wall() - oldest), 1)
+
+    def on_stored_ack(self, ack: dict) -> int:
+        """sql-writer's PhysicalBodyStoredV1 payload: mark the named rows done (rejects too).
+
+        Called on the ack-listener thread. Only touches the store (its own lock)."""
+        ids = list(ack.get("event_ids") or [])
+        rejected = ack.get("rejected") or {}
+        for eid, why in rejected.items():
+            log(f"durable ack REJECTED event_id={eid} reason={why}")
+            self.rejects_received += 1
+        n = self.store.mark_acked(ids + [e for e in rejected if e not in ids], now=self.wall())
+        self.acks_received += 1
+        return n
+
+    def _note_bus(self, up: bool) -> None:
+        if up and self._bus_up is not True and self.require_ack:
+            # Reconnect (or first contact after start): every unacked row goes out once, now,
+            # so a missed ack heals in one round trip instead of one backoff per row.
+            self._reconcile_due = True
+        self._bus_up = up
+
+    def _send_row(self, row) -> bool:
+        if not self.pub.publish(row.channel, row.body):
+            self._note_bus(False)
+            return False
+        self._last_bus_ok = self.mono()
+        self._note_bus(True)
+        self.store.mark_sent(row.rowid, now=self.wall())
+        return True
 
     def pump_once(self) -> int:
-        """Publish waiting outbox rows oldest first. Returns rows handled."""
+        """Publish waiting outbox rows oldest first, then republish unacked rows that are due.
+        Returns rows handled."""
         if not self.pub.enabled:
             return 0
+        started = self.wall()
         if self.mono() - self._last_ping > 5.0:
             self._last_ping = self.mono()
-            if self.pub.ping():
+            up = self.pub.ping()
+            if up:
                 self._last_bus_ok = self.mono()
+            self._note_bus(up)
         handled = 0
         for row in self.store.pending(50):
             if row.droppable and self.wall() - row.created_at > HEARTBEAT_MAX_AGE_S:
                 self.store.drop_stale_heartbeat(row.rowid)
                 handled += 1
                 continue
-            if not self.pub.publish(row.channel, row.body):
+            if not self._send_row(row):
                 return handled
-            self._last_bus_ok = self.mono()
-            self.store.mark_sent(row.rowid)
+            handled += 1
+        if not self.require_ack:
+            return handled
+        if self._reconcile_due:
+            self._reconcile_due = False
+            after, sent = 0, 0
+            while True:
+                batch = self.store.unacked_sent(after_id=after, limit=200, sent_before=started)
+                if not batch:
+                    break
+                for row in batch:
+                    after = row.rowid
+                    if not self._send_row(row):
+                        self._reconcile_due = True  # bus dropped mid-way: finish on the next reconnect
+                        return handled
+                    handled += 1
+                    sent += 1
+            if sent:
+                log(f"outbox reconcile: republished {sent} unacked rows after bus reconnect")
+            return handled
+        for row in self.store.due_republish(now=self.wall(), limit=50):
+            if not self._send_row(row):
+                return handled
             handled += 1
         return handled
 
@@ -412,7 +502,14 @@ class Runtime:
         if op == "status":
             snap = self.tracker.snapshot(self.wall(), self.mono())
             self._reply(c, {"status": "ok", "state": snap.model_dump(mode="json"),
-                            "outbox_unsent": self.store.unsent_count(), "bus_up": self.network_up()})
+                            "outbox_unsent": self.store.unsent_count(), "bus_up": self.network_up(),
+                            # Phase 4: rows still waiting for sql-writer's durable ack, and the
+                            # age of the oldest. With no bus URL the lag grows (issue #4695).
+                            "require_durable_ack": self.require_ack,
+                            "outbox_unacked": self.store.unacked_count(),
+                            "durable_lag_s": self.durable_lag_s(),
+                            "acks_received": self.acks_received,
+                            "rejects_received": self.rejects_received})
             return
         if op != "nudge":
             self._reply(c, {"status": "rejected", "reason": "unknown_op"})
@@ -463,7 +560,9 @@ class Runtime:
 
         th = threading.Thread(target=pump, name="outbox-pump", daemon=True)
         th.start()
-        log(f"run bus={'on' if self.pub.enabled else 'OFF (ORION_BUS_URL empty)'} node={self.tracker.node}")
+        ack_th = self.ack_listener.start(stop) if (self.ack_listener and self.require_ack) else None
+        log(f"run bus={'on' if self.pub.enabled else 'OFF (ORION_BUS_URL empty)'} node={self.tracker.node} "
+            f"durable_ack={'on' if self.require_ack else 'off'}")
         try:
             while not stop.is_set():
                 try:
@@ -479,6 +578,8 @@ class Runtime:
         finally:
             self.shutdown()
             th.join(timeout=2.0)
+            if ack_th is not None:
+                ack_th.join(timeout=2.0)
 
     def shutdown(self) -> None:
         """Clean exit (docker stop / SIGTERM): fail any in-flight command,

@@ -114,6 +114,11 @@ def append_drive_log(record: dict) -> Path:
     return path
 
 
+def require_durable_ack() -> bool:
+    """ORION_BODY_REQUIRE_DURABLE_ACK (default 1). 0 = Phase 2 publish-only marking."""
+    return os.environ.get("ORION_BODY_REQUIRE_DURABLE_ACK", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def cmd_listen(args: argparse.Namespace) -> int:
     require_decided_port(args.port)
     fd = open_port(args.port, args.baud)
@@ -135,19 +140,22 @@ def cmd_listen(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     """Long-lived daemon: owns the port, publishes body state, serves the control socket."""
-    from app.bus import BusPublisher
-    from app.runtime import Runtime
+    from app.bus import AckListener, BusPublisher
+    from app.runtime import Runtime, log
     from app.store import BodyStore
     from app.transport import SerialTransport
 
     require_decided_port(args.port)
     store = BodyStore(os.environ.get("ORION_BODY_STORE_PATH", "/data/body.sqlite"))
+    bus_url = os.environ.get("ORION_BUS_URL", "")
     rt = Runtime(
         transport=SerialTransport(args.port, args.baud),
         store=store,
-        publisher=BusPublisher(os.environ.get("ORION_BUS_URL", "")),
+        publisher=BusPublisher(bus_url),
         port=args.port,
+        require_durable_ack=require_durable_ack(),
     )
+    rt.ack_listener = AckListener(bus_url, rt.on_stored_ack, log=log)
     rt.open_control_socket(os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET))
     # PID 1 in a container ignores SIGTERM unless a handler exists; without
     # this, docker stop waits 10 s and SIGKILLs (seen live 2026-12-08).
@@ -228,7 +236,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"daemon not reachable at {sock_path}: {exc}", file=sys.stderr)
         return 3
-    print(json.dumps(json.loads(buf), indent=2, sort_keys=True))
+    res = json.loads(buf)
+    print(json.dumps(res, indent=2, sort_keys=True))
+    if res.get("require_durable_ack"):
+        print(f"durable_lag_s={res.get('durable_lag_s')} unacked={res.get('outbox_unacked')}", file=sys.stderr)
     return 0
 
 

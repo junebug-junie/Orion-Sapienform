@@ -27,6 +27,8 @@ services:
       ORION_BODY_STORE_PATH: /data/body.sqlite
       ORION_BODY_CONTROL_SOCKET: /run/orion-body/control.sock
       ORION_BODY_DRIVE_LOG: /data/body_drive_log.jsonl
+      # Phase 4: rows wait for sql-writer's stored ack (0 = publish-only, Phase 2 behavior).
+      ORION_BODY_REQUIRE_DURABLE_ACK: ${ORION_BODY_REQUIRE_DURABLE_ACK:-1}
     volumes:
       - orion-body-data:/data
     # Hermes CH340 → Uno. Decided host_reach: issue #4485 (Juniper 2026-12-06).

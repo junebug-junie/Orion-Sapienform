@@ -3,8 +3,8 @@
 ## Summary
 
 - `OrionBusAsync.subscribe` takes channel names and yields a pubsub. The stale listener passed its handler as a second argument, so the subscription never attached.
-- The listener now uses `async with bus.subscribe(channel)` and reads messages, the same shape as the other bus listeners.
-- A dropped socket resubscribes. A bad message is skipped. A mark is written to `stale_queue`.
+- The listener now runs under the shared `run_subscription` loop (`orion/core/bus/resilience.py`): resubscribe with backoff from 1 s to 60 s, failure counters, and a ping watchdog.
+- Each mark is checked against `CompressionStalenessMarkV1`. A mark without `reason`, `source_service` or `ts` is logged as `stale_mark_rejected` and dropped. A valid mark logs `stale_mark_received` with its sender and is written to `stale_queue`.
 - Nothing in the repo publishes `orion:graph:compression:stale` yet. This does not close issue #4623. A mark can be consumed after deploy. Artifacts stay at 0 until a producer exists.
 
 ## Outcome moved
@@ -21,8 +21,11 @@ The worker summarizes only rows in `stale_queue`. The only trigger left is `orio
 
 ## Files changed
 
-- `services/orion-graph-compression/app/stale_listener.py`: subscribe to the channel, decode the envelope, enqueue scope, region, and reason.
-- `services/orion-graph-compression/tests/test_stale_listener.py`: a mark is enqueued, a bad message is skipped, a dropped socket resubscribes, a missing reason uses the default. The handler is not passed as a channel name.
+- `services/orion-graph-compression/app/stale_listener.py`: `run_subscription`, schema check, provenance log line, enqueue scope, region, and reason.
+- `services/orion-graph-compression/tests/test_stale_listener.py`: drives the real `run_subscription` and the real `OrionCodec` with a real `CompressionStalenessMarkV1` envelope. A mark is enqueued, bad JSON is skipped, a dropped socket resubscribes, a mark missing required fields is dropped. The handler is not passed as a channel name.
+- `services/orion-graph-compression/app/store.py`: comment says a scope-less mark re-clusters both scopes and an empty scope writes no artifact.
+- `services/orion-graph-compression/scripts/publish_stale_mark.py`: publish one mark by hand for the live smoke.
+- `scripts/sql/2026-12-08_grant_orion_readonly_graph_compression_queue.sql`: hand-applied grant so `orion_readonly` can read `stale_queue` and `compression_jobs`.
 - `services/orion-graph-compression/README.md`: the listener attaches; there is still no producer.
 - `orion/bus/channels.yaml`: the comment matches that. `producer_services` stays empty.
 
@@ -32,7 +35,7 @@ The worker summarizes only rows in `stale_queue`. The only trigger left is `orio
 - Removed: none.
 - Renamed: none.
 - Behavior changed: the existing consumer actually subscribes.
-- Compatibility notes: payload fields stay `scope`, `region_id`, `reason`. A missing reason is `explicit_stale_mark`.
+- Compatibility notes: the listener now requires the registered schema. There is no default reason. No producer exists, so no sender breaks.
 
 ## Env/config changes
 
@@ -48,8 +51,8 @@ The worker summarizes only rows in `stale_queue`. The only trigger left is `orio
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q -p no:cacheprovider \
   services/orion-graph-compression/tests/test_stale_listener.py \
-  services/orion-graph-compression/tests/test_store_staleness.py
-6 passed.
+  services/orion-graph-compression/tests
+61 passed.
 ```
 
 ## Evals run
@@ -67,9 +70,16 @@ scripts/safe_docker_build.sh orion-graph-compression up -d --build
 
 ## Review findings fixed
 
-- Finding: none from a second reviewer. This session did not spawn a review subagent.
-  - Fix: the test pins the subscribe contract (channel names only) and the enqueue.
-  - Evidence: `test_stale_listener.py` passed.
+- Finding (Orion review 1): fixed 1 s reconnect with no backoff or counter.
+  - Fix: `run_subscription`.
+  - Evidence: `test_a_dropped_socket_resubscribes_and_the_next_mark_lands`.
+- Finding (Orion review 1): a missing reason was stamped with a default; `source_service` and `ts` were dropped.
+  - Fix: schema check, no default, provenance in `stale_mark_received`.
+  - Evidence: `test_a_mark_missing_required_fields_is_dropped_not_defaulted`.
+- Finding (Orion review 1): the test faked the codec.
+  - Fix: tests use the real `OrionCodec` and a real envelope.
+  - Evidence: 61 passed.
+- Code review subagent on commit `00f3f14044`: no material findings.
 
 ## Restart required
 
@@ -83,6 +93,8 @@ scripts/safe_docker_build.sh orion-graph-compression up -d --build
 - Severity: medium
 - Concern: issue #4623 also says nothing publishes the channel. Fixing the listener does not by itself write `compression_artifacts`.
 - Mitigation: the channel comment and the README still say there is no producer. The issue stays open until a publisher exists and a row appears.
+- Live consumption is UNVERIFIED. Issue #4698 (verify-live, needs-juniper) holds the grant, deploy and one hand-published mark.
+- Issues opened: #4698. Closed: none.
 
 ## PR link
 

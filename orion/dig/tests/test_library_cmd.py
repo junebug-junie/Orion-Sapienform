@@ -66,6 +66,189 @@ def test_list_search_and_open(tmp_path):
     assert payload["text"].startswith("Lowell argued")
 
 
+class _Cursor:
+    def __init__(self, calls: list) -> None:
+        self.calls = calls
+        self.description = None
+
+    def execute(self, sql, params=()):
+        self.calls.append((sql, params))
+
+    def close(self):
+        return None
+
+
+class _Conn:
+    def __init__(self, calls: list) -> None:
+        self.calls = calls
+
+    def cursor(self):
+        return _Cursor(self.calls)
+
+    def commit(self):
+        self.calls.append(("COMMIT", None))
+
+    def rollback(self):
+        return None
+
+    def close(self):
+        return None
+
+
+def _enabled(tmp_path: Path, dsn: str | None = "postgresql://shelf/db") -> dict:
+    env = {
+        "REFERENCE_LIBRARY_ENABLED": "1",
+        "REFERENCE_LIBRARY_ROOT": str(tmp_path / "shelf"),
+    }
+    if dsn is not None:
+        env["REFERENCE_LIBRARY_DSN"] = dsn
+    return env
+
+
+def _inserts(calls: list) -> list[tuple]:
+    return [item for item in calls if "INSERT INTO reference_library_receipt" in item[0]]
+
+
+def test_hit_records_one_retrieved_receipt(tmp_path):
+    from orion.dig import library as shelf_cmd
+
+    documents, passages = _shelf(tmp_path)
+    calls: list = []
+
+    def connect(dsn):
+        assert dsn == "postgresql://shelf/db"
+        return _Conn(calls)
+
+    lines, payload = shelf_cmd.run(
+        ["irrigation"],
+        environ=_enabled(tmp_path),
+        documents=documents,
+        passages=passages,
+        dig_id="dig-9",
+        connect=connect,
+    )
+    inserts = _inserts(calls)
+    assert len(inserts) == 1
+    params = inserts[0][1]
+    hit = payload["hits"][0]
+    assert params == (
+        "dig-9", "retrieved", hit["passage_id"], hit["document_id"], "irrigation", hit["score"], None,
+    )
+    assert hit["text"] not in params
+    assert hit["text"] not in inserts[0][0]
+    assert payload["receipts"] == "stored"
+    assert hit["text"] in "\n".join(lines)
+
+
+def test_open_records_one_opened_receipt(tmp_path):
+    from orion.dig import library as shelf_cmd
+
+    documents, passages = _shelf(tmp_path)
+    _lines, found = shelf_cmd.run(
+        ["irrigation"],
+        environ=_enabled(tmp_path, dsn=None),
+        documents=documents,
+        passages=passages,
+    )
+    passage_id = found["hits"][0]["passage_id"]
+    calls: list = []
+
+    def connect(dsn):
+        return _Conn(calls)
+
+    lines, payload = shelf_cmd.run(
+        ["open", passage_id],
+        environ=_enabled(tmp_path),
+        documents=documents,
+        passages=passages,
+        dig_id="dig-9",
+        connect=connect,
+    )
+    inserts = _inserts(calls)
+    assert len(inserts) == 1
+    assert inserts[0][1][1] == "opened"
+    assert inserts[0][1][6] is None
+    assert payload["text"] not in inserts[0][1]
+    assert payload["receipts"] == "stored"
+    assert payload["text"] in "\n".join(lines)
+
+
+def test_no_hits_records_nothing(tmp_path):
+    from orion.dig import library as shelf_cmd
+
+    documents, passages = _shelf(tmp_path)
+
+    def connect(dsn):
+        raise AssertionError(dsn)
+
+    lines, payload = shelf_cmd.run(
+        ["xylophone"],
+        environ=_enabled(tmp_path),
+        documents=documents,
+        passages=passages,
+        dig_id="dig-9",
+        connect=connect,
+    )
+    assert payload["status"] == "no_hits"
+    assert payload["hits"] == []
+    assert payload["receipts"] == "stored"
+    assert "irrigation" not in "\n".join(lines)
+
+
+def test_list_and_missing_passage_write_no_receipt(tmp_path):
+    from orion.dig import library as shelf_cmd
+
+    documents, passages = _shelf(tmp_path)
+
+    def connect(dsn):
+        raise AssertionError(dsn)
+
+    _lines, payload = shelf_cmd.run(
+        [],
+        environ=_enabled(tmp_path),
+        documents=documents,
+        passages=passages,
+        dig_id="dig-9",
+        connect=connect,
+    )
+    assert payload["status"] == "list"
+    assert payload["receipts"] == "stored"
+
+    lines, payload = shelf_cmd.run(
+        ["open", "refpsg:missing"],
+        environ=_enabled(tmp_path),
+        documents=documents,
+        passages=passages,
+        dig_id="dig-9",
+        connect=connect,
+    )
+    assert payload["status"] == "no_hits"
+    assert "text" not in payload
+    assert payload["receipts"] == "stored"
+    assert "no passage" in lines[0]
+
+
+def test_connect_raising_still_returns_the_hit_text(tmp_path):
+    from orion.dig import library as shelf_cmd
+
+    documents, passages = _shelf(tmp_path)
+
+    def connect(dsn):
+        raise RuntimeError("database absent")
+
+    lines, payload = shelf_cmd.run(
+        ["irrigation"],
+        environ=_enabled(tmp_path),
+        documents=documents,
+        passages=passages,
+        dig_id="dig-9",
+        connect=connect,
+    )
+    assert payload["receipts"] == "receipts_not_stored"
+    assert "irrigation" in payload["hits"][0]["text"]
+    assert payload["hits"][0]["text"] in "\n".join(lines)
+
+
 def test_help_and_brief_name_the_shelf():
     assert "library                every document" in dig.HELP
     assert "shelf         a document" in dig.HELP

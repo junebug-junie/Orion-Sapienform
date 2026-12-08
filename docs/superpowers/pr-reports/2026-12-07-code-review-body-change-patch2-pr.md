@@ -92,8 +92,10 @@ The field-note turn reads dig from the sandbox clone. This section is live for O
 ## Risks / concerns
 
 - Severity: low
-- Concern: issue #4463 stays open. Patches 3–5 (temporal source, day letter, inner sky) are not in this PR. A brief id still cannot be a field-note ref.
-- Mitigation: the prompt says a brief id is not a write ref. The save line is unchanged, so a note that only mentions the review in a reflection sentence still saves.
+- Concern: issue #4463 stays open. Patches 3–5 are not in this PR. A brief id still cannot be a field-note ref (issue #4636).
+- Concern: most live briefs have no impact sentence because the claim check dropped the words (issue #4635). The packet prints that stored row. It does not restore the dropped words.
+- Concern: the container proof is UNVERIFIED until this commit is on the sandbox (issue #4637). The merged PR that has an impact sentence is PR #4553, brief `rb:4553:148ca44514`. PR #4554 does not.
+- Mitigation: a quiet brief is one summary line. A missing ledger file is named. The prompt does not ask the note turn to run the live checks, and it says unverifiable is not a settled fact.
 
 ## PR link
 

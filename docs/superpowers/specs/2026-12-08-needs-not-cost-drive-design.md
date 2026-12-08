@@ -79,7 +79,8 @@ one, which hunger.py rejected); P = infinity is Prime's current max (only the to
 deepest need dominate while a second deep need still adds. Missing question 2.
 
 **M3. Relief, learned.** For family f and need i, `r_f,i` = mean change in d_i over the act's horizon after an act
-of f closes, minus the change over matched windows when f did not act (the matched control; holdback arms rows 5
+of f closes, minus the change over matched windows when f did not act. Matched on: the same lane bind state, the
+same 4-hour block of the day, and the same tercile of d_i at the start (the matched control; holdback arms rows 5
 and 10 supply real controls where they exist). Shrunk toward 0 like `weights.py` (kappa = 30): with no evidence a
 family relieves nothing. Learned from replay first (needs are reconstructable from stored inputs), then live.
 No family is labelled with needs by hand.
@@ -96,14 +97,25 @@ maximal entropy forever and teaches nothing (the "noisy TV" problem, Schmidhuber
 progress pays only while the family's bets get better. A bet that always pays (`artifact_produced`, outcome 1.00:
 Prime's 392 `infer` acts in 30 d) has zero entropy AND zero progress, so it earns nothing here. That is the
 flat-value disease from the bet side. Families without a stated-p bet series have epistemic 0 until a producer
-gives them one (PR #4603 swing A is one).
+gives them one (PR #4603 swing A is one). Today learning progress has only two series, cabinet and office
+temperature (`learning_progress.py:56`), so at Patch 4 the epistemic term is 0 for every bidding family. Patch 4
+ships the pragmatic half alone. The epistemic half lands only when per-family bet series pass the metric gate and
+join `SERIES` (joint with PR #4603's D).
 
 Tier 2 only. Tier 0 (Juniper's turns, perception, the heat reflex) and Tier 1's reserved share are unchanged.
 `family_weight` and personality care stay. Event salience stays as a floor on intensity until relief is learned.
 A 20% holdback arm keeps today's rule, binding, compared on realized drive drop and progress per slot-second.
 
 **M5. Energy charged honestly.** Remove `energy` and `heat` from `UNMEASURED` when the act family has measured
-`wh_by_host`. Price energy against an ACTIVITY allowance (money above the fixed body), not the total envelope,
+`wh_by_host`. The scalar is the SUM over hosts (the map is per host; `{"circe": 13.6}`). The charge uses the
+market's existing units: `cost_energy = (Wh / 1000) x tariff $/kWh / (activity allowance in $ over the price
+horizon)`, a fraction of the budget, times the posted energy price (want-value per unit budget), the same form as
+the lane charge. A NULL value is unmeasured: the family's p90 is used and the act carries `unpriced:energy`, as
+`estimate_cost` already does. A 0.0 value on an act that held a GPU slot is also read as unmeasured, never as
+free (live 2 d: 89 NULL and 6 zero of 556 rows). Rest point: the energy need is 0 while activity runs under the
+allowance. That is intended: energy is a limit, not an appetite, and it should read a deficit only when activity
+outruns what Juniper allows. With the default near today's pace the price sits at the edge and will move;
+Juniper picks the allowance (Q1). Price energy against an ACTIVITY allowance (money above the fixed body), not the total envelope,
 so the price moves with Orion's choices. Juniper sets the allowance (missing question 1). With this, energy is one
 need and one price among several, and cannot be the only thing that moves.
 
@@ -114,6 +126,9 @@ need and one price among several, and cannot be the only thing that moves.
   chance that d_i drops within the act's horizon. The close grades it on the measured need. A miss is an honest
   outcome surprisal (`surprise_kind='surprisal'`), so it reaches Prime's existing surprise need at >= ln 10 with
   no hunger.py change. Its content names the need and the family that failed it.
+- **What relief bets feed.** Their main reader is M3: each graded bet updates the relief estimate, so it moves
+  value. Waking Prime is rare by design: a miss clears ln 10 only when the stated p was at least 0.9. Live 30 d:
+  1,600 surprisal rows, 32 at or above ln 10.
 - **Concern bets stay as they are** (Prime `predict`). Live 30 d: 47 rows, stated p mean 0.15, outcome mean 0.07
   to 0.25. A miss at p = 0.15 costs about 0.16 nats. 0 of 448 Prime action_outcome rows reached ln 10.
 - **What surprise cannot see (open question 6).** A need Orion has learned it cannot serve is PREDICTED to go
@@ -192,8 +207,13 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
    held, so it inherits the legality of the concern's origin, not of whoever wrote the clock. Three origins are
    legal: a promise to Juniper; a concern opened from an event want on something Orion did not write; a concern
    opened from a missed bet, or from a deficit under this rule. A concern Orion opened from its own prose gets no
-   horizon wake, but it may still be held and read when something else wakes Prime. The live count of held
-   concerns by origin is UNVERIFIED and must be read before this ships: horizon is the need that wakes Prime most.
+   horizon wake, but it may still be held and read when something else wakes Prime. Live 2026-12-08 08:02Z
+   (`orion:prime:state`): 3 concerns held, all "a promise I made in a curiosity run". None is a promise to Juniper
+   and none came from an event want. Read strictly, guard 1 would stop every horizon wake today. Juniper decides
+   whether a promise Orion made to itself in a run counts as outside its own prose (it names a later act, but Orion
+   wrote both). Trusted set-point sources: body readings (`orion/physiology/body.py`), Juniper's chat rhythm
+   (`chat_history_log`), and values Juniper set in config she approved (energy envelope and allowance, the message
+   cap, `config/physiology/consent.yaml`, family tiers).
 
 ## Proposed schema / API changes
 
@@ -232,16 +252,21 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
    need pinned or decayed (metric gate step 4, checked on raw history).
 2. Patch 2: `unpriced:energy` warnings fall to the share of acts with no `wh_by_host` (~25%); energy price leaves
    1.0 when activity is under the allowance.
-3. Patch 3: replay over 30 days gives at least 3 families with relief on some need significant at 5% against matched
-   controls; families with none read 0, not noise.
+3. Patch 3: replay over 30 days gives at least 3 family-need pairs whose relief survives Benjamini-Hochberg at a
+   false discovery rate of 10%, across all ~90 family x need tests (at a plain 5% bar, ~4.5 pairs would pass by
+   chance). Pairs that do not survive read 0, not noise.
 4. Patch 4: in 14 days, the new arm's realized drive drop per slot-second beats the holdback arm (significance test,
-   not a lower average); retro leisure's funded share falls; no Tier 0 decision changes.
+   not a lower average); retro leisure's funded share falls; no Tier 0 decision changes. An obeyed decision is
+   read from its producer (the `.binding` producers in `orion/physiology/binding.py:33`): `want_ledger.shadow`
+   is true on every row and says nothing. 7 d: 1,334 of 5,677 decisions came from binding producers.
 5. Patch 5: relief-bet misses reach the surprise need only at >= ln 10; contest log shows no "unscored" displacements.
 
 ## Recommended next patch
 
 **Patch 1: the need vector in the market, shadow-read only.** durable-runs computes and persists the need deficits
-each tick with hunger.py's own functions, plus energy and heat, with the connection rest-point fix. No decision
+each tick with hunger.py's own functions, plus energy and heat, with the connection rest-point fix. It also
+publishes the held concerns by origin (promise to Juniper, promise Orion made to itself, event want by family,
+Orion's own prose), read from `promise_text`'s "made to" label and `event_ref`. No decision
 changes. It is the metric gate's live check for everything after it, and it can run while Juniper answers the
 missing questions.
 

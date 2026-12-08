@@ -53,5 +53,6 @@ Separately, Prime's needs never reach the market's value. So the market funds by
 ## Not checked (UNVERIFIED)
 
 - How often Prime actually sends regulate charges (row 5).
-- Which want_ledger decisions bind. Every row says `shadow=t`, but some producers obey.
+- (Answered 2026-12-08) Which want_ledger decisions bind: the producer says it (`.binding` suffix,
+  `orion/physiology/binding.py:33`). 7 d: 1,334 of 5,677. `shadow` is true on every row.
 - Whether a dropped concern was dropped because no act kind fits, or for another reason. No field says so today.

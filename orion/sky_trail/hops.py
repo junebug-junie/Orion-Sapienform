@@ -544,6 +544,7 @@ GENERIC_OK: dict[str, str] = {
     "goal_episode": _GENERIC,
     "project_step": _GENERIC,
     "rhythm_measure": _GENERIC,
+    "finding_bet": _GENERIC,
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

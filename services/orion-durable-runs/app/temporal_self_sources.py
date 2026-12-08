@@ -475,6 +475,19 @@ HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
         ("rhythm_clock_measure", "source_coverage_sec"),
         ("rhythm_clock_measure", "phase_carried_from"),
     )),
+    # Swing A (PR #4603): one settled curiosity finding bet, available at settled_at (orion-prediction writes the
+    # graded row once, insert-only, so the window is exact). The clause (why, expected) is Hub's
+    # curiosity_finding_bet row. optional_table: a database without manual_migration_curiosity_finding_bet_v1.sql
+    # skips this kind and never fails the chronicle window.
+    SourceQuery("finding_bet", """
+SELECT s.bet_id, s.correlation_id, s.faculty, s.status, s.void_reason, s.stated_p, s.observed, s.hit, s.settled_at,
+  b.run_id, b.why, b.deadline,
+  CASE WHEN b.expected_op = 'between' THEN 'between ' || b.expected_a || ' and ' || b.expected_b
+       WHEN b.expected_op IS NOT NULL THEN b.expected_op || ' ' || b.expected_a END AS expected_text
+FROM prediction_turn_self_bet s
+LEFT JOIN curiosity_finding_bet b ON 'finding:' || b.run_id = s.correlation_id
+WHERE s.faculty = 'curiosity.finding' AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
+""", optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

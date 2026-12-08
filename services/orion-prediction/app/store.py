@@ -804,6 +804,43 @@ class PostgresStore:
                          "AND status IN ('happened', 'not_happened') AND stated_p IS NOT NULL AND placed_at >= %s "
                          "ORDER BY placed_at", (caller, list(faculties), since))
 
+    # --- finding bets (app/finding_bets.py; manual_migration_curiosity_finding_bet_v1.sql, Hub's table) -------
+    def pending_finding_bets(self, now: datetime, limit: int) -> list[dict]:
+        """Placed curiosity finding bets whose deadline has passed and that have no graded row yet, oldest
+        deadline first. [] while Hub's table is not migrated."""
+        if not self._all("SELECT to_regclass('curiosity_finding_bet') IS NOT NULL AS present")[0]["present"]:
+            return []
+        return self._all(
+            "SELECT b.run_id, b.placed_at, b.observable, b.expected_op, b.expected_a, b.expected_b, b.deadline, "
+            "b.stated_p FROM curiosity_finding_bet b WHERE b.status = 'placed' AND b.deadline <= %s "
+            "AND NOT EXISTS (SELECT 1 FROM prediction_turn_self_bet s WHERE s.bet_id = 'curiosity.finding:' || b.run_id) "
+            "ORDER BY b.deadline LIMIT %s", (now, limit))
+
+    def read_observable(self, sql: str, timeout_ms: int, refuse) -> tuple[list | None, str | None]:
+        """Run one finding bet's observable as Orion's read role, inside READ ONLY and rolled back.
+
+        (rows, None), or (None, reason) when ``refuse(plan)`` names a reason from the EXPLAIN plan (the query is
+        then never executed). Raises app.finding_bets.ReadRoleUnavailable when the role cannot be taken (the bet
+        waits), any other error as itself (the bet is void). ``sql`` is already checked
+        (orion.curiosity.finding_bet.check_observable): one SELECT, no semicolon, no write words."""
+        from app.finding_bets import ReadRoleUnavailable
+
+        with self.pool.connection() as conn:
+            with conn.transaction(force_rollback=True):
+                conn.execute("SET TRANSACTION READ ONLY")
+                conn.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
+                try:
+                    with conn.transaction():   # a savepoint: a refused SET ROLE must not poison the outer block
+                        conn.execute("SET LOCAL ROLE orion_readonly")
+                except Exception as exc:  # noqa: BLE001
+                    raise ReadRoleUnavailable(f"{type(exc).__name__}: {exc}"[:200]) from exc
+                plan_row = conn.execute("EXPLAIN (FORMAT JSON) " + sql).fetchone()
+                plan = next(iter(plan_row.values())) if isinstance(plan_row, dict) else plan_row
+                reason = refuse(plan)
+                if reason:
+                    return None, reason
+                return list(conn.execute(sql).fetchmany(2)), None
+
     def turn_self_bets(self, since: datetime, limit: int = 20000) -> list[dict]:
         return self._all(f"SELECT {', '.join(TURN_SELF_BET_COLS)} FROM prediction_turn_self_bet "
                          "WHERE placed_at >= %s ORDER BY placed_at DESC LIMIT %s", (since, limit))

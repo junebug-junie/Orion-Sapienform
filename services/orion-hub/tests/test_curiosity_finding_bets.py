@@ -1,0 +1,134 @@
+"""Finding bets, Hub side (swing A, PR #4603): place the run's bet once, show settled bets at the next kickoff."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import scripts.curiosity_finding_bets as fbets
+from orion.curiosity.kickoff_prompt import _finding_bet_section, _prior_finding_bets_section
+
+MIGRATION = Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_curiosity_finding_bet_v1.sql"
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+RUN = "ab12cd34"
+GOOD = {"bet_observable": "SELECT count(*) FROM chat_history_log", "bet_expected": "between 3 9",
+        "bet_deadline": "3d", "bet_stated_p": 0.8, "bet_why": "her weekday rhythm"}
+
+
+class _Reader:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def query(self, cypher):
+        assert "TurnOutcome" in cypher
+        return self.rows
+
+
+class _Conn:
+    def __init__(self, s):
+        self.s = s
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def execute(self, sql, *args):
+        assert sql == fbets.INSERT_BET_SQL
+        if args[0] in self.s.rows:
+            return "INSERT 0 0"
+        self.s.rows[args[0]] = args
+        return "INSERT 0 1"
+
+    async def fetch(self, sql, *args):
+        self.s.fetched.append(sql)
+        if sql == fbets.KIN_BETS_SQL:
+            return self.s.kin
+        assert sql == fbets.RECENT_BETS_SQL
+        return self.s.recent
+
+
+class _Pool:
+    def __init__(self, kin=(), recent=()):
+        self.rows, self.fetched, self.kin, self.recent = {}, [], list(kin), list(recent)
+
+    def acquire(self):
+        return _Conn(self)
+
+
+def test_migration_is_additive_and_names_its_consumer():
+    from orion.sql_migration_drift import auto_apply_refusals, parse_required_by
+
+    text = MIGRATION.read_text()
+    assert parse_required_by(text) is not None and "orion-hub" in str(parse_required_by(text))
+    assert not auto_apply_refusals(text)
+
+
+def test_a_stated_bet_is_placed_once():
+    pool = _Pool()
+    d = asyncio.run(fbets.place_finding_bet(pool, _Reader([GOOD]), RUN, "investigate", NOW))
+    assert d.placed
+    row = pool.rows[RUN]
+    assert row[:4] == (RUN, "investigate", NOW, "placed")
+    assert row[6:9] == ("between", 3.0, 9.0) and row[9] == NOW + timedelta(days=3) and row[10] == 0.8
+    again = asyncio.run(fbets.place_finding_bet(pool, _Reader([{"no_bet": "changed my mind"}]), RUN, "investigate"))
+    assert again.status == "no_bet" and pool.rows[RUN][3] == "placed"   # insert-only: the first row wins
+
+
+def test_no_bet_and_unparsed_are_recorded_with_their_reason():
+    pool = _Pool()
+    asyncio.run(fbets.place_finding_bet(pool, _Reader([{"no_bet": "nothing to measure"}]), "aa1100", "investigate", NOW))
+    asyncio.run(fbets.place_finding_bet(pool, _Reader([{**GOOD, "bet_observable": "DROP TABLE x"}]), "bb2200",
+                                        "self_inquiry", NOW))
+    asyncio.run(fbets.place_finding_bet(pool, _Reader([]), "cc3300", "investigate", NOW))
+    assert pool.rows["aa1100"][3:5] == ("no_bet", "stated: nothing to measure")
+    assert pool.rows["bb2200"][3] == "no_bet" and pool.rows["bb2200"][4].startswith("unparsed:")
+    assert pool.rows["cc3300"][3:5] == ("no_bet", "absent")
+    assert all(r[5] is None and r[10] is None for k, r in pool.rows.items())
+
+
+def test_a_failure_never_raises():
+    class _Boom:
+        def acquire(self):
+            raise RuntimeError("pool closed")
+
+    assert asyncio.run(fbets.place_finding_bet(_Boom(), _Reader([GOOD]), RUN, "investigate", NOW)) is None
+    assert asyncio.run(fbets.place_finding_bet(None, _Reader([GOOD]), RUN, "investigate", NOW)) is None
+    assert asyncio.run(fbets.read_prior_bets(_Boom(), RUN)) == []
+
+
+def _settled(run_id, status, observed=2.0, void_reason=None, p=0.95):
+    return {"run_id": run_id, "why": "the cabinet cools at night", "expected_op": ">", "expected_a": 5.0,
+            "expected_b": None, "stated_p": p, "status": status, "void_reason": void_reason, "observed": observed,
+            "settled_at": NOW}
+
+
+def test_kin_bets_come_first_and_recent_bets_are_the_fallback():
+    pool = _Pool(kin=[_settled("aa1100", "not_happened")], recent=[_settled("bb2200", "happened", 9.0)])
+    kin = asyncio.run(fbets.read_prior_bets(pool, "aa1100"))
+    assert [b.run_id for b in kin] == ["aa1100"] and kin[0].kin and pool.fetched == [fbets.KIN_BETS_SQL]
+    pool = _Pool(kin=[], recent=[_settled("bb2200", "happened", 9.0)])
+    recent = asyncio.run(fbets.read_prior_bets(pool, "aa1100"))
+    assert [b.run_id for b in recent] == ["bb2200"] and not recent[0].kin
+    assert asyncio.run(fbets.read_prior_bets(_Pool(recent=[_settled("cc", "void", None, "no_row")]), None))[0].status == "void"
+
+
+def test_kin_query_matches_the_same_nearest_ref():
+    assert "r.nearest_ref = (" in fbets.KIN_BETS_SQL and "WHERE run_id = $1" in fbets.KIN_BETS_SQL
+    assert "'curiosity.finding:' || b.run_id" in fbets.KIN_BETS_SQL
+
+
+def test_kickoff_shows_settled_bets_and_asks_for_a_new_one():
+    lines = [fbets._prior(_settled("aa11bb22cc33dd", "not_happened"), True),
+             fbets._prior(_settled("ee", "void", None, "self_graded:grammar_acts"), True),
+             fbets._prior(_settled("ff", "happened", 9.0), True)]
+    text = "\n".join(_prior_finding_bets_section(lines))
+    assert "YOUR EARLIER FINDING BETS ON THIS THREAD" in text
+    assert "bet > 5 at 95% (the cabinet cools at night) -> missed, observed 2" in text
+    assert "-> void (self_graded:grammar_acts)" in text and "-> held, observed 9" in text
+    assert _prior_finding_bets_section([]) == []
+    ask = "\n".join(_finding_bet_section(run_id=RUN))
+    for prop in ("t.bet_observable", "t.bet_expected", "t.bet_deadline", "t.bet_stated_p", "t.bet_why", "t.no_bet"):
+        assert prop in ask
+    assert f'MERGE (t:TurnOutcome {{run_id: "{RUN}"}})' in ask and "VOID" in ask

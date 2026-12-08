@@ -7,7 +7,9 @@ journal page pick) were the unnamed rows.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -24,17 +26,63 @@ def test_gateway_call_verb_sends_the_verb_or_nothing() -> None:
     assert len(gateway_call_verb(verb_name="v" * 200)) == 128
 
 
+def _gateway_spark_skip_constants() -> tuple[str, frozenset[str]]:
+    """Read the gateway's spark-skip constants from its source, without importing that service.
+
+    Both services are packaged as ``app``, so an import would collide. The AST read follows the
+    real values, so a change on the gateway side changes this test's control set too.
+    """
+    path = Path(__file__).resolve().parents[3] / "services" / "orion-llm-gateway" / "app" / "llm_backend.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: dict[str, object] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name == "_INTROSPECT_SPARK_VERB":
+                found[name] = ast.literal_eval(node.value)
+            elif name == "_SKIP_SPARK_CANDIDATE_PURPOSES":
+                # frozenset({...}) -> read the set literal inside the call.
+                call = node.value
+                assert isinstance(call, ast.Call) and call.args, "gateway changed the purposes constant shape"
+                found[name] = frozenset(ast.literal_eval(call.args[0]))
+    assert set(found) == {"_INTROSPECT_SPARK_VERB", "_SKIP_SPARK_CANDIDATE_PURPOSES"}, found
+    return str(found["_INTROSPECT_SPARK_VERB"]), found["_SKIP_SPARK_CANDIDATE_PURPOSES"]  # type: ignore[return-value]
+
+
+def _string_literals_under_key(key: str) -> set[str]:
+    """Every constant string written as ``{"<key>": "<value>"}`` in cortex-exec's app code."""
+    app_dir = Path(__file__).resolve().parents[1] / "app"
+    values: set[str] = set()
+    for path in sorted(app_dir.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Dict):
+                continue
+            for k, v in zip(node.keys, node.values):
+                if (
+                    isinstance(k, ast.Constant)
+                    and k.value == key
+                    and isinstance(v, ast.Constant)
+                    and isinstance(v.value, str)
+                ):
+                    values.add(v.value)
+    return values
+
+
 def test_fixed_side_hop_names_are_not_gateway_control_verbs() -> None:
-    """The gateway turns spark publishing off for introspect_spark. No fixed hop name may equal it."""
-    import inspect
+    """Naming a hop must not change whether the gateway publishes a spark candidate.
 
-    from app import current_turn_llm_signals, executor, pre_turn_appraisal
+    The gateway skips publish for its introspect verb and for a set of purposes
+    (``_should_publish_spark_candidate``). Every constant ``"verb"`` and ``"purpose"`` literal in
+    cortex-exec is checked against the gateway's own constants, so a new hop with a control name
+    fails here.
+    """
+    introspect_verb, skip_purposes = _gateway_spark_skip_constants()
+    verbs = _string_literals_under_key("verb")
+    purposes = _string_literals_under_key("purpose")
 
-    gateway_control_verbs = {"introspect_spark"}
-    sources = "".join(inspect.getsource(m) for m in (executor, pre_turn_appraisal, current_turn_llm_signals))
-    for name in ("repair_pressure_probe", "current_turn_signal_probe", "journal_pageindex"):
-        assert f'"verb": "{name}"' in sources
-        assert name not in gateway_control_verbs
+    assert {"repair_pressure_probe", "current_turn_signal_probe", "journal_pageindex"} <= verbs
+    assert {v.strip().lower() for v in verbs}.isdisjoint({introspect_verb.strip().lower()})
+    assert {p.strip().lower() for p in purposes}.isdisjoint({p.strip().lower() for p in skip_purposes})
 
 
 def test_blank_verb_on_a_metacog_step_leaves_the_ledger_verb_null() -> None:

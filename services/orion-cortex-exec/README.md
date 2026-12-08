@@ -28,11 +28,13 @@ These strings are ledger labels for one hop. They are not keys in the verb regis
 - Current-turn signal read: `current_turn_signal_probe` (`app/current_turn_llm_signals.py`). Not a verb yaml. Route `chat`.
 - Journal page-index LLM select: `journal_pageindex` (`_journal_pageindex_select_with_llm`). Not a verb yaml. That call sets no route, so the gateway's default route applies. In the week to 2026-12-08 it wrote no row (zero cortex-exec rows with a null route).
 
-Naming a hop writes the ledger column. It does not decide whether a spark candidate is published. The publish gate only skips `introspect_spark`, a skip flag, or a few purpose markers (`services/orion-llm-gateway/app/llm_backend.py`, `_should_publish_spark_candidate`). None of the four names is `introspect_spark` (`test_fixed_side_hop_names_are_not_gateway_control_verbs`). Both probes already send `skip_spark_candidate_publish`. The draft and the journal pick do not. They can already publish today, with `trace_verb` `unknown`; after this change the same publish carries the hop's name. That candidate channel (`orion:spark:introspect:candidate`) has had no consumer since spark-introspector was retired on 2026-07-28 (`orion/bus/channels.yaml`, `consumer_services: []`), and no table stores it, so the label change reaches no corpus. The thought-capture special case matches `chat_general` only, so these hops do not enter it.
+Naming a hop writes the ledger column. It does not decide whether a spark candidate is published. The publish gate only skips `introspect_spark`, a skip flag, or a few purpose markers (`services/orion-llm-gateway/app/llm_backend.py`, `_should_publish_spark_candidate`). `test_fixed_side_hop_names_are_not_gateway_control_verbs` reads the gateway's own constants (`_INTROSPECT_SPARK_VERB`, `_SKIP_SPARK_CANDIDATE_PURPOSES`) from its source and checks every constant `"verb"` and `"purpose"` literal in this service against them. Both probes already send `skip_spark_candidate_publish`. The draft and the journal pick do not. By the code, both build a non-empty `spark_meta`: the gateway's `_spark_ingest_for_body` falls back to the last message's content, and both hops send a user message and `raw_user_text`. So they pass the publish gate today, with `trace_verb` `unknown`; after this change the same publish carries the hop's name. No live publish is counted: the channel is pub/sub with no store (UNVERIFIED live). That candidate channel (`orion:spark:introspect:candidate`) has had no consumer since spark-introspector was retired on 2026-07-28 (`orion/bus/channels.yaml`, `consumer_services: []`), and no table stores it, so the label change reaches no corpus. The thought-capture special case matches `chat_general` only, so these hops do not enter it.
 
 `holder` is the caller service name. All four cortex-exec containers write `cortex-exec`. `node` on these rows is null (the gateway's own node name is empty). The route is what tells the hops apart.
 
-Post-deploy check (issue #4163). A rolling week cannot prove the fix: old unnamed rows stay in that window. After the four containers restart, take the latest start time:
+Post-deploy check (issue #4163). A rolling week cannot prove the fix: old unnamed rows stay in that window.
+
+Pin the window with all four containers. Before the deploy, record each container's image digest. After the deploy, read them again:
 
 ```bash
 docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.Image}}' \
@@ -41,6 +43,8 @@ docker inspect -f '{{.Name}} {{.State.StartedAt}} {{.Image}}' \
   orion-athena-cortex-exec-spark \
   orion-athena-cortex-exec-background
 ```
+
+The window is valid only when every one of the four digests changed. The window starts at the latest of the four `StartedAt` times. After that time every container runs the new image, so an unnamed row cannot come from a container that was not rebuilt. A container that restarts later for another reason moves its `StartedAt` but keeps its digest, so the window stays valid. Live on 2026-12-08 the four containers carried four different digests (Orion, PR #4620 round 3), so compare each one with its own earlier value.
 
 ```sql
 select route,
@@ -53,9 +57,14 @@ group by 1
 order by unnamed desc, n desc;
 ```
 
-Record the image digest with the start time. A later restart for another reason moves `StartedAt` but not the digest, so the digest says whether the window still belongs to this image.
+A zero counts only when the route has at least 20 rows in the window (`n >= 20`). An idle route also reads zero. Expected time to 20 rows, from the week to 2026-12-08 (`python3 scripts/orion_sql_read.py "select route, count(*) from llm_call_usage where recorded_at > now() - interval '7 days' and holder = 'cortex-exec' group by 1"`):
 
-A zero counts only when the route has at least 20 rows in the window (`n >= 20`). An idle route also reads zero; `quick_turn` ran 17 to 84 rows a day in the week to 2026-12-08, so give it a day. Unnamed should fall to zero on `metacog_background` (the draft), `quick_turn` (every row there is the open-turn probe), and `chat` (the current-turn probe). `quick_turn` is the fast signal: it should be zero within hours of the restart. `agent` keeps its named verbs; its unnamed count should fall by the held-turn probes. `metacog` was the draft route until 2026-12-03 and should stay quiet. These routes are already clean and must stay at zero unnamed: `quick`, `quick_embodied`, `judge`, `quick_background`.
+- `metacog_background` (the draft): about 250 rows a day, so 20 rows in about 2 hours. This is the fast signal. Its unnamed count must be 0.
+- `agent`: about 830 rows a day, so 20 rows in under an hour. Its unnamed count must be 0. All five gateway call sites in this service now send a name (the four hops above and the verb step), and the held-turn repair probe is 1,996 of the 2,044 unnamed `agent` rows in that week (completion 45, or 128 at its `max_tokens` cap). Any unnamed `agent` row in the window is an alarm: a verb step with a blank verb name, or a model call outside these five sites (issue #4666).
+- `chat` (the current-turn probe): about 30 rows a day, so 20 rows in about 16 hours. Unnamed must be 0.
+- `quick_turn` (every row is the open-turn probe): 16 rows in the last 24 hours on 2026-12-08, so 20 rows can take 1 to 2 days. Unnamed must be 0.
+- `metacog` was the draft route until 2026-12-03 and should stay quiet.
+- These routes are already clean and must stay at zero unnamed: `quick`, `quick_embodied`, `judge`, `quick_background`.
 
 ### Pre-turn appraisal RPC (repair pressure v2)
 

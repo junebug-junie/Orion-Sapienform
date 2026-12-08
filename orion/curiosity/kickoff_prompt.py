@@ -1367,7 +1367,8 @@ def _finding_bet_section(*, run_id: str) -> list[str]:
 def _prior_finding_bets_section(prior_finding_bets: Sequence = ()) -> list[str]:
     """Settled finding bets near this run (orion-hub scripts/curiosity_finding_bets.py): the continued run's
     own bet and bets of runs whose finding sat nearest the same earlier writing (curiosity_finding_register
-    .nearest_ref), else the most recent ones. Each line: what was bet, at what chance, and what the world said."""
+    .nearest_ref), else the most recent ones. Each line: the query, the expected value, and what the world said.
+    The earlier stated chance is not shown: it would anchor the new bet's chance (Orion review pt 10)."""
     bets = list(prior_finding_bets or ())
     if not bets:
         return []
@@ -1380,7 +1381,7 @@ def _prior_finding_bets_section(prior_finding_bets: Sequence = ()) -> list[str]:
     ]
     for b in bets:
         lines.append(f"  - {b.line()}")
-    lines += ["", "A miss at a high stated chance is the one to think about.", ""]
+    lines += ["", "A miss is the one to think about. State the new bet's chance fresh, from what you know now.", ""]
     return lines
 
 

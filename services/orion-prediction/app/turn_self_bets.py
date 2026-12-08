@@ -71,6 +71,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable
 
+from orion.curiosity.finding_bet import independence_key, one_per_observable_thread_day
 from orion.prediction.grading import grade, sorting_score
 from orion.harness.cut_short import CUT_SHORT_MARKER
 from orion.harness.stop_reason import is_outside_stop
@@ -294,7 +295,7 @@ def grade_faculty(faculty: str, rows: list[dict]) -> dict:
     return out
 
 
-FINDING_FACULTY = "curiosity.finding"   # orion/curiosity/finding_bet.FACULTY (kept literal: no orion.curiosity import here)
+FINDING_FACULTY = "curiosity.finding"   # orion/curiosity/finding_bet.FACULTY
 
 
 def finding_summary(rows: Iterable[dict]) -> dict:
@@ -306,7 +307,14 @@ def finding_summary(rows: Iterable[dict]) -> dict:
         counts[r["void_reason"].split(":")[0] if r.get("status") == "void" and r.get("void_reason")
                else r["status"]] += 1
     graded = [r for r in rows if r.get("status") in ("happened", "not_happened") and r.get("stated_p") is not None]
-    out: dict = {"faculty": FINDING_FACULTY, "n_rows": len(rows), "counts": dict(counts), "n_graded": len(graded)}
+    n_graded_all = len(graded)
+    # Calibration independence (Orion review pt 10): one bet per (query, thread, day), newest first.
+    graded = one_per_observable_thread_day(
+        sorted(graded, key=lambda r: r["placed_at"], reverse=True),
+        lambda r: independence_key(r.get("observable") or r["bet_id"], r.get("thread") or r["correlation_id"],
+                                   r["placed_at"]))
+    out: dict = {"faculty": FINDING_FACULTY, "n_rows": len(rows), "counts": dict(counts),
+                 "n_graded_all": n_graded_all, "n_graded": len(graded)}
     if graded:
         hits = [1.0 if r["status"] == "happened" else 0.0 for r in graded]
         ps = [float(r["stated_p"]) for r in graded]

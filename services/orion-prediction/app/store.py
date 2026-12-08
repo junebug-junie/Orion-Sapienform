@@ -871,10 +871,18 @@ class PostgresStore:
                          "ORDER BY placed_at DESC LIMIT %s", (since, limit))
 
     def finding_bets_settled(self, since: datetime, limit: int = 5000) -> list[dict]:
-        """Settled curiosity finding bets placed since ``since``, for their own block in the live summary."""
-        return self._all(f"SELECT {', '.join(TURN_SELF_BET_COLS)} FROM prediction_turn_self_bet "
-                         "WHERE placed_at >= %s AND faculty = 'curiosity.finding' "
-                         "ORDER BY placed_at DESC LIMIT %s", (since, limit))
+        """Settled curiosity finding bets placed since ``since``, for their own block in the live summary, with
+        the query and thread (curiosity_finding_register.nearest_ref) that calibration independence keys on."""
+        if not self._all("SELECT to_regclass('public.curiosity_finding_bet') IS NOT NULL "
+                         "AND to_regclass('public.curiosity_finding_register') IS NOT NULL AS ok")[0]["ok"]:
+            return []
+        cols = ", ".join(f"s.{c}" for c in TURN_SELF_BET_COLS)
+        return self._all(f"SELECT {cols}, b.observable, COALESCE(r.nearest_ref, b.run_id) AS thread "
+                         "FROM prediction_turn_self_bet s "
+                         "LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9) "
+                         "LEFT JOIN curiosity_finding_register r ON r.run_id = b.run_id "
+                         "WHERE s.placed_at >= %s AND s.faculty = 'curiosity.finding' "
+                         "ORDER BY s.placed_at DESC LIMIT %s", (since, limit))
 
     # --- Act chain (app/act_chain.py; read-only, grammar_acts is orion-sql-writer's) ---------------
     def grammar_acts(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime, str]]:

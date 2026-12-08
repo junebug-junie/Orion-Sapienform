@@ -34,7 +34,7 @@ def test_finding_rows_change_no_turn_aggregate():
 
 def test_finding_bets_are_reported_apart():
     s = finding_summary(TURN_ROWS + FINDING_ROWS)
-    assert s["n_rows"] == 31 and s["n_graded"] == 30 and s["counts"] == {"not_happened": 30, "timeout": 1}
+    assert s["n_rows"] == 31 and s["n_graded"] == 30 and s["n_graded_all"] == 30 and s["counts"] == {"not_happened": 30, "timeout": 1}
     assert s["hit_rate"] == 0.0 and abs(s["brier"] - 0.95 ** 2) < 1e-9
 
 
@@ -61,3 +61,13 @@ def test_every_turn_bet_reader_excludes_finding_bets():
     store = (REPO / "services/orion-prediction/app/store.py").read_text()
     body = store.split("def turn_self_bets(")[1].split("def ")[0]
     assert "faculty <> 'curiosity.finding'" in body
+
+
+def test_calibration_counts_one_bet_per_query_thread_day():
+    """Orion review pt 10: the same query re-bet on the same thread the same day counts once."""
+    same = [{**_finding(i, "not_happened"), "observable": "SELECT count(*)  FROM t", "thread": "ref:1",
+             "placed_at": NOW - timedelta(minutes=i)} for i in range(3)]
+    other_day = {**_finding(7, "happened"), "observable": "select COUNT(*) from t", "thread": "ref:1",
+                 "placed_at": NOW - timedelta(days=1)}
+    s = finding_summary(same + [other_day])
+    assert s["n_graded_all"] == 4 and s["n_graded"] == 2 and s["hit_rate"] == 0.5

@@ -195,3 +195,17 @@ def test_prompt_shows_no_numeric_stated_p_and_its_arithmetic_is_true():
     assert -math.log(1 - 0.9) >= math.log(10) - 1e-9 > -math.log(1 - 0.89)
     assert f"{-math.log(1 - 0.8):.2f} nats" in text and f"{-math.log(0.8):.2f} nats" in text
     assert f"{math.log(10):.2f} nats" in text
+
+
+def test_one_bet_per_observable_thread_day():
+    """Orion review pt 10: the pure independence helper."""
+    from datetime import datetime, timezone
+    d1 = datetime(2026, 12, 8, 1, tzinfo=timezone.utc)
+    d1_late = datetime(2026, 12, 8, 23, tzinfo=timezone.utc)
+    d2 = datetime(2026, 12, 9, 0, 30, tzinfo=timezone.utc)
+    bets = [("SELECT count(*) FROM t", "ref:a", d1), ("select   COUNT(*)\nfrom t", "ref:a", d1_late),
+            ("SELECT count(*) FROM t", "ref:b", d1), ("SELECT count(*) FROM t", "ref:a", d2),
+            ("SELECT max(x) FROM t", "ref:a", d1)]
+    kept = fb.one_per_observable_thread_day(bets, lambda b: fb.independence_key(*b))
+    assert kept == [bets[0], bets[2], bets[3], bets[4]]
+    assert fb.normalize_observable("SELECT  a\n FROM t") == "select a from t"

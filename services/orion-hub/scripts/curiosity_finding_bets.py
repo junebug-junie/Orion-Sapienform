@@ -20,11 +20,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Sequence
 
-from orion.curiosity.finding_bet import FACULTY, FindingBetDecision, read_bet
+from orion.curiosity.finding_bet import (FACULTY, FindingBetDecision, independence_key,
+                                         one_per_observable_thread_day, read_bet)
 
 logger = logging.getLogger("orion.hub.curiosity_finding_bets")
 
 PRIOR_LIMIT = 4
+OBSERVABLE_SHOWN = 240   # characters of the earlier query shown at kickoff
 
 INSERT_BET_SQL = """
 INSERT INTO curiosity_finding_bet (
@@ -37,13 +39,13 @@ ON CONFLICT (run_id) DO NOTHING
 # Settled bets on the thread this run continues: the continued run's own bet and bets of runs whose finding sat
 # nearest the same earlier writing (curiosity_finding_register.nearest_ref). $1 the continued run (may be NULL).
 _SETTLED = f"""
-SELECT b.run_id, b.why, b.expected_op, b.expected_a, b.expected_b, b.stated_p, s.status, s.void_reason,
-       s.observed, s.settled_at
+SELECT b.run_id, b.why, b.observable, b.placed_at, b.expected_op, b.expected_a, b.expected_b, s.status,
+       s.void_reason, s.observed, s.settled_at, r.nearest_ref AS thread
 FROM curiosity_finding_bet b
 JOIN prediction_turn_self_bet s ON s.bet_id = '{FACULTY}:' || b.run_id
+LEFT JOIN curiosity_finding_register r ON r.run_id = b.run_id
 """
 KIN_BETS_SQL = _SETTLED + """
-LEFT JOIN curiosity_finding_register r ON r.run_id = b.run_id
 WHERE b.status = 'placed' AND (b.run_id = $1 OR (r.nearest_ref IS NOT NULL AND r.nearest_ref = (
     SELECT nearest_ref FROM curiosity_finding_register WHERE run_id = $1)))
 ORDER BY s.settled_at DESC LIMIT $2
@@ -56,17 +58,21 @@ ORDER BY s.settled_at DESC LIMIT $1
 
 @dataclass(frozen=True)
 class PriorFindingBet:
+    """What the kickoff shows of an earlier bet: the query, the expected value, and what the world said. The
+    stated chance is left out on purpose (Orion review pt 10): showing it anchors the next bet's chance."""
     run_id: str
     why: str
+    observable: str
     expected: str
-    stated_p: float
     status: str
     void_reason: Optional[str]
     observed: Optional[float]
     kin: bool
+    thread: str = ""
+    placed_at: Optional[datetime] = None
 
     def line(self) -> str:
-        head = f"run {self.run_id[:12]}: bet {self.expected} at {self.stated_p:.0%} ({self.why})"
+        head = f"run {self.run_id[:12]}: bet that [{self.observable}] is {self.expected} ({self.why})"
         if self.status == "void":
             return f"{head} -> void ({self.void_reason or 'no reason'})"
         word = "held" if self.status == "happened" else "missed"
@@ -86,15 +92,16 @@ def _expected_text(op: Any, a: Any, b: Any) -> str:
 
 def _prior(row: Any, kin: bool) -> Optional[PriorFindingBet]:
     try:
-        p = float(row["stated_p"])
-        if not math.isfinite(p):
-            return None
         obs = row["observed"]
+        if obs is not None and not math.isfinite(float(obs)):
+            return None
         return PriorFindingBet(
             run_id=str(row["run_id"]), why=" ".join(str(row["why"] or "").split())[:160],
-            expected=_expected_text(row["expected_op"], row["expected_a"], row["expected_b"]), stated_p=p,
+            observable=" ".join(str(row.get("observable") or "").split())[:OBSERVABLE_SHOWN],
+            expected=_expected_text(row["expected_op"], row["expected_a"], row["expected_b"]),
             status=str(row["status"]), void_reason=row["void_reason"],
-            observed=None if obs is None else float(obs), kin=kin)
+            observed=None if obs is None else float(obs), kin=kin,
+            thread=str(row.get("thread") or row["run_id"]), placed_at=row.get("placed_at"))
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -109,14 +116,20 @@ async def read_prior_bets(pool: Any, continued_run_id: Optional[str], limit: int
         async with pool.acquire() as conn:
             if continued_run_id:
                 rows = await conn.fetch(KIN_BETS_SQL, continued_run_id, limit)
-                kin = [b for b in (_prior(r, True) for r in rows) if b is not None]
+                kin = _distinct([b for b in (_prior(r, True) for r in rows) if b is not None])
                 if kin:
                     return kin
             rows = await conn.fetch(RECENT_BETS_SQL, limit)
-        return [b for b in (_prior(r, False) for r in rows) if b is not None]
+        return _distinct([b for b in (_prior(r, False) for r in rows) if b is not None])
     except Exception as exc:  # noqa: BLE001
         logger.info("curiosity_finding_bets_unreadable err=%s", f"{type(exc).__name__}: {exc}"[:200])
         return []
+
+
+def _distinct(bets: list[PriorFindingBet]) -> list[PriorFindingBet]:
+    """At most one shown bet per (query, thread, day): the same look at the world, re-bet, is not news twice."""
+    return one_per_observable_thread_day(
+        bets, lambda b: independence_key(b.observable, b.thread, b.placed_at or datetime.now(timezone.utc)))
 
 
 def bet_row(run_id: str, line: str, placed_at: datetime, d: FindingBetDecision) -> tuple:

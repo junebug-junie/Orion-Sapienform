@@ -100,6 +100,7 @@ def test_a_failure_never_raises():
 
 def _settled(run_id, status, observed=2.0, void_reason=None, p=0.95):
     return {"run_id": run_id, "why": "the cabinet cools at night", "expected_op": ">", "expected_a": 5.0,
+            "observable": "SELECT count(*) FROM chat_history_log", "placed_at": NOW, "thread": f"ref:{run_id}",
             "expected_b": None, "stated_p": p, "status": status, "void_reason": void_reason, "observed": observed,
             "settled_at": NOW}
 
@@ -125,7 +126,9 @@ def test_kickoff_shows_settled_bets_and_asks_for_a_new_one():
              fbets._prior(_settled("ff", "happened", 9.0), True)]
     text = "\n".join(_prior_finding_bets_section(lines))
     assert "YOUR EARLIER FINDING BETS ON THIS THREAD" in text
-    assert "bet > 5 at 95% (the cabinet cools at night) -> missed, observed 2" in text
+    assert ("bet that [SELECT count(*) FROM chat_history_log] is > 5 (the cabinet cools at night) -> missed, "
+            "observed 2") in text
+    assert "95%" not in text and "0.95" not in text   # Orion review pt 10: no earlier chance to anchor on
     assert "-> void (self_graded:grammar_acts)" in text and "-> held, observed 9" in text
     assert _prior_finding_bets_section([]) == []
     ask = "\n".join(_finding_bet_section(run_id=RUN))
@@ -145,3 +148,11 @@ def test_no_pool_is_logged_and_counted_not_silent(caplog):
         inv._schedule_finding_bet("aa1100", SELF_INQUIRY_TAG)
     assert "finding_bet_skipped_no_pool run_id=aa1100" in caplog.text
     assert inv.finding_bet_health() == {"scheduled": 0, "skipped_no_pool": 1}
+
+
+def test_a_re_bet_of_the_same_query_on_the_same_thread_and_day_shows_once():
+    rows = [{**_settled("aa1100", "not_happened"), "thread": "ref:x"},
+            {**_settled("bb2200", "not_happened"), "thread": "ref:x"},
+            {**_settled("cc3300", "happened", 9.0), "thread": "ref:y"}]
+    pool = _Pool(kin=rows, recent=[])
+    assert [b.run_id for b in asyncio.run(fbets.read_prior_bets(pool, "aa1100"))] == ["aa1100", "cc3300"]

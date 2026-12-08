@@ -28,7 +28,9 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional, TypeVar
+
+T = TypeVar("T")
 
 FACULTY = "curiosity.finding"
 CALLER = "curiosity"
@@ -454,5 +456,34 @@ __all__ = [
     "MIN_DEADLINE", "PROPS", "SELF_GRADING_TABLES", "STATEMENT_TIMEOUT_MS", "STATUS_NO_BET", "STATUS_PLACED",
     "bet_cypher", "bet_id_for", "bet_surprisal", "check_observable", "correlation_for", "lexical_tables",
     "parse_clause", "parse_deadline", "parse_expected", "parse_stated_p", "plan_relations", "read_bet",
-    "scalar_value", "self_graded_tables", "settle_row",
+    "scalar_value", "self_graded_tables", "settle_row", "independence_key", "normalize_observable", "one_per_observable_thread_day",
 ]
+
+
+# --- calibration independence (Orion review of PR #4711, point 10) -----------------------------------------------
+# Two bets on the same query, on the same thread, on the same day are one look at the world, not two. Counting both
+# would let a run that re-bets the same number inflate its own calibration record. Keep at most one per key.
+def normalize_observable(sql: str) -> str:
+    """The observable as a comparison key: whitespace collapsed and case folded. Two spellings of one query
+    that differ only in layout or keyword case get one key."""
+    return " ".join(str(sql or "").split()).casefold()
+
+
+def independence_key(observable: str, thread: Optional[str], at: datetime) -> tuple[str, str, str]:
+    """(normalized observable, thread, UTC day). ``thread`` is the finding's nearest earlier writing
+    (curiosity_finding_register.nearest_ref); a bet with no thread is its own thread (pass its run_id)."""
+    day = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).date().isoformat()
+    return normalize_observable(observable), str(thread or ""), day
+
+
+def one_per_observable_thread_day(items: Iterable[T], key: Callable[[T], tuple]) -> list[T]:
+    """The first item per independence key, in input order (pass newest first to keep the newest)."""
+    seen: set = set()
+    out: list[T] = []
+    for item in items:
+        k = key(item)
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(item)
+    return out

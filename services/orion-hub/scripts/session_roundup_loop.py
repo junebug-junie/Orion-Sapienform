@@ -284,6 +284,17 @@ async def thread_turns(pool, thread_ids: Sequence[str]) -> List[Dict[str, Any]]:
     return [_turn(r) for r in rows]
 
 
+def _waits_after_strike(thread: Dict[str, Any], now: datetime) -> bool:
+    """True while a thread with a strike is inside core.STRUCK_THREAD_RETRY_SEC of its struck round's bucket start
+    (the round is the thread's last_roundup_id: a strike keeps it)."""
+    from orion.schemas.session_roundup_run import session_roundup_bucket
+
+    at = session_roundup_bucket(thread.get("last_roundup_id") or "")
+    if not int(thread.get("roundup_failures") or 0) or at is None:
+        return False
+    return (now - at).total_seconds() < core.STRUCK_THREAD_RETRY_SEC
+
+
 async def threads_with_status(pool, status: str) -> List[Dict[str, Any]]:
     rows = await pool.fetch(
         f"SELECT {_THREAD_COLUMNS} FROM orion_session_thread WHERE status = $1 ORDER BY updated_at, thread_id", status)
@@ -1229,7 +1240,12 @@ class SessionRoundupLoop:
         due = [c for c in self._candidates(held, turns) if c[1] and c[1][0]["created_at"] < start]
         # A thread is read at most once a bucket: one whose round of THIS bucket failed waits for the next one.
         fresh = [c for c in due if session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
+        # A thread with a strike waits core.STRUCK_THREAD_RETRY_SEC after it before its next round.
+        spaced = [c for c in fresh if _waits_after_strike(c[0], now)]
+        fresh = [c for c in fresh if c not in spaced]
         if not fresh:
+            if spaced:
+                return self._tick_result(results, in_flight, {"skipped": "struck_thread_waits", "due": len(due)})
             skip = {"skipped": "roundup_already_ran_this_hour", "due": len(due)} if due else {
                 "skipped": "nothing_due", "held": len(held),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat()}

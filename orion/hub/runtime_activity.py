@@ -416,12 +416,17 @@ class RuntimeActivity:
     def pool_leases(self, leases: list[dict[str, Any]] | None) -> int:
         """Tag each unfinished turn with the pool role (GPU seat) it sits on now.
 
-        1. A granted request lease whose turn_correlation_id is the turn's id names the
-           seat directly, and its hold_lease_id names the run's hold.
+        1. A granted lease whose turn_correlation_id is the turn's id names the seat directly.
+           A request lease's hold_lease_id names the run's hold (a hold lease names itself).
+           A request beats a hold for the same turn: it is the seat the call runs on now.
+           Live 2026-12-08: a hold carries the durable run's correlation_id and the request the
+           harness turn's, so for a durable run the two do not meet; the rule is for a run that
+           does share one id (Orion, PR #4721 r2 Q2).
         2. Between model calls no request lease is live: the turn takes the role of its
            remembered hold, while that hold is still granted or recalling.
         3. Neither is live (hold recalled, expired, cancelled; or a turn with no hold
-           between calls): the role clears and the turn goes back under the lane it asked for.
+           between calls): the role and the remembered hold clear, and the turn goes back
+           under the lane it asked for.
 
         ``None`` means the pool could not be read: nothing changes. No bump of its own:
         the pool poll calls gateway_admission right after, which bumps. Returns how many
@@ -430,16 +435,18 @@ class RuntimeActivity:
             return 0
         live = [x for x in leases if isinstance(x, dict) and x.get("status") in ("granted", "recalling") and x.get("role")]
         holds = {str(x["lease_id"]): str(x["role"]) for x in live if x.get("kind") == "hold" and x.get("lease_id")}
-        # Two granted leases for one turn (rare): the newest grant wins; equal or missing
-        # granted_at falls back to lease_id, so the pick does not depend on list order.
-        direct: dict[str, tuple[tuple[str, str], str, str | None]] = {}
+        # Two granted leases for one turn (rare): a request beats a hold, then the newest grant
+        # wins; equal or missing granted_at falls back to lease_id, so the pick does not depend
+        # on list order. A lease with no kind is a request (the pool's default).
+        direct: dict[str, tuple[tuple[int, str, str], str, str | None]] = {}
         for lease in live:
             cid = str(lease.get("turn_correlation_id") or "")
             if not cid:
                 continue
-            key = (str(lease.get("granted_at") or ""), str(lease.get("lease_id") or ""))
+            is_hold = lease.get("kind") == "hold"
+            key = (0 if is_hold else 1, str(lease.get("granted_at") or ""), str(lease.get("lease_id") or ""))
             if cid not in direct or key > direct[cid][0]:
-                hold = lease.get("hold_lease_id")
+                hold = lease.get("lease_id") if is_hold else lease.get("hold_lease_id")
                 direct[cid] = (key, str(lease["role"]), str(hold) if hold else None)
         changed = 0
         for cid, rec in self._turns.items():
@@ -452,6 +459,7 @@ class RuntimeActivity:
                 role = holds[rec.pool_hold_id]
             else:
                 role = None
+                rec.pool_hold_id = None   # the hold is gone: a later poll never revives it
             if rec.pool_role != role:
                 rec.pool_role = role
                 changed += 1

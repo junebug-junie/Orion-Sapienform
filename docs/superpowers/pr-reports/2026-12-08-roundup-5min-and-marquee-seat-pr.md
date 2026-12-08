@@ -94,6 +94,12 @@ Not run. Only config defaults and Hub Python/JS changed; there are no new depend
 - Q6: equal or missing `granted_at` falls back to `lease_id`, so the pick does not change with list order. Test: `test_two_grants_with_no_granted_at_pick_the_same_seat_whatever_the_order`.
 - Q8: the families.yaml note on `deferrable_window_s` 3600 now says what it does (ends the shadow bid window only).
 
+## Orion review round 2 (fixed)
+
+- Q1/Q3: the join now runs on a recorded live pool feed (18:35Z), not only hand-made dicts: `test_recorded_live_pool_feed_seats_both_turns_and_keeps_them_between_calls`. A remembered hold now clears when it is gone, so a later poll never revives it. `test_the_pool_feed_schema_still_has_every_field_the_join_reads` fails if `GpuLeaseRowV1` renames a field Hub reads.
+- Q2: a request lease beats a hold lease for the same turn id, whatever the grant times; a hold lease names itself as the run's hold. Test: `test_a_request_beats_a_hold_for_the_same_turn_whatever_the_grant_times`.
+- Q6: a thread with a strike starts its next round at least 15 minutes (`core.STRUCK_THREAD_RETRY_SEC` = 900) after the struck round's bucket, so three strikes span at least 30 minutes of round starts at the 5-minute cadence. Test: `test_a_struck_thread_waits_out_the_retry_spacing_before_its_next_round`.
+
 ## Restart required
 
 ```bash
@@ -110,8 +116,8 @@ scripts/safe_docker_build.sh orion-hub up -d --build
   - Concern: the 5-minute cadence went live before merge. The env force-sync at 07:00Z wrote Hub's `.env`, and a later Hub restart picked it up (round-up ids on a 5-minute grid from 08:05Z).
   - Mitigation: issue #4739 (a force-sync from an unmerged branch is a deploy).
 - Severity: low.
-  - Concern: a round that fails now retries about 5 minutes later, not 15. The skip reason string `roundup_already_ran_this_hour` is now a misnomer. Tests assert it, so it was left as is.
-  - Mitigation: none needed.
+  - Concern: a round that fails would retry about 5 minutes later, not 15, so 3 strikes could end a thread in about 15 minutes (Orion r2 Q6).
+  - Mitigation: struck threads wait 15 minutes from the struck round's bucket (`STRUCK_THREAD_RETRY_SEC`). The skip reason `roundup_already_ran_this_hour` is a misnomer; tests assert it, so it stays.
 - Severity: low.
   - Concern: the live marquee fix is UNVERIFIED until Hub is redeployed.
   - Mitigation: after deploy, check that a round-up running on the chat seat appears under `lanes.chat` with `pool_role: "chat"`.

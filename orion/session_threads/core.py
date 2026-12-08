@@ -63,6 +63,12 @@ BODY_MAX_CHARS = 20000
 MAX_SPECS = 5
 TITLE_MAX_CHARS = 300
 MAX_CONSECUTIVE_FAILURES = 3
+# A thread with a strike starts its next round at least this long after the struck round's bucket
+# began. 900 s is the old 15-minute cadence: with round-ups every 5 minutes, three strikes still
+# span at least 30 minutes of round starts, so a short outage cannot end a thread in 15 (Orion,
+# PR #4721 r2 Q6). A long round that failed late (overdue) is past the spacing already and is
+# retried at once. Body refusals and outages are not strikes and are not spaced.
+STRUCK_THREAD_RETRY_SEC = 900
 # An earlier turn is shown to Orion again, clipped, so a later round has the thread's history.
 EARLIER_TURN_MAX_CHARS = 3000
 EARLIER_TURNS_SHOWN = 6

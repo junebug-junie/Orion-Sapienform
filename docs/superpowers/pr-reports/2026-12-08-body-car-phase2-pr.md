@@ -148,6 +148,6 @@ docker stop orion-orion-body-runtime && ~/bin/arduino-cli compile --upload -p /d
 
 ## PR link
 
-(filled after `gh pr create`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4683
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

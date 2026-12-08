@@ -3,7 +3,7 @@
 **Status:** SUPERSEDED, 2026-12-08. Do not build anything from this file. The program decision is `2026-12-07-motive-from-the-mesh-design.md` (revision 2). Findings do not become acts. A finding ends in a bet on a measurement Orion did not write, and only a missed bet can become a need.
 **Withdrawn asks:** the earlier ask to Juniper, "branch and start Patches 0 + 1 together", is withdrawn. Patch 0 (the `orion_finding_action` link path), Patch 1 (the `shown_count` stamp), and Patch 2 (the `finding:` adapter and the wider `notes_only`) are not to be built.
 **Full earlier text:** the proposal, Juniper's review amendment, the program cut, and rev 1 of the program decision are in git history at commit `de53c6aab5` on this branch. This file keeps only what an implementer still needs: the corrections below.
-**Live fact that outlives Patch 0:** Prime's take-on acts (`intention:%`) carry no `correlation_id` (15 of 15 in 30 days), so no join on that field matches them. That is issue #4661, linked from epic #3434.
+**Live fact that outlives Patch 0:** Prime's take-on acts (`intention:%`) link to no output by any path: 16 of 16 read `no_link_path` in `act_downstream_use` on 2026-12-08. `ARC_SOURCE_TABLES` has no intention table, and no reader uses `correlation_id` for Prime acts, so stamping that field alone changes nothing readable. The fix is the read-side recompute join described below, not a new stamp. That is issue #4661, linked from epic #3434.
 
 ## Corrections still in force
 

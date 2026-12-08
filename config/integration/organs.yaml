@@ -192,6 +192,8 @@ organs:
     temporal_sources: [chat_turn, hub_browse]
     families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, turn]
     workflows: [consult.orion_turn, session_roundup.orion_turn]
+    # Chat-driven PR review claim (PR #4729): cortex-orch publishes; Hub session round-up claims a PR thread.
+    channels: ["orion:session_threads:review_claim:request"]
     reads_now: null
     exempt_read: "the chat turn does not read the now: its stance reads the day frame's arcs, and those arc cites are stored as experience_use under each turn's own organ through POST /temporal-self/arcs/use (patch 7d). OPEN GAP: the Prime block shows the chat turn the now's top lines and nothing stores whether the reply used them (orion/hub/turn_orchestrator.py _log_prime_citations logs only; #4121)."
   play:

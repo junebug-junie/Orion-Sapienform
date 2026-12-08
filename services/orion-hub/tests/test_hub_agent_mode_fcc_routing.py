@@ -75,14 +75,15 @@ def test_http_fallback_agent_mode_also_shares_the_fcc_branch():
     "context-exec disabled" response, not FCC), not what this PR claims to
     fix. Both transports must share the same widened condition."""
     source = _api_routes_source()
-    assert (
-        'if str(payload.get("mode") or "").strip().lower() in ("orion", "agent") '
-        "and settings.ORION_UNIFIED_TURN_ENABLED:" in source
-    )
+    # PR #4729: mode is normalized once into `_chat_mode` so the PR-review-claim
+    # intercept and the unified-turn branch share the same orion/agent gate.
+    assert '_chat_mode = str(payload.get("mode") or "").strip().lower()' in source
+    assert '_chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:' in source
     # The old exact-match form must be gone, not just supplemented -- an
     # earlier draft could satisfy the assertion above while ALSO leaving a
     # stale `== "orion"` check reachable first.
     assert 'str(payload.get("mode") or "").strip().lower() == "orion"' not in source
+    assert '_chat_mode == "orion"' not in source
 
 
 def test_success_frames_and_chat_history_tag_the_real_mode_not_a_hardcoded_orion():

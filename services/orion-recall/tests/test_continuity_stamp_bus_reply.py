@@ -1,0 +1,161 @@
+"""Epic 4 live gap (after PR #4679): the continuity stamp reaches the bus reply with
+diagnostic off, and FalkorDB chat turns stay out of the continuity thread.
+
+Live evidence: 0 of ~103 harness_turn_trace rows after the 2026-12-08 14:37Z deploy carried
+continuity_authorship (recall replied with debug only when options.diagnostic was set, and the
+chat path never sets it). Juniper's Hub turns 74e983da / beef7d21 / 4cfbce70 rendered a
+falkor_chat copy of chat_history_log turn 7a687d88 with Orion's whole reply: Orion 0.95 of the thread.
+"""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import sys
+import time
+from pathlib import Path
+from uuid import uuid4
+
+_REPO = Path(__file__).resolve().parents[3]
+_RECALL_ROOT = _REPO / "services" / "orion-recall"
+for p in (_RECALL_ROOT, _REPO):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from app import continuity_authorship as ca
+from app import sql_chat
+from app.profiles import get_profile
+
+LONG_REPLY = " ".join(f"Sentence {i} of Orion's long reply about the cabinet heat." for i in range(40))
+OUTREACH = {"unsolicited": True, "source": "curiosity_outreach"}
+
+
+class _Bus:
+    def __init__(self):
+        self.published = []
+
+    async def publish(self, channel, env):
+        self.published.append((channel, env))
+
+
+def _wire(monkeypatch, *, falkor_calls):
+    from app import worker
+
+    monkeypatch.setattr(worker.settings, "RECALL_PCR_ENABLED", True)
+    monkeypatch.setattr(worker.settings, "RECALL_ENABLE_SQL_CHAT", True)
+    monkeypatch.setattr(worker.settings, "RECALL_ENABLE_SQL_TIMELINE", False)
+    monkeypatch.setattr(worker.settings, "RECALL_ENABLE_RDF", False)
+    monkeypatch.setattr(worker.settings, "RECALL_INTENT_ROUTING_ENABLED", False)
+    monkeypatch.setattr(worker.settings, "RECALL_LIVED_MEMORY_ENABLED", False)
+    monkeypatch.setattr(worker.settings, "RECALL_FALKOR_IN_CHAT", True)  # the live value
+
+    now = time.time()
+
+    async def _fetch_pairs(**kwargs):
+        return [
+            sql_chat.ChatItem(id="u1", ts=now - 60, text=sql_chat.render_quoted_chat_text("short ask", "ok", None),
+                              source_ref="chat_history_log", author=ca.USER),
+            sql_chat.ChatItem(id="o1", ts=now - 120, text=sql_chat.render_quoted_chat_text("", LONG_REPLY, OUTREACH),
+                              source_ref="chat_history_log", author=ca.ORION_UNPROMPTED),
+        ]
+
+    async def _falkor(**kwargs):
+        falkor_calls.append(kwargs)
+        return [{
+            "id": "u1", "source": "falkor_chat", "source_ref": "falkordb", "uri": "u1",
+            "text": sql_chat.render_quoted_chat_text("short ask", LONG_REPLY, None)[:1800],
+            "ts": now - 60, "tags": ["falkor", "chat", "chatturn"], "score": 0.5, "meta": {},
+        }]
+
+    async def _empty(**kwargs):
+        return []
+
+    async def _anchor(**kwargs):
+        return [], {}
+
+    async def _no_persist(_decision):
+        return None
+
+    monkeypatch.setattr(worker, "fetch_chat_history_pairs", _fetch_pairs)
+    monkeypatch.setattr(worker, "fetch_chat_messages", _empty)
+    monkeypatch.setattr(worker, "fetch_falkor_chatturn_fragments", _falkor)
+    monkeypatch.setattr(worker, "_fetch_anchor_candidates", _anchor)
+    monkeypatch.setattr(worker, "persist_decision_async", _no_persist)
+    return worker
+
+
+def _request(worker, *, diagnostic: bool, profile: str = "chat.continuity.v1"):
+    from orion.core.bus.bus_schemas import BaseEnvelope
+
+    payload = {"fragment": "did it stall", "profile": profile, "recall_phase": "continuity", "session_id": "s"}
+    if diagnostic:
+        payload["options"] = {"diagnostic": True}
+    return BaseEnvelope(kind=worker.RECALL_REQUEST_KIND, source=worker._source(), correlation_id=str(uuid4()),
+                        payload=payload)
+
+
+def _executor_read(reply_payload):
+    """What cortex-exec's executor reads: res.debug -> decision -> recall_debug -> pcr."""
+    from orion.core.contracts.recall import RecallReplyV1
+
+    res = RecallReplyV1.model_validate(reply_payload)
+    assert isinstance(res.debug, dict)
+    return ((res.debug.get("decision") or {}).get("recall_debug") or {}).get("pcr", {}).get("continuity_authorship")
+
+
+def test_stamp_reaches_the_bus_reply_with_diagnostic_off(monkeypatch):
+    worker = _wire(monkeypatch, falkor_calls=[])
+    reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=False), bus=_Bus()))
+    stamp = _executor_read(reply.payload)
+    assert stamp is not None and stamp["schema"] == ca.SCHEMA
+    decision = reply.payload["debug"]["decision"]
+    # Only the stamp: the full decision stays diagnostic-only.
+    assert set(decision) == {"corr_id", "profile", "recall_debug"}
+    assert set(decision["recall_debug"]) == {"pcr"}
+    assert set(decision["recall_debug"]["pcr"]) == {"continuity_authorship"}
+
+
+def test_diagnostic_on_still_gets_the_full_payload(monkeypatch):
+    worker = _wire(monkeypatch, falkor_calls=[])
+    reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=True), bus=_Bus()))
+    decision = reply.payload["debug"]["decision"]
+    assert "selected_ids" in decision and "backend_counts" in decision
+    assert _executor_read(reply.payload)["schema"] == ca.SCHEMA
+
+
+def test_continuity_profile_excludes_falkor_chat():
+    assert get_profile("chat.continuity.v1").get("enable_falkor_chat") is False
+    # Other profiles keep falkor (the default is on).
+    assert get_profile("chat.general.v1").get("enable_falkor_chat", True) is True
+
+
+def test_live_continuity_turn_never_fetches_or_renders_falkor(monkeypatch):
+    calls: list = []
+    worker = _wire(monkeypatch, falkor_calls=calls)
+    reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=True), bus=_Bus()))
+    assert calls == []
+    rendered = reply.payload["bundle"]["rendered"]
+    assert "falkor_chat" not in rendered
+    assert "OrionResponse" not in rendered
+    gating = reply.payload["debug"]["decision"]["recall_debug"]["source_gating"]
+    assert gating["falkor_chat"] == "disabled_by_profile_or_global"
+    assert _executor_read(reply.payload)["unknown_lines"] == 0
+
+
+def test_measure_script_counts_untagged_source_lines_as_unknown():
+    spec = importlib.util.spec_from_file_location(
+        "measure_continuity_self_echo", _REPO / "scripts" / "measure_continuity_self_echo.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    pair = 'ExactUserText: "short ask" OrionResponse: "' + LONG_REPLY[:700]
+    digest = "\n".join([
+        "[Recent thread - continuity only]",
+        "Recent context:",
+        '- [sql_chat:chat_history_log] Older_user_turn: "short ask"',
+        "- [falkor_chat:falkordb] " + pair,
+    ])
+    c = mod._rebuild(digest, [{"p": "short ask", "r": LONG_REPLY, "m": {}}])
+    assert c["unknown_source_lines"] == 1
+    assert c["unknown"] == len(pair)
+    assert c["orion_reply"] == 0 and c["leaked_pairs"] == 0
+    assert c["user"] == len("short ask")

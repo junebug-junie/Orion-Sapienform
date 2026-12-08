@@ -3256,4 +3256,19 @@ async def handle_recall(env: BaseEnvelope, *, bus) -> BaseEnvelope:
                 "recall_debug": decision.recall_debug,
             }
         }
+    else:
+        # Epic 4: the continuity stamp rides on every reply, diagnostic or not. Without it the
+        # live chat path (which never asks for diagnostics) carried no stamp: 0 of ~103 Hub turns
+        # after the PR #4679 deploy. Same path the full payload uses, so cortex-exec's hoist
+        # (executor.py, recall_dbg["pcr"]["continuity_authorship"]) reads it unchanged. Only
+        # the stamp: the full decision stays diagnostic-only.
+        stamp = ((decision.recall_debug or {}).get("pcr") or {}).get("continuity_authorship")
+        if isinstance(stamp, dict):
+            debug_payload = {
+                "decision": {
+                    "corr_id": decision.corr_id,
+                    "profile": decision.profile,
+                    "recall_debug": {"pcr": {"continuity_authorship": stamp}},
+                }
+            }
     return build_reply_envelope(bundle, env, debug=debug_payload)

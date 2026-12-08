@@ -34,6 +34,9 @@ SQL_READ = [sys.executable, str(Path(__file__).resolve().parent / "orion_sql_rea
 FENCE = re.compile(r"```.*?```", re.DOTALL)  # closed fences only, as in continuity_authorship
 PAIR = re.compile(r'^ExactUserText: "(.*?)"\s*OrionResponse: "(.*)$', re.DOTALL)
 USER_ONLY = re.compile(r'^(?:Older_user_turn|ExactUserText): "(.*?)"?$', re.DOTALL)
+# Continuity sources whose lines carry author tags (worker._sql_chat). Every other source's
+# line is counted as unknown.
+TAGGED_SOURCES = {"sql_chat"}
 LABELLED = re.compile(r"^(Orion(?: \([^)]*\))?|[^:]{1,48} \(in the room, not Orion\)): (.*)$", re.DOTALL)
 
 
@@ -61,7 +64,8 @@ def _resp_author(row: dict | None) -> str:
 
 
 def _rebuild(digest: str, rows: list[dict]) -> dict:
-    c = {"user": 0, "quoted": 0, "orion_reply": 0, "orion_unprompted": 0, "peer": 0, "unknown": 0, "leaked_pairs": 0}
+    c = {"user": 0, "quoted": 0, "orion_reply": 0, "orion_unprompted": 0, "peer": 0, "unknown": 0, "leaked_pairs": 0,
+         "unknown_source_lines": 0}
     by_prompt = [(r, _norm(r.get("p"))) for r in rows if r.get("p")]
     by_resp = [(r, _norm(r.get("r"))) for r in rows if r.get("r")]
 
@@ -85,6 +89,13 @@ def _rebuild(digest: str, rows: list[dict]) -> dict:
         if block != "thread" or not line.startswith("- ["):
             continue
         body = line.split("] ", 1)[1] if "] " in line else ""
+        source = line[3:].split(":", 1)[0].split("]", 1)[0]
+        if source not in TAGGED_SOURCES:
+            # A line from a source the authorship rule does not tag (falkor_chat until 2026-12-08)
+            # counts as unknown, never as Juniper or Orion, so a second source cannot hide.
+            c["unknown"] += len(body)
+            c["unknown_source_lines"] += 1
+            continue
         m = PAIR.match(body)
         if m:
             c["leaked_pairs"] += 1
@@ -170,6 +181,11 @@ def main() -> int:
         "share_if_replies_removed": round(tot["orion_unprompted"] / (tot["orion_unprompted"] + tot["user"]), 4)
         if tot["orion_unprompted"] + tot["user"] else None,
         "turns_with_leaked_pairs": sum(1 for p in per_turn if p.get("leaked_pairs")),
+        # Lines no author rule covers: rebuilt turns count lines from untagged sources, stamped
+        # turns count the stamp's unknown_lines. Any non-zero value needs a look.
+        "turns_with_unknown_lines": sum(
+            1 for p in per_turn if p.get("unknown_source_lines") or p.get("unknown_lines") or p.get("unknown_chars")
+        ),
         "turns_bound_fired": sum(1 for p in per_turn if p.get("bound_fired")),
         **{f"{k}_chars": v for k, v in tot.items()},
     }

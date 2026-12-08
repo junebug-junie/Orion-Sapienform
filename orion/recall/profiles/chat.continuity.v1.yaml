@@ -13,6 +13,11 @@ max_total_items: 6
 render_budget_tokens: 96
 render_lane: continuity
 render_transcript_user_only: true
+# FalkorDB chat turns are copies of chat_history_log rows (same turn id, text read back from
+# Postgres), which sql_chat already fetches. In this profile they rendered a second time,
+# untagged, past the user-only lean: Juniper's Hub turns 74e983da / beef7d21 / 4cfbce70 on
+# 2026-12-08 showed Orion at 0.95 of the thread. Off here only; other profiles keep falkor.
+enable_falkor_chat: false
 relevance:
   backend_weights:
     sql_chat: 1.0

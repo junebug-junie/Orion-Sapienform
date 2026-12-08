@@ -306,6 +306,7 @@ async def handle_physical_body_envelope(
     upsert_action: Callable[..., bool] = db_upsert_action,
     insert_event: Callable[[dict[str, Any]], bool] = db_insert_body_event,
     mark_written: Optional[Callable[[bool, Optional[str]], None]] = None,
+    mark_failed: Optional[Callable[[Any], None]] = None,
 ) -> Optional[PhysicalBodyStoredV1]:
     """Store one body envelope and ack it. Returns the ack sent (None when no ack is due)."""
     payload = env.payload
@@ -353,6 +354,8 @@ async def handle_physical_body_envelope(
     except Exception as exc:  # noqa: BLE001 - not acked: the Pi republishes after its backoff
         logger.exception("physical_body_write_failed kind=%s event_id=%s", env.kind, eid)
         await asyncio.to_thread(dead_letter, env.kind, corr, payload, f"{table} write failed: {exc}")
+        if mark_failed is not None:
+            mark_failed(exc)  # write health counts it as a failure, not a skip
         return None
 
     if mark_written is not None:

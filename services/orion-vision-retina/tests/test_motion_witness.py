@@ -81,9 +81,10 @@ def test_half_frame_brightness_step_is_not_moved():
     assert (w.peak_dx, w.peak_dy) == (0, 0) and w.moved is False
 
 
-def test_unrelated_scene_has_a_weak_peak_and_is_not_moved():
+def test_unrelated_scene_has_a_weak_peak_and_gives_no_verdict():
     w = _w(_noisy(_scene(99)[30:510, 30:670], 16))
-    assert w.peak_strength < TEST_THRESHOLD and w.moved is False
+    # A weak peak is doubt, not "no motion": no verdict either way.
+    assert w.peak_strength < TEST_THRESHOLD and w.moved is None and w.reason == "weak_pair"
 
 
 def test_unconfigured_threshold_gives_no_verdict():

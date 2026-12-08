@@ -52,7 +52,15 @@ def test_consequential_terminals_emit_with_a_witness_honest_label():
 
 
 def test_the_spec_label_shape_for_an_unwitnessed_drive():
-    assert S.embodied_action_label(_action()) == "drove 0.2 s at 40/40 (attended by hermes) — applied, motion not observed"
+    assert S.embodied_action_label(_action()) == "drive 0.2 s at 40/40 (attended by hermes) — applied, motion not observed"
+
+
+def test_label_never_says_drove_without_witnessed_motion():
+    for kw in ({}, {"motion_observed": False, "witness_reason": "witnessed"},
+               {"witness_reason": "weak_pair"}, {"witness_reason": "uncalibrated"}, {"witness_reason": "late_pair"}):
+        label = S.embodied_action_label(_action(**kw))
+        assert not label.startswith("drove") and "moved" not in label, label
+    assert S.embodied_action_label(_action(motion_observed=True, witness_reason="witnessed")).startswith("drove ")
 
 
 def test_body_events_only_now_worthy_kinds_emit():

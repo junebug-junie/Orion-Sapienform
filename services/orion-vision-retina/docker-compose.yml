@@ -371,7 +371,8 @@ services:
   #   - behind the `hermes-body` profile, so a plain `up` of this file on
   #     athena, circe or carbon never starts it;
   #   - app/body_ring.py refuses to start unless RETINA_BODY_RING=1 and the
-  #     host name is ORION_BODY_RETINA_HOST (hermes).
+  #     node name (ORION_NODE_NAME, else root .env NODE_NAME) is
+  #     ORION_BODY_RETINA_HOST (hermes).
   # It keeps the camera open into an in-memory ring of the last 3 s at 5 fps.
   # Ring frames stay in RAM: never on disk, never uploaded, never announced.
   # Only frames a drive (POST /witness) or a look (POST /look) selects go to
@@ -421,6 +422,10 @@ services:
       - JPEG_QUALITY=${ORION_BODY_RETINA_JPEG_QUALITY:-85}
       - SOURCE_RECONNECT_SECONDS=${SOURCE_RECONNECT_SECONDS:-5.0}
       - ORION_BODY_RETINA_HOST=${ORION_BODY_RETINA_HOST:-hermes}
+      # Host guard input (the container's own host name is random). Same key as
+      # orion-body-runtime; falls back to the root .env NODE_NAME (athena on athena,
+      # so it refuses there). No default: unset refuses.
+      - ORION_NODE_NAME=${ORION_NODE_NAME:-${NODE_NAME:-}}
       # 0 = camera closed; orion-body-runtime reads the same key (leaf expected_offline).
       - ORION_BODY_CAMERA_ENABLED=${ORION_BODY_CAMERA_ENABLED:-1}
       # Empty = uncalibrated: peak numbers reported, motion_observed null (issue #4744).

@@ -24,7 +24,7 @@ HEALTH_TIMEOUT_S = 1.0
 WITNESS_TIMEOUT_S = 2.0
 
 # Reasons Retina may answer with; anything else reads as device_down.
-RETINA_WITNESS_REASONS = {"witnessed", "uncalibrated", "late_pair", "device_down", "policy_off"}
+RETINA_WITNESS_REASONS = {"witnessed", "uncalibrated", "weak_pair", "late_pair", "device_down", "policy_off"}
 
 Http = Callable[[str, str, Optional[dict], float], dict]
 
@@ -138,6 +138,9 @@ def interpret_witness(answer: Any) -> tuple[str, Optional[bool], dict]:
     if reason not in RETINA_WITNESS_REASONS:
         return "device_down", None, {"error": f"unknown witness_reason {reason!r}"}
     mo = answer.get("motion_observed")
-    motion = mo if (reason == "witnessed" and isinstance(mo, bool)) else None
     detail = {k: v for k, v in answer.items() if k not in ("witness_reason", "motion_observed")}
+    if reason == "witnessed" and not isinstance(mo, bool):
+        # "witnessed" without a real verdict is a broken answer, not a verdict.
+        return "device_down", None, dict(detail, error=f"witnessed without a bool verdict ({mo!r})")
+    motion = mo if reason == "witnessed" else None
     return reason, motion, detail

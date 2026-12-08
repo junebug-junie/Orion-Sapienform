@@ -116,6 +116,14 @@ def test_witness_with_threshold_reads_moved_and_not_moved():
     assert still["witness_reason"] == "witnessed" and still["motion_observed"] is False
 
 
+def test_weak_pair_answers_no_verdict():
+    rng = np.random.default_rng(5)
+    noise = rng.integers(0, 255, size=(480, 640, 3), dtype=np.uint8)
+    svc, _ = _service(_drive_frames(noise), now=1001.4, threshold=0.99)
+    answer, _ = svc.witness("a-1", 1000.0, 1000.5)
+    assert answer["witness_reason"] == "weak_pair" and answer["motion_observed"] is None
+
+
 def test_after_frame_missing_waits_at_most_a_second_then_late_pair():
     frames = [(999.0 + 0.2 * i, STILL) for i in range(5)] + [(1000.2, STILL)]
     svc, clock = _service(frames, now=1000.6)
@@ -241,11 +249,46 @@ def test_settings_threshold_blank_is_uncalibrated(monkeypatch):
     assert Settings().ORION_BODY_WITNESS_MIN_STRENGTH == 0.42
 
 
-def test_build_refuses_without_ring_key_or_on_wrong_host(monkeypatch):
-    monkeypatch.delenv("RETINA_BODY_RING", raising=False)
-    with pytest.raises(SystemExit):
+def _body_env(monkeypatch, **kw):
+    env = {"RETINA_BODY_RING": "1", "ORION_BODY_RETINA_HOST": "hermes", "RETINA_FRAME_MODE": "percept_store",
+           "RETINA_PERCEPT_STORE_URL": "http://percept.invalid/percepts", "ORION_BODY_CAMERA_ENABLED": "0"}
+    env.update(kw)
+    monkeypatch.delenv("ORION_NODE_NAME", raising=False)
+    monkeypatch.delenv("NODE_NAME", raising=False)
+    for k, v in env.items():
+        if v is None:
+            monkeypatch.delenv(k, raising=False)
+        else:
+            monkeypatch.setenv(k, v)
+
+
+def test_build_refuses_without_ring_key(monkeypatch):
+    _body_env(monkeypatch, RETINA_BODY_RING=None, ORION_NODE_NAME="hermes")
+    with pytest.raises(SystemExit, match="RETINA_BODY_RING"):
         body_ring.build_from_env()
-    monkeypatch.setenv("RETINA_BODY_RING", "1")
-    monkeypatch.setenv("ORION_BODY_RETINA_HOST", "definitely-not-this-host")
+
+
+@pytest.mark.parametrize("node", [{"ORION_NODE_NAME": "athena"}, {"NODE_NAME": "circe"}, {}])
+def test_build_refuses_off_hermes_or_with_no_node_name(monkeypatch, node):
+    _body_env(monkeypatch, **node)
     with pytest.raises(SystemExit, match="runs on"):
         body_ring.build_from_env()
+
+
+@pytest.mark.parametrize("node", [{"ORION_NODE_NAME": "hermes"}, {"NODE_NAME": "Hermes.local"}])
+def test_build_allowed_on_hermes_by_node_name_not_container_hostname(monkeypatch, node):
+    # The container's own host name is random; the guard reads the node name compose passes.
+    monkeypatch.setattr(body_ring.os, "uname", lambda: type("U", (), {"nodename": "3f2a9c1b7d4e"})())
+    _body_env(monkeypatch, **node)
+    app = body_ring.build_from_env()  # camera off: lifespan not run, nothing opened
+    assert app.state.service.enabled is False
+
+
+def test_compose_passes_the_node_name_to_the_body_retina():
+    import pathlib
+
+    import yaml
+
+    doc = yaml.safe_load((pathlib.Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text())
+    env = doc["services"]["orion-body-retina"]["environment"]
+    assert "ORION_NODE_NAME=${ORION_NODE_NAME:-${NODE_NAME:-}}" in env

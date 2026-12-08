@@ -1622,7 +1622,9 @@ def _embodied_witness_words(row: Row) -> str:
 
 
 def embodied_action_label(row: Row) -> str:
-    """'drove 0.2 s at 40/40 (attended by hermes) — applied, motion not observed'. Code-written, no model prose."""
+    """'drive 0.2 s at 40/40 (attended by hermes) — applied, motion not observed'. Code-written, no model prose.
+
+    Says "drove" only when the camera witness saw motion (motion_observed True); the Uno ack is not motion."""
     req = _json(row.get("requested")) or {}
     req = req if isinstance(req, dict) else {}
     ttl = _finite(req.get("ttl_ms"))
@@ -1632,7 +1634,8 @@ def embodied_action_label(row: Row) -> str:
     who = _embodied_who(row)
     witness = _embodied_witness_words(row)
     if status == "completed":
-        return clip(f"drove {secs} at {speeds} ({who}) — applied, {witness}")
+        verb = "drove" if (embodied_witnessed(row) and row.get("motion_observed") is True) else "drive"
+        return clip(f"{verb} {secs} at {speeds} ({who}) — applied, {witness}")
     reason = str(row.get("reason") or "").strip()
     what = status.replace("_", " ") + (f" ({reason})" if reason else "")
     return clip(f"drive {secs} at {speeds} ({who}) — {what}, {witness}")

@@ -98,6 +98,8 @@ CHANGE_KIND_PRIORITY: tuple[str, ...] = (
 # NULL, so a sleeping or late camera never reads as a stuck wheel.
 # "uncalibrated": a valid pair exists but the threshold has not been learned
 # from the labeled attended pairs yet (issue #4744), so no verdict is given.
+# "weak_pair": a pair exists but the phase-correlation peak is below the
+# threshold (blur, dark, unrelated views): doubt, so no verdict either.
 WitnessReason = Literal[
     "witnessed",
     "policy_off",
@@ -105,6 +107,7 @@ WitnessReason = Literal[
     "late_pair",
     "gate_refused",
     "uncalibrated",
+    "weak_pair",
 ]
 
 

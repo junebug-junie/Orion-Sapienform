@@ -414,6 +414,12 @@ def create_app(service: BodyRingService, *, upload: Uploader, announce: Announce
 
 
 # --------------------------------------------------------------------- wiring
+def node_name() -> str:
+    """This host's node name as compose passes it (ORION_NODE_NAME, else NODE_NAME). '' when unset."""
+    raw = os.environ.get("ORION_NODE_NAME") or os.environ.get("NODE_NAME") or ""
+    return raw.strip().split(".")[0].lower()
+
+
 def build_from_env() -> FastAPI:
     from orion.core.bus.async_service import OrionBusAsync
 
@@ -422,9 +428,12 @@ def build_from_env() -> FastAPI:
     s = get_settings()
     if not s.RETINA_BODY_RING:
         raise SystemExit("app.body_ring needs RETINA_BODY_RING=1 (compose service orion-body-retina only)")
-    host = os.uname().nodename.split(".")[0].lower()
+    # The container has its own random host name, so the node comes from compose
+    # (ORION_NODE_NAME, else the host's NODE_NAME from the root .env), like
+    # orion-body-runtime's ORION_NODE_NAME. Unset refuses too.
+    host = node_name()
     want = (s.ORION_BODY_RETINA_HOST or "").strip().lower()
-    if want and host != want:
+    if not want or host != want:
         raise SystemExit(f"orion-body-retina runs on {want} only (issue #4485); this host is {host}")
     if str(s.RETINA_FRAME_MODE).strip().lower() != "percept_store" or not s.RETINA_PERCEPT_STORE_URL:
         raise SystemExit("orion-body-retina needs RETINA_FRAME_MODE=percept_store and RETINA_PERCEPT_STORE_URL")

@@ -2820,6 +2820,7 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
             service=ServiceRef(name=settings.service_name, version=settings.service_version, node=settings.node_name),
             dead_letter=_write_fallback,
             mark_written=write_health.mark_written,
+            mark_failed=write_health.mark_failed,
         )
         return
 

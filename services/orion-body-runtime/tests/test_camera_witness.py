@@ -168,7 +168,18 @@ def test_crashed_witness_thread_still_emits_terminal_outcome(rig, monkeypatch):
 def test_unknown_reason_from_retina_reads_device_down():
     assert interpret_witness({"witness_reason": "vibes", "motion_observed": True})[:2] == ("device_down", None)
     assert interpret_witness("nope")[:2] == ("device_down", None)
-    assert interpret_witness({"witness_reason": "witnessed", "motion_observed": "yes"})[:2] == ("witnessed", None)
+    # "witnessed" with no real bool verdict is a broken answer: downgraded, never kept as witnessed.
+    assert interpret_witness({"witness_reason": "witnessed", "motion_observed": "yes"})[:2] == ("device_down", None)
+    assert interpret_witness({"witness_reason": "witnessed"})[:2] == ("device_down", None)
+    assert interpret_witness({"witness_reason": "weak_pair", "motion_observed": False})[:2] == ("weak_pair", None)
+
+
+def test_weak_pair_from_retina_is_null_motion(rig):
+    clock, tr, pub, rt, fake, link = rig
+    fake.answer = {"witness_reason": "weak_pair", "motion_observed": None, "peak_strength": 0.04}
+    drive(clock, rt)
+    out = terminal(rt, pub)
+    assert out["witness_reason"] == "weak_pair" and out["motion_observed"] is None
 
 
 def test_camera_off_by_policy_is_policy_off_with_no_call(sim_exe):

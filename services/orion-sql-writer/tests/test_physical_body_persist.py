@@ -220,6 +220,38 @@ def test_database_error_is_dead_lettered_and_not_acked():
     assert "write failed" in tables.dead[0][3]
 
 
+def test_database_error_marks_write_health_failed_not_skipped():
+    tables, bus = FakeTables(), FakeBus()
+    failed = []
+
+    def boom(row):
+        raise RuntimeError("relation embodied_body_event does not exist")
+
+    s = state(change_kind="fault", change_from="0", change_to="4")
+    asyncio.run(pbp.handle_physical_body_envelope(
+        env_of(s), bus=bus, service=SVC, dead_letter=tables.dead_letter, insert_event=boom,
+        mark_written=tables.mark_written, mark_failed=failed.append))
+    assert len(failed) == 1 and "does not exist" in str(failed[0])
+    assert tables.written == []
+
+
+def test_write_health_outcome_reads_failed_on_database_error():
+    from app import write_health
+
+    outcome = write_health.EnvelopeOutcome("embodied_body_event")
+    outcome.mark_failed(RuntimeError("connection refused"))
+    assert outcome.close() != write_health.OUTCOME_SKIPPED
+
+
+def test_worker_passes_mark_failed_to_the_persist_module():
+    import inspect
+
+    from app import worker
+
+    src = inspect.getsource(worker)
+    assert "mark_failed=write_health.mark_failed" in src
+
+
 def test_kind_filter():
     assert pbp.is_physical_body_kind("physical_body.outcome.v1")
     assert pbp.is_physical_body_kind("physical_body.command.v1")

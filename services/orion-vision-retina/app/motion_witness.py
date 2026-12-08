@@ -17,8 +17,10 @@ How it works, in order:
    strong. A person walking past changes one region: the peak stays at
    (0, 0).
 
-Verdict: "moved" = peak shift >= 2 px (at 160x120) AND peak strength >=
-a threshold learned from labeled attended pairs (issue #4744). Until that
+Verdict, only for a strong peak (strength >= a threshold learned from
+labeled attended pairs, issue #4744): moved = peak shift >= 2 px (at
+160x120), not moved = peak near (0, 0). A weak peak gives no verdict
+(reason "weak_pair"). Until that
 threshold is configured the verdict is None with reason "uncalibrated":
 the numbers are reported, but no motion claim is made either way.
 """
@@ -35,7 +37,7 @@ WITNESS_HEIGHT = 120
 MIN_SHIFT_PX = 2.0
 _EPS = 1e-9
 
-WitnessVerdictReason = Literal["witnessed", "uncalibrated"]
+WitnessVerdictReason = Literal["witnessed", "uncalibrated", "weak_pair"]
 
 
 @dataclass(frozen=True)
@@ -126,8 +128,15 @@ def witness_pair(
     if strength_threshold is None:
         moved: Optional[bool] = None
         reason: WitnessVerdictReason = "uncalibrated"
+    elif strength < float(strength_threshold):
+        # A weak peak means the frames barely correlate (blur, a dark room, an
+        # unrelated scene). That is doubt, not proof the car stood still.
+        moved = None
+        reason = "weak_pair"
     else:
-        moved = bool(shift >= float(min_shift_px) and strength >= float(strength_threshold))
+        # Strong peak: its position is trusted. Off (0, 0) by >= 2 px = moved;
+        # at (0, 0) = the view did not shift.
+        moved = bool(shift >= float(min_shift_px))
         reason = "witnessed"
     return MotionWitness(
         peak_dx=dx,

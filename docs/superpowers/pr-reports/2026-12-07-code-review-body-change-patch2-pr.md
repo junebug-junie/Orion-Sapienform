@@ -93,6 +93,15 @@ No image or compose change. Not run.
 
 ## Review findings fixed
 
+- Finding (review of the #4635 commit): the note prompt did not say how to treat the new refused-words line, so a refused claim could come back as a reflection on fact.
+  - Fix: one sentence in `build_prompt`; `test_the_prompt_is_lean_and_spells_out_every_command` pins it.
+  - Evidence: durable-runs test file passed.
+- Finding: a later reader (Patch 3, letter, sky) could dump the brief and carry refused words as impact.
+  - Fix: `test_only_the_packet_prints_read_refused_words` limits which files may read the field.
+  - Evidence: passed.
+- Finding: the report said old readers skip new rows. They drop the field and load the row.
+  - Fix: bullet rewritten.
+
 - Finding: the command test wrote the older brief first, so file order could pass as oldest-first. A bad ledger line was untested.
   - Fix: the file now starts with the newer brief, then the older one, then a line that is not JSON. The print must show the older brief first and say one line was skipped.
   - Evidence: `test_field_note_packet_shows_the_earlier_review_and_the_write_receipt_stays` passed after that change.
@@ -112,7 +121,8 @@ The field-note turn reads dig from the sandbox clone. This section is live for O
 - Severity: low
 - Concern: issue #4463 stays open. Patches 3–5 are not in this PR. A brief id still cannot be a field-note ref (issue #4636).
 - Concern (issue #4635, fixed going forward in this PR): the claim check dropped Orion's words. 17 of 31 live refusals were prose with no label, because Hub's `impact:` line never asked for labels. That line now names `[pr_diff path ...]`, `[review_answer]` and `[reflection]`. The parser now treats `and` or `&` between paths as a separator. A refused impact is now stored in a new `refused_impact` field and printed as `refused words, not checked:`. It is never the impact, so the note prompt still sees `code record`. The 31 rows already in the ledger were written without that field. Their words still exist in the SQL mirror (`body_change_review_event.fence_json`). Filling them back into the ledger is a production write, so it waits on Juniper.
-- Concern: `refused_impact` is a new field on a model that refuses unknown fields. A reader on old code skips a new row as unreadable (never fatal). Deploy the readers (orion-durable-runs, the sandbox dig clone) with or before the Hub writer. PR #4553's surviving impact is round 3, brief `rb:4553:148ca44514`. Round 2 of that PR has no impact, so the packet prints one detailed block and one summary line.
+- Concern: `refused_impact` is a new field. A reader on old code drops it and still loads the row (`_parse_records` keeps only known fields), so deploy order does not matter. A test fails if any module other than the packet print and `dig review-brief` reads the field, so a later letter, sky or temporal reader cannot treat refused words as an impact.
+- The field-note prompt now says a `refused words, not checked` line failed the claim check and is not a body change. PR #4553's surviving impact is round 3, brief `rb:4553:148ca44514`. Round 2 of that PR has no impact, so the packet prints one detailed block and one summary line.
 - Concern: the container proof is UNVERIFIED until this commit is on the sandbox (issue #4637). The proof has to print `orion.dig.__file__` in the container that writes the note. PR #4554 has no impact sentence.
 - Mitigation: a quiet brief is one summary line. A missing ledger file is named. The prompt does not ask the note turn to run the live checks, and it says unverifiable is not a settled fact.
 

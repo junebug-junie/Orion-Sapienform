@@ -215,6 +215,22 @@ def test_an_old_ledger_row_without_refused_words_still_loads(tmp_path):
     assert skipped == 0 and records[0].refused_impact is None
 
 
+def test_only_the_packet_prints_read_refused_words():
+    """Refused words are never an impact. Letter, sky and temporal readers must read ``impact``."""
+    import subprocess
+    root = Path(rb.__file__).resolve().parents[2]
+    hits = subprocess.run(
+        ["git", "-C", str(root), "grep", "-l", "refused_impact", "--", "*.py"],
+        capture_output=True, text=True,
+    ).stdout.split()
+    allowed = {
+        "orion/body_atlas/review_briefs.py",
+        "orion/body_atlas/tests/test_review_briefs.py",
+        "orion/dig/__main__.py",
+    }
+    assert set(hits) <= allowed, sorted(set(hits) - allowed)
+
+
 def test_the_fence_note_names_the_impact_labels():
     """Most live refusals were prose with no label. The impact line must ask for labels."""
     from orion.session_threads.body_change_fence import body_change_fence_note

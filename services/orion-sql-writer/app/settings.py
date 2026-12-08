@@ -10,6 +10,8 @@ import logging
 logger = logging.getLogger("sql-writer.settings")
 
 DEFAULT_ROUTE_MAP: dict[str, str] = {
+    "town.sim.scene.resolved.v1": "TownSimSceneSQL",
+    "town.sim.prediction.scored.v1": "TownSimPredictionSQL",
     "collapse.mirror": "CollapseMirror",
     "collapse.mirror.entry.v2": "CollapseMirror",
     "metacog.entry.v1": "MetacogEntry",
@@ -46,6 +48,7 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "energy.importer.status.v1": "EnergyImporterStatusSQL",
     "biometrics.induction.v1": "BiometricsInductionSQL",
     "causal.geometry.snapshot.v1": "CausalGeometrySnapshotSQL",
+    "causal.geometry.snapshot.v2": "CausalGeometrySnapshotV2SQL",
     "bus.traffic.rollup.v1": "BusTrafficRollupSQL",
     "heartbeat.seat.rollup.v1": "HeartbeatSeatRollupSQL",
     "memory.field_goals.proposed.v1": "FieldGoalEpisodeSQL",
@@ -279,10 +282,13 @@ class Settings(BaseSettings):
             "orion:heartbeat:seat:rollup",
             "orion:memory:goals:proposed",
             "orion:substrate:dev_economics_ledger",
-            "orion:substrate:doc_semantic_drift","orion:substrate:juniper_affective_state",
+            "orion:substrate:doc_semantic_drift",
+            "orion:substrate:juniper_affective_state",
             "orion:affectgpt:assessment",
             "orion:vision:crops:sql-write",
             "orion:vision:unresolved:sql-write",
+            "orion:town:sim:scene:resolved",
+            "orion:town:sim:prediction:scored",
         ],
         alias="SQL_WRITER_SUBSCRIBE_CHANNELS"
     )
@@ -983,12 +989,47 @@ class Settings(BaseSettings):
     sql_writer_act_reply_base_rate_enabled: bool = Field(True, alias="SQL_WRITER_ACT_REPLY_BASE_RATE_ENABLED")
 
     @property
+    def route_map_degraded(self) -> bool:
+        """True when the env route map was unreadable and the defaults are in use.
+
+        Boot coverage checks must not inspect ``route_map`` alone in that case:
+        they would pass against defaults while every live override is gone.
+        """
+        self.route_map  # ensure parse + warn ran once
+        return bool(getattr(self, "_route_map_degraded", False))
+
+    @property
     def route_map(self) -> dict[str, str]:
+        raw = self.sql_writer_route_map_json
         try:
-            overrides = json.loads(self.sql_writer_route_map_json)
+            overrides = json.loads(raw)
         except Exception:
-            overrides = {}
+            self._mark_route_map_degraded(
+                "sql_writer_route_map_unreadable using DEFAULT_ROUTE_MAP only len=%s",
+                len(raw),
+            )
+            return dict(DEFAULT_ROUTE_MAP)
+        if not isinstance(overrides, dict):
+            self._mark_route_map_degraded(
+                "sql_writer_route_map_not_object using DEFAULT_ROUTE_MAP only type=%s",
+                type(overrides).__name__,
+            )
+            return dict(DEFAULT_ROUTE_MAP)
+        object.__setattr__(self, "_route_map_degraded", False)
         return {**DEFAULT_ROUTE_MAP, **overrides}
+
+    def _mark_route_map_degraded(self, message: str, *args: object) -> None:
+        """Log a bad route map once and flag boot/health as degraded.
+
+        ``route_map`` runs on every envelope. A warning per envelope would
+        hide the line. This does not raise: a mangled map must not take the
+        writer down. The same choice is in ``app/route_coverage.py``.
+        """
+        object.__setattr__(self, "_route_map_degraded", True)
+        if getattr(self, "_route_map_warned", False):
+            return
+        object.__setattr__(self, "_route_map_warned", True)
+        logger.warning(message, *args)
 
     @property
     def effective_stream_channels(self) -> list[str]:

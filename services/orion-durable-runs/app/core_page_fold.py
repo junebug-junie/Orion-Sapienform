@@ -51,7 +51,8 @@ from orion.memory.pages.guard import (
 from orion.memory.pages.guard_sql import (
     ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, VETO_REFUSED_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, VETO_TABLE_MISSING,
     VETO_VALVE_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL, LAST_ATTEMPT_BEFORE_SQL,
-    VETO_NEWEST_SQL, VETO_SQL, episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
+    HER_WORDS_UNREADABLE, VETO_NEWEST_SQL, VETO_SQL, episode_ids, error_counts, error_kinds, guard_row,
+    history_params, ids_by_kind, prompt_quotes_from_rows,
     records_from_rows, versions_from_rows, vetoes_from_rows, with_prompt_quotes,
 )
 
@@ -123,7 +124,47 @@ class FoldResult:
         if not with_text:
             out.pop("page_text", None)
             out.pop("stored_text", None)
+            errors = list(out.pop("errors", None) or ())
+            out["error_kinds"] = error_kinds(errors, her_words_unreadable=bool(self.her_words_error))
+            out["error_counts"] = error_counts(errors)
+            if self.her_words_error and HER_WORDS_UNREADABLE not in out["error_counts"]:
+                out["error_counts"] = dict(out["error_counts"], **{HER_WORDS_UNREADABLE: 1})
+            # Exception reprs can echo a choked-on value; keep the type name only (Orion PR #4540).
+            # Shapes: "IntegrityError: …", "store: IntegrityError: …", or a constant like
+            # "bus publish failed" (no colon — kept whole; no page text).
+            for key in ("error", "guard_error", "attempt_error", "her_words_error"):
+                val = out.get(key)
+                if val:
+                    out[key] = _exception_type_only(val)
+            check = out.get("check")
+            if isinstance(check, dict):
+                check = dict(check)
+                # Nested check uses its own errors, never the outer list (veto/pin reassign outer after
+                # check.as_dict() with ok=True — Orion PR #4540 r1 Q4).
+                check_errors = list(check.pop("errors", None) or ())
+                check["error_kinds"] = error_kinds(check_errors)
+                check["error_counts"] = error_counts(check_errors)
+                out["check"] = check
         return out
+
+
+def _exception_type_only(val: str) -> str:
+    """Sanitize an exception-field string for with_text=False logs/health.
+
+    Prefer the exception class name from ``Type: msg`` or ``store: Type: msg``. A colon-free
+    constant (``bus publish failed``) is kept whole — it holds no page text.
+    """
+    s = str(val).strip()
+    if ":" not in s:
+        return s
+    parts = [p.strip() for p in s.split(":") if p.strip()]
+    for part in parts:
+        # Exception types are identifiers (no spaces); skip short prefixes like ``store``.
+        if " " in part:
+            continue
+        if part[:1].isupper() or part.endswith(("Error", "Exception")):
+            return part
+    return parts[0] if parts else s
 
 
 class CorePageFolder:

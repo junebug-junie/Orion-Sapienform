@@ -362,6 +362,28 @@ def test_every_distill_run_leaves_one_append_only_audit_row_without_text():
     asyncio.run(_with_db(body))
 
 
+def test_dream_day_persist_leaves_supersede_audit_row():
+    async def body(pool, dsn):
+        from orion.memory.episode.store import persist_dream_memories
+        from orion.schemas.dream_day import DREAM_DAY_PROMPT_VERSION
+
+        result = _correction()
+        episode_id = "dream_day:2026-11-17"
+        plan = {"links": [], "held_links": [], "apply": "refused", "refused_because": ["apply_switch_off:TEST"],
+                "asked": 0, "check_errors": 0, "dense": "off", "check_version": s.CHECK_VERSION, "decisions": []}
+        async with pool.connection() as conn:
+            async with conn.transaction():
+                await persist_dream_memories(
+                    conn, episode_id=episode_id, run_id="dream-day-2026-11-17", result=result,
+                    model_route="memory_distill", prompt_version=DREAM_DAY_PROMPT_VERSION, now=T0,
+                    supersede_plan=plan)
+        rows = await _one(pool, "SELECT count(*) AS n FROM memory_supersede_run")
+        r = await _one(pool, "SELECT source, apply FROM memory_supersede_run")
+        assert rows["n"] == 1 and r["source"] == "dream_day" and r["apply"] == "refused"
+
+    asyncio.run(_with_db(body))
+
+
 def test_a_missing_audit_table_never_costs_the_memories():
     async def body(pool, dsn):
         async with pool.connection() as conn:

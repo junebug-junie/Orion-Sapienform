@@ -1,6 +1,8 @@
 # services/orion-sql-writer/app/worker.py
 from __future__ import annotations
 
+from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
+
 import asyncio
 import concurrent.futures
 import json
@@ -22,6 +24,8 @@ from pydantic import BaseModel
 from app.settings import settings
 from app.db import get_session, remove_session, session_factory
 from app.models import (
+    TownSimSceneSQL,
+    TownSimPredictionSQL,
     BiometricsTelemetry,
     BiometricsClusterSQL,
     PowerIntentSettledSQL,
@@ -177,7 +181,7 @@ from orion.schemas.doc_semantic_drift import DocSemanticDriftV1
 from orion.schemas.affective_state import JuniperAffectiveStateV1
 from orion.schemas.affectgpt import JuniperMultimodalAffectV1
 
-from app.route_coverage import log_route_coverage
+from app.route_coverage import log_route_coverage, log_unknown_route_targets
 
 # Shared schemas
 from orion.schemas.collapse_mirror import CollapseMirrorEntry, CollapseMirrorStoredV1
@@ -206,7 +210,7 @@ from orion.schemas.telemetry.biometrics import (
     BiometricsInductionV1,
     BiometricsClusterV1,
 )
-from orion.schemas.causal_geometry import CausalGeometrySnapshotV1
+from orion.schemas.causal_geometry import CausalGeometrySnapshotV1, CausalGeometrySnapshotV2
 from orion.schemas.bus_traffic import BusTrafficRollupV1
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
@@ -530,6 +534,8 @@ def _legacy_action(kind: str, mode: str, legacy_kinds: set[str]) -> str:
 
 # Map: route_key -> (SQLAlchemy model, Pydantic schema model)
 MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
+    "TownSimSceneSQL": (TownSimSceneSQL, TownSimSceneResolvedV1),
+    "TownSimPredictionSQL": (TownSimPredictionSQL, TownSimPredictionScoreV1),
     "CollapseMirror": (CollapseMirror, CollapseMirrorEntry),
     "MetacogEntry": (MetacogEntry, MetacogEntryV1),
     "RepairPressureAppraisalLog": (RepairPressureAppraisalLog, RepairPressureAppraisalV1),
@@ -561,6 +567,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "EnergyImporterStatusSQL": (EnergyImporterStatusSQL, EnergyImporterStatusV1),
     "BiometricsInductionSQL": (BiometricsInductionSQL, BiometricsInductionV1),
     "CausalGeometrySnapshotSQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV1),
+    "CausalGeometrySnapshotV2SQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV2),
     "BusTrafficRollupSQL": (BusTrafficRollupSQL, BusTrafficRollupV1),
     "HeartbeatSeatRollupSQL": (HeartbeatSeatRollupSQL, HeartbeatSeatRollupV1),
     # Not a generic _write_row model: folded into episodes by app/field_goal_episode.py.
@@ -2051,6 +2058,27 @@ def _write_row(sql_model_cls, data: dict) -> bool:
             try:
                 sess.add(sql_model_cls(**filtered_data))
                 sess.commit()
+                if sql_model_cls is CausalGeometrySnapshotSQL:
+                    try:
+                        from app.models.causal_geometry_snapshot import (
+                            SNAPSHOT_RETENTION_KEEP,
+                            prune_old_snapshots,
+                        )
+
+                        deleted = prune_old_snapshots(sess)
+                        if deleted:
+                            sess.commit()
+                            logger.info(
+                                "causal_geometry_snapshots_pruned deleted=%s keep=%s",
+                                deleted,
+                                SNAPSHOT_RETENTION_KEEP,
+                            )
+                    except Exception:
+                        sess.rollback()
+                        logger.warning(
+                            "causal_geometry_snapshots_prune_failed",
+                            exc_info=True,
+                        )
                 return True
             except IntegrityError as e:
                 sess.rollback()
@@ -2774,6 +2802,36 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
     route_key = settings.route_map.get(env.kind)
     payload = env.payload if isinstance(env.payload, dict) else {}
 
+    if env.kind in {"town.sim.scene.resolved.v1", "town.sim.prediction.scored.v1"}:
+        if not route_key or route_key not in MODEL_MAP:
+            raise RuntimeError(f"town sim kind {env.kind} missing from MODEL_MAP/route_map")
+        sql_model, schema_cls = MODEL_MAP[route_key]
+        row = schema_cls.model_validate(payload).model_dump(mode="json")
+        await _write(sql_model, schema_cls, row, {}, kind=env.kind)
+        if bus is not None:
+            # Outbox keys on bare scene_id/target_id (not worldId:id).
+            # Acking with payload.id would never match and residual rows
+            # would crowd pendingOutbox forever (Orion PR #4560 r1).
+            event_id = (
+                str(row.get("scene_id") or "")
+                if env.kind == "town.sim.scene.resolved.v1"
+                else str(row.get("target_id") or "")
+            )
+            await bus.publish(
+                "orion:town:sim:stored",
+                BaseEnvelope(
+                    kind="town.sim.stored.v1",
+                    source=ServiceRef(name="orion-sql-writer"),
+                    payload=TownSimStoredV1(
+                        world_id=str(row.get("world_id") or ""),
+                        event_id=event_id,
+                        record_kind=env.kind,  # type: ignore[arg-type]
+                    ).model_dump(mode="json"),
+                ),
+            )
+        return
+
+
     if env.kind == "chat.history.spark_meta.patch.v1":
         await asyncio.to_thread(_apply_spark_meta_patch, payload)
         return
@@ -3441,7 +3499,18 @@ def build_hunter() -> Hunter:
     # event to bus_fallback_log while the service looks perfectly healthy.
     # Happened twice on 2026-08-13/14 -- see app/route_coverage.py for why
     # this is a log line and not a hard failure.
-    log_route_coverage(patterns, settings.route_map)
+    if settings.route_map_degraded:
+        # A mangled env map falls back to DEFAULT_ROUTE_MAP. Coverage against
+        # that fallback would look fine while every live override is gone.
+        logger.error(
+            "sql_writer_route_map_degraded skipping route coverage and unknown-target "
+            "checks; fix SQL_WRITER_ROUTE_MAP_JSON (compose ${} often strips JSON quotes)"
+        )
+    else:
+        log_route_coverage(patterns, settings.route_map)
+        # A route whose class is not in this image (a live map ahead of the code)
+        # takes the same fallback path as a missing route. Log it at startup.
+        log_unknown_route_targets(settings.route_map, set(MODEL_MAP))
     holder: dict[str, Any] = {}
 
     async def _handler(env: BaseEnvelope) -> None:

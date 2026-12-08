@@ -85,6 +85,18 @@ def test_three_lane_refusals_give_up_the_stretch():
     assert gate(lane_refusals_this_stretch=3).reason == "lane_refused_stretch"
 
 
+def test_quiet_gate_ignores_waiting_count():
+    """Backlog pause is seed-scoped in the worker; the pure gate stays open on a full waiting list."""
+    s = seeds()
+    base = dict(now=NOW, arousal_level="idle", last_winner_at=NOW - timedelta(minutes=20),
+                latest_tick_at=NOW - timedelta(seconds=20), rows_since_stretch=0, rows_last_24h=0,
+                waiting_count=3)
+    open_full = s.quiet_gate(s.QuietGateInputs(**base), min_calm_sec=600, max_per_day=8, max_waiting=3)
+    assert open_full.open
+    open_zero = s.quiet_gate(s.QuietGateInputs(**base), min_calm_sec=600, max_per_day=8, max_waiting=0)
+    assert open_zero.open
+
+
 def test_no_winner_in_a_day_starts_the_stretch_at_the_lookback_edge():
     d = gate(last_winner_at=None)
     assert d.open and d.stretch_start == NOW - seeds().STRETCH_LOOKBACK
@@ -358,7 +370,8 @@ class Fake:
 
         async def gate_rows():
             return {"last_winner_at": NOW - timedelta(minutes=30), "latest_tick_at": NOW,
-                    "rows_since_stretch": len(self.persisted), "rows_last_24h": len(self.persisted)}
+                    "rows_since_stretch": len(self.persisted), "rows_last_24h": len(self.persisted),
+                    "waiting_count": int(getattr(self, "waiting_count", 0) or 0)}
 
         async def state():
             return {"last_used": {}, "spent_refs": set(), "threads": {}}
@@ -458,6 +471,166 @@ def test_engaged_arousal_writes_nothing(clean_state):
     assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and f.asked == 0
 
 
+def test_waiting_backlog_pauses_focus_mint_with_no_model_call(clean_state, monkeypatch):
+    """Poll choke: focus waiting ≥ max pauses focus seeds (Fake has only lost_bet) -> asked stays 0."""
+    monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
+    f = Fake()
+    f.waiting_count = 3
+    assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and f.asked == 0
+    assert clean_state.REVERIE_SKIP_COUNTS.get("backlog_waiting", 0) >= 1
+    f.waiting_count = 2
+    q = asyncio.run(clean_state.run_reverie_once(f.deps()))
+    assert q is not None and f.asked == 1
+
+
+def test_waiting_backlog_still_mints_pool_kinds(clean_state, monkeypatch):
+    """Focus waiting jam must not kill body_change / contradiction (they never use the slot)."""
+    monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
+    body_ref = "commit:abcdef1234567890abcdef1234567890abcdef12"
+    answer = {"question": "Did this change what I attend to?", "why": "code moved",
+              "refs": [body_ref], "cites": ["experience:e1"], "none_reason": None}
+    f = Fake(answer=answer)
+    f.waiting_count = 3
+    deps = f.deps()
+    s = seeds()
+
+    async def bodies(spent):
+        return s.body_change_seeds(
+            [s.BodyCommit(body_ref.split(":", 1)[1], "2026-12-06", "fix gate", ("orion/foo.py",))],
+            spent_refs=spent,
+        )
+
+    async def empty(spent):
+        return []
+
+    deps.seed_readers = {
+        "absence": empty, "lost_bet": empty, "far_memory": empty,
+        "rehearse": empty, "body_change": bodies, "contradiction": empty,
+    }
+
+    async def fake_self_route(question):
+        return "self_question:anatomy.reverie.body_change.x", "minted"
+
+    monkeypatch.setattr(clean_state, "route_to_self_question", fake_self_route)
+    q = asyncio.run(clean_state.run_reverie_once(deps))
+    assert q is not None and q.seed_kind == "body_change" and f.asked == 1
+
+
+def test_waiting_backlog_still_continues_pool_kind_thread(clean_state, monkeypatch):
+    """Focus waiting jam must not halt a body_change/contradiction continuation (pool route)."""
+    import dataclasses
+
+    from app.reverie_threads import ThreadContinuation
+
+    monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
+    body_ref = "commit:abcdef1234567890abcdef1234567890abcdef12"
+    answer = {"question": "Did the next dig change what I attend to?", "why": "follow the dig",
+              "refs": [body_ref], "cites": ["experience:e1"], "none_reason": None}
+    f = Fake(answer=answer)
+    f.waiting_count = 3
+    cont = ThreadContinuation(
+        thread_id="pool-T", thread_key=f"body_change:{body_ref}", seed_kind="body_change",
+        seed_refs=(body_ref,), seed_material="sandbox commit touched the quiet gate",
+        earlier_question="Did this change what I attend to?", dig_found="the dig left a trail",
+        still_open="does the next path still matter?", dug_question_id="q-prev", dug_at=NOW,
+    )
+
+    async def thread_rows():
+        return [], {}
+
+    async def empty(spent):
+        return []
+
+    async def fake_self_route(question):
+        return "self_question:anatomy.reverie.body_change.x", "minted"
+
+    async def read_threads_stub(deps):
+        book = clean_state.ThreadBook(continuation=cont)
+        return book
+
+    monkeypatch.setattr(clean_state, "read_threads", read_threads_stub)
+    monkeypatch.setattr(clean_state, "route_to_self_question", fake_self_route)
+    deps = dataclasses.replace(
+        f.deps(), threads_enabled=True, thread_rows=thread_rows,
+        seed_readers={
+            "absence": empty, "lost_bet": empty, "far_memory": empty,
+            "rehearse": empty, "body_change": empty, "contradiction": empty,
+        },
+    )
+    q = asyncio.run(clean_state.run_reverie_once(deps))
+    assert q is not None and q.seed_kind == "body_change" and q.thread_id == "pool-T" and f.asked == 1
+
+
+def test_waiting_backlog_halts_focus_kind_continuation(clean_state, monkeypatch):
+    """Focus waiting jam must still skip a lost_bet (focus) continuation."""
+    import dataclasses
+
+    from app.reverie_threads import ThreadContinuation
+
+    monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
+    f = Fake()
+    f.waiting_count = 3
+    cont = ThreadContinuation(
+        thread_id="focus-T", thread_key="lost_bet:x", seed_kind="lost_bet",
+        seed_refs=(REF,), seed_material="a bet I keep losing",
+        earlier_question="Which fetches did I bet on and skip?", dig_found="missed again",
+        still_open="is the next fetch the same miss?", dug_question_id="q-prev", dug_at=NOW,
+    )
+
+    async def thread_rows():
+        return [], {}
+
+    async def empty(spent):
+        return []
+
+    async def read_threads_stub(deps):
+        return clean_state.ThreadBook(continuation=cont)
+
+    monkeypatch.setattr(clean_state, "read_threads", read_threads_stub)
+    deps = dataclasses.replace(
+        f.deps(), threads_enabled=True, thread_rows=thread_rows,
+        seed_readers={
+            "absence": empty, "lost_bet": empty, "far_memory": empty,
+            "rehearse": empty, "body_change": empty, "contradiction": empty,
+        },
+    )
+    assert asyncio.run(clean_state.run_reverie_once(deps)) is None and f.asked == 0
+    assert clean_state.REVERIE_SKIP_COUNTS.get("backlog_waiting", 0) >= 1
+
+
+def test_body_change_poll_routes_to_self_question_not_focus(clean_state, monkeypatch):
+    """Poll choke point: accepted body_change mints self_question:* and never calls deps.route."""
+    body_ref = "commit:abcdef1234567890abcdef1234567890abcdef12"
+    sha = body_ref.split(":", 1)[1]
+    answer = {"question": "Did this change what I attend to?", "why": "code moved",
+              "refs": [body_ref], "cites": ["experience:e1"], "none_reason": None}
+    f = Fake(answer=answer)
+    deps = f.deps()
+    s = seeds()
+
+    async def bodies(spent):
+        return s.body_change_seeds(
+            [s.BodyCommit(sha, "2026-12-06", "fix gate", ("orion/foo.py",))], spent_refs=spent,
+        )
+
+    async def empty(spent):
+        return []
+
+    deps.seed_readers = {
+        "absence": empty, "lost_bet": empty, "far_memory": empty,
+        "rehearse": empty, "body_change": bodies, "contradiction": empty,
+    }
+
+    async def fake_self_route(question):
+        f.self_routed = question
+        return "self_question:anatomy.reverie.body_change.x", "minted"
+
+    monkeypatch.setattr(clean_state, "route_to_self_question", fake_self_route)
+    q = asyncio.run(clean_state.run_reverie_once(deps))
+    assert q is not None and q.seed_kind == "body_change"
+    assert q.routed_to.startswith("self_question:") and f.routed == []  # focus route unused
+
+
 def test_a_refused_lane_writes_no_row_and_three_refusals_give_up_the_stretch(clean_state):
     f = Fake(ask_raises=clean_state.ReverieLlmUnavailable("gpu_pool_unavailable:shed:cabinet_hot"))
     for _ in range(5):
@@ -552,7 +725,9 @@ def test_the_narration_chain_is_retired():
 def test_settings_ship_on_with_the_spec_defaults(monkeypatch):
     for key in ("ORION_REVERIE_ENABLED", "ORION_REVERIE_INTERVAL_SEC", "ORION_REVERIE_QUIET_MIN_CALM_SEC",
                 "ORION_REVERIE_MAX_PER_DAY", "ORION_REVERIE_FOCUS_MAX_PER_DAY", "ORION_REVERIE_FAR_MEMORY_BAND",
-                "ORION_REVERIE_THREAD_LAPSE_DAYS"):
+                "ORION_REVERIE_THREAD_LAPSE_DAYS", "ORION_REVERIE_WAITING_BACKLOG_MAX",
+                "ORION_REVERIE_REHEARSE_ENABLED", "ORION_REVERIE_BODY_CHANGE_ENABLED",
+                "ORION_REVERIE_CONTRADICTION_ENABLED"):
         monkeypatch.delenv(key, raising=False)
     from app.settings import ThoughtSettings
 
@@ -560,6 +735,133 @@ def test_settings_ship_on_with_the_spec_defaults(monkeypatch):
     assert s.reverie_enabled is True and s.reverie_interval_sec == 60 and s.reverie_quiet_min_calm_sec == 600
     assert s.reverie_max_per_day == 8 and s.reverie_focus_max_per_day == 3
     assert s.reverie_far_memory_band_ranks == (5, 25) and s.reverie_thread_lapse_days == 14
+    assert s.reverie_waiting_backlog_max == 3
+    # body_change stays off until the thought container has git + sandbox bind.
+    assert s.reverie_rehearse_enabled and not s.reverie_body_change_enabled and s.reverie_contradiction_enabled
+    assert s.reverie_sandbox_repo == "/mnt/orion-fcc/repo"
+
+
+# --- Patch 2 seeds: rehearse, body_change, contradiction -------------------------------------------
+
+
+def test_rehearse_seed_from_promise_and_last_turn():
+    s = seeds()
+    out = s.rehearse_seeds(
+        [{"act_id": "act_1", "quote": "I'll dig the walkway miss before we talk"}],
+        {"correlation_id": "c9", "created_at": NOW, "prompt": "did the mail come?"},
+        spent_refs=set(),
+    )
+    assert len(out) == 1 and out[0].kind == "rehearse"
+    assert "promise:act_1" in out[0].refs and "chat_turn:c9" in out[0].refs
+    assert "before we talk" in out[0].material and "mail come" in out[0].material
+    # Spent refs drop the seed when nothing remains
+    spent = {"promise:act_1", "chat_turn:c9"}
+    assert s.rehearse_seeds([{"act_id": "act_1", "quote": "x"}], 
+                            {"correlation_id": "c9", "prompt": "y"}, spent_refs=spent) == []
+    # Last turn alone is enough (no promises)
+    alone = s.rehearse_seeds([], {"correlation_id": "c1", "prompt": "hi", "created_at": NOW}, spent_refs=set())
+    assert alone[0].refs == ["chat_turn:c1"]
+
+
+def test_body_change_seed_uses_sha_and_paths_only():
+    s = seeds()
+    commits = [
+        s.BodyCommit("abcdef1234567890", "2026-12-06", "fix quiet gate",
+                     ("orion/foo.py", "services/orion-thought/app/reverie.py", "README.md")),
+    ]
+    out = s.body_change_seeds(commits, spent_refs=set())
+    assert len(out) == 1 and out[0].kind == "body_change"
+    assert out[0].refs[0] == "commit:abcdef1234567890"
+    assert "path:orion/foo.py" in out[0].refs
+    assert "path:services/orion-thought/app/reverie.py" in out[0].refs
+    assert not any("body_atlas" in r for r in out[0].refs)
+    assert "README.md" not in out[0].material  # only orion/ and services/ paths kept
+    assert s.body_change_seeds(commits, spent_refs={"commit:abcdef1234567890"}) == []
+
+
+def test_parse_body_change_git_log_keeps_sha_apart_from_paths():
+    """Regression: %x00-before-paths mixed the next commit's SHA into the previous path list."""
+    s = seeds()
+    text = (
+        "COMMIT abcdef1234567890abcdef1234567890abcdef12\n"
+        "DATE 2026-12-06\n"
+        "SUBJ fix quiet gate\n"
+        "\n"
+        "orion/foo.py\n"
+        "services/orion-thought/app/reverie.py\n"
+        "README.md\n"
+        "COMMIT fedcba0987654321fedcba0987654321fedcba09\n"
+        "DATE 2026-12-05\n"
+        "SUBJ other\n"
+        "\n"
+        "orion/bar.py\n"
+    )
+    commits = s.parse_body_change_git_log(text)
+    assert [c.sha for c in commits] == [
+        "abcdef1234567890abcdef1234567890abcdef12",
+        "fedcba0987654321fedcba0987654321fedcba09",
+    ]
+    assert commits[0].paths == ("orion/foo.py", "services/orion-thought/app/reverie.py")
+    assert commits[1].paths == ("orion/bar.py",)
+
+
+def test_body_change_lookback_filters_by_author_date_not_committer_since():
+    """Sandbox reset rewrites committer dates; lookback must use author DATE from the log."""
+    s = seeds()
+    commits = [
+        s.BodyCommit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "2026-12-06", "new", ("orion/a.py",)),
+        s.BodyCommit("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "2026-11-01", "old", ("orion/b.py",)),
+    ]
+    kept = s.filter_body_commits_by_author_lookback(commits, days=3, today="2026-12-06")
+    assert [c.sha for c in kept] == ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+    assert s.filter_body_commits_by_author_lookback(commits, days=0, today="2026-12-06") == [
+        commits[0]
+    ]
+
+
+def test_contradiction_seed_needs_definition_and_track_record():
+    s = seeds()
+    definition = {"entry_id": "e1", "version": 12, "content": "I am a careful digger of my own misses."}
+    track = "My walkway journal runs failed 22 of 28 tries in 7 days."
+    out = s.contradiction_seeds(definition, track, spent_refs=set())
+    assert len(out) == 1 and out[0].kind == "contradiction"
+    assert out[0].refs == ["self_definition:e1"]
+    assert "careful digger" in out[0].material and "22 of 28" in out[0].material
+    assert s.contradiction_seeds(definition, "", spent_refs=set()) == []
+    assert s.contradiction_seeds(None, track, spent_refs=set()) == []
+    assert s.contradiction_seeds(definition, track, spent_refs={"self_definition:e1"}) == []
+    # Same words in both voices -> restatement, not a contradiction.
+    same = "I am careful and I keep my promises to Juniper every day."
+    assert s.contradiction_seeds(
+        {"entry_id": "e2", "version": 2, "content": same}, same, spent_refs=set()
+    ) == []
+    # Short cue wholly inside a long definition (Jaccard ~0.18) still counts as restatement.
+    long_def = " ".join(f"word{i}" for i in range(171))
+    short_cue = " ".join(f"word{i}" for i in range(30))
+    assert s.is_near_duplicate(long_def, short_cue)
+    assert s.contradiction_seeds(
+        {"entry_id": "e3", "version": 3, "content": long_def}, short_cue, spent_refs=set()
+    ) == []
+
+
+def test_self_question_id_and_routed_words_for_patch2():
+    from orion.reverie.questions import routed_words, SEED_WORDS
+    from orion.schemas.reverie import ReverieQuestionV1, SELF_QUESTION_SEED_KINDS, FOCUS_SEED_KINDS
+
+    from orion.schemas.reverie import REVERIE_SEED_KINDS
+
+    assert "rehearse" in SEED_WORDS and "body_change" in SEED_WORDS and "contradiction" in SEED_WORDS
+    assert routed_words({"routed_to": "self_question:anatomy.reverie.body_change.x"}) == "sent to self-inquiry"
+    assert "body_change" in SELF_QUESTION_SEED_KINDS and "rehearse" in FOCUS_SEED_KINDS
+    # Partition: every seed kind is in exactly one of the two route sets (FOCUS_SEED_KINDS is live).
+    assert FOCUS_SEED_KINDS.isdisjoint(SELF_QUESTION_SEED_KINDS)
+    assert FOCUS_SEED_KINDS | SELF_QUESTION_SEED_KINDS == frozenset(REVERIE_SEED_KINDS)
+    q = ReverieQuestionV1(
+        question_id="q1", thread_id="t", thread_key="body_change:abc", seed_kind="body_change",
+        question="Did this change what I attend to?", refs=["commit:abcdef1234567890"],
+    )
+    qid = rev().self_question_id_for(q)
+    assert qid.startswith("anatomy.reverie.body_change.") and len(qid) <= 120
 
 
 def test_far_memory_anchor_prefers_orions_own_memories():

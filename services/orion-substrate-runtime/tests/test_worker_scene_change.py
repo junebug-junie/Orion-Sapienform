@@ -35,7 +35,7 @@ WALKWAY = "node:substrate.perception_walkway"
 _SOURCE = ServiceRef(name="vision-retina", version="0.1.0", node="athena")
 
 
-def _worker(*, scorer: str = "rank_v2", saved=None, load_error: Exception | None = None):
+def _worker(*, saved=None, load_error: Exception | None = None):
     worker = BiometricsSubstrateWorker.__new__(BiometricsSubstrateWorker)
     worker._bus = MagicMock()
     worker._bus.codec = OrionCodec()
@@ -49,13 +49,10 @@ def _worker(*, scorer: str = "rank_v2", saved=None, load_error: Exception | None
     worker._settings.perception_walkway_stream_ids = "walkway"
     worker._settings.perception_log_only_stream_ids = "doorbell"
     worker._settings.perception_baseline_retention_days = 30.0
-    worker._settings.perception_scene_change_scorer = scorer
     worker._write_signal_node = MagicMock(return_value=True)
     worker._write_prediction_error_node = MagicMock()
-    worker._last_perception_prediction_error = None
     worker._last_perception_embedding_at = None
     worker._last_perception_stream_id = None
-    worker._last_perception_surprise_n = 0
     worker._last_perception_embedding_vector = None
     worker._process_started_at = datetime.now(timezone.utc) - timedelta(hours=1)
     return worker
@@ -198,32 +195,16 @@ def test_each_frame_feeds_stage1_of_its_own_node_and_never_the_doorbell(monkeypa
     assert all("doorbell" not in s.streams for s in scorers.values())
 
 
-def test_legacy_scorer_writes_the_old_score_as_scale_v1() -> None:
-    worker = _worker(scorer="legacy_z")
-    now = datetime.now(timezone.utc)
-    _fresh(worker, now)
-    worker._last_perception_surprise_n = 5
-    worker._last_perception_prediction_error = 0.42
-    worker._perception_prediction_error_tick()
-    w = _write(worker, ROOM)
-    assert w["value"] == 0.42 and w["signal_scale"] == "v1" and w["missing_reason"] is None
-    worker._store.load_scene_change_stage2.assert_not_called()
-
-
-def test_an_unknown_scorer_value_runs_rank_v2() -> None:
-    worker = _worker(scorer="rank_v3")
-    assert worker._scene_change_scorer_mode() == "rank_v2"
-
-
-def test_setting_ships_rank_v2_everywhere() -> None:
+def test_legacy_scorer_env_and_setting_are_gone() -> None:
     import os
 
     from app.settings import Settings
 
     os.environ.setdefault("POSTGRES_URI", "postgresql://unused/unused")
-    assert Settings().perception_scene_change_scorer == "rank_v2"
-    assert "\nSUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER=rank_v2\n" in (SUBSTRATE_ROOT / ".env_example").read_text()
-    assert "SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER=${SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER:-rank_v2}" in (
-        SUBSTRATE_ROOT / "docker-compose.yml"
-    ).read_text()
+    assert not hasattr(Settings(), "perception_scene_change_scorer")
+    example = (SUBSTRATE_ROOT / ".env_example").read_text()
+    compose = (SUBSTRATE_ROOT / "docker-compose.yml").read_text()
+    assert "SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER" not in example
+    assert "SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER" not in compose
+    assert "legacy_z" not in example
     assert STAGE2_MIN_VALUES == 48

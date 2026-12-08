@@ -25,7 +25,7 @@ was spoken: no durable artifact holds a spoken want (issue #4693). Median reply
 length is printed per window, so a shorter reply is not read as a cleaner one.
 
 Verdict per source (r2 q1/q2, r3 q3): flagged turns are compared with the SAME
-source's own before-deploy share with a one-sided two-proportion z-test. "moved"
+source's own before-deploy share with a one-sided exact Fisher test. "moved"
 needs p < ALPHA and a drop of at least MIN_SHIFT; a significant rise is
 "not_moved"; anything else is "inconclusive". Numbers are always printed. No
 flagged reply at all is "no_evidence"; fewer than MIN_FLAGGED is
@@ -99,7 +99,8 @@ select json_build_object(
   'self_report_tool_scope', case when jsonb_typeof(h.run_artifact->'self_report_tool_scope') = 'boolean'
                             then (h.run_artifact->>'self_report_tool_scope')::boolean end,
   'reflection_source', h.run_artifact->'reflection'->>'reflection_source',
-  'tool_rows', jsonb_array_length(coalesce(h.run_artifact->'source_fetches', '[]'::jsonb)),
+  'tool_rows', case when jsonb_typeof(h.run_artifact->'source_fetches') = 'array'
+                    then jsonb_array_length(h.run_artifact->'source_fetches') else 0 end,
   'verdict', h.run_artifact->'reflection'->>'alignment_verdict',
   'text', coalesce(h.run_artifact->>'final_text', '')
 )
@@ -210,29 +211,42 @@ def _share(opened: int, n: int) -> float | None:
     return round(opened / n, 3) if n else None
 
 
-def drop_test(before_hits: int, before_n: int, after_hits: int, after_n: int) -> dict[str, Any]:
-    """One-sided two-proportion z-test that the after share is LOWER than before.
+def _hypergeom_tail(k: int, total_hits: int, n_after: int, n_all: int, *, lower: bool) -> float:
+    """P(after hits <= k) (lower) or >= k, fixed margins: the exact one-sided Fisher test."""
+    denom = math.comb(n_all, n_after)
+    lo, hi = max(0, n_after - (n_all - total_hits)), min(total_hits, n_after)
+    ks = range(lo, k + 1) if lower else range(k, hi + 1)
+    return sum(math.comb(total_hits, i) * math.comb(n_all - total_hits, n_after - i) for i in ks) / denom
 
-    Returns the difference (after - before), z and the one-sided p for a drop,
-    and p_rise for the opposite direction. None values when either side is empty
-    or the pooled share is 0 or 1 (no variance: nothing to test)."""
+
+def drop_test(before_hits: int, before_n: int, after_hits: int, after_n: int) -> dict[str, Any]:
+    """One-sided exact Fisher test that the after share is LOWER than before (r3 q3).
+
+    Exact, not a z-test: at 20 turns a side the z-test is anti-conservative
+    (4/20 vs 0/20 gives z p=0.018, Fisher p=0.053). p_drop is P(after hits <=
+    observed), p_rise is P(after hits >= observed), both with fixed margins.
+    `diff` (after - before) is rounded for display; `diff_exact` is what the
+    verdict compares. None values when either side is empty or nobody (or
+    everybody) hit: with no variation there is nothing to test."""
     if not before_n or not after_n:
-        return {"diff": None, "z": None, "p_drop": None, "p_rise": None}
-    p1, p2 = before_hits / before_n, after_hits / after_n
-    pooled = (before_hits + after_hits) / (before_n + after_n)
-    se = math.sqrt(pooled * (1 - pooled) * (1 / before_n + 1 / after_n))
-    if se == 0:
-        return {"diff": round(p2 - p1, 3), "z": None, "p_drop": None, "p_rise": None}
-    z = (p2 - p1) / se
-    p_drop = 0.5 * math.erfc(-z / math.sqrt(2))  # P(Z <= z)
-    return {"diff": round(p2 - p1, 3), "z": round(z, 3), "p_drop": round(p_drop, 4), "p_rise": round(1 - p_drop, 4)}
+        return {"diff": None, "diff_exact": None, "p_drop": None, "p_rise": None}
+    diff = after_hits / after_n - before_hits / before_n
+    total_hits, n_all = before_hits + after_hits, before_n + after_n
+    if total_hits in (0, n_all):
+        return {"diff": round(diff, 3), "diff_exact": diff, "p_drop": None, "p_rise": None}
+    return {
+        "diff": round(diff, 3),
+        "diff_exact": diff,
+        "p_drop": round(_hypergeom_tail(after_hits, total_hits, after_n, n_all, lower=True), 4),
+        "p_rise": round(_hypergeom_tail(after_hits, total_hits, after_n, n_all, lower=False), 4),
+    }
 
 
 def shift_verdict(test: dict[str, Any], *, alpha: float = ALPHA, min_shift: float = MIN_SHIFT) -> str:
     """moved / not_moved / inconclusive from one drop_test result."""
     if test["p_drop"] is None:
         return "inconclusive"
-    if test["p_drop"] < alpha and -test["diff"] >= min_shift:
+    if test["p_drop"] < alpha and -test["diff_exact"] >= min_shift:
         return "moved"
     if test["p_rise"] < alpha:
         return "not_moved"

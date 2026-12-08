@@ -39,7 +39,6 @@ from orion.schemas.thought import (
     ThoughtEventV1,
 )
 from orion.thought.coalition import prompt_turn_refs
-from orion.thought.stance_quality import stance_flag_supplied
 from orion.thought.stance_react import (
     apply_stance_react_pipeline,
     build_stance_react_failure_thought,
@@ -659,8 +658,6 @@ async def run_stance_react(
             _log_stance_prepare_overlap(
                 request, prepare_task, mind_ms=mind_ms, exec_result=exec_result
             )
-    # Read before parsing: parse_stance_react_payload pops keys off a dict payload.
-    emergence_supplied = stance_flag_supplied(raw_payload)
     thought = parse_stance_react_payload(
         raw_payload,
         correlation_id=request.correlation_id,
@@ -673,7 +670,8 @@ async def run_stance_react(
         "stance_contract_flags corr=%s invites_emergence=%s supplied=%s needs_self_model_check=%s",
         request.correlation_id,
         enriched.stance_harness_slice.invites_emergence,
-        emergence_supplied,
+        # Same value the governor stamps into run_artifact (set in normalize).
+        enriched.stance_harness_slice.invites_emergence_supplied,
         enriched.stance_harness_slice.needs_self_model_check,
     )
     if enriched.day_citations is not None:

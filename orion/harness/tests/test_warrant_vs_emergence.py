@@ -96,6 +96,11 @@ def test_supplied_bit_rides_the_slice_into_the_run_artifact() -> None:
         slice_model = StanceHarnessSliceV1.model_validate(sl | {"conversation_frame": "x", "answer_strategy": "d"})
         req = SimpleNamespace(thought_event=make_thought(stance_harness_slice=slice_model))
         assert stance_contract_artifact_fields(req)["invites_emergence_supplied"] is want
+    # A slice from an orion-thought older than the field: unknown stays None, not False.
+    old = StanceHarnessSliceV1(task_mode="m", conversation_frame="x", answer_strategy="d")
+    assert old.invites_emergence_supplied is None
+    req = SimpleNamespace(thought_event=make_thought(stance_harness_slice=old))
+    assert stance_contract_artifact_fields(req)["invites_emergence_supplied"] is None
 
 
 # --- enforce ------------------------------------------------------------------
@@ -188,7 +193,7 @@ def test_run_artifact_marker_is_stamped_true_or_false() -> None:
         "invites_emergence": True,
         "needs_self_model_check": False,
         "motor_discipline": "emergence+relational",
-        "invites_emergence_supplied": False,
+        "invites_emergence_supplied": None,  # fixture slice never went through normalize: unknown
     }
     assert stance_contract_artifact_fields(plain)["invites_emergence"] is False
     assert stance_contract_artifact_fields(SimpleNamespace(thought_event=None)) == {}

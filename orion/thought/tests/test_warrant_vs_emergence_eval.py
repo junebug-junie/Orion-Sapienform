@@ -94,7 +94,11 @@ def test_judge_crash_rows_are_dropped_from_both_windows_and_counted() -> None:
 
 def test_every_boolean_cast_in_the_sql_is_type_guarded() -> None:
     """Orion r3 q7a: a non-boolean JSON value must read as null, not crash the query."""
-    assert _SQL.count("::boolean") == _SQL.count("jsonb_typeof(") == 3
+    assert _SQL.count("::boolean") == 3
+    # 3 boolean guards + 1 array guard on source_fetches (r3 review: a JSON null
+    # there made jsonb_array_length raise).
+    assert _SQL.count("jsonb_typeof(") == 4
+    assert "jsonb_typeof(h.run_artifact->'source_fetches') = 'array'" in _SQL
 
 
 def test_flag_not_supplied_is_counted() -> None:
@@ -150,6 +154,55 @@ def test_drop_test_needs_significance_and_a_minimum_shift() -> None:
     assert shift_verdict(drop_test(10, 20, 0, 20)) == "moved"
     assert shift_verdict(drop_test(2, 20, 1, 20)) == "inconclusive"
     assert drop_test(0, 0, 1, 2)["p_drop"] is None
+
+
+def test_small_samples_use_the_exact_test_not_the_z_test() -> None:
+    """Review of r3: 4/20 vs 0/20 gives z p=0.018 but Fisher p=0.053. Not moved."""
+    from orion.thought.evals.warrant_vs_emergence_eval import shift_verdict
+
+    four_of_twenty = drop_test(4, 20, 0, 20)
+    assert 0.05 < four_of_twenty["p_drop"] < 0.06
+    assert shift_verdict(four_of_twenty) == "inconclusive"
+    assert shift_verdict(drop_test(10, 20, 0, 20)) == "moved"
+    for case in ((200, 1000, 1, 20), (5, 20, 1, 20), (8, 30, 1, 20)):
+        assert drop_test(*case)["p_drop"] >= 0.05, case
+    nobody = drop_test(0, 20, 0, 20)
+    assert nobody["p_drop"] is None and shift_verdict(nobody) == "inconclusive"
+
+
+def test_min_shift_compares_the_unrounded_difference() -> None:
+    from orion.thought.evals.warrant_vs_emergence_eval import shift_verdict
+
+    near = {"diff": -0.1, "diff_exact": -0.0996, "p_drop": 0.001, "p_rise": 0.999}
+    assert shift_verdict(near) == "inconclusive"
+    assert shift_verdict(near | {"diff_exact": -0.1}) == "moved"
+
+
+def _veto_readout(*, report_opened: int, report_n: int, before=(10, 20), flagged=(0, 20)) -> dict:
+    rows = [_row(BEFORE, text="Ran 3 checks." if i < before[0] else "Plain.") for i in range(before[1])]
+    rows += [_row(AFTER, flag=True, discipline="emergence+relational",
+                  text="Ran 3 checks." if i < flagged[0] else "Plain.") for i in range(flagged[1])]
+    rows += [_row(AFTER, flag=False, discipline="self_report",
+                  text="Ran 3 checks." if i < report_opened else "Plain.") for i in range(report_n)]
+    return success_readout(summarize(classify(rows, DEPLOY)))["per_source"]["hub"]
+
+
+def test_self_report_veto_path() -> None:
+    """After-deploy self-report turns can veto "moved" once they have MIN_FLAGGED turns.
+
+    Intended: when self-report turns ALSO stopped opening on records (0 of 20),
+    the drop cannot be credited to the flag, so the verdict is inconclusive
+    (both groups at 0 leaves nothing to test: p_drop None)."""
+    hub = _veto_readout(report_opened=10, report_n=MIN_FLAGGED)
+    assert hub["verdict"] == "moved"
+    both_zero = _veto_readout(report_opened=0, report_n=MIN_FLAGGED)
+    assert both_zero["vs_after_self_report"]["p_drop"] is None
+    assert both_zero["verdict"] == "inconclusive"
+    worse_than_report = _veto_readout(report_opened=0, report_n=40, before=(18, 20), flagged=(6, 20))
+    assert worse_than_report["vs_before"]["p_drop"] < 0.05
+    assert worse_than_report["verdict"] == "not_moved"
+    too_few_reports = _veto_readout(report_opened=0, report_n=MIN_FLAGGED - 1)
+    assert too_few_reports["verdict"] == "moved"  # the veto needs MIN_FLAGGED report turns
 
 
 def test_readout_says_what_it_measures_and_reports_length() -> None:

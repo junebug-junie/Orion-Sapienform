@@ -48,7 +48,8 @@ class StanceHarnessSliceV1(BaseModel):
     # JSON carried the invites_emergence key, False when the flag above is only
     # the default. Lets a reader tell "the stance said no" from "the stance said
     # nothing" (Orion r3 on PR #4680, q5). Stamped into run_artifact.
-    invites_emergence_supplied: bool = False
+    # None: the producer predates this field (unknown), never read as "not supplied".
+    invites_emergence_supplied: bool | None = None
 
 
 def coerce_needs_self_model_check(value: object) -> bool:

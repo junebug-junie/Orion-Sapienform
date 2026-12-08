@@ -163,13 +163,29 @@ Code review ran in a subagent against commit 590ddbdcb7 (now deb4575af7 after re
 - q7b checked first (possible real bug): not a bug. On the hub path `align_evidence_refs_to_coalition` runs before both defer checks and fills empty evidence refs with the turn's own anchor (`hub:turn:<id>`), which is always in the coalition. So no hub turn reaches the "missing evidence refs" defer. Live: 2,208 of 2,208 `thought_decision` rows in 7 days were `proceed`. Regression test: `test_flagged_want_with_no_evidence_refs_still_proceeds_to_the_motor` runs the real pipeline on a flagged want turn with no refs, and with a made-up ref, with a stale broadcast; both proceed with only the anchor as evidence. No code change.
 - q1 fixed: turns whose judge crashed (`reflection.reflection_source = degraded_llm_failure_fallback`, note "reflect_llm_failed") are dropped from both windows and counted in `judge_failed_dropped`. Live dry run: 21 before, 19 after a 2026-12-07 cut.
 - q2 fixed: the note-prose count is gone. The readout says `negative_case: unproven`, because no structured field says why the judge failed a turn. Zero flagged turns is `no_evidence`; 1 to 19 is `too_few_flagged_turns`.
-- q3 fixed: one-sided two-proportion z-test against the source's own before share. `moved` needs p < 0.05 and a drop of at least 0.10; a significant rise is `not_moved`; else `inconclusive`. Empty replies fail only on a significant rise.
+- q3 fixed: one-sided exact Fisher test (via `math.comb`, no new dependency) against the source's own before share. `moved` needs p < 0.05 and a drop of at least 0.10; a significant rise is `not_moved`; else `inconclusive`. Empty replies fail only on a significant rise.
 - q4 fixed: the readout states it measures the opening-anchor share and anchors per 100 words only, and that a spoken want has no durable artifact (issue #4693). Median reply length is printed per window.
 - q5 fixed: `invites_emergence_supplied` rides the slice from orion-thought to the governor and is stamped into `run_artifact`; the governor log line gains `supplied=`. The eval counts `flag_not_supplied` per group.
 - q6 fixed: issue #4678 now uses `docker logs <container> 2>&1 | grep` with real container names, and says `chat_stance_brief_quality_guard` fires once per turn on the chat_general stance step only, which the unified Hub path does not run.
 - q7a fixed: every `::boolean` cast in the eval SQL is guarded by `jsonb_typeof(...) = 'boolean'`; a test pins the count.
 
+### Code review of round 3 (fixed)
+
+- Finding: the z-test was anti-conservative at 20 turns a side (4/20 vs 0/20: z p=0.018, Fisher p=0.053), so it could call "moved" wrongly.
+  - Fix: exact one-sided Fisher test. Evidence: `test_small_samples_use_the_exact_test_not_the_z_test` pins (4,20,0,20) inconclusive and (10,20,0,20) moved.
+- Finding: `bool(getattr(..., False))` turned "unknown" into "not supplied" in the runner and the governor.
+  - Fix: the slice field is `bool | None = None`; runner and governor pass None through; orion-thought's log line reads the same slice value. Evidence: runner test with an old-style slice gives None.
+- Finding: the self-report veto path had no test.
+  - Fix: `test_self_report_veto_path` pins moved / inconclusive (both groups at 0: nothing to test, intended) / not_moved / too few report turns.
+- Finding: `jsonb_array_length` raised on a JSON null `source_fetches`.
+  - Fix: guarded by `jsonb_typeof(...) = 'array'`; the guard-count test covers it.
+- Finding: the minimum-shift check compared a rounded difference.
+  - Fix: it compares `diff_exact`. Evidence: `test_min_shift_compares_the_unrounded_difference`.
+
 ## Restart required
+
+Deploy orion-thought, orion-hub and orion-harness-governor together: the supplied bit is set in orion-thought, carried by hub, and stamped by the governor. Any one of them older leaves `invites_emergence_supplied` null (unknown), never a false "not supplied".
+
 
 Do not run now (lane rule: no deploy). After merge, from the clean primary main checkout, per `docs/agent-contract/docker-deploy.md`, rebuild together so no service reads the flag as false (sql-writer: `run_artifact` is stored raw, so the new artifact keys need no sql-writer rebuild; it is still listed because its `thought_decision` write re-validates the stance model and an old build drops the flag there):
 

@@ -25,8 +25,8 @@ ARTURO_ROWS = [
                       "Mexican dump and brought to Utah.",
      "new_statement": "Juniper told me she adopted a 3-year-old dog named el Coco (formerly Arturo Sol), who was "
                       "rescued from a Mexican dump and brought to Utah."},
-    {"old_statement": "Juniper told me Amanda is adamant that Arturo goes to the crate.",
-     "new_statement": "Juniper told me Amanda is adamant that el Coco (formerly Arturo) goes to the crate."},
+    {"old_statement": "Juniper told me her wife is adamant that Arturo goes to the crate.",
+     "new_statement": "Juniper told me her wife is adamant that el Coco (formerly Arturo) goes to the crate."},
 ]
 ARTURO = aliases_from_rows(ARTURO_ROWS)
 # page:juniper v17 (stored 2026-12-06) and v16 (2026-12-04), cites removed.
@@ -98,7 +98,7 @@ def test_a_sentence_that_relates_both_names_and_quoted_words_are_left_alone():
 
 
 def test_a_turn_with_no_household_names_is_untouched():
-    reply = "Tell Amanda I said hi, and that the cabinet is cool tonight."
+    reply = "Tell Rowan I said hi, and that the cabinet is cool tonight."
     assert rewrite_living_former_names(reply, ARTURO) == (reply, [])
     assert rewrite_living_former_names(reply, []) == (reply, [])
 

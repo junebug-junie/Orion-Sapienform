@@ -32,8 +32,8 @@ from orion.memory.episode.name_aliases import (  # noqa: E402
 FIXTURE_ALIASES = [
     {"old_statement": "Juniper told me she adopted a 3-year-old dog named Arturo Sol, who was rescued.",
      "new_statement": "Juniper told me she adopted a 3-year-old dog named el Coco (formerly Arturo Sol), who was rescued."},
-    {"old_statement": "Juniper told me Amanda is adamant that Arturo goes to the crate.",
-     "new_statement": "Juniper told me Amanda is adamant that el Coco (formerly Arturo) goes to the crate."},
+    {"old_statement": "Juniper told me her wife is adamant that Arturo goes to the crate.",
+     "new_statement": "Juniper told me her wife is adamant that el Coco (formerly Arturo) goes to the crate."},
 ]
 # (prompt, reply, expected rewrite count). Shapes of the 2026-12-03 slips plus the cases that must stay.
 FIXTURE_REPLIES = [

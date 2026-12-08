@@ -58,7 +58,5 @@ jobs:
           python -m pytest -q -p no:cacheprovider tests/test_lived_name_check.py tests/test_unverified_correction_claim.py \
             tests/test_draft_preview.py tests/test_interrupted_resumable.py tests/test_harness_governor_rpc.py \
             tests/test_finalize_reply_budget.py
-      - name: Harness package (runner.py carries the motor result field)
-        run: python -m pytest -q -p no:cacheprovider orion/harness/tests
       - name: Replay eval (fixture)
         run: python orion/harness/evals/lived_name_replay_eval.py

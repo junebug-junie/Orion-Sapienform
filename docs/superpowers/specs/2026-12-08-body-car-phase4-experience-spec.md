@@ -72,27 +72,36 @@ Volume check from the live runtime: change events are a few per minute while dri
 
 ### 4.2 Durable ack and outbox
 
-1. sql-writer subscribes to both body channels. Route kinds `physical_body.outcome.v1` → `EmbodiedAction` (upsert by action_id; timeline append is idempotent on (status, observed_at)) and `physical_body.state.v1` with `change_kind` set → `EmbodiedBodyEvent` (insert on conflict do nothing).
-2. After commit, sql-writer publishes `PhysicalBodyStoredV1 {event_ids, stored_at}` on new channel `orion:physical_body:stored` (town sim precedent).
-3. The runtime subscribes to `:stored`. A non-droppable outbox row moves `published → durable` only on that ack. A row published but not acked within 60 s is republished (same event_id; inserts are idempotent).
-4. An unparseable or unknown-kind payload is dead-lettered with a stored ack carrying `rejected: <reason>`, so the Pi stops retrying and the reject is visible (parent §16, "never a silent row").
+The Postgres commit is the real durability. The Pi's ack state only decides when to stop republishing and when a row may be pruned. It is also the source of the `durable_lag` number. Correctness never depends on the Pi seeing an ack, because every insert is idempotent.
 
-This also closes issue #4695's twin: `app.cli status` shows `durable_lag` (oldest unacked row age). Empty bus URL → lag grows → visible.
+1. sql-writer subscribes to both body channels. Route kinds:
+   - `physical_body.outcome.v1` → `EmbodiedAction`. Upsert by action_id. A timeline entry is appended once per (status, observed_at), so a replay adds nothing.
+   - `physical_body.state.v1` with `change_kind` set → `EmbodiedBodyEvent`. Insert on conflict do nothing.
+2. After commit, sql-writer publishes `PhysicalBodyStoredV1 {event_ids, stored_at}` on new channel `orion:physical_body:stored` (town sim precedent). **It also acks on conflict.** A republished row that already exists gets a fresh ack. So the Pi can always learn a row was stored by sending it again.
+3. The outbox gets a new column `acked_at`. Today `sent_at` means "Redis PUBLISH returned" (`services/orion-body-runtime/app/store.py:129`), and `prune` deletes by `sent_at` age (`store.py:137-140`). After this change:
+   - A non-droppable row is **done** only when `acked_at` is set. `prune` deletes by `acked_at` age (24 h). A row without an ack is never pruned by age, so it cannot vanish before its ack lands.
+   - A row with `sent_at` set and no `acked_at` is republished with backoff: 60 s, then doubling, capped at 1 h. It does not republish forever at a fast rate. `sent_at` is updated on each send, and `attempts` counts them.
+   - **Reconciliation after a gap:** when the runtime regains Redis (bus reconnect) it republishes every unacked row once, at once. sql-writer re-acks the ones it already has (step 2). A missed ack therefore heals in one round trip, not 60 s per row.
+   - Unacked rows count against the existing outbox bound (`OUTBOX_MAX_UNSENT`, overflow order: heartbeats, then states, outcomes last). The outbox cannot grow without limit.
+4. An unparseable or unknown-kind payload is dead-lettered with a stored ack carrying `rejected: <reason>`, so the Pi stops retrying and the reject is visible (parent §16, "never a silent row").
+5. `app.cli status` shows `durable_lag`: the age of the oldest unacked row. With an empty bus URL the lag grows, which makes issue #4695's "unconfigured" visible.
 
 ### 4.3 Temporal Self: two kinds, one organ
 
 New `TemporalSourceKind` values, owned by `physical_body`:
 
-- **`embodied_action`** — one item per terminal action row. Label: "drove 0.2 s at 40/40 (attended by hermes) — applied, motion not observed". The label states the witness state; it never says "moved" when `motion_observed` is NULL.
-- **`embodied_body_event`** — kinds `link_lost`, `session_opened` with a fault, `control_changed` to RC or E_STOP, `fault`. `link_restored` and a clean `session_opened` go to the day record only (not the now) to keep the now from filling with plug/unplug noise.
+- **`embodied_action`** — one item per *consequential* terminal action row. **A completed drive with no witness (`motion_observed` NULL) gets no temporal_self_event.** It is the Uno echoing a command, not something that happened to Orion. Its row stays in `embodied_action`, readable by `dig body` and SQL. Consequential means one of these: failed, timeout, stopped_by_safety, interrupted_manual_takeover, a gate refusal that blocked an Orion-source action, or any drive with `motion_observed` set (true or false; false is a stuck-wheel surprise). So Orion feels a fault, a takeover or a witnessed move, and does not feel each attended 0.2 s nudge. Label: "drove 0.2 s at 40/40 (attended by hermes) — applied, motion not observed". The label states the witness state; it never says "moved" when `motion_observed` is NULL.
+- **`embodied_body_event`** — kinds `link_lost`, `session_opened` with a fault, `control_changed` to RC or E_STOP, `fault`. `link_restored` and a clean `session_opened` get no temporal_self_event. They stay as `embodied_body_event` rows, readable by SQL and `dig body`. (The first draft said "day record only". Temporal Self has no day-only path: every temporal_self_event can enter the now.)
 
 Registrations (parent §15.1 locked list, trimmed to these two kinds):
 - `embodied_action` → `CONTEXT_KINDS`.
 - `embodied_body_event` → `CONTEXT_KINDS` and `_DAY_CONTEXT_KINDS`.
 
-Salience (`MAGNITUDE_RULES`, new rules, never reusing unrelated ones):
-- `embodied_action: action_outcome_weight`: terminal failure / safety stop / takeover = high; completed with no witness = low; completed with witness = medium.
-- `embodied_body_event: body_event_severity`: fault, E_STOP, RC takeover = high; link_lost = medium.
+Salience. In `orion/temporal_self/now.py` (header lines 6-12; `salience_of` at :226), salience is a row's place in its own kind's 30-day magnitude history. It is `None` under 20 past events. It orders rows only *inside* one kind. It is not a weight against other organs. So a salience rule cannot keep a row out of the now. The filter above does that. The magnitude rules only rank body rows against each other:
+- `embodied_action: action_outcome_magnitude`: safety stop or takeover 3, failure or timeout 2, witnessed motion 1.
+- `embodied_body_event: body_event_magnitude`: fault or E_STOP 3, RC takeover 2, link_lost 1.
+
+Both are new entries in `MAGNITUDE_RULES`. At the real event rate, both kinds will sit under 20 past events for weeks, so salience reads `None` and rows order newest first. That is expected, not a bug.
 
 Organ entry change (`config/integration/organs.yaml`):
 - `temporal_sources: [embodied_action, embodied_body_event]`, `exempt_emit` removed.
@@ -101,7 +110,14 @@ Organ entry change (`config/integration/organs.yaml`):
 
 **Deploy order (parent §16, locked):** readers first. One PR, two deploy steps: (1) Athena readers + migration + sql-writer + durable-runs adapters; (2) only then the runtime change that emits `change_kind` and waits for acks. Until step 2, sql-writer stores outcomes (they already flow) but no state change events.
 
-**Now-mix gate (parent §16, locked bar):** offline replay of ≥7 days (or ≥1000) stored now-build frames with `physical_body` candidates injected at the observed rate. Fail if hub/chat or curiosity organs lose >15 % relative seated share, or `dropped_by_organ_cap` rises >10 per 100 frames. Realistic rate is tiny (a few attended drives a day), so this is expected to pass; the gate exists so a future autonomy rate cannot silently crowd the now.
+**Now-mix gate (parent §16, locked bar):** offline replay of ≥7 days (or ≥1000) stored now-build frames with `physical_body` candidates injected at the observed rate. Fail if hub/chat or curiosity organs lose >15 % relative seated share, or `dropped_by_organ_cap` rises >10 per 100 frames. Realistic rate is tiny (a few attended drives a day, and only consequential ones emit), so this is expected to pass. The gate exists so a future autonomy rate cannot silently crowd the now.
+
+Replay inputs: no table stores built nows (checked 2026-12-08: `python3 scripts/orion_sql_read.py "SELECT table_name FROM information_schema.tables WHERE table_name ILIKE '%now%' AND table_schema='public'"` returns only `self_knowledge_items`). So the replay rebuilds nows from `temporal_self_event` at hourly instants over the last 7 days, with `build_now`, before and after adding the injected body rows.
+
+**After go-live (not only offline):**
+- Crowding is bounded by construction. `build_now` gives at most 2 of 12 items to one organ, and seats every organ once before any gets a second (`orion/temporal_self/now.py:479`, `max_per_organ`). `physical_body` can take at most 2 seats, whatever its rate.
+- The same replay script runs on live rows 7 days after step 2 goes live. If it fails the same bar, the two kinds are removed from `organs.yaml` (rows stay), which is the rollback below. This is acceptance check 8.
+- `GET /temporal-self/now` already returns `dropped_by_organ_cap` and `dropped_by_total_cap` per build. A permanent monitor on them is not part of this PR; the 7-day live rerun is the check.
 
 ### 4.4 Grammar: verb, signal, witness
 
@@ -118,6 +134,11 @@ SHADOW rule: `act:traverse` posterior writes stay off (flag `ORION_BODY_TRAVERSE
 Workspace binding: `orion-body-runtime → world:body` added to `ACT_ANSWERS_WORKSPACE_REFS` (parent §11.2 locked; the exact id is open decision #9, provisional `world:body`).
 
 Producer catalog: `orion-body-runtime` branch in `_provenance` and `producer_services` under `orion:grammar:event`.
+
+**What ships in Phase 4, and how it is tested.** The verb `traverse`, the signals `motor_applied` and `motion_witnessed`, the provenance branch, the catalog entry and the workspace map entry all ship in the Phase 4 PR. Live they stay dark until Phase 6, because only Orion-source actions open acts and none exist yet. The grading path is tested end to end now, not left to Phase 6:
+- Test A: build and open a `traverse` act (actor `orion-body-runtime`, key = action_id) through `act_opened_event` → `open_act`. Write an `embodied_action` row. Run `resolve_due_acts`. Assert the act closes with `motor_applied` = 1 for completed with matching applied values, 0 for a gate refusal, and `not_graded` for stopped_by_safety, takeover and "no row by the horizon".
+- Test B: with `ORION_BODY_TRAVERSE_POSTERIOR=0`, the `act:traverse` row in `substrate_action_effect_posterior` is untouched. With it at 1, the cell updates for graded closes only, never for `not_graded`.
+- Test C: the producer catalog test finds the `orion-body-runtime` provenance call.
 
 ### 4.5 Family
 
@@ -170,9 +191,12 @@ Producer catalog: `orion-body-runtime` branch in `_provenance` and `producer_ser
 1. Unit: sql-writer stores an outcome stream idempotently (replay the same 3 messages twice → one row, 3 timeline entries); state with `change_kind` → one event row; heartbeat → no row; unknown kind → dead-letter + rejected ack.
 2. Unit: runtime marks a row durable only on ack; republishes after 60 s without ack; never blocks the control loop (sim test with the ack channel silent).
 3. Unit: adapters produce one `temporal_self_event` per terminal action and per now-worthy body event; label says "motion not observed" when `motion_observed` is NULL.
-4. Unit: resolver grades `motor_applied` 1/0/not_graded per §4.4; `act:traverse` posterior untouched while SHADOW flag is 0.
+4. Unit: tests A-C in §4.4 (open → resolve → close a simulated traverse act; SHADOW on/off posterior behavior; catalog).
+4b. Unit: a completed unwitnessed drive and a clean session_opened produce no temporal_self_event; their SQL rows exist.
+4c. Unit: outbox — no ack → backoff republish (60 s, doubling, 1 h cap), never pruned; ack on conflict marks done; reconnect republishes all unacked rows once.
 5. Gates: `check_integration_seam` passes with `exempt_emit` removed; producer catalog test; migration auto-apply check; definition drift.
 6. Now-mix replay passes the locked bar, numbers recorded in the PR.
+8. Live, 7 days after step 2: the now-mix replay on live rows passes the same bar (§4.3).
 7. Live (attended): one nudge and one RC takeover produce rows in both tables, a `:stored` ack in the Hermes log, durable outbox rows, and `embodied_*` items visible in `GET /temporal-self/now` under `physical_body`. Plus a USB unplug → `link_lost` row and a day-record entry.
 
 ## Recommended next patch

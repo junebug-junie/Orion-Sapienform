@@ -50,17 +50,19 @@ Frames ride the existing vision path (`orion:vision:frames`), so they belong to 
 
 1. When the runtime sends a motor command, it publishes a `drive_window` hint (action_id, start, ttl) on `orion:physical_body:state` (part of the change event it already emits for HUB_MANUAL).
 2. Retina on Hermes sees the hint locally (it subscribes to the body state channel) and captures one frame just before the window and one 300 ms after the TTL ends, both tagged with the action_id.
-3. A small pure function computes the witness from the pair. It runs on Hermes, so it needs no GPU and no round-trip:
-   - global mean absolute pixel difference on downscaled grayscale (160×120), and
-   - the fraction of 8×8 blocks whose difference exceeds a noise floor taken from consecutive idle frames.
-   A drive "moved" when the block fraction is above a threshold learned from labeled pairs (below).
+3. A small pure function computes the witness from the pair. It runs on Hermes, so it needs no GPU and no round-trip. It uses **phase correlation** (numpy FFT, no new dependency) on downscaled grayscale (160×120):
+   - Take each frame's 2D FFT, multiply one by the other's conjugate, divide by the magnitude (keep only phase), and inverse-transform. The result has one sharp peak at the image shift between the frames.
+   - Ego-motion moves the whole scene, so the peak sits at a non-zero shift (dx, dy), and the peak is strong.
+   - A lamp switching on or off, or a door opening onto light, changes brightness (gain and offset), not where edges are. Dividing by the magnitude removes gain, and the DC term carries the offset, so the peak stays at shift (0, 0).
+   - A person walking past changes one region. The peak stays at (0, 0), with the moving region left as residual.
+   - "Moved" = peak shift ≥ 2 px at 160×120 and peak strength above a threshold learned from the labeled pairs below. Turning in place shows as a horizontal shift. Driving straight shows as a weak peak (the scene zooms); the labeled set decides whether zoom pairs need a second test (log-polar phase correlation). That stays open until the data shows it.
 4. The runtime attaches `motion_observed: true|false|null` plus both frame sha256 to the terminal outcome. null = no pair (camera down, frame missing).
 
 **Metric gate (recorded here before wiring):**
 - *Provenance:* pixels from the C920 via Retina, computed by the witness function on the pair; not from the motor path.
 - *Independence:* different sensor and different code path from `motor_applied` (Uno ack). They share only the timing hint. A stuck wheel with the Uno happily acking would read applied=1, witnessed=0. That disagreement is exactly the signal we want.
-- *Theory anchor:* ego-motion produces a global image change (optic flow covers the whole field), while a moving person or a light change is local or uniform. Block fraction separates "whole scene shifted" from "one region changed".
-- *Live sanity (blocking):* before `motion_observed` is wired, collect ≥20 labeled pairs (Juniper attended: wheels up = no motion, wheels down = motion, plus a person walking past with wheels up as a confounder). Ship only if the threshold separates them with no false "moved" on wheels-up pairs. Also check the rest state: consecutive idle pairs must read near zero, not a floor.
+- *Theory anchor:* phase correlation (Kuglin & Hines, 1975) recovers a global translation between two images and is invariant to global brightness gain, because it keeps only the phase of the cross-power spectrum. Ego-motion is a global translation (or zoom) of the scene; lighting changes are gain/offset; a passer-by is a local change. Of these, only ego-motion moves the peak off (0, 0). (Review round 1 on PR #4737 caught that the first design, block-difference fraction, could not tell a lamp from motion.)
+- *Live sanity (blocking):* before `motion_observed` is wired, collect ≥30 labeled pairs, Juniper attended: wheels down (motion: straight and turning), wheels up (no motion), and confounders with wheels up: a person walking past (≥5), a lamp switched on or off (≥5), and a door or curtain opened onto daylight (≥3). Ship only if the threshold separates them with no false "moved" on wheels-up pairs. Also check the rest state: consecutive idle pairs must read near zero, not a floor.
 - *Existing mechanism:* the vision stack has scene/identity analysis on the Vision Host but no cheap frame-pair change detector on an edge device; search again at build time before writing one.
 - *Reversible:* a nullable field and a pure function; dropping it puts every drive back to NULL.
 
@@ -101,7 +103,7 @@ Caveat: with the wheels off the ground (all attended tests so far), the camera d
 
 ## Acceptance checks
 
-1. Unit: witness function on fixture pairs (identical, shifted whole frame, local person-sized change, brightness step) gives not-moved / moved / not-moved / not-moved.
+1. Unit: witness function on fixture pairs gives these results. Identical: not moved. Whole frame shifted 4 px: moved. Local person-sized change: not moved. Global brightness ×1.6 + 20: not moved. Half-frame brightness step (light through a door): not moved.
 2. Unit: camera leaf ages from frame pointers (observed → stale → unreachable), never from config.
 3. Unit: `body.inspect` returns the Hub projection fields unchanged, `hub_unreachable` on Hub failure, deterministic summary.
 4. Live on Hermes: Retina `orion-body` frames visible in the Hub dropdown; Pi CPU and upload numbers recorded.

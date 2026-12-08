@@ -30,6 +30,6 @@ def test_dig_kit_false_leaves_it_out() -> None:
 
 def test_every_named_dig_command_exists_in_dig_help() -> None:
     named = set(re.findall(r"orion\.dig ([a-z][a-z-]*)", "\n".join(DIG_RECENT_WORK_LINES)))
-    assert named == {"field-notes", "history", "help"}
+    assert named == {"field-notes", "history", "help", "library"}
     for cmd in named - {"help"}:
         assert re.search(rf"^  {re.escape(cmd)} ", HELP, re.M), cmd

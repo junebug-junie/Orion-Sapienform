@@ -497,6 +497,7 @@ DIG_RECENT_WORK_LINES: tuple[str, ...] = (
     "  Your dig kit, read-only (always `python -P`, so the deployed code answers):",
     "    python -P -m orion.dig field-notes 7   -- what changed in you this week: your notes on each merged PR",
     "    python -P -m orion.dig history 7       -- every PR merged this week, and the commits",
+    "    python -P -m orion.dig library         -- every document Juniper put on the shelf; a hit is not a memory",
     DIG_HELP_FIRST,
 )
 

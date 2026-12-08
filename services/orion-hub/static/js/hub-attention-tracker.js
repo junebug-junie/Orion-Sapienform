@@ -39,6 +39,8 @@
   const BEAT_SECOND_MS = 30 * 1000;
   const INPUT_EVENTS = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'scroll', 'touchstart'];
   const HEARTBEAT_PATH = '/api/hub-attention/heartbeat';
+  const BROWSE_PATH = '/api/hub-presence/browse';
+  const BROWSE_INTERVAL_MS = 45 * 1000;
 
   function msUntilNextBeat(nowMs) {
     const intoMinute = nowMs % 60000;
@@ -192,6 +194,27 @@
       if (!tracker.state.stopped) win.setTimeout(loop, msUntilNextBeat(Date.now()));
     };
     win.setTimeout(loop, msUntilNextBeat(Date.now()));
+    const browseLoop = () => {
+      try {
+        if (
+          doc.visibilityState === 'visible'
+          && tracker.isAttended()
+        ) {
+          const base = resolveApiBase(win);
+          const path = String((win.location && win.location.pathname) || '/')
+            + String((win.location && win.location.hash) || '');
+          win.fetch(`${base}${BROWSE_PATH}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path }),
+            keepalive: true,
+            credentials: 'same-origin',
+          }).catch(() => {});
+        }
+      } catch (_) { /* ignore */ }
+      win.setTimeout(browseLoop, BROWSE_INTERVAL_MS);
+    };
+    win.setTimeout(browseLoop, BROWSE_INTERVAL_MS);
     win.__hubAttentionTracker = tracker;
     return tracker;
   }

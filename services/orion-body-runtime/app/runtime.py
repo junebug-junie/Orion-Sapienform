@@ -29,9 +29,11 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from app import senses
 from app.body_state import ActiveCommand, BodyTracker, _ts, change_events, signature, with_change
 from app.bus import OUTCOME_CHANNEL, STATE_CHANNEL, AckListener, BusPublisher, envelope_json
 from app.motion_gate import Admission, GateView, MotionRequest, admit
+from app.retina_link import RetinaLink, interpret_witness
 from app.serial_protocol import (
     BootBanner, HelloReply, MotorAck, MotorNak, Telemetry, format_hello, format_motor_v2,
     format_stop, parse_line,
@@ -50,6 +52,11 @@ SETTLE_AFTER_TTL_S = 0.4
 REOPEN_BACKOFF_S = 2.0
 NETWORK_UP_WINDOW_S = 15.0
 CLIENT_IDLE_S = 5.0
+AUDIO_PROBE_EVERY_S = 5.0
+WITNESS_JOIN_S = 4.0     # shutdown waits this long for witness threads to enqueue their outcome
+
+# (witness_reason, motion_observed, witness dict) attached to a terminal outcome.
+Witness = tuple[str, Optional[bool], dict]
 
 
 def log(msg: str) -> None:
@@ -69,6 +76,7 @@ class Pending:
     ack_mono: Optional[float] = None
     applied: Optional[tuple[int, int]] = None
     applied_wall: Optional[float] = None  # Pi wall clock when telemetry first showed it applied
+    sent_wall: Optional[float] = None     # Pi wall clock when the motor line was written
 
 
 class Runtime:
@@ -77,6 +85,7 @@ class Runtime:
         wall: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic,
         node: Optional[str] = None, require_durable_ack: bool = True,
         ack_listener: Optional[AckListener] = None,
+        retina: Optional[RetinaLink] = None, proc_asound_root: Optional[str] = None,
     ) -> None:
         self.t = transport
         self.store = store
@@ -106,6 +115,13 @@ class Runtime:
         self._reconcile_due = False
         self.acks_received = 0
         self.rejects_received = 0
+        # Phase 3 senses. retina None = camera not wired (no camera leaf, no witness
+        # fields); proc_asound_root None = no audio leaf.
+        self.retina = retina
+        self.proc_asound_root = proc_asound_root
+        self._audio_next = -1e9
+        self._witness_threads: set[threading.Thread] = set()
+        self._witness_lock = threading.Lock()
 
     # ------------------------------------------------------------------ link
     def _ensure_link(self) -> None:
@@ -228,7 +244,8 @@ class Runtime:
                 # A duplicate must not publish under the original action_id:
                 # it would shadow that action's own outcome for readers.
                 self.store.record_action(req.action_id, req.source, "rejected")
-                self._emit_outcome(req, None, "rejected", f"gate:{adm.reason}")
+                self._emit_outcome(req, None, "rejected", f"gate:{adm.reason}",
+                                   witness=self._no_call_witness("gate_refused"))
             if on_done:
                 on_done({"status": "rejected", "reason": f"gate:{adm.reason}", "action_id": req.action_id})
             return adm
@@ -238,7 +255,7 @@ class Runtime:
         cmd_id = uuid.uuid4().hex[:12]
         self.store.record_action(req.action_id, req.source, "in_flight")
         self.pending = Pending(req=req, seq=seq, cmd_id=cmd_id, session=session, sent_mono=self.mono(),
-                               ttl_s=req.ttl_ms / 1000.0, on_done=on_done)
+                               ttl_s=req.ttl_ms / 1000.0, on_done=on_done, sent_wall=self.wall())
         self.tracker.active = ActiveCommand(req.source, req.action_id, req.who, req.correlation_id)
         log(f"motion send action_id={req.action_id} seq={seq} cmd={cmd_id} l={req.left} r={req.right} ttl={req.ttl_ms}")
         self._send(format_motor_v2(session, seq, cmd_id, req.left, req.right, req.ttl_ms))
@@ -268,7 +285,7 @@ class Runtime:
         if self.tracker.link_open:
             self._send(format_stop())
         self.store.record_action(pd.req.action_id, pd.req.source, status)
-        self._outcome(pd, status, reason)
+        self._terminal_outcome(pd, status, reason)
         log(f"motion {status} action_id={pd.req.action_id} reason={reason}")
         if pd.on_done:
             pd.on_done({"status": status, "reason": reason, "action_id": pd.req.action_id,
@@ -278,7 +295,87 @@ class Runtime:
     def _outcome(self, pd: Pending, status: str, reason: str) -> None:
         self._emit_outcome(pd.req, pd, status, reason)
 
-    def _emit_outcome(self, req: MotionRequest, pd: Optional[Pending], status: str, reason: str) -> None:
+    # --------------------------------------------------------------- witness
+    def _no_call_witness(self, reason: str) -> Optional[Witness]:
+        return None if self.retina is None else (reason, None, {})
+
+    def _terminal_outcome(self, pd: Pending, status: str, reason: str) -> None:
+        """Emit the terminal outcome, with the camera witness when the camera is wired.
+
+        The witness call (local HTTP to Retina, up to 2 s) runs on a worker thread,
+        never on the control loop. The outcome is enqueued in that thread's finally,
+        so it is emitted even when Retina is down or the thread crashes."""
+        if self.retina is None:
+            self._outcome(pd, status, reason)
+            return
+        if status == "rejected":
+            # The Uno refused it (or it never reached the Uno): nothing to witness.
+            self._emit_outcome(pd.req, pd, status, reason, witness=("gate_refused", None, {}))
+            return
+        if not self.retina.policy_enabled():
+            self._emit_outcome(pd.req, pd, status, reason, witness=("policy_off", None, {}))
+            return
+        ended = self.wall()
+        # applied_at is when telemetry showed the command applied; without it, the send
+        # time (motion cannot start before the line is written).
+        anchor = pd.applied_wall if pd.applied_wall is not None else (pd.sent_wall or ended)
+        th = threading.Thread(target=self._witness_then_emit, name=f"witness-{pd.req.action_id}",
+                              args=(pd, status, reason, anchor, ended,
+                                    "applied_at" if pd.applied_wall is not None else "sent_at"),
+                              daemon=True)
+        with self._witness_lock:
+            self._witness_threads.add(th)
+        th.start()
+
+    def _witness_then_emit(self, pd: Pending, status: str, reason: str, anchor: float, ended: float,
+                           anchor_kind: str) -> None:
+        witness: Witness = ("device_down", None, {"error": "witness thread did not finish"})
+        try:
+            answer = self.retina.witness(pd.req.action_id, anchor, ended)
+            wr, mo, detail = interpret_witness(answer)
+            detail = dict(detail, anchor=anchor_kind, anchor_at=anchor, ended_at=ended)
+            witness = (wr, mo, detail)
+        except Exception as exc:  # noqa: BLE001 - a witness failure must not lose the outcome
+            witness = ("device_down", None, {"error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            try:
+                # observed_at stays the drive's end, not the time the witness answered.
+                self._emit_outcome(pd.req, pd, status, reason, witness=witness, observed_wall=ended)
+            except Exception as exc:  # noqa: BLE001
+                log(f"witness outcome rejected ({exc!r}); emitting without the witness")
+                self._emit_outcome(pd.req, pd, status, reason, observed_wall=ended,
+                                   witness=("device_down", None, {"error": f"witness invalid: {exc}"}))
+            log(f"motion witness action_id={pd.req.action_id} reason={witness[0]} motion_observed={witness[1]}")
+            with self._witness_lock:
+                self._witness_threads.discard(threading.current_thread())
+
+    def wait_witnesses(self, timeout: float = WITNESS_JOIN_S) -> bool:
+        """Join witness threads (tests, shutdown). True when none is left."""
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._witness_lock:
+                threads = list(self._witness_threads)
+            if not threads:
+                return True
+            for th in threads:
+                th.join(timeout=max(0.0, deadline - time.monotonic()))
+            if time.monotonic() >= deadline:
+                with self._witness_lock:
+                    return not self._witness_threads
+
+    def _refresh_senses(self) -> None:
+        """Camera leaf from the cached Retina health (never blocks); audio leaf from
+        /proc/asound at most every AUDIO_PROBE_EVERY_S."""
+        tr = self.tracker
+        now = _ts(self.wall())
+        if self.retina is not None:
+            tr.camera = senses.camera_leaf(self.retina.health(), self.retina.policy_enabled(), now=now)
+        if self.proc_asound_root is not None and self.mono() >= self._audio_next:
+            self._audio_next = self.mono() + AUDIO_PROBE_EVERY_S
+            tr.audio = senses.audio_leaf(self.proc_asound_root, now=now)
+
+    def _emit_outcome(self, req: MotionRequest, pd: Optional[Pending], status: str, reason: str,
+                      witness: Optional[Witness] = None, observed_wall: Optional[float] = None) -> None:
         applied = pd.applied if pd else None
         if status in ("applied", "completed") and applied is None:
             status = "unknown"
@@ -289,14 +386,16 @@ class Runtime:
             action_id=req.action_id, command_id=pd.cmd_id if pd else None,
             correlation_id=req.correlation_id, status=status, reason=reason,
             applied_left=applied[0] if applied else None, applied_right=applied[1] if applied else None,
-            observed_at=_ts(self.wall()),
+            observed_at=_ts(self.wall() if observed_wall is None else observed_wall),
             evidence_refs=ev,
             # Phase 4 typed copies of the evidence_refs strings. who is self-declared (issue #4511).
-            # motion_observed / witness stay unset: the Uno ack is not motion.
+            # motion_observed comes only from the camera witness: the Uno ack is not motion.
             source=req.source, who=req.who,
             requested_left=req.left, requested_right=req.right, requested_ttl_ms=req.ttl_ms,
             uno_session=pd.session if pd else None, seq=pd.seq if pd else None,
             applied_at=_ts(pd.applied_wall) if pd and pd.applied_wall is not None and applied else None,
+            **({} if witness is None else
+               {"witness_reason": witness[0], "motion_observed": witness[1], "witness": witness[2]}),
         )
         event_id = f"pbo-{req.action_id}-{status}"
         self.store.enqueue(event_id, OUTCOME_CHANNEL,
@@ -318,6 +417,7 @@ class Runtime:
         tr.outbox_unsent = self.store.unsent_count()
         tr.outbox_dropped = self.store.dropped_total()
         tr.durable_lag_s = self.durable_lag_s()
+        self._refresh_senses()
         snap = tr.snapshot(self.wall(), now)
         prev, self._prev_snap = self._prev_snap, snap
         events = change_events(prev, snap) if prev is not None else []
@@ -561,6 +661,8 @@ class Runtime:
         th = threading.Thread(target=pump, name="outbox-pump", daemon=True)
         th.start()
         ack_th = self.ack_listener.start(stop) if (self.ack_listener and self.require_ack) else None
+        if self.retina is not None:
+            self.retina.start(stop)
         log(f"run bus={'on' if self.pub.enabled else 'OFF (ORION_BUS_URL empty)'} node={self.tracker.node} "
             f"durable_ack={'on' if self.require_ack else 'off'}")
         try:
@@ -588,6 +690,8 @@ class Runtime:
             self._finish("failed", "runtime_shutdown")
         elif self.tracker.link_open:
             self._send(format_stop())
+        if not self.wait_witnesses(WITNESS_JOIN_S):
+            log("shutdown: a witness thread is still running; its outcome may be lost")
         try:
             self.t.close()
         except OSError:

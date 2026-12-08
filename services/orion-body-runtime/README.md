@@ -21,6 +21,22 @@ Compose runs `python -m app.cli run`, a daemon that:
 
 Nothing retries motion. A lost link fails the in-flight command. The firmware session check also refuses any command formed before a reboot or E_STOP.
 
+
+## Camera and mic (Phase 3)
+
+Spec: `docs/superpowers/specs/2026-12-08-body-car-phase3-perception-spec.md` §3.1, §3.3, D1.
+
+- **Camera leaf.** A background thread polls `orion-body-retina`'s `GET /health` every 2 s (`app/retina_link.py`). The control loop only reads the cached answer, so a hung Retina cannot stall it. `app/senses.py camera_leaf` turns the newest ring frame age into `observed` (< 2 s), `stale` (2-30 s) or `unreachable` (30 s, or Retina does not answer). `ORION_BODY_CAMERA_ENABLED=0` gives `expected_offline` and Retina is never called.
+- **Mic leaf.** `senses.audio_leaf` reads `/proc/asound` every 5 s (never `arecord`). Docker masks the container's own `/proc/asound`, so compose binds the host's copy read-only at `/host/proc/asound`.
+- **Motion witness.** After a drive reaches its terminal outcome, a worker thread calls `POST /witness {action_id, applied_at, ended_at}` (timeout 2 s) and attaches `witness_reason`, `motion_observed` and the `witness` dict to that outcome. The terminal outcome is enqueued in the thread's `finally`, so it is always emitted. The call is local HTTP: never a bus message and never an outbox row.
+  - `gate_refused`: the gate or the Uno refused the command; no call.
+  - `policy_off`: camera off by policy; no call.
+  - `device_down`: Retina did not answer, the ring is empty or stale, or the thread crashed.
+  - `late_pair` / `uncalibrated` / `witnessed`: what Retina answered. `motion_observed` is set only with `witnessed`; every other reason keeps it null, never false.
+  - `applied_at` is the time telemetry first showed the command applied. Without it (a `timeout`), the send time is used; `witness.anchor` says which.
+- **Network.** Both containers join the `orion-body-net` bridge network, created by this compose file. Deploy this service first; then `orion-body-retina` can join. No port is published.
+- Until `ORION_BODY_WITNESS_MIN_STRENGTH` is set from the labeled attended pairs (issue #4744), every witnessed drive reads `uncalibrated` with `motion_observed` null.
+
 ## Firmware
 
 `firmware/orion-body-uno/orion_body_uno_v2/` (protocol v2). Reflash after merging: the daemon refuses motion on v1.x.

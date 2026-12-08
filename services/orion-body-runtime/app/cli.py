@@ -114,6 +114,12 @@ def append_drive_log(record: dict) -> Path:
     return path
 
 
+def camera_enabled() -> bool:
+    """ORION_BODY_CAMERA_ENABLED (default 1). 0 = camera off by policy: leaf expected_offline,
+    witness policy_off, no call to Retina."""
+    return os.environ.get("ORION_BODY_CAMERA_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 def require_durable_ack() -> bool:
     """ORION_BODY_REQUIRE_DURABLE_ACK (default 1). 0 = Phase 2 publish-only marking."""
     return os.environ.get("ORION_BODY_REQUIRE_DURABLE_ACK", "1").strip().lower() not in ("0", "false", "no", "off")
@@ -141,6 +147,7 @@ def cmd_listen(args: argparse.Namespace) -> int:
 def cmd_run(args: argparse.Namespace) -> int:
     """Long-lived daemon: owns the port, publishes body state, serves the control socket."""
     from app.bus import AckListener, BusPublisher
+    from app.retina_link import RetinaLink
     from app.runtime import Runtime, log
     from app.store import BodyStore
     from app.transport import SerialTransport
@@ -154,6 +161,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         publisher=BusPublisher(bus_url),
         port=args.port,
         require_durable_ack=require_durable_ack(),
+        # Phase 3: Retina's local ring on Hermes (camera leaf + motion witness), and
+        # the C920 mic from /proc/asound (compose mounts the host's copy; Docker masks
+        # the container's own /proc/asound).
+        retina=RetinaLink(os.environ.get("ORION_BODY_RETINA_URL", "http://orion-body-retina:8000"),
+                          camera_enabled=camera_enabled()),
+        proc_asound_root=os.environ.get("ORION_BODY_PROC_ASOUND", "/proc/asound"),
     )
     rt.ack_listener = AckListener(bus_url, rt.on_stored_ack, log=log)
     rt.open_control_socket(os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET))

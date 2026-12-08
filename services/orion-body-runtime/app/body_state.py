@@ -62,6 +62,10 @@ class BodyTracker:
     # None when durable acks are off (ORION_BODY_REQUIRE_DURABLE_ACK=0): not measured.
     durable_lag_s: Optional[float] = None
     active: Optional[ActiveCommand] = None
+    # Phase 3: set by the runtime from senses.camera_leaf / senses.audio_leaf
+    # before each snapshot. None = not wired (leaf left out of the state).
+    camera: Optional[PhysicalBodyLeafV1] = None
+    audio: Optional[PhysicalBodyLeafV1] = None
 
     # --- facts in -------------------------------------------------------
     def on_link(self, open_: bool, wall: float, error: Optional[str] = None) -> None:
@@ -231,6 +235,7 @@ class BodyTracker:
             control_mode=owner.mode,
             command_owner=owner.owner,
             pi=pi, uno=uno, serial=serial, motor_driver=motor, battery=battery, e_stop=e_stop,
+            camera=self.camera, audio=self.audio,
             active_action_id=self.active.action_id if self.active else None,
             provenance=prov,
         )
@@ -248,6 +253,8 @@ def signature(s: PhysicalBodyStateV1) -> tuple:
         s.pi.availability, s.uno.availability, s.serial.availability, s.motor_driver.availability,
         uno_v.get("session"), uno_v.get("fault"), uno_v.get("mode"), uno_v.get("session_open_fault"),
         (s.serial.value or {}).get("ready"),
+        s.camera.availability if s.camera else None,
+        s.audio.availability if s.audio else None,
     )
 
 

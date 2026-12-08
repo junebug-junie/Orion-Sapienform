@@ -105,6 +105,17 @@ class Settings(BaseSettings):
         "orion:llm:reply",
         validation_alias=AliasChoices("TOPIC_FOUNDRY_LLM_REPLY_PREFIX"),
     )
+    # The model call goes through cortex (verb topic_foundry_extract), not the gateway
+    # intake. The old TOPIC_FOUNDRY_LLM_INTAKE_CHANNEL / REPLY_PREFIX keys stay so a
+    # live .env does not lose them; the client does not read them.
+    topic_foundry_cortex_request_channel: str = Field(
+        "orion:cortex:request",
+        validation_alias=AliasChoices("TOPIC_FOUNDRY_CORTEX_REQUEST_CHANNEL"),
+    )
+    topic_foundry_cortex_result_prefix: str = Field(
+        "orion:cortex:result",
+        validation_alias=AliasChoices("TOPIC_FOUNDRY_CORTEX_RESULT_PREFIX"),
+    )
     # Topic labels and enrichment are batch background work: nobody waits on them. Unset, the gateway
     # used its default route `quick` (system): 3,994 calls / 465 GPU-min in the 7 days to 12-02 ahead of
     # Orion's own system work (#4217). `quick_background` is the same fast class at background.

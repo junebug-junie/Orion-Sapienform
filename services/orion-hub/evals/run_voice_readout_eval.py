@@ -121,7 +121,10 @@ def _live_readout() -> tuple[VoiceReadout, List[str]]:
     conn = open_readonly_connection(dsn, connect_timeout=10, statement_timeout_ms=120_000)
     if conn is None:
         raise SystemExit(2)
-    now = datetime.now(timezone.utc)
+    # Match voice_readout.py: chat_history_log.created_at is timestamp without
+    # time zone; bind naive UTC wall times (psycopg under a non-UTC session
+    # TimeZone would otherwise shift the window silently).
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     try:
         with conn.cursor() as cur:
             cur.execute(READOUT_SQL.replace("$1", "%s").replace("$2", "%s"),

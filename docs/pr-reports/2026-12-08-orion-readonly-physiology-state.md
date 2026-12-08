@@ -29,8 +29,9 @@ After Juniper applies the file, Orion can run SELECTs on `physiology_state`: hea
 
 ## Summary
 
-- New hand-applied file `scripts/sql/2026-12-08_grant_orion_readonly_physiology_state.sql`: one `GRANT SELECT`.
-- New test pins the file to exactly that one grant, and pins the five columns in both the table DDL and the sql-writer model, so a new column forces a re-check.
+- New hand-applied file `scripts/sql/2026-12-08_grant_orion_readonly_physiology_state.sql`: one transaction with a `COMMENT ON TABLE` (the caveats Orion reads with the rows) and one `GRANT SELECT`.
+- `orion/inner_state_registry.py`: the lane double-count caveat was stale; Patch B1 skips child calls via `hold_lease_id`. Note corrected.
+- New test pins the file to exactly those statements, the five columns (DDL and sql-writer model), the row keys, every jsonb field name in the four physiology models, and scalar-only `detail`. A new field fails the test and gets read for private text first.
 
 ## Outcome moved
 
@@ -55,7 +56,8 @@ Postgres role grants only. No service, bus, or schema change.
 ## Files changed
 
 - `scripts/sql/2026-12-08_grant_orion_readonly_physiology_state.sql`: the grant, with apply and check commands.
-- `tests/test_orion_readonly_physiology_state_grant_sql.py`: shape pins.
+- `tests/test_orion_readonly_physiology_state_grant_sql.py`: shape and field-name pins.
+- `orion/inner_state_registry.py`: stale lane caveat corrected.
 - `docs/pr-reports/2026-12-08-orion-readonly-physiology-state.md`: this report.
 
 ## Schema / bus / API changes
@@ -73,7 +75,12 @@ Postgres role grants only. No service, bus, or schema change.
 
 ```text
 .venv/bin/python -m pytest tests/test_orion_readonly_physiology_state_grant_sql.py -q -p no:cacheprovider
-5 passed
+9 passed
+Workflows touched by scripts/sql/** (orion-readonly-blind-guard, curiosity-urgent-prompt-tests, retired-pe-guards grant test), run locally:
+100 passed
+tests/test_inner_state_registry_gate.py: passed
+tests/test_metric_lineage.py: 2 failures, same 2 fail on main (issue #4759), not caused by this PR
+gh pr checks 4753: 9 of 9 passed on d9ee1f6e97
 ```
 
 ## Evals run
@@ -99,11 +106,15 @@ Code review ran in a subagent. No material findings. It traced every write of `d
   - Fix: added the `REVOKE` undo command to the file header.
   - Evidence: file header.
 
+## Orion review round 1 (7 questions)
+
+Answered in thread 0b46fc0d4edc. Fixes on this branch: table comment with caveats (questions 4, 5, 6), jsonb field-name pins (questions 2, 3), stale registry caveat corrected (question 4). Tracked: issue #4040 (question 1), issue #4758 (question 5).
+
 ## Restart required
 
 ```text
 No restart required. Juniper applies the grant by hand:
-docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < scripts/sql/2026-12-08_grant_orion_readonly_physiology_state.sql
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-08_grant_orion_readonly_physiology_state.sql
 ```
 
 ## Risks / concerns
@@ -112,7 +123,8 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < scripts/sql/
 - Concern: a future column on `physiology_state` would be readable without a new review.
 - Mitigation: the test pins the five columns in the table DDL and the sql-writer model, so adding one fails the test and forces a look.
 - Live grant: UNVERIFIED until Juniper applies the file.
-- Issues opened: none. Issues closed: none.
+- Issues opened: issue #4758 (strain dial not stored or versioned), issue #4759 (two metric-lineage tests fail on main). Commented on issue #4040 (no live check that grant files stay applied). Issues closed: none.
+- Concern: nothing re-checks the grant after deploy. It is lost only if the table is dropped and recreated (rollback file). Tracked in issue #4040.
 
 ## PR link
 

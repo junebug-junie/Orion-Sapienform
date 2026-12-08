@@ -52,7 +52,8 @@ Migration `manual_migration_embodied_body_v1.sql` (REQUIRED-BY: orion-sql-writer
 | requested | jsonb: left, right, ttl_ms |
 | applied | jsonb: what the Uno acked |
 | status, reason | terminal `OutcomeStatus` + reason (e.g. `COMPLETED_NO_ENCODERS_REASON`) |
-| motion_observed | bool NULL. NULL = no witness. Only a witness sets it (§4.4). Never derived from status. |
+| motion_observed | bool NULL. NULL = no witness. Only a witness sets it (§4.4). Never derived from status. A missing or doubtful pair is NULL, never false. |
+| witness_reason | `witnessed` / `policy_off` / `device_down` / `late_pair` / `gate_refused` (Phase 3 spec §3.3). Says why `motion_observed` is NULL, so a sleeping camera never reads as broken. |
 | timeline | jsonb array of {status, reason, observed_at} |
 | uno_session, seq, cmd_id | firmware identity of the command |
 | started_at, ended_at | Pi clock (observed_at) |
@@ -90,7 +91,7 @@ The Postgres commit is the real durability. The Pi's ack state only decides when
 
 New `TemporalSourceKind` values, owned by `physical_body`:
 
-- **`embodied_action`** — one item per *consequential* terminal action row. **A completed drive with no witness (`motion_observed` NULL) gets no temporal_self_event.** It is the Uno echoing a command, not something that happened to Orion. Its row stays in `embodied_action`, readable by `dig body` and SQL. Consequential means one of these: failed, timeout, stopped_by_safety, interrupted_manual_takeover, a gate refusal that blocked an Orion-source action, or any drive with `motion_observed` set (true or false; false is a stuck-wheel surprise). So Orion feels a fault, a takeover or a witnessed move, and does not feel each attended 0.2 s nudge. Label: "drove 0.2 s at 40/40 (attended by hermes) — applied, motion not observed". The label states the witness state; it never says "moved" when `motion_observed` is NULL.
+- **`embodied_action`** — one item per *consequential* terminal action row. **A completed drive with no witness (`motion_observed` NULL) gets no temporal_self_event.** It is the Uno echoing a command, not something that happened to Orion. Its row stays in `embodied_action`, readable by `dig body` and SQL. Consequential means one of these: failed, timeout, stopped_by_safety, interrupted_manual_takeover, a gate refusal that blocked an Orion-source action, or any drive with `motion_observed` set (true or false; false is a stuck-wheel surprise, and it is only set from a valid pair: `witness_reason=witnessed`). So Orion feels a fault, a takeover or a witnessed move, and does not feel each attended 0.2 s nudge. Label: "drove 0.2 s at 40/40 (attended by hermes) — applied, motion not observed". The label states the witness state; it never says "moved" when `motion_observed` is NULL.
 - **`embodied_body_event`** — kinds `link_lost`, `session_opened` with a fault, `control_changed` to RC or E_STOP, `fault`. `link_restored` and a clean `session_opened` get no temporal_self_event. They stay as `embodied_body_event` rows, readable by SQL and `dig body`. (The first draft said "day record only". Temporal Self has no day-only path: every temporal_self_event can enter the now.)
 
 Registrations (parent §15.1 locked list, trimmed to these two kinds):

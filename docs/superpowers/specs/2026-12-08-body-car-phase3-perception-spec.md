@@ -37,10 +37,14 @@ Facts from code, 2026-12-08.
 ### 3.1 Body camera stream
 
 - New compose service `orion-body-retina` in `services/orion-vision-retina/docker-compose.yml`, deployed on **Hermes only** (same host rule as orion-body-runtime; host_reach issue #4485). `RETINA_SOURCE_TYPE=webcam`, `RETINA_SOURCE=/dev/video0`, `RETINA_STREAM_ID=orion-body`, `RETINA_CAMERA_ID=hermes-c920` (matches the Atlas part id), `RETINA_FRAME_MODE=percept_store`.
-- Cadence: idle 0.1 fps; 2 fps for 3 s around a drive window (§3.3). 640×480 JPEG. Measured budget, to confirm on the Pi before merge: CPU < 15 % of one core idle, upload < 50 kB per idle frame.
+- Cadence (with D2): Retina keeps the C920 open and grabs frames at 5 fps into an **in-memory ring buffer of the last 3 s** on Hermes. Ring frames never leave the Pi and are never written to disk. Only frames a drive or `body.inspect look=true` selects are uploaded to percept-store. So D2 holds (no idle frames stored or sent), and the camera is never cold when a drive starts (review round 3 on PR #4737). 640×480 MJPEG from the camera, downscaled in memory. Measured budget, to confirm on the Pi before merge: CPU < 15 % of one core for the 5 fps ring. If the ring costs more, drop to 2 fps, never to a cold start.
 - The Pi's control loop must not depend on the camera. Retina is a separate container; a camera crash cannot stall the body runtime (they share only the host).
 - Hub: add `orion-body` to `VISION_FRAME_CACHE_STREAM_IDS` and `LIVE_FRAME_VIEWS`. The Body chip tooltip gains "camera: live / stale (age)" from the latest `orion-body` frame pointer.
-- The body state `camera` leaf (already in `PhysicalBodyStateV1`) is set by the runtime from the age of the latest frame pointer it sees on `orion:vision:frames` for its stream: observed ≤ 30 s idle, stale beyond, unreachable when Retina is down. It never reads "observed" from config.
+- The body state `camera` leaf (already in `PhysicalBodyStateV1`) is set by the runtime from Retina's local health endpoint on Hermes (last ring-frame age), not from uploads and never from config:
+  - `observed`: the ring got a frame in the last 2 s. This is the value while the car sits on the shelf with the camera running.
+  - `stale`: the last ring frame is 2–30 s old.
+  - `unreachable`: no ring frame for 30 s, or Retina does not answer.
+  - `expected_offline`: the camera is switched off by policy (`ORION_BODY_CAMERA_ENABLED=0`). Ageless, like `not_fitted`, so a camera that is off on purpose never reads as broken.
 
 ### 3.2 Body frames and the vision organ
 
@@ -48,19 +52,26 @@ Frames ride the existing vision path (`orion:vision:frames`), so they belong to 
 
 ### 3.3 Motion witness (feeds Phase 4 `motion_observed`)
 
-1. When the runtime sends a motor command, it publishes a `drive_window` hint (action_id, start, ttl) on `orion:physical_body:state` (part of the change event it already emits for HUB_MANUAL).
-2. Retina on Hermes sees the hint locally (it subscribes to the body state channel) and captures one frame just before the window and one 300 ms after the TTL ends, both tagged with the action_id.
+1. No hint goes over the bus. The before frame already exists in the ring buffer (§3.1), so nothing has to be captured in a hurry. After a drive reaches its terminal outcome, the runtime asks Retina over a **local HTTP call on Hermes** (`POST /witness {action_id, applied_at, ended_at}`, localhost, timeout 2 s) for the pair. This call is not a bus message and not an outbox row, so it cannot wait on an ack, cannot be dropped by outbox overflow, and cannot create an `embodied_body_event` row (review round 3 on PR #4737).
+2. Retina picks the **before** frame: the newest ring frame with `observed_at` < `applied_at` (the Uno ack time on the runtime's clock; both containers share the Pi clock). It picks the **after** frame: the first ring frame ≥ `ended_at` + 300 ms, waiting up to 1 s for it. It uploads both to percept-store, tagged with the action_id and `drive_window`.
 3. A small pure function computes the witness from the pair. It runs on Hermes, so it needs no GPU and no round-trip. It uses **phase correlation** (numpy FFT, no new dependency) on downscaled grayscale (160×120):
    - Take each frame's 2D FFT, multiply one by the other's conjugate, divide by the magnitude (keep only phase), and inverse-transform. The result has one sharp peak at the image shift between the frames.
    - Ego-motion moves the whole scene, so the peak sits at a non-zero shift (dx, dy), and the peak is strong.
    - A lamp switching on or off, or a door opening onto light, changes brightness (gain and offset), not where edges are. Dividing by the magnitude removes gain, and the DC term carries the offset, so the peak stays at shift (0, 0).
    - A person walking past changes one region. The peak stays at (0, 0), with the moving region left as residual.
    - "Moved" = peak shift ≥ 2 px at 160×120 and peak strength above a threshold learned from the labeled pairs below. Turning in place shows as a horizontal shift. Driving straight shows as a weak peak (the scene zooms); the labeled set decides whether zoom pairs need a second test (log-polar phase correlation). That stays open until the data shows it.
-4. The runtime attaches `motion_observed: true|false|null` plus both frame sha256 to the terminal outcome. null = no pair (camera down, frame missing).
+4. The runtime attaches `motion_observed: true|false|null`, both frame sha256, and `witness_reason` to the terminal outcome. **A missing or doubtful pair is always `null`, never `false`.** Only a valid pair that the threshold reads as not-moved gives `false`. `witness_reason` says why:
+   - `witnessed`: valid pair, `motion_observed` true or false.
+   - `policy_off`: the camera is off by policy (leaf `expected_offline`).
+   - `device_down`: Retina did not answer, or the ring is empty (leaf `unreachable` or `stale`).
+   - `late_pair`: no ring frame older than `applied_at` (the ring had a gap), or no after frame within 1 s. The pair is refused.
+   - `gate_refused`: the command never reached the Uno, so there is nothing to witness.
+
+   Only `witnessed` with `false` is a stuck-wheel surprise. A late pair never manufactures one, in the now or in the posterior.
 
 **Metric gate (recorded here before wiring):**
 - *Provenance:* pixels from the C920 via Retina, computed by the witness function on the pair; not from the motor path.
-- *Independence:* different sensor and different code path from `motor_applied` (Uno ack). They share only the timing hint. A stuck wheel with the Uno happily acking would read applied=1, witnessed=0. That disagreement is exactly the signal we want.
+- *Independence:* different sensor and different code path from `motor_applied` (Uno ack). They share only the drive timestamps (`applied_at`, `ended_at`). A stuck wheel with the Uno happily acking would read applied=1, witnessed=0. That disagreement is exactly the signal we want.
 - *Theory anchor:* phase correlation (Kuglin & Hines, 1975) recovers a global translation between two images and is invariant to global brightness gain, because it keeps only the phase of the cross-power spectrum. Ego-motion is a global translation (or zoom) of the scene; lighting changes are gain/offset; a passer-by is a local change. Of these, only ego-motion moves the peak off (0, 0). (Review round 1 on PR #4737 caught that the first design, block-difference fraction, could not tell a lamp from motion.)
 - *Live sanity (blocking):* before `motion_observed` is wired, collect ≥30 labeled pairs, Juniper attended: wheels down (motion: straight and turning), wheels up (no motion), and confounders with wheels up: a person walking past (≥5), a lamp switched on or off (≥5), and a door or curtain opened onto daylight (≥3). Ship only if the threshold separates them with no false "moved" on wheels-up pairs. Also check the rest state: consecutive idle pairs must read near zero, not a floor.
 - *Existing mechanism:* the vision stack has scene/identity analysis on the Vision Host but no cheap frame-pair change detector on an edge device; search again at build time before writing one.
@@ -78,7 +89,7 @@ Caveat: with the wheels off the ground (all attended tests so far), the camera d
 
 ## Missing questions
 
-**Decided by Juniper 2026-12-08: take the recommended defaults for D1 and D2.** D1: audio is an allowance in Phase 3, with one change. The C920 mic is confirmed (card 1 capture), so the Atlas `sensor:mic:hermes` leaf becomes `fitted` (evidence: `/proc/asound/card1/stream0`), and the state `audio` leaf reads observed or unreachable from the device. No capture and no STT bridge in Phase 3. The speaker stays not_fitted (the C920 has no playback device). D2: the camera runs only in drive windows and on request; no idle capture. With D2, §3.1's idle cadence is 0 fps, and the camera leaf reads from the last drive-window or on-request frame, not a 30 s idle window.
+**Decided by Juniper 2026-12-08: take the recommended defaults for D1 and D2.** D1: audio is an allowance in Phase 3, with one change. The C920 mic is confirmed (card 1 capture), so the Atlas `sensor:mic:hermes` leaf becomes `fitted` (evidence: `/proc/asound/card1/stream0`), and the state `audio` leaf reads observed or unreachable from the device. The runtime probes the mic by reading `/proc/asound/cards` and `/proc/asound/card*/stream0` (a capture section for the C920), never by running `arecord`: `arecord -l` as a user outside the `audio` group prints "no soundcards found", which produced the false not_fitted on 2026-12-05. The Atlas part and the wiring doc are corrected in this PR (review round 3 on PR #4737). No capture and no STT bridge in Phase 3. The speaker stays not_fitted (the C920 has no playback device). D2: the camera runs only in drive windows and on request; no idle capture. With D2, no idle frame is stored or uploaded; the camera stays open into an in-memory ring on the Pi (§3.1), and the camera leaf reads from the ring.
 
 - **D1: audio.** Buy a USB mic + small speaker for the car (and accept a later Pi-side audio bridge into Hub STT/TTS), or record an allowance "audio not_fitted" like the battery (Option B)? Recommendation: allowance now. Speech through the car is not needed until Phase 7, and the bridge is a real project.
 - **D2: camera privacy at idle.** The car sits in the house. Idle frames every 10 s go to percept-store (1 h retention). Is that fine, or should idle capture be off and the camera run only in drive windows and on `body.inspect look=true`? Recommendation: drive windows + on request only. It is cheaper and enough for the witness and for inspection.
@@ -87,7 +98,7 @@ Caveat: with the wheels off the ground (all attended tests so far), the camera d
 ## Files likely to touch
 
 - `services/orion-vision-retina/{docker-compose.yml,.env_example,app/}` (drive-window capture, Hermes service block)
-- `services/orion-body-runtime/app/{runtime.py,body_state.py}` (drive_window hint, camera leaf, witness field), witness function + tests
+- `services/orion-body-runtime/app/{runtime.py,body_state.py}` (local witness call, camera leaf, witness field + reason), witness function + tests
 - `services/orion-vision-frame-router` (stream policy)
 - `services/orion-hub/{.env_example,static/js/vision-live-frame.js,static/js/physical-body-chip.js}`
 - `orion/cognition/verbs/skills.body.inspect.v1.yaml`, `active.yaml`
@@ -104,7 +115,7 @@ Caveat: with the wheels off the ground (all attended tests so far), the camera d
 ## Acceptance checks
 
 1. Unit: witness function on fixture pairs gives these results. Identical: not moved. Whole frame shifted 4 px: moved. Local person-sized change: not moved. Global brightness ×1.6 + 20: not moved. Half-frame brightness step (light through a door): not moved.
-2. Unit: camera leaf ages from frame pointers (observed → stale → unreachable), never from config.
+2. Unit: camera leaf from ring-frame age (observed → stale → unreachable) and `expected_offline` when off by policy, never from config. Witness returns `null` with `late_pair` when the newest before frame is not older than `applied_at`, and with `device_down`/`policy_off` for the matching leaf; never `false` without a valid pair. A sim test shows the witness call cannot create an outbox row.
 3. Unit: `body.inspect` returns the Hub projection fields unchanged, `hub_unreachable` on Hub failure, deterministic summary.
 4. Live on Hermes: Retina `orion-body` frames visible in the Hub dropdown; Pi CPU and upload numbers recorded.
 5. Live, attended: the ≥30 labeled pairs separate (metric gate step 4) before `motion_observed` is wired; per-pair peak shift and peak strength in the PR, at least one lighting pair and one drive pair shown side by side. Status 2026-12-08: no live pair exists yet and the witness function is not written (this PR is a spec). The gate is open, not assumed passed.

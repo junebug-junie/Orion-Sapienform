@@ -1351,6 +1351,28 @@ channels:
     stability: "experimental"
     since: "2026-10-20"
 
+  # Room arrival (docs/superpowers/specs/2026-11-03-room-arrival-attention-event-design.md):
+  # debounced someone-came-into-the-room events from orion-vision-window.
+  # Consumer: orion-substrate-runtime (room_attention -> node:substrate.room_arrival).
+  - name: "orion:vision:room:events"
+    kind: "event"
+    schema_id: "RoomArrivalEventV1"
+    message_kind: "vision.room.arrival.v1"
+    producer_services: ["orion-vision-window"]
+    consumer_services: ["orion-substrate-runtime"]
+    stability: "experimental"
+    since: "2026-12-07"
+
+  - name: "orion:vision:room:look:request"
+    kind: "event"
+    schema_id: "RoomArrivalLookRequestV1"
+    message_kind: "vision.room.look.request.v1"
+    producer_services: ["orion-substrate-runtime"]
+    consumer_services: ["orion-vision-council"]
+    stability: "experimental"
+    since: "2026-12-07"
+    description: "One deliberate cam0 look after node:substrate.room_arrival wins attention (issue #4537 patch 3)."
+
   - name: "orion:vision:events:sql-write"
     kind: "event"
     schema_id: "VisionEventBundleItem"
@@ -3134,6 +3156,8 @@ channels:
       # per-window vision organ traces (vision.organ:), gated by
       # VISION_ORGAN_GRAMMAR_ENABLED -- services/orion-vision-frame-router/app/grammar_emit.py
       - orion-vision-frame-router
+      # act ledger (issue #4537 / PR #4627): room-arrival look acts (actor vision.room_arrival)
+      - orion-vision-council
     # orion-equilibrium-service added for the chat_turn metacog trigger's
     # correlator, which filters this stream to semantic_role=="exec_turn_timeout"
     # only (services/orion-hub/scripts/grammar_emit.py::build_turn_timeout_grammar_events,

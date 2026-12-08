@@ -65,7 +65,8 @@ def test_registry_refuses_a_kind_claimed_twice_an_unknown_kind_and_an_unknown_ru
 def test_new_kinds_never_fold_into_an_arc():
     assert S.EXPERIENCE_ONLY_KINDS == {"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                        "dream_day", "reverie_question", "intention_close", "day_letter",
-                                       "personality_choice", "goal_episode", "project_step", "rhythm_measure"}
+                                       "personality_choice", "goal_episode", "project_step", "rhythm_measure",
+                                       "hub_browse", "room_arrival"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -78,9 +79,15 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "day": "2026-11-17", "question_id": "q1",
             "episode_id": "episode-artifact-1", "verdict": "failed", "verdict_at": T,
             "step_id": "step_1", "project_id": "proj_aaaaaaaaaaaa", "produced": 1,
-            "window_end": T, "measured_count": 1}
+            "window_end": T, "measured_count": 1,
+            # hub_browse / room_arrival (PR #4627): adapters filter on these fields.
+            "event_id": "hub_browse:20261208T0100:/", "occurred_at": T,
+            "event_type": "room_arrival", "stream_id": "cam0", "narrative": "someone came in"}
     tables = {S.ADAPTERS[k](base).source_table for k in S.EXPERIENCE_ONLY_KINDS}
-    assert tables == S.EXPERIENCE_ONLY_TABLES
+    # room_arrival reuses vision_events (also street/office arc rows), so that table stays
+    # arc-eligible and is not listed in EXPERIENCE_ONLY_TABLES.
+    assert S.EXPERIENCE_ONLY_TABLES <= tables
+    assert tables - S.EXPERIENCE_ONLY_TABLES <= {"vision_events"}
 
 
 def test_now_models_are_registered():

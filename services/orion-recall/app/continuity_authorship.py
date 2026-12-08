@@ -30,9 +30,11 @@ no Orion chars the share is None (no thread), never 0.0: an empty thread is not 
 The bound. Orion-authored lines may hold at most `max_share` of the thread, measured as
 above, but never less than `floor_chars` in total (one user-turn's worth), so an outreach
 Juniper is answering stays visible even when she has said nothing else yet. Orion lines are
-cut at a sentence end, newest kept first; a line left shorter than MIN_ORION_LINE_CHARS is
-dropped. User lines are never cut or dropped, and the newest one moves to the end of the thread
-(the line nearest her live message), so the latest thing Juniper asked stays whole and loudest.
+cut at a sentence end, newest kept first; a line left shorter than MIN_ORION_LINE_CHARS, or
+with no text at all, is dropped. The bound never cuts or drops a user line. (The user-only
+render, render_transcript_user_only, already caps each of Juniper's lines at 280 chars; that
+cap is older than this bound and the share counts what renders.) The caller renders the thread
+oldest first, so Juniper's newest line sits last only when it really is the newest line.
 """
 
 from __future__ import annotations
@@ -68,6 +70,20 @@ MIN_ORION_LINE_CHARS = 60
 _FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 _ORION_RESPONSE = re.compile(r"OrionResponse:\s*", re.IGNORECASE)
 _USER_LINE = re.compile(r'^Older_user_turn:\s*"?(.*?)"?$', re.DOTALL)
+# fetch_chat_messages renders "{role}: {text}"; the role label is not Juniper's words.
+_ROLE_LABEL = re.compile(r"^(?:user|human)\s*:\s*", re.IGNORECASE)
+# Rendered user-only lines start like this; only a line that still starts with the pair
+# label (the user-only render failed) can carry a leaked Orion reply.
+_PAIR_PREFIX = "exactusertext:"
+
+
+def clamp_share(value: Any) -> float:
+    """max_share in [0, 0.95]: 1.0 would make the cap arithmetic divide by zero."""
+    try:
+        share = float(value)
+    except (TypeError, ValueError):
+        share = 0.25
+    return max(0.0, min(0.95, share))
 
 
 def _meta_dict(client_meta: Any) -> Dict[str, Any]:
@@ -98,6 +114,16 @@ def row_line_author(prompt: Any, response: Any, client_meta: Any) -> Tuple[str, 
     if _truthy(meta.get("unsolicited")):
         return ORION_UNPROMPTED, None
     return ORION_REPLY, None
+
+
+def message_role_author(role: Any) -> str:
+    """Author of a fetch_chat_messages row (one message per row, a role column)."""
+    r = str(role or "").strip().lower()
+    if r in ("user", "human"):
+        return USER
+    if r in ("assistant", "orion"):
+        return ORION_REPLY
+    return UNKNOWN
 
 
 def author_tags(author: str, name: Optional[str] = None) -> List[str]:
@@ -150,14 +176,18 @@ def _label(author: str, name: Optional[str]) -> str:
 def _split_user_line(snippet: str) -> Tuple[int, int, int]:
     """(user chars, quoted chars, leaked Orion chars) of a user-authored line. A user line that
     still carries an OrionResponse part (user-only render failed) counts that part as Orion's."""
-    s = snippet or ""
+    s = (snippet or "").strip()
     leaked = 0
-    m = _ORION_RESPONSE.search(s)
-    if m:
-        leaked = len(s[m.end():].strip())
-        s = s[: m.start()]
-    um = _USER_LINE.match(s.strip())
-    text = um.group(1) if um else s.strip()
+    if s.lower().startswith(_PAIR_PREFIX):
+        m = _ORION_RESPONSE.search(s)
+        if m:
+            leaked = len(s[m.end():].strip().strip('"'))
+            s = s[: m.start()].strip()
+        s = s[len(_PAIR_PREFIX):].strip().strip('"')
+        text = s
+    else:
+        um = _USER_LINE.match(s)
+        text = um.group(1) if um else _ROLE_LABEL.sub("", s)
     q = quoted_chars(text)
     return max(0, len(text) - q), q, leaked
 
@@ -198,7 +228,7 @@ def measure_only(items: List[MemoryItemV1], *, max_share: float, floor_chars: in
         **now,
         "orion_share_before_bound": now["orion_share"],
         "orion_chars_before_bound": now["orion_reply_chars"] + now["orion_unprompted_chars"],
-        "max_share": float(max_share),
+        "max_share": clamp_share(max_share),
         "floor_chars": int(floor_chars),
         "bound_fired": False,
         "bound_enabled": False,
@@ -218,13 +248,18 @@ def apply_self_echo_bound(
     Returns the items to render (input order kept) and the stamp for run_artifact. Items
     without an author tag pass through untouched and count as `unknown`."""
     before = measure(items)
-    share = max(0.0, min(0.95, float(max_share)))
+    share = clamp_share(max_share)
     out: List[MemoryItemV1] = []
     orion_idx: List[int] = []
+    empty_dropped = 0
     for item in items:
         author, name = item_author(item)
         if author in (*ORION_AUTHORS, PEER):
             body = _response_body(str(item.snippet or ""))
+            if not body:
+                # A row with no prompt and no response: nothing to show, never a bare label.
+                empty_dropped += 1
+                continue
             item = item.model_copy(update={"snippet": f"{_label(author, name)}: {body}"})
             if author in ORION_AUTHORS:
                 orion_idx.append(len(out))
@@ -254,11 +289,6 @@ def apply_self_echo_bound(
             clamped += 1
         out = [item for i, item in enumerate(out) if i not in drop]
 
-    # The latest thing Juniper asked goes last in the thread: the line nearest the live message.
-    latest = latest_user_item_id(out)
-    if latest is not None:
-        out = [it for it in out if it.id != latest] + [it for it in out if it.id == latest]
-
     after = measure(out)
     return out, {
         "schema": SCHEMA,
@@ -270,7 +300,7 @@ def apply_self_echo_bound(
         "bound_fired": fired,
         "bound_enabled": True,
         "orion_lines_clamped": clamped,
-        "orion_lines_dropped": dropped,
+        "orion_lines_dropped": dropped + empty_dropped,
     }
 
 

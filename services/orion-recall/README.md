@@ -1240,7 +1240,11 @@ measured: `make eval-memory-scoreboard` (weekly; `ARGS=--phases retrieval` for t
   `client_meta`), never from a label: Juniper (`user`), fenced paste (`quoted`), Orion's
   reply, Orion's unprompted message, a peer AI in the room;
 - caps Orion's share of the thread at `RECALL_CONTINUITY_MAX_ORION_SHARE` (0.25), never below
-  `RECALL_CONTINUITY_ORION_FLOOR_CHARS` (280) in total, and puts Juniper's newest line last;
+  `RECALL_CONTINUITY_ORION_FLOOR_CHARS` (280) in total, never cuts or drops Juniper's lines,
+  and renders the thread oldest first;
+- for every profile with `render_transcript_user_only` (also `assist.light.v1`,
+  `chat.story.kids.v1`) the item snippet is now the user line only, and dedupe compares the
+  user's words only. `author:*` tags ride on every sql_chat candidate, all profiles;
 - stamps the measurement as `recall_debug.pcr.continuity_authorship`, which reaches
   `harness_turn_trace.run_artifact.recall_debug.continuity_authorship`.
 

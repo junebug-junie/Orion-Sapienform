@@ -94,8 +94,8 @@ def replay_turn(lines: list, *, bound: bool = True) -> dict:
         candidates=cands, profile={**PROFILE, "continuity_self_echo_bound_enabled": bound}, query_text=""
     )
     stamp = dict((bundle.stats.diagnostic or {}).get("continuity_authorship") or {})
-    thread = [ln for ln in bundle.rendered.split("\n") if ln.startswith("- [")]
-    stamp["latest_user_last"] = (not stamp.get("user_chars")) or (bool(thread) and "Older_user_turn" in thread[-1])
+    ts = [it.ts or 0.0 for it in bundle.items]
+    stamp["time_ordered"] = ts == sorted(ts)
     return stamp
 
 
@@ -119,7 +119,8 @@ def run() -> dict:
                 1 for r in floor_cases
                 if r.get("orion_reply_chars", 0) + r.get("orion_unprompted_chars", 0) > r.get("floor_chars", 280)
             ),
-            "turns_latest_user_not_last": sum(1 for r in rs if not r.get("latest_user_last")),
+            "turns_latest_user_dropped": sum(1 for r in rs if not r.get("latest_user_line_kept", True)),
+            "turns_out_of_time_order": sum(1 for r in rs if not r.get("time_ordered", True)),
         }
     return {"all": agg(out), "window_2026_12_03_evening": agg([r for r in out if r["in_window"]]), "turns": out}
 

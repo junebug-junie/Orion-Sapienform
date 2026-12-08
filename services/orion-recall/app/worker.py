@@ -1823,7 +1823,8 @@ def _backend_units(
                             "source_ref": item.source_ref,
                             "text": item.text,
                             "ts": item.ts,
-                            "tags": ["sql", "chat", "messages"],
+                            "tags": ["sql", "chat", "messages"]
+                            + (author_tags(item.author, item.author_name) if item.author else []),
                             "score": 0.75,
                         }
                     )

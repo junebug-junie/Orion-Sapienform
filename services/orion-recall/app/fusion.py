@@ -427,6 +427,29 @@ def _is_low_info_social_candidate(snippet: str) -> bool:
     return _shared_is_low_info_social(candidate)
 
 
+def _render_kwargs(profile: Dict[str, Any], *, diagnostic: bool = False) -> Dict[str, Any]:
+    """render_items keyword arguments for a profile: one place, so fusion's render and the
+    continuity bound's re-render can never disagree on budgets or the user-only flag."""
+    strict_prompt_budget = bool(profile.get("strict_prompt_budget"))
+    render_char_budget = int(profile.get("render_char_budget") or 0) or None
+    snippet_cap = int(profile.get("max_render_snippet_chars") or 0) or None
+    try:
+        from .settings import settings as _recall_settings
+
+        budget_indicator = bool(getattr(_recall_settings, "RECALL_RENDER_BUDGET_INDICATOR", True))
+    except Exception:
+        budget_indicator = True
+    return {
+        "profile_name": profile.get("profile"),
+        "diagnostic": diagnostic,
+        "budget_indicator": budget_indicator,
+        "render_transcript_user_only": bool(profile.get("render_transcript_user_only")),
+        "strict_prompt_budget": strict_prompt_budget,
+        "render_char_budget": render_char_budget if strict_prompt_budget else None,
+        "max_snippet_chars": snippet_cap if strict_prompt_budget else None,
+    }
+
+
 def fuse_candidates(
     *,
     candidates: Iterable[Dict[str, Any]],
@@ -599,9 +622,15 @@ def fuse_candidates(
         asst_norm = ""
         if selected and transcript_like:
             user, assistant = _extract_transcript_parts(snippet)
-            transcript_norm = _normalize_whitespace(
-                f"user:{user.lower()}|orion:{assistant.lower()}" if (user or assistant) else snippet.lower()
-            )
+            if user_only_render and user:
+                # Only the user's words render here, so two different prompts that drew the
+                # same Orion reply are two different lines: dedupe on the prompt alone.
+                transcript_norm = _normalize_whitespace(f"user:{user.lower()}")
+                assistant = ""
+            else:
+                transcript_norm = _normalize_whitespace(
+                    f"user:{user.lower()}|orion:{assistant.lower()}" if (user or assistant) else snippet.lower()
+                )
             asst_norm = _normalize_whitespace(assistant)
             duplicate_transcript = any(_materially_same_transcript(transcript_norm, prev) for prev in selected_transcripts)
             duplicate_orion = False
@@ -679,27 +708,7 @@ def fuse_candidates(
                 }
             )
 
-    profile_name = profile.get("profile")
-    strict_prompt_budget = bool(profile.get("strict_prompt_budget"))
-    render_char_budget = int(profile.get("render_char_budget") or 0) or None
-    snippet_cap = int(profile.get("max_render_snippet_chars") or 0) or None
-    try:
-        from .settings import settings as _recall_settings
-
-        _budget_ind = bool(getattr(_recall_settings, "RECALL_RENDER_BUDGET_INDICATOR", True))
-    except Exception:
-        _budget_ind = True
-    rendered, budget_dropped = render_items(
-        items,
-        render_budget,
-        profile_name=profile_name,
-        diagnostic=diagnostic,
-        budget_indicator=_budget_ind,
-        render_transcript_user_only=bool(profile.get("render_transcript_user_only")),
-        strict_prompt_budget=strict_prompt_budget,
-        render_char_budget=render_char_budget if strict_prompt_budget else None,
-        max_snippet_chars=snippet_cap if strict_prompt_budget else None,
-    )
+    rendered, budget_dropped = render_items(items, render_budget, **_render_kwargs(profile, diagnostic=diagnostic))
     diag_payload: Dict[str, Any] | None = None
     if diagnostic:
         diag_payload = {
@@ -728,38 +737,43 @@ CONTINUITY_DEFAULT_ORION_FLOOR_CHARS = 280
 
 
 def _bound_continuity_self_echo(bundle: MemoryBundleV1, profile: Dict[str, Any]) -> Dict[str, Any] | None:
-    """Epic 4 self-echo bound (continuity_authorship.py): measure who wrote the thread, cap
-    Orion's share, re-render, and stamp the measurement on bundle.stats.diagnostic. Returns the
-    stamp, or None when no item carries an author tag (nothing measured, nothing changed)."""
-    items = list(bundle.items)
-    if not any(continuity_authorship.item_author(it)[0] != continuity_authorship.UNKNOWN for it in items):
+    """Epic 4 self-echo bound (continuity_authorship.py). Puts the thread in time order, caps
+    Orion's share, re-renders, and stamps who wrote the lines that actually rendered on
+    bundle.stats.diagnostic. Returns the stamp, or None when no item carries an author tag
+    (nothing measured, nothing changed). With the bound off the thread re-renders exactly as
+    fusion rendered it and only the stamp is added."""
+    selected = list(bundle.items)
+    if not any(continuity_authorship.item_author(it)[0] != continuity_authorship.UNKNOWN for it in selected):
         return None
-    max_share = float(profile.get("continuity_max_orion_share", CONTINUITY_DEFAULT_MAX_ORION_SHARE))
-    floor_chars = int(profile.get("continuity_orion_floor_chars", CONTINUITY_DEFAULT_ORION_FLOOR_CHARS))
-    latest_user = continuity_authorship.latest_user_item_id(items)
-    if not bool(profile.get("continuity_self_echo_bound_enabled", True)):
-        stamp = continuity_authorship.measure_only(items, max_share=max_share, floor_chars=floor_chars)
-    else:
+    max_share = continuity_authorship.clamp_share(
+        profile.get("continuity_max_orion_share", CONTINUITY_DEFAULT_MAX_ORION_SHARE)
+    )
+    floor_chars = max(0, int(profile.get("continuity_orion_floor_chars", CONTINUITY_DEFAULT_ORION_FLOOR_CHARS)))
+    latest_user = continuity_authorship.latest_user_item_id(selected)
+    if bool(profile.get("continuity_self_echo_bound_enabled", True)):
+        # Oldest first, so the thread reads in the order it happened; lines without a time
+        # keep fusion's order ahead of the timed ones (stable sort).
+        ordered = sorted(selected, key=lambda it: (it.ts is not None, it.ts or 0.0))
         items, stamp = continuity_authorship.apply_self_echo_bound(
-            items, max_share=max_share, floor_chars=floor_chars
+            ordered, max_share=max_share, floor_chars=floor_chars
         )
-        try:
-            from .settings import settings as _recall_settings
-
-            budget_indicator = bool(getattr(_recall_settings, "RECALL_RENDER_BUDGET_INDICATOR", True))
-        except Exception:
-            budget_indicator = True
-        rendered, budget_dropped = render_items(
-            items,
-            int(profile.get("render_budget_tokens", 256)),
-            profile_name=profile.get("profile"),
-            budget_indicator=budget_indicator,
-            render_transcript_user_only=bool(profile.get("render_transcript_user_only")),
-        )
-        dropped_ids = {str(d.get("id")) for d in budget_dropped}
-        bundle.items = [it for it in items if it.id not in dropped_ids]
-        bundle.rendered = rendered
-    stamp["latest_user_line_kept"] = latest_user is None or any(it.id == latest_user for it in bundle.items)
+    else:
+        items = selected
+        stamp = continuity_authorship.measure_only(selected, max_share=max_share, floor_chars=floor_chars)
+    emitted: set[str] = set()
+    rendered, _ = render_items(
+        items,
+        int(profile.get("render_budget_tokens", 256)),
+        **_render_kwargs(profile),
+        emitted_out=emitted,
+    )
+    rendered_items = [it for it in items if it.id in emitted]
+    # The stamp describes what the motor sees: re-measure on the lines that rendered.
+    stamp.update(continuity_authorship.measure(rendered_items))
+    stamp["rendered_lines"] = len(rendered_items)
+    stamp["latest_user_line_kept"] = latest_user is None or latest_user in emitted
+    bundle.items = rendered_items
+    bundle.rendered = rendered
     diag = dict(bundle.stats.diagnostic or {}) if bundle.stats else {}
     diag["continuity_authorship"] = stamp
     if bundle.stats is not None:

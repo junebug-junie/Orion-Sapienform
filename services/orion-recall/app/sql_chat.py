@@ -19,10 +19,10 @@ except ImportError:  # pragma: no cover - test harness path
 
 try:
     from .chat_source_tagging import render_quoted_chat_text
-    from .continuity_authorship import row_line_author
+    from .continuity_authorship import message_role_author, row_line_author
 except ImportError:  # pragma: no cover - test harness path
     from chat_source_tagging import render_quoted_chat_text  # type: ignore
-    from continuity_authorship import row_line_author  # type: ignore
+    from continuity_authorship import message_role_author, row_line_author  # type: ignore
 
 
 @dataclass
@@ -423,6 +423,7 @@ async def fetch_chat_messages(
                 ts=_to_epoch(created_at),
                 text=f"{role}: {text}",
                 source_ref=table,
+                author=message_role_author(role),
             )
         )
     if suppressed:

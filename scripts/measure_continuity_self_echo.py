@@ -21,6 +21,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime
 from typing import Any
 
 PSQL = ["docker", "exec", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney", "-Atc"]
@@ -103,6 +104,9 @@ def main() -> int:
     ap.add_argument("--until", default=None)
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
+    for value in (args.since, args.until):
+        if value is not None:
+            datetime.fromisoformat(value)  # refuses anything that is not a timestamp
     until = f"and created_at <= '{args.until}'" if args.until else ""
     traces = _q(
         "select json_agg(json_build_object('c',correlation_id,'t',created_at,"

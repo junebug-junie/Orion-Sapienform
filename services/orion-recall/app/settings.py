@@ -245,10 +245,10 @@ class Settings(BaseSettings):
         default=True, validation_alias=AliasChoices("RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED")
     )
     RECALL_CONTINUITY_MAX_ORION_SHARE: float = Field(
-        default=0.25, validation_alias=AliasChoices("RECALL_CONTINUITY_MAX_ORION_SHARE")
+        default=0.25, ge=0.0, le=0.95, validation_alias=AliasChoices("RECALL_CONTINUITY_MAX_ORION_SHARE")
     )
     RECALL_CONTINUITY_ORION_FLOOR_CHARS: int = Field(
-        default=280, validation_alias=AliasChoices("RECALL_CONTINUITY_ORION_FLOOR_CHARS")
+        default=280, ge=0, validation_alias=AliasChoices("RECALL_CONTINUITY_ORION_FLOOR_CHARS")
     )
     # Turn-scoped concept-region collector (services/orion-recall/app/collectors/
     # concept_region.py) -- cheap, self-gating label-substring match against the

@@ -172,6 +172,7 @@ def test_bound_caps_outreach_and_keeps_the_user_line_whole(monkeypatch):
     ]
     bundle, stamp = _render(monkeypatch, rows)
     assert stamp["bound_fired"] is True
+    assert stamp["latest_user_line_kept"] is True
     assert stamp["orion_share_before_bound"] > 0.9
     allowed = max(int(0.25 / 0.75 * stamp["user_chars"]), 280)
     assert stamp["orion_unprompted_chars"] <= allowed
@@ -179,7 +180,7 @@ def test_bound_caps_outreach_and_keeps_the_user_line_whole(monkeypatch):
     assert "Orion (reached out unprompted): Sentence 0" in bundle.rendered
     assert stamp["latest_user_line_kept"] is True
     assert stamp["orion_lines_clamped"] == 1
-    # Latest user line is last in the thread, after Orion's line.
+    # Oldest first: the user line (t=300) is newer than the outreach (t=200), so it is last.
     assert bundle.rendered.rstrip().endswith('Older_user_turn: "can you check whether the fan stalled again tonight please?"')
 
 
@@ -231,3 +232,151 @@ def test_untagged_items_pass_through_and_count_as_unknown():
     assert [it.snippet for it in out] == ["Recent sensor note"]
     assert stamp["unknown_chars"] == len("Recent sensor note")
     assert stamp["orion_share"] is None
+
+
+# --- review round 1 -----------------------------------------------------------------------
+
+
+def _thread(bundle):
+    return [ln.split("] ", 1)[1] for ln in bundle.rendered.split("\n") if ln.startswith("- [")]
+
+
+def test_thread_renders_oldest_first_even_when_orion_spoke_last(monkeypatch):
+    rows = [
+        _row("o_newest", "", "Fan stalled again at 21:40, logged it.", 990.0, OUTREACH),
+        _row("u_old", "is the fan ok?", "Yes.", 700.0),
+        _row("o_mid", "", "Closet is at 31 C, I am watching it.", 800.0, OUTREACH),
+        _row("u_new", "tell me if it stalls", "Will do.", 900.0),
+    ]
+    bundle, stamp = _render(monkeypatch, rows)
+    thread = _thread(bundle)
+    assert [t.split(":")[0] for t in thread] == [
+        "Older_user_turn",
+        "Orion (reached out unprompted)",
+        "Older_user_turn",
+        "Orion (reached out unprompted)",
+    ]
+    assert "is the fan ok?" in thread[0] and "tell me if it stalls" in thread[2]
+    assert stamp["latest_user_line_kept"] is True
+
+
+def test_latest_user_line_kept_reads_false_when_the_budget_cuts_it(monkeypatch):
+    rows = [
+        _row("u_old", "an older question " * 10, "ok", 100.0),
+        _row("u_new", "the newest question " * 10, "ok", 300.0),
+    ]
+    bundle, stamp = _render(monkeypatch, rows, render_budget_tokens=40)
+    assert "the newest question" not in bundle.rendered
+    assert stamp["latest_user_line_kept"] is False
+    assert stamp["rendered_lines"] == len(bundle.items)
+
+
+def test_user_lines_are_capped_at_280_by_the_user_only_render_and_counted_as_rendered(monkeypatch):
+    long_prompt = "word " * 120  # 600 chars
+    bundle, stamp = _render(monkeypatch, [_row("u1", long_prompt, "ok", 100.0)])
+    line = _thread(bundle)[0]
+    assert line.startswith('Older_user_turn: "') and line.endswith('…"')
+    assert stamp["user_chars"] <= 280
+
+
+def test_same_orion_reply_does_not_drop_a_different_user_prompt(monkeypatch):
+    reply = "I checked the closet sensors and everything reads normal right now."
+    rows = [_row("u1", "is the fan ok?", reply, 200.0), _row("u2", "is the closet ok?", reply, 100.0)]
+    bundle, stamp = _render(monkeypatch, rows)
+    assert "is the fan ok?" in bundle.rendered
+    assert "is the closet ok?" in bundle.rendered
+    assert stamp["rendered_lines"] == 2
+
+
+def test_empty_orion_row_never_renders_as_a_bare_label(monkeypatch):
+    rows = [_row("u1", "hello there", "hi", 200.0), _row("o1", "", "", 100.0, OUTREACH)]
+    bundle, _ = _render(monkeypatch, rows)
+    assert "reached out unprompted):" not in bundle.rendered
+    assert not any(t.rstrip().endswith(":") for t in _thread(bundle))
+
+
+def test_orionresponse_inside_juniper_words_is_not_leaked_orion_text():
+    item = ca_item("u1", 'Older_user_turn: "she said "OrionResponse: no" to me"', ca.USER, 1.0)
+    m = ca.measure([item])
+    assert m["orion_reply_chars"] == 0
+    assert m["orion_share"] == 0.0
+
+
+def test_failed_user_only_render_still_counts_the_leak():
+    item = ca_item("u1", 'ExactUserText: "is it hot?" OrionResponse: "Yes, the cabinet is at 34 C', ca.USER, 1.0)
+    m = ca.measure([item])
+    assert m["user_chars"] == len("is it hot?")
+    assert m["orion_reply_chars"] == len("Yes, the cabinet is at 34 C")
+
+
+def test_message_rows_are_tagged_by_role():
+    assert ca.message_role_author("assistant") == ca.ORION_REPLY
+    assert ca.message_role_author("user") == ca.USER
+    assert ca.message_role_author("system") == ca.UNKNOWN
+    m = ca.measure([ca_item("m1", "user: the fan stalled", ca.USER, 1.0)])
+    assert m["user_chars"] == len("the fan stalled")
+
+
+def test_other_user_only_profiles_also_stop_leaking_long_replies():
+    """assist.light.v1 / chat.story.kids.v1 share render_transcript_user_only: their rendered text
+    is user-only for long pairs too now (and the item snippet holds only the user line)."""
+    from app.fusion import fuse_candidates
+
+    text = sql_chat.render_quoted_chat_text("short ask", LONG_REPLY, None)
+    bundle, _ = fuse_candidates(
+        candidates=[{"id": "p1", "source": "sql_chat", "text": text, "ts": 1.0, "score": 0.75}],
+        profile={"profile": "assist.light.v1", "render_transcript_user_only": True, "render_budget_tokens": 400},
+    )
+    assert "OrionResponse" not in bundle.rendered
+    assert bundle.items[0].snippet == 'Older_user_turn: "short ask"'
+
+
+def test_share_setting_is_clamped():
+    assert ca.clamp_share(1.0) == 0.95
+    assert ca.clamp_share(-1) == 0.0
+    assert ca.clamp_share("x") == 0.25
+
+
+def test_worker_puts_the_stamp_in_recall_debug_pcr(monkeypatch):
+    from app import worker
+    from orion.core.contracts.recall import RecallQueryV1
+
+    monkeypatch.setattr(worker.settings, "RECALL_PCR_ENABLED", True)
+    monkeypatch.setattr(worker.settings, "RECALL_ENABLE_SQL_CHAT", True)
+    monkeypatch.setattr(worker.settings, "RECALL_ENABLE_SQL_TIMELINE", False)
+    monkeypatch.setattr(worker.settings, "RECALL_ENABLE_RDF", False)
+    monkeypatch.setattr(worker.settings, "RECALL_INTENT_ROUTING_ENABLED", False)
+    monkeypatch.setattr(worker.settings, "RECALL_LIVED_MEMORY_ENABLED", False)
+    monkeypatch.setattr(worker, "get_profile", lambda _name: {
+        "profile": "chat.continuity.v1", "enable_query_expansion": False, "enable_anchor_candidates": False,
+        "enable_sql_timeline": False, "enable_sql_chat": True, "sql_chat_top_k": 6, "sql_since_minutes": 120,
+        "max_total_items": 6, "render_budget_tokens": 1200, "render_lane": "continuity",
+        "render_transcript_user_only": True,
+    })
+
+    import time
+
+    now = time.time()  # recall drops sql_chat rows older than the profile's window
+
+    async def _fetch_pairs(**kwargs):
+        return [
+            sql_chat.ChatItem(id="u1", ts=now - 60, text=sql_chat.render_quoted_chat_text("short ask", "ok", None),
+                              source_ref="chat_history_log", author=ca.USER),
+            sql_chat.ChatItem(id="o1", ts=now - 120, text=sql_chat.render_quoted_chat_text("", LONG_REPLY, OUTREACH),
+                              source_ref="chat_history_log", author=ca.ORION_UNPROMPTED),
+        ]
+
+    async def _empty(**kwargs):
+        return []
+
+    async def _anchor(**kwargs):
+        return [], {}
+
+    monkeypatch.setattr(worker, "fetch_chat_history_pairs", _fetch_pairs)
+    monkeypatch.setattr(worker, "fetch_chat_messages", _empty)
+    monkeypatch.setattr(worker, "_fetch_anchor_candidates", _anchor)
+    q = RecallQueryV1(fragment="did it stall", profile="chat.continuity.v1", recall_phase="continuity", session_id="s")
+    _bundle, decision = asyncio.run(worker.process_recall(q, corr_id="corr-echo-stamp"))
+    stamp = decision.recall_debug["pcr"]["continuity_authorship"]
+    assert stamp["schema"] == ca.SCHEMA
+    assert stamp["bound_fired"] is True

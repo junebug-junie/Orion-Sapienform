@@ -103,8 +103,9 @@ Code: `services/orion-recall/app/continuity_authorship.py` (`row_line_author`, `
 ## Metric quality gate
 
 1. **Provenance.** Producer: `continuity_authorship.measure`, called from
-   `fusion._bound_continuity_self_echo` inside `render_continuity_bundle`, on the items that
-   actually render. Per-line author: `row_line_author(prompt, response, client_meta)` in
+   `fusion._bound_continuity_self_echo` inside `render_continuity_bundle`, on the lines that
+   actually rendered (`render_items(..., emitted_out=...)`; budget stops and deduper skips are
+   not counted). Per-line author: `row_line_author(prompt, response, client_meta)` in
    `sql_chat.fetch_chat_history_pairs`, carried as `author:*` tags on the candidate. The
    stamp travels `recall_debug.pcr.continuity_authorship` -> cortex-exec
    `executor.run_recall_step` hoist -> `pcr_chat_memory.run_pcr_phase0_and_1` (ctx) ->
@@ -148,7 +149,12 @@ In `render_continuity_bundle`, after fusion picks the lines:
 
 1. **Leak closed.** For profiles with `render_transcript_user_only`, fusion now applies the
    user-only render **before** the 800-char cut. Replies no longer render. (Regression test:
-   `test_long_pair_renders_user_only_past_the_800_char_cut`.)
+   `test_long_pair_renders_user_only_past_the_800_char_cut`.) For the same profiles, the
+   novelty and duplicate-reply checks now compare the user's words only, so two different
+   questions that got the same Orion reply both stay. The same fix reaches
+   `assist.light.v1` and `chat.story.kids.v1`, which share the flag: their rendered text
+   stops leaking long replies too, and their `recall_fragments` item snippets hold only the
+   user line (they no longer carry the Orion reply text).
 2. **Relabel by author.** Unprompted lines render as `Orion (reached out unprompted): ...`;
    peer lines as `Claude (in the room, not Orion): ...`.
 3. **Cap.** Orion lines may hold at most `RECALL_CONTINUITY_MAX_ORION_SHARE` (0.25) of the
@@ -156,15 +162,23 @@ In `render_continuity_bundle`, after fusion picks the lines:
    Juniper turn's worth -- so an outreach she is answering stays visible even when she has
    said nothing else in the window. Newest Orion line is kept first; lines are cut at a
    sentence end; a line left under 60 chars is dropped.
-4. **Juniper loudest.** User lines are never cut or dropped. The newest one moves to the end
-   of the thread, nearest her live message. In the motor prefix the live `User message:`
-   still renders after both the digest and `RECENT CONVERSATION` (pinned by
+4. **Juniper loudest.** The bound never cuts or drops a user line. (Each one is still capped
+   at 280 chars by the older user-only render; the share counts what renders.) The thread now
+   renders oldest first, so it reads in the order it happened, and Juniper's newest line is
+   last whenever it is the newest line. The stamp's `latest_user_line_kept` reads false if
+   the render budget ever drops her newest line. In the motor prefix the live
+   `User message:` still renders after both the digest and `RECENT CONVERSATION` (pinned by
    `orion/harness/tests/test_prefix_latest_user_after_continuity.py`).
+   An Orion row with no text is dropped, never shown as a bare label.
 5. **Belief and lived are not touched.** The lived block is appended after the bound; the
    belief digest is a separate phase.
-6. **Stamp.** `run_artifact.recall_debug.continuity_authorship`: chars per author,
-   `orion_share` (after), `orion_share_before_bound`, `bound_fired`, `bound_enabled`,
-   lines clamped / dropped, `latest_user_line_kept`, `max_share`, `floor_chars`.
+6. **Stamp.** `run_artifact.recall_debug.continuity_authorship`: chars per author on the
+   rendered lines, `orion_share` (after), `orion_share_before_bound`, `bound_fired`,
+   `bound_enabled`, lines clamped / dropped, `rendered_lines`, `latest_user_line_kept`,
+   `max_share` (clamped to 0..0.95), `floor_chars`.
+7. **Message-table rows.** If `RECALL_SQL_MESSAGE_TABLE` is ever set (empty today), its
+   rows are tagged by their `role` column (`assistant` -> Orion reply), so they cannot
+   bypass the share.
 
 **Why 0.25.** The design intent for replies is 0. The only Orion lines left after the fix are
 unprompted messages. 0.25 lets them hold up to a third of Juniper's own words. On the replayed
@@ -187,6 +201,6 @@ setting, and the stamp shows what moving it would change.
 
 - The `RECENT CONVERSATION` block (Hub websocket history, `HUB_CONTEXT_TURNS` pairs,
   verbatim prior Orion replies) is a second route for Orion's own text into the prompt. It is
-  not in `run_artifact`, so it is not measured here.
+  not in `run_artifact`, so it is not measured here. Filed as issue #4668.
 - Other profiles that cut at 800 chars without the user-only flag still render full pairs by
   design (belief recall). Out of scope.

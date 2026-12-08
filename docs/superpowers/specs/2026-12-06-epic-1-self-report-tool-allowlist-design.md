@@ -213,7 +213,10 @@ v1). Same `correlation_id` join as regime/mode.
    as today).
 3. **Live or harness smoke:** replay “what can’t you do right now” → at least
    one `source_fetches` row with `kind=self_model` (Patch A door or allowlisted
-   introspect). Do not treat dig count alone as success.
+   introspect). Do not treat dig count alone as success. A row means the
+   door was invoked inside a Bash call that returned output without
+   `is_error`, not that the query succeeded (issue #4506; a failed `psql`
+   piped through `head` still mints one).
 4. **Belief log:** `needs_self_model_check` queryable by `correlation_id` with
    regime/mode.
 5. **Both stance paths:** held-out messages set the flag consistently on

@@ -37,7 +37,7 @@ Harness tool-trace parsing only (runs in harness-governor). Shared schema `Sourc
 - Added: `SourceFetchEvidenceV1.tool_use_id`, `SourceFetchEvidenceV1.invocation_index` (optional, internal rows only).
 - Removed: none.
 - Renamed: none.
-- Behavior changed: internal rows are one per invocation. Every row from one Bash call carries the same `content_chars` (the length of the one shared tool_result). Do not sum `content_chars` across rows that share a `tool_use_id`; no current consumer does.
+- Behavior changed: internal rows are one per static command site. Internal rows carry `content_chars=0`: one Bash output cannot be split by command (not `None`, because an older Hub validates it as a required int inside `HarnessRunV1`). The reading lane (`source_page_candidates`) now skips internal rows by kind. A quoted newline no longer ends a command in `shell_tokens` (issue #4663), so multi-line `-c` SQL keeps its text and passes the self-report hook when it is one SELECT.
 - Compatibility notes: `SourceFetchEvidenceV1` keeps default `extra` (ignore), so an older Hub or sql-writer drops the new fields without failing. Consumers checked: prediction `turn_self_bets` (`any(is_outside_source_fetch)`, filters on kind), Hub `read_evidence` / world_pulse_read pipeline / stage2 (match web rows by site), Hub reading evals, `run_digs_live_eval`, Epic 1 `self_report_tool_scope` stamp (a run-level boolean, not a count). None assumes one row per tool_use. A loop body counts once: this is a static count of command sites, not executions. A `psql` inside `bash -c` still does not count (unchanged).
 
 ## Env/config changes
@@ -86,6 +86,32 @@ No Docker build run. Pure Python change in the shared orion package; no dependen
 
 ## Review findings fixed
 
+Orion round 1:
+
+- Finding: the proof query passed on old rows.
+  - Fix: require `tool_uses > 0` and `keyed = n`; name the corr first.
+  - Evidence: same query asserted in the new Postgres round-trip test.
+- Finding: inflation estimate rested on 4 turns.
+  - Fix: static replay of 30 days of Hub chat turns (54 turns, 291 calls, 399 sites); post-deploy measure in issue #4687.
+  - Evidence: spec note.
+- Finding: shared `content_chars` misattributes bytes; reading lane had no kind filter.
+  - Fix: internal rows carry 0; `source_page_candidates` skips internal kinds.
+  - Evidence: `test_internal_rows_are_never_source_read_evidence`.
+- Finding: a failed first site still mints a row.
+  - Fix: documented as "invoked, not succeeded"; real-turn test; issue #4686.
+  - Evidence: `test_real_failed_site_still_mints_when_the_bash_call_exits_zero`.
+- Finding: restart list named sql-writer, missed Hub.
+  - Fix: governor + Hub; sql-writer dropped.
+  - Evidence: Restart section.
+- Finding: synthetic bodies only; no Postgres round-trip.
+  - Fix: real stored-step fixtures + `services/orion-sql-writer/tests/test_harness_turn_trace_source_fetches_integration.py` (in CI's must-not-skip list).
+  - Evidence: passed against a throwaway postgres:16 container.
+- Finding: unit asymmetries unnamed; issue #4663.
+  - Fix: schema + spec name them, "command sites"; #4663 fixed in the shared lexer.
+  - Evidence: `orion/dig/tests/test_shell_tokens_quoted_newlines.py`.
+
+Code-review subagent:
+
 - Finding: `dig_invocations()` had no direct unit test.
   - Fix: `orion/dig/tests/test_dig_invocations.py`.
   - Evidence: first entry equals `dig_invocation` on 9 fixture lines; index tests pass.
@@ -104,29 +130,30 @@ No Docker build run. Pure Python change in the shared orion package; no dependen
 
 ## Restart required
 
-Not run by this PR. After merge, from the clean primary `main` checkout:
+Not run by this PR. After merge, from the clean primary `main` checkout, in one window:
 
 ```bash
-scripts/safe_docker_build.sh orion-sql-writer up -d --build
 scripts/safe_docker_build.sh orion-harness-governor up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-sql-writer first, so the new fields are kept when the governor starts sending them. Internal rows only appear while `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED=true` on the governor.
+sql-writer does not need a rebuild: it stores `run_artifact` as pass-through jsonb (round-trip test added). The governor makes the rows. Hub re-serializes `source_fetches` into the reading frame (`orion/hub/turn_orchestrator.py:603`) with its own copy of the schema, so an old Hub drops the two new fields from that frame, and only Hub carries the new reading-lane kind filter. Internal rows only appear while `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED=true` on the governor.
 
-Live proof after deploy (UNVERIFIED until then): run a chat turn whose Bash line holds two invocations, then
+Live proof after deploy (UNVERIFIED until then). Name the corr first: a chat turn whose Bash line holds two sites. Then:
 
 ```sql
-SELECT e->>'kind' AS kind, count(*) AS rows, count(DISTINCT e->>'tool_use_id') AS tool_uses, count(*) FILTER (WHERE (e->>'invocation_index')::int > 0) AS extra_invocations FROM harness_turn_trace h, jsonb_array_elements(h.run_artifact->'source_fetches') e WHERE h.correlation_id = '<corr>' AND e->>'kind' IN ('dig','self_model') GROUP BY 1 ORDER BY 1
+SELECT count(*) AS n, count(DISTINCT e->>'tool_use_id') AS tool_uses, count(*) FILTER (WHERE e ? 'invocation_index') AS keyed, count(*) FILTER (WHERE (e->>'invocation_index')::int > 0) AS extra FROM harness_turn_trace h, jsonb_array_elements(h.run_artifact->'source_fetches') e WHERE h.correlation_id = '<corr>' AND e->>'kind' IN ('dig','self_model')
 ```
 
-Pass: `extra_invocations > 0` and `tool_uses < rows` for that turn.
+Pass: `tool_uses > 0`, `keyed = n`, and `extra > 0`. Old rows fail `keyed = n` and `tool_uses > 0` (corr 47abac6f gives n=8, tool_uses=0, keyed=0). Tracked in issue #4687.
 
 ## Risks / concerns
 
-- Severity: low. Concern: a per-turn dig / self_model count rises at the deploy line. Mitigation: spec note; new-style rows carry `invocation_index`.
-- Severity: low. Concern: `content_chars` repeats across rows of one Bash call. Mitigation: documented on the schema; no consumer sums it.
-- Issues opened: issue #4663 (`shell_tokens` puts `;` after newlines inside quotes, so the self-report hook refuses multi-line SQL and query identities are altered). Not fixed here: it widens a fail-closed hook and needs its own review.
-- Issues closed: Fixes #4506 (live proof still to run after deploy).
+- Severity: low. Concern: a per-turn dig / self_model count rises at the deploy line. Static replay of 30 days of Hub chat turns: 291 Bash calls hold 399 sites (about 1.37x). Durable and curiosity runs cannot be replayed (no stored steps). Mitigation: spec note; new-style rows carry `invocation_index`; issue #4687 measures it at deploy+7d.
+- Severity: low. Concern: a row means "site invoked in a non-error Bash call", not "command succeeded". Mitigation: documented in schema, Epic 0b and Epic 1 specs; real-turn fixture test; issue #4686 for per-site outcome.
+- Severity: low. Concern: the issue #4663 fix changes the shared shell lexer, which also feeds the fail-closed self-report hook. Mitigation: a quoted newline now stays inside its word; an unquoted newline still ends a command; tests prove a second statement across lines, and a non-psql command on the next line, are still refused.
+- Issues opened: issue #4663 (fixed here), issue #4686, issue #4687.
+- Issues closed: Fixes #4506, Fixes #4663 (live proof for #4506 in issue #4687).
 
 ## PR link
 

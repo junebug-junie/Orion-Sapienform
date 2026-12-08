@@ -239,12 +239,19 @@ class SourceFetchEvidenceV1(BaseModel):
     world-facing). Emission is gated by
     ``HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED`` (default off).
 
-    Internal rows are one per invocation (issue #4506): a Bash call that runs
-    two digs, or a dig and a self-model psql, gives two rows. They share
-    ``tool_use_id`` and differ by ``invocation_index`` (0-based, line order),
-    so (``tool_use_id``, ``invocation_index``) is the row identity even when
-    two invocations have the same text. Their ``content_chars`` is the length
-    of the one tool_result they share. Web-fetch rows leave both fields unset.
+    Internal rows are one per static command site (issue #4506), read from the
+    command text, not counted at run time: a Bash call that runs two digs, or
+    a dig and a self-model psql, gives two rows. They share ``tool_use_id``
+    and differ by ``invocation_index`` (0-based, line order), so
+    (``tool_use_id``, ``invocation_index``) is the row identity even when two
+    sites have the same text. Known asymmetries of the command-site unit: a
+    loop body counts once however many times it runs; one ``psql`` with several
+    ``-c`` queries counts once; a dig inside ``bash -c`` counts, a psql inside
+    ``bash -c`` does not. A row means the site ran inside a Bash call whose
+    tool_result was non-empty and not ``is_error``; it does not prove that
+    command succeeded (a failed psql piped through ``head`` exits 0).
+    Internal rows carry ``content_chars=0``: one Bash output cannot be split
+    by command. Web-fetch rows leave both identity fields unset.
 
     Nested inside HarnessRunV1, which Hub parses on every unified turn, so this
     stays default ``extra`` (ignore) on purpose: a later producer-side field

@@ -755,16 +755,21 @@ class ReadingReceiptTracker:
             # whether rows were rich. Never retain content_text (result rows
             # can name people; command identity is scrubbed separately).
             # Do not put these in _successful_fetch_urls (reading source_read).
-            # One row per invocation (#4506). The tool_result is one body for
-            # the whole Bash call, so every row carries its full length: do not
-            # sum content_chars across rows that share a tool_use_id.
+            # One row per command site (#4506). The tool_result is one body for
+            # the whole Bash call and cannot be split by command, so internal
+            # rows carry content_chars=0 rather than bytes another command may
+            # have produced (Orion r1 on PR #4665). Not None: an older Hub
+            # validates content_chars as a required int inside HarnessRunV1.
+            # A row means "this command site ran in a Bash call that returned
+            # output without is_error", not "this command succeeded": a failed
+            # psql piped through head exits 0 and still mints its row.
             if not block.get("is_error") and body.strip():
                 for index, (fetch_kind, query) in enumerate(pending.invocations):
                     self._successful_fetches.append(
                         SourceFetchEvidenceV1(
                             url=query,
                             tool_name=pending.tool_name,
-                            content_chars=len(body.strip()),
+                            content_chars=0,
                             kind=fetch_kind,
                             content_text=None,
                             tool_use_id=raw_id,

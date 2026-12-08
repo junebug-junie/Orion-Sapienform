@@ -540,7 +540,8 @@ def test_source_fetches_records_dig_bash_with_named_query():
     assert fetch.kind == "dig"
     assert fetch.tool_name == "Bash"
     assert "orion.dig" in fetch.url and "know" in fetch.url and "arturo" in fetch.url
-    assert fetch.content_chars > 0
+    # One Bash output cannot be split by command (Orion r1, PR #4665).
+    assert fetch.content_chars == 0
     assert is_outside_source_fetch(fetch) is False
     # Dig must not count as a reading recommendation source_read URL.
     assert tracker.outcomes() == []
@@ -622,7 +623,7 @@ def test_internal_reads_never_retain_content_text_even_when_retain_flag_on():
     (fetch,) = tracker.source_fetches()
     assert fetch.kind == "dig"
     assert fetch.content_text is None
-    assert fetch.content_chars > 0  # dig-with-no-matches still counts as invocation
+    assert fetch.content_chars == 0  # dig-with-no-matches still mints; size is not split per command
 
 
 def test_self_model_url_scrubs_literal_dsn():
@@ -757,8 +758,8 @@ def test_one_bash_with_dig_and_psql_yields_one_row_per_invocation():
     assert self_model.url.startswith("psql ") and "SELECT 1" in self_model.url
     assert {dig.tool_use_id, self_model.tool_use_id} == {"mix-1"}
     assert (dig.invocation_index, self_model.invocation_index) == (0, 1)
-    # Both rows carry the one shared tool_result length.
-    assert dig.content_chars == self_model.content_chars == len(body.strip())
+    # Neither row claims bytes another command may have produced.
+    assert dig.content_chars == self_model.content_chars == 0
 
 
 def test_one_bash_with_two_digs_yields_two_dig_rows_with_distinct_identity():

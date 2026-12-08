@@ -38,13 +38,60 @@ _ASSIGN_RE = ASSIGN_RE
 _WRAPPER_ARG_RE = WRAPPER_ARG_RE
 
 
+def _newlines_end_commands(text: str) -> str:
+    """Put ``;`` after each newline the shell reads as a command end.
+
+    A newline inside single or double quotes is part of the quoted word (a
+    multi-line ``psql -c "..."`` query), so it stays as it is (issue #4663).
+    A backslash-newline outside quotes is a line continuation and also stays.
+    An unclosed quote leaves the rest untouched; shlex then refuses the line.
+    """
+    out: list[str] = []
+    quote = ""
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        elif quote == '"':
+            if c == "\\" and i + 1 < n:
+                out.append(c)
+                i += 1
+                c = text[i]
+            elif c == '"':
+                quote = ""
+        elif c == "\\" and i + 1 < n:
+            out.append(c)
+            i += 1
+            c = text[i]
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1].isspace() or text[i - 1] in ";&|()"):
+            # A comment runs to the newline; quotes inside it do not open.
+            j = text.find("\n", i)
+            if j < 0:
+                out.append(text[i:])
+                break
+            out.append(text[i:j])
+            i = j
+            continue
+        elif c == "\n":
+            out.append("\n;")
+            i += 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def shell_tokens(command: str) -> list[str] | None:
     """Tokenize a shell line the way dig/self_model detectors agree on.
 
     Heredoc bodies are stripped (so dig words inside a note do not count);
     newlines become command separators. Unbalanced quotes → None.
     """
-    text = HEREDOC_RE.sub("\n", command).replace("\n", "\n;")
+    text = _newlines_end_commands(HEREDOC_RE.sub("\n", command))
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
         lex.whitespace_split = True

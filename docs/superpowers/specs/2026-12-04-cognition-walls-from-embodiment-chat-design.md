@@ -281,12 +281,20 @@ live fill-rate; raw vs effective (or mutation flag); Postgres round-trip.
 0 dig receipts in those keys (WebFetch/firecrawl only). Emission gated by
 `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` (default off) until prediction’s
 `outside_web_fetch.v1` settle is live. Volume unit: **one row per
-invocation** (issue #4506): a Bash tool_use running two digs, or a dig and a
-self-model `psql`, yields two rows sharing `tool_use_id` and keyed by
-`invocation_index`. A loop body counts once (static command sites, not
-executions). Shipped first as one row per Bash tool_use, so a per-turn
-count jumps at the #4506 deploy: compare only rows that carry
-`invocation_index` (new-style), or only rows after that deploy. `kind=self_model`
+static command site** (issue #4506), read from the command text, not counted
+at run time: a Bash tool_use running two digs, or a dig and a self-model
+`psql`, yields two rows sharing `tool_use_id` and keyed by
+`invocation_index`. Known asymmetries: a loop body counts once however many
+times it runs; one `psql` with several `-c` counts once; a dig inside
+`bash -c` counts, a `psql` inside `bash -c` does not. A row says the site
+ran inside a Bash call that returned output without `is_error`; it does not
+say that command succeeded (a failed `psql` piped through `head` exits 0).
+Internal rows carry `content_chars=0`. Acceptance wording counts **command
+sites**, not reads. Shipped first as one row per Bash tool_use, so a
+per-turn count jumps at the #4506 deploy (static replay of 30 days of Hub
+chat turns: 291 Bash calls hold 399 sites, about 1.37x): compare only rows
+that carry `invocation_index` (new-style), or only rows after that deploy.
+`kind=self_model`
 means the Patch A door (`psql` argv carrying `$ORION_CURIOSITY_PG_DSN`) or an
 allowlisted self-facing introspect tool — **not** “Orion read his memory” and
 **not** world-facing `reading_results`. Command text in `url` (≤500 chars,

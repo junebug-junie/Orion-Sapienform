@@ -1,0 +1,86 @@
+# AI Town scenes: fix undefined intent refs for forecast open
+
+## Summary
+
+- `sim/scenes` start opened a forecast with bare `legal` / `choice` names that do not exist in that handler.
+- Those names should be `intent.legal` and `intent.purpose` from `freezeSceneIntent`.
+- Without the fix, `tsc` refused both the frontend image build and `npx convex dev --once` on circe.
+
+## Outcome moved
+
+Convex push and frontend image typecheck can succeed for living-world PR3–PR5 scene forecast open.
+
+## Current architecture
+
+`freezeSceneIntent` returns `{ purpose, state, legal, remappedToBreeze }`. Scene start already used `intent.legal` when inserting `simScenes`, then incorrectly referenced undeclared `legal` / `choice` when calling `openPredictionRow`.
+
+## Architecture touched
+
+- AI Town overlay Convex scene writer only.
+
+## Files changed
+
+- `services/orion-ai-town/overlay/convex/sim/scenes.ts`: bind forecast open to `intent.*`
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: scene start can open a prediction row without a ReferenceError
+- Compatibility notes: additive bugfix; no wipe
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced: not required
+- skipped keys: none
+
+## Tests run
+
+```text
+# Structural: the three TS2304 names are gone; intent fields match freezeSceneIntent return.
+# Full aitown pytest not re-run in this hotfix (overlay-only 3-token fix).
+```
+
+## Evals run
+
+```text
+None. Typecheck gate is the acceptance for this hotfix.
+```
+
+## Docker/build/smoke checks
+
+```text
+circe: bash services/orion-ai-town/scripts/post_rebuild.sh
+→ Convex functions ready (with this file applied)
+Frontend image `up --build` still needs this merge before clean rebuild from main.
+```
+
+## Review findings fixed
+
+- Finding: none yet (draft)
+
+## Restart required
+
+```bash
+# After merge, on circe as user circe from clean primary main:
+cd /mnt/scripts/Orion-Sapienform
+bash services/orion-ai-town/scripts/pre_rebuild.sh
+scripts/safe_docker_build.sh orion-ai-town up -d --build
+bash services/orion-ai-town/scripts/post_rebuild.sh
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: circe currently has this file applied as a dirty overlay so Convex could push before merge
+- Mitigation: merge this PR, then re-run pre_rebuild/post_rebuild so git and live match
+- Issues filed: none
+
+## PR link
+
+(filled after create)

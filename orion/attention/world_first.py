@@ -1141,6 +1141,87 @@ def chat_latest_message_evidence(
     }
 
 
+HUB_BROWSE_FRESH_SEC = 120.0
+HUB_BROWSING_LABEL = "Juniper is browsing the Hub"
+HUB_NOT_BROWSING_LABEL = "Hub tab quiet"
+# Designed-sparse rest for world:hub: almost always 0.0 (no browse). A fresh
+# browse is 1.0 against that calm baseline so judge_candidate can admit it
+# (empty history was permanently insufficient_history — Orion PR #4627 q1).
+# Point count = DEFAULT_MIN_READINGS (~200 one-minute ticks ≈ 3.3 h), NOT a
+# 7-day window — habituation across sittings needs a real node history
+# (deferred; Orion PR #4627 r2 q3).
+_HUB_CALM_HISTORY_POINTS = DEFAULT_MIN_READINGS
+
+
+def hub_candidate(
+    last_browse_at: datetime | None,
+    *,
+    now: datetime,
+    browse_path: str | None = None,
+    absent_reason: str | None = None,
+) -> AttentionCandidateV1:
+    """Hub UI activity (page visible / browse ping), separate from chat turns.
+
+    Competes as an external ``trigger``: quiet most of the time, unusual while
+    a browse ping is fresh (``HUB_BROWSE_FRESH_SEC``). Synthetic calm history
+    means every fresh browse is unusual by design (doorbell, not habituation).
+    """
+    from orion.schemas.attention_candidate import WORLD_HUB_SOURCE_ID
+
+    now = _aware(now)
+    if absent_reason:
+        mag = _missing_magnitude()
+        return AttentionCandidateV1(
+            candidate_id=f"attention-candidate:{WORLD_HUB_SOURCE_ID}",
+            source_id=WORLD_HUB_SOURCE_ID,
+            source_kind="external",
+            label=HUB_NOT_BROWSING_LABEL,
+            unusualness=mag,
+            rank_percentile=None,
+            observed_at=None,
+            absent=True,
+            absent_reason=absent_reason,
+            value_kind="trigger",
+            polarity=None,
+            evidence_refs=[WORLD_HUB_SOURCE_ID, "substrate_hub_presence"],
+            evidence={"browse_path": browse_path} if browse_path else None,
+        )
+    fresh = False
+    observed = None
+    if last_browse_at is not None:
+        observed = _aware(last_browse_at)
+        fresh = observed > now - timedelta(seconds=HUB_BROWSE_FRESH_SEC)
+    value = 1.0 if fresh else 0.0
+    # Synthetic calm ticks: one 0.0 per minute for DEFAULT_MIN_READINGS points
+    # (~3.3 h). Hub has no substrate node writer yet, so rest is stated here.
+    calm = [(now - timedelta(minutes=i + 1), 0.0) for i in range(_HUB_CALM_HISTORY_POINTS)]
+    mag = compute_prediction_error_magnitude(
+        value=value,
+        observed_at=observed or now,
+        history=calm,
+        now=now,
+        min_readings=DEFAULT_MIN_READINGS,
+    )
+    mid = midrank_percentile(value, [v for _, v in calm])
+    evidence = {"browse_path": browse_path} if browse_path and fresh else None
+    return AttentionCandidateV1(
+        candidate_id=f"attention-candidate:{WORLD_HUB_SOURCE_ID}",
+        source_id=WORLD_HUB_SOURCE_ID,
+        source_kind="external",
+        label=HUB_BROWSING_LABEL if fresh else HUB_NOT_BROWSING_LABEL,
+        unusualness=mag,
+        rank_percentile=mid,
+        observed_at=observed,
+        absent=False,
+        absent_reason=None,
+        value_kind="trigger",
+        polarity=None,
+        event_window_sec=HUB_BROWSE_FRESH_SEC if fresh else None,
+        evidence_refs=[WORLD_HUB_SOURCE_ID, "substrate_hub_presence"],
+        evidence=evidence,
+    )
+
+
 def chat_candidate(
     turn_times: Sequence[datetime] | None,
     *,

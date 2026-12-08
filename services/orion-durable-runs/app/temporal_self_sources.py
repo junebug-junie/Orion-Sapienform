@@ -216,6 +216,16 @@ SELECT transition_id, presence_id, from_state, to_state, occurred_at, identity_c
   CASE WHEN identity_confirmed THEN label END AS label
 FROM vision_presence_transition WHERE occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    SourceQuery("room_arrival", """
+SELECT event_id, stream_id, narrative, created_at, event_type
+FROM vision_events
+WHERE event_type = 'room_arrival' AND created_at >= %(lo)s AND created_at < %(hi)s
+"""),
+    SourceQuery("hub_browse", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'hub_browse' AND source_table = 'hub'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # Strain loop part 1: the regulation step's own rows in the event table (the chronicle's
     # copies of other kinds share the table; only regulation writes this kind).
     SourceQuery("arousal_transition", """

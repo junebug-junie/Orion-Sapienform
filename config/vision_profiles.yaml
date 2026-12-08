@@ -578,6 +578,11 @@ profiles:
       match_threshold: 0.35
       # At/above this: state="probable". Between the two: state="possible".
       probable_threshold: 0.55
+      # Patch 0 junk floor (issue #4537 / room-arrival design): require a real
+      # MTCNN face before gallery scoring. Jacket textures used to clear
+      # match_threshold as "possible".
+      min_detect_confidence: 0.98
+      min_face_side_px: 60
       # Reinterpreted from "gallery candidate count" (the gallery is capped
       # at exactly one subject by contract) to "max detected faces per
       # frame to report a hypothesis for".

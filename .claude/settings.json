@@ -128,6 +128,11 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pr_draft_gate.py\"",
             "timeout": 45
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pull_request_brief_gate.py\"",
+            "timeout": 15
           }
         ]
       },
@@ -138,6 +143,11 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pr_draft_gate.py\"",
             "timeout": 45
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pull_request_brief_gate.py\"",
+            "timeout": 15
           }
         ]
       },

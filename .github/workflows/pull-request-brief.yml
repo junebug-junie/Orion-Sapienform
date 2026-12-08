@@ -1,0 +1,22 @@
+name: pull-request-brief
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  pull-request-brief:
+    name: pull-request-brief
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check the stored description
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/hooks/pull_request_brief_gate.py --event "$GITHUB_EVENT_PATH"

@@ -58,7 +58,7 @@ Do not destroy graphify graphs!
 
 Do not leave dangling work when tying it off is straightforward.
 
-> Long-form procedures live in `docs/agent-contract/` and load on demand: backfill-protocol, docker-deploy, pr-report-template, completion-status, subagent-preamble, confusion-protocol, touched-file-checklist, git-worktree-hooks, design-mode, graphify-details, response-style-examples. `tests/test_agent_contract_docs.py` keeps this list equal to the directory.
+> Long-form procedures live in `docs/agent-contract/` and load on demand: backfill-protocol, docker-deploy, pr-report-template, pull-request-brief, completion-status, subagent-preamble, confusion-protocol, touched-file-checklist, git-worktree-hooks, design-mode, graphify-details, response-style-examples. `tests/test_agent_contract_docs.py` keeps this list equal to the directory.
 
 ## 0A. Hard architectural mandates
 

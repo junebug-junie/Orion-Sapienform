@@ -31,6 +31,11 @@
         "type": "command",
         "command": "python3 scripts/hooks/cursor_bridge.py deny --timeout 10 scripts/hooks/bare_graphify_update_guard.py",
         "timeout": 12
+      },
+      {
+        "type": "command",
+        "command": "python3 scripts/hooks/cursor_bridge.py deny --timeout 10 scripts/hooks/pull_request_brief_gate.py",
+        "timeout": 12
       }
     ],
     "preToolUse": [

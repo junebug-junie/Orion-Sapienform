@@ -8,6 +8,8 @@ sql_chat_top_k: 6
 sql_since_minutes: 120
 max_per_source: 4
 max_total_items: 6
+# Not the live value: worker.process_recall overrides this with RECALL_CONTINUITY_RENDER_BUDGET
+# (1200) on the PCR continuity phase. Kept for callers that render this profile directly.
 render_budget_tokens: 96
 render_lane: continuity
 render_transcript_user_only: true

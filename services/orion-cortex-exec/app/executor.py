@@ -2781,6 +2781,10 @@ async def run_recall_step(
                     for hoist_key in ("compare_summary", "anchor_plan_summary", "selected_evidence_cards"):
                         if recall_dbg.get(hoist_key) is not None:
                             debug[hoist_key] = recall_dbg.get(hoist_key)
+                    # Epic 4: continuity thread authorship + self-echo bound, stamped by recall.
+                    pcr_dbg = recall_dbg.get("pcr")
+                    if isinstance(pcr_dbg, dict) and isinstance(pcr_dbg.get("continuity_authorship"), dict):
+                        debug["continuity_authorship"] = pcr_dbg["continuity_authorship"]
         from orion.cognition.recall_query import recall_ctx_merge_from_reply, recall_profile_prompt_flags
 
         memory_digest = bundle.rendered if hasattr(bundle, "rendered") else ""

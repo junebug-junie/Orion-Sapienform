@@ -50,6 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
+    from .continuity_authorship import author_tags
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -83,6 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
+        from app.continuity_authorship import author_tags  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -100,6 +102,30 @@ except Exception:  # pragma: no cover
     asyncpg = None
 
 _recall_pg_pool: Any = None
+
+
+def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
+    """(selected_ids, source). Fusion's picks, in fusion's order, then any item added after
+    fusion (lived memory).
+
+    selected_ids keeps its pre-bound meaning (Orion r2 q4, r3 q4 on PR #4679). The continuity
+    bound runs only inside fusion._bound_continuity_self_echo, which always stamps
+    fusion_selected_ids (captured before the bound). So:
+    - stamp with the list -> "fusion_pre_bound";
+    - no stamp -> no bound ran, bundle.items are fusion's picks -> "fusion_unbounded";
+    - stamp without the list (should not happen) -> "post_bound_fallback", visible in
+      recall_debug.selected_ids_source so the series boundary stays readable."""
+    items = [i.id for i in (getattr(bundle, "items", None) or [])]
+    stats = getattr(bundle, "stats", None)
+    stamp = ((getattr(stats, "diagnostic", None) or {}) if stats is not None else {}).get("continuity_authorship")
+    if not isinstance(stamp, dict):
+        return items, "fusion_unbounded"
+    fused = stamp.get("fusion_selected_ids")
+    if not isinstance(fused, list):
+        logger.warning("continuity stamp without fusion_selected_ids; selected_ids are post-bound")
+        return items, "post_bound_fallback"
+    seen = set(fused)
+    return list(fused) + [i for i in items if i not in seen], "fusion_pre_bound"
 
 
 def set_recall_pg_pool(pool: Any) -> None:
@@ -1800,7 +1826,8 @@ def _backend_units(
                             "source_ref": item.source_ref,
                             "text": item.text,
                             "ts": item.ts,
-                            "tags": ["sql", "chat", "pairs"],
+                            "tags": ["sql", "chat", "pairs"]
+                            + (author_tags(item.author, item.author_name) if item.author else []),
                             "score": 0.75,
                         }
                     )
@@ -1820,7 +1847,8 @@ def _backend_units(
                             "source_ref": item.source_ref,
                             "text": item.text,
                             "ts": item.ts,
-                            "tags": ["sql", "chat", "messages"],
+                            "tags": ["sql", "chat", "messages"]
+                            + (author_tags(item.author, item.author_name) if item.author else []),
                             "score": 0.75,
                         }
                     )
@@ -2812,6 +2840,9 @@ async def process_recall(
     if settings.RECALL_PCR_ENABLED and recall_phase == "continuity":
         profile["sql_since_minutes"] = settings.RECALL_CONTINUITY_SQL_MINUTES
         profile["render_budget_tokens"] = settings.RECALL_CONTINUITY_RENDER_BUDGET
+        profile["continuity_self_echo_bound_enabled"] = settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED
+        profile["continuity_max_orion_share"] = settings.RECALL_CONTINUITY_MAX_ORION_SHARE
+        profile["continuity_orion_floor_chars"] = settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS
         bundle, ranking_debug = render_continuity_bundle(
             candidates=candidates,
             profile=profile,
@@ -2958,6 +2989,12 @@ async def process_recall(
             "skip_reasons": list((q.task_hints or {}).get("skip_reasons") or []) if isinstance(q.task_hints, dict) else [],
             "backend_plan": list(pcr_backend_plan.keys()) if pcr_backend_plan else [],
             "continuity_item_count": continuity_count if recall_phase == "continuity" else 0,
+            # Epic 4: who wrote the continuity thread and whether the self-echo bound fired.
+            **(
+                {"continuity_authorship": (bundle.stats.diagnostic or {}).get("continuity_authorship")}
+                if recall_phase == "continuity" and (bundle.stats.diagnostic or {}).get("continuity_authorship")
+                else {}
+            ),
             "belief_item_count": belief_count if recall_phase == "purposeful" else len(bundle.items),
             "render_budget": {
                 "continuity": settings.RECALL_CONTINUITY_RENDER_BUDGET if recall_phase == "continuity" else 0,
@@ -2969,6 +3006,7 @@ async def process_recall(
                 ),
             },
         }
+    selected_ids, selected_ids_source = _recall_selected_ids(bundle)
     decision = RecallDecisionV1(
         corr_id=corr_id or str(uuid4()),
         session_id=ignored_session_id,
@@ -2976,7 +3014,7 @@ async def process_recall(
         verb=q.verb,
         profile=str(profile.get("profile") or q.profile),
         query=query_fragment,
-        selected_ids=[i.id for i in bundle.items],
+        selected_ids=selected_ids,
         backend_counts=backend_counts_total or bundle.stats.backend_counts,
         latency_ms=latency_ms,
         query_chars=len(query_fragment),
@@ -2991,6 +3029,7 @@ async def process_recall(
         recall_debug=(
             {
                 "latency_breakdown_ms": timing_breakdown_ms,
+                "selected_ids_source": selected_ids_source,
                 "profile_selected": str(profile.get("profile") or q.profile),
                 "profile_requested": q.profile,
                 **({"recall_intent": intent_payload} if intent_payload else {}),
@@ -3017,6 +3056,7 @@ async def process_recall(
             else (
                 {
                     "latency_breakdown_ms": timing_breakdown_ms,
+                    "selected_ids_source": selected_ids_source,
                     **({"lived_memory": lived_debug} if lived_debug else {}),
                     **({"eligible_belief_count": eligible_belief_count} if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} else {}),
                     **({"pcr": pcr_debug} if pcr_debug else {}),

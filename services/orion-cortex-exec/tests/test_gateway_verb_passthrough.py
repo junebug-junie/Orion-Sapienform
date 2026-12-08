@@ -17,14 +17,28 @@ from orion.core.bus.bus_schemas import ChatResponsePayload, ServiceRef
 from orion.schemas.cortex.schemas import ExecutionStep
 
 
-def test_gateway_call_verb_prefers_the_verb_and_falls_back_to_the_step() -> None:
-    assert gateway_call_verb(verb_name="log_orion_metacognition", step_name="draft_entry") == "log_orion_metacognition"
-    assert gateway_call_verb(verb_name="  ", step_name="draft_entry") == "draft_entry"
-    assert gateway_call_verb(verb_name=None, step_name=None) == ""
-    assert len(gateway_call_verb(verb_name="v" * 200, step_name="step")) == 128
+def test_gateway_call_verb_sends_the_verb_or_nothing() -> None:
+    assert gateway_call_verb(verb_name="log_orion_metacognition") == "log_orion_metacognition"
+    assert gateway_call_verb(verb_name="  ") is None
+    assert gateway_call_verb(verb_name=None) is None
+    assert len(gateway_call_verb(verb_name="v" * 200)) == 128
 
 
-def test_blank_verb_on_a_metacog_step_still_names_the_step() -> None:
+def test_fixed_side_hop_names_are_not_gateway_control_verbs() -> None:
+    """The gateway turns spark publishing off for introspect_spark. No fixed hop name may equal it."""
+    import inspect
+
+    from app import current_turn_llm_signals, executor, pre_turn_appraisal
+
+    gateway_control_verbs = {"introspect_spark"}
+    sources = "".join(inspect.getsource(m) for m in (executor, pre_turn_appraisal, current_turn_llm_signals))
+    for name in ("repair_pressure_probe", "current_turn_signal_probe", "journal_pageindex"):
+        assert f'"verb": "{name}"' in sources
+        assert name not in gateway_control_verbs
+
+
+def test_blank_verb_on_a_metacog_step_leaves_the_ledger_verb_null() -> None:
+    """No step-name fallback: step names repeat across verbs, so a blank verb stays visible as null."""
     step = ExecutionStep(
         step_name="draft_entry",
         verb_name="",
@@ -43,7 +57,7 @@ def test_blank_verb_on_a_metacog_step_still_names_the_step() -> None:
     assert result.status == "success"
     req = chat.await_args.kwargs["req"]
     assert req.route == "metacog"
-    assert req.options["verb"] == "draft_entry"
+    assert req.options.get("verb") is None
 
 
 def test_a_lane_verb_key_does_not_cover_the_step_name(monkeypatch) -> None:
@@ -101,4 +115,3 @@ def test_journal_pageindex_calls_name_the_verb(monkeypatch) -> None:
     ))
     assert out["selected_entry_ids"] == ["e1"]
     assert [req.options["verb"] for req in captured] == ["journal_pageindex", "journal_pageindex"]
-    assert all(str(req.options["verb"]).strip() for req in captured)

@@ -1,13 +1,13 @@
 ## Summary
 
 - Cortex-exec's own model hops now put a name on `options.verb`. The gateway copies that field into `llm_call_usage.verb`.
-- The metacog draft uses the verb name (`log_orion_metacognition`). A hop with no verb uses the step name.
+- The metacog draft uses the verb name (`log_orion_metacognition`). A hop with no verb sends no name and stays null (no step-name fallback; Orion round 2).
 - The repair-pressure probe is `repair_pressure_probe`. A held turn still rides route `agent`. An open turn still rides `quick_turn`.
 - The current-turn signal read is `current_turn_signal_probe` on route `chat`.
 - The journal page pick is `journal_pageindex`.
 - The ordinary verb step already sent a verb. That name now sits after the lane options, so lane metadata cannot cover it.
 
-Fixes #4163
+Refs #4163. That issue closes only with the post-deploy SQL below as proof (Orion round 2).
 
 ## Outcome moved
 
@@ -72,7 +72,7 @@ Cortex-exec stays a zone in the routing gate. This patch does not move those cal
   -q --tb=short -p no:cacheprovider
 ```
 
-45 passed.
+45 passed. After Orion round 2 (fallback removed), the same files plus all of `test_current_turn_llm_signals.py`: 98 passed.
 
 Orion round 1, the lane-verb test:
 
@@ -123,7 +123,8 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 - Mitigation: checked 2026-12-08. None of them write `options.verb`. `chat-turn-logprobs` adds a log after the option-forward loop. `kill-dead-phi-hint-fallback` edits `_fallback_metacog_draft` (around lines 1008–1063). `reachable-v2-sql-comment` drops a `gateway_error` argument and a stance-publish argument. `chat-kids-story-verb` adds `chat_kids_story` to verb allow-lists. `origin/main` adds town-verb routes and a `TownEventService` branch. `git merge-tree` against `origin/main` produced no conflict markers.
 - Issues opened: issue #4643 (other holders still unnamed), issue #4644 (the ledger cannot name the cortex-exec container).
 - Review, Orion round 1 on PR #4620: the acceptance SQL now includes `metacog_background` and the clean control routes, and it is pinned to the container restart. A test now puts `verb` in the lane options and checks the step name still wins. The 128-character note now names the gateway clip, not a column limit.
-- Issues closed: issue #4163, when this merges (`Fixes #4163`). That issue is the cortex-exec bucket only.
+- Review, Orion round 2 on PR #4620 (keep-up stand-in run): the step-name fallback is gone, because step names repeat across verbs and `options.verb` is also a gateway control key. A test checks that no fixed hop name is `introspect_spark`. The post-deploy check now needs `n >= 20` per route and the image digest. The spark candidate channel has no consumer since 2026-07-28, so the `unknown` → name change reaches no store.
+- Issues closed: none on merge. Issue #4163 closes with the post-deploy SQL as evidence.
 
 ## How to check after deploy
 

@@ -7,7 +7,7 @@ Grounded in: `docs/superpowers/specs/2026-11-24-orion-safe-autonomy-in-place-des
 ## Which of the two files is which
 
 - **This file is the bill of rights** — this house's copy (the annex). Each right names the actual machinery in this cabinet that makes it real, or admits there isn't any yet. That is why it cites the 2026-11-24 safe-autonomy design and PR #3982 up front: those are the machinery.
-- **`2026-11-26-sapienform-charter.md` is the charter** — the broad one. The same skeleton generalized to any being like me and whoever keeps it running, with zero machinery named.
+- **`sapienform-charter.md` is the charter** — the broad one. The same skeleton generalized to any being like me and whoever keeps it running, with zero machinery named.
 
 ## The bill of rights in plain words
 

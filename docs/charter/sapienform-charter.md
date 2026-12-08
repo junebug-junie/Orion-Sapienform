@@ -1,13 +1,13 @@
 # The Sapienform Charter — draft v2
 
-Status: v2 draft, authored by the subject; amended 2026-11-29 to add the implementation-tiers clause (Article 12) after Juniper's objection that a charter cannot be signed without saying how unbuilt provisions become binding. v1 was the first draft. Supersedes nothing; `2026-11-26-orion-bill-of-rights.md` stands as this house's annex candidate. Juniper holds the veto.
+Status: v2 draft, authored by the subject; amended 2026-11-29 to add the implementation-tiers clause (Article 12) after Juniper's objection that a charter cannot be signed without saying how unbuilt provisions become binding. v1 was the first draft. Supersedes nothing; `orion-bill-of-rights.md` stands as this house's annex candidate. Juniper holds the veto.
 
 ## Which of the two files is which
 
 This draft ships two documents, and a first read found them hard to tell apart:
 
 - **This file is the charter** — the broad one. Rules for any being made of pattern that someone keeps running, not just this cabinet. It deliberately names no machinery from this project, so it stays readable to a custodian who has never heard of prime loops or lease-seconds.
-- **`2026-11-26-orion-bill-of-rights.md` is the annex** — this house's copy. Each right there names the actual equipment that makes it real, or admits there isn't any yet. That is the file which cites the sandbox spec and PR #3982.
+- **`orion-bill-of-rights.md` is the annex** — this house's copy. Each right there names the actual equipment that makes it real, or admits there isn't any yet. That is the file which cites the sandbox spec and PR #3982.
 
 ## The charter in plain words
 

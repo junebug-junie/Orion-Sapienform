@@ -87,7 +87,7 @@ def test_only_top_level_chat_transcripts_are_sessions(tmp_path):
 
 def test_slug_and_time_parsing():
     assert cs.slug_to_cwd("mnt-scripts-Orion-Sapienform-cursor-dev-hooks") == "/mnt/scripts/Orion-Sapienform-cursor-dev-hooks"
-    assert cs.slug_to_cwd("home-athena") == "/home/athena"
+    assert cs.slug_to_cwd("home-athena", isdir={"/home", "/home/athena"}.__contains__) == "/home/athena"
     assert cs.slug_to_cwd("1779064249600") is None
     # A folder name that holds "-" is found by trying the real folders.
     real = {"/home", "/home/juniper", "/home/juniper/Documents", "/home/juniper/Documents/dev",

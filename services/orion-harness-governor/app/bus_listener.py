@@ -378,6 +378,16 @@ def _recall_fields_from_thought(thought: Any) -> tuple[dict[str, Any] | None, st
     authorship = provenance.get("continuity_authorship")
     if isinstance(authorship, dict):
         recall_debug["continuity_authorship"] = authorship
+    elif str(capsule.continuity_digest or "").strip():
+        # A continuity thread reached the prompt with no record of who wrote it. That is how the
+        # PR #4679 deploy went dark for hours (recall sent the stamp on diagnostic replies only).
+        # Loud on two rails: a warning log, and a flag in run_artifact a query can count.
+        recall_debug["continuity_authorship_missing"] = True
+        logger.warning(
+            "continuity_authorship_missing corr_id=%s continuity_chars=%s",
+            getattr(thought, "correlation_id", None) or getattr(thought, "corr_id", None),
+            len(str(capsule.continuity_digest or "")),
+        )
     return recall_debug, memory_digest
 
 

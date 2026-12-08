@@ -50,7 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
-    from .continuity_authorship import author_tags
+    from .continuity_authorship import author_tags, row_line_author
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -84,7 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
-        from app.continuity_authorship import author_tags  # type: ignore
+        from app.continuity_authorship import author_tags, row_line_author  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -1118,7 +1118,8 @@ async def _compute_entity_relatedness_boost_map(
                         "ts": _to_epoch(ts_by_turn.get(turn_id)),
                         "tags": chat_source_tags(
                             client_meta, ["falkor", "chat", "chatturn", "entity_relatedness_injected"]
-                        ),
+                        )
+                        + author_tags(*row_line_author(prompt, response, client_meta)),
                         "score": 0.50,
                         "meta": {},
                     }

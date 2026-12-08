@@ -161,10 +161,93 @@ def test_measure_script_counts_untagged_source_lines_as_unknown():
         "[Recent thread - continuity only]",
         "Recent context:",
         '- [sql_chat:chat_history_log] Older_user_turn: "short ask"',
-        "- [falkor_chat:falkordb] " + pair,
+        "- [rdf_chat:fuseki] " + pair,
     ])
     c = mod._rebuild(digest, [{"p": "short ask", "r": LONG_REPLY, "m": {}}])
     assert c["unknown_source_lines"] == 1
     assert c["unknown"] == len(pair)
     assert c["orion_reply"] == 0 and c["leaked_pairs"] == 0
     assert c["user"] == len("short ask")
+    # falkor_chat lines carry author tags now (PR #4741, Orion r1 q8): measured like sql_chat, so
+    # a leaked falkor pair shows up as a leaked pair with Orion's reply chars, not as unknown.
+    falkor = "\n".join(["[Recent thread - continuity only]", "- [falkor_chat:falkordb] " + pair])
+    f = mod._rebuild(falkor, [{"p": "short ask", "r": LONG_REPLY, "m": {}}])
+    assert f["unknown_source_lines"] == 0 and f["leaked_pairs"] == 1
+    assert f["orion_reply"] == len(LONG_REPLY[:700])
+
+
+def test_falkor_off_in_continuity_leaves_belief_entity_injection_on():
+    """Orion r1 on PR #4741, q4: enable_falkor_chat is also read by
+    _pcr_plan_allows_chat_entity_injection (purposeful / belief branch). That branch runs on
+    the belief profile of its own recall call, never on chat.continuity.v1, so belief-lane
+    entity injection keeps running. test_pcr_purposeful_entity_injection.py covers the
+    end-to-end belief path; this pins the gate on the real profiles."""
+    from app.worker import _pcr_plan_allows_chat_entity_injection
+
+    plan = {"rdf_chat": True}
+    assert _pcr_plan_allows_chat_entity_injection(plan, dict(get_profile("chat.continuity.v1"))) is False
+    for name in ("chat.belief.open_loop.v1", "chat.belief.semantic.v1", "chat.belief.relational.v1"):
+        assert _pcr_plan_allows_chat_entity_injection(plan, dict(get_profile(name))) is True, name
+
+
+def test_measure_script_reports_belief_chat_lines_apart():
+    spec = importlib.util.spec_from_file_location(
+        "measure_continuity_self_echo", _REPO / "scripts" / "measure_continuity_self_echo.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    digest = "\n".join([
+        "[Durable beliefs - purposeful recall: open_loop]",
+        "Recent context:",
+        '- [falkor_chat:falkordb] ExactUserText: "how did the loop close" OrionResponse: "Notes recorded."',
+        "- [falkor_chat:falkordb] ... reverie chains overnight ...",
+        "- [concept_region] Concept 1: not a chat line",
+    ])
+    c = mod._belief(digest)
+    assert c["belief_chat_lines"] == 2
+    assert c["belief_user_chars"] == len("how did the loop close")
+    assert c["belief_orion_reply_chars"] == len("Notes recorded.")
+    assert c["belief_unknown_chars"] == len("... reverie chains overnight ...")
+
+
+def test_measure_script_refuses_a_dsn_for_another_role(monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "measure_continuity_self_echo", _REPO / "scripts" / "measure_continuity_self_echo.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class _Cur:
+        def __init__(self):
+            self.sql = []
+
+        def execute(self, sql):
+            self.sql.append(sql)
+
+        def fetchone(self):
+            return ("postgres",) if len(self.sql) == 1 else ('[{"x": 1}]',)
+
+    class _Conn:
+        def __init__(self):
+            self.cur = _Cur()
+
+        def cursor(self):
+            return self.cur
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    import types
+
+    fake = types.SimpleNamespace(connect=lambda dsn: _Conn())
+    monkeypatch.setitem(sys.modules, "psycopg", fake)
+    import pytest
+
+    with pytest.raises(SystemExit, match="only orion_readonly"):
+        mod._q_dsn("select 1", "postgresql://postgres@x/db")
+    # A refused query never runs even as orion_readonly: the orion_sql_read checks apply.
+    with pytest.raises(ValueError):
+        mod._check("delete from chat_history_log")

@@ -2,14 +2,13 @@
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
   "metric_count": 751,
   "_last_change": {
-    "change_count": 5,
-    "high_severity_count": 0,
+    "change_count": 4,
+    "high_severity_count": 3,
     "changes": [
-      "medium added metric://bus_channel/orion-cortex-exec/orion:town:sim:event:request",
-      "medium added metric://bus_channel/orion-embodiment/orion:town:sim:event:result",
-      "medium added metric://bus_channel/orion-embodiment/orion:town:sim:prediction:scored",
-      "medium added metric://bus_channel/orion-embodiment/orion:town:sim:scene:resolved",
-      "medium added metric://bus_channel/orion-sql-writer/orion:town:sim:stored"
+      "high   removed metric://bus_channel/orion-graph-compression/orion:graph:compression:stale",
+      "high   routing_changed metric://bus_channel/orion-actions/orion:cortex:request (all_producers: \u2026ns', 'orion-hub', 'orion\u2026 -> \u2026ns', 'orion-graph-compression', 'orion-hub', 'orion\u2026)",
+      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026ns', 'orion-hub'] -> \u2026ns', 'orion-graph-compression', 'orion-hub'])",
+      "medium added metric://bus_channel/unknown/orion:graph:compression:stale"
     ]
   },
   "definitions": {
@@ -319,6 +318,7 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
+        "orion-graph-compression",
         "orion-hub",
         "orion-memory-consolidation"
       ],
@@ -1130,6 +1130,7 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
+        "orion-graph-compression",
         "orion-hub"
       ],
       "notes": "kind=result stability=experimental",
@@ -1866,17 +1867,6 @@
       ],
       "declared_consumers": [
         "*"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-graph-compression/orion:graph:compression:stale": {
-      "schema_id": "CompressionStalenessMarkV1",
-      "all_producers": [
-        "orion-graph-compression"
-      ],
-      "declared_consumers": [
-        "orion-graph-compression"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -4190,6 +4180,7 @@
       ],
       "declared_consumers": [
         "*",
+        "orion-embodiment",
         "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
@@ -4346,6 +4337,17 @@
       ],
       "declared_consumers": [
         "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/unknown/orion:graph:compression:stale": {
+      "schema_id": "CompressionStalenessMarkV1",
+      "all_producers": [
+        "unknown"
+      ],
+      "declared_consumers": [
+        "orion-graph-compression"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"

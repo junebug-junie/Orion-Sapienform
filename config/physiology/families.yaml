@@ -554,6 +554,13 @@ families:
     # verbs: concept_induction, concept_induction_journal_synthesize
     lanes: [fast, agent]
     placement: one_of
+  graph.compression:
+    tier: 2
+    priority: background
+    deferrable_window_s: 86400
+    # verbs: graph_compression_summarize
+    lanes: [fast]
+    placement: one_of
   execution_dispatch.inspect:
     tier: 2
     priority: background

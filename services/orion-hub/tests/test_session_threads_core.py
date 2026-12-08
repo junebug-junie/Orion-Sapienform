@@ -887,3 +887,86 @@ def test_atlas_unavailable_is_not_the_calm_empty_map():
         _thread(body_change_organs=[], body_change_prior_reason="a fence line must be key: value"),
         [_turn()])
     assert "not kept as you wrote it" in prior and "key: value" in prior
+
+
+# --- chat-driven PR review claim -----------------------------------------------------------------
+
+
+def _claim_thread(tid, pr, status, *, created_at=None, updated_at=None):
+    return _thread(
+        tid=tid,
+        pr_number=pr,
+        status=status,
+        created_at=created_at or NOW,
+        updated_at=updated_at or created_at or NOW,
+    )
+
+
+def test_review_claim_cancels_newest_held_when_slots_full():
+    # 1 reading + 2 held (A older, B newer). Claim new PR C → cancel B.
+    older = NOW - timedelta(hours=2)
+    newer = NOW - timedelta(minutes=5)
+    threads = [
+        _claim_thread("ta", 100, core.STATUS_READING, created_at=older),
+        _claim_thread("tb-old", 101, core.STATUS_HELD, created_at=older, updated_at=older),
+        _claim_thread("tb-new", 102, core.STATUS_HELD, created_at=newer, updated_at=newer),
+    ]
+    plan = core.plan_review_claim(threads, pr_number=200)
+    assert plan.slot_count_before == 3
+    assert plan.cancel_thread_id == "tb-new"
+    assert plan.cancel_pr_number == 102
+    assert not plan.over_allot
+    assert plan.force
+    assert "Canceled the newest queued" in "\n".join(plan.receipt_lines())
+
+
+def test_review_claim_over_allots_when_three_reading():
+    threads = [
+        _claim_thread("r1", 1, core.STATUS_READING),
+        _claim_thread("r2", 2, core.STATUS_READING),
+        _claim_thread("r3", 3, core.STATUS_READING),
+    ]
+    plan = core.plan_review_claim(threads, pr_number=99)
+    assert plan.cancel_thread_id is None
+    assert plan.over_allot
+    assert plan.force
+    assert "over-allot" in "\n".join(plan.receipt_lines()).lower()
+
+
+def test_review_claim_under_cap_force_only_no_cancel():
+    threads = [
+        _claim_thread("h1", 10, core.STATUS_HELD, created_at=NOW - timedelta(hours=1)),
+    ]
+    plan = core.plan_review_claim(threads, pr_number=10)
+    assert plan.target_already_claimed
+    assert plan.cancel_thread_id is None
+    assert not plan.over_allot
+    assert plan.force
+
+
+def test_review_claim_reading_target_is_noop():
+    threads = [_claim_thread("r1", 55, core.STATUS_READING)]
+    plan = core.plan_review_claim(threads, pr_number=55)
+    assert plan.noop_reason
+    assert not plan.force
+    assert plan.cancel_thread_id is None
+
+
+def test_deferred_does_not_count_toward_claim_slots():
+    threads = [
+        _claim_thread("d1", 1, core.STATUS_DEFERRED),
+        _claim_thread("h1", 2, core.STATUS_HELD),
+    ]
+    assert core.review_claim_slot_count(threads) == 1
+    assert core.newest_held_to_cancel(threads)["thread_id"] == "h1"
+
+
+def test_review_claim_refuses_over_allot_when_disallowed():
+    threads = [
+        _claim_thread("r1", 1, core.STATUS_READING),
+        _claim_thread("r2", 2, core.STATUS_READING),
+        _claim_thread("r3", 3, core.STATUS_READING),
+    ]
+    plan = core.plan_review_claim(threads, pr_number=99, allow_over_allot=False)
+    assert not plan.force
+    assert plan.noop_reason and "over-allot is not allowed" in plan.noop_reason

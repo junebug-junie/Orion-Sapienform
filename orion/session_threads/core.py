@@ -46,11 +46,21 @@ STATUS_ASKED = "asked"
 STATUS_NO_QUESTIONS = "no_questions"
 STATUS_FAILED = "failed"
 STATUS_CLOSED = "closed"            # answer phase: Orion read the answers; a closing note, no questions
+# Chat claim displaced this held review so a named PR could take its slot (Phase 1, 2026-12-08).
+# Round-up never selects deferred; Phase 2 may re-hold.
+STATUS_DEFERRED = "deferred"
 
 # Orion gets this many rounds of questions per thread (one thread per pull request), so Orion writes on a
 # pull request at most this many times. A thread past it is in its answer phase. Juniper 2026-11-25:
 # "orion can still only write up to 3 times per PR" (it was 1 from 2026-11-17).
 MAX_QUESTION_ROUNDS_PER_THREAD = 3
+
+# Soft global claim budget for chat-driven "review this PR" asks: reading + held count toward it.
+# Same number as HUB_SESSION_ROUNDUP_MAX_CONCURRENT's default. A chat ask may over-allot when nothing
+# held remains to cancel.
+REVIEW_CLAIM_SLOTS = 3
+DISPLACED_BY_CHAT_CLAIM = "displaced_by_chat_claim"
+CLAIM_STATUSES = frozenset({STATUS_HELD, STATUS_READING})
 
 KIND_PR_SPEC = "pr_spec"
 KIND_NOTE = "note"
@@ -1203,3 +1213,159 @@ def recon(threads: Sequence[Dict[str, Any]], turns: Sequence[Dict[str, Any]], no
     out["alert"] = bool(out["overdue"] or out["stuck"])
     out["counts"] = {k: (len(v) if isinstance(v, list) else v) for k, v in out.items() if k not in ("alert",)}
     return out
+
+
+# --- chat-driven PR review claim (Phase 1) -------------------------------------------------------
+
+
+def counts_toward_review_claim(thread: Mapping[str, Any]) -> bool:
+    """True when the thread occupies one soft claim slot (held unread, or reading in flight)."""
+    return str(thread.get("status") or "") in CLAIM_STATUSES
+
+
+def review_claim_slot_count(threads: Sequence[Mapping[str, Any]]) -> int:
+    return sum(1 for t in threads if counts_toward_review_claim(t))
+
+
+def _thread_claim_time(thread: Mapping[str, Any]) -> datetime:
+    """Newest-held ranking: prefer updated_at, then created_at, else epoch."""
+    for key in ("updated_at", "created_at"):
+        value = thread.get(key)
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def newest_held_to_cancel(
+    threads: Sequence[Mapping[str, Any]],
+    *,
+    exclude_pr_number: Optional[int] = None,
+    exclude_thread_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """The newest held thread that is not the claim target. Deferred/reading are never canceled."""
+    exclude_tid = (exclude_thread_id or "").strip() or None
+    exclude_pr = int(exclude_pr_number) if exclude_pr_number is not None else None
+    held: List[Dict[str, Any]] = []
+    for thread in threads:
+        if str(thread.get("status") or "") != STATUS_HELD:
+            continue
+        tid = str(thread.get("thread_id") or "")
+        if exclude_tid and tid == exclude_tid:
+            continue
+        pr = thread.get("pr_number")
+        if exclude_pr is not None and pr is not None and int(pr) == exclude_pr:
+            continue
+        held.append(dict(thread))
+    if not held:
+        return None
+    return max(held, key=lambda t: (_thread_claim_time(t), str(t.get("thread_id") or "")))
+
+
+@dataclass
+class ReviewClaimPlan:
+    """Pure plan for a chat claim of PR ``pr_number``. Hub applies cancel / force / intake."""
+
+    pr_number: int
+    slots: int
+    slot_count_before: int
+    target_thread_id: Optional[str]
+    target_status: Optional[str]
+    target_already_claimed: bool
+    cancel_thread_id: Optional[str] = None
+    cancel_pr_number: Optional[int] = None
+    over_allot: bool = False
+    force: bool = True
+    noop_reason: Optional[str] = None
+
+    def receipt_lines(self) -> List[str]:
+        lines = [f"Claiming review for PR #{int(self.pr_number)} (slots were {self.slot_count_before}/{self.slots})."]
+        if self.noop_reason:
+            lines.append(self.noop_reason)
+            return lines
+        if self.cancel_thread_id:
+            pr = f"PR #{int(self.cancel_pr_number)} " if self.cancel_pr_number is not None else ""
+            lines.append(
+                f"Canceled the newest queued review ({pr}thread {self.cancel_thread_id}) "
+                f"so this ask could take its slot (status deferred)."
+            )
+        if self.over_allot:
+            lines.append("All 3 slots were already in flight; over-allotting this chat ask.")
+        if self.target_already_claimed:
+            lines.append("That PR was already in the review queue; forcing it into the next round-up.")
+        else:
+            lines.append("Claimed. Orion will read it on the forced round-up, not the 15-minute wait.")
+        return lines
+
+
+def plan_review_claim(
+    threads: Sequence[Mapping[str, Any]],
+    *,
+    pr_number: int,
+    slots: int = REVIEW_CLAIM_SLOTS,
+    allow_over_allot: bool = True,
+) -> ReviewClaimPlan:
+    """Decide cancel-newest / over-allot / force for a chat ask to review ``pr_number``.
+
+    Slot math: every ``held`` or ``reading`` thread counts. The named PR's ask needs one slot.
+    If it is already held/reading, it already counts — cancel nothing, just force when held.
+    If the budget is full and other held threads exist, cancel the newest held (!= target).
+    If full and nothing held remains to cancel, over-allot when allowed.
+    """
+    pr = int(pr_number)
+    cap = max(1, int(slots))
+    target = next(
+        (dict(t) for t in threads if t.get("pr_number") is not None and int(t["pr_number"]) == pr),
+        None,
+    )
+    target_id = str(target["thread_id"]) if target else None
+    target_status = str(target["status"]) if target else None
+    already = bool(target and counts_toward_review_claim(target))
+    before = review_claim_slot_count(threads)
+
+    if target_status == STATUS_READING:
+        return ReviewClaimPlan(
+            pr_number=pr,
+            slots=cap,
+            slot_count_before=before,
+            target_thread_id=target_id,
+            target_status=target_status,
+            target_already_claimed=True,
+            force=False,
+            noop_reason="That PR is already being read in a round-up; nothing to claim.",
+        )
+
+    plan = ReviewClaimPlan(
+        pr_number=pr,
+        slots=cap,
+        slot_count_before=before,
+        target_thread_id=target_id,
+        target_status=target_status,
+        target_already_claimed=already,
+        force=True,
+    )
+
+    # Adding a new claim only when the target is not already occupying a slot.
+    needs_new_slot = not already
+    if not needs_new_slot:
+        return plan
+
+    if before < cap:
+        return plan
+
+    victim = newest_held_to_cancel(threads, exclude_pr_number=pr, exclude_thread_id=target_id)
+    if victim is not None:
+        plan.cancel_thread_id = str(victim["thread_id"])
+        if victim.get("pr_number") is not None:
+            plan.cancel_pr_number = int(victim["pr_number"])
+        return plan
+
+    if allow_over_allot:
+        plan.over_allot = True
+        return plan
+
+    plan.force = False
+    plan.noop_reason = (
+        f"Review claim slots are full ({before}/{cap}) and nothing held can be canceled; "
+        "over-allot is not allowed."
+    )
+    return plan

@@ -14,6 +14,7 @@ from orion.session_threads import core
 from scripts import session_roundup_loop as srl
 
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
+                   "claim_census_threads", "defer_thread", "rehold_deferred_thread",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
                    "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered", "add_hub_line",
                    "load_review_brief", "upsert_review_brief_pending", "drop_pending_review_brief",
@@ -126,6 +127,27 @@ class FakeStore:
         out = [copy.deepcopy(u) for u in self.turns if u["thread_id"] in set(thread_ids)]
         self.on_read()
         return out
+
+    async def claim_census_threads(self, pool):
+        rows = [dict(t) for t in self.threads.values()
+                if t["status"] in (core.STATUS_HELD, core.STATUS_READING)]
+        rows.sort(key=lambda t: (t.get("updated_at") or self.clock.now, t["thread_id"]))
+        return rows
+
+    async def defer_thread(self, pool, thread_id, *, reason=core.DISPLACED_BY_CHAT_CLAIM):
+        thread = self.threads.get(thread_id)
+        if not thread or thread["status"] != core.STATUS_HELD:
+            return None
+        thread.update(status=core.STATUS_DEFERRED, status_reason=(reason or core.DISPLACED_BY_CHAT_CLAIM)[:300],
+                      updated_at=self.clock.now)
+        return dict(thread)
+
+    async def rehold_deferred_thread(self, pool, thread_id):
+        thread = self.threads.get(thread_id)
+        if not thread or thread["status"] != core.STATUS_DEFERRED:
+            return None
+        thread.update(status=core.STATUS_HELD, status_reason=None, updated_at=self.clock.now)
+        return dict(thread)
 
     async def threads_with_status(self, pool, status):
         rows = [dict(t) for t in self.threads.values() if t["status"] == status]

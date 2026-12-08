@@ -59,6 +59,8 @@
       case "asked": return "Orion asked questions.";
       case "no_questions": return "Orion read it. No questions.";
       case "closed": return "Orion read the answers. One round of questions per thread: done.";
+      case "deferred": return "Deferred. A chat claim displaced this queued review" +
+        (t.status_reason ? " (" + t.status_reason + ")" : "") + ".";
       case "failed": return "Failed" + (t.status_reason ? " (" + t.status_reason + ")" : "") + ". Orion did not read it.";
       default: return String(t.status || "unknown") + ".";
     }

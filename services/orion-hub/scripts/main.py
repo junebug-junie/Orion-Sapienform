@@ -70,6 +70,7 @@ from orion.core.bus.bus_schemas import ServiceRef
 from scripts.curiosity_investigation import CuriosityInvestigation
 from scripts.curiosity_urgent import urgent_request_loop
 from scripts.curiosity_self_inquiry_request import self_inquiry_request_loop
+from scripts.session_review_claim_request import review_claim_request_loop
 from scripts.urgent_report import UrgentReporter, read_urgent_run_progress
 from orion.notify.client import NotifyClient
 from scripts.energy_stakes_gate import read_latest_energy_stakes
@@ -1260,6 +1261,9 @@ async def startup_event():
                     ),
                 )
                 await session_roundup_loop.start()
+                session_roundup_loop.review_claim_listener_task = asyncio.create_task(
+                    review_claim_request_loop(bus, session_roundup_loop)
+                )
             except Exception:  # noqa: BLE001 -- never blocks Hub boot
                 logger.exception("session_roundup_loop_start_failed")
 
@@ -2267,6 +2271,15 @@ async def shutdown_event() -> None:
             logger.warning("consult_loop_stop_failed", exc_info=True)
         consult_loop = None
     if session_roundup_loop is not None:
+        review_claim_task = getattr(session_roundup_loop, "review_claim_listener_task", None)
+        if review_claim_task is not None:
+            review_claim_task.cancel()
+            try:
+                await review_claim_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                logger.warning("review_claim_listener_stop_failed", exc_info=True)
         try:
             await session_roundup_loop.stop()
         except Exception:  # noqa: BLE001

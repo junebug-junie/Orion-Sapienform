@@ -161,6 +161,29 @@ class GitHubPrReader:
             return None
         return str(((resp.json() or {}).get("head") or {}).get("sha") or "") or None
 
+    async def pull(self, client, number: int) -> Optional[Dict[str, Any]]:
+        """One pull request as ``{number, title, url, branch, head_sha, state, created_at, ...}``, or None."""
+        resp = await self._get(client, f"/pulls/{int(number)}")
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise GitHubUnavailable(f"http_{resp.status_code}")
+        pull = resp.json() or {}
+        if not isinstance(pull, dict) or not pull.get("number"):
+            return None
+        head = pull.get("head") or {}
+        return {
+            "number": int(pull["number"]),
+            "title": str(pull.get("title") or ""),
+            "url": str(pull.get("html_url") or ""),
+            "branch": str(head.get("ref") or ""),
+            "head_sha": str(head.get("sha") or ""),
+            "state": str(pull.get("state") or ""),
+            "created_at": _parse_time(pull.get("created_at")),
+            "updated_at": _parse_time(pull.get("updated_at")),
+            "merged_at": _parse_time(pull.get("merged_at")),
+        }
+
     async def file_text(self, client, path: str, ref: str) -> Optional[str]:
         """One file's text at ``ref`` (the PR's head commit: still readable after its branch is deleted)."""
         if not pr_message.SPEC_GLOB_RE.match(path) or not ref:

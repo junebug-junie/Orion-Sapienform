@@ -193,8 +193,19 @@ The code review ran in a subagent, by hand, because no /code-review skill is ins
   - The watched signature moved once in 300 s of normal use.
 - The poke hook reads stdin for at most 0.2 s, so an open stdin no longer holds it. A test runs it with a foreign, read-only HOME and an open stdin: it exits 0 in under 2 s and writes nothing.
 
+## Orion's review (round 2) fixed
+
+- There is one headless predicate, `snapshot.is_headless`: entrypoint `sdk-cli`, or a scripted prompt with no typed prompt. It picks the "headless:" title, and the sessions table uses the same function for the flag, the badge, prompt clipping and the Resume refusal. A test covers a session with no entrypoint and a scripted prompt.
+- Live join on athena (08:08Z). Keep-up runs do not record session ids, so their `~/.orion/review_keepup/*.job.json` prompts were matched to transcripts.
+  - 190 job files hold 75 distinct prompts, and all 75 were found in transcripts: 216 transcripts in all.
+  - 114 of them are in the snapshot. All 114 are flagged headless: 0 misses.
+  - 0 rows are titled "headless:" without the flag, and 0 headless rows are resumable.
+  - The other 102 are dropped by the existing filter for sessions with no typed prompt, no edits and no PR. They only replied on an Orion thread, so they never reach the table.
+- Cursor CLI resume could not be run before merge, because the CLI needs Juniper's login. It is post-merge check 6.
+
 ## Needs Juniper
 
+- `cursor-agent login` (opens a browser), then post-merge check 6.
 - `sudo loginctl enable-linger athena`: without it, the unit and every resumed session stop when athena's last login ends. Issue #4697.
 - Merging this PR is also the decision for the `orion/dev_universe/resume.py` entry in `config/integration/cortex_routing.yaml`.
 
@@ -205,7 +216,7 @@ The code review ran in a subagent, by hand, because no /code-review skill is ins
 3. `curl -s -o /dev/null -w '%{http_code}' https://athena.tail348bbe.ts.net/api/dev-universe/sessions?limit=1` from a tailnet device prints 200. Hub's log line for that request shows the client IP Hub saw (expected `127.0.0.1`, from tailscale serve).
 4. `curl -s -o /dev/null -w '%{http_code}' http://<athena LAN IP>:8080/api/dev-universe/sessions` from a LAN device that is not on the tailnet prints 403.
 5. The Hub Sessions tab renders rows. Copy works on http Hub.
-6. Cursor CLI resume, once (Orion r2): in a scratch folder, `cursor-agent -p "say ok"`, then rebuild and check that its row has `cli_resumable: true` and Resume opens it with `cursor-agent --resume <id>`. The id format is already proven on disk: all 16 cursor-agent chat ids under `~/.cursor/chats/*/<id>/store.db` equal a transcript folder name under `agent-transcripts/<id>/`. None is in the 14-day window, so the button has never been clicked.
+6. Cursor CLI resume, once (Orion r2). Blocked before merge: on 2026-12-08 08:03Z, `cursor-agent -p --mode ask "say hi"` on athena answered "Authentication required. Please run 'agent login' first", although `cursor-agent status` said logged in. Logging in opens a browser, so Juniper runs `cursor-agent login` first. Then, in a scratch folder whose path contains "Orion-Sapienform" (the snapshot only reads those projects), run `cursor-agent -p "say ok"`, then rebuild and check that its row has `cli_resumable: true` and Resume opens it with `cursor-agent --resume <id>`. The id format is already proven on disk: all 16 cursor-agent chat ids under `~/.cursor/chats/*/<id>/store.db` equal a transcript folder name under `agent-transcripts/<id>/`. None is in the 14-day window, so the button has never been clicked.
 
 ## Restart required
 

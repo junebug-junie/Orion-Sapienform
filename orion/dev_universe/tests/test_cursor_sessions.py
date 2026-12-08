@@ -219,3 +219,22 @@ def test_headless_run_is_titled_by_the_pr_it_worked_on():
                                     "issues": {}}, stats={}, window_days=14, branch_of=lambda r: None)
     assert (out["sessions"][0]["display_title"], out["sessions"][0]["title_source"]) == (
         "headless: PR #4624 Graph summaries", "headless_pr")
+
+
+def test_one_headless_predicate_for_title_and_flag_with_or_without_entrypoint():
+    # Orion r2 on PR #4685: entrypoint missing, scripted prompt present -> still headless, titled and flagged.
+    assert snap.is_headless(None, "Nobody is watching this run.", None)
+    assert snap.is_headless("sdk-cli", None, None)
+    assert not snap.is_headless(None, "boilerplate", "a typed prompt")
+    assert not snap.is_headless("sdk-cli", "x", None, source="cursor")
+    a = _claude(scripted_prompt="Nobody is watching this run.")
+    a.entrypoint = None
+    b = _claude(scripted_prompt="brief", title="fix the sky")
+    c = _claude(scripted_prompt=None)
+    c.entrypoint = "sdk-cli"
+    snap.apply_titles([a, b, c], claude_root=None, cursor_names={}, cursor_cli_ids=set(), rename_lookup=None)
+    assert a.headless and a.display_title.startswith("headless:")
+    assert not b.headless and b.title_source == "first_prompt"
+    assert c.headless
+    # Every "headless:" title is flagged.
+    assert all(s.headless for s in (a, b, c) if s.display_title.startswith("headless:"))

@@ -117,6 +117,8 @@ class SessionRecord:
     # The first prompt of a scripted run (claude -p, entrypoint sdk-cli), which has no typed
     # prompt. Used only as a title of last resort, marked as headless.
     scripted_prompt: str | None = None
+    # A scripted run: see is_headless. Set by apply_titles, read by the sessions table.
+    headless: bool = False
 
 
 def worktree_of(path: str) -> tuple[str, str, str] | None:
@@ -361,15 +363,27 @@ def apply_titles(sessions: list[SessionRecord], *, claude_root: Path | None = No
             s.cli_resumable = s.id in (cursor_cli_ids or set())
             options = [("cursor_name", cursor_names.get(s.id)), ("first_prompt", s.title)]
         else:
+            s.headless = is_headless(s.entrypoint, s.scripted_prompt, s.title)
             rename = s.custom_title or (rename_lookup(s.id, s.cwd) if rename_lookup else None)
             options = [("rename", rename), ("claude_title", s.ai_title), ("first_prompt", s.title),
-                       ("headless_prompt", f"headless: {s.scripted_prompt}" if s.scripted_prompt else None)]
+                       ("headless_prompt", f"headless: {s.scripted_prompt}" if s.headless and s.scripted_prompt else None)]
         for src, value in options:
             if value and value.strip():
                 s.display_title, s.title_source = _clip(value, TITLE_CHARS), src
                 break
         else:
             s.display_title, s.title_source = f"session {s.id[:8]}", "id"
+
+
+def is_headless(entrypoint: str | None, scripted_prompt: str | None, typed_prompt: str | None,
+                source: str = "claude") -> bool:
+    """A scripted run (claude -p), such as Orion's PR keep-up. One predicate for the
+    "headless:" title and for the sessions table's flag, badge, prompt clipping and Resume
+    refusal, so the two can never disagree. Either signal is enough: Claude Code's
+    entrypoint "sdk-cli", or a session whose only prompt is a scripted one (no typed prompt)."""
+    if source == "cursor":
+        return False
+    return entrypoint == "sdk-cli" or bool(scripted_prompt and not typed_prompt)
 
 
 def _top(counts: dict[str, int]) -> str | None:

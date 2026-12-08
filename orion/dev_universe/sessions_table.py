@@ -24,6 +24,8 @@ import time
 from datetime import datetime
 from typing import Any, Callable
 
+from orion.dev_universe.snapshot import is_headless
+
 SESSION_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 1000
@@ -125,8 +127,12 @@ def resume_plan(row: dict[str, Any], *, folder_exists: Callable[[str], bool] = o
 
 
 def _is_headless(s: dict[str, Any]) -> bool:
-    """entrypoint sdk-cli, or a title taken from a scripted prompt (no typed prompt, no Claude title)."""
-    return s.get("entrypoint") == "sdk-cli" or (s.get("title_source") or "").startswith("headless")
+    """snapshot.is_headless, the same predicate that gives a session its "headless:" title: the
+    snapshot's own flag, else the predicate on its fields (a snapshot built before the flag),
+    else a title that came from a scripted prompt."""
+    return (bool(s.get("headless"))
+            or is_headless(s.get("entrypoint"), s.get("scripted_prompt"), s.get("title"), s.get("source") or "claude")
+            or (s.get("title_source") or "").startswith("headless"))
 
 
 def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str, Any], *,
@@ -136,6 +142,7 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
     rows = []
     for s in snapshot.get("sessions") or []:
         source = s.get("source") or "claude"
+        headless = _is_headless(s)
         row = {
             "id": s["id"],
             "source": source,
@@ -152,8 +159,8 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
             "model": s.get("model"),
             # A scripted run (claude -p), such as a PR keep-up run. Nobody typed in it. Either signal
             # counts, so a row titled "headless:" can never offer one-click Resume (Orion r2, PR #4685).
-            "headless": _is_headless(s),
-            "kind_label": HEADLESS_LABEL if _is_headless(s) else None,
+            "headless": headless,
+            "kind_label": HEADLESS_LABEL if headless else None,
             "prompts": s.get("human_turns"),
             "prs": _gh_items(snapshot, "pr", s.get("prs") or []),
             "issues": _gh_items(snapshot, "issue", s.get("issues_filed") or []),

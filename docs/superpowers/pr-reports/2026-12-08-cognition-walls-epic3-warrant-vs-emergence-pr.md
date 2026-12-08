@@ -151,6 +151,12 @@ Code review ran in a subagent against commit 590ddbdcb7 (now deb4575af7 after re
 - q4 answered: no judge replay before merge (needs a GPU pool hold; tracked in issue #4678).
 - q5 ticketed: issue #4692. q6 ticketed (needs Juniper): issue #4693.
 
+### Orion review round 2 (same thread)
+
+- q1 to q4 fixed: the eval takes `--deploy-at`; each source is graded against its own before-deploy share; numbers always print; empty replies are counted and can fail the verdict; stanceless and pre-Epic-3-governor turns get their own labels; the expected flag rate (0.5% to 10%) is printed and checked; the before-side self-report share comes from Epic 1's key. One mode, run at deploy + 7 and + 14 days.
+- q5: the judge verdict is already readable (`run_artifact.reflection`); the eval counts it per group, and issue #4678 has the live negative-case query.
+- q6 fixed: per-turn log lines in orion-thought (`stance_contract_flags`) and cortex-exec (`stance_contract_forwarded`), with corr id and `supplied=`.
+
 ## Restart required
 
 Do not run now (lane rule: no deploy). After merge, from the clean primary main checkout, per `docs/agent-contract/docker-deploy.md`, rebuild together so no service reads the flag as false (sql-writer: `run_artifact` is stored raw, so the new artifact keys need no sql-writer rebuild; it is still listed because its `thought_decision` write re-validates the stance model and an old build drops the flag there):

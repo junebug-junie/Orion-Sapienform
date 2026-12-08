@@ -14,9 +14,16 @@
 -- cortex-orch is not folded into that share. Those calls stay on their own row.
 -- tokens treats a null side as 0. prompt_tokens + completion_tokens is null when either
 -- side is null, and sum() then drops the whole row (both columns are nullable).
+-- So tokens is a lower bound: a null side adds 0, never its real count.
 -- calls_missing_tokens counts rows where either token column is null. A tokens value of 0
 -- with calls_missing_tokens 0 was measured as zero. A tokens value of 0 with
--- calls_missing_tokens equal to calls means no token figure was stored.
+-- calls_missing_tokens equal to calls means no token figure was stored. Base rate on
+-- 2026-12-08: 692 of 54,420 calls (1.3%), 288 of them on http:anthropic and 47 on
+-- cortex-exec. No group had tokens 0 with real calls. A small missing count is normal.
+-- token_share is that row's tokens divided by all tokens in the window, with the same
+-- coalesce, so it is a share of the lower bound.
+-- holder on a bus call is the source.name the caller put on its envelope. A service that
+-- renames itself shows up as a new holder, with no change in behavior.
 -- window_start is now() minus 7 days. window_end is now(). now() is one timestamp inside
 -- a statement, so both edges are the clock the counts used. The row filter is
 -- recorded_at > window_start AND recorded_at <= window_end.
@@ -46,7 +53,7 @@
 -- Orion reads it (search_path is orion_scope, public):
 --   SELECT holder, path, calls, calls_with_verb, tokens,
 --          call_share, cortex_exec_call_share, window_start, window_end,
---          calls_missing_tokens
+--          calls_missing_tokens, token_share
 --   FROM cortex_routing_census_7d
 --   ORDER BY calls DESC;
 --
@@ -72,7 +79,8 @@ SELECT holder,
            / nullif(sum(calls) OVER (), 0) AS cortex_exec_call_share,
        now() - interval '7 days' AS window_start,
        now() AS window_end,
-       calls_missing_tokens
+       calls_missing_tokens,
+       tokens::numeric / nullif(sum(tokens) OVER (), 0) AS token_share
   FROM (
     SELECT holder,
            path,
@@ -101,7 +109,7 @@ COMMIT;
 --   SET LOCAL ROLE orion_readonly;
 --   SELECT holder, path, calls, calls_with_verb, tokens,
 --          call_share, cortex_exec_call_share, window_start, window_end,
---          calls_missing_tokens
+--          calls_missing_tokens, token_share
 --     FROM cortex_routing_census_7d
 --    ORDER BY calls DESC;
 --   ROLLBACK;

@@ -69,4 +69,4 @@ jobs:
       # Cortex-routing traffic census (issue #4261). The view is hand-applied; this checks the
       # share against a hand count on a throwaway database, as orion_readonly.
       - name: Cortex routing census view against real Postgres
-        run: python -m pytest -q -rs -p no:cacheprovider tests/test_cortex_routing_census_view_pg.py
+        run: python -m pytest -q -rsP -p no:cacheprovider tests/test_cortex_routing_census_view_pg.py

@@ -23,6 +23,7 @@ def test_view_recomputes_the_audit_grouping():
     assert "sum(coalesce(prompt_tokens, 0) + coalesce(completion_tokens, 0)) AS tokens" in BODY
     assert "prompt_tokens IS NULL OR completion_tokens IS NULL" in BODY
     assert "AS calls_missing_tokens" in BODY
+    assert "tokens::numeric / nullif(sum(tokens) OVER (), 0) AS token_share" in BODY
     assert "holder = 'cortex-exec'" in BODY
     assert "AS call_share" in BODY
     assert "AS cortex_exec_call_share" in BODY
@@ -58,3 +59,16 @@ def test_audit_points_at_the_view_instead_of_a_stale_gap():
     assert "substrate_action_outcomes" in AUDIT
     assert "to_regclass('public.cortex_routing_census_7d')" in AUDIT
     assert "Nothing recomputes them yet" not in AUDIT
+    assert "token_share" in AUDIT
+    assert "lower bound" in AUDIT
+
+
+def test_audit_keeps_current_numbers_conditional_on_the_apply():
+    # The view is hand-applied (issue #4639). Until it exists, the doc must not say it is the census.
+    assert "Current rows come from" not in AUDIT
+    assert "After the hand apply, current rows come from" in AUDIT
+    assert "After the hand apply, today's numbers are the view" in AUDIT
+    assert "true only after the apply" in AUDIT
+    # A reader needs a range to tell a broken census from a changed one.
+    assert "between 0.165 and 0.215" in AUDIT
+    assert "count(*) > 0" in AUDIT

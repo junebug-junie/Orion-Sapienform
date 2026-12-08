@@ -8,19 +8,23 @@ Most of Orion's thinking does not go through cortex.
 
 The 2026-12-01 snapshot, over the 7 days before that date: the model gateway answered 47,061 calls. Only 8,861 of them (19%) came from cortex-exec. Of those, only 4,878 carried a verb name.
 
-That window moves every day. After the hand apply below, the current census is the view `public.cortex_routing_census_7d` (issue #4261, `scripts/sql/2026-12-07_cortex_routing_census_7d.sql`). Reading it recomputes the same grouping. Orion, as `orion_readonly`:
+That window moves every day. Once the view below is applied by hand, it is the current census: the view `public.cortex_routing_census_7d` (issue #4261, `scripts/sql/2026-12-07_cortex_routing_census_7d.sql`). Reading it recomputes the same grouping. Orion, as `orion_readonly`:
 
 ```sql
 SELECT holder, path, calls, calls_with_verb, tokens,
        call_share, cortex_exec_call_share, window_start, window_end,
-       calls_missing_tokens
+       calls_missing_tokens, token_share
 FROM cortex_routing_census_7d
 ORDER BY calls DESC;
 ```
 
-`cortex_exec_call_share` is the same on every row: calls whose `holder` is `cortex-exec`, divided by all calls in the window. That is the "19%" number, recomputed. It does not include `cortex-orch`. Those calls stay on their own row. `calls_with_verb` counts rows whose `verb` is not empty and not null. `tokens` is `sum(coalesce(prompt_tokens, 0) + coalesce(completion_tokens, 0))`. A null side counts as 0, so the row stays in the sum. The 2026-12-01 "83% of all tokens" line used `prompt_tokens + completion_tokens` with no coalesce, which drops a row when either side is null. `calls_missing_tokens` counts rows where either token column is null. A `tokens` of 0 with `calls_missing_tokens` of 0 was measured as zero. A `tokens` of 0 with `calls_missing_tokens` equal to `calls` means no token figure was stored. `call_share` is that row's calls divided by all calls in the window. `window_start` is `now() - interval '7 days'` and `window_end` is `now()`, the same clock the counts used. Copy both with any share you quote. The row filter is `recorded_at > window_start AND recorded_at <= window_end`.
+`cortex_exec_call_share` is the same on every row: calls whose `holder` is `cortex-exec`, divided by all calls in the window. That is the "19%" number, recomputed. It does not include `cortex-orch`. Those calls stay on their own row. `calls_with_verb` counts rows whose `verb` is not empty and not null. `tokens` is `sum(coalesce(prompt_tokens, 0) + coalesce(completion_tokens, 0))`. A null side counts as 0, so the row stays in the sum. The 2026-12-01 "83% of all tokens" line used `prompt_tokens + completion_tokens` with no coalesce, which drops a row when either side is null. So `tokens` is a lower bound: a null side adds 0, not its real count. `token_share` is that row's `tokens` divided by all `tokens` in the window, with the same coalesce. It recomputes the "83% of all tokens" line: `http:anthropic` was 82.7% on 2026-12-08 with the coalesce (82.4% without it). `calls_missing_tokens` counts rows where either token column is null. A `tokens` of 0 with `calls_missing_tokens` of 0 was measured as zero. A `tokens` of 0 with `calls_missing_tokens` equal to `calls` means no token figure was stored. A small count is normal: on 2026-12-08, 692 of 54,420 calls (1.3%) had a null side, 288 on `http:anthropic` and 47 on `cortex-exec`, and no group had `tokens` 0 with real calls. So `calls_missing_tokens` guards against a recorder that stops metering; it is not a fault signal at that base rate. `call_share` is that row's calls divided by all calls in the window. `window_start` is `now() - interval '7 days'` and `window_end` is `now()`, the same clock the counts used. Copy both with any share you quote. The row filter is `recorded_at > window_start AND recorded_at <= window_end`.
 
-The view is not applied on pull. CREATE VIEW and GRANT are off the post-pull auto-apply allowlist. The post-pull `READONLY_VIEW` step applies `orion_scope.substrate_action_outcomes` only (`scripts/check_orion_readonly_view_live.py`). It does not apply this file, and nothing in the deploy run checks that this view appeared (issue #4639). Apply by hand. The view reads `llm_call_usage` with the caller's rights, so the table grant from issue #4164 has to already be in place (`scripts/sql/2026-12-02_grant_orion_readonly_llm_call_usage.sql`). Until `to_regclass('public.cortex_routing_census_7d')` is not null, the snapshots below are what exists. Checked 2026-12-07: `has_table_privilege('orion_readonly', 'public.llm_call_usage', 'SELECT')` is true, and `cortex_routing_census_7d` is not in the database yet. The command below creates it:
+What a normal `cortex_exec_call_share` looks like: computed back over the windows ending 2026-11-15 to 2026-12-08 (one per day), it stayed between 0.165 and 0.215, and was 0.1907 at 2026-12-08T03:12Z. Single days ranged 0.13 to 0.25. That is an observed range, not a target. Zero rows, a share of 0 or null, or a share outside 0.10 to 0.30 means look at the recorder before reading it as a routing change. An empty view is valid SQL, so check `count(*) > 0` first.
+
+`holder` on a bus call is whatever `source.name` the caller put on its envelope. A service that renames itself shows up as a new holder and its old row drops away, with no change in behavior. Compare row names across windows before calling a new holder a new caller (issue #4641 is about the same split on HTTP names).
+
+The view is not applied on pull. CREATE VIEW and GRANT are off the post-pull auto-apply allowlist. The post-pull `READONLY_VIEW` step applies `orion_scope.substrate_action_outcomes` only (`scripts/check_orion_readonly_view_live.py`). It does not apply this file, and nothing in the deploy run checks that this view appeared (issue #4639). Apply by hand. The view reads `llm_call_usage` with the caller's rights, so the table grant from issue #4164 has to already be in place (`scripts/sql/2026-12-02_grant_orion_readonly_llm_call_usage.sql`). Until `to_regclass('public.cortex_routing_census_7d')` is not null, the snapshots below are what exists. Checked 2026-12-08T03:12Z as `orion_readonly`: `to_regclass('public.cortex_routing_census_7d')` is null. The view is not in the database yet, so everything below about current rows is true only after the apply. The command below creates it:
 
 ```bash
 docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
@@ -41,7 +45,7 @@ A direct call is not invisible. The gateway writes one row per call to `llm_call
 
 ## Live traffic per caller (7 days)
 
-Current rows come from `cortex_routing_census_7d` (query in the short answer). The table and the raw block below are snapshots from 2026-12-01 and 2026-12-02. They are not a second source.
+After the hand apply, current rows come from `cortex_routing_census_7d` (query in the short answer). Until then, rerun the query under the raw block. The table and the raw block below are snapshots from 2026-12-01 and 2026-12-02. They are not a second source.
 
 The view groups `llm_call_usage` by `holder` and `path`. For a bus call, `holder` is the `source.name` the caller put on its envelope (`services/orion-llm-gateway/app/main.py`, `holder = typed_req.source.name`). For an HTTP call it is the door's fixed label (`HOLDER_OPENAI`, `HOLDER_ANTHROPIC` in `services/orion-llm-gateway/app/pool_placement.py`); only an operator eval can override it, with the `x-orion-operator-holder` header. So the two `http:` rows below are doors, not callers; the names in the first column come from the 2026-12-01 investigation, not from the table:
 
@@ -64,7 +68,7 @@ The view groups `llm_call_usage` by `holder` and `path`. For a bus call, `holder
 
 The query the view recomputes: `select holder, path, count(*), count(*) filter (where verb <> ''), sum(prompt_tokens+completion_tokens) from llm_call_usage where recorded_at > now() - interval '7 days' group by 1,2`. The view keeps that grouping. It counts a null token side as 0, it counts those rows in `calls_missing_tokens`, and it also requires `recorded_at <= now()`. It adds `call_share`, `cortex_exec_call_share`, `window_start`, and `window_end`. It does not filter `recorder`. The ledger's own "totals over time" rule is `recorder = 'gateway'`; `harness_relay` is retired, so the two match while only gateway rows are written.
 
-Raw output of that query (plus `order by 3 desc`), rerun 2026-12-02T09:36Z as postgres, kept so a reader can see what the window looked like then. The table above is the 2026-12-01 run; by the next morning recall had fallen from 5,514 to 2,606. Columns: holder | path | calls | with a verb | tokens. Today's numbers are the view, not this block.
+Raw output of that query (plus `order by 3 desc`), rerun 2026-12-02T09:36Z as postgres, kept so a reader can see what the window looked like then. The table above is the 2026-12-01 run; by the next morning recall had fallen from 5,514 to 2,606. Columns: holder | path | calls | with a verb | tokens. After the hand apply, today's numbers are the view, not this block.
 
 ```text
 http:anthropic|http_anthropic|11868|0|566827577

@@ -100,6 +100,18 @@ The table grant from issue #4164 is live. The view is not created yet. This bran
   - Fix: the fixture has `recorder` and nullable token columns. One row is `recorder = 'not_gateway'`. Two rows have a null token side.
   - Evidence: the `side-door` row is in the census. The anthropic token total includes the known side of the partial row.
 
+- Finding (Orion, PR #4617 round 2, question 1): the audit said "Current rows come from `cortex_routing_census_7d`" while the view was absent live, and the shape test only checked that the doc named the view.
+  - Fix: the audit's current-number lines are conditional on the hand apply. A new test fails if the unconditional wording comes back. The pg test prints `server_version` and requires major 15 on the CI service database; the workflow step runs with `-rP` so the log shows it.
+  - Evidence: local run printed `server_version=15.14 ... via=local initdb`; live is 15.19.
+- Finding (Orion, round 2, question 2): no stated range for `cortex_exec_call_share`, and an empty view is valid.
+  - Fix: the audit states the observed 7-day range (0.165 to 0.215, windows ending 2026-11-15 to 2026-12-08) and says to check `count(*) > 0` first.
+  - Evidence: `python3 scripts/orion_sql_read.py` over 24 daily windows, as `orion_readonly`.
+- Finding (Orion, round 2, question 3): no token share in the view, so the "83% of all tokens" line stayed a hand query.
+  - Fix: new last column `token_share`, same coalesce. The audit says `tokens` is a lower bound.
+  - Evidence: pg test checks 13/144 on the anthropic row and that shares sum to 1.
+- Finding (Orion, round 2, question 4): no base rate for `calls_missing_tokens`, and no note that a renamed service looks like a new holder.
+  - Fix: both are in the audit and the SQL header (692 of 54,420 on 2026-12-08).
+
 Review was this pass over the diff, then Orion's questions on the draft. No nested review subagent (this turn is already a subagent).
 
 ## Restart required
@@ -120,10 +132,12 @@ Then, as `orion_readonly`:
 ```sql
 SELECT holder, path, calls, calls_with_verb, tokens,
        call_share, cortex_exec_call_share, window_start, window_end,
-       calls_missing_tokens
+       calls_missing_tokens, token_share
 FROM cortex_routing_census_7d
 ORDER BY calls DESC;
 ```
+
+Require `count(*) > 0` on the view before comparing shares.
 
 `cortex_exec_call_share` on any row should match:
 

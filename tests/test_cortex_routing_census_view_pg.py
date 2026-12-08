@@ -130,6 +130,13 @@ def test_share_matches_a_hand_count_and_the_role_can_read_it(census_db):
     conn.autocommit = False
     try:
         with conn.cursor() as cur:
+            cur.execute("SELECT current_setting('server_version')")
+            version = cur.fetchone()[0]
+            # Shown in the CI log (-rP), so the log names the major that proved the view.
+            print(f"census pg: server_version={version} via="
+                  f"{'service' if os.environ.get(URI_ENV, '').strip() else 'local initdb'}")
+            if os.environ.get(URI_ENV, "").strip():
+                assert version.split(".")[0] == "15", version  # live is 15.19
             cur.execute("""
                 INSERT INTO llm_call_usage
                     (recorded_at, recorder, holder, path, verb, prompt_tokens, completion_tokens)
@@ -156,13 +163,15 @@ def test_share_matches_a_hand_count_and_the_role_can_read_it(census_db):
             cur.execute("SET ROLE orion_readonly")
             cur.execute("""
                 SELECT holder, path, calls, calls_with_verb, tokens, calls_missing_tokens,
-                       call_share, cortex_exec_call_share
+                       call_share, cortex_exec_call_share, token_share
                   FROM cortex_routing_census_7d
             """)
+            fetched = cur.fetchall()
             rows = {
                 (h, p): (calls, verbs, tokens, missing, share, cortex)
-                for h, p, calls, verbs, tokens, missing, share, cortex in cur.fetchall()
+                for h, p, calls, verbs, tokens, missing, share, cortex, _ in fetched
             }
+            token_shares = {(h, p): ts for h, p, *_, ts in fetched}
             assert rows[("cortex-exec", "bus_rpc")][:4] == (3, 1, 17, 0)
             assert rows[("cortex-exec", "http_openai")][:4] == (1, 1, 10, 0)
             assert rows[("orion-mind", "bus_rpc")][:4] == (1, 0, 100, 0)
@@ -179,6 +188,10 @@ def test_share_matches_a_hand_count_and_the_role_can_read_it(census_db):
             cur.execute("SELECT (3::numeric / 11)")
             assert rows[("cortex-exec", "bus_rpc")][4] == cur.fetchone()[0]
             assert rows[("cortex-exec", "bus_rpc")][4] != 0
+            # 13 of 144 coalesced tokens in the window sit on http:anthropic.
+            cur.execute("SELECT (13::numeric / 144)")
+            assert token_shares[("http:anthropic", "http_anthropic")] == cur.fetchone()[0]
+            assert sum(token_shares.values()) == 1
             shares = {cortex for *_, cortex in rows.values()}
             assert len(shares) == 1
             cur.execute("""

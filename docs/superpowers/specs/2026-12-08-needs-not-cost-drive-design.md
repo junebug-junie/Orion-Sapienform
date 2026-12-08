@@ -266,7 +266,9 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 **Patch 1: the need vector in the market, shadow-read only.** durable-runs computes and persists the need deficits
 each tick with hunger.py's own functions, plus energy and heat, with the connection rest-point fix. It also
 publishes the held concerns by origin (promise to Juniper, promise Orion made to itself, event want by family,
-Orion's own prose), read from `promise_text`'s "made to" label and `event_ref`. No decision
+Orion's own prose), read from the promise's structured `TurnWho` (the value `handback.promise_text` builds its label from via
+`PROMISE_TO[who]`) and `event_ref`, never by parsing the label text. `PrimeConcernV1` does not store `who` today,
+so Patch 1 adds it (additive, left out of saved state when None; same rollback rule as `event_family`). No decision
 changes. It is the metric gate's live check for everything after it, and it can run while Juniper answers the
 missing questions.
 

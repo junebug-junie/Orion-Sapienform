@@ -130,18 +130,23 @@ def format_named_scene_age_wording(
 
 
 def _named_scene_stmt():
-    from sqlalchemy import DateTime, Text
+    from sqlalchemy import DateTime, Text, bindparam
 
-    # Hard cutoff matches ORION_NAMED_SCENE_MAX_AGE_SEC: older scenes must not
-    # re-surface as the room percept (Orion PR #4627 q3).
-    return text(
-        "SELECT narrative, created_at FROM vision_events "
-        "WHERE event_type = 'named_scene' AND narrative IS NOT NULL AND narrative <> '' "
-        "AND stream_id IN :stream_ids "
-        "AND COALESCE((entities->>'grounded')::boolean, false) "
-        "AND created_at > now() - make_interval(secs => :max_age_sec) "
-        "ORDER BY created_at DESC LIMIT 1"
-    ).columns(narrative=Text, created_at=DateTime(timezone=True))
+    # Portable across Postgres (live) and SQLite (unit tests): bind min_created_at
+    # from Python instead of make_interval; grounded flag as JSON text 'true'.
+    # Hard cutoff matches ORION_NAMED_SCENE_MAX_AGE_SEC (Orion PR #4627 q3).
+    return (
+        text(
+            "SELECT narrative, created_at FROM vision_events "
+            "WHERE event_type = 'named_scene' AND narrative IS NOT NULL AND narrative <> '' "
+            "AND stream_id IN :stream_ids "
+            "AND entities LIKE '%\"grounded\": true%' "
+            "AND created_at > :min_created_at "
+            "ORDER BY created_at DESC LIMIT 1"
+        )
+        .bindparams(bindparam("stream_ids", expanding=True))
+        .columns(narrative=Text, created_at=DateTime(timezone=True))
+    )
 
 
 def _room_percept_stmt():
@@ -198,10 +203,15 @@ def fetch_latest_percept(
             ids = [str(s) for s in stream_ids if str(s).strip()] or ["\x00none"]
             cutoff = legacy_cutoff or vision_events_legacy_cutoff()
             max_age = named_scene_max_age_sec()
-            scene_row = conn.execute(
-                _named_scene_stmt().bindparams(bindparam("stream_ids", expanding=True)),
-                {"stream_ids": ids, "max_age_sec": int(max_age)},
-            ).first()
+            min_created = now - timedelta(seconds=max_age)
+            try:
+                scene_row = conn.execute(
+                    _named_scene_stmt(),
+                    {"stream_ids": ids, "min_created_at": min_created},
+                ).first()
+            except Exception as scene_exc:  # noqa: BLE001 -- fall through to room percept
+                logger.warning("situation_named_scene_read_failed err=%s", scene_exc)
+                scene_row = None
             if scene_row is not None:
                 observed_at = scene_row[1]
                 if observed_at is not None and observed_at.tzinfo is None:

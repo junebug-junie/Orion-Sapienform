@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,8 +22,7 @@ async def test_look_executor_dedupes_cap(monkeypatch) -> None:
     settings.look_cam0_enabled = True
     settings.look_cam0_max_per_day = 1
     settings.look_cam0_cooldown_sec = 0
-    settings.look_still_url = "http://still"
-    settings.look_still_timeout_sec = 5.0
+    settings.FOVEAL_FRAMES_DIR = "/tmp"
     settings.SERVICE_NAME = "vision-council"
     settings.SERVICE_VERSION = "0.1.0"
     settings.CHANNEL_COUNCIL_PUB = "orion:vision:events"
@@ -41,13 +41,17 @@ async def test_look_executor_dedupes_cap(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_look_executor_happy_path(monkeypatch) -> None:
+async def test_look_executor_happy_path(monkeypatch, tmp_path: Path) -> None:
+    epoch_ms = int(time.time() * 1000)
+    frame = tmp_path / f"cam0_cam0_{epoch_ms}_abcd1234.jpg"
+    # minimal complete JPEG (SOI + EOI)
+    frame.write_bytes(b"\xff\xd8\xff\xd9")
+
     settings = SimpleNamespace(
         look_cam0_enabled=True,
         look_cam0_max_per_day=6,
         look_cam0_cooldown_sec=0,
-        look_still_url="http://still",
-        look_still_timeout_sec=5.0,
+        FOVEAL_FRAMES_DIR=str(tmp_path),
         look_enrolled_subject="juniper",
         SERVICE_NAME="vision-council",
         SERVICE_VERSION="0.1.0",
@@ -61,10 +65,6 @@ async def test_look_executor_happy_path(monkeypatch) -> None:
         published.append(event.event_kind)
 
     monkeypatch.setattr("app.look_executor.publish_grammar_event", _pub)
-    monkeypatch.setattr(
-        "app.look_executor.request_still",
-        lambda *a, **k: {"image_path": "/tmp/x.jpg"},
-    )
 
     deps = LookExecutorDeps(
         run_face=AsyncMock(return_value={"candidates": [{"subject": "juniper", "state": "possible", "similarity": 0.5}]}),

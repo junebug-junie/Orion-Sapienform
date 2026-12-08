@@ -141,10 +141,9 @@ class Settings(BaseSettings):
     look_cam0_cooldown_sec: float = Field(1800.0, alias="ORION_LOOK_CAM0_COOLDOWN_SEC")
     # Default matches .env_example so a missing live key does not open six
     # failed look acts a day (Orion PR #4627 q4). Override per host if needed.
-    # app-net DNS alias for orion-athena-vision-edge (compose service aliases:
-    # vision-edge). Hostname orion-vision-edge does not resolve live.
-    # Edge binds uvicorn on 7100 (Dockerfile/compose), not 8080.
-    look_still_url: str = Field("http://vision-edge:7100/still", alias="ORION_LOOK_CAM0_STILL_URL")
+    # Retired: cam0 stills come from retina frames under FOVEAL_FRAMES_DIR
+    # (orion-vision-retina-office). Kept only so old .env keys do not crash settings.
+    look_still_url: str = Field("", alias="ORION_LOOK_CAM0_STILL_URL")
     look_still_timeout_sec: float = Field(12.0, alias="ORION_LOOK_CAM0_STILL_TIMEOUT_SEC")
     look_host_request_channel: str = Field(
         "orion:exec:request:VisionHostService", alias="LOOK_HOST_REQUEST_CHANNEL"

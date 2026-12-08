@@ -132,7 +132,9 @@ def _write_hub_browse_event(path: str, occurred_at: datetime) -> None:
         import json
         from zoneinfo import ZoneInfo
 
-        from sqlalchemy import create_engine, text
+        from sqlalchemy import text
+
+        from scripts.pg_engine import module_engine
 
         # One event per UTC minute + path (Orion PR #4627 r2 q7): random refs
         # could not dedupe a sitting, so ON CONFLICT never fired.
@@ -143,32 +145,29 @@ def _write_hub_browse_event(path: str, occurred_at: datetime) -> None:
         ref = f"{minute_key}:{path_key}"
         event_id = f"hub_browse:{ref}"
         payload = json.dumps({"path": path})
-        engine = create_engine(uri, pool_pre_ping=True)
-        try:
-            with engine.begin() as conn:
-                conn.execute(
-                    text(
-                        """
-                        INSERT INTO temporal_self_event (
-                            event_id, day_id, occurred_at, source_kind, source_table, source_ref,
-                            subject_ref, label, payload_json
-                        ) VALUES (
-                            :event_id, :day_id, :occurred_at, 'hub_browse', 'hub', :source_ref,
-                            'orion:hub', :label, CAST(:payload AS jsonb)
-                        ) ON CONFLICT (event_id) DO NOTHING
-                        """
-                    ),
-                    {
-                        "event_id": event_id,
-                        "day_id": day_id,
-                        "occurred_at": occurred_at,
-                        "source_ref": ref[:120],
-                        "label": f"browsing {path}" if path else "browsing the Hub",
-                        "payload": payload,
-                    },
-                )
-        finally:
-            engine.dispose()
+        engine = module_engine(__name__ + ".hub_browse", uri)
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO temporal_self_event (
+                        event_id, day_id, occurred_at, source_kind, source_table, source_ref,
+                        subject_ref, label, payload_json
+                    ) VALUES (
+                        :event_id, :day_id, :occurred_at, 'hub_browse', 'hub', :source_ref,
+                        'orion:hub', :label, CAST(:payload AS jsonb)
+                    ) ON CONFLICT (event_id) DO NOTHING
+                    """
+                ),
+                {
+                    "event_id": event_id,
+                    "day_id": day_id,
+                    "occurred_at": occurred_at,
+                    "source_ref": ref[:120],
+                    "label": f"browsing {path}" if path else "browsing the Hub",
+                    "payload": payload,
+                },
+            )
     except Exception as exc:
         logger.warning("hub_browse_event_write_failed error=%s", exc)
 

@@ -17,6 +17,7 @@ from orion.grammar.acts import act_closed_event, act_opened_event, build_act
 from orion.grammar.publish import publish_grammar_event
 from orion.schemas.vision import NamedSceneEntitiesV1, RoomArrivalLookRequestV1, VisionEventBundleItem, VisionEventPayload
 from orion.vision.named_scene_grounding import ground_named_scene
+from orion.dig.look import is_complete_jpeg, newest_frames
 from orion.vision.room_arrival_look import (
     LOOK_ACTOR,
     LOOK_BASIS,
@@ -29,9 +30,12 @@ from orion.vision.room_arrival_look import (
     hedged_person_hint,
     parse_face_candidate,
 )
-from orion.vision.still_client import StillError, request_still
 
 from .foveal_probe import run_foveal_probe_on_path
+
+# cam0 lives on orion-vision-retina-office (2026-11-04); vision-edge is not in use.
+_LOOK_FRAME_MAX_AGE_SEC = 30.0
+_LOOK_FRAME_CANDIDATES = 3
 
 logger = logging.getLogger(__name__)
 
@@ -166,11 +170,7 @@ async def run_room_arrival_look(
         return {"skipped": True, "reason": cap.reason}
 
     enrolled = str(getattr(settings, "look_enrolled_subject", "juniper") or "juniper")
-    still_url = str(getattr(settings, "look_still_url", "") or "").strip()
-    # Do not open an act that can only fail: unset still URL would fill the
-    # ledger with declined:still_failed (Orion PR #4627 q4).
-    if not still_url:
-        return {"skipped": True, "reason": "declined:still_url_unset"}
+    frames_dir = Path(str(getattr(settings, "FOVEAL_FRAMES_DIR", "") or "/mnt/telemetry/vision/frames"))
 
     act = build_act(
         actor=LOOK_ACTOR,
@@ -211,11 +211,12 @@ async def run_room_arrival_look(
     image_path = ""
     still_id = ""
     try:
-        still = await asyncio.to_thread(request_still, still_url, float(settings.look_still_timeout_sec))
-        image_path = str(still["image_path"])
+        image_path = await asyncio.to_thread(
+            _newest_live_cam0_frame, frames_dir, str(req.stream_id or "cam0")
+        )
         still_id = hashlib.sha256(image_path.encode()).hexdigest()[:32]
     except Exception as exc:  # noqa: BLE001
-        note = f"declined:still_failed:{type(exc).__name__}"
+        note = f"declined:frame_unavailable:{type(exc).__name__}"
         await _close_act(bus, settings, act, produced=False, note=note, correlation_id=req.correlation_id)
         return {"ok": False, "reason": note}
 
@@ -290,6 +291,29 @@ async def run_room_arrival_look(
         "expect_met": expect_met,
         "named_scene_event_id": item.event_id,
     }
+
+
+def _newest_live_cam0_frame(frames_dir: Path, stream_id: str) -> str:
+    """Newest complete retina frame for the stream (same path as ``dig look``).
+
+    vision-edge POST /still is retired for cam0; retina-office writes
+    ``cam0_cam0_<epoch>_<sha8>.jpg`` under FOVEAL_FRAMES_DIR every ~0.5 s.
+    """
+    import time
+
+    now_ms = int(time.time() * 1000)
+    for frame in newest_frames(frames_dir, stream_id, limit=_LOOK_FRAME_CANDIDATES):
+        age_sec = max(0.0, (now_ms - frame.epoch_ms) / 1000.0)
+        if age_sec > _LOOK_FRAME_MAX_AGE_SEC:
+            continue
+        try:
+            data = frame.path.read_bytes()
+        except OSError:
+            continue
+        if not is_complete_jpeg(data):
+            continue
+        return str(frame.path)
+    raise FileNotFoundError(f"no live complete frame for {stream_id} under {frames_dir}")
 
 
 async def _close_act(

@@ -1578,10 +1578,12 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 # A row of these tables is never arc evidence (orion-sql-writer act_downstream_use ARC_SOURCE_TABLES).
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
-                                   "personality_choice", "goal_episode", "project_step", "rhythm_measure"})
+                                   "personality_choice", "goal_episode", "project_step", "rhythm_measure",
+                                   "hub_browse", "room_arrival"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
-                                    "field_goal_episode", "orion_project_step", "rhythm_clock_measure"})
+                                    "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
+                                    "hub"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

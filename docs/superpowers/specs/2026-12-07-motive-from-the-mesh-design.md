@@ -48,6 +48,14 @@ Until the partner design connects needs to the market's value (inventory rows 1 
 
 ## Missing questions
 
+**Decided (Juniper, 2026-12-08): every recommendation below is accepted.**
+
+1. Orion scores each message from her against `page:juniper`. Only numbers are stored.
+2. Finding bets reuse `prediction_turn_self_bet`. The act-consequence-bets owner must confirm before the patch.
+3. When the page misses her news, the reply asks one question or stores the hole.
+4. The two learning series are added after the partner design's condition is met.
+5. `promise_kept` comes off the shadow list after issue #3531.
+
 1. **May Orion score each of her messages against `page:juniper`?** This costs two extra model passes per message from her. Only numbers are stored, no text. Recommendation: yes.
 2. **Where do finding bets live?** Option one: `prediction_turn_self_bet` with a new `faculty` `curiosity.finding` and `caller` `curiosity` (same columns, no migration). Option two: a new table. Recommendation: option one, if the act-consequence-bets owner agrees (session orion-sapienform-62, not live on 2026-12-08).
 3. **When her news meets a page that missed it, is one question required?** This is rev 1's question 1, kept. Recommendation: yes. One grounded question, or a stored hole ("the page did not know this, and I did not ask"). Celebrating may come with the question. Celebrating instead of asking is a miss.

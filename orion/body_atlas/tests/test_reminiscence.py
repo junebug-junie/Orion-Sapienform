@@ -373,6 +373,114 @@ def test_an_organ_that_keeps_most_of_its_parts_reads_as_changed_not_gone():
         ("cortex (organ:aaaaaaaaaa)", (), (moved,)), ("substrate (organ:bbbbbbbbbb)", (moved,), ())}
 
 
+def test_gaps_diff_names_opened_closed_and_changed_and_unchanged_does_not_relist():
+    a = rm.GapSnapV1(gap_id="gap:s2-none", job="S2", text="no part keeps the workers from fighting")
+    b = rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="no running part sets policy")
+    c = rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="policy is still unread in the atlas")
+    d = rm.GapSnapV1(gap_id="gap:algedonic-none", job="algedonic", text="pain line missing")
+    old = rm.snapshot_gaps([a, b], "2026-11-06")
+    opened = rm.gaps_diff(old, [b, d])  # s2 closed, algedonic opened, s5 same
+    assert [x.split()[0] for x in opened.added] == ["gap:algedonic-none"]
+    assert [x.split()[0] for x in opened.removed] == ["gap:s2-none"]
+    assert opened.changed == [] and opened.count_now == 2
+    closed_lines = "\n".join(rm.gaps_lines(opened))
+    assert "left the code-written list" in closed_lines and "not proof the job is done" in closed_lines
+    changed = rm.gaps_diff(old, [a, c])
+    assert changed.added == [] and changed.removed == [] and len(changed.changed) == 1
+    assert "gap:s5-unread:" in changed.changed[0] and "was " in changed.changed[0]
+    same = rm.gaps_diff(old, [a, b])
+    assert same.added == same.removed == same.changed == [] and same.count_now == 2
+    lines = rm.gaps_lines(same)
+    assert any("unchanged (2 still open; do not re-list them" in ln for ln in lines)
+    assert a.text not in "\n".join(lines)  # failure mode: same full gap dump every night
+    fat = rm.GapsDiffV1(since_episode="2026-11-06", count_now=10,
+                        added=[f"gap:x{i} (S2): opened {i}" for i in range(10)])
+    fat_lines = rm.gaps_lines(fat)
+    assert any("+6 more in the full result file" in ln for ln in fat_lines)  # 10 - 4, not 10 - 12
+
+
+def test_gaps_snapshot_keeps_per_matchmaker_s2_inside_organ_ids():
+    """capacities emits gap:s2-inside-organ:<bare> once per matchmaker — two facts, two rows."""
+    a = rm.GapSnapV1(gap_id="gap:s2-inside-organ:gpu-pool", job="S2",
+                     text="gpu-pool coordinates from inside organ cortex (4 parts): jobs do not follow organ lines")
+    b = rm.GapSnapV1(gap_id="gap:s2-inside-organ:lane-door", job="S2",
+                     text="lane-door coordinates from inside organ cortex (3 parts): jobs do not follow organ lines")
+    c = rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="no running part sets policy")
+    snap = rm.snapshot_gaps([a, b, c], "2026-12-06")
+    assert [g.gap_id for g in snap.gaps] == [
+        "gap:s2-inside-organ:gpu-pool", "gap:s2-inside-organ:lane-door", "gap:s5-unread"]
+    d = rm.gaps_diff(snap, [a, b, c])
+    assert d.count_now == 3 and d.added == d.removed == d.changed == []
+    # one matchmaker leaves: that id closes; the other stays (not a wording collapse)
+    swapped = rm.gaps_diff(snap, [a, c,
+                                  rm.GapSnapV1(gap_id="gap:s2-inside-organ:new-mm", job="S2",
+                                               text="new-mm coordinates from inside organ cortex (2 parts): x")])
+    assert [x.split()[0] for x in swapped.removed] == ["gap:s2-inside-organ:lane-door"]
+    assert [x.split()[0] for x in swapped.added] == ["gap:s2-inside-organ:new-mm"]
+
+
+def test_gaps_diff_ignores_digit_only_churn_on_census_gaps_only_and_flags_print_cut():
+    old = rm.snapshot_gaps([rm.GapSnapV1(gap_id="gap:s3-unseen", job="S3",
+                                        text="I cannot see my own control: 11 live services show no bus traffic")],
+                           "2026-12-01")
+    digit = rm.gaps_diff(old, [rm.GapSnapV1(gap_id="gap:s3-unseen", job="S3",
+                                           text="I cannot see my own control: 16 live services show no bus traffic")])
+    assert digit.changed == []  # silent-census count moved; same claim
+    # claim-counts must still register as changed (s2 organ size, s3* candidates, algedonic broadcasts)
+    for gap_id, was, now in (
+        ("gap:s2-inside-organ:gpu-pool",
+         "gpu-pool coordinates from inside organ cortex (3 parts): jobs do not follow organ lines",
+         "gpu-pool coordinates from inside organ cortex (9 parts): jobs do not follow organ lines"),
+        ("gap:s3star-unconfirmed",
+         "no confirmed audit: 2 part(s) listen to the whole body, none is shown to sample work and report back",
+         "no confirmed audit: 5 part(s) listen to the whole body, none is shown to sample work and report back"),
+        ("gap:algedonic-none",
+         "no part is shown to be my pain/pleasure line: 1 Redis keys reach many parts past the bus, and which one carries pain is a claim",
+         "no part is shown to be my pain/pleasure line: 4 Redis keys reach many parts past the bus, and which one carries pain is a claim"),
+    ):
+        o = rm.snapshot_gaps([rm.GapSnapV1(gap_id=gap_id, job="S2", text=was)], "2026-12-01")
+        ch = rm.gaps_diff(o, [rm.GapSnapV1(gap_id=gap_id, job="S2", text=now)])
+        assert ch.changed and gap_id in ch.changed[0], gap_id
+    long_a = "word " * 40 + "ALPHA_UNIQUE_TAIL"
+    long_b = "word " * 40 + "BETA_UNIQUE_TAIL"
+    old2 = rm.snapshot_gaps([rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text=long_a)], "2026-12-01")
+    cut = rm.gaps_diff(old2, [rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text=long_b)])
+    assert cut.changed == ["gap:s5-unread: wording shifted past the print cut (see full result)"]
+    # changed-line cut tracks GAP_TEXT_SHOWN (half), not a hard-coded 60
+    assert len(rm._gap_half_cut("x" * 200)) == max(20, rm.GAP_TEXT_SHOWN // 2)
+
+
+def test_gaps_lines_warns_when_live_parts_or_wires_shrank_and_names_baseline_age():
+    d = rm.GapsDiffV1(since_episode="2026-12-01", since_atlas="2026-12-01T03:00:00+00:00", count_now=1,
+                      live_parts_then=200, live_parts_now=50,
+                      wires_read_then=True, wires_read_now=False,
+                      broadcast_keys_then=4, broadcast_keys_now=1,
+                      rules_version_then="v2", rules_version_now="v3",
+                      removed=["gap:s2-none (S2): no part keeps the workers from fighting"])
+    lines = "\n".join(rm.gaps_lines(d, now=datetime(2026, 12, 6, 3, tzinfo=timezone.utc)))
+    assert "live_parts then 200 now 50" in lines and "thinner atlas read" in lines
+    assert "wires.read then True now False" in lines
+    assert "broadcast_keys then 4 now 1" in lines
+    assert "rules_version then v2 now v3" in lines and "gap-rule change" in lines
+    assert "atlas then 2026-12-01T03:00Z" in lines and "baseline 5 days old" in lines
+    same = rm.GapsDiffV1(since_episode="2026-12-05", since_atlas="2026-12-05T12:00:00+00:00", count_now=2)
+    unchanged = "\n".join(rm.gaps_lines(same, now=datetime(2026, 12, 6, tzinfo=timezone.utc)))
+    assert "unchanged" in unchanged and "dig result file" in unchanged and "baseline <1 day old" in unchanged
+    stale = rm.GapsDiffV1(since_episode="2026-11-20", since_atlas="2026-11-20T03:00:00+00:00", count_now=2)
+    stale_lines = "\n".join(rm.gaps_lines(stale, now=datetime(2026, 12, 6, 3, tzinfo=timezone.utc)))
+    assert f"baseline ≥{rm.GAP_BASELINE_STALE_DAYS} days old" in stale_lines and "dig capacities gaps" in stale_lines
+
+
+def test_gaps_diff_carries_rules_version_then_and_now():
+    old = rm.snapshot_gaps([rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="policy unread")],
+                           "2026-12-01", rules_version="v2")
+    d = rm.gaps_diff(old, [rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="policy unread")],
+                     rules_version_now="v3")
+    assert d.added == d.removed == d.changed == []
+    assert d.rules_version_then == "v2" and d.rules_version_now == "v3"
+    assert "rules_version then v2 now v3" in "\n".join(rm.gaps_lines(d))
+
+
 def test_since_window_starts_at_the_last_episode_or_seven_days():
     now = datetime(2026, 11, 7, 12, tzinfo=timezone.utc)
     assert rm.since_window([], "2026-11-07", now)[0] == "2026-10-31T12:00:00+00:00"

@@ -11,8 +11,15 @@
 -- call_share is that row's calls divided by all calls in the window.
 -- cortex_exec_call_share is the same on every row: calls whose holder is cortex-exec,
 -- divided by all calls in the window. That is the audit's "percent through cortex-exec".
--- window_start is the cutoff (now() minus 7 days). now() is one timestamp inside a
--- statement, so the cutoff on the row is the cutoff the counts used.
+-- cortex-orch is not folded into that share. Those calls stay on their own row.
+-- tokens treats a null side as 0. prompt_tokens + completion_tokens is null when either
+-- side is null, and sum() then drops the whole row (both columns are nullable).
+-- calls_missing_tokens counts rows where either token column is null. A tokens value of 0
+-- with calls_missing_tokens 0 was measured as zero. A tokens value of 0 with
+-- calls_missing_tokens equal to calls means no token figure was stored.
+-- window_start is now() minus 7 days. window_end is now(). now() is one timestamp inside
+-- a statement, so both edges are the clock the counts used. The row filter is
+-- recorded_at > window_start AND recorded_at <= window_end.
 --
 -- No recorder filter. The audit query has none. The ledger's "totals over time" rule is
 -- recorder = 'gateway' (services/orion-sql-writer/app/models/llm_call_usage.py). harness_relay
@@ -26,9 +33,11 @@
 -- text and no reply text. Those columns are not on the table.
 --
 -- Not a migration: CREATE VIEW and GRANT are not on the post-pull auto-apply allowlist.
--- A view body is a SELECT, which that allowlist refuses. Idempotent while the column list
--- stays the same. CREATE OR REPLACE VIEW cannot drop or reorder columns: to narrow it,
--- DROP it first.
+-- A view body is a SELECT, which that allowlist refuses. The post-pull READONLY_VIEW step
+-- (scripts/check_orion_readonly_view_live.py) applies orion_scope.substrate_action_outcomes
+-- only. It does not apply this file. Until the hand apply, to_regclass of this view is null
+-- (issue #4639). Idempotent while the column list stays the same. CREATE OR REPLACE VIEW
+-- cannot drop or reorder columns: to narrow it, DROP it first. New columns go at the end.
 --
 -- Apply (from the host, as postgres, so postgres owns the view):
 --   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
@@ -36,14 +45,16 @@
 --
 -- Orion reads it (search_path is orion_scope, public):
 --   SELECT holder, path, calls, calls_with_verb, tokens,
---          call_share, cortex_exec_call_share, window_start
+--          call_share, cortex_exec_call_share, window_start, window_end,
+--          calls_missing_tokens
 --   FROM cortex_routing_census_7d
 --   ORDER BY calls DESC;
 --
 -- Check the share against a hand count. The two numbers must match:
 --   SELECT (count(*) FILTER (WHERE holder = 'cortex-exec'))::numeric / nullif(count(*), 0)
 --   FROM llm_call_usage
---   WHERE recorded_at > now() - interval '7 days';
+--   WHERE recorded_at > now() - interval '7 days'
+--     AND recorded_at <= now();
 
 BEGIN;
 
@@ -59,15 +70,21 @@ SELECT holder,
        calls::numeric / nullif(sum(calls) OVER (), 0) AS call_share,
        (sum(calls) FILTER (WHERE holder = 'cortex-exec') OVER ())::numeric
            / nullif(sum(calls) OVER (), 0) AS cortex_exec_call_share,
-       now() - interval '7 days' AS window_start
+       now() - interval '7 days' AS window_start,
+       now() AS window_end,
+       calls_missing_tokens
   FROM (
     SELECT holder,
            path,
            count(*) AS calls,
            count(*) FILTER (WHERE verb <> '') AS calls_with_verb,
-           sum(prompt_tokens + completion_tokens) AS tokens
+           sum(coalesce(prompt_tokens, 0) + coalesce(completion_tokens, 0)) AS tokens,
+           count(*) FILTER (
+               WHERE prompt_tokens IS NULL OR completion_tokens IS NULL
+           ) AS calls_missing_tokens
       FROM public.llm_call_usage
      WHERE recorded_at > now() - interval '7 days'
+       AND recorded_at <= now()
      GROUP BY holder, path
   ) AS grouped;
 
@@ -82,7 +99,9 @@ COMMIT;
 --   SELECT has_table_privilege('orion_readonly', 'public.cortex_routing_census_7d', 'SELECT');
 --   BEGIN;
 --   SET LOCAL ROLE orion_readonly;
---   SELECT holder, path, calls, calls_with_verb, tokens, call_share, cortex_exec_call_share
+--   SELECT holder, path, calls, calls_with_verb, tokens,
+--          call_share, cortex_exec_call_share, window_start, window_end,
+--          calls_missing_tokens
 --     FROM cortex_routing_census_7d
 --    ORDER BY calls DESC;
 --   ROLLBACK;

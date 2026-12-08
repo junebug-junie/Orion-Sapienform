@@ -20,11 +20,15 @@ def test_view_recomputes_the_audit_grouping():
     assert "security_invoker = true" in BODY
     assert "WHERE recorded_at > now() - interval '7 days'" in BODY
     assert "count(*) FILTER (WHERE verb <> '') AS calls_with_verb" in BODY
-    assert "sum(prompt_tokens + completion_tokens) AS tokens" in BODY
+    assert "sum(coalesce(prompt_tokens, 0) + coalesce(completion_tokens, 0)) AS tokens" in BODY
+    assert "prompt_tokens IS NULL OR completion_tokens IS NULL" in BODY
+    assert "AS calls_missing_tokens" in BODY
     assert "holder = 'cortex-exec'" in BODY
     assert "AS call_share" in BODY
     assert "AS cortex_exec_call_share" in BODY
     assert "AS window_start" in BODY
+    assert "now() AS window_end" in BODY
+    assert "AND recorded_at <= now()" in BODY
     # bigint / bigint is integer division and would pin the share at 0.
     assert "calls::numeric / nullif(sum(calls) OVER (), 0)" in BODY
     assert "recorder" not in BODY.split("FROM public.llm_call_usage", 1)[1].split("GROUP BY", 1)[0]
@@ -49,4 +53,8 @@ def test_audit_points_at_the_view_instead_of_a_stale_gap():
     assert "public.cortex_routing_census_7d" in AUDIT
     assert "scripts/sql/2026-12-07_cortex_routing_census_7d.sql" in AUDIT
     assert "FROM cortex_routing_census_7d" in AUDIT
+    assert "calls_missing_tokens" in AUDIT
+    assert "window_end" in AUDIT
+    assert "substrate_action_outcomes" in AUDIT
+    assert "to_regclass('public.cortex_routing_census_7d')" in AUDIT
     assert "Nothing recomputes them yet" not in AUDIT

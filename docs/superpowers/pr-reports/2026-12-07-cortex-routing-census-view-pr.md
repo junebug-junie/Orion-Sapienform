@@ -1,7 +1,7 @@
 ## Summary
 
 - Orion can recompute the cortex-routing traffic census by reading a view, instead of a number pasted into the audit on 2026-12-01.
-- The view is `public.cortex_routing_census_7d`. One row per holder and path, over the rolling 7 days: calls, calls with a verb name, tokens, that row's share of calls, and the share whose holder is `cortex-exec`.
+- The view is `public.cortex_routing_census_7d`. One row per holder and path, over the rolling 7 days: calls, calls with a verb name, tokens, how many of those calls lacked a token figure, that row's share of calls, the share whose holder is `cortex-exec`, and both edges of the window.
 - It reads `llm_call_usage` with the caller's rights, so it reuses the table grant from issue #4164. This file grants the view only.
 - CREATE VIEW and GRANT are not on the post-pull auto-apply allowlist. The file is hand-applied SQL, same as the other read-only grants. Fixes #4261.
 
@@ -22,14 +22,14 @@ No service, bus, or env change. A hand-applied Postgres view and a grant on that
 - `scripts/sql/2026-12-07_cortex_routing_census_7d.sql`: the view and the view grant, with apply, undo, and verify lines.
 - `docs/reports/2026-12-01-cortex-routing-audit.md`: current numbers come from the view. The old tables stay labeled as snapshots.
 - `tests/test_cortex_routing_census_view.py`: shape pins, including that the file is off the auto-apply allowlist.
-- `tests/test_cortex_routing_census_view_pg.py`: throwaway Postgres. The share matches a hand count. An empty verb and a null verb are not "with a verb". An 8-day-old row is outside the window. Revoking the table grant makes the view unreadable, because the view uses the caller's rights.
+- `tests/test_cortex_routing_census_view_pg.py`: throwaway Postgres. The share matches a hand count. An empty verb and a null verb are not "with a verb". A null token side still counts. A measured zero stays distinct from a missing figure. A non-gateway recorder is counted. An 8-day-old row and a future row are outside the window. Revoking the table grant makes the view unreadable, because the view uses the caller's rights.
 - `.github/workflows/orion-static-gates.yml`: runs the shape pins next to the cortex-routing gate.
 - `.github/workflows/orion-readonly-blind-guard.yml`: runs the Postgres check. That workflow already starts on any new file under `scripts/sql/`.
 - `docs/superpowers/pr-reports/2026-12-07-cortex-routing-census-view-pr.md`: this report.
 
 ## Schema / bus / API changes
 
-- Added: view `public.cortex_routing_census_7d` (not created until the hand apply). Columns: `holder`, `path`, `calls`, `calls_with_verb`, `tokens`, `call_share`, `cortex_exec_call_share`, `window_start`.
+- Added: view `public.cortex_routing_census_7d` (not created until the hand apply). Columns: `holder`, `path`, `calls`, `calls_with_verb`, `tokens`, `call_share`, `cortex_exec_call_share`, `window_start`, `window_end`, `calls_missing_tokens`. The two new columns are at the end, so a later apply can replace a view created from the first draft of this file.
 - Removed: none
 - Renamed: none
 - Behavior changed: after apply, `orion_readonly` can SELECT the view. The view does not grant the base table again.
@@ -49,12 +49,11 @@ No service, bus, or env change. A hand-applied Postgres view and a grant on that
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q -p no:cacheprovider \
   tests/test_cortex_routing_census_view.py \
-  tests/test_cortex_routing_census_view_pg.py \
-  tests/test_orion_readonly_attention_self_model_grant_sql.py
-14 passed
+  tests/test_cortex_routing_census_view_pg.py
+5 passed in 1.44s
 ```
 
-The Postgres test used a throwaway cluster (Postgres 15, the live major version). It applied the SQL file twice, then as `orion_readonly` checked the rows. `cortex_exec_call_share` equaled `count(*) filter (where holder = 'cortex-exec') / count(*)` on the same window. There is no separate eval harness for a grant file. This test is the check the issue asked for.
+The Postgres test used a throwaway cluster. It applied the SQL file twice, then as `orion_readonly` checked the rows. `cortex_exec_call_share` equaled `count(*) filter (where holder = 'cortex-exec') / count(*)` on the same window, including the upper bound `recorded_at <= now()`. There is no separate eval harness for a grant file. This test is the check the issue asked for.
 
 ## Evals run
 
@@ -78,18 +77,30 @@ The table grant from issue #4164 is live. The view is not created yet. This bran
 
 - Finding: a `bigint / bigint` share would be integer division and stay 0.
   - Fix: `calls::numeric / nullif(...)`.
-  - Evidence: the Postgres test asserts the bus row's `call_share` is 3/6, and the cortex-exec share equals the hand count.
+  - Evidence: the Postgres test asserts the bus row's `call_share` is `3::numeric / 11`, and the cortex-exec share equals the hand count.
 - Finding: a view owned by postgres with owner rights would keep working after the table grant was revoked, which is a second door past issue #4164.
   - Fix: `security_invoker = true`. The view reads `llm_call_usage` as the caller.
   - Evidence: the Postgres test revokes the table grant and the next SELECT as `orion_readonly` is permission denied.
 - Finding: `window_start` inside the grouped query is not a grouped column, so Postgres would refuse the view.
   - Fix: `window_start` is computed in the outer select. `now()` is one timestamp for the whole statement.
-  - Evidence: the view creates on Postgres 15, and every row's `window_start` equals `now() - interval '7 days'`.
+  - Evidence: the view creates on Postgres 15, and every row's `window_start` equals `now() - interval '7 days'`. `window_end` equals `now()`.
 - Finding: putting the Postgres test in the static-gates job would make that job need a database.
   - Fix: shape pins stay in `tests/test_cortex_routing_census_view.py`. The database test is a separate file on the existing Postgres workflow.
   - Evidence: the shape file imports no database driver.
+- Finding (Orion, PR #4617 question 1): `sum(prompt_tokens + completion_tokens)` is null when either side is null, so `sum()` drops the row. Live, 688 of 53,708 rows in the 7-day window fell out, all of the missing tokens on `http:anthropic`.
+  - Fix: `sum(coalesce(prompt_tokens, 0) + coalesce(completion_tokens, 0))`.
+  - Evidence: the Postgres test's `http:anthropic` row is 13 tokens. The old sum would have left it at 10.
+- Finding (Orion, PR #4617 question 2): after that coalesce, a group with no token figures and a group measured at zero both show `tokens = 0`.
+  - Fix: `calls_missing_tokens` counts rows where either token column is null.
+  - Evidence: the `dream` row is tokens 0 and missing 0. The `unmetered` row is tokens 0 and missing 1.
+- Finding (Orion, PR #4617 question 3): `window_start` moves on every read and the row had no upper edge, so a quoted share could not be tied to the window that produced it.
+  - Fix: `window_end` is the statement's `now()`. The filter is `recorded_at > window_start AND recorded_at <= window_end`.
+  - Evidence: every row's `window_end` equals `now()`. A row dated tomorrow is outside the count.
+- Finding (Orion, PR #4617 question 4): the throwaway table had no `recorder` column, and every inserted row filled both token columns. The null-token path never ran, and skipping the recorder filter was only a string check.
+  - Fix: the fixture has `recorder` and nullable token columns. One row is `recorder = 'not_gateway'`. Two rows have a null token side.
+  - Evidence: the `side-door` row is in the census. The anthropic token total includes the known side of the partial row.
 
-Review was this pass over the diff. No nested review subagent (this turn is already a subagent).
+Review was this pass over the diff, then Orion's questions on the draft. No nested review subagent (this turn is already a subagent).
 
 ## Restart required
 
@@ -107,7 +118,9 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 Then, as `orion_readonly`:
 
 ```sql
-SELECT holder, path, calls, calls_with_verb, tokens, call_share, cortex_exec_call_share
+SELECT holder, path, calls, calls_with_verb, tokens,
+       call_share, cortex_exec_call_share, window_start, window_end,
+       calls_missing_tokens
 FROM cortex_routing_census_7d
 ORDER BY calls DESC;
 ```
@@ -117,14 +130,17 @@ ORDER BY calls DESC;
 ```sql
 SELECT (count(*) FILTER (WHERE holder = 'cortex-exec'))::numeric / nullif(count(*), 0)
 FROM llm_call_usage
-WHERE recorded_at > now() - interval '7 days';
+WHERE recorded_at > now() - interval '7 days'
+  AND recorded_at <= now();
 ```
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: until the hand apply runs, Orion still cannot read `cortex_routing_census_7d`. Checked live 2026-12-07: the view is absent. The table grant is present.
-- Mitigation: the apply command is in the SQL file header and in the audit doc. Undo is `DROP VIEW IF EXISTS public.cortex_routing_census_7d`. That does not touch the issue #4164 table grant.
+- Mitigation: the apply command is in the SQL file header and in the audit doc. Undo is `DROP VIEW IF EXISTS public.cortex_routing_census_7d`. That does not touch the issue #4164 table grant. Nothing in the deploy run notices a missing view. That check is issue #4639. The sky-trail `READONLY_VIEW` step stays on `orion_scope.substrate_action_outcomes`.
+
+Opened: issue #4639. Closed: none.
 
 - Severity: low
 - Concern: the view does not filter `recorder = 'gateway'`. It matches the audit query. A future second recorder would be counted.

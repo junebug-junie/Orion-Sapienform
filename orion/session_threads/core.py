@@ -264,10 +264,20 @@ def question_lines(text: str) -> int:
 # --- the prompt --------------------------------------------------------------------------------
 
 
+_LT_RUN = re.compile(r"<{3,}")
+
+
+def _break_lt_run(m: "re.Match[str]") -> str:
+    """"<<<" -> "<" ZWSP "<<" as before; a longer run gets a ZWSP every two more, so no "<<<" survives."""
+    rest = m.group(0)[1:]
+    return "<​" + "​".join(rest[i:i + 2] for i in range(0, len(rest), 2))
+
+
 def _quote(text: str) -> str:
     """Session text inside a data fence: it cannot close the fence or open another one, and a line
     of it cannot read as one of Hub's `thread:` headings."""
-    text = str(text or "").replace("<<<", "<\u200b<<").replace("[Hub]", "[Hub\u200b]")   # no forged Hub line
+    # Every run of 3+ "<" is broken after its first one: a plain replace left "<<<<" holding a "<<<".
+    text = _LT_RUN.sub(_break_lt_run, str(text or "")).replace("[Hub]", "[Hub\u200b]")
     return _QUOTED_HEADING_RE.sub("\\1\u200b\\2", text)
 
 

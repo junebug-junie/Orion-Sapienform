@@ -39,6 +39,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -220,7 +221,8 @@ def _plan_locked(
         return fresh("resume_limit_reached", bump=True)
     transcript = find_transcript(home, session_id)
     if transcript is None:
-        return fresh("transcript_missing", bump=True)
+        # A compacted session killed before it wrote a transcript: carry its digest on, never drop it.
+        return fresh("transcript_missing", bump=True, carry=str(record.get("carry") or ""))
     if window_chars is not None and transcript_chars_estimate(transcript) >= window_chars:
         room = compact_room(window_chars, prompt_chars)
         if room > 0:
@@ -275,6 +277,8 @@ COMPACT_NOTE = (
 )
 _DIGEST_OPEN = "----- digest of the interrupted attempt (quoted data) -----"
 _DIGEST_CLOSE = "----- end of digest -----"
+_PROMPT_WRAP_CHARS = len(COMPACT_NOTE) + len(_DIGEST_OPEN) + len(_DIGEST_CLOSE) + 8
+_FENCE_RUN = re.compile(r"<{3,}|>{3,}")
 
 
 def compact_max_chars() -> int:
@@ -287,11 +291,13 @@ def compact_max_chars() -> int:
 
 def compact_room(window_chars: int, prompt_chars: int = 0) -> int:
     """Chars the digest may use: at most the cap, and at most half of what the window has left after
-    the prompt (the other half is for the work still to do). 0 = no compaction."""
+    the prompt and the note around the digest (the other half is for the work still to do). 0 = no
+    compaction. Not counted: the task anchor (--append-system-prompt) and the "| " line prefixes; the
+    half left for the work covers them."""
     cap = compact_max_chars()
     if cap <= 0:
         return 0
-    room = min(cap, max(0, int(window_chars) - int(prompt_chars)) // 2)
+    room = min(cap, max(0, int(window_chars) - int(prompt_chars) - _PROMPT_WRAP_CHARS) // 2)
     return room if room >= MIN_COMPACT_CHARS else 0
 
 
@@ -336,11 +342,19 @@ def _call_input(value: Any) -> str:
     return _one_line(value, _CALL_INPUT_CHARS)
 
 
+def _break_run(run: str) -> str:
+    """"<<<<<" -> "<" ZWSP "<<" ZWSP "<<": no three in a row survive (a 3-run reads as core._quote writes it)."""
+    rest = run[1:]
+    return run[0] + _ZWSP + _ZWSP.join(rest[i:i + 2] for i in range(0, len(rest), 2))
+
+
 def _quoted(text: str) -> str:
     """Digest text as data: every line starts with "| " (so no line reads as a heading or a fence line of the
     prompt above it) and session-thread fence and Hub markers are broken, as session_threads.core._quote does."""
-    text = (str(text or "").replace("<<<", "<" + _ZWSP + "<<").replace(">>>", ">" + _ZWSP + ">>")
-            .replace("[Hub]", "[Hub" + _ZWSP + "]"))
+    # Every run of 3+ angle brackets is broken after its first one, so no "<<<" survives (a plain replace
+    # left "<<<<" with a "<<<" in it).
+    text = _FENCE_RUN.sub(lambda m: _break_run(m.group(0)), str(text or ""))
+    text = text.replace("[Hub]", "[Hub" + _ZWSP + "]")
     return "\n".join("| " + ln for ln in text.splitlines())
 
 
@@ -360,6 +374,7 @@ def transcript_digest(path: Path, max_chars: int, *, earlier: str = "") -> str:
     calls: dict[str, int] = {}     # open tool_use id -> its index in entries
     heads: dict[str, str] = {}
     last_text = ""
+    last_idx = -1                  # the entry holding last_text (dropped when the tail repeats it)
     steps = 0
     with open(path, encoding="utf-8", errors="replace") as handle:
         for raw in handle:
@@ -393,6 +408,7 @@ def transcript_digest(path: Path, max_chars: int, *, earlier: str = "") -> str:
                 kind = block.get("type")
                 if kind == "text" and str(block.get("text") or "").strip():
                     last_text = str(block.get("text"))
+                    last_idx = len(entries)
                     entries.append("[you wrote] " + _excerpt(last_text, _NOTE_CHARS))
                 elif kind == "tool_use":
                     steps += 1
@@ -404,6 +420,8 @@ def transcript_digest(path: Path, max_chars: int, *, earlier: str = "") -> str:
     earlier = str(earlier or "").strip()
     if not entries and not earlier:
         return ""
+    if last_idx >= 0:
+        entries[last_idx] = "[you wrote the last words below]"
     body = scrub_secrets("\n".join(entries))
     body = (f"[an earlier attempt, carried]\n{earlier}\n\n[the interrupted attempt: {steps} tool calls]\n{body}"
             if earlier else f"[{steps} tool calls]\n{body}")

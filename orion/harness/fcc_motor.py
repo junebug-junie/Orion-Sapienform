@@ -1444,7 +1444,9 @@ async def run_fcc_turn(
         from orion.harness import session_resume
 
         try:
-            session_plan = session_resume.plan_attempt(
+            # Off the event loop: a compaction reads the whole transcript (MBs) under the run's lock.
+            session_plan = await asyncio.to_thread(
+                session_resume.plan_attempt,
                 str(resume_key),
                 # Headroom: the resumed turn still has to do its remaining work.
                 window_chars=int(max_context_chars(lane_n_ctx) * 0.6) if lane_n_ctx else None,

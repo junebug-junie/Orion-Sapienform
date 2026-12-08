@@ -8,7 +8,10 @@ from threading import Thread, local
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
-from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    gateway_chat_fields_from_cortex_payload,
+)
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ChatResultPayload, LLMMessage, ServiceRef
 from orion.gpu_pool.shed_backoff import ShedBackoff, gateway_error_reason, gateway_shed_refusal
@@ -124,7 +127,11 @@ class TopicFoundryLLMClient:
         except Exception as exc:  # noqa: BLE001
             self._shed_backoff.abandon(shed_key, token=probe)
             logger.warning("LLM request failed: %s", exc)
-            self._fail(f"transport_error:{type(exc).__name__}")
+            message = str(exc)
+            if message.startswith("cortex_fail:"):
+                self._fail(message[:240])
+            else:
+                self._fail(f"transport_error:{type(exc).__name__}")
             return None
         except BaseException:
             self._shed_backoff.abandon(shed_key, token=probe)
@@ -193,6 +200,7 @@ class TopicFoundryLLMClient:
                 options: Dict[str, Any] = {
                     "temperature": temperature,
                     "return_json": True,
+                    "execution_lane": "background",
                     "caller_messages_verbatim": True,
                     "skip_brain_reply_context": True,
                     "skip_unified_beliefs": True,
@@ -244,6 +252,10 @@ class TopicFoundryLLMClient:
                 if not isinstance(body, dict):
                     raise RuntimeError("topic foundry cortex reply was not an object")
                 fields = gateway_chat_fields_from_cortex_payload(body)
+                if not fields["content"] and not fields["raw"]:
+                    detail = cortex_exec_failure_detail(body)
+                    if detail:
+                        raise RuntimeError(f"cortex_fail:{detail}")
                 return ChatResultPayload(content=fields["content"] or None, raw=fields["raw"])
             finally:
                 await bus.close()

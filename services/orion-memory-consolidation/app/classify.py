@@ -6,7 +6,10 @@ import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    gateway_chat_fields_from_cortex_payload,
+)
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, LLMMessage, ServiceRef
 from orion.llm.routes import METACOG_LLM_ROUTES
@@ -112,6 +115,7 @@ def _classify_cortex_request(*, prompt: str, route: str, timeout_sec: float, tra
         packs=[],
         options={
             "llm_route": route,
+            "execution_lane": "background",
             "caller_messages_verbatim": True,
             "skip_brain_reply_context": True,
             "skip_unified_beliefs": True,
@@ -177,6 +181,10 @@ async def _llm_classify(
     if not isinstance(result_payload, dict):
         raise RuntimeError("classify cortex reply was not an object")
     fields = gateway_chat_fields_from_cortex_payload(result_payload)
+    if not fields["content"] and not fields["raw"]:
+        detail = cortex_exec_failure_detail(result_payload)
+        if detail:
+            raise RuntimeError(detail)
     return scores_from_llm_result(fields["content"], fields["raw"])
 
 

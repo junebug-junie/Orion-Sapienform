@@ -82,6 +82,7 @@ def test_request_json_sends_a_verbatim_cortex_verb(monkeypatch):
     payload = env.payload
     assert payload["verb"] == "topic_foundry_extract"
     assert payload["options"]["caller_messages_verbatim"] is True
+    assert payload["options"]["execution_lane"] == "background"
     assert payload["options"]["llm_route"] == "quick_background"
     assert payload["options"]["return_json"] is True
     assert payload["options"]["temperature"] == 0.2
@@ -116,6 +117,33 @@ def test_shed_refusal_still_reads_the_gateway_block(monkeypatch):
     client = llm_mod.TopicFoundryLLMClient()
     assert client.request_json(system_prompt="s", user_prompt="u", temperature=0) is None
     assert client.last_failure() == "pool_refused:shed:cabinet_hot"
+
+
+def test_unknown_verb_is_a_named_failure_not_an_empty_topic(monkeypatch):
+    reply = {
+        "ok": False,
+        "status": "fail",
+        "final_text": None,
+        "steps": [],
+        "error": {"message": "No verb YAML found for 'topic_foundry_extract'"},
+    }
+    _install(monkeypatch, reply)
+    client = llm_mod.TopicFoundryLLMClient()
+    assert client.request_json(system_prompt="s", user_prompt="u", temperature=0) is None
+    assert client.last_failure().startswith("cortex_fail:No verb YAML found")
+
+
+def test_error_shaped_final_text_is_not_parsed_as_json(monkeypatch):
+    reply = {
+        "ok": False,
+        "status": "fail",
+        "final_text": "[Error: llamacpp timed out after waiting]",
+        "steps": [],
+    }
+    _install(monkeypatch, reply)
+    client = llm_mod.TopicFoundryLLMClient()
+    assert client.request_json(system_prompt="s", user_prompt="u", temperature=0) is None
+    assert client.last_failure().startswith("cortex_fail:")
 
 
 def test_chat_result_shape_still_satisfies_shed_helper():

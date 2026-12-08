@@ -104,6 +104,15 @@ cortex images until those images are rebuilt.
   - Evidence: `test_caller_timeout_wins_over_the_45s_floor`.
 - Finding: `test_introspect_spark_uses_quick_route` fails with route `quick_background`.
   - Fix: none. It fails the same way on the executor from main. Not this change.
+- Finding (Orion, round 1): temperature, max_tokens, and return_json sat in `options`, and exec read them only from the top of the context. Topic foundry's 0 and 0.2 became 0.7, classify's 24 became 512, and `return_json` never reached the gateway. The new test had put those keys at the top, so it passed anyway.
+  - Fix: a verbatim hop reads those three from `options`. The test now builds the context the way orch delivers it. Other verbs still use their own token caps.
+  - Evidence: `test_foundry_shaped_options_keep_temperature_json_and_token_cap` and `test_verbatim_hop_sends_caller_messages_logprobs_and_timeout`.
+- Finding (Orion, round 1): `mode=brain` sent both verbs to the chat exec lane at high priority.
+  - Fix: both callers set `execution_lane=background`. The two verb names are also on the background lists in orch and exec, so a forgotten option still stays off the chat lane.
+  - Evidence: `test_classify_and_foundry_are_background_even_in_brain_mode` and `test_new_verbs_stamp_background_even_on_a_chat_container`.
+- Finding (Orion, round 1): an error-shaped `final_text` with no gateway block could be parsed as a topic or scored as a classify answer.
+  - Fix: the shared extractor drops error-shaped text and a failed exec result. Foundry records `cortex_fail:…`. Classify raises, then stores degraded.
+  - Evidence: `test_error_shaped_final_text_is_not_a_gateway_answer` and `test_unknown_verb_is_a_named_failure_not_an_empty_topic`.
 
 ## Restart required
 
@@ -120,15 +129,15 @@ scripts/safe_docker_build.sh orion-topic-foundry up -d --build
 
 - Severity: medium
 - Concern: classify still gives up after 8 seconds. The call now also waits on orch and exec. Whether 8 seconds is still enough is UNVERIFIED live. If it is not, more turns will be marked degraded.
-- Mitigation: the gateway itself is still told to stop at 8 seconds, so it will not keep generating. Watch `memory_classify_attempt_failed` after deploy. Raising the timeout is a follow-up if the degraded rate jumps.
+- Mitigation: the gateway itself is still told to stop at 8 seconds, so it will not keep generating. Orion's 7-day baseline on `metacog_background` is already 237/3,643 calls (6.5%) over 8 seconds before this hop. A jump means the share of turns with `memory_classify_status=degraded` more than doubles that, past about 13%, on the same window after deploy. The warning `memory_classify_attempt_failed` is a container log on `orion-<node>-memory-consolidation`. The stored number is `chat_history_log.spark_meta`. Filed as issue #4645. The foundry stop-on-give-up check is issue #4646. The `llm_call_usage.verb` check is issue #4647. Text-only 0.85 scores are issue #4648. The general options hoist is issue #4649.
 
 - Severity: low
-- Concern: a direct classify call left temperature unset. The cortex hop stamps 0.7, which is the exec default for every verb that does not name one.
+- Concern: classify still does not name a temperature. Exec stamps 0.7 when the caller leaves it unset. Foundry's own 0 and 0.2 now pass through.
 - Mitigation: logprob scores should be checked on a few live turns after deploy. Do not treat a small score shift as a routing bug until that look.
 
 - Severity: medium
 - Concern: partial deploy breaks both callers (unknown verb).
-- Mitigation: the restart block above is one set.
+- Mitigation: the restart block above is one set. An old orch image answers with a failed result whose error names the missing verb. Classify stores degraded. Foundry returns no JSON and records `cortex_fail:…`. Neither treats that text as an answer.
 
 - Severity: medium
 - Concern: merge order. This branch and three open PRs edit the same files. PR #4624 (graph-compression summaries) edits `cortex_routing.yaml`, `families.yaml`, and `executor.py`. PR #4620 (gateway verb on usage) edits `executor.py`. PR #4618 (HTTP caller names) edits `cortex_routing.yaml` and the audit note.

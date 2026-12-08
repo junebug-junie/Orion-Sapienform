@@ -420,6 +420,14 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     requested = _safe_int(ctx.get("max_tokens"))
     if requested is not None and requested > 0:
         return requested, requested, "ctx.max_tokens"
+    # A verbatim caller (topic foundry, memory classify) names max_tokens inside
+    # options. Orch does not hoist that dict onto ctx. Other verbs keep the
+    # per-verb cap below: several of them already put a budget in options that
+    # this function has been ignoring on purpose.
+    if _caller_messages_verbatim(ctx):
+        requested = _safe_int(_verbatim_option(ctx, "max_tokens"))
+        if requested is not None and requested > 0:
+            return requested, requested, "options.max_tokens"
 
     if step.verb_name == "dream_cycle" and step.step_name == "dream_synthesis":
         return int(settings.llm_dream_max_tokens), requested, "settings.llm_dream_max_tokens"
@@ -1743,10 +1751,13 @@ JSON_TASK_TURN = "Respond now with the JSON object the system message asks for."
 
 def _wants_json_output(ctx: Dict[str, Any]) -> bool:
     """Does this hop ask the gateway for one JSON object? The same keys, read from the same places, that
-    call_step_services forwards into gateway_options: response_format / return_json from ctx, and
-    structured_output_schema / structured_output_method from ctx["options"] or ctx (the gateway turns
-    those into a response_format, structured_output.py apply_structured_output_to_payload)."""
-    if isinstance(ctx.get("response_format"), dict) or bool(ctx.get("return_json")):
+    call_step_services forwards into gateway_options: response_format / return_json from ctx, and for a
+    verbatim caller from ctx["options"] (orch nests them there). structured_output_schema /
+    structured_output_method are read from either place for every verb (the gateway turns those into a
+    response_format, structured_output.py apply_structured_output_to_payload)."""
+    response_format = _verbatim_option(ctx, "response_format")
+    return_json = _verbatim_option(ctx, "return_json")
+    if isinstance(response_format, dict) or bool(return_json):
         return True
     options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
     return any(options.get(key) or ctx.get(key) for key in ("structured_output_schema", "structured_output_method"))
@@ -1797,6 +1808,21 @@ def _build_hop_messages(
         normalized.append({"role": "user", "content": JSON_TASK_TURN if json_output else SYSTEM_TASK_TURN})
 
     return normalized
+
+
+def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
+    """Caller-named value. Top-level ctx wins. Options are read only for a verbatim hop.
+
+    CortexClientContext forbids extra fields, and orch stores the caller's
+    options under ctx["options"] (exec_ctx.build_exec_ctx). Temperature 0 is a
+    real value, so a missing key is None, not a falsy check.
+    """
+    if ctx.get(key) is not None:
+        return ctx.get(key)
+    if not _caller_messages_verbatim(ctx):
+        return None
+    options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+    return options.get(key)
 
 
 def _caller_messages_verbatim(ctx: Dict[str, Any]) -> bool:
@@ -4541,16 +4567,15 @@ async def call_step_services(
 
                 gateway_read_timeout_sec = _gateway_read_timeout_sec(ctx, float(effective_timeout))
                 ctx_options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+                raw_temperature = _verbatim_option(ctx, "temperature")
+                raw_return_json = _verbatim_option(ctx, "return_json")
+                raw_response_format = _verbatim_option(ctx, "response_format")
                 gateway_options: Dict[str, Any] = {
-                    "temperature": float(ctx.get("temperature", 0.7)),
+                    "temperature": float(raw_temperature) if raw_temperature is not None else 0.7,
                     "max_tokens": effective_max_tokens,
                     "stream": False,
-                    "response_format": ctx.get("response_format")
-                    if isinstance(ctx.get("response_format"), dict)
-                    else None,
-                    "return_json": bool(ctx.get("return_json"))
-                    if ctx.get("return_json") is not None
-                    else None,
+                    "response_format": raw_response_format if isinstance(raw_response_format, dict) else None,
+                    "return_json": bool(raw_return_json) if raw_return_json is not None else None,
                     "gateway_read_timeout_sec": gateway_read_timeout_sec,
                     "verb": step.verb_name,
                     **lane_opts,

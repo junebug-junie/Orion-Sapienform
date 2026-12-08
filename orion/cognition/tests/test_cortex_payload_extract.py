@@ -71,6 +71,19 @@ def test_gateway_fields_come_from_the_step_not_final_text() -> None:
     assert fields["raw"] is raw_logprobs
 
 
+def test_error_shaped_final_text_is_not_a_gateway_answer() -> None:
+    fields = gateway_chat_fields_from_cortex_payload(
+        {
+            "status": "fail",
+            "final_text": "[Error: llamacpp timed out after waiting]",
+            "error": {"message": "No verb YAML found for 'topic_foundry_extract'"},
+            "steps": [],
+        }
+    )
+    assert fields["content"] == ""
+    assert fields["raw"] == {}
+
+
 def test_gateway_fields_fall_back_to_final_text_when_the_step_has_no_content() -> None:
     fields = gateway_chat_fields_from_cortex_payload(
         {"final_text": '{"a": 1}', "steps": [{"result": {"LLMGatewayService": {"content": "", "raw": {}}}}]}

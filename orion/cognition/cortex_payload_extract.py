@@ -279,6 +279,10 @@ def cortex_exec_failure_detail(result: dict[str, Any]) -> str | None:
     error = result.get("error")
     if isinstance(error, str) and error.strip():
         return error.strip()
+    if isinstance(error, dict):
+        message = error.get("message")
+        if isinstance(message, str) and message.strip():
+            return message.strip()
 
     steps = list(result.get("steps") or [])
     step_errors: list[str] = []
@@ -328,11 +332,18 @@ def gateway_chat_fields_from_cortex_payload(raw: dict[str, Any]) -> dict[str, An
             piece = block.get("content")
             if not isinstance(piece, str) or not piece:
                 piece = block.get("text") if isinstance(block.get("text"), str) else ""
+            if looks_like_error_text(piece):
+                piece = ""
             content = piece or ""
             block_raw = block.get("raw")
             gateway_raw = block_raw if isinstance(block_raw, dict) else {}
     if not content:
-        final = raw.get("final_text")
-        if isinstance(final, str):
+        final = raw.get("final_text") if isinstance(raw.get("final_text"), str) else ""
+        # A failed exec result and an error-shaped final_text are not a topic
+        # or a classify answer. A real answer that only landed on final_text
+        # (empty gateway content, no error) still falls through.
+        if looks_like_error_text(final) or gateway_raw or cortex_exec_failure_detail(raw):
+            content = ""
+        else:
             content = final
     return {"content": content, "raw": gateway_raw}

@@ -117,6 +117,7 @@ def _assert_classify_request(env, route, *, timeout=None):
     payload = env.payload
     assert payload["verb"] == "memory_turn_classify"
     assert payload["options"]["llm_route"] == route
+    assert payload["options"]["execution_lane"] == "background"
     assert payload["options"]["caller_messages_verbatim"] is True
     assert payload["options"]["return_logprobs"] is True
     assert payload["options"]["logprobs_top_k"] == 8

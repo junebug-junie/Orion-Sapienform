@@ -111,7 +111,7 @@
     if (container) container.scrollTop = container.scrollHeight;
   }
 
-  function renderTurn(frame, doc) {
+  function renderTurn(frame, doc, fetchFn) {
     doc = doc || global.document;
     const container = conversation(doc);
     if (!container) return null;
@@ -128,6 +128,7 @@
       if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) n.remove();
     });
     let chain = findChain(container, consultId);
+    const isNew = !chain;
     if (!chain) {
       chain = doc.createElement("div");
       chain.className = "mb-3 pl-3 border-l-2 border-slate-600 cursor-pointer";
@@ -159,21 +160,76 @@
     // so a consult that advances is seen advancing.
     container.appendChild(chain);
     const detail = childWith(chain, "consultDetail");
+    const turnNo = Number(frame.turn_no) || 0;
+    if (!(turnNo && hasTurn(detail, turnNo))) placeTurn(detail, turnRow(doc, consultId, speaker, text, turnNo));
+    refreshPreview(chain);
+    // A chain that starts past turn 1 (the page loaded mid-consult) fetches the turns before it,
+    // so replacing the page-load summary line never hides the consult's earlier turns.
+    if (isNew && turnNo > 1) chain.backfill = backfill(chain, consultId, doc, fetchFn || (global.fetch && global.fetch.bind(global)));
+    scroll(container);
+    return chain;
+  }
+
+  function turnRow(doc, consultId, speaker, text, turnNo) {
     const turn = doc.createElement("div");
     turn.className = "mt-2";
     turn.dataset.role = "consult";
     turn.dataset.consultId = consultId;
     turn.dataset.sender = speaker;
+    if (turnNo) turn.dataset.turnNo = String(turnNo);
     turn.appendChild(label(doc, "Consult · " + speaker, speakerColour(speaker)));
     turn.appendChild(body(doc, text));
-    detail.appendChild(turn);
-    const count = (detail.children || []).length;
+    return turn;
+  }
+
+  function hasTurn(detail, turnNo) {
+    return Array.prototype.some.call(detail.children || [], function (n) {
+      return n.dataset && Number(n.dataset.turnNo) === turnNo;
+    });
+  }
+
+  // Rows stay in turn order. A row with no turn number goes last.
+  function placeTurn(detail, row) {
+    const no = Number(row.dataset.turnNo) || 0;
+    const kids = Array.prototype.slice.call(detail.children || []);
+    const after = no ? kids.find(function (n) { return n.dataset && Number(n.dataset.turnNo) > no; }) : null;
+    if (after) detail.insertBefore(row, after);
+    else detail.appendChild(row);
+  }
+
+  // The line shows the latest turn: its speaker, the turn count, its first sentence.
+  function refreshPreview(chain) {
+    const detail = childWith(chain, "consultDetail");
     const preview = childWith(chain, "consultPreview");
+    const rows = Array.prototype.filter.call(detail.children || [], function (n) { return n.dataset && n.dataset.role === "consult"; });
+    const last = rows[rows.length - 1];
+    if (!last) return;
+    const speaker = String(last.dataset.sender || "");
+    const lastBody = last.children && last.children[1];
+    const text = lastBody ? lastBody.textContent : "";
     preview.className = "text-xs font-semibold " + speakerColour(speaker);
-    preview.textContent = "Consult · " + speaker + (count > 1 ? " · " + count : "") + " · " + firstSentence(text);
+    preview.textContent = "Consult · " + speaker + (rows.length > 1 ? " · " + rows.length : "") + " · " + firstSentence(text);
     chain.dataset.sender = speaker;
-    scroll(container);
-    return chain;
+  }
+
+  async function backfill(chain, consultId, doc, fetchFn) {
+    if (!fetchFn) return 0;
+    try {
+      const resp = await fetchFn("/api/consults/" + encodeURIComponent(consultId));
+      const data = resp.ok ? await resp.json() : null;
+      const detail = childWith(chain, "consultDetail");
+      let added = 0;
+      (data && data.turns || []).forEach(function (t) {
+        const no = Number(t.turn_no) || 0;
+        if (!no || hasTurn(detail, no)) return;
+        placeTurn(detail, turnRow(doc, consultId, String(t.speaker || ""), t.text || t.error || "", no));
+        added++;
+      });
+      refreshPreview(chain);
+      return added;
+    } catch (_e) {
+      return 0;
+    }
   }
 
   async function postDecision(fetchFn, consultId, decision, reason) {

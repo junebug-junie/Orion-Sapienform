@@ -19,6 +19,10 @@ function el(tag) {
       if (c.parent) c.parent.children = c.parent.children.filter(x => x !== c);
       c.parent = node; node.children.push(c); return c;
     },
+    insertBefore(c, ref) {
+      if (c.parent) c.parent.children = c.parent.children.filter(x => x !== c);
+      c.parent = node; node.children.splice(node.children.indexOf(ref), 0, c); return c;
+    },
     contains(other) {
       if (other === node) return true;
       return node.children.some(c => (c.contains ? c.contains(other) : c === other));
@@ -334,3 +338,36 @@ def test_a_drag_that_ends_inside_the_chain_does_not_fold_it():
       return detail.style.display;
     """)
     assert got == ""
+
+
+def test_a_chain_that_starts_mid_consult_backfills_the_earlier_turns_in_order():
+    """The page loaded at turn 2 and the summary line was replaced: turns 1-2 must still be on the page."""
+    got = _node("""
+      globalThis.document = doc;
+      const f = async () => ({ok: true, status: 200, json: async () => ({turns: [
+        {turn_no: 1, speaker: "Orion", text: "Turn one."}, {turn_no: 2, speaker: "Claude", text: "Turn two."},
+        {turn_no: 3, speaker: "Orion", text: "Turn three."}]})});
+      api.renderSummary({consult_id: "c7", status: "open", question: "q7"}, doc, f);
+      const chain = api.renderTurn({kind: "consult_turn", consult_id: "c7", turn_no: 3, speaker: "Orion",
+        llm_response: "Turn three."}, doc, f);
+      await chain.backfill;
+      const detail = chain.children[1];
+      return [conv.children.map(c => c.dataset.role),
+        detail.children.map(r => r.dataset.turnNo + ":" + r.children[1].textContent),
+        chain.children[0].textContent];
+    """)
+    assert got[0] == ["consult-chain"]
+    assert got[1] == ["1:Turn one.", "2:Turn two.", "3:Turn three."]
+    assert got[2] == "Consult · Orion · 3 · Turn three."
+
+
+def test_a_chain_from_turn_one_does_not_fetch():
+    got = _node("""
+      globalThis.document = doc;
+      let calls = 0;
+      const f = async () => { calls++; return {ok: false}; };
+      const chain = api.renderTurn({kind: "consult_turn", consult_id: "c1", turn_no: 1, speaker: "Orion", llm_response: "Hi."}, doc, f);
+      api.renderTurn({kind: "consult_turn", consult_id: "c1", turn_no: 2, speaker: "Claude", llm_response: "Yo."}, doc, f);
+      return [calls, chain.backfill === undefined, chain.children[1].children.length];
+    """)
+    assert got == [0, True, 2]

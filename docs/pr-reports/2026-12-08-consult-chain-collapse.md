@@ -51,7 +51,7 @@ No bus channel, schema, or API change.
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest services/orion-hub/tests/test_consult_js.py -q
-19 passed in 5.63s   (PATH must hold node; without it these tests skip)
+21 passed in 5.70s   (PATH must hold node; without it these tests skip)
 ```
 
 Real browser (headless Chromium 1255 over the DevTools protocol, real mouse events, real Selection API), script kept at /tmp/consult-browser-check/check.mjs:
@@ -90,6 +90,9 @@ Not run. Static JavaScript only. Hub serves it from the main checkout's static m
 - Finding (Orion review 4): the selection check read only the anchor end.
   - Fix: anchor, focus, or `Selection.containsNode(chain, true)`.
   - Evidence: test_a_drag_that_ends_inside_the_chain_does_not_fold_it, browser check above
+- Finding (code review subagent): replacing the summary line hid the consult's earlier turns, because a chain that starts mid-consult held only the turns that arrived live.
+  - Fix: a new chain that starts past turn 1 fetches `/api/consults/<id>` and places the earlier turns in turn order, skipping any already shown.
+  - Evidence: test_a_chain_that_starts_mid_consult_backfills_the_earlier_turns_in_order, test_a_chain_from_turn_one_does_not_fetch
 - Finding (Orion review 6): a frame with no consult id painted an unlabeled fold.
   - Fix: dropped.
   - Evidence: test_a_turn_without_a_consult_id_is_dropped

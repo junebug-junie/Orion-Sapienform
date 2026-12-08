@@ -205,6 +205,7 @@ The code review ran in a subagent, by hand, because no /code-review skill is ins
 3. `curl -s -o /dev/null -w '%{http_code}' https://athena.tail348bbe.ts.net/api/dev-universe/sessions?limit=1` from a tailnet device prints 200. Hub's log line for that request shows the client IP Hub saw (expected `127.0.0.1`, from tailscale serve).
 4. `curl -s -o /dev/null -w '%{http_code}' http://<athena LAN IP>:8080/api/dev-universe/sessions` from a LAN device that is not on the tailnet prints 403.
 5. The Hub Sessions tab renders rows. Copy works on http Hub.
+6. Cursor CLI resume, once (Orion r2): in a scratch folder, `cursor-agent -p "say ok"`, then rebuild and check that its row has `cli_resumable: true` and Resume opens it with `cursor-agent --resume <id>`. The id format is already proven on disk: all 16 cursor-agent chat ids under `~/.cursor/chats/*/<id>/store.db` equal a transcript folder name under `agent-transcripts/<id>/`. None is in the 14-day window, so the button has never been clicked.
 
 ## Restart required
 

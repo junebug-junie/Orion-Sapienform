@@ -155,6 +155,20 @@ def test_headless_runs_are_marked_hidden_by_default_and_never_one_click_resumed(
     assert [r["id"] for r in only["sessions"]] == [h["id"]]
 
 
+def test_a_row_titled_headless_without_sdk_cli_entrypoint_still_gets_no_one_click_resume():
+    # Orion r2 on PR #4685: the title and the Resume gate must use the same test.
+    sid = "88888888-8888-8888-8888-888888888888"
+    snap = {"built_at": "2026-12-08T03:00:00+00:00", "bodies": [], "sessions": [
+        {"id": sid, "source": "claude", "display_title": "headless: review brief", "title_source": "headless_prompt",
+         "last_at": "2026-12-08T02:00:00Z", "cwd": "/mnt/scripts/Orion-Sapienform", "prs": [], "issues_filed": []}]}
+    rows = st.sessions_payload(snap, {"status": "ok", "sessions": []}, {}, folder_exists=lambda p: True,
+                               headless="show")["sessions"]
+    assert rows[0]["headless"] and not rows[0]["resume"]["available"]
+    for ts in ("headless_pr", "headless_prompt"):
+        assert st._is_headless({"title_source": ts})
+    assert not st._is_headless({"entrypoint": "cli", "title_source": "claude_title"})
+
+
 def test_unpaired_readers_get_headless_prompts_clipped_and_paired_get_them_whole():
     snap = _headless_snapshot()
     un = [r for r in st.sessions_payload(snap, {"status": "ok", "sessions": []}, {}, headless="only",

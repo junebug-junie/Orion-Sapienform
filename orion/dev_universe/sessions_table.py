@@ -124,6 +124,11 @@ def resume_plan(row: dict[str, Any], *, folder_exists: Callable[[str], bool] = o
             "shell": shell_command(row["source"], row["id"], folder)}
 
 
+def _is_headless(s: dict[str, Any]) -> bool:
+    """entrypoint sdk-cli, or a title taken from a scripted prompt (no typed prompt, no Claude title)."""
+    return s.get("entrypoint") == "sdk-cli" or (s.get("title_source") or "").startswith("headless")
+
+
 def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str, Any], *,
                folder_exists: Callable[[str], bool] = os.path.isdir, now: float | None = None) -> list[dict[str, Any]]:
     live_by_id = {s["session_id"]: s for s in (live or {}).get("sessions") or [] if s.get("session_id")}
@@ -145,9 +150,10 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
             "worktree_path": (s.get("worktree_roots") or {}).get(s.get("workstream") or ""),
             "branch": _branch(s, snapshot),
             "model": s.get("model"),
-            # sdk-cli: a scripted run (claude -p), such as a PR keep-up run. Nobody typed in it.
-            "headless": s.get("entrypoint") == "sdk-cli",
-            "kind_label": HEADLESS_LABEL if s.get("entrypoint") == "sdk-cli" else None,
+            # A scripted run (claude -p), such as a PR keep-up run. Nobody typed in it. Either signal
+            # counts, so a row titled "headless:" can never offer one-click Resume (Orion r2, PR #4685).
+            "headless": _is_headless(s),
+            "kind_label": HEADLESS_LABEL if _is_headless(s) else None,
             "prompts": s.get("human_turns"),
             "prs": _gh_items(snapshot, "pr", s.get("prs") or []),
             "issues": _gh_items(snapshot, "issue", s.get("issues_filed") or []),

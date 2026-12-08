@@ -29,6 +29,13 @@
 - `docs/superpowers/handoffs/2026-12-07-orion-projects-framework-completion.md`: the handoff, with the "done" table updated.
 - `docs/superpowers/specs/2026-12-06-orion-projects-sandbox-swing-b-design.md`, `...-slice-2-design.md`, `2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`: status lines.
 
+## Added after Juniper took the recommendations (2026-12-08)
+
+- `orion/dig/project.py` `_psql_rows`: pass `-q -At`. Before, real psql printed padded rows and the parser skipped them all. In the governor, `dig project list` showed 0 rows and `close` could not find a project. Proven live: the governor's reader parses 4 of 4 rows with `-At`.
+- `cmd_open`: refuse a projects root that is not `ORION_PROJECTS_ROOT` when publishing to the live bus (issue #4706 recurrence).
+- `orion/dig/tests/test_project.py`: the fake psql prints the aligned form when `-A -t` is missing (9 tests fail without the fix); guard tests.
+- Live writes (Juniper approved): closed `proj_ff75fc8a0158`; removed the scripted 12-06 smoke step from Orion's experience (snapshots in `/tmp/smoke-step-cleanup-4706/`).
+
 ## Schema / bus / API changes
 
 - Added: none

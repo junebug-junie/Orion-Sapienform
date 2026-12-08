@@ -255,6 +255,8 @@ SELECT faculty, least(9, floor(stated_p * 10))::int AS bin, count(*) AS n, avg(s
 FROM prediction_turn_self_bet
 WHERE status IN ('happened', 'not_happened') AND stated_p IS NOT NULL
   AND settled_at > now() - interval '{LOST_BET_WINDOW_DAYS} days'
+  -- A curiosity finding bet (swing A) is a bet on the world, not "a turn will show X": its own seed words later.
+  AND faculty <> 'curiosity.finding'
 GROUP BY 1, 2
 """
 

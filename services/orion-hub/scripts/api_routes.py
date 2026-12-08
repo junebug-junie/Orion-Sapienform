@@ -1024,7 +1024,19 @@ def health():
         "listeners_down": listeners["down"],
         "listeners": listeners["listeners"],
         "retro_leisure_self_start": _retro_leisure_self_start_health(),
+        "curiosity_finding_bets": _curiosity_finding_bets_health(),
     }
+
+
+def _curiosity_finding_bets_health() -> dict[str, int] | None:
+    """Finding-bet placements since boot (scripts/curiosity_investigation.py): scheduled vs skipped_no_pool."""
+    try:
+        import scripts.main as hub_main
+
+        inv = getattr(hub_main, "curiosity_investigation", None)
+        return inv.finding_bet_health() if inv is not None else None
+    except Exception:  # noqa: BLE001 -- health never fails on a status block
+        return None
 
 
 def _retro_leisure_self_start_health() -> dict[str, Any] | None:

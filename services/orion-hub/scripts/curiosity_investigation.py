@@ -132,6 +132,7 @@ from .curiosity_finding_register import (
     per_prior_list,
     score_and_record,
 )
+from .curiosity_finding_bets import place_finding_bet, read_prior_bets, read_readable_tables
 from .self_question_door import demote_after_finding
 from .curiosity_offer_decisions import (
     load_prior_test_history,
@@ -1665,6 +1666,50 @@ class CuriosityInvestigation:
         task.add_done_callback(self._register_tasks.discard)
         task.add_done_callback(lambda _t: self._register_inflight.discard(run_id))
 
+    def finding_bet_health(self) -> dict[str, int]:
+        """Placement counts since boot, for the hub /health block ``curiosity_finding_bets``."""
+        return dict(self.__dict__.get("_finding_bet_counts") or {"scheduled": 0, "skipped_no_pool": 0})
+
+    def _schedule_finding_bet(self, run_id: str, source_tag: str) -> None:
+        """Place the bet the run stated on its :TurnOutcome, or record no_bet, in the background (swing A,
+        scripts/curiosity_finding_bets.py). Both curiosity lines; never blocks or fails the turn."""
+        if not run_id or source_tag not in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
+            return
+        counts = self.__dict__.setdefault("_finding_bet_counts", {"scheduled": 0, "skipped_no_pool": 0})
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        if pool is None:
+            # The run's bet clause stays on its :TurnOutcome but is never placed: say so (Orion review pt 8).
+            counts["skipped_no_pool"] += 1
+            logger.warning("finding_bet_skipped_no_pool run_id=%s source=%s", run_id, source_tag)
+            return
+        counts["scheduled"] += 1
+        line = LINE_SELF_INQUIRY if source_tag == SELF_INQUIRY_TAG else LINE_INVESTIGATE
+        task = asyncio.create_task(place_finding_bet(pool, getattr(self, "_reader", None), run_id, line))
+        tasks = self.__dict__.setdefault("_finding_bet_tasks", set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _read_readable_tables(self) -> tuple[str, ...]:
+        """Tables a finding bet may read (cached an hour in curiosity_finding_bets). Never raises."""
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        try:
+            return await asyncio.wait_for(read_readable_tables(pool), timeout=5.0)
+        except Exception:  # noqa: BLE001
+            return ()
+
+    async def _read_prior_finding_bets(self, view: Any) -> list:
+        """Settled finding bets for this kickoff: the continued thread's, else the most recent. Never raises."""
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        continuation = getattr(view, "continuation", None)
+        continued = getattr(continuation, "run_id", None) if continuation is not None else None
+        try:
+            return await asyncio.wait_for(read_prior_bets(pool, continued), timeout=5.0)
+        except Exception:  # noqa: BLE001
+            return []
+
     # Orion's now (scripts/curiosity_now.py). Class-level so a loop built without __init__ (tests) reads
     # no now and records no cites, instead of failing.
     _now_reader: Optional[CuriosityNow] = None
@@ -2977,6 +3022,8 @@ class CuriosityInvestigation:
             focus=focus,
             consult_outcomes=consult_outcomes,
             now=now_read,
+            prior_finding_bets=await self._read_prior_finding_bets(view),
+            readable_tables=await self._read_readable_tables(),
         )
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
         if today_fact:
@@ -3090,6 +3137,7 @@ class CuriosityInvestigation:
                 )
                 await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, INVESTIGATION_TAG, text, turn_started_at)
+                self._schedule_finding_bet(run_id, INVESTIGATION_TAG)
                 self._schedule_now_cites(run_id, INVESTIGATION_TAG, text)
                 await self._stamp_corrections(run_id)
                 await self._stamp_consult_beliefs(run_id)
@@ -4316,6 +4364,7 @@ class CuriosityInvestigation:
                 if measured:
                     await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, SELF_INQUIRY_TAG, text, turn_started_at)
+                self._schedule_finding_bet(run_id, SELF_INQUIRY_TAG)
                 self._schedule_now_cites(run_id, SELF_INQUIRY_TAG, text)
         except asyncio.CancelledError:
             await self._refund_investigation(previous_stamp, LINE_SELF_INQUIRY)
@@ -6869,6 +6918,7 @@ class CuriosityInvestigation:
                     )
                 # After the fit hop, in the background: the turn result never waits on the judge.
                 self._schedule_finding_register(request.run_id, request.source_tag, text, turn_started_at)
+                self._schedule_finding_bet(request.run_id, request.source_tag)
                 self._schedule_now_cites(request.run_id, request.source_tag, text)
                 return CuriosityTurnResultV1(
                     run_id=request.run_id,

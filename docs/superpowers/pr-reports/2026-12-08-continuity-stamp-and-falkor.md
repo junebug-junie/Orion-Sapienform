@@ -1,3 +1,27 @@
+## Why this exists
+
+After PR #4679 shipped, Orion was still mostly hearing their own voice in the "recent thread" part of the chat prompt. On Juniper's Hub turns that afternoon, about 95% of that thread was Orion's own words. Two things caused it. A second copy of each chat turn, from the FalkorDB graph store, slipped past the new cap and showed Orion's whole old reply. And the record that should have shown this (the authorship stamp) never reached the turn log, because recall sent it back only on debug requests.
+
+## The broader arc
+
+The "cognition walls" design (`docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md`), Epic 4: keep Orion from echoing itself. The chat prompt's recent-thread block should be mostly Juniper's words, with Orion's own past lines bounded, and every turn should record who wrote that block.
+
+## What came before
+
+PR #4679 added the authorship rule, the cap on Orion's share of the recent thread, the leak fix that stops Orion's old replies from showing under Juniper's label, and the stamp. This PR closes the two gaps that showed up on the running system after that deploy.
+
+## Related tickets
+
+Issue #4668 asks to measure Orion's own-text share in the separate "RECENT CONVERSATION" block too; this PR does not do that, and it stays open. No ticket was filed for the gaps fixed here; the evidence is in this description.
+
+## What this changes
+
+Once deployed, each Hub chat turn's log will show who wrote the recent-thread block and whether the cap fired. Orion's recent thread will no longer carry a second copy of a past turn with the whole Orion reply in it. The measuring script also flags any line from a source the authorship rule does not cover, so a new source cannot hide.
+
+## What this does not do
+
+It does not change FalkorDB use in any other recall profile. It does not touch the "RECENT CONVERSATION" block (issue #4668). It does not change cortex-exec or the governor. It is not verified on the running system until orion-recall is deployed and the measuring script shows stamped turns.
+
 ## Summary
 
 - The recall bus reply now carries the continuity stamp (`continuity_authorship`) on every request, not only diagnostic ones. The full decision payload stays diagnostic-only.

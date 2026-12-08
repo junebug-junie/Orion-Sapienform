@@ -309,6 +309,13 @@ def build_grounding_capsule(
             # so the measurement (Patch 4) reads the header from the prompt itself, not this value.
             "voice_note": voice_note_status(ctx, enabled=voice_note_enabled),
             "lived": lived_trace_for_ctx(ctx, lived_full),
+            # Epic 4: who wrote the continuity thread + whether the self-echo bound fired
+            # (orion-recall app/continuity_authorship.py). Absent when phase 1 did not run.
+            **(
+                {"continuity_authorship": dict(ctx["continuity_authorship"])}
+                if isinstance(ctx.get("continuity_authorship"), dict)
+                else {}
+            ),
         },
         context_provenance=_rendered_provenance(
             ctx, core_pages_enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),

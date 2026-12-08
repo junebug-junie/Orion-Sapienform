@@ -239,6 +239,17 @@ class Settings(BaseSettings):
     RECALL_CONTINUITY_RENDER_BUDGET: int = Field(
         default=1200, validation_alias=AliasChoices("RECALL_CONTINUITY_RENDER_BUDGET")
     )
+    # Epic 4 self-echo bound on the continuity thread (app/continuity_authorship.py). Off =
+    # measure and stamp only, render unchanged. Share = Orion chars / (Orion + Juniper chars).
+    RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED: bool = Field(
+        default=True, validation_alias=AliasChoices("RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED")
+    )
+    RECALL_CONTINUITY_MAX_ORION_SHARE: float = Field(
+        default=0.25, validation_alias=AliasChoices("RECALL_CONTINUITY_MAX_ORION_SHARE")
+    )
+    RECALL_CONTINUITY_ORION_FLOOR_CHARS: int = Field(
+        default=280, validation_alias=AliasChoices("RECALL_CONTINUITY_ORION_FLOOR_CHARS")
+    )
     # Turn-scoped concept-region collector (services/orion-recall/app/collectors/
     # concept_region.py) -- cheap, self-gating label-substring match against the
     # substrate concept graph (golden Orion/Juniper/Claude/relationship concepts +

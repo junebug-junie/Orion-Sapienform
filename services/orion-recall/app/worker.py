@@ -50,6 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
+    from .continuity_authorship import author_tags
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -83,6 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
+        from app.continuity_authorship import author_tags  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -1800,7 +1802,8 @@ def _backend_units(
                             "source_ref": item.source_ref,
                             "text": item.text,
                             "ts": item.ts,
-                            "tags": ["sql", "chat", "pairs"],
+                            "tags": ["sql", "chat", "pairs"]
+                            + (author_tags(item.author, item.author_name) if item.author else []),
                             "score": 0.75,
                         }
                     )
@@ -2812,6 +2815,9 @@ async def process_recall(
     if settings.RECALL_PCR_ENABLED and recall_phase == "continuity":
         profile["sql_since_minutes"] = settings.RECALL_CONTINUITY_SQL_MINUTES
         profile["render_budget_tokens"] = settings.RECALL_CONTINUITY_RENDER_BUDGET
+        profile["continuity_self_echo_bound_enabled"] = settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED
+        profile["continuity_max_orion_share"] = settings.RECALL_CONTINUITY_MAX_ORION_SHARE
+        profile["continuity_orion_floor_chars"] = settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS
         bundle, ranking_debug = render_continuity_bundle(
             candidates=candidates,
             profile=profile,
@@ -2958,6 +2964,12 @@ async def process_recall(
             "skip_reasons": list((q.task_hints or {}).get("skip_reasons") or []) if isinstance(q.task_hints, dict) else [],
             "backend_plan": list(pcr_backend_plan.keys()) if pcr_backend_plan else [],
             "continuity_item_count": continuity_count if recall_phase == "continuity" else 0,
+            # Epic 4: who wrote the continuity thread and whether the self-echo bound fired.
+            **(
+                {"continuity_authorship": (bundle.stats.diagnostic or {}).get("continuity_authorship")}
+                if recall_phase == "continuity" and (bundle.stats.diagnostic or {}).get("continuity_authorship")
+                else {}
+            ),
             "belief_item_count": belief_count if recall_phase == "purposeful" else len(bundle.items),
             "render_budget": {
                 "continuity": settings.RECALL_CONTINUITY_RENDER_BUDGET if recall_phase == "continuity" else 0,

@@ -1228,3 +1228,23 @@ measured: `make eval-memory-scoreboard` (weekly; `ARGS=--phases retrieval` for t
   results, and orion-durable-runs runs in a container without them; a new `DurableWorkflowV1`
   value is also a new producer under the integration gate (CLAUDE.md 0A). Run the make target
   weekly.
+
+## Continuity self-echo bound (Epic 4)
+
+`app/continuity_authorship.py`. The PCR continuity thread (`render_continuity_bundle`) now:
+
+- renders Juniper's turns user-only even when the stored pair is longer than 800 chars (the
+  cut used to drop the closing quote, so the user-only render failed and Orion's whole reply
+  went back into the prompt -- 78 of 78 leaked pairs in the week to 2026-12-07);
+- takes each line's author from the `chat_history_log` row (prompt / response /
+  `client_meta`), never from a label: Juniper (`user`), fenced paste (`quoted`), Orion's
+  reply, Orion's unprompted message, a peer AI in the room;
+- caps Orion's share of the thread at `RECALL_CONTINUITY_MAX_ORION_SHARE` (0.25), never below
+  `RECALL_CONTINUITY_ORION_FLOOR_CHARS` (280) in total, and puts Juniper's newest line last;
+- stamps the measurement as `recall_debug.pcr.continuity_authorship`, which reaches
+  `harness_turn_trace.run_artifact.recall_debug.continuity_authorship`.
+
+`RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED=false` keeps the measurement and turns the cap and
+relabel off. Gate write-up and live numbers:
+`docs/superpowers/evidence/2026-12-08-continuity-self-echo-gate/README.md`. Measure live with
+`python3 scripts/measure_continuity_self_echo.py --since <UTC time>`.

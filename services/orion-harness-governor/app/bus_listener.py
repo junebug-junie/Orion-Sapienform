@@ -373,6 +373,10 @@ def _recall_fields_from_thought(thought: Any) -> tuple[dict[str, Any] | None, st
         "belief_digest": capsule.belief_digest,
         "memory_digest": capsule.memory_digest,
     }
+    # Epic 4: continuity thread authorship + self-echo bound, measured where recall composed it.
+    authorship = provenance.get("continuity_authorship")
+    if isinstance(authorship, dict):
+        recall_debug["continuity_authorship"] = authorship
     return recall_debug, memory_digest
 
 

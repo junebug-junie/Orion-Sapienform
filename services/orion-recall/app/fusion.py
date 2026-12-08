@@ -12,11 +12,13 @@ from orion.core.contracts.recall import MemoryBundleStatsV1, MemoryBundleV1, Mem
 from orion.memory.low_info_social import is_low_info_social as _shared_is_low_info_social
 
 try:
+    from . import continuity_authorship
     from .render import render_items
-    from .snippet_dedupe import duplicate_orion_reply_assistant
+    from .snippet_dedupe import duplicate_orion_reply_assistant, transcript_snippet_user_lean
 except ImportError:  # pragma: no cover - fallback when not in package context
+    import continuity_authorship  # type: ignore
     from render import render_items  # type: ignore
-    from snippet_dedupe import duplicate_orion_reply_assistant  # type: ignore
+    from snippet_dedupe import duplicate_orion_reply_assistant, transcript_snippet_user_lean  # type: ignore
 
 DEFAULT_BACKEND_WEIGHTS = {
     "vector": 1.0,
@@ -440,6 +442,7 @@ def fuse_candidates(
     max_per_source = int(profile.get("max_per_source", 3))
     max_total = int(profile.get("max_total_items", 12))
     render_budget = int(profile.get("render_budget_tokens", 256))
+    user_only_render = bool(profile.get("render_transcript_user_only"))
     half_life_hours = float(profile.get("time_decay_half_life_hours", 72) or 72)
     weights = _backend_weights(profile)
     rel_cfg = _relevance_cfg(profile)
@@ -629,6 +632,13 @@ def fuse_candidates(
                     f"bs:{rel['base_score']:.2f}",
                 ]
             )
+            if user_only_render and transcript_like:
+                # Epic 4: lean BEFORE the 800-char cut. Cut first, a long reply lost its
+                # closing quote, the user-only regex no longer matched, and Orion's whole
+                # reply rendered back into continuity (78 of 78 leaked pairs, 2026-12-01..07).
+                lean = transcript_snippet_user_lean(snippet)
+                if lean:
+                    snippet = lean
             item = MemoryItemV1(
                 id=str(cand.get("id") or cand["_relevance"]["key"]),
                 source=source,
@@ -713,6 +723,50 @@ def fuse_candidates(
     return MemoryBundleV1(rendered=rendered, items=items, stats=stats), ranking_debug
 
 
+CONTINUITY_DEFAULT_MAX_ORION_SHARE = 0.25
+CONTINUITY_DEFAULT_ORION_FLOOR_CHARS = 280
+
+
+def _bound_continuity_self_echo(bundle: MemoryBundleV1, profile: Dict[str, Any]) -> Dict[str, Any] | None:
+    """Epic 4 self-echo bound (continuity_authorship.py): measure who wrote the thread, cap
+    Orion's share, re-render, and stamp the measurement on bundle.stats.diagnostic. Returns the
+    stamp, or None when no item carries an author tag (nothing measured, nothing changed)."""
+    items = list(bundle.items)
+    if not any(continuity_authorship.item_author(it)[0] != continuity_authorship.UNKNOWN for it in items):
+        return None
+    max_share = float(profile.get("continuity_max_orion_share", CONTINUITY_DEFAULT_MAX_ORION_SHARE))
+    floor_chars = int(profile.get("continuity_orion_floor_chars", CONTINUITY_DEFAULT_ORION_FLOOR_CHARS))
+    latest_user = continuity_authorship.latest_user_item_id(items)
+    if not bool(profile.get("continuity_self_echo_bound_enabled", True)):
+        stamp = continuity_authorship.measure_only(items, max_share=max_share, floor_chars=floor_chars)
+    else:
+        items, stamp = continuity_authorship.apply_self_echo_bound(
+            items, max_share=max_share, floor_chars=floor_chars
+        )
+        try:
+            from .settings import settings as _recall_settings
+
+            budget_indicator = bool(getattr(_recall_settings, "RECALL_RENDER_BUDGET_INDICATOR", True))
+        except Exception:
+            budget_indicator = True
+        rendered, budget_dropped = render_items(
+            items,
+            int(profile.get("render_budget_tokens", 256)),
+            profile_name=profile.get("profile"),
+            budget_indicator=budget_indicator,
+            render_transcript_user_only=bool(profile.get("render_transcript_user_only")),
+        )
+        dropped_ids = {str(d.get("id")) for d in budget_dropped}
+        bundle.items = [it for it in items if it.id not in dropped_ids]
+        bundle.rendered = rendered
+    stamp["latest_user_line_kept"] = latest_user is None or any(it.id == latest_user for it in bundle.items)
+    diag = dict(bundle.stats.diagnostic or {}) if bundle.stats else {}
+    diag["continuity_authorship"] = stamp
+    if bundle.stats is not None:
+        bundle.stats.diagnostic = diag
+    return stamp
+
+
 def render_continuity_bundle(
     *,
     candidates: Iterable[Dict[str, Any]],
@@ -736,6 +790,7 @@ def render_continuity_bundle(
         diagnostic=False,
     )
     header = "[Recent thread — continuity only]\n"
+    _bound_continuity_self_echo(bundle, narrowed)
     # No turns: no header (an empty shell in the chat prompt, #3461).
     body = (bundle.rendered or "").strip()
     rendered = header + body if bundle.items and body else ""

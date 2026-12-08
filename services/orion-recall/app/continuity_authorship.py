@@ -1,0 +1,281 @@
+"""Who wrote each line of the PCR continuity thread, and the self-echo bound on it.
+
+Evidence and the metric quality gate:
+docs/superpowers/evidence/2026-12-08-continuity-self-echo-gate/README.md (Epic 4 of
+docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md).
+
+Authorship rule. The author of a continuity line comes from the chat_history_log row the
+line was rendered from: its prompt column, its response column, and its client_meta. Never
+from the label a renderer put in front of the text, and never from where the text sits.
+
+1. A row with a non-empty prompt renders as that prompt only (render_transcript_user_only).
+   The line is Juniper's own words: author `user`. Fenced blocks inside it (``` ... ```)
+   are pasted material (coding-session output, logs, another agent's text). They count as
+   `quoted`, not as Juniper and not as Orion.
+2. A row with an empty prompt renders as its response. That text is never `user`, even when
+   it arrives under a user-shaped label (`ExactUserText: ""`). Its author is:
+   - `peer` when client_meta.external_responder names a responder (Claude in the room);
+   - `orion_unprompted` when client_meta.unsolicited is true (outreach, retro commentary,
+     consult briefs, intention carries -- every door that writes an unprompted row);
+   - `orion_reply` otherwise.
+3. AI Town rows (client_meta.external_room.platform == "aitown") are `npc`.
+4. Hub backfill / rehydrated rows follow the same rule: the stored columns decide, so a row
+   Hub rehydrated or backfilled counts exactly like the live row it copies.
+
+The share. orion_share = orion chars / (orion chars + user chars). Quoted, peer, npc and
+unknown chars are reported but sit outside both numerator and denominator, so pasted or
+third-party text can neither dilute the share toward "calm" nor inflate it. With no user and
+no Orion chars the share is None (no thread), never 0.0: an empty thread is not a calm one.
+
+The bound. Orion-authored lines may hold at most `max_share` of the thread, measured as
+above, but never less than `floor_chars` in total (one user-turn's worth), so an outreach
+Juniper is answering stays visible even when she has said nothing else yet. Orion lines are
+cut at a sentence end, newest kept first; a line left shorter than MIN_ORION_LINE_CHARS is
+dropped. User lines are never cut or dropped, and the newest one moves to the end of the thread
+(the line nearest her live message), so the latest thing Juniper asked stays whole and loudest.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+from orion.core.contracts.recall import MemoryItemV1
+from orion.text_fit import fit_to_budget
+
+try:
+    from .chat_source_tagging import AITOWN_TAG, chat_source_platform
+except ImportError:  # pragma: no cover
+    from chat_source_tagging import AITOWN_TAG, chat_source_platform  # type: ignore
+
+SCHEMA = "continuity_authorship.v1"
+
+USER = "user"
+ORION_REPLY = "orion_reply"
+ORION_UNPROMPTED = "orion_unprompted"
+PEER = "peer"
+NPC = "npc"
+UNKNOWN = "unknown"
+ORION_AUTHORS = (ORION_REPLY, ORION_UNPROMPTED)
+
+AUTHOR_TAG = "author:"
+AUTHOR_NAME_TAG = "author_name:"
+
+# Shorter than this after the cut, an Orion line says nothing; drop it instead.
+MIN_ORION_LINE_CHARS = 60
+
+_FENCE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
+_ORION_RESPONSE = re.compile(r"OrionResponse:\s*", re.IGNORECASE)
+_USER_LINE = re.compile(r'^Older_user_turn:\s*"?(.*?)"?$', re.DOTALL)
+
+
+def _meta_dict(client_meta: Any) -> Dict[str, Any]:
+    if isinstance(client_meta, str):
+        try:
+            client_meta = json.loads(client_meta)
+        except Exception:
+            return {}
+    return client_meta if isinstance(client_meta, dict) else {}
+
+
+def _truthy(value: Any) -> bool:
+    return value is True or str(value).strip().lower() == "true"
+
+
+def row_line_author(prompt: Any, response: Any, client_meta: Any) -> Tuple[str, Optional[str]]:
+    """(author, responder name) of the line continuity renders for one chat_history_log row."""
+    platform, _ = chat_source_platform(client_meta)
+    if platform == AITOWN_TAG:
+        return NPC, None
+    if str(prompt or "").strip():
+        return USER, None
+    meta = _meta_dict(client_meta)
+    responder = meta.get("external_responder")
+    if isinstance(responder, dict) and (responder.get("participant_kind") or responder.get("participant_id")):
+        name = str(responder.get("participant_name") or responder.get("participant_id") or "").strip()
+        return PEER, name or None
+    if _truthy(meta.get("unsolicited")):
+        return ORION_UNPROMPTED, None
+    return ORION_REPLY, None
+
+
+def author_tags(author: str, name: Optional[str] = None) -> List[str]:
+    tags = [f"{AUTHOR_TAG}{author}"]
+    if name:
+        tags.append(f"{AUTHOR_NAME_TAG}{name}")
+    return tags
+
+
+def item_author(item: MemoryItemV1) -> Tuple[str, Optional[str]]:
+    author, name = UNKNOWN, None
+    for tag in item.tags or []:
+        t = str(tag)
+        if t.startswith(AUTHOR_TAG):
+            author = t[len(AUTHOR_TAG):] or UNKNOWN
+        elif t.startswith(AUTHOR_NAME_TAG):
+            name = t[len(AUTHOR_NAME_TAG):] or None
+    return author, name
+
+
+def quoted_chars(text: str) -> int:
+    return sum(len(m.group(0)) for m in _FENCE.finditer(text or ""))
+
+
+def _response_body(snippet: str) -> str:
+    """The response text of an Orion/peer line, without any renderer label in front of it."""
+    s = (snippet or "").strip()
+    m = _ORION_RESPONSE.search(s)
+    if m:
+        body = s[m.end():].strip()
+        if body.startswith('"'):
+            body = body[1:]
+            if body.endswith('"'):
+                body = body[:-1]
+        return body.strip()
+    head, sep, rest = s.partition(":")
+    if sep and len(head) <= 48 and "\n" not in head:
+        return rest.strip()
+    return s
+
+
+def _label(author: str, name: Optional[str]) -> str:
+    if author == ORION_UNPROMPTED:
+        return "Orion (reached out unprompted)"
+    if author == PEER:
+        return f"{name or 'Another AI'} (in the room, not Orion)"
+    return "Orion"
+
+
+def _split_user_line(snippet: str) -> Tuple[int, int, int]:
+    """(user chars, quoted chars, leaked Orion chars) of a user-authored line. A user line that
+    still carries an OrionResponse part (user-only render failed) counts that part as Orion's."""
+    s = snippet or ""
+    leaked = 0
+    m = _ORION_RESPONSE.search(s)
+    if m:
+        leaked = len(s[m.end():].strip())
+        s = s[: m.start()]
+    um = _USER_LINE.match(s.strip())
+    text = um.group(1) if um else s.strip()
+    q = quoted_chars(text)
+    return max(0, len(text) - q), q, leaked
+
+
+def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
+    counts = {USER: 0, "quoted": 0, ORION_REPLY: 0, ORION_UNPROMPTED: 0, PEER: 0, NPC: 0, UNKNOWN: 0}
+    for item in items:
+        author, _ = item_author(item)
+        snippet = str(item.snippet or "")
+        if author == USER:
+            user, quoted, leaked = _split_user_line(snippet)
+            counts[USER] += user
+            counts["quoted"] += quoted
+            counts[ORION_REPLY] += leaked
+        elif author in counts:
+            counts[author] += len(_response_body(snippet)) if author in (*ORION_AUTHORS, PEER) else len(snippet)
+        else:
+            counts[UNKNOWN] += len(snippet)
+    orion = counts[ORION_REPLY] + counts[ORION_UNPROMPTED]
+    denom = orion + counts[USER]
+    return {
+        "user_chars": counts[USER],
+        "quoted_chars": counts["quoted"],
+        "orion_reply_chars": counts[ORION_REPLY],
+        "orion_unprompted_chars": counts[ORION_UNPROMPTED],
+        "peer_chars": counts[PEER],
+        "npc_chars": counts[NPC],
+        "unknown_chars": counts[UNKNOWN],
+        "orion_share": round(orion / denom, 4) if denom else None,
+    }
+
+
+def measure_only(items: List[MemoryItemV1], *, max_share: float, floor_chars: int) -> Dict[str, Any]:
+    """The stamp with the bound switched off: what the thread holds, nothing changed."""
+    now = measure(items)
+    return {
+        "schema": SCHEMA,
+        **now,
+        "orion_share_before_bound": now["orion_share"],
+        "orion_chars_before_bound": now["orion_reply_chars"] + now["orion_unprompted_chars"],
+        "max_share": float(max_share),
+        "floor_chars": int(floor_chars),
+        "bound_fired": False,
+        "bound_enabled": False,
+        "orion_lines_clamped": 0,
+        "orion_lines_dropped": 0,
+    }
+
+
+def apply_self_echo_bound(
+    items: List[MemoryItemV1],
+    *,
+    max_share: float,
+    floor_chars: int,
+) -> Tuple[List[MemoryItemV1], Dict[str, Any]]:
+    """Relabel Orion/peer lines by their real author and cap Orion's share of the thread.
+
+    Returns the items to render (input order kept) and the stamp for run_artifact. Items
+    without an author tag pass through untouched and count as `unknown`."""
+    before = measure(items)
+    share = max(0.0, min(0.95, float(max_share)))
+    out: List[MemoryItemV1] = []
+    orion_idx: List[int] = []
+    for item in items:
+        author, name = item_author(item)
+        if author in (*ORION_AUTHORS, PEER):
+            body = _response_body(str(item.snippet or ""))
+            item = item.model_copy(update={"snippet": f"{_label(author, name)}: {body}"})
+            if author in ORION_AUTHORS:
+                orion_idx.append(len(out))
+        out.append(item)
+
+    orion_total = before["orion_reply_chars"] + before["orion_unprompted_chars"]
+    allowed = max(int(share / (1.0 - share) * before["user_chars"]), int(floor_chars))
+    clamped = dropped = 0
+    fired = bool(orion_idx) and orion_total > allowed
+    if fired:
+        remaining = allowed
+        drop: set[int] = set()
+        # Newest first: the Orion line closest to now is the one Juniper is most likely answering.
+        for idx in sorted(orion_idx, key=lambda i: -(out[i].ts or 0.0)):
+            item = out[idx]
+            label, _, body = str(item.snippet).partition(": ")
+            if len(body) <= remaining:
+                remaining -= len(body)
+                continue
+            if remaining < MIN_ORION_LINE_CHARS:
+                drop.add(idx)
+                dropped += 1
+                continue
+            cut = fit_to_budget(body, remaining)
+            out[idx] = item.model_copy(update={"snippet": f"{label}: {cut}"})
+            remaining -= len(cut)
+            clamped += 1
+        out = [item for i, item in enumerate(out) if i not in drop]
+
+    # The latest thing Juniper asked goes last in the thread: the line nearest the live message.
+    latest = latest_user_item_id(out)
+    if latest is not None:
+        out = [it for it in out if it.id != latest] + [it for it in out if it.id == latest]
+
+    after = measure(out)
+    return out, {
+        "schema": SCHEMA,
+        **after,
+        "orion_share_before_bound": before["orion_share"],
+        "orion_chars_before_bound": orion_total,
+        "max_share": share,
+        "floor_chars": int(floor_chars),
+        "bound_fired": fired,
+        "bound_enabled": True,
+        "orion_lines_clamped": clamped,
+        "orion_lines_dropped": dropped,
+    }
+
+
+def latest_user_item_id(items: List[MemoryItemV1]) -> Optional[str]:
+    users = [it for it in items if item_author(it)[0] == USER]
+    if not users:
+        return None
+    return max(users, key=lambda it: it.ts or 0.0).id

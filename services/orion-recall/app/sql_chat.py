@@ -19,8 +19,10 @@ except ImportError:  # pragma: no cover - test harness path
 
 try:
     from .chat_source_tagging import render_quoted_chat_text
+    from .continuity_authorship import row_line_author
 except ImportError:  # pragma: no cover - test harness path
     from chat_source_tagging import render_quoted_chat_text  # type: ignore
+    from continuity_authorship import row_line_author  # type: ignore
 
 
 @dataclass
@@ -29,6 +31,10 @@ class ChatItem:
     ts: float
     text: str
     source_ref: str
+    # Who wrote the line continuity renders for this row, from the row's own columns
+    # (continuity_authorship.row_line_author). None for rows without that knowledge.
+    author: Optional[str] = None
+    author_name: Optional[str] = None
 
 
 def _to_epoch(value: Any) -> float:
@@ -351,12 +357,15 @@ async def fetch_chat_history_pairs(
             suppressed += 1
             continue
         text = render_quoted_chat_text(prompt, response, row.get("client_meta"))
+        author, author_name = row_line_author(prompt, response, row.get("client_meta"))
         items.append(
             ChatItem(
                 id=row_id,
                 ts=_to_epoch(created_at),
                 text=text,
                 source_ref=source_ref,
+                author=author,
+                author_name=author_name,
             )
         )
     if suppressed:

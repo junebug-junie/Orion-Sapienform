@@ -81,6 +81,7 @@ Workflows touched by scripts/sql/** (orion-readonly-blind-guard, curiosity-urgen
 tests/test_inner_state_registry_gate.py: passed
 tests/test_metric_lineage.py: 2 failures, same 2 fail on main (issue #4759), not caused by this PR
 gh pr checks 4753: 9 of 9 passed on d9ee1f6e97
+Throwaway Postgres 15 (initdb, table DDL, then this file): BEGIN/COMMENT/GRANT/COMMIT; SELECT=t, INSERT=f; obj_description readable as orion_readonly
 ```
 
 ## Evals run

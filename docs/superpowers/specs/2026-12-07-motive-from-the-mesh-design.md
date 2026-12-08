@@ -21,6 +21,12 @@ So rev 2 has one rule:
 Revision 2.1, 2026-12-08: the partner design showed that a rule built only on forecasts goes quiet on a chronic need. If Orion has learned that it cannot serve a need, it forecasts the failure, so the failure is no surprise. Live: Prime's concern bets state p ≈ 0.15, a miss costs about 0.16 nats, and 0 of 448 Prime `action_outcome` rows reached ln 10. That is learned helplessness built into the rule. Active inference has two expectations, not one. A forecast is what will happen. A preference is what the creature needs to be true. The "risk" term is the distance from preference, and it stays high even when the forecast predicts the failure. So a standing deficit may reach Prime. Two guards keep the rule's point:
 
 - **The preference is set outside Orion's prose.** A set point is a body limit (heat, energy), her own rhythm (connection), or a value Juniper set. Orion cannot write a new preference and then be driven by it. That is the dark-room trap.
+- **The horizon need inherits its concern's origin.** Horizon does not start a need. It is the clock on a concern already held. So it is legal exactly when the concern was opened legally. That covers:
+  - a promise to Juniper (she is the other party)
+  - a concern opened from an event want on something Orion did not write
+  - a concern opened from a missed bet or a deficit under this rule
+
+  A concern Orion opened from its own prose gets no horizon wake. It may still be held and read when something else wakes Prime. The live share of held concerns by origin has not been counted (**UNVERIFIED**). It must be read before this ships, because horizon is the need that wakes Prime most often.
 - **A deficit no act can serve becomes a question to Juniper.** It does not repeat as a wake. Hunger's existing halving keeps it from waking Prime again and again. The closed menu opens through her, not through a new act Orion invents for itself.
 
 That rule does three jobs at once:

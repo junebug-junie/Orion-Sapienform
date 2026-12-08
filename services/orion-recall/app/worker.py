@@ -104,20 +104,28 @@ except Exception:  # pragma: no cover
 _recall_pg_pool: Any = None
 
 
-def _recall_selected_ids(bundle: Any) -> List[str]:
-    """Fusion's picks, in fusion's order, then any item added after fusion (lived memory).
+def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
+    """(selected_ids, source). Fusion's picks, in fusion's order, then any item added after
+    fusion (lived memory).
 
-    The continuity bound re-renders the thread and bundle.items then holds only the lines that
-    reached the prompt. selected_ids keeps its pre-bound meaning (Orion r2 q4 on PR #4679):
-    it reads fusion_selected_ids from the continuity stamp; rendered_ids sits in the stamp."""
+    selected_ids keeps its pre-bound meaning (Orion r2 q4, r3 q4 on PR #4679). The continuity
+    bound runs only inside fusion._bound_continuity_self_echo, which always stamps
+    fusion_selected_ids (captured before the bound). So:
+    - stamp with the list -> "fusion_pre_bound";
+    - no stamp -> no bound ran, bundle.items are fusion's picks -> "fusion_unbounded";
+    - stamp without the list (should not happen) -> "post_bound_fallback", visible in
+      recall_debug.selected_ids_source so the series boundary stays readable."""
     items = [i.id for i in (getattr(bundle, "items", None) or [])]
     stats = getattr(bundle, "stats", None)
     stamp = ((getattr(stats, "diagnostic", None) or {}) if stats is not None else {}).get("continuity_authorship")
-    fused = (stamp or {}).get("fusion_selected_ids") if isinstance(stamp, dict) else None
+    if not isinstance(stamp, dict):
+        return items, "fusion_unbounded"
+    fused = stamp.get("fusion_selected_ids")
     if not isinstance(fused, list):
-        return items
+        logger.warning("continuity stamp without fusion_selected_ids; selected_ids are post-bound")
+        return items, "post_bound_fallback"
     seen = set(fused)
-    return list(fused) + [i for i in items if i not in seen]
+    return list(fused) + [i for i in items if i not in seen], "fusion_pre_bound"
 
 
 def set_recall_pg_pool(pool: Any) -> None:
@@ -2998,6 +3006,7 @@ async def process_recall(
                 ),
             },
         }
+    selected_ids, selected_ids_source = _recall_selected_ids(bundle)
     decision = RecallDecisionV1(
         corr_id=corr_id or str(uuid4()),
         session_id=ignored_session_id,
@@ -3005,7 +3014,7 @@ async def process_recall(
         verb=q.verb,
         profile=str(profile.get("profile") or q.profile),
         query=query_fragment,
-        selected_ids=_recall_selected_ids(bundle),
+        selected_ids=selected_ids,
         backend_counts=backend_counts_total or bundle.stats.backend_counts,
         latency_ms=latency_ms,
         query_chars=len(query_fragment),
@@ -3020,6 +3029,7 @@ async def process_recall(
         recall_debug=(
             {
                 "latency_breakdown_ms": timing_breakdown_ms,
+                "selected_ids_source": selected_ids_source,
                 "profile_selected": str(profile.get("profile") or q.profile),
                 "profile_requested": q.profile,
                 **({"recall_intent": intent_payload} if intent_payload else {}),
@@ -3046,6 +3056,7 @@ async def process_recall(
             else (
                 {
                     "latency_breakdown_ms": timing_breakdown_ms,
+                    "selected_ids_source": selected_ids_source,
                     **({"lived_memory": lived_debug} if lived_debug else {}),
                     **({"eligible_belief_count": eligible_belief_count} if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} else {}),
                     **({"pcr": pcr_debug} if pcr_debug else {}),

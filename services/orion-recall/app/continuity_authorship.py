@@ -217,7 +217,10 @@ def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
         "peer_chars": counts[PEER],
         "npc_chars": counts[NPC],
         "unknown_chars": counts[UNKNOWN],
-        "orion_share": round(orion / denom, 4) if denom else None,
+        # Undefined (None) when Juniper has no words in the thread: an outreach-only thread
+        # reads 1.0 by arithmetic, not by echo (Orion r3 q3). outreach_only flags that case.
+        "orion_share": round(orion / denom, 4) if counts[USER] else None,
+        "outreach_only": bool(orion) and not counts[USER],
     }
 
 
@@ -244,10 +247,12 @@ USER_LINE_MAX_CHARS = 280
 _ELLIPSIS = "…"
 
 
-def opening_sentence_len(body: str) -> int:
-    """Length of the first sentence of `body` (the whole body when it has no sentence end)."""
+def opening_sentence_len(body: str, cap: Optional[int] = None) -> int:
+    """Length of the first sentence of `body` (the whole body when it has no sentence end),
+    never more than `cap` when one is given (Orion r3 q2: a body with no sentence end)."""
     m = _OPENING.match(body or "")
-    return len(m.group(0)) if m else len(body or "")
+    n = len(m.group(0)) if m else len(body or "")
+    return min(n, int(cap)) if cap is not None else n
 
 
 def _relean_user_line(snippet: str) -> Optional[str]:
@@ -326,8 +331,8 @@ def apply_self_echo_bound(
     orion_total = mid["orion_reply_chars"] + mid["orion_unprompted_chars"]
     share_allowance = int(share / (1.0 - share) * mid["user_chars"])
     bodies = {i: str(out[i].snippet).partition(": ")[2] for i in orion_idx}
-    openings = {i: opening_sentence_len(bodies[i]) for i in orion_idx}
-    base = {i: min(len(bodies[i]), openings[i], floor) for i in orion_idx}
+    openings = {i: opening_sentence_len(bodies[i], floor) for i in orion_idx}
+    base = {i: min(len(bodies[i]), openings[i]) for i in orion_idx}
     floor_total = sum(base.values())
     allowed = max(share_allowance, floor, floor_total)
     clamped = 0
@@ -357,6 +362,9 @@ def apply_self_echo_bound(
         "user_lines_releaned": releaned,
         "max_share": share,
         "floor_chars": floor,
+        # Acceptance compares Orion's chars to allowance_chars, not orion_share to max_share: the
+        # openings term can give Orion more than max_share on a short thread (Orion r3 q2).
+        "over_allowance": (after["orion_reply_chars"] + after["orion_unprompted_chars"]) > allowed,
         # Which term set Orion's room this turn: the share of Juniper's words, the floor, or the
         # sum of every Orion line's opening sentence (each capped at floor_chars).
         "allowance_chars": allowed,

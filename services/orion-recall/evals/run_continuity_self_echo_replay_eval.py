@@ -135,6 +135,13 @@ def run() -> dict:
             "turns_bound_fired": sum(1 for r in rs if r.get("bound_fired")),
             "turns_allowance_from_floor": sum(1 for r in rs if r.get("allowance_from") == "floor" and r.get("bound_fired")),
             "turns_over_cap": len(floor_cases),
+            # Orion r3 q2/q3: acceptance is chars vs allowance; share is undefined without user words.
+            "turns_over_allowance": sum(1 for r in rs if r.get("over_allowance")),
+            "turns_outreach_only": sum(1 for r in rs if r.get("outreach_only")),
+            "fired_turns_share_over_max": sum(
+                1 for r in rs
+                if r.get("bound_fired") and r.get("orion_share") is not None and r["orion_share"] > r.get("max_share", 1.0)
+            ),
             "turns_over_cap_outside_floor": sum(
                 1 for r in floor_cases
                 if r.get("orion_reply_chars", 0) + r.get("orion_unprompted_chars", 0)

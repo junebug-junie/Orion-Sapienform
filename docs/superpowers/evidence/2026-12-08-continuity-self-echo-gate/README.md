@@ -262,3 +262,28 @@ setting, and the stamp shows what moving it would change.
 4. **Untimed lines** sort as oldest when the bound hands out room past the openings.
 5. **measure_continuity_self_echo.py** counts a row as peer only when external_responder is an
    object with participant_kind or participant_id, the live rule.
+
+## Orion review round 3 (PR #4679)
+
+1. **The measure script reads jsonb, not text.** It reads run_artifact.recall_debug.continuity_authorship
+   (the harness-governor copy), falling back to recall_debug.pcr.continuity_authorship. It never
+   matches text in draft_text / final_text. It now prints turns_with_continuity_block,
+   turns_without_continuity_block and stamped_turns first, so a 0 reads as "nothing to judge".
+   Live check 2026-12-07 onward (before deploy): 9 turns, 9 with a block, 0 stamped.
+2. **Acceptance compares chars to the allowance, not share to max_share.** Replayed week, 8 fired
+   turns: 0 over the allowance. Post-bound share is undefined on 4 (no Juniper words) and over 0.25
+   on 3 (0.91 with 26 user chars, 0.56 with 214, 0.99 with 2). All 3 come from the 280-char floor,
+   none from the openings term. The stamp keeps allowance_from and adds over_allowance.
+   opening_sentence_len is capped at floor_chars, so a body with no sentence end cannot raise the
+   openings term past floor_chars per line.
+3. **Outreach-only turns.** orion_share is None when Juniper has no words in the thread, and
+   outreach_only is true. The script and the replay eval count these turns apart
+   (turns_outreach_only), never as failures. Replayed week: 4 of 50.
+4. **selected_ids series boundary.** fusion_selected_ids is captured before the bound, every time
+   the bound can run. recall_debug.selected_ids_source says which list selected_ids came from:
+   fusion_pre_bound, fusion_unbounded (no continuity bound ran) or post_bound_fallback (should not
+   happen; logged as a warning).
+
+**Deploy record (filled in at deploy):** merge sha: TBD; deploy time (UTC): TBD. selected_ids
+before this time came from bundle.items before any bound existed, so the series meaning does not
+change across it; selected_ids_source starts appearing at this time.

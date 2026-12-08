@@ -92,6 +92,19 @@ defaults covered by services/orion-recall/tests/test_docker_compose_numeric_defa
 
 ## Review findings fixed
 
+- Finding (Orion r3 q1): text matches on draft_text/final_text hit Orion's prose; 0 stamped could read as pass.
+  - Fix: script reads the jsonb stamp path only; prints turns_with_continuity_block and stamped_turns.
+  - Evidence: live run 2026-12-07 onward: 9 turns, 9 with a block, 0 stamped (pre-deploy).
+- Finding (Orion r3 q2): the openings term can put share above max_share.
+  - Fix: acceptance is chars vs allowance (`over_allowance` in the stamp); opening capped at floor_chars.
+  - Evidence: replay 8 fired turns, 0 over allowance; `test_opening_of_a_body_with_no_sentence_end_is_capped_at_the_floor`.
+- Finding (Orion r3 q3): outreach-only turns read share 1.00.
+  - Fix: share None plus `outreach_only`; counted apart.
+  - Evidence: `test_outreach_only_thread_has_no_share_and_is_flagged`.
+- Finding (Orion r3 q4): selected_ids fallback could be post-bound.
+  - Fix: `recall_debug.selected_ids_source` marks the source; a stamp without the pre-bound list is marked post_bound_fallback and logged.
+  - Evidence: `test_worker_selected_ids_stay_fusion_picks`, worker stamp test.
+
 - Finding (Orion r2 q1): one long newest outreach used the whole 280-char floor; older Orion lines dropped (9 lines on the replayed week).
   - Fix: every Orion line keeps its opening sentence first; room is max(share term, floor, sum of openings); the rest goes newest first.
   - Evidence: `test_a_long_newest_outreach_does_not_starve_older_orion_lines`; replay eval 0 lines dropped, 0 turns over allowance.

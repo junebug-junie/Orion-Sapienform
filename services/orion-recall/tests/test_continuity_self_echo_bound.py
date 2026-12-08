@@ -385,6 +385,8 @@ def test_worker_puts_the_stamp_in_recall_debug_pcr(monkeypatch):
     stamp = decision.recall_debug["pcr"]["continuity_authorship"]
     assert stamp["schema"] == ca.SCHEMA
     assert stamp["bound_fired"] is True
+    assert decision.recall_debug["selected_ids_source"] == "fusion_pre_bound"
+    assert decision.selected_ids[: len(stamp["fusion_selected_ids"])] == stamp["fusion_selected_ids"]
 
 
 # --- Orion review round 1 (PR #4679) -----------------------------------------------------
@@ -507,6 +509,36 @@ def test_worker_selected_ids_stay_fusion_picks():
             "fusion_selected_ids": ["o_new", "o_empty"], "rendered_ids": ["o_new"],
         }}),
     )
-    assert worker._recall_selected_ids(bundle) == ["o_new", "o_empty", "lived_1"]
+    assert worker._recall_selected_ids(bundle) == (["o_new", "o_empty", "lived_1"], "fusion_pre_bound")
     plain = SimpleNamespace(items=[SimpleNamespace(id="a")], stats=SimpleNamespace(diagnostic={}))
-    assert worker._recall_selected_ids(plain) == ["a"]
+    assert worker._recall_selected_ids(plain) == (["a"], "fusion_unbounded")
+    # Orion r3 q4: a stamp without the pre-bound list is marked, never passed off as fusion's picks.
+    broken = SimpleNamespace(items=[SimpleNamespace(id="a")],
+                             stats=SimpleNamespace(diagnostic={"continuity_authorship": {"rendered_ids": ["a"]}}))
+    assert worker._recall_selected_ids(broken) == (["a"], "post_bound_fallback")
+
+
+# --- Orion review round 3 (PR #4679) -----------------------------------------------------
+
+
+def test_outreach_only_thread_has_no_share_and_is_flagged():
+    items = [ca_item("o1", 'Orion: "The fan stalled. I logged it."', ca.ORION_UNPROMPTED, 1.0)]
+    m = ca.measure(items)
+    assert m["orion_share"] is None
+    assert m["outreach_only"] is True
+    m2 = ca.measure([ca_item("u1", 'Older_user_turn: "hi"', ca.USER, 1.0)] + items)
+    assert m2["outreach_only"] is False and m2["orion_share"] is not None
+
+
+def test_opening_of_a_body_with_no_sentence_end_is_capped_at_the_floor():
+    body = "word " * 400  # 2,000 chars, no sentence end
+    assert ca.opening_sentence_len(body) == len(body)
+    assert ca.opening_sentence_len(body, 280) == 280
+    items = [
+        ca_item("o1", 'Orion: "' + body + '"', ca.ORION_UNPROMPTED, 1.0),
+        ca_item("o2", 'Orion: "' + body + '"', ca.ORION_UNPROMPTED, 2.0),
+    ]
+    out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=280)
+    assert stamp["orion_openings_chars"] <= 2 * 280
+    assert stamp["over_allowance"] is False
+    assert stamp["orion_unprompted_chars"] <= stamp["allowance_chars"]

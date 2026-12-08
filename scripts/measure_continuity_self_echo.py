@@ -2,8 +2,10 @@
 """Read-only: who wrote the continuity thread on recent Hub turns (Epic 4 self-echo).
 
 For each Hub chat turn in harness_turn_trace it prints Orion's share of the PCR continuity
-thread: Orion chars / (Orion + Juniper chars). When recall stamped
-run_artifact.recall_debug.continuity_authorship (after the Epic 4 deploy) it reads the stamp.
+thread: Orion chars / (Orion + Juniper chars). When recall stamped the turn (after the Epic 4
+deploy) it reads the stamp from the jsonb path run_artifact.recall_debug.continuity_authorship
+(the harness-governor copy; recall_debug.pcr.continuity_authorship as a fallback), never by text
+match on draft_text / final_text, which holds Orion's own prose.
 For older turns it rebuilds the split from the stored digest text, and takes each line's
 author from the chat_history_log row the line came from (prompt / response / client_meta),
 never from the label in front of the text. Authorship rule:
@@ -101,7 +103,9 @@ def _rebuild(digest: str, rows: list[dict]) -> dict:
             continue
         c["unknown"] += len(body)
     orion = c["orion_reply"] + c["orion_unprompted"]
-    c["orion_share"] = round(orion / (orion + c["user"]), 4) if orion + c["user"] else None
+    # Same rule as continuity_authorship.measure: undefined with no Juniper words (Orion r3 q3).
+    c["orion_share"] = round(orion / (orion + c["user"]), 4) if c["user"] else None
+    c["outreach_only"] = bool(orion) and not c["user"]
     return c
 
 
@@ -118,7 +122,8 @@ def main() -> int:
     traces = _q(
         "select json_agg(json_build_object('c',correlation_id,'t',created_at,"
         "'cd',run_artifact->'recall_debug'->>'continuity_digest',"
-        "'stamp',run_artifact->'recall_debug'->'continuity_authorship') order by created_at) "
+        "'stamp',coalesce(run_artifact->'recall_debug'->'continuity_authorship',"
+        "run_artifact->'recall_debug'->'pcr'->'continuity_authorship')) order by created_at) "
         f"from harness_turn_trace where workflow='chat' and created_at >= '{args.since}' {until}"
     ) or []
     rows = _q(
@@ -136,10 +141,29 @@ def main() -> int:
     tot = {k: sum(int(p.get(k, p.get(f"{k}_chars", 0)) or 0) for p in per_turn) for k in keys}
     orion = tot["orion_reply"] + tot["orion_unprompted"]
     shares = [p["orion_share"] for p in per_turn if p.get("orion_share") is not None]
+    with_block = sum(1 for p, t in zip(per_turn, traces) if p["from"] == "stamp" or (t.get("cd") or "").strip())
+    stamped = [p for p in per_turn if p["from"] == "stamp"]
     summary = {
         "turns": len(per_turn),
+        # Read these three first: a 0 below means nothing to judge, never a pass (Orion r3 q1).
+        "turns_with_continuity_block": with_block,
+        "turns_without_continuity_block": len(per_turn) - with_block,
+        "stamped_turns": len(stamped),
         "turns_with_thread": len(shares),
         "turns_no_thread": len(per_turn) - len(shares),
+        # Juniper had no words in the thread: share is undefined, not a failure (Orion r3 q3).
+        "turns_outreach_only": sum(1 for p in per_turn if p.get("outreach_only")),
+        # Acceptance: Orion's chars against the allowance the bound computed, not share vs
+        # max_share; the per-line openings can legitimately put share above max_share (r3 q2).
+        "stamped_turns_over_allowance": sum(1 for p in stamped if p.get("over_allowance")),
+        "stamped_turns_share_over_max": sum(
+            1 for p in stamped
+            if p.get("orion_share") is not None and p.get("max_share") is not None and p["orion_share"] > p["max_share"]
+        ),
+        "stamped_allowance_from": {
+            k: sum(1 for p in stamped if p.get("bound_fired") and p.get("allowance_from") == k)
+            for k in ("share", "floor", "openings")
+        },
         "turns_share_zero": sum(1 for s in shares if s == 0),
         "turns_share_over_half": sum(1 for s in shares if s > 0.5),
         "orion_share_chars": round(orion / (orion + tot["user"]), 4) if orion + tot["user"] else None,
@@ -147,7 +171,6 @@ def main() -> int:
         if tot["orion_unprompted"] + tot["user"] else None,
         "turns_with_leaked_pairs": sum(1 for p in per_turn if p.get("leaked_pairs")),
         "turns_bound_fired": sum(1 for p in per_turn if p.get("bound_fired")),
-        "stamped_turns": sum(1 for p in per_turn if p["from"] == "stamp"),
         **{f"{k}_chars": v for k, v in tot.items()},
     }
     if args.json:

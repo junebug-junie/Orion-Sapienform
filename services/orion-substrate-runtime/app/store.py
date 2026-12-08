@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import random
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple
@@ -894,6 +895,54 @@ class BiometricsSubstrateStore:
         if created_at.tzinfo is None:
             created_at = created_at.replace(tzinfo=timezone.utc)
         return (str(row[0]), created_at, str(row[2] or ""))
+
+    def fetch_hub_browse_inputs(self) -> tuple[datetime | None, str | None, str | None]:
+        """Hub browse freshness from substrate_hub_presence.presence_json.
+
+        Returns ``(last_browse_at, browse_path, absent_reason)``. ``last_browse_at`` is
+        reconstructed from ``last_browse_age_sec`` when the row is fresh; ``None`` browse with no
+        absent reason means simply not browsing recently.
+
+        Rows whose ``updated_at`` is older than ``HUB_PRESENCE_STALE_SEC`` (default 1 h)
+        read as absent, not calmly quiet (Orion PR #4627 r2 q6).
+        """
+        stale_sec = float(os.environ.get("HUB_PRESENCE_STALE_SEC", "3600") or 3600)
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT presence_json, updated_at FROM substrate_hub_presence
+                    WHERE presence_id = 'hub' ORDER BY updated_at DESC LIMIT 1
+                    """
+                )
+            ).fetchone()
+        if not row:
+            return None, None, "hub presence row missing"
+        payload = row[0] if isinstance(row[0], dict) else {}
+        if not isinstance(payload, dict):
+            try:
+                import json
+
+                payload = json.loads(row[0] or "{}")
+            except Exception:  # noqa: BLE001
+                return None, None, "hub presence json unreadable"
+        updated_at = row[1]
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+        row_age = (now - updated_at).total_seconds()
+        path = str(payload.get("browse_path") or "").strip() or None
+        if row_age > stale_sec:
+            return None, path, f"hub presence stale ({int(row_age)}s)"
+        age = payload.get("last_browse_age_sec")
+        if age is None:
+            return None, path, None
+        try:
+            age_f = float(age)
+        except (TypeError, ValueError):
+            return None, path, None
+        last_browse_at = updated_at - timedelta(seconds=age_f)
+        return last_browse_at, path, None
 
     def fetch_play_inputs(self, *, now: datetime):
         """world:play (game company patch 4): (sittings or None, the open sitting's watch or None, absent

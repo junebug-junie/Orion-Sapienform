@@ -27,14 +27,12 @@ unknown chars are reported but sit outside both numerator and denominator, so pa
 third-party text can neither dilute the share toward "calm" nor inflate it. With no user and
 no Orion chars the share is None (no thread), never 0.0: an empty thread is not a calm one.
 
-The bound. Orion-authored lines may hold at most `max_share` of the thread, measured as
-above, but never less than `floor_chars` in total (one user-turn's worth), so an outreach
-Juniper is answering stays visible even when she has said nothing else yet. Orion lines are
-cut at a sentence end, newest kept first; a line left shorter than MIN_ORION_LINE_CHARS, or
-with no text at all, is dropped. The bound never cuts or drops a user line. (The user-only
-render, render_transcript_user_only, already caps each of Juniper's lines at 280 chars; that
-cap is older than this bound and the share counts what renders.) The caller renders the thread
-oldest first, so Juniper's newest line sits last only when it really is the newest line.
+The bound. Each Orion line keeps at least its opening sentence (capped at `floor_chars`).
+Orion's total room is the largest of `max_share` of the thread (measured as above),
+`floor_chars`, and the sum of those openings; room beyond the openings goes to the newest lines first. Lines are cut at a
+sentence end. No Orion line with text is dropped; an empty one is. The bound never cuts or drops
+a user line (the older user-only render caps each at 280 chars). The caller renders the thread
+oldest first.
 """
 
 from __future__ import annotations
@@ -240,6 +238,48 @@ def measure_only(items: List[MemoryItemV1], *, max_share: float, floor_chars: in
     }
 
 
+_OPENING = re.compile(r"^.*?[.!?](?=\s|$)", re.DOTALL)
+# Juniper's user-only line cap (render_transcript_user_only, snippet_dedupe): same here.
+USER_LINE_MAX_CHARS = 280
+_ELLIPSIS = "…"
+
+
+def opening_sentence_len(body: str) -> int:
+    """Length of the first sentence of `body` (the whole body when it has no sentence end)."""
+    m = _OPENING.match(body or "")
+    return len(m.group(0)) if m else len(body or "")
+
+
+def _relean_user_line(snippet: str) -> Optional[str]:
+    """A user line that still carries the pair label (the user-only render failed upstream) cut
+    back to Juniper's words only, so the leaked reply is removed, not charged to Orion's room."""
+    s = (snippet or "").strip()
+    if not s.lower().startswith(_PAIR_PREFIX):
+        return None
+    rest = s[len(_PAIR_PREFIX):].strip()
+    m = _ORION_RESPONSE.search(rest)
+    user = (rest[: m.start()] if m else rest).strip().strip('"').strip()
+    if len(user) > USER_LINE_MAX_CHARS:
+        user = user[: USER_LINE_MAX_CHARS - 1].rstrip() + _ELLIPSIS
+    return f'Older_user_turn: "{user}"'
+
+
+def _newest_first(items: List[MemoryItemV1], idxs: List[int]) -> List[int]:
+    """Timed lines newest first, untimed lines after them (an untimed line is treated as oldest)."""
+    timed = sorted((i for i in idxs if items[i].ts is not None), key=lambda i: -float(items[i].ts or 0.0))
+    return timed + [i for i in idxs if items[i].ts is None]
+
+
+def _cut(body: str, budget: int, opening: int) -> str:
+    if budget >= len(body):
+        return body
+    if budget <= opening:
+        # The opening sentence ends at a sentence mark; no ellipsis, so the line stays in budget.
+        return body[:budget].rstrip() if budget < opening else body[:opening].rstrip()
+    cut = fit_to_budget(body, budget)
+    return cut if len(cut) <= budget else body[:opening].rstrip()
+
+
 def apply_self_echo_bound(
     items: List[MemoryItemV1],
     *,
@@ -248,16 +288,30 @@ def apply_self_echo_bound(
 ) -> Tuple[List[MemoryItemV1], Dict[str, Any]]:
     """Relabel Orion/peer lines by their real author and cap Orion's share of the thread.
 
+    Allowance. Every Orion line first keeps its opening sentence, capped at `floor_chars`
+    (Orion r2 on PR #4679: with one shared 280-char floor, one ~1,900-char newest outreach ate it
+    all and older Orion lines dropped). Orion's total room is the largest of the share term
+    (max_share of Juniper's words), floor_chars, and the sum of those openings. Room left after the openings
+    goes to the newest lines first (untimed lines count as oldest). No Orion line with text is
+    dropped. A user line that still carries a leaked reply is cut back to Juniper's words first,
+    so the leak is removed instead of being charged to Orion's room.
+
     Returns the items to render (input order kept) and the stamp for run_artifact. Items
     without an author tag pass through untouched and count as `unknown`."""
     before = measure(items)
     share = clamp_share(max_share)
+    floor = max(0, int(floor_chars))
     out: List[MemoryItemV1] = []
     orion_idx: List[int] = []
-    empty_dropped = 0
+    empty_dropped = releaned = 0
     for item in items:
         author, name = item_author(item)
-        if author in (*ORION_AUTHORS, PEER):
+        if author == USER:
+            lean = _relean_user_line(str(item.snippet or ""))
+            if lean is not None:
+                item = item.model_copy(update={"snippet": lean})
+                releaned += 1
+        elif author in (*ORION_AUTHORS, PEER):
             body = _response_body(str(item.snippet or ""))
             if not body:
                 # A row with no prompt and no response: nothing to show, never a bare label.
@@ -268,30 +322,30 @@ def apply_self_echo_bound(
                 orion_idx.append(len(out))
         out.append(item)
 
-    orion_total = before["orion_reply_chars"] + before["orion_unprompted_chars"]
-    share_allowance = int(share / (1.0 - share) * before["user_chars"])
-    allowed = max(share_allowance, int(floor_chars))
-    clamped = dropped = 0
+    mid = measure(out)
+    orion_total = mid["orion_reply_chars"] + mid["orion_unprompted_chars"]
+    share_allowance = int(share / (1.0 - share) * mid["user_chars"])
+    bodies = {i: str(out[i].snippet).partition(": ")[2] for i in orion_idx}
+    openings = {i: opening_sentence_len(bodies[i]) for i in orion_idx}
+    base = {i: min(len(bodies[i]), openings[i], floor) for i in orion_idx}
+    floor_total = sum(base.values())
+    allowed = max(share_allowance, floor, floor_total)
+    clamped = 0
     fired = bool(orion_idx) and orion_total > allowed
     if fired:
-        remaining = allowed
-        drop: set[int] = set()
-        # Newest first: the Orion line closest to now is the one Juniper is most likely answering.
-        for idx in sorted(orion_idx, key=lambda i: -(out[i].ts or 0.0)):
-            item = out[idx]
-            label, _, body = str(item.snippet).partition(": ")
-            if len(body) <= remaining:
-                remaining -= len(body)
+        budget = dict(base)
+        remaining = allowed - floor_total
+        for idx in _newest_first(out, orion_idx):
+            extra = min(remaining, len(bodies[idx]) - budget[idx])
+            budget[idx] += extra
+            remaining -= extra
+        for idx in orion_idx:
+            body = bodies[idx]
+            if budget[idx] >= len(body):
                 continue
-            if remaining < MIN_ORION_LINE_CHARS:
-                drop.add(idx)
-                dropped += 1
-                continue
-            cut = fit_to_budget(body, remaining)
-            out[idx] = item.model_copy(update={"snippet": f"{label}: {cut}"})
-            remaining -= len(cut)
+            label = str(out[idx].snippet).partition(": ")[0]
+            out[idx] = out[idx].model_copy(update={"snippet": f"{label}: {_cut(body, budget[idx], openings[idx])}"})
             clamped += 1
-        out = [item for i, item in enumerate(out) if i not in drop]
 
     after = measure(out)
     return out, {
@@ -299,16 +353,23 @@ def apply_self_echo_bound(
         **after,
         "orion_share_before_bound": before["orion_share"],
         "orion_chars_before_bound": orion_total,
+        "leaked_reply_chars_removed": before["orion_reply_chars"] - mid["orion_reply_chars"],
+        "user_lines_releaned": releaned,
         "max_share": share,
-        "floor_chars": int(floor_chars),
-        # Which term set Orion's room this turn: the share of Juniper's words, or the floor.
-        # On live thread shapes (Juniper ~355 chars, outreach median 669) it is usually the floor.
+        "floor_chars": floor,
+        # Which term set Orion's room this turn: the share of Juniper's words, the floor, or the
+        # sum of every Orion line's opening sentence (each capped at floor_chars).
         "allowance_chars": allowed,
-        "allowance_from": "share" if share_allowance >= int(floor_chars) else "floor",
+        "allowance_from": (
+            "share" if share_allowance >= max(floor, floor_total)
+            else "openings" if floor_total > floor
+            else "floor"
+        ),
+        "orion_openings_chars": floor_total,
         "bound_fired": fired,
         "bound_enabled": True,
         "orion_lines_clamped": clamped,
-        "orion_lines_dropped": dropped + empty_dropped,
+        "orion_lines_dropped": empty_dropped,
     }
 
 

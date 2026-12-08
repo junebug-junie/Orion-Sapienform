@@ -48,7 +48,10 @@ def _resp_author(row: dict | None) -> str:
     if row is None:
         return "unknown"
     meta = row.get("m") or {}
-    if isinstance(meta, dict) and meta.get("external_responder"):
+    # Same rule as the live path (continuity_authorship.row_line_author): a peer only when
+    # external_responder is an object that names a participant (Orion r2 q6).
+    resp = meta.get("external_responder") if isinstance(meta, dict) else None
+    if isinstance(resp, dict) and (resp.get("participant_kind") or resp.get("participant_id")):
         return "peer"
     if isinstance(meta, dict) and str(meta.get("unsolicited")).lower() == "true":
         return "orion_unprompted"

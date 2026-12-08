@@ -236,3 +236,29 @@ setting, and the stamp shows what moving it would change.
   so a capped-out line is not in it (not seen); a clamped line is (seen in part). Lived ids are
   appended after and are unaffected. The stamp's `not_rendered_ids` lists what fusion picked
   but the prompt did not show.
+
+
+## Orion review round 2 (PR #4679)
+
+1. **The 280 floor, re-argued on the last 7 days.** Unprompted Orion rows (empty prompt,
+   client_meta.unsolicited true), 2026-12-01 .. 2026-12-08: 69 rows, median length 1,923, 67 over
+   280. The opening sentence still fits: median 204 chars, 53 of 69 (77%) within 280, 67 of 69
+   within 400. Day by day (rows / opening within 280): 12-01 8/6, 12-02 9/7, 12-03 19/15,
+   12-04 11/10, 12-05 8/5, 12-06 7/4, 12-07 6/5, 12-08 1/1. So the 77% holds for the week, but
+   with one shared floor the newest long line used it all. Replayed week, old rule: the bound
+   fired on 8 turns and dropped 9 older Orion lines (per turn dropped 0,2,1,3,0,0,0,3).
+   Change: every Orion line keeps its opening sentence (capped at floor_chars) first. Orion's room
+   is the largest of the share term, floor_chars, and the sum of those openings. What is left
+   goes to the newest lines. No Orion line with text is dropped. Replayed week, new rule: 8 fired
+   turns, 0 lines dropped, Orion chars per fired turn 246..279, share 0.093, 0 turns over the
+   allowance. Stamp adds `orion_openings_chars` and `allowance_from: "openings"`.
+2. **Leaked reply chars in a user line.** The bound now re-leans a user line that still carries
+   `ExactUserText: ... OrionResponse:` back to Juniper's words before it counts anything. The
+   leak is removed, not charged to Orion's room. Stamp: `leaked_reply_chars_removed`,
+   `user_lines_releaned`.
+3. **selected_ids keeps its meaning.** recall_telemetry.selected_ids stays fusion's picks
+   (the issue #3533 read log and evals/run_memory_scoreboard.py read it as a series). The stamp
+   adds `fusion_selected_ids` and `rendered_ids`; the worker reads the first for selected_ids.
+4. **Untimed lines** sort as oldest when the bound hands out room past the openings.
+5. **measure_continuity_self_echo.py** counts a row as peer only when external_responder is an
+   object with participant_kind or participant_id, the live rule.

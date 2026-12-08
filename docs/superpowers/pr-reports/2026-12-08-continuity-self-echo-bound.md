@@ -92,6 +92,22 @@ defaults covered by services/orion-recall/tests/test_docker_compose_numeric_defa
 
 ## Review findings fixed
 
+- Finding (Orion r2 q1): one long newest outreach used the whole 280-char floor; older Orion lines dropped (9 lines on the replayed week).
+  - Fix: every Orion line keeps its opening sentence first; room is max(share term, floor, sum of openings); the rest goes newest first.
+  - Evidence: `test_a_long_newest_outreach_does_not_starve_older_orion_lines`; replay eval 0 lines dropped, 0 turns over allowance.
+- Finding (Orion r2 q2): leaked reply chars in a user line fired the bound but only outreach was cut.
+  - Fix: the bound re-leans that user line to Juniper's words first; stamp `leaked_reply_chars_removed`.
+  - Evidence: `test_leaked_reply_in_a_user_line_is_removed_not_charged_to_outreach`.
+- Finding (Orion r2 q4): selected_ids changed meaning to "rendered only".
+  - Fix: selected_ids stays fusion's picks (`fusion_selected_ids`); `rendered_ids` added to the stamp.
+  - Evidence: `test_worker_selected_ids_stay_fusion_picks`, `test_stamp_keeps_fusion_picks_apart_from_rendered_ids`.
+- Finding (Orion r2 q5): untimed lines got room before the newest timed line.
+  - Fix: untimed lines sort as oldest.
+  - Evidence: `test_untimed_orion_line_gets_room_after_the_newest_timed_line`.
+- Finding (Orion r2 q6): the measure script counted any truthy external_responder as a peer.
+  - Fix: same rule as the live path (object with participant_kind or participant_id).
+  - Evidence: script diff; `--help` runs.
+
 - Finding: moving Juniper's newest line to the end put the thread out of time order.
   - Fix: thread renders oldest first; move step removed.
   - Evidence: `test_thread_renders_oldest_first_even_when_orion_spoke_last`.

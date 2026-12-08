@@ -104,6 +104,22 @@ except Exception:  # pragma: no cover
 _recall_pg_pool: Any = None
 
 
+def _recall_selected_ids(bundle: Any) -> List[str]:
+    """Fusion's picks, in fusion's order, then any item added after fusion (lived memory).
+
+    The continuity bound re-renders the thread and bundle.items then holds only the lines that
+    reached the prompt. selected_ids keeps its pre-bound meaning (Orion r2 q4 on PR #4679):
+    it reads fusion_selected_ids from the continuity stamp; rendered_ids sits in the stamp."""
+    items = [i.id for i in (getattr(bundle, "items", None) or [])]
+    stats = getattr(bundle, "stats", None)
+    stamp = ((getattr(stats, "diagnostic", None) or {}) if stats is not None else {}).get("continuity_authorship")
+    fused = (stamp or {}).get("fusion_selected_ids") if isinstance(stamp, dict) else None
+    if not isinstance(fused, list):
+        return items
+    seen = set(fused)
+    return list(fused) + [i for i in items if i not in seen]
+
+
 def set_recall_pg_pool(pool: Any) -> None:
     global _recall_pg_pool
     _recall_pg_pool = pool
@@ -2989,7 +3005,7 @@ async def process_recall(
         verb=q.verb,
         profile=str(profile.get("profile") or q.profile),
         query=query_fragment,
-        selected_ids=[i.id for i in bundle.items],
+        selected_ids=_recall_selected_ids(bundle),
         backend_counts=backend_counts_total or bundle.stats.backend_counts,
         latency_ms=latency_ms,
         query_chars=len(query_fragment),

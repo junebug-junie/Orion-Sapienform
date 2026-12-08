@@ -184,18 +184,23 @@ def test_bound_caps_outreach_and_keeps_the_user_line_whole(monkeypatch):
     assert bundle.rendered.rstrip().endswith('Older_user_turn: "can you check whether the fan stalled again tonight please?"')
 
 
-def test_bound_keeps_the_newest_orion_line_and_drops_the_older(monkeypatch):
+def test_bound_keeps_every_orion_opening_and_gives_the_rest_to_the_newest(monkeypatch):
     rows = [
         _row("o_new", "", "NEWEST " + LONG_REPLY, 300.0, OUTREACH),
         _row("o_old", "", "OLDEST " + LONG_REPLY, 100.0, OUTREACH),
     ]
     bundle, stamp = _render(monkeypatch, rows)
     assert stamp["bound_fired"] is True
-    assert "NEWEST" in bundle.rendered
-    assert "OLDEST" not in bundle.rendered
-    assert stamp["orion_lines_dropped"] == 1
-    # No user words in the thread: Orion keeps one user-turn's worth, not nothing.
-    assert 0 < stamp["orion_unprompted_chars"] <= 280
+    # Orion r2 q1: the older line keeps its opening sentence; it is not dropped.
+    assert "OLDEST Sentence 0 of Orion's long reply about the cabinet heat." in bundle.rendered
+    assert "NEWEST Sentence 0" in bundle.rendered and "NEWEST" in bundle.rendered
+    assert "OLDEST Sentence 1" not in bundle.rendered
+    by_id = {it.id: str(it.snippet) for it in bundle.items}
+    assert "Sentence 1" in by_id["o_new"]  # the room past the openings went to the newest
+    assert stamp["orion_lines_dropped"] == 0
+    assert stamp["orion_lines_clamped"] == 2
+    # No user words in the thread: Orion keeps the floor, not nothing.
+    assert 0 < stamp["orion_unprompted_chars"] <= 280 + 4
 
 
 def test_peer_lines_are_relabelled_and_sit_outside_the_share(monkeypatch):
@@ -423,11 +428,85 @@ def test_stamp_says_the_floor_set_orions_room_on_live_shapes(monkeypatch):
     assert stamp["allowance_chars"] == 280
 
 
-def test_capped_out_ids_are_listed_since_selected_ids_holds_only_rendered_lines(monkeypatch):
+def test_stamp_keeps_fusion_picks_apart_from_rendered_ids(monkeypatch):
     rows = [
         _row("o_new", "", "NEWEST " + LONG_REPLY, 300.0, OUTREACH),
+        _row("o_empty", "", "", 200.0, OUTREACH),
         _row("o_old", "", "OLDEST " + LONG_REPLY, 100.0, OUTREACH),
     ]
     bundle, stamp = _render(monkeypatch, rows)
-    assert "o_old" in stamp["not_rendered_ids"]
-    assert [it.id for it in bundle.items] == ["o_new"]
+    assert "o_empty" in stamp["not_rendered_ids"]
+    assert set(stamp["fusion_selected_ids"]) >= {"o_new", "o_old"}
+    assert stamp["rendered_ids"] == [it.id for it in bundle.items]
+    assert "o_empty" not in stamp["rendered_ids"]
+
+
+# --- Orion review round 2 (PR #4679) -----------------------------------------------------
+
+
+def test_a_long_newest_outreach_does_not_starve_older_orion_lines():
+    # Live week 12-01..07: unprompted median 1,923 chars. One such line used to eat the whole
+    # 280-char floor and every older Orion line dropped.
+    items = [
+        ca_item("o1", 'Orion: "First outreach about the fan. More detail follows here."', ca.ORION_UNPROMPTED, 100.0),
+        ca_item("o2", 'Orion: "Second outreach about the closet. More detail follows."', ca.ORION_UNPROMPTED, 200.0),
+        ca_item("o3", 'Orion: "' + "Newest long outreach opening. " + LONG_REPLY + '"', ca.ORION_UNPROMPTED, 300.0),
+    ]
+    out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=280)
+    text = " | ".join(str(it.snippet) for it in out)
+    assert stamp["bound_fired"] is True
+    assert stamp["orion_lines_dropped"] == 0
+    assert "First outreach about the fan." in text
+    assert "Second outreach about the closet." in text
+    assert "Newest long outreach opening." in text
+    assert stamp["allowance_chars"] >= stamp["orion_openings_chars"]
+
+
+def test_leaked_reply_in_a_user_line_is_removed_not_charged_to_outreach():
+    # Orion r2 q2: leak chars inside a user-tagged line used to count toward Orion's total and
+    # fire the bound, but the cut only walked Orion lines -- outreach was cut, the leak stayed.
+    leak = 'ExactUserText: "is the fan ok?" OrionResponse: "' + LONG_REPLY + '"'
+    outreach = "The fan stalled twice tonight. I logged both stalls."
+    items = [
+        ca_item("u1", leak, ca.USER, 300.0),
+        ca_item("o1", 'Orion: "' + outreach + '"', ca.ORION_UNPROMPTED, 200.0),
+    ]
+    assert ca.measure(items)["orion_reply_chars"] > 280  # the leak is there before the bound
+    out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=280)
+    text = " | ".join(str(it.snippet) for it in out)
+    assert "Sentence 3 of Orion" not in text  # leak gone
+    assert 'Older_user_turn: "is the fan ok?"' in text
+    assert outreach in text  # legit outreach untouched
+    assert stamp["bound_fired"] is False
+    assert stamp["user_lines_releaned"] == 1
+    assert stamp["leaked_reply_chars_removed"] > 280
+    assert stamp["orion_reply_chars"] == 0
+
+
+def test_untimed_orion_line_gets_room_after_the_newest_timed_line():
+    # Orion r2 q5: -(ts or 0.0) sorted an untimed line ahead of every timed one.
+    items = [
+        ca_item("o_untimed", 'Orion: "UNTIMED opening. ' + LONG_REPLY + '"', ca.ORION_UNPROMPTED, None),
+        ca_item("o_new", 'Orion: "NEWEST opening. ' + LONG_REPLY + '"', ca.ORION_UNPROMPTED, 300.0),
+    ]
+    out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=280)
+    by_id = {it.id: str(it.snippet) for it in out}
+    assert "NEWEST opening. Sentence 0" in by_id["o_new"]  # extra room went to the timed line
+    assert "UNTIMED opening." in by_id["o_untimed"]
+    assert "Sentence 0" not in by_id["o_untimed"]
+
+
+def test_worker_selected_ids_stay_fusion_picks():
+    from types import SimpleNamespace
+
+    from app import worker
+
+    bundle = SimpleNamespace(
+        items=[SimpleNamespace(id="o_new"), SimpleNamespace(id="lived_1")],
+        stats=SimpleNamespace(diagnostic={"continuity_authorship": {
+            "fusion_selected_ids": ["o_new", "o_empty"], "rendered_ids": ["o_new"],
+        }}),
+    )
+    assert worker._recall_selected_ids(bundle) == ["o_new", "o_empty", "lived_1"]
+    plain = SimpleNamespace(items=[SimpleNamespace(id="a")], stats=SimpleNamespace(diagnostic={}))
+    assert worker._recall_selected_ids(plain) == ["a"]

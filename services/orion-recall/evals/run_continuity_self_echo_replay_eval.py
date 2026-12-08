@@ -137,7 +137,8 @@ def run() -> dict:
             "turns_over_cap": len(floor_cases),
             "turns_over_cap_outside_floor": sum(
                 1 for r in floor_cases
-                if r.get("orion_reply_chars", 0) + r.get("orion_unprompted_chars", 0) > r.get("floor_chars", 280)
+                if r.get("orion_reply_chars", 0) + r.get("orion_unprompted_chars", 0)
+                > max(r.get("floor_chars", 280), r.get("allowance_chars", 0))
             ),
             "turns_latest_user_dropped": sum(1 for r in rs if not r.get("latest_user_line_kept", True)),
             "turns_out_of_time_order": sum(1 for r in rs if not r.get("time_ordered", True)),

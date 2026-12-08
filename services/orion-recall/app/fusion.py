@@ -777,9 +777,11 @@ def _bound_continuity_self_echo(bundle: MemoryBundleV1, profile: Dict[str, Any])
     stamp["unknown_lines"] = sum(
         1 for it in rendered_items if continuity_authorship.item_author(it)[0] == continuity_authorship.UNKNOWN
     )
-    # Selected by fusion but not in the prompt (capped out, empty, or past the render budget).
-    # recall_telemetry.selected_ids is the read log and now lists only what rendered, so these
-    # ids are kept here: a capped-out line was not seen, and this says which one it was.
+    # selected_ids keeps its meaning (fusion's picks; the #3533 read log and the scoreboard read
+    # it as a series), so the worker reads fusion_selected_ids for it (Orion r2 q4). What reached
+    # the prompt is rendered_ids; not_rendered_ids is the difference (empty or past the budget).
+    stamp["fusion_selected_ids"] = [it.id for it in selected]
+    stamp["rendered_ids"] = [it.id for it in rendered_items]
     stamp["not_rendered_ids"] = [it.id for it in selected if it.id not in emitted][:12]
     stamp["latest_user_line_kept"] = latest_user is None or latest_user in emitted
     bundle.items = rendered_items

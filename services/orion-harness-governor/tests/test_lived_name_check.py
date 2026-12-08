@@ -59,11 +59,15 @@ async def _run(final_text, *, aliases=ALIASES, status="ran", capsule=None, degra
 
 @pytest.mark.asyncio
 async def test_stale_name_in_the_reply_is_rewritten_and_traced():
-    run, _ = await _run("Arturo Sol is curled up by the heater, I bet.")
-    assert run.final_text == "el Coco is curled up by the heater, I bet."
+    run, _ = await _run("I bet Arturo Sol curled up by the heater.")
+    assert run.final_text == "I bet el Coco curled up by the heater."
     check = run.lived_name_check
     assert check["fired"] is True and check["status"] == "ran" and check["aliases"] == 2
-    assert check["reply_rewrites"] == [{"current": "el Coco", "former": "Arturo Sol", "count": 1}]
+    assert check["reply_rewrites"] == [{"current": "el Coco", "former": "Arturo Sol", "count": 1, "annotated": 0}]
+    # The words before the rewrite stay on the run artifact (Orion r1 q6): chat_history_log.response gets
+    # the rewritten final_text (hub turn_orchestrator llm_response), so this is the only copy of the original.
+    assert check["reply_spans"] == [{"before": "I bet Arturo Sol curled up by the heater.",
+                                     "after": "I bet el Coco curled up by the heater."}]
     # Queryable as JSON on the run artifact.
     assert run.model_dump(mode="json")["lived_name_check"]["fired"] is True
 
@@ -81,8 +85,33 @@ async def test_turn_with_no_household_names_is_untouched():
     reply = "The cabinet is cool tonight; I am here."
     run, _ = await _run(reply)
     assert run.final_text == reply
-    assert run.lived_name_check == {"status": "ran", "aliases": 2, "digest_rewrites": [], "reply_rewrites": [],
+    assert run.lived_name_check == {"status": "ran", "aliases": 2, "digest_rewrites": [], "digest_spans": [],
+                                    "reply_rewrites": [], "reply_spans": [], "left": {}, "skipped_user_named": 0,
                                     "two_name_sentences": 0, "fired": False}
+
+
+@pytest.mark.asyncio
+async def test_a_sentence_about_the_old_name_keeps_it_and_adds_the_current_one():
+    # Orion r1 q3: "el Coco is no more" would say a living dog died. The subject keeps its words.
+    run, _ = await _run("Arturo Sol is no more, and I keep thinking about that.")
+    assert run.final_text == "Arturo Sol (now el Coco) is no more, and I keep thinking about that."
+    assert run.lived_name_check["reply_rewrites"][0]["annotated"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_finds_no_pairs_is_empty_not_ran():
+    # Orion r1 q8: an idle guard must not read as a healthy one.
+    run, _ = await _run("Arturo Sol is asleep.", aliases=[], status="ran")
+    assert run.lived_name_check["status"] == "empty" and run.lived_name_check["aliases"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_user_named_former_exemption_counts_what_it_held_back():
+    # Orion r1 q4: the exemption is all-or-nothing; the count of what it skipped is on the trace.
+    run, _ = await _run("I hope Arturo Sol ate.", user_message="Arturo Sol is no more.")
+    assert run.final_text == "I hope Arturo Sol ate."
+    assert run.lived_name_check["status"] == "user_named_former"
+    assert run.lived_name_check["skipped_user_named"] == 1 and run.lived_name_check["fired"] is False
 
 
 @pytest.mark.asyncio
@@ -98,9 +127,13 @@ async def test_memory_digest_and_core_page_are_rewritten_before_the_motor():
     capsule = GroundingCapsuleV1(memory_digest="- Juniper said Arturo naps by the crate.",
                                  continuity_digest="no names here")
     run, sent = await _run("He is napping.", capsule=capsule)
-    assert sent.thought_event.grounding_capsule.memory_digest == "- Juniper said el Coco naps by the crate."
+    assert sent.thought_event.grounding_capsule.memory_digest == "- Juniper said Arturo (now el Coco) naps by the crate."
     assert sent.thought_event.grounding_capsule.continuity_digest == "no names here"
-    assert run.lived_name_check["digest_rewrites"] == [{"current": "el Coco", "former": "Arturo", "count": 1}]
+    assert run.lived_name_check["digest_rewrites"] == [{"current": "el Coco", "former": "Arturo", "count": 1,
+                                                       "annotated": 1}]
+    assert run.lived_name_check["digest_spans"] == [{"field": "memory_digest",
+                                                     "before": "- Juniper said Arturo naps by the crate.",
+                                                     "after": "- Juniper said Arturo (now el Coco) naps by the crate."}]
     assert run.lived_name_check["fired"] is True
     # The trace keeps what cortex-exec sent.
     assert "Arturo" in (run.memory_digest or "") or run.memory_digest is None
@@ -109,7 +142,7 @@ async def test_memory_digest_and_core_page_are_rewritten_before_the_motor():
 @pytest.mark.asyncio
 async def test_degraded_passthrough_is_rewritten_too():
     run, _ = await _run("Arturo is snoring.", degraded=True)
-    assert run.final_text == "el Coco is snoring."
+    assert run.final_text == "Arturo (now el Coco) is snoring."
     assert run.lived_name_check["reply_rewrites"][0]["former"] == "Arturo"
 
 
@@ -119,7 +152,7 @@ def test_gate_helper_rewrites_only_with_the_turns_aliases():
     motor = HarnessMotorResult(draft_text="", grammar_receipts=[])
     assert _gate_claims("Arturo is here.", motor, "c") == "Arturo is here."
     motor.name_aliases = ALIASES
-    assert _gate_claims("Arturo is here.", motor, "c") == "el Coco is here."
+    assert _gate_claims("Arturo is here.", motor, "c") == "Arturo (now el Coco) is here."
 
 
 @pytest.mark.asyncio
@@ -170,5 +203,6 @@ async def test_finalize_failure_path_counts_the_draft_rewrite():
             patch.object(bus_listener, "run_harness_finalize_chain", AsyncMock(side_effect=RuntimeError("boom"))), \
             patch.object(bus_listener, "load_turn_aliases", AsyncMock(return_value=(list(ALIASES), "ran"))):
         run = await bus_listener.handle_harness_run_request(AsyncMock(), request, reply_to="r")
-    assert run.final_text is None and run.draft_text == "el Coco is asleep."
-    assert run.lived_name_check["reply_rewrites"] == [{"current": "el Coco", "former": "Arturo", "count": 1}]
+    assert run.final_text is None and run.draft_text == "Arturo (now el Coco) is asleep."
+    assert run.lived_name_check["reply_rewrites"] == [{"current": "el Coco", "former": "Arturo", "count": 1,
+                                                      "annotated": 1}]

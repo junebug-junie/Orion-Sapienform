@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from orion.memory.pages.fold import CurrentPage, PageSource, check_page, handle_map
 from orion.memory.pages.juniper import build_fold_prompt
 from orion.memory.pages.referents import (
-    NameAlias, alias_note, apply_referent_check, prompt_current,
+    ALIAS_PAGE_ALL_DROPPED, ALIAS_SENTENCES_DROPPED, NameAlias, alias_note, apply_referent_check, drop_notes,
+    prompt_current,
 )
 
 ALIASES = [NameAlias("el Coco", "Arturo Sol"), NameAlias("el Coco", "Arturo")]
@@ -83,3 +84,31 @@ def test_living_former_name_is_refused_even_citing_the_rename_record():
              "el Coco is a dog, not a cat [S3].")
     check = apply_referent_check(check_page(draft, handle_map(sources)), ALIASES, handle_map(sources))
     assert "former_name_as_living" in [e.split(":", 1)[0] for e in check.errors]
+
+
+def test_a_stored_rename_sentence_citing_the_rename_record_survives():
+    # Orion r1 q10: the prompt drop reads the stored cites the same way the output check does.
+    stored = ("el Coco, who was named Arturo Sol at the rescue, sleeps in the crate [episode_memory:bf26]. "
+              "She loves building things [person_fact:f2].")
+    current = CurrentPage(version=18, content=stored, created_at=datetime(2026, 12, 7, tzinfo=timezone.utc))
+    shown, dropped = prompt_current(current, ALIASES, [*SOURCES, RENAME])
+    assert dropped == 0 and shown is current
+    # The same sentence without the rename record among this fold's sources is dropped.
+    shown, dropped = prompt_current(current, ALIASES, SOURCES)
+    assert dropped == 1 and "Arturo" not in shown.content
+    assert drop_notes(current, shown, dropped) == [ALIAS_SENTENCES_DROPPED]
+
+
+def test_an_attached_formerly_sentence_always_survives():
+    stored = "They have a white dog named el Coco (formerly Arturo Sol) [episode_memory:daaa]."
+    current = CurrentPage(version=18, content=stored, created_at=datetime(2026, 12, 7, tzinfo=timezone.utc))
+    assert prompt_current(current, ALIASES) == (current, 0)
+
+
+def test_a_page_dropped_whole_is_noted_distinctly():
+    stored = "We have Arturo Sol and el Coco, two dogs [episode_memory:daaa]."
+    current = CurrentPage(version=18, content=stored, created_at=datetime(2026, 12, 7, tzinfo=timezone.utc))
+    shown, dropped = prompt_current(current, ALIASES, SOURCES)
+    assert shown is None and dropped == 1
+    assert drop_notes(current, shown, dropped) == [ALIAS_SENTENCES_DROPPED, ALIAS_PAGE_ALL_DROPPED]
+    assert drop_notes(current, current, 0) == []

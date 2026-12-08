@@ -19,6 +19,8 @@ on:
       - "orion/schemas/harness_finalize.py"
       - "services/orion-harness-governor/app/bus_listener.py"
       - "services/orion-harness-governor/tests/test_lived_name_check.py"
+      - "scripts/check_lived_name_check.py"
+      - "tests/test_check_lived_name_check.py"
       - ".github/workflows/lived-name-check-tests.yml"
   push:
     branches: [main]
@@ -51,7 +53,8 @@ jobs:
       - name: Alias derivation, page check, capsule rewrite
         run: |
           python -m pytest -q -p no:cacheprovider orion/memory/episode/tests/test_name_aliases.py \
-            orion/memory/pages/tests/test_referents.py orion/harness/tests/test_lived_names.py
+            orion/memory/pages/tests/test_referents.py orion/harness/tests/test_lived_names.py \
+            tests/test_check_lived_name_check.py
       - name: Governor reply gate and run_artifact trace
         working-directory: services/orion-harness-governor
         run: |

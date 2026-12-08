@@ -17,29 +17,60 @@ Pure functions.
 """
 from __future__ import annotations
 
-from typing import Mapping, Optional, Sequence
+from typing import Iterable, Mapping, Optional, Sequence
 
 from orion.memory.episode.name_aliases import (  # noqa: F401 -- re-exported for the fold
     ALIAS_PAIRS_SQL, FORMER_NAME_AS_LIVING, ONE_REFERENT_AS_TWO, NameAlias, alias_note, aliases_from_rows,
     page_referent_errors, referent_retry_note, sentence_referent_errors,
 )
-from orion.memory.pages.fold import CurrentPage, PageCheck, PageSource, render_text
+import re
+
+from orion.memory.pages.fold import _STORED_CITE, CurrentPage, PageCheck, PageSource, render_text
 from orion.memory.pages.guard import drop_sentences
 
 
-def prompt_current(current: Optional[CurrentPage], aliases: Sequence[NameAlias]) -> tuple[Optional[CurrentPage], int]:
-    """The stored page as the fold prompt should see it, and how many sentences were dropped. Strict: the
-    stored page's cites are not read, so a rename sentence is dropped too; the fold rewrites it from the
-    records."""
+# Fold notes (memory_page_fold_attempt.error_kinds). The count is on the fold result.
+ALIAS_SENTENCES_DROPPED = "alias_sentences_dropped"
+# Every sentence of the stored page was dropped: the fold starts from the records alone, which is a
+# different run from "a few stale sentences left out" (PR #4671, Orion r1 q10).
+ALIAS_PAGE_ALL_DROPPED = "alias_page_all_dropped"
+_REF = re.compile(r"[A-Za-z_]+:[^\]\s,;]+")
+
+
+def _stored_refs(piece: str) -> list[str]:
+    return [ref for m in _STORED_CITE.finditer(piece) for ref in _REF.findall(m.group(0))]
+
+
+def prompt_current(current: Optional[CurrentPage], aliases: Sequence[NameAlias],
+                   sources: Iterable[PageSource] = ()) -> tuple[Optional[CurrentPage], int]:
+    """The stored page as the fold prompt should see it, and how many sentences were dropped.
+
+    A stored sentence is dropped when the output check would refuse it, read the same way: its stored
+    cites are looked up among this fold's ``sources``, so a rename sentence that cites the rename
+    record ("el Coco, who was named Arturo Sol, ..." citing "Arturo Sol and el Coco are the same dog")
+    stays. "el Coco (formerly Arturo Sol)" is one mention and always stays. A cite whose record is not
+    in this fold's sources counts as no cite."""
     if current is None or not aliases:
         return current, 0
-    content, dropped = drop_sentences(
-        current.content, lambda piece: bool(sentence_referent_errors(render_text(piece), aliases)))
+    text_by_ref = {src.ref: src.text for src in sources}
+
+    def refuse(piece: str) -> bool:
+        cited = [text_by_ref[r] for r in _stored_refs(piece) if r in text_by_ref]
+        return bool(sentence_referent_errors(render_text(piece), aliases, cited))
+
+    content, dropped = drop_sentences(current.content, refuse)
     if not dropped:
         return current, 0
     if not content.strip():
         return None, dropped
     return CurrentPage(version=current.version, content=content, created_at=current.created_at), dropped
+
+
+def drop_notes(current: Optional[CurrentPage], shown: Optional[CurrentPage], dropped: int) -> list[str]:
+    """The fold notes for what ``prompt_current`` did."""
+    if not dropped:
+        return []
+    return [ALIAS_SENTENCES_DROPPED] + ([ALIAS_PAGE_ALL_DROPPED] if current is not None and shown is None else [])
 
 
 def apply_referent_check(check: PageCheck, aliases: Sequence[NameAlias],

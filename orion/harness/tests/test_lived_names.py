@@ -18,17 +18,19 @@ def _page(text):
 def test_core_page_and_digest_rewritten_and_counted():
     capsule = GroundingCapsuleV1(belief_digest="Arturo Sol likes the crate.",
                                  core_pages=[_page("We adopted Arturo Sol in November. She loves cats.")])
-    new, hits = lived_names.rewrite_capsule(capsule, ALIASES)
+    new, digest = lived_names.rewrite_capsule(capsule, ALIASES)
+    hits = digest["hits"]
     assert new.belief_digest == "el Coco likes the crate."
     assert new.core_pages[0].text == "We adopted el Coco in November. She loves cats."
-    assert hits == [{"current": "el Coco", "former": "Arturo Sol", "count": 2}]
+    assert hits == [{"current": "el Coco", "former": "Arturo Sol", "count": 2, "annotated": 0}]
+    assert {s["field"] for s in digest["spans"]} == {"belief_digest", "core_page:page:juniper"}
     assert capsule.belief_digest == "Arturo Sol likes the crate."   # the original is not mutated
 
 
 def test_no_aliases_or_no_capsule_is_a_no_op():
     capsule = GroundingCapsuleV1(memory_digest="Arturo Sol")
-    assert lived_names.rewrite_capsule(capsule, []) == (capsule, [])
-    assert lived_names.rewrite_capsule(None, ALIASES) == (None, [])
+    assert lived_names.rewrite_capsule(capsule, []) == (capsule, {"hits": [], "spans": []})
+    assert lived_names.rewrite_capsule(None, ALIASES) == (None, {"hits": [], "spans": []})
 
 
 def test_load_failure_reads_unavailable(monkeypatch):
@@ -54,9 +56,16 @@ def test_a_slow_read_does_not_hold_the_turn(monkeypatch):
 
 
 def test_trace_shape():
-    t = lived_names.name_check_trace("ran", ALIASES, reply=[{"current": "el Coco", "former": "Arturo Sol", "count": 1}])
-    assert t == {"status": "ran", "aliases": 1, "digest_rewrites": [], "two_name_sentences": 0,
-                 "reply_rewrites": [{"current": "el Coco", "former": "Arturo Sol", "count": 1}], "fired": True}
+    t = lived_names.name_check_trace("ran", ALIASES, reply_before="I hope Arturo Sol ate. \"Arturo Sol\" she said.")
+    assert t["status"] == "ran" and t["aliases"] == 1 and t["fired"] is True
+    assert t["reply_rewrites"] == [{"current": "el Coco", "former": "Arturo Sol", "count": 1, "annotated": 0}]
+    assert t["reply_spans"] == [{"before": "I hope Arturo Sol ate.", "after": "I hope el Coco ate."}]
+    assert t["left"] == {"quoted": 1}
+
+
+def test_ran_with_no_pairs_is_empty():
+    assert lived_names.name_check_trace("ran", [])["status"] == lived_names.EMPTY
+    assert lived_names.name_check_trace("unavailable", [])["status"] == "unavailable"
 
 
 def test_reply_aliases_are_none_when_the_user_says_the_old_name():

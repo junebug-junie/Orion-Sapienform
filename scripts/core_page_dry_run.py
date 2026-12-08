@@ -110,14 +110,15 @@ def main() -> int:
     sources = spec.sources(rows)
     current = current_page_from_row(current_row)
     handles = handle_map(sources)
-    shown, alias_dropped = prompt_current(current, aliases)
+    shown, alias_dropped = prompt_current(current, aliases, sources)
     prompt = with_retry_note(spec.prompt(sources, shown), alias_note(aliases))
     kinds = {}
     for src in sources:
         kinds[src.kind] = kinds.get(src.kind, 0) + 1
     print(f"page={spec.concept_id} rows={ {k: len(v) for k, v in rows.items()} } sources={len(sources)} {kinds} "
           f"prompt_chars={len(prompt)} current_version={current.version if current else None} "
-          f"name_aliases={len(aliases)} alias_sentences_dropped={alias_dropped}", file=sys.stderr)
+          f"name_aliases={len(aliases)} alias_sentences_dropped={alias_dropped} "
+          f"alias_page_all_dropped={current is not None and shown is None}", file=sys.stderr)
     if args.sources_only:
         print(prompt)
         return 0

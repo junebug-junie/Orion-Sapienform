@@ -49,7 +49,7 @@ from orion.memory.pages.guard import (
     veto_check, veto_note, veto_retry_note,
 )
 from orion.memory.pages.referents import (
-    ALIAS_PAIRS_SQL, NameAlias, alias_note, aliases_from_rows, apply_referent_check, prompt_current,
+    ALIAS_PAIRS_SQL, NameAlias, alias_note, aliases_from_rows, apply_referent_check, drop_notes, prompt_current,
     referent_retry_note,
 )
 from orion.memory.pages.guard_sql import (
@@ -410,7 +410,8 @@ class CorePageFolder:
             result.notes.append(NAME_ALIASES_UNREADABLE)
         # The stored page is fed back as "my current page": a sentence on it that names one referent as two
         # would be copied again (#4428), so the prompt never sees it. Pins still read the whole stored page.
-        shown, result.alias_sentences_dropped = prompt_current(current, aliases)
+        shown, result.alias_sentences_dropped = prompt_current(current, aliases, sources)
+        result.notes.extend(drop_notes(current, shown, result.alias_sentences_dropped))
         prompt = self.spec.prompt(sources, shown)
         for line in (alias_note(aliases), veto_note(vetoes), pin_note(pins, fallback=pins.fallback), note):
             prompt = with_retry_note(prompt, line)

@@ -35,15 +35,23 @@ FIXTURE_ALIASES = [
     {"old_statement": "Juniper told me her wife is adamant that Arturo goes to the crate.",
      "new_statement": "Juniper told me her wife is adamant that el Coco (formerly Arturo) goes to the crate."},
 ]
-# (prompt, reply, expected rewrite count). Shapes of the 2026-12-03 slips plus the cases that must stay.
+# (prompt, reply, expected rewrite count, expected text or None). Shapes of the 2026-12-03 slips plus the
+# cases that must stay.
 FIXTURE_REPLIES = [
-    ("car-bot?", "A car-bot body could carry Arturo Sol's prescription to the vet.", 1),
-    ("4D presence", "Arturo Sol and el Coco are real dogs.", 0),        # both named: left, counted
-    ("tell me", "He was named Arturo Sol before you renamed him.", 0),
-    ("goodnight", "Goodnight. Give the kids a hug.", 0),
-    ("crate?", "I hope Arturo slept well. Did Arturo claim the crate?", 2),
-    ("Arturo Sol is no more.", "Did he ever turn around for Arturo?", 0),   # her own message says it
-    ("night", "*Arturo Sol is no more.* I heard that.", 0),             # her words, quoted in italics
+    ("car-bot?", "A car-bot body could carry Arturo Sol's prescription to the vet.", 1,
+     "A car-bot body could carry el Coco's prescription to the vet."),
+    ("4D presence", "Arturo Sol and el Coco are real dogs.", 0, None),        # both named: left, counted
+    ("tell me", "He was named Arturo Sol before you renamed him.", 0, None),
+    ("goodnight", "Goodnight. Give the kids a hug.", 0, None),
+    # A one-word former name keeps its word (it could be a person's: Orion r1 q1).
+    ("crate?", "I hope Arturo slept well. Did Arturo claim the crate?", 2,
+     "I hope Arturo (now el Coco) slept well. Did Arturo (now el Coco) claim the crate?"),
+    ("Arturo Sol is no more.", "Did he ever turn around for Arturo?", 0, None),   # her own message says it
+    ("night", "*Arturo Sol is no more.* I heard that.", 0, None),             # her words, quoted in italics
+    # Orion mourns the old name on its own, with no quote and no former name in her message (Orion r1 q3):
+    # "el Coco is no more" would say a living dog died, so the subject keeps its words.
+    ("how was your day?", "Arturo Sol is no more, and I keep coming back to that.", 1,
+     "Arturo Sol (now el Coco) is no more, and I keep coming back to that."),
 ]
 
 
@@ -56,12 +64,13 @@ def run(replies: list[tuple[str, str, str]], alias_rows: list[dict]) -> list[dic
     groups = _by_current(aliases)
     out = []
     for cid, prompt, text in replies:
-        _, hits = rewrite_living_former_names(text, reply_aliases(aliases, prompt))
+        new, hits = rewrite_living_former_names(text, reply_aliases(aliases, prompt))
         mentioned = sum(len(_former_re(f).findall(text)) for f in groups.values()) if groups else 0
         rewritten = sum(h["count"] for h in hits)
         out.append({"correlation_id": cid, "former_mentions": mentioned, "rewritten": rewritten,
                     "left_alone": mentioned - rewritten, "two_name_sentences": two_name_sentences(text, aliases),
                     "user_named_former": not reply_aliases(aliases, prompt) and bool(aliases),
+                    "annotated": sum(int(h.get("annotated") or 0) for h in hits), "text": new,
                     "names": [f"{h['former']}->{h['current']}" for h in hits]})
     return out
 
@@ -82,8 +91,9 @@ def main() -> int:
                           "replies_with_two_name_sentence": sum(1 for r in rows if r["two_name_sentences"]),
                           "rows": with_former}, indent=2))
         return 0
-    rows = run([(f"fixture-{i}", p, t) for i, (p, t, _) in enumerate(FIXTURE_REPLIES)], FIXTURE_ALIASES)
-    bad = [(r, want) for r, (_, _, want) in zip(rows, FIXTURE_REPLIES) if r["rewritten"] != want]
+    rows = run([(f"fixture-{i}", p, t) for i, (p, t, _, _) in enumerate(FIXTURE_REPLIES)], FIXTURE_ALIASES)
+    bad = [(r, want) for r, (_, t, want, text) in zip(rows, FIXTURE_REPLIES)
+           if r["rewritten"] != want or r["text"] != (text if text is not None else t)]
     if rows[1]["two_name_sentences"] != 1:
         bad.append((rows[1], "two_name_sentences=1"))
     print(json.dumps({"fixture_replies": len(rows), "mismatches": [r for r, _ in bad]}, indent=2))

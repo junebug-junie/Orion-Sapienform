@@ -79,9 +79,11 @@ def test_retry_note_names_the_current_form_from_the_records():
 
 def test_stale_name_in_a_draft_reply_is_rewritten_to_the_current_name():
     text, hits = rewrite_living_former_names("How is Arturo Sol today? I hope Arturo slept in the crate.", ARTURO)
-    assert text == "How is el Coco today? I hope el Coco slept in the crate."
-    assert hits == [{"current": "el Coco", "former": "Arturo", "count": 1},
-                    {"current": "el Coco", "former": "Arturo Sol", "count": 1}]
+    # The full former name is replaced; the one-word given name keeps its word and gains the current one
+    # (Orion r1 q1: "Arturo" alone could be a person).
+    assert text == "How is el Coco today? I hope Arturo (now el Coco) slept in the crate."
+    assert hits == [{"current": "el Coco", "former": "Arturo", "count": 1, "annotated": 1},
+                    {"current": "el Coco", "former": "Arturo Sol", "count": 1, "annotated": 0}]
 
 
 def test_past_tense_mention_is_not_rewritten():
@@ -156,7 +158,8 @@ def test_code_links_and_single_quotes_are_not_rewritten():
                   "You called him 'Arturo' that night."):
         assert rewrite_living_former_names(reply, ARTURO) == (reply, []), reply
     text, hits = rewrite_living_former_names("Arturo's crate is by the door.", ARTURO)
-    assert text == "el Coco's crate is by the door." and hits
+    assert text == "Arturo's (now el Coco's) crate is by the door." and hits
+    assert rewrite_living_former_names("Arturo Sol's crate is here.", ARTURO)[0] == "el Coco's crate is here."
 
 
 def test_diff_must_end_at_the_formerly_paren():
@@ -169,7 +172,42 @@ def test_chained_renames_resolve_to_the_last_name():
     rows = [{"old_statement": "We met Ada today.", "new_statement": "We met Bea (formerly Ada) today."},
             {"old_statement": "Bea slept.", "new_statement": "Cleo (formerly Bea) slept."}]
     assert aliases_from_rows(rows) == [NameAlias("Cleo", "Ada"), NameAlias("Cleo", "Bea")]
-    assert rewrite_living_former_names("Ada slept.", aliases_from_rows(rows))[0] == "Cleo slept."
+    assert rewrite_living_former_names("Ada slept.", aliases_from_rows(rows))[0] == "Ada (now Cleo) slept."
+
+
+def test_a_sentence_about_the_old_name_is_annotated_not_replaced():
+    # Orion r1 q3: "el Coco is no more" would say a living dog died.
+    for reply, want in (("Arturo Sol is no more.", "Arturo Sol (now el Coco) is no more."),
+                        ("Arturo Sol was a good name.", "Arturo Sol (now el Coco) was a good name."),
+                        ("I miss saying Arturo Sol.", "I miss saying el Coco.")):
+        assert rewrite_living_former_names(reply, ARTURO)[0] == want, reply
+
+
+def test_a_former_name_that_is_a_persons_name_is_never_a_pair():
+    # Orion r1 q1: the person table is read with the pairs; a shared word drops the pair.
+    rows = [{"old_statement": "We met Ada Lin today.", "new_statement": "We met Bea Sol (formerly Ada Lin) today.",
+             "person_names": ["Ada Smith"]},
+            {"old_statement": "Pip slept.", "new_statement": "Biscuit (formerly Pip) slept.", "person_names": ["Ada Smith"]}]
+    assert aliases_from_rows(rows) == [NameAlias("Biscuit", "Pip")]
+
+
+def test_pairs_come_only_from_the_reviewed_rename_pass():
+    # Orion r1 q2: an Orion-written "(formerly X)" successor is not a rule; only rename_alias.* rows are.
+    from orion.memory.episode.name_aliases import ALIAS_PAIRS_SQL, MINTED_BY_PREFIX
+    from orion.memory.episode.rename_alias import CHECK_VERSION
+    assert CHECK_VERSION.startswith(MINTED_BY_PREFIX)
+    assert f"n.prompt_version LIKE '{MINTED_BY_PREFIX}%%'" in ALIAS_PAIRS_SQL
+    assert "FROM person p WHERE p.status = 'active'" in ALIAS_PAIRS_SQL
+
+
+def test_a_lowercase_head_word_is_not_the_current_name():
+    # Orion r1 q11: "coco" in lowercase is a word; only "Coco" (or the full name in any case) is the dog.
+    aliases = [NameAlias("el Coco", "Arturo Sol")]
+    # Under the old IGNORECASE match "coco" counted as the current name, so this was left as written.
+    assert rewrite_living_former_names("Arturo Sol ate coco flakes.", aliases)[0] == "el Coco ate coco flakes."
+    assert two_name_sentences("Coco and Arturo Sol are real dogs.", aliases) == 1
+    assert two_name_sentences("coco and Arturo Sol are real dogs.", aliases) == 0
+    assert two_name_sentences("El Coco and Arturo Sol are real dogs.", aliases) == 1
 
 
 def test_long_reply_stays_linear():

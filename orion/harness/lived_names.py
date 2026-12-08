@@ -28,13 +28,16 @@ import logging
 from typing import Any, Sequence
 
 from orion.memory.episode.name_aliases import (
-    AliasesUnavailable, NameAlias, load_aliases, names_a_former, rewrite_living_former_names, two_name_sentences,
+    MAX_SPANS, AliasesUnavailable, NameAlias, load_aliases, names_a_former, rewrite_detail,
+    rewrite_living_former_names, two_name_sentences,
 )
 
 logger = logging.getLogger(__name__)
 
 RAN = "ran"
 UNAVAILABLE = "unavailable"
+# The read worked and found no pairs. Distinct from ran, so an idle guard never reads as a healthy one.
+EMPTY = "empty"
 # Juniper's own message says a former name: the turn is about the name, so the reply is not rewritten
 # (the motor's memory still is). Live 2026-12-03 rename turn: "did he ever turn around for Arturo?"
 USER_NAMED_FORMER = "user_named_former"
@@ -51,7 +54,10 @@ async def load_turn_aliases(budget_sec: float = LOAD_BUDGET_SEC) -> tuple[list[N
     """The record pairs for this turn and whether the read worked. Never raises: a failed or slow read
     means no rewrite this turn, and the trace says ``unavailable``."""
     try:
-        return await asyncio.wait_for(asyncio.to_thread(load_aliases), timeout=budget_sec), RAN
+        aliases = await asyncio.wait_for(asyncio.to_thread(load_aliases), timeout=budget_sec)
+        if not aliases:
+            logger.warning("lived_names_empty: the alias read returned no pairs; the name check is idle")
+        return aliases, RAN
     except asyncio.TimeoutError:
         logger.warning("lived_names_load_slow budget_sec=%s", budget_sec)
         return [], UNAVAILABLE
@@ -62,57 +68,65 @@ async def load_turn_aliases(budget_sec: float = LOAD_BUDGET_SEC) -> tuple[list[N
         return [], UNAVAILABLE
 
 
-def _merge(into: dict[tuple[str, str], int], hits: Sequence[dict[str, Any]]) -> None:
+def _merge(into: dict[tuple[str, str], list[int]], hits: Sequence[dict[str, Any]]) -> None:
     for h in hits:
-        key = (str(h["current"]), str(h["former"]))
-        into[key] = into.get(key, 0) + int(h["count"])
+        c = into.setdefault((str(h["current"]), str(h["former"])), [0, 0])
+        c[0] += int(h["count"])
+        c[1] += int(h.get("annotated") or 0)
 
 
-def _as_hits(counts: dict[tuple[str, str], int]) -> list[dict[str, Any]]:
-    return [{"current": c, "former": f, "count": n} for (c, f), n in sorted(counts.items())]
+def _as_hits(counts: dict[tuple[str, str], list[int]]) -> list[dict[str, Any]]:
+    return [{"current": c, "former": f, "count": n[0], "annotated": n[1]} for (c, f), n in sorted(counts.items())]
 
 
-def rewrite_capsule(capsule: Any, aliases: Sequence[NameAlias]) -> tuple[Any, list[dict[str, Any]]]:
-    """A grounding capsule with living former names replaced in its digests and core page text."""
+def rewrite_capsule(capsule: Any, aliases: Sequence[NameAlias]) -> tuple[Any, dict[str, Any]]:
+    """A grounding capsule with living former names replaced in its digests and core page text.
+    Returns (capsule, {"hits": [...], "spans": [{"field", "before", "after"}, ...]}). The spans keep
+    what the motor would have read, so the audit can compare (run_artifact.memory_digest keeps what
+    cortex-exec sent)."""
+    empty: dict[str, Any] = {"hits": [], "spans": []}
     if capsule is None or not aliases:
-        return capsule, []
-    counts: dict[tuple[str, str], int] = {}
+        return capsule, empty
+    counts: dict[tuple[str, str], list[int]] = {}
+    spans: list[dict[str, str]] = []
     update: dict[str, Any] = {}
     for name in _DIGEST_FIELDS:
         value = getattr(capsule, name, None)
         if isinstance(value, str) and value:
-            new, hits = rewrite_living_former_names(value, aliases)
-            if hits:
-                update[name] = new
-                _merge(counts, hits)
+            r = rewrite_detail(value, aliases)
+            if r.hits:
+                update[name] = r.text
+                _merge(counts, r.hits)
+                spans.extend({"field": name, **sp} for sp in r.spans)
     pages = list(getattr(capsule, "core_pages", None) or [])
     new_pages = []
     changed = False
     for page in pages:
         text = getattr(page, "text", None)
         if isinstance(text, str) and text:
-            new, hits = rewrite_living_former_names(text, aliases)
-            if hits:
-                page = page.model_copy(update={"text": new})
+            r = rewrite_detail(text, aliases)
+            if r.hits:
+                page = page.model_copy(update={"text": r.text})
                 changed = True
-                _merge(counts, hits)
+                _merge(counts, r.hits)
+                spans.extend({"field": f"core_page:{getattr(page, 'concept_id', '')}", **sp} for sp in r.spans)
         new_pages.append(page)
     if changed:
         update["core_pages"] = new_pages
     if not update:
-        return capsule, []
-    return capsule.model_copy(update=update), _as_hits(counts)
+        return capsule, empty
+    return capsule.model_copy(update=update), {"hits": _as_hits(counts), "spans": spans[:MAX_SPANS]}
 
 
-def rewrite_request(request: Any, aliases: Sequence[NameAlias]) -> tuple[Any, list[dict[str, Any]]]:
+def rewrite_request(request: Any, aliases: Sequence[NameAlias]) -> tuple[Any, dict[str, Any]]:
     """The run request with its thought's grounding capsule rewritten (a copy; the original is kept)."""
     thought = getattr(request, "thought_event", None)
     capsule = getattr(thought, "grounding_capsule", None) if thought is not None else None
-    new_capsule, hits = rewrite_capsule(capsule, aliases)
-    if not hits:
-        return request, []
+    new_capsule, digest = rewrite_capsule(capsule, aliases)
+    if not digest["hits"]:
+        return request, digest
     new_thought = thought.model_copy(update={"grounding_capsule": new_capsule})
-    return request.model_copy(update={"thought_event": new_thought}), hits
+    return request.model_copy(update={"thought_event": new_thought}), digest
 
 
 def rewrite_reply(text: str | None, aliases: Sequence[NameAlias]) -> tuple[str | None, list[dict[str, Any]]]:
@@ -128,17 +142,37 @@ def reply_aliases(aliases: Sequence[NameAlias], user_message: str | None) -> lis
     return list(aliases)
 
 
-def name_check_trace(status: str, aliases: Sequence[NameAlias], *, digest: Sequence[dict[str, Any]] = (),
-                     reply: Sequence[dict[str, Any]] = (), reply_text: str | None = None,
+def name_check_trace(status: str, aliases: Sequence[NameAlias], *, digest: Any = None,
+                     reply_before: str | None = None, reply_aliases_used: Sequence[NameAlias] | None = None,
                      user_named_former: bool = False) -> dict[str, Any]:
-    """The run-artifact field. ``fired`` is True when any name was rewritten, in the memory or the reply.
-    ``two_name_sentences``: final-reply sentences that still say the current and a former name side by
-    side as living (left as written; counted so the slip is queryable)."""
+    """The run-artifact field (HarnessRunV1.lived_name_check).
+
+    status: ``ran``; ``empty`` (the read worked and found no pairs: the guard is idle, not healthy);
+    ``unavailable`` (the read failed or was slow); ``user_named_former`` (her message said a former
+    name, so the reply was not rewritten). ``reply_before`` is the reply text before the gate;
+    ``reply_spans`` keep its changed sentences as they were. ``left`` counts mentions left as
+    written by reason; ``skipped_user_named`` counts the rewrites the user_named_former exemption held
+    back. ``two_name_sentences``: sentences that say both names as living (issue #4670)."""
+    if status == RAN and not aliases:
+        status = EMPTY
+    elif status == RAN and user_named_former:
+        status = USER_NAMED_FORMER
+    used = list(aliases) if reply_aliases_used is None else list(reply_aliases_used)
+    detail = rewrite_detail(reply_before or "", used)
+    held = rewrite_detail(reply_before or "", aliases) if (user_named_former and aliases) else None
+    if isinstance(digest, dict):
+        digest_hits, digest_spans = list(digest.get("hits") or []), list(digest.get("spans") or [])
+    else:
+        digest_hits, digest_spans = list(digest or []), []
     return {
-        "status": USER_NAMED_FORMER if (status == RAN and user_named_former) else status,
+        "status": status,
         "aliases": len(aliases),
-        "digest_rewrites": list(digest),
-        "reply_rewrites": list(reply),
-        "two_name_sentences": two_name_sentences(reply_text or "", aliases) if aliases else 0,
-        "fired": bool(digest) or bool(reply),
+        "digest_rewrites": digest_hits,
+        "digest_spans": digest_spans,
+        "reply_rewrites": detail.hits,
+        "reply_spans": detail.spans,
+        "left": detail.left,
+        "skipped_user_named": sum(h["count"] for h in held.hits) if held else 0,
+        "two_name_sentences": two_name_sentences(reply_before or "", aliases) if aliases else 0,
+        "fired": bool(digest_hits) or bool(detail.hits),
     }

@@ -532,9 +532,8 @@ async def handle_harness_run_request(
     def _name_trace_for(failed_run: HarnessRunV1) -> dict[str, Any]:
         # A path with no final reply still hands Hub the gated draft (draft_text): count its rewrites.
         draft = motor.draft_text if failed_run.draft_text else None
-        return name_check_trace(name_status, name_aliases, digest=digest_name_hits,
-                                reply=rewrite_reply(draft, reply_name_aliases)[1], reply_text=failed_run.draft_text,
-                                user_named_former=user_named_former)
+        return name_check_trace(name_status, name_aliases, digest=digest_name_hits, reply_before=draft,
+                                reply_aliases_used=reply_name_aliases, user_named_former=user_named_former)
     record_fcc_hop(bus, motor)
     if interrupted_for_resume(request, motor):
         logger.warning(
@@ -735,9 +734,8 @@ async def handle_harness_run_request(
             final_text=_gate_claims(preview_text if preview_text is not None else motor.draft_text, motor, corr),
             lived_name_check=name_check_trace(
                 name_status, name_aliases, digest=digest_name_hits, user_named_former=user_named_former,
-                reply=rewrite_reply(preview_text if preview_text is not None else motor.draft_text,
-                                    reply_name_aliases)[1],
-                reply_text=preview_text if preview_text is not None else motor.draft_text),
+                reply_before=preview_text if preview_text is not None else motor.draft_text,
+                reply_aliases_used=reply_name_aliases),
             draft_text=_gate_claims(motor.draft_text, motor, corr),
             finalize_ran=False,
             finalize_degraded_reason=_SUBSTRATE_UNAVAILABLE_USER_REASON,
@@ -801,7 +799,7 @@ async def handle_harness_run_request(
         # (run_harness_finalize_chain(cut_short=True)) and passes the marked
         # findings through. This keeps the marker if that ever regresses.
         final_text = ensure_cut_short_marked(final_text)
-    _, reply_name_hits = rewrite_reply(final_text, reply_name_aliases)
+    reply_before_gate = final_text
     final_text = _gate_claims(final_text, motor, corr)
     run = HarnessRunV1(
         correlation_id=corr,
@@ -831,7 +829,7 @@ async def handle_harness_run_request(
         draft_preview_text=preview_text,
         draft_preview_held_reason=preview_held,
         lived_name_check=name_check_trace(name_status, name_aliases, digest=digest_name_hits,
-                                          reply=reply_name_hits, reply_text=final_text,
+                                          reply_before=reply_before_gate, reply_aliases_used=reply_name_aliases,
                                           user_named_former=user_named_former),
     )
     if preview_text is not None and (run.final_text or "").strip() != preview_text.strip():

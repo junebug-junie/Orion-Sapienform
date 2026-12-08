@@ -41,12 +41,20 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
-# Active successors next to the row they retired by an update. '%%' is a literal wildcard pair:
-# safe whether or not the driver formats the query.
+# Who may mint a pair (PR #4671, Orion r1 q2): only a reviewed operator rename pass. Its successors
+# carry prompt_version 'rename_alias.<n>' (orion/memory/episode/rename_alias.py CHECK_VERSION). A
+# successor any other writer restates "(formerly X)" in, including Orion's own, is not a rule.
+MINTED_BY_PREFIX = "rename_alias."
+# Active successors next to the row they retired by an update, plus every active person's name (a
+# former name that is also a person's name is never a rule: "Arturo" the dog must not rewrite a man
+# named Arturo at the door). '%%' is a literal wildcard pair: safe whether or not the driver formats.
 ALIAS_PAIRS_SQL = (
-    "SELECT n.statement AS new_statement, o.statement AS old_statement "
+    "SELECT n.statement AS new_statement, o.statement AS old_statement, "
+    "(SELECT array_agg(p.display_name) FROM person p WHERE p.status = 'active' AND p.merged_into IS NULL) "
+    "AS person_names "
     "FROM episode_memory n JOIN episode_memory o ON o.memory_id = n.supersedes_memory_id "
     "WHERE n.status = 'active' AND o.invalid_reason = 'update' "
+    f"AND n.prompt_version LIKE '{MINTED_BY_PREFIX}%%' "
     "AND n.statement ILIKE '%%(formerly %%'"
 )
 
@@ -128,8 +136,20 @@ def alias_from_pair(new_statement: str, old_statement: str) -> list[NameAlias]:
     return out
 
 
+def _person_words(rows: Sequence[Mapping[str, Any]]) -> set[str]:
+    words: set[str] = set()
+    for row in rows:
+        for name in row.get("person_names") or ():
+            words.update(w.lower() for w in re.findall(r"[^\W\d_]+", str(name or "")))
+    return words
+
+
 def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
-    """Rows of ALIAS_PAIRS_SQL -> every distinct (current, former) pair. Rows without both statements give none."""
+    """Rows of ALIAS_PAIRS_SQL -> every distinct (current, former) pair. Rows without both statements give none.
+    A pair whose former name shares a word with an active person's name is dropped: the rewrite and the
+    page check must never act on a person's name."""
+    rows = [dict(r) for r in rows]
+    people = _person_words(rows)
     out: list[NameAlias] = []
     for row in rows:
         new, old = row.get("new_statement"), row.get("old_statement")
@@ -147,6 +167,9 @@ def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
             seen.add(current)
             current = final[current]
         alias = NameAlias(current=current, former=a.former)
+        if any(w.lower() in people for w in re.findall(r"[^\W\d_]+", alias.former)):
+            logger.warning("name_alias_dropped_person_name current=%s", alias.current)
+            continue
         if alias not in resolved and alias.current.lower() != alias.former.lower():
             resolved.append(alias)
     return sorted(resolved, key=lambda a: (a.current.lower(), -len(a.former), a.former))
@@ -156,8 +179,11 @@ def _current_re(current: str) -> re.Pattern[str]:
     """The current name, or a capitalized word of it said alone ("Coco" for "el Coco"): both are the
     current name, so "Coco and Arturo" is not rewritten into "Coco and el Coco"."""
     heads = [w for w in current.split() if w[:1].isupper() and len(w) >= 3 and w != current]
-    alts = "|".join([re.escape(current), *(re.escape(h) for h in heads)])
-    return re.compile(rf"(?<![\w])(?:{alts})(?![\w])", re.IGNORECASE)
+    # The full name ignores case ("El Coco" at a sentence start). A head word alone is case-sensitive,
+    # like a former name: lowercase "coco" is a word, not the dog.
+    full = "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else re.escape(c) for c in current)
+    alts = "|".join([full, *(re.escape(h) for h in heads)])
+    return re.compile(rf"(?<![\w])(?:{alts})(?![\w])")
 
 
 def _former_re(formers: Sequence[str]) -> re.Pattern[str]:
@@ -296,43 +322,98 @@ def alias_note(aliases: Sequence[NameAlias]) -> Optional[str]:
             + ". Use the current name; add \"(formerly ...)\" at most once.")
 
 
-def rewrite_living_former_names(text: str, aliases: Sequence[NameAlias]) -> tuple[str, list[dict[str, Any]]]:
-    """A reply's former names spoken as living -> the current name. Returns (text, hits).
+# A former name right before an auxiliary verb is the subject of its sentence ("Arturo Sol is no more",
+# "Arturo Sol is curled up"). The predicate may be about the name, not the dog: "el Coco is no more" would
+# say a living dog died (PR #4671, Orion r1 q3). So the subject keeps the words as written and gains the
+# current name: "Arturo Sol (now el Coco) is no more". That never asserts something new of the current
+# name; it only says which one the old name is. Closed grammatical class, not a topic list.
+_SUBJECT = re.compile(r"^\s+(?:is|was|are|were|has|had|have|will|would|can|could|isn['’]t|wasn['’]t|hasn['’]t)\b",
+                      re.IGNORECASE)
+_POSSESSIVE = re.compile(r"^['’]s\b")
+MAX_SPANS = 10
+SPAN_CHARS = 300
 
-    Left alone: a former name inside quotes, code or a link (``_quoted_ranges``), one with a past or
-    former marker right before it ("was named Arturo Sol"), one attached to the current name, and any
-    mention in a sentence that also says the current name (the reply is relating the two names, or
-    naming both as living: ``two_name_sentences`` counts that case). A hit is {"current", "former",
-    "count"}: names only, from the records, never reply text."""
+
+@dataclass
+class Rewrite:
+    text: str
+    # {"current", "former", "count", "annotated"}: count is every changed mention; annotated is the part of
+    # it that kept the former name and added "(now <current>)".
+    hits: list[dict[str, Any]]
+    # Sentences as they were and as they became (at most MAX_SPANS, each cut to SPAN_CHARS): the
+    # pre-rewrite words stay readable on the run artifact (PR #4671 Orion r1 q6/q7).
+    spans: list[dict[str, str]]
+    # Former-name mentions left as written, by reason: marked, quoted, beside_current.
+    left: dict[str, int]
+
+
+def rewrite_detail(text: str, aliases: Sequence[NameAlias]) -> Rewrite:
+    """A reply's former names spoken as living, given the current name, with what changed and what was left.
+
+    Left alone: a mention inside quotes, code or a link, one with a past/former marker right before it,
+    and any mention in a sentence that also says the current name. Otherwise:
+
+    - replaced by the current name: a multi-word former name ("Arturo Sol") that is not a sentence subject;
+    - annotated, "<former> (now <current>)": a sentence subject (see ``_SUBJECT``), and any one-word former
+      name ("Arturo"). A one-word given name can be someone else's (Orion r1 q1): the annotation keeps the
+      word, so a wrong guess stays readable as a wrong guess instead of erasing the person. Pairs whose former
+      name is an active person's name are never loaded at all (``aliases_from_rows``)."""
+    left: dict[str, int] = {}
     if not text or not aliases:
-        return text, []
+        return Rewrite(text, [], [], left)
     protected = _quoted_ranges(text)
-    counts: dict[tuple[str, str], int] = {}
+    counts: dict[tuple[str, str], list[int]] = {}
     edits: list[tuple[int, int, str]] = []
+    touched: list[tuple[int, int]] = []
     bounds = [0] + [m.end() for m in _SENTENCE_SPLIT.finditer(text)] + [len(text)]
     for start, end in zip(bounds, bounds[1:]):
         sentence = text[start:end]
+        changed = False
         for current, formers in _by_current(aliases).items():
-            if _current_re(current).search(sentence):
-                continue
+            beside = bool(_current_re(current).search(sentence))
             for m in _former_re(formers).finditer(sentence):
                 at = start + m.start()
-                if _inside(at, protected) or _marked(sentence, m.start()):
+                reason = ("quoted" if _inside(at, protected) else "marked" if _marked(sentence, m.start())
+                          else "beside_current" if beside else None)
+                if reason:
+                    left[reason] = left.get(reason, 0) + 1
                     continue
-                edits.append((at, start + m.end(), current))
-                counts[(current, m.group(0))] = counts.get((current, m.group(0)), 0) + 1
+                annotate = len(m.group(0).split()) < 2 or bool(_SUBJECT.match(sentence[m.end():]))
+                poss = _POSSESSIVE.match(sentence[m.end():])
+                stop = start + m.end() + (len(poss.group(0)) if poss and annotate else 0)
+                new = (f"{m.group(0)}{poss.group(0)} (now {current}{poss.group(0)})" if poss
+                       else f"{m.group(0)} (now {current})") if annotate else current
+                edits.append((at, stop, new))
+                c = counts.setdefault((current, m.group(0)), [0, 0])
+                c[0] += 1
+                c[1] += int(annotate)
+                changed = True
+        if changed:
+            touched.append((start, end))
     if not edits:
-        return text, []
-    out, cursor = [], 0
-    for a, b, current in sorted(edits):
-        if a < cursor:
-            continue
-        out.append(text[cursor:a])
-        out.append(current)
-        cursor = b
-    out.append(text[cursor:])
-    hits = [{"current": c, "former": f, "count": n} for (c, f), n in sorted(counts.items())]
-    return "".join(out), hits
+        return Rewrite(text, [], [], left)
+
+    def apply(lo: int, hi: int) -> str:
+        out, cursor = [], lo
+        for a, b, new in sorted(edits):
+            if a < cursor or a >= hi:
+                continue
+            out.append(text[cursor:a])
+            out.append(new)
+            cursor = b
+        out.append(text[cursor:hi])
+        return "".join(out)
+
+    spans = [{"before": text[a:b].strip()[:SPAN_CHARS], "after": apply(a, b).strip()[:SPAN_CHARS]}
+             for a, b in touched[:MAX_SPANS]]
+    hits = [{"current": c, "former": f, "count": n[0], "annotated": n[1]} for (c, f), n in sorted(counts.items())]
+    return Rewrite(apply(0, len(text)), hits, spans, left)
+
+
+def rewrite_living_former_names(text: str, aliases: Sequence[NameAlias]) -> tuple[str, list[dict[str, Any]]]:
+    """``rewrite_detail`` as (text, hits). A hit is {"current", "former", "count"}."""
+    r = rewrite_detail(text, aliases)
+    return r.text, r.hits
 
 
 def _sentences(text: str) -> list[str]:

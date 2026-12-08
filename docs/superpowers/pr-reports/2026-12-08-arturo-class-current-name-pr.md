@@ -18,7 +18,7 @@
 
 - `orion/memory/pages/juniper.py` `build_fold_prompt` hands the stored page back to the model ("Rewrite it; keep what the records still support"). `check_page` checks cites, quotes and numbers only. Live v16 and v17 both carried "though they also have a dog named el Coco".
 - Epic 2 (PR #4429) retired the four Arturo event rows with successors in the "(formerly ...)" form. `fold_inputs_two_dogs` only reports.
-- The governor's `_gate_claims` (`services/orion-harness-governor/app/bus_listener.py`) is the one gate every reader-facing text passes. It had no name check.
+- The governor's `_gate_claims` (`services/orion-harness-governor/app/bus_listener.py`) is the gate a harness turn's draft, preview, final and degraded texts pass. It had no name check. Texts that do not go through a harness turn do not pass it (see Coverage below).
 
 ## Architecture touched
 
@@ -133,19 +133,38 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 scripts/safe_docker_build.sh orion-harness-governor up -d --build
 ```
 
+## Orion round 1 (PR #4671) changes
+
+- q1: a pair whose former name shares a word with an active `person` name is never loaded. A one-word former name ("Arturo") is never replaced: it keeps its word and gains "(now el Coco)".
+- q2: pairs come only from rows the reviewed rename pass wrote (`prompt_version LIKE 'rename_alias.%'`). A "(formerly X)" that Orion or the distiller writes is not a rule. Revoking a pair is retiring that row.
+- q3: a former name that is the subject of an auxiliary verb ("Arturo Sol is no more") is annotated, "Arturo Sol (now el Coco) is no more", never replaced. Eval fixture case added.
+- q4: `skipped_user_named` counts what the exemption held back.
+- q6/q7: `chat_history_log.response` is the rewritten text (governor final_text -> hub `llm_response` -> `publish_chat_history`). `reply_spans` and `digest_spans` keep each changed sentence before and after.
+- q8: status `empty` (read worked, no pairs) is distinct from `ran`, with a warning log. `scripts/check_lived_name_check.py` fails when rename rows exist but no pairs load, or when most turns read `unavailable`.
+- q9: `scripts/check_lived_name_check.py` reads as orion_readonly through `scripts/orion_sql_read.py`.
+- q10: the prompt drop reads stored cites like the output check, so a rename sentence citing the rename record stays. Notes `alias_sentences_dropped` and `alias_page_all_dropped` land in `memory_page_fold_attempt.error_kinds`.
+- q11: a head word alone ("Coco") is case-sensitive; lowercase "coco" is not the dog.
+- q12: `Refs #4428` instead of `Fixes`.
+
+## Coverage
+
+Covered: harness turns through orion-harness-governor (chat and agent lanes): the capsule digests and core page text the motor reads, and the draft, preview, final and degraded reply. The page:juniper fold (check and prompt).
+
+Not covered: any text that does not run through a harness turn or the page fold. That includes outreach and Inner Sky text, day notes and letters, dream text, and retro commentary. Those can still say a former name as living.
+
 ## Risks / concerns
 
 - Severity: medium. Concern: a page sentence that cites no rename record and says "el Coco was Arturo Sol" is refused. Mitigation: the retry note names the exact form; 3 tries a night.
 - Severity: medium. Concern: replies that name both as living dogs are counted, not fixed. Mitigation: issue #4670 tracks the count after deploy.
 - Severity: low. Concern: a past-tense mention with no marker right before it ("Arturo Sol was such a sweet boy") is rewritten to the current name. That is still true, since the records say it is the same dog.
-- UNVERIFIED: live effect. Nothing is deployed. The acceptance for issue #4428 (a stored page:juniper newer than v17 that names one dog) needs the next nightly fold after deploy. `Fixes #4428` closes the issue at merge, so re-open it if the first post-deploy fold does not store one-dog prose.
-- UNVERIFIED: the governor rewrite on a live turn. Proof is a `harness_turn_trace` row with `lived_name_check.status = 'ran'`.
+- UNVERIFIED: live effect. Nothing is deployed. The acceptance for issue #4428 (a stored page:juniper newer than v17 that names one dog) needs the next nightly fold after deploy. This PR says `Refs #4428`, not `Fixes`: the issue closes only with that fold's evidence and a clean `python3 scripts/check_lived_name_check.py --days 1` (Orion r1 q12).
+- UNVERIFIED: the governor rewrite on a live turn. Proof is a `harness_turn_trace` row with `lived_name_check.status = 'ran'`, read by `python3 scripts/check_lived_name_check.py`.
 - Issues opened: issue #4670 (two-name sentences in replies). Issues closed: issue #4428 (on merge).
 
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4671
 
-Fixes #4428
+Refs #4428
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -2,7 +2,7 @@
 
 Runs the shipped overlay/convex/sim/core.ts + seed.ts under Node >= 22.6 with
 type stripping (no Convex, no LLM): acceptance A1 (a seeded 24 game-hour run
-moves stock, needs and trust; replay is exact) and the Juniper half of A7.
+moves stock, needs and trust; replay is exact) and A7 core sources (caps in embodiment).
 Skips without a new enough node unless AITOWN_REQUIRE_TOOLS=1 (CI:
 aitown-patch-chain.yml). The other tests are plain Python.
 """
@@ -94,7 +94,8 @@ def test_invalid_effects_are_rejected_whole(report):
     assert "number, string or boolean" in r["object_value"]
     # New stock keys only for items that owner kind already holds.
     assert "unknown item in diner.cash" in r["new_key_wrong_kind"]
-    assert "unknown item in cam_lin.parts" in r["resident_place_item"]
+    assert r["resident_parts_ok"] == 1
+    assert "unknown item in cam_lin.unicorns" in r["resident_unknown_item"]
     assert r["place_item_ok"] == 2
     assert "is reserved" in r["reserved_fact"]
     assert "unknown pair constructor" in r["proto_trust"]
@@ -116,13 +117,14 @@ def test_malformed_quest_input_is_a_sim_error(report):
 
 
 def test_stored_shapes_match_the_simevents_validator(report):
-    # schema.ts: simEffect = v.object({op, target, value}); a strict validator.
+    # schema.ts: simEffect allows optional source (belief_set only).
     schema = (_SIM / "schema.ts").read_text(encoding="utf-8")
-    fields = re.search(r"simEffect = v\.object\(\{(.*?)\}\)", schema).group(1)
-    effect_keys = sorted(re.findall(r"(\w+):", fields))
+    block = re.search(r"simEffect = v\.object\(\{(.*?)\}\);", schema, re.S).group(1)
+    assert "op:" in block and "target:" in block and "value:" in block
+    assert "source:" in block and "v.optional" in block
     sh = report["shapes"]
-    assert effect_keys == ["op", "target", "value"]
-    assert sh["event_effect"] == effect_keys and sh["reward"] == effect_keys
+    # Non-belief effects still serialize as exactly {op, target, value}.
+    assert sh["event_effect"] == ["op", "target", "value"] and sh["reward"] == ["op", "target", "value"]
     assert sh["goal"] == ["cmp", "kind", "target", "value"]
     assert sh["resolved_effects"] == ["op,target,value"] * 2
 
@@ -157,11 +159,12 @@ def test_growth_stays_bounded(report):
     assert g["state_bytes"] < 50_000
 
 
-def test_only_juniper_can_be_injected(report):
+def test_inject_allows_orion_and_mirror_refuses_sim(report):
     i = report["inject"]
     assert i["juniper"] is None
+    assert i["orion"] is None
+    assert i["mirror"] is None
     assert "source sim cannot be injected" in i["sim"]
-    assert "source orion cannot be injected" in i["orion"]
 
 
 def test_schedules_are_hours_0_to_23_and_every_wage_pays(report):
@@ -177,11 +180,12 @@ def test_free_text_event_is_a_rumor_and_moves_no_numbers(report):
     assert f["rumors_kept"] == 20 and f["oldest_kept"] == 6
 
 
-def test_a7_juniper_source_accepted_others_refused(report):
+def test_a7_sources_accept_orion_and_mirror(report):
     s = report["sources"]
     assert (s["juniper_status"], s["juniper_source"], s["juniper_fact"]) == ("applied", "juniper", True)
-    for name in ("orion", "mirror", "missing"):
-        assert s[name].startswith("SimError: unknown source"), name
+    assert (s["orion_status"], s["orion_source"]) == ("applied", "orion")
+    assert (s["mirror_status"], s["mirror_source"]) == ("applied", "mirror")
+    assert s["missing"].startswith("SimError: unknown source")
 
 
 def test_quest_succeeds_and_fails(report):

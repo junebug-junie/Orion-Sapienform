@@ -928,7 +928,21 @@ from orion.schemas.embodiment import (
     OrionTownPersonaV1,
     WorldPerceptionV1,
 )
+from orion.schemas.physical_body import (
+    PhysicalBodyActionRequestV1,
+    PhysicalBodyCommandV1,
+    PhysicalBodyControlOwnerV1,
+    PhysicalBodyOutcomeV1,
+    PhysicalBodyStateV1,
+)
 
+from orion.schemas.town_sim import (
+    TownSimEventRequestV1,
+    TownSimEventResultV1,
+    TownSimPredictionScoreV1,
+    TownSimSceneResolvedV1,
+    TownSimStoredV1,
+)
 _REGISTRY: Dict[str, Type[BaseModel]] = {
     "GenericPayloadV1": GenericPayloadV1,
     "CoreEventV1": CoreEventV1,
@@ -1787,9 +1801,21 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CockpitHopV1": CockpitHopV1,
     "HarnessRunV1": HarnessRunV1,
     "EmbodimentIntentV1": EmbodimentIntentV1,
+    "TownSimEventRequestV1": TownSimEventRequestV1,
+    "TownSimEventResultV1": TownSimEventResultV1,
+    "TownSimSceneResolvedV1": TownSimSceneResolvedV1,
+    "TownSimPredictionScoreV1": TownSimPredictionScoreV1,
+    "TownSimStoredV1": TownSimStoredV1,
     "EmbodimentOutcomeV1": EmbodimentOutcomeV1,
     "WorldPerceptionV1": WorldPerceptionV1,
     "OrionTownPersonaV1": OrionTownPersonaV1,
+    # Physical body (Hermes) Phase 1 contracts. Also in SCHEMA_REGISTRY.
+    # Live publish from orion-body-runtime is Phase 2.
+    "PhysicalBodyStateV1": PhysicalBodyStateV1,
+    "PhysicalBodyActionRequestV1": PhysicalBodyActionRequestV1,
+    "PhysicalBodyCommandV1": PhysicalBodyCommandV1,
+    "PhysicalBodyOutcomeV1": PhysicalBodyOutcomeV1,
+    "PhysicalBodyControlOwnerV1": PhysicalBodyControlOwnerV1,
     # Layer A1 clock measure (R10/R23/R24). Postgres rhythm_clock_measure. No bus channel.
     # Also in SCHEMA_REGISTRY.
     "RhythmClockMeasureV1": RhythmClockMeasureV1,
@@ -2107,6 +2133,11 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         model=ActionOutcomeEmitV1,
         kind="action.outcome.emit.v1",
     ),
+    "TownSimEventRequestV1": SchemaRegistration(model=TownSimEventRequestV1, kind="town.sim.event.request.v1"),
+    "TownSimEventResultV1": SchemaRegistration(model=TownSimEventResultV1, kind="town.sim.event.result.v1"),
+    "TownSimSceneResolvedV1": SchemaRegistration(model=TownSimSceneResolvedV1, kind="town.sim.scene.resolved.v1"),
+    "TownSimPredictionScoreV1": SchemaRegistration(model=TownSimPredictionScoreV1, kind="town.sim.prediction.scored.v1"),
+    "TownSimStoredV1": SchemaRegistration(model=TownSimStoredV1, kind="town.sim.stored.v1"),
     "EmbodimentIntentV1": SchemaRegistration(
         model=EmbodimentIntentV1, kind="embodiment.intent.v1"
     ),
@@ -2118,6 +2149,23 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     ),
     "OrionTownPersonaV1": SchemaRegistration(
         model=OrionTownPersonaV1, kind="embodiment.persona.v1"
+    ),
+    # Physical body (Hermes) Phase 1. State channel registered; action/command/
+    # outcome/control_owner are registry-only until Phase 2/4 producers exist.
+    "PhysicalBodyStateV1": SchemaRegistration(
+        model=PhysicalBodyStateV1, kind="physical_body.state.v1"
+    ),
+    "PhysicalBodyActionRequestV1": SchemaRegistration(
+        model=PhysicalBodyActionRequestV1, kind="physical_body.action_request.v1"
+    ),
+    "PhysicalBodyCommandV1": SchemaRegistration(
+        model=PhysicalBodyCommandV1, kind="physical_body.command.v1"
+    ),
+    "PhysicalBodyOutcomeV1": SchemaRegistration(
+        model=PhysicalBodyOutcomeV1, kind="physical_body.outcome.v1"
+    ),
+    "PhysicalBodyControlOwnerV1": SchemaRegistration(
+        model=PhysicalBodyControlOwnerV1, kind="physical_body.control_owner.v1"
     ),
     "AttentionSalienceTraceV1": SchemaRegistration(
         model=AttentionSalienceTraceV1,

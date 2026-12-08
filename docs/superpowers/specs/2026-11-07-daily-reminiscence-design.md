@@ -115,8 +115,28 @@ read. Juniper reads it there until she opens the gate.
 | `what_it_was` | `code_then` or `pr_text` | commit count and range; `dig open <end>`, `compare <end>`, `history <start> <end>` |
 | `what_it_was_like` | `lived_record` or `pr_text` | whether a lived record can exist; `lived_record` is refused before 2026-07-23 |
 | `where_i_am_now` | `now` | the changes since the last reminiscence (section 2); `dig portrait` |
-| `where_im_going` | `now` or `pr_text` | `dig capacities gaps`, `dig portrait` ("I cannot yet") |
+| `where_im_going` | `now` or `pr_text` | the gap-diff in the since block (below); `dig portrait` ("I cannot yet"); full `dig capacities gaps` only when there is no earlier gap snapshot |
 | `otherwise` | `reflection` | the other four hops |
+
+**`where_im_going` gap-diff (added 2026-12-06, arc close-out).** The hop used to point at the full
+`dig capacities gaps` list every night, so Orion re-wrote the same capacities every episode. Code now
+appends one line to `self/reminiscence_gaps.jsonl` on the first hop of each episode (same moment as the
+body snapshot). The since block prints what opened, closed, or changed wording since the last episode;
+an unchanged list prints `gaps since <day>: unchanged (N still open; do not re-list them)` and never
+re-dumps the full text. The overnight hop prompt follows that material.
+
+Gap rows key by `gap_id`. Capacities emits each id at most once; the only multi-row family is
+`gap:s2-inside-organ:<bare>` (one id per matchmaker inside a multi-part organ). Digit-only text
+churn is ignored only for `gap:s3-unseen` (silent-service census count); other counts are the claim.
+The snapshot also stores `live_parts`, `wires_read`, `broadcast_keys`, and `rules_version` so a
+thinner read or a gap-rule bump can be named next to a "closed" line (`RULES_VERSION` must bump when
+gap ids or wording rules change). The printed header names how many days old the baseline atlas
+clock is. There is **no max-age clamp** that forces a fresh baseline: live cadence over 30 days was
+28 completed / 4 failed `reminiscence.episode` runs (~1 night in 7 misses), so a soft rule instead
+cues `dig capacities gaps` when the baseline is ≥7 days old. There is no `gap:` ref kind: on an
+unchanged night cite the dig result file (or another live `[now]` / `[pr_text]` ref); dig-file
+recheck is existence only. Live `reminiscence_gaps.jsonl` did not exist before this feature — the
+first live snapshot already carries per-part s2 ids.
 
 - **Cross-read:** every `dig reminisce` read prints the hops already written that day. A hop is
   revised with `reminisce rewrite <hop> ...`. The old line stays, and the new one names it in
@@ -133,12 +153,19 @@ last 7 days (the field-notes spec's `field-notes 7`). All counted fresh on each 
 | lines added per self ledger (organ names, capacity claims, capacity sentences, portrait) | each ledger's time field |
 | lines that read STALE now (portrait machines and "I am", capacity sentences, claims whose evidence fails) | the live portrait and capacity reading (`read_portrait`, `attach_ledgers`); `UNREAD: <why>` if the body cannot be read |
 | body change since the last snapshot: parts added, removed or changed status; organs that kept their members (Jaccard ≥ 0.5, the organ-name carry rule) but gained or lost parts; organs that are new, and organs that are gone (split across N organs, or merged into one) | the live atlas against `reminiscence_body.jsonl` |
+| capacities-gap change since the last snapshot: gaps opened, closed, or with changed wording; an unchanged list says so and does not re-list every gap | the live capacity reading against `reminiscence_gaps.jsonl` |
 
-**The body snapshot** is new and small: on the first hop write of an episode, code appends one
+**The body snapshot** is small: on the first hop write of an episode, code appends one
 line to `self/reminiscence_body.jsonl` (part id → status, multi-part organs → members and name).
 About 16 KB a day on the live body (measured in the smoke), about 6 MB a year. With no earlier snapshot the read says "no earlier snapshot; the
 body diff starts with the next episode". If the body cannot be read at write time, the hop is still
 saved and the receipt says the snapshot was skipped (the next hop that day tries again).
+
+**The gap snapshot** is smaller still: the same first-hop write also appends one line to
+`self/reminiscence_gaps.jsonl` (`gap_id` → job and text from code's gap list, plus `live_parts` /
+`wires_read` / `broadcast_keys` / `rules_version`). With no earlier gap snapshot the since block says
+so and points at `dig capacities gaps` for that night only. An UNREAD live body skips the diff and
+names the age of the last gap snapshot it would have compared against.
 
 ### 3. The ledger: `$ORION_DIG_HOME/self/reminiscence.jsonl`
 

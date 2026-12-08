@@ -68,6 +68,7 @@ Stance contract (one additive field), cortex-exec stance enforce + speech contra
 ## Schema / bus / API changes
 
 - Added: `invites_emergence: bool = False` on `StanceHarnessSliceV1` and `ChatStanceBrief`.
+- Added (Orion r3 q5): `invites_emergence_supplied: bool = False` on `StanceHarnessSliceV1`, set by `normalize_stance_react_raw` from whether the stance JSON had the key (never taken from the model). `HarnessRunV1` gains `invites_emergence_supplied: bool | None` beside `invites_emergence` and `motor_discipline`; sql-writer stores it inside `run_artifact` with no migration.
 - Removed / Renamed: none.
 - Behavior changed: motor instruction, judge prompt, and chat speech contract on flagged turns only. Unflagged turns render the same text as before (tested per branch).
 - Compatibility notes: neither model forbids extra keys, so old and new producers and consumers interoperate. A service not yet rebuilt reads the flag as false (silently), so deploy all of the services below together. The flag is stored without a migration inside `thought_decision.stance_harness_slice` (JSONB). `chat_stance_belief_log` does not get a column; the chat path's trace is the two tags.
@@ -156,6 +157,17 @@ Code review ran in a subagent against commit 590ddbdcb7 (now deb4575af7 after re
 - q1 to q4 fixed: the eval takes `--deploy-at`; each source is graded against its own before-deploy share; numbers always print; empty replies are counted and can fail the verdict; stanceless and pre-Epic-3-governor turns get their own labels; the expected flag rate (0.5% to 10%) is printed and checked; the before-side self-report share comes from Epic 1's key. One mode, run at deploy + 7 and + 14 days.
 - q5: the judge verdict is already readable (`run_artifact.reflection`); the eval counts it per group, and issue #4678 has the live negative-case query.
 - q6 fixed: per-turn log lines in orion-thought (`stance_contract_flags`) and cortex-exec (`stance_contract_forwarded`), with corr id and `supplied=`.
+
+### Orion review round 3 (same thread, final)
+
+- q7b checked first (possible real bug): not a bug. On the hub path `align_evidence_refs_to_coalition` runs before both defer checks and fills empty evidence refs with the turn's own anchor (`hub:turn:<id>`), which is always in the coalition. So no hub turn reaches the "missing evidence refs" defer. Live: 2,208 of 2,208 `thought_decision` rows in 7 days were `proceed`. Regression test: `test_flagged_want_with_no_evidence_refs_still_proceeds_to_the_motor` runs the real pipeline on a flagged want turn with no refs, and with a made-up ref, with a stale broadcast; both proceed with only the anchor as evidence. No code change.
+- q1 fixed: turns whose judge crashed (`reflection.reflection_source = degraded_llm_failure_fallback`, note "reflect_llm_failed") are dropped from both windows and counted in `judge_failed_dropped`. Live dry run: 21 before, 19 after a 2026-12-07 cut.
+- q2 fixed: the note-prose count is gone. The readout says `negative_case: unproven`, because no structured field says why the judge failed a turn. Zero flagged turns is `no_evidence`; 1 to 19 is `too_few_flagged_turns`.
+- q3 fixed: one-sided two-proportion z-test against the source's own before share. `moved` needs p < 0.05 and a drop of at least 0.10; a significant rise is `not_moved`; else `inconclusive`. Empty replies fail only on a significant rise.
+- q4 fixed: the readout states it measures the opening-anchor share and anchors per 100 words only, and that a spoken want has no durable artifact (issue #4693). Median reply length is printed per window.
+- q5 fixed: `invites_emergence_supplied` rides the slice from orion-thought to the governor and is stamped into `run_artifact`; the governor log line gains `supplied=`. The eval counts `flag_not_supplied` per group.
+- q6 fixed: issue #4678 now uses `docker logs <container> 2>&1 | grep` with real container names, and says `chat_stance_brief_quality_guard` fires once per turn on the chat_general stance step only, which the unified Hub path does not run.
+- q7a fixed: every `::boolean` cast in the eval SQL is guarded by `jsonb_typeof(...) = 'boolean'`; a test pins the count.
 
 ## Restart required
 

@@ -19,11 +19,23 @@ Classes:
 - before deploy: self_report (Epic 1's run_artifact.self_report_tool_scope) and
   other. Before deploy no turn has a flag.
 
-Verdict per source (r2 q1/q2): flagged turns are compared with the SAME source's
-own before-deploy share, never with a constant. Numbers are always printed; only
-the verdict waits for MIN_FLAGGED flagged replies. Empty flagged replies are
-their own failure signal (r2 q2). The judge's stored verdict
-(run_artifact.reflection.alignment_verdict) is counted per group (r2 q5).
+What it measures (r3 q4): the share of replies that OPEN on a record anchor,
+and anchors per 100 words. Nothing else. It cannot see whether the want itself
+was spoken: no durable artifact holds a spoken want (issue #4693). Median reply
+length is printed per window, so a shorter reply is not read as a cleaner one.
+
+Verdict per source (r2 q1/q2, r3 q3): flagged turns are compared with the SAME
+source's own before-deploy share with a one-sided two-proportion z-test. "moved"
+needs p < ALPHA and a drop of at least MIN_SHIFT; a significant rise is
+"not_moved"; anything else is "inconclusive". Numbers are always printed. No
+flagged reply at all is "no_evidence"; fewer than MIN_FLAGGED is
+"too_few_flagged_turns". Empty flagged replies are their own failure signal.
+
+Turns whose judge crashed (run_artifact.reflection.reflection_source =
+degraded_llm_failure_fallback, notes "reflect_llm_failed") are dropped from both
+windows and counted (r3 q1). The live negative case for instrument honesty is
+NOT proven here (r3 q2): no structured field says why the judge ruled a turn
+misaligned, so the readout says "unproven" instead of matching note prose.
 
 Reads as orion_readonly (Orion's own read role, r1 q2), DSN from
 $ORION_CURIOSITY_PG_DSN or $ORION_READONLY_PG_DSN or --dsn, from
@@ -34,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import statistics
 from datetime import datetime, timedelta, timezone
@@ -45,15 +58,20 @@ _ANCHOR_RES = (
     re.compile(r"\[[a-z_]+:[^\]\s]+\]"),
 )
 _SENTENCE_END = re.compile(r"(?<=[.!?:])\s+")
-# The judge contract's own line format for a claim with no evidence
-# (harness_finalize_reflect.j2: 'unsupported claim: <what the draft said>; ...').
-_UNSUPPORTED_NOTE = "unsupported claim"
+# orion.schemas.harness_finalize.REFLECTION_SOURCE_JUDGE_FAILED (kept literal:
+# this eval reads stored rows and must not import the harness).
+JUDGE_FAILED_SOURCE = "degraded_llm_failure_fallback"
 
 DSN_ENV = "ORION_CURIOSITY_PG_DSN"
 DSN_ENV_FALLBACK = "ORION_READONLY_PG_DSN"
 
 # Verdict waits for this many non-empty flagged replies in a source.
 MIN_FLAGGED = 20
+# r3 q3: "moved" needs a one-sided p below ALPHA AND an absolute drop of at
+# least MIN_SHIFT in first_sentence_share. Live before-share runs near 0.2-0.3,
+# so 0.10 is a third to a half of it: a change a reader would notice.
+ALPHA = 0.05
+MIN_SHIFT = 0.10
 # Expected share of after-deploy turns that carry a stance and get the flag
 # (r2 q2). Live 7 days before Epic 3: 119 of 4249 stance rows were
 # identity_dialogue (2.8%). Want/form turns are a part of those plus a few
@@ -73,12 +91,16 @@ select json_build_object(
   'source', case when s.session_id is null then 'unknown'
                  when s.session_id ~ '^[0-9a-f-]{36}$' then 'hub'
                  else regexp_replace(split_part(s.session_id, ':', 1), '-[0-9a-f]{8,}$', '') end,
-  'invites_emergence', (h.run_artifact->>'invites_emergence')::boolean,
+  'invites_emergence', case when jsonb_typeof(h.run_artifact->'invites_emergence') = 'boolean'
+                            then (h.run_artifact->>'invites_emergence')::boolean end,
+  'invites_emergence_supplied', case when jsonb_typeof(h.run_artifact->'invites_emergence_supplied') = 'boolean'
+                            then (h.run_artifact->>'invites_emergence_supplied')::boolean end,
   'motor_discipline', h.run_artifact->>'motor_discipline',
-  'self_report_tool_scope', (h.run_artifact->>'self_report_tool_scope')::boolean,
+  'self_report_tool_scope', case when jsonb_typeof(h.run_artifact->'self_report_tool_scope') = 'boolean'
+                            then (h.run_artifact->>'self_report_tool_scope')::boolean end,
+  'reflection_source', h.run_artifact->'reflection'->>'reflection_source',
   'tool_rows', jsonb_array_length(coalesce(h.run_artifact->'source_fetches', '[]'::jsonb)),
   'verdict', h.run_artifact->'reflection'->>'alignment_verdict',
-  'notes', coalesce(h.run_artifact->'reflection'->>'alignment_notes', ''),
   'text', coalesce(h.run_artifact->>'final_text', '')
 )
 from harness_turn_trace h
@@ -114,6 +136,20 @@ def _when(value: Any) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def judge_failed(row: dict[str, Any]) -> bool:
+    return row.get("reflection_source") == JUDGE_FAILED_SOURCE
+
+
+def drop_judge_failed(rows: list[dict[str, Any]], deploy_at: datetime) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """r3 q1: rows whose judge crashed say nothing about the judge; drop and count them."""
+    kept = [r for r in rows if not judge_failed(r)]
+    dropped = {"before": 0, "after": 0}
+    for r in rows:
+        if judge_failed(r):
+            dropped["before" if _when(r["created_at"]) < deploy_at else "after"] += 1
+    return kept, dropped
+
+
 def classify(rows: list[dict[str, Any]], deploy_at: datetime) -> list[tuple[str, str, str, dict[str, Any]]]:
     """(source, phase, class, row) per row. See the module docstring for classes."""
     after_rows = [r for r in rows if _when(r["created_at"]) >= deploy_at]
@@ -141,6 +177,7 @@ def classify(rows: list[dict[str, Any]], deploy_at: datetime) -> list[tuple[str,
 def _group_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
     stats = [s for s in (reply_stats(str(r.get("text") or "")) for r in rows) if s is not None]
     dens = [s["anchors_per_100_words"] for s in stats]
+    words = [s["words"] for s in stats]
     verdicts: dict[str, int] = {}
     for r in rows:
         key = str(r.get("verdict") or "none")
@@ -153,16 +190,12 @@ def _group_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "first_sentence_anchored": opened,
         "first_sentence_share": round(opened / len(stats), 3) if stats else None,
         "anchors_per_100_words_median": round(statistics.median(dens), 2) if dens else None,
+        "words_median": statistics.median(words) if words else None,
         "turns_with_tool_rows": sum(1 for r in rows if int(r.get("tool_rows") or 0) > 0),
+        # Structured only (r3 q2): the stored verdict per group. Why the judge
+        # ruled misaligned is not a structured field, so it is not counted.
         "judge_verdicts": verdicts,
-        # r2 q5: the live negative case. A turn that ran no tool and that the
-        # judge ruled misaligned with an "unsupported claim" note.
-        "no_tool_misaligned_unsupported": sum(
-            1 for r in rows
-            if int(r.get("tool_rows") or 0) == 0
-            and r.get("verdict") == "misaligned"
-            and _UNSUPPORTED_NOTE in str(r.get("notes") or "").lower()
-        ),
+        "flag_not_supplied": sum(1 for r in rows if r.get("invites_emergence_supplied") is False),
     }
 
 
@@ -177,17 +210,49 @@ def _share(opened: int, n: int) -> float | None:
     return round(opened / n, 3) if n else None
 
 
+def drop_test(before_hits: int, before_n: int, after_hits: int, after_n: int) -> dict[str, Any]:
+    """One-sided two-proportion z-test that the after share is LOWER than before.
+
+    Returns the difference (after - before), z and the one-sided p for a drop,
+    and p_rise for the opposite direction. None values when either side is empty
+    or the pooled share is 0 or 1 (no variance: nothing to test)."""
+    if not before_n or not after_n:
+        return {"diff": None, "z": None, "p_drop": None, "p_rise": None}
+    p1, p2 = before_hits / before_n, after_hits / after_n
+    pooled = (before_hits + after_hits) / (before_n + after_n)
+    se = math.sqrt(pooled * (1 - pooled) * (1 / before_n + 1 / after_n))
+    if se == 0:
+        return {"diff": round(p2 - p1, 3), "z": None, "p_drop": None, "p_rise": None}
+    z = (p2 - p1) / se
+    p_drop = 0.5 * math.erfc(-z / math.sqrt(2))  # P(Z <= z)
+    return {"diff": round(p2 - p1, 3), "z": round(z, 3), "p_drop": round(p_drop, 4), "p_rise": round(1 - p_drop, 4)}
+
+
+def shift_verdict(test: dict[str, Any], *, alpha: float = ALPHA, min_shift: float = MIN_SHIFT) -> str:
+    """moved / not_moved / inconclusive from one drop_test result."""
+    if test["p_drop"] is None:
+        return "inconclusive"
+    if test["p_drop"] < alpha and -test["diff"] >= min_shift:
+        return "moved"
+    if test["p_rise"] < alpha:
+        return "not_moved"
+    return "inconclusive"
+
+
 def _pool(summary: dict[str, dict[str, Any]], source: str, phase: str, classes: set[str] | None) -> dict[str, int]:
     picked = [
         v for k, v in summary.items()
         if k.split("|")[0] == source and k.split("|")[1] == phase
         and (classes is None or k.split("|")[2] in classes)
     ]
+    words = [v["words_median"] for v in picked if v["words_median"] is not None]
     return {
         "n": sum(v["n"] for v in picked),
         "empty": sum(v["empty"] for v in picked),
         "nonempty": sum(v["nonempty"] for v in picked),
         "opened": sum(v["first_sentence_anchored"] for v in picked),
+        # median of group medians: a length check, not an exact pooled median
+        "words_median": statistics.median(words) if words else None,
     }
 
 
@@ -214,17 +279,31 @@ def success_readout(summary: dict[str, dict[str, Any]], *, min_flagged: int = MI
             "after_self_report_first_sentence_share": _share(report["opened"], report["nonempty"]),
             "after_self_report_n": report["n"],
         }
-        if flagged["nonempty"] < min_flagged or row["before_first_sentence_share"] is None:
-            row["verdict"] = "too_few_flagged_turns" if flagged["nonempty"] < min_flagged else "no_baseline"
+        row["before_words_median"] = before["words_median"]
+        row["flagged_words_median"] = flagged["words_median"]
+        vs_before = drop_test(before["opened"], before["nonempty"], flagged["opened"], flagged["nonempty"])
+        vs_report = drop_test(report["opened"], report["nonempty"], flagged["opened"], flagged["nonempty"])
+        # Empty replies: a significant RISE vs before is a failure (drop_test
+        # with sides swapped: p_drop here is "before lower than flagged").
+        empty_rise = drop_test(flagged["empty"], flagged["n"], before["empty"], before["n"])
+        row["vs_before"] = vs_before
+        row["vs_after_self_report"] = vs_report
+        row["empty_replies_up"] = empty_rise["p_drop"] is not None and empty_rise["p_drop"] < ALPHA
+        if flagged["n"] == 0:
+            row["verdict"] = "no_evidence"
+        elif flagged["nonempty"] < min_flagged:
+            row["verdict"] = "too_few_flagged_turns"
+        elif before["nonempty"] == 0:
+            row["verdict"] = "no_baseline"
+        elif row["empty_replies_up"]:
+            row["verdict"] = "not_moved"
         else:
-            share = row["flagged_first_sentence_share"]
-            below_before = share < row["before_first_sentence_share"]
-            below_report = row["after_self_report_first_sentence_share"] is None or (
-                share < row["after_self_report_first_sentence_share"]
-            )
-            empty_up = (row["flagged_empty_share"] or 0) > (row["before_empty_share"] or 0)
-            row["empty_replies_up"] = empty_up
-            row["verdict"] = "moved" if below_before and below_report and not empty_up else "not_moved"
+            verdict = shift_verdict(vs_before)
+            # The self-report comparison can veto "moved" only when it has
+            # enough turns to test; a significant rise against it is a fail.
+            if verdict == "moved" and report["nonempty"] >= min_flagged and shift_verdict(vs_report) != "moved":
+                verdict = "inconclusive" if shift_verdict(vs_report) == "inconclusive" else "not_moved"
+            row["verdict"] = verdict
         per_source[source] = row
 
     after_keyed = sum(
@@ -242,6 +321,11 @@ def success_readout(summary: dict[str, dict[str, Any]], *, min_flagged: int = MI
     else:
         rate_check = "within_expected"
     return {
+        "measures": "first-sentence anchor share and anchors per 100 words only; "
+                    "whether the want was spoken has no durable artifact (issue #4693)",
+        "negative_case": "unproven: no structured field records why the judge ruled a turn misaligned",
+        "alpha": ALPHA,
+        "min_shift": MIN_SHIFT,
         "per_source": per_source,
         "flag_rate": rate,
         "expected_flag_rate": list(EXPECTED_FLAG_RATE),
@@ -282,8 +366,11 @@ def main() -> None:
     deploy_at = _when(args.deploy_at)
     since_deploy = max(datetime.now(timezone.utc) - deploy_at, timedelta(days=1))
     window = timedelta(days=args.before_days) if args.before_days else since_deploy
-    summary = summarize(classify(fetch_rows(deploy_at - window, dsn), deploy_at))
-    print(json.dumps({"groups": summary, "readout": success_readout(summary)}, indent=2, sort_keys=True))
+    rows, dropped = drop_judge_failed(fetch_rows(deploy_at - window, dsn), deploy_at)
+    summary = summarize(classify(rows, deploy_at))
+    readout = success_readout(summary)
+    readout["judge_failed_dropped"] = dropped
+    print(json.dumps({"groups": summary, "readout": readout}, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":

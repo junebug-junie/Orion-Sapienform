@@ -74,6 +74,30 @@ def test_slice_flag_defaults_false_and_coerces_from_stance_json() -> None:
     assert normalize_stance_react_raw(raw_missing)["stance_harness_slice"]["invites_emergence"] is False
 
 
+def test_supplied_bit_rides_the_slice_into_the_run_artifact() -> None:
+    """Orion r3 q5: the artifact tells "stance said false" from "stance said nothing"."""
+    from types import SimpleNamespace
+
+    from orion.harness.runner import stance_contract_artifact_fields
+
+    said_false = normalize_stance_react_raw(
+        {"imperative": "x", "stance_harness_slice": {"task_mode": "m", "invites_emergence": False}}
+    )["stance_harness_slice"]
+    said_nothing = normalize_stance_react_raw(
+        {"imperative": "x", "stance_harness_slice": {"task_mode": "m"}}
+    )["stance_harness_slice"]
+    model_lie = normalize_stance_react_raw(
+        {"imperative": "x", "stance_harness_slice": {"task_mode": "m", "invites_emergence_supplied": True}}
+    )["stance_harness_slice"]
+    assert said_false["invites_emergence_supplied"] is True
+    assert said_nothing["invites_emergence_supplied"] is False
+    assert model_lie["invites_emergence_supplied"] is False  # computed, never taken from the model
+    for sl, want in ((said_false, True), (said_nothing, False)):
+        slice_model = StanceHarnessSliceV1.model_validate(sl | {"conversation_frame": "x", "answer_strategy": "d"})
+        req = SimpleNamespace(thought_event=make_thought(stance_harness_slice=slice_model))
+        assert stance_contract_artifact_fields(req)["invites_emergence_supplied"] is want
+
+
 # --- enforce ------------------------------------------------------------------
 
 def test_enforce_tags_an_emergence_turn_at_the_front() -> None:
@@ -164,6 +188,7 @@ def test_run_artifact_marker_is_stamped_true_or_false() -> None:
         "invites_emergence": True,
         "needs_self_model_check": False,
         "motor_discipline": "emergence+relational",
+        "invites_emergence_supplied": False,
     }
     assert stance_contract_artifact_fields(plain)["invites_emergence"] is False
     assert stance_contract_artifact_fields(SimpleNamespace(thought_event=None)) == {}
@@ -328,3 +353,42 @@ def test_chain_from_stance_json_to_motor_prefix_and_judge() -> None:
     )
     assert ctx["emergence_permitted"] is True
     assert ctx["thought_event"]["stance_harness_slice"]["invites_emergence"] is True
+
+
+# --- Orion r3 q7b: a want turn is never deferred for empty evidence refs ------
+
+
+def test_flagged_want_with_no_evidence_refs_still_proceeds_to_the_motor() -> None:
+    """The real hub pipeline: align fills the turn's own anchor before the
+    missing-evidence defer can fire, so a want turn reaches the motor. The
+    flag does not widen what counts as evidence: a made-up ref is still dropped."""
+    from datetime import datetime, timezone
+
+    from orion.schemas.attention_frame import AttentionBroadcastProjectionV1, AttentionFrameV1
+    from orion.schemas.thought import HubAssociationBundleV1, StanceReactRequestV1, ThoughtEventV1
+    from orion.thought.coalition import hub_turn_coalition_id
+    from orion.thought.stance_react import apply_stance_react_pipeline
+
+    request = StanceReactRequestV1(
+        correlation_id="c-1", session_id="s-1", user_message="(fixture)",
+        association=HubAssociationBundleV1(
+            correlation_id="c-1", read_source="felt_state_reader", broadcast_stale=True,
+            broadcast=AttentionBroadcastProjectionV1(frame=AttentionFrameV1(), attended_node_ids=["node-a"]),
+        ),
+        repair_bundle=None, stance_inputs={"user_message": "(fixture)"},
+    )
+    for refs in ([], ["made-up-node"]):
+        thought = ThoughtEventV1.model_validate(dict(
+            event_id="t-1", correlation_id="c-1", session_id="s-1",
+            created_at=datetime(2026, 12, 8, tzinfo=timezone.utc),
+            imperative="Say the want in your own voice.", tone="present",
+            strain_refs=[], evidence_refs=refs,
+            stance_harness_slice=StanceHarnessSliceV1(
+                task_mode="identity_dialogue", conversation_frame="identity_emergence",
+                interaction_regime="relational", answer_strategy="share", invites_emergence=True,
+            ),
+        ))
+        out = apply_stance_react_pipeline(thought, request)
+        assert out.disposition == "proceed", out.disposition_reasons
+        assert out.evidence_refs == [hub_turn_coalition_id("c-1")]
+        assert EMERGENCE_PRIORITY in out.stance_harness_slice.response_priorities

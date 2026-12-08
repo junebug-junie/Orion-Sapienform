@@ -4,9 +4,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from orion.thought.evals.warrant_vs_emergence_eval import (
+    _SQL,
+    JUDGE_FAILED_SOURCE,
     MIN_FLAGGED,
     anchor_count,
     classify,
+    drop_judge_failed,
+    drop_test,
     reply_stats,
     success_readout,
     summarize,
@@ -19,10 +23,12 @@ AFTER = "2026-12-10T12:00:00+00:00"
 
 
 def _row(when: str, *, source: str = "hub", flag=None, discipline=None, scope=None,
-         text: str = "I'd want wheels.", verdict: str | None = "aligned", tools: int = 0, notes: str = "") -> dict:
+         text: str = "I'd want wheels.", verdict: str | None = "aligned", tools: int = 0,
+         reflection_source: str = "substrate_informed_pass", supplied=None) -> dict:
     return {
         "created_at": when, "source": source, "invites_emergence": flag, "motor_discipline": discipline,
-        "self_report_tool_scope": scope, "tool_rows": tools, "verdict": verdict, "notes": notes, "text": text,
+        "self_report_tool_scope": scope, "tool_rows": tools, "verdict": verdict, "text": text,
+        "reflection_source": reflection_source, "invites_emergence_supplied": supplied,
     }
 
 
@@ -63,12 +69,38 @@ def test_empty_replies_are_counted_not_skipped() -> None:
     assert group["first_sentence_share"] is None
 
 
-def test_judge_negative_case_is_counted() -> None:
-    row = _row(AFTER, flag=True, discipline="emergence+relational", verdict="misaligned",
-               notes="unsupported claim: checked the cabinet temp; notes say: nothing", tools=0)
-    group = summarize(classify([row], DEPLOY))["hub|after|flagged"]
-    assert group["no_tool_misaligned_unsupported"] == 1
-    assert group["judge_verdicts"] == {"misaligned": 1}
+def test_negative_case_is_reported_unproven_not_matched_from_note_prose() -> None:
+    """Orion r3 q2: no structured field says why the judge failed a turn, so the
+    readout does not claim the negative case; it counts stored verdicts only."""
+    row = _row(AFTER, flag=True, discipline="emergence+relational", verdict="misaligned", tools=0)
+    out = summarize(classify([row], DEPLOY))
+    assert out["hub|after|flagged"]["judge_verdicts"] == {"misaligned": 1}
+    assert "no_tool_misaligned_unsupported" not in out["hub|after|flagged"]
+    assert success_readout(out)["negative_case"].startswith("unproven")
+
+
+def test_judge_crash_rows_are_dropped_from_both_windows_and_counted() -> None:
+    """Orion r3 q1: a crashed judge (reflect_llm_failed) says nothing either way."""
+    rows = [
+        _row(BEFORE, reflection_source=JUDGE_FAILED_SOURCE, verdict="misaligned"),
+        _row(BEFORE),
+        _row(AFTER, flag=True, discipline="emergence+relational", reflection_source=JUDGE_FAILED_SOURCE),
+        _row(AFTER, flag=True, discipline="emergence+relational"),
+    ]
+    kept, dropped = drop_judge_failed(rows, DEPLOY)
+    assert dropped == {"before": 1, "after": 1}
+    assert len(kept) == 2 and all(r["reflection_source"] != JUDGE_FAILED_SOURCE for r in kept)
+
+
+def test_every_boolean_cast_in_the_sql_is_type_guarded() -> None:
+    """Orion r3 q7a: a non-boolean JSON value must read as null, not crash the query."""
+    assert _SQL.count("::boolean") == _SQL.count("jsonb_typeof(") == 3
+
+
+def test_flag_not_supplied_is_counted() -> None:
+    rows = [_row(AFTER, flag=False, discipline="relational", supplied=False),
+            _row(AFTER, flag=False, discipline="relational", supplied=True)]
+    assert summarize(classify(rows, DEPLOY))["hub|after|unflagged"]["flag_not_supplied"] == 1
 
 
 def _readout(before: list[str], flagged: list[str], *, source: str = "hub", flagged_empty: int = 0) -> dict:
@@ -76,6 +108,13 @@ def _readout(before: list[str], flagged: list[str], *, source: str = "hub", flag
     rows += [_row(AFTER, source=source, flag=True, discipline="emergence+relational", text=t) for t in flagged]
     rows += [_row(AFTER, source=source, flag=True, discipline="emergence+relational", text="")] * flagged_empty
     return success_readout(summarize(classify(rows, DEPLOY)))
+
+
+def test_no_flagged_turn_is_no_evidence_not_too_few() -> None:
+    """Orion r3 q2: zero flagged turns reads differently from a few."""
+    out = _readout(["Plain."] * 5, [])["per_source"]["hub"]
+    assert out["verdict"] == "no_evidence"
+    assert _readout(["Plain."] * 5, ["Plain."])["per_source"]["hub"]["verdict"] == "too_few_flagged_turns"
 
 
 def test_numbers_are_printed_even_with_too_few_flagged_turns() -> None:
@@ -91,10 +130,34 @@ def test_verdict_uses_the_same_source_baseline_not_a_constant() -> None:
     hub share of 10% is below the old 8/48 constant but ABOVE hub's own baseline."""
     before = ["Ran 3 checks."] * 1 + ["Plain."] * 36
     flagged = ["Ran 3 checks."] * 2 + ["Plain."] * (MIN_FLAGGED - 2)
-    assert _readout(before, flagged)["per_source"]["hub"]["verdict"] == "not_moved"
+    out = _readout(before, flagged)["per_source"]["hub"]
+    # Higher than its own baseline, but 2 of 20 is not a significant rise.
+    assert out["verdict"] == "inconclusive" and out["vs_before"]["diff"] > 0
     noisy_before = ["Ran 3 checks."] * 10 + ["Plain."] * 10
     clean_flagged = ["Plain."] * MIN_FLAGGED
     assert _readout(noisy_before, clean_flagged)["per_source"]["hub"]["verdict"] == "moved"
+    worse = ["Ran 3 checks."] * 12 + ["Plain."] * (MIN_FLAGGED - 12)
+    assert _readout(["Ran 3 checks."] * 2 + ["Plain."] * 38, worse)["per_source"]["hub"]["verdict"] == "not_moved"
+
+
+def test_drop_test_needs_significance_and_a_minimum_shift() -> None:
+    """Orion r3 q3: a tiny but significant drop is still inconclusive."""
+    from orion.thought.evals.warrant_vs_emergence_eval import shift_verdict
+
+    big_n_small_drop = drop_test(300, 1000, 220, 1000)
+    assert big_n_small_drop["p_drop"] < 0.05 and -big_n_small_drop["diff"] < 0.10
+    assert shift_verdict(big_n_small_drop) == "inconclusive"
+    assert shift_verdict(drop_test(10, 20, 0, 20)) == "moved"
+    assert shift_verdict(drop_test(2, 20, 1, 20)) == "inconclusive"
+    assert drop_test(0, 0, 1, 2)["p_drop"] is None
+
+
+def test_readout_says_what_it_measures_and_reports_length() -> None:
+    """Orion r3 q4: anchor share only; reply length printed per window."""
+    out = _readout(["One two three four."] * 3, ["One two."] * 3)
+    assert "#4693" in out["measures"]
+    hub = out["per_source"]["hub"]
+    assert hub["before_words_median"] == 4 and hub["flagged_words_median"] == 2
 
 
 def test_more_empty_flagged_replies_fail_the_verdict() -> None:

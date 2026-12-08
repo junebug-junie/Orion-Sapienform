@@ -594,3 +594,6 @@ class HarnessRunV1(BaseModel):
     invites_emergence: bool | None = None
     # Which motor instruction was composed (operator_brief.MOTOR_DISCIPLINES).
     motor_discipline: str | None = None
+    # Orion r3 on PR #4680, q5: True when the stance JSON carried the flag key,
+    # False when invites_emergence above is only the default.
+    invites_emergence_supplied: bool | None = None

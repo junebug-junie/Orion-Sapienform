@@ -289,6 +289,9 @@ def stance_contract_artifact_fields(request: Any) -> dict[str, Any]:
         "invites_emergence": invites_emergence_stance(thought),
         "needs_self_model_check": is_self_report_stance(thought),
         "motor_discipline": motor_discipline_name(thought),
+        "invites_emergence_supplied": bool(
+            getattr(getattr(thought, "stance_harness_slice", None), "invites_emergence_supplied", False)
+        ),
     }
 
 

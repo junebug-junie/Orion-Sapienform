@@ -44,6 +44,11 @@ class StanceHarnessSliceV1(BaseModel):
     # change: a claimed reading or check still needs a tool result this turn.
     # Design: docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md
     invites_emergence: bool = False
+    # Set by normalize_stance_react_raw, never by the model: True when the stance
+    # JSON carried the invites_emergence key, False when the flag above is only
+    # the default. Lets a reader tell "the stance said no" from "the stance said
+    # nothing" (Orion r3 on PR #4680, q5). Stamped into run_artifact.
+    invites_emergence_supplied: bool = False
 
 
 def coerce_needs_self_model_check(value: object) -> bool:

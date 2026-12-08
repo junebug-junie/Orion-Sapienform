@@ -871,10 +871,13 @@ async def _reply_and_artifact(
         if contract:
             run.invites_emergence = bool(contract["invites_emergence"])
             run.motor_discipline = str(contract["motor_discipline"])
+            run.invites_emergence_supplied = bool(contract["invites_emergence_supplied"])
             logger.info(
-                "harness_stance_contract corr=%s invites_emergence=%s needs_self_model_check=%s motor_discipline=%s",
+                "harness_stance_contract corr=%s invites_emergence=%s supplied=%s needs_self_model_check=%s "
+                "motor_discipline=%s",
                 corr,
                 run.invites_emergence,
+                run.invites_emergence_supplied,
                 contract["needs_self_model_check"],
                 run.motor_discipline,
             )

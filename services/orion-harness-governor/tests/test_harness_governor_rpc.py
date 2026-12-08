@@ -1092,6 +1092,7 @@ async def test_run_artifact_stamps_stance_contract_and_logs_it(caplog) -> None:
             answer_strategy="SpeakTheWant",
             needs_self_model_check=True,
             invites_emergence=True,
+            invites_emergence_supplied=True,
         ),
     ).model_copy(update={"grounding_capsule": make_grounding_capsule()})
     req = HarnessRunRequestV1(
@@ -1112,8 +1113,9 @@ async def test_run_artifact_stamps_stance_contract_and_logs_it(caplog) -> None:
                  if call.args[0] == bus_listener.settings.channel_harness_run_artifact]
     assert artifacts[0].payload["invites_emergence"] is True
     assert artifacts[0].payload["motor_discipline"] == "emergence+self_report"
+    assert artifacts[0].payload["invites_emergence_supplied"] is True
     assert any(
-        "harness_stance_contract corr=c-emerge invites_emergence=True" in rec.getMessage()
+        "harness_stance_contract corr=c-emerge invites_emergence=True supplied=True" in rec.getMessage()
         for rec in caplog.records
     )
 

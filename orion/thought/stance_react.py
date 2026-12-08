@@ -196,6 +196,7 @@ def normalize_stance_react_raw(raw: dict[str, Any]) -> dict[str, Any]:
     sl["interaction_regime"] = _coerce_optional_str(sl.get("interaction_regime"))
     sl["companion_closing_move"] = _coerce_optional_str(sl.get("companion_closing_move"))
     sl["needs_self_model_check"] = coerce_needs_self_model_check(sl.get("needs_self_model_check"))
+    sl["invites_emergence_supplied"] = "invites_emergence" in slice_raw
     sl["invites_emergence"] = coerce_stance_flag(sl.get("invites_emergence"))
     sl["response_priorities"] = _coerce_str_list(sl.get("response_priorities"))
     sl["response_hazards"] = _coerce_str_list(sl.get("response_hazards"))

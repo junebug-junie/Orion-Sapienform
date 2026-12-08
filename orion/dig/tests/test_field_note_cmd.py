@@ -239,6 +239,8 @@ def test_field_note_packet_says_when_there_was_no_earlier_review(gh, capsys):
     assert code == 0, err
     assert "Your earlier review of this change" in out
     assert "no earlier review brief for #7" in out
+    assert f"ledger missing: {dig.review_briefs_path()}" in out
+    assert "not a review that said nothing" in out
 
 
 def test_field_note_packet_shows_the_earlier_review_and_the_write_receipt_stays(gh, capsys):
@@ -281,7 +283,8 @@ def test_field_note_packet_shows_the_earlier_review_and_the_write_receipt_stays(
     code, out, err = run(capsys, "field-note", "7")
     assert code == 0, err
     assert "Your earlier review of this change" in out
-    assert first.brief_id in out and "I doubted the executor would see this." in out
+    assert first.brief_id in out and "round 1" in out and "I doubted the executor would see this." in out
+    assert f"ledger: {dig.review_briefs_path()}" in out
     assert "unverifiable" in out and "confirm the executor log after deploy" in out
     assert code_record.brief_id in out and "code record" in out
     assert other.brief_id not in out

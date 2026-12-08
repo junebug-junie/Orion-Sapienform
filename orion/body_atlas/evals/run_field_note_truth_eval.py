@@ -298,9 +298,13 @@ def prior_brief_visible() -> list[str]:
         fails.append("prior brief: printout dropped the id, the flag, or the live check")
     if "A later line for the same turn." in lines or other.brief_id in lines:
         fails.append("prior brief: a non-live line or another PR's brief is visible")
-    impact_line = next((ln for ln in lines.splitlines() if ln.startswith(f"{first.brief_id}  impact:")), "")
-    if shown and len(shown) > len(impact_line) and "I doubted the hub would see this change." not in impact_line:
+    impact_line = next((ln for ln in lines.splitlines() if ln.startswith(first.brief_id) and "impact:" in ln), "")
+    if "round 1" not in impact_line:
+        fails.append("prior brief: the printout does not name the round")
+    if "I doubted the hub would see this change." not in impact_line:
         fails.append("prior brief: the shortened printout dropped the doubt")
+    if "I marked it unverified" not in impact_line:
+        fails.append("prior brief: the shortened printout dropped the closing caveat")
     if shown and shown in impact_line and len(shown) > 180:
         fails.append("prior brief: the printout should shorten a long impact; the section keeps the full text")
     empty = rb.earlier_review_section([], 7)

@@ -321,3 +321,37 @@ def test_reviews_began_at_is_the_patch1_cutoff():
 
 def test_no_supersedes_field():
     assert "supersedes" not in rb.BodyChangeReviewBriefV1.model_fields
+
+
+def test_the_packet_section_summarises_silence_and_keeps_a_long_impact_end():
+    quiet = _brief(turn_id="quiet", fence=None, no_questions=False, written_at="2026-12-06T01:00:00+00:00")
+    caveat = "the caveat sits at the end of the impact"
+    long_impact = (
+        "[pr_diff services/orion-hub/app/loop.py] I doubted the hub would see this. "
+        + ("word " * 40)
+        + f"[review_answer] {caveat}."
+    )
+    loud = _brief(
+        turn_id="loud", fence=_fence(impact=long_impact, unverifiable=True,
+                                     live_checks=["check one", "x" * 200, "check three", "check four"]),
+        written_at="2026-12-06T02:00:00+00:00",
+    )
+    extra = [
+        _brief(turn_id=f"more-{i}", fence=_fence(unverifiable=True), written_at=f"2026-12-06T0{i+3}:00:00+00:00")
+        for i in range(3)
+    ]
+    section = rb.earlier_review_section([loud, quiet, *extra], 12)
+    section["ledger_path"] = "/mnt/orion-fcc/self/pr_review_briefs.jsonl"
+    section["ledger_exists"] = True
+    text = "\n".join(rb.earlier_review_lines(section))
+    assert "ledger: /mnt/orion-fcc/self/pr_review_briefs.jsonl" in text
+    assert f"1 earlier brief, no impact recorded: {quiet.brief_id}" in text
+    assert "round 1" in text and caveat in text and "I doubted the hub would see this." in text
+    assert "x" * 200 not in text
+    assert "(+1 more)" in text
+    assert "1 more brief in the file" in text
+    missing = rb.earlier_review_section([], 12)
+    missing["ledger_path"] = "/mnt/orion-fcc/self/pr_review_briefs.jsonl"
+    missing["ledger_exists"] = False
+    missing_text = "\n".join(rb.earlier_review_lines(missing))
+    assert "ledger missing:" in missing_text and "not a review that said nothing" in missing_text

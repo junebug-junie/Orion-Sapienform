@@ -1237,11 +1237,14 @@ def _field_note_packet(number: int, *, with_docs: bool = True) -> dict:
         cuts.insert(0, f"file list: first {len(files)} of {n_changed} files (GitHub's cap); the map covers those only")
     from orion.body_atlas import review_briefs as rb
 
-    review_records, review_skipped = rb.load(review_briefs_path())
+    review_path = review_briefs_path()
+    review_records, review_skipped = rb.load(review_path)
+    earlier = rb.earlier_review_section(review_records, number)
+    earlier["ledger_path"] = str(review_path)
+    earlier["ledger_exists"] = review_path.exists()
     return {"pr": pr, "sha": sha, "files": files, "flags": flags, "atlas": atlas, "atlas_error": atlas_error,
             "body_map": bmap, "not_body": fn.not_body(files), "docs_text": docs_text, "read": read, "cuts": cuts,
-            "full_docs": full_docs, "earlier_review": rb.earlier_review_section(review_records, number),
-            "review_skipped": review_skipped}
+            "full_docs": full_docs, "earlier_review": earlier, "review_skipped": review_skipped}
 
 
 def _map_lines(bmap) -> list[str]:

@@ -98,7 +98,9 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build && scripts/saf
 - Mitigation: issue #4681 holds the check. If Orion still bounces to worktrees, the next step is presentation (default cwd), not new systems.
 - Concern: Orion's step was again on the smoke project. Its artifact is a verification note, not creative work.
 - Mitigation: the framework is proven; a real project needs Orion (or Juniper) to open one with a real why.
-- Issues closed: issue #4579. Issues opened: issue #4681. Still open, deferred: issue #4475 (backup, needs Juniper), issue #4476 (prune), issue #4477 (wall attest), issue #4441 (host-reach), issue #4524 (daily cap).
+- Concern (Orion review r1): the step's commit shows author `smoke` (repo-local identity set by hand in the 12-06 smoke). Smoke rows reach Orion's experience. Commits made outside a Prime step never become experience. Step notes are empty.
+- Mitigation: issue #4706 (smoke project + smoke rows, needs Juniper), issue #4707 (step note), issue #4708 (non-carry commits). Issue #4681 now uses a filesystem measure. Issue #4475 notes that the brief raises the backup stakes.
+- Issues closed: issue #4579. Issues opened: issue #4681, issue #4706, issue #4707, issue #4708. Still open, deferred: issue #4475 (backup, needs Juniper), issue #4476 (prune), issue #4477 (wall attest), issue #4441 (host-reach), issue #4524 (daily cap).
 
 ## PR link
 

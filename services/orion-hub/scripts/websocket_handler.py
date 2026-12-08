@@ -1262,6 +1262,34 @@ async def websocket_endpoint(websocket: WebSocket):
             reply_stamp: Dict[str, Any] = {}
             if bus and not no_write:
                 reply_stamp = await reply_stamp_for_session(session_id)
+            # Deterministic chat claim for a named PR: do not enter the unified FCC turn.
+            if client_mode in ("orion", "agent"):
+                from scripts.pr_review_claim_chat import handle_pr_review_claim_chat
+
+                claim_reply = await handle_pr_review_claim_chat(
+                    transcript, correlation_id=trace_id, requested_by=f"chat:ws:{client_mode}")
+                if claim_reply is not None:
+                    text = str(claim_reply.get("text") or "")
+                    await _safe_ws_send_json(
+                        websocket,
+                        await _with_biometrics(
+                            {
+                                "llm_response": text,
+                                "state": "idle",
+                                "chat_route": claim_reply.get("chat_route"),
+                                "pr_review_claim": {
+                                    "ok": claim_reply.get("ok"),
+                                    "outcome": claim_reply.get("outcome"),
+                                    "pr_number": claim_reply.get("pr_number"),
+                                },
+                            },
+                            cache=biometrics_cache,
+                        ),
+                    )
+                    if text:
+                        append_live_assistant_reply(history, text)
+                    trim_history_window(history, turns)
+                    continue
             if client_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
                 if not settings.ORION_HARNESS_GOVERNOR_ENABLED:
                     # Pop the user turn just appended above -- no assistant

@@ -1,0 +1,85 @@
+"""Unified-chat early intercept for ``pr_review_claim``.
+
+Orion/Agent mode normally skips workflow aliases (it goes straight to the unified turn /
+FCC path). A chat ask like "review PR #1234" must stay deterministic: resolve the workflow,
+claim the PR on the session-roundup loop, and return Hub's receipt as the chat reply.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, Optional
+
+from orion.cognition.workflows.registry import (
+    parse_pr_review_claim_number,
+    resolve_user_workflow_invocation,
+)
+
+logger = logging.getLogger("orion-hub.pr_review_claim_chat")
+
+CHAT_ROUTE_PR_REVIEW_CLAIM = "pr_review_claim"
+
+
+def match_pr_review_claim(prompt: str) -> Optional[Dict[str, Any]]:
+    """Return ``{pr_number, matched_alias}`` when the prompt is a review-claim ask, else None."""
+    match = resolve_user_workflow_invocation(prompt or "", allow_workflow_ids=["pr_review_claim"])
+    if match is None or match.workflow_id != "pr_review_claim":
+        return None
+    pr_number = getattr(match, "pr_number", None) or parse_pr_review_claim_number(prompt or "")
+    if pr_number is None:
+        return None
+    return {"pr_number": int(pr_number), "matched_alias": match.matched_alias}
+
+
+async def handle_pr_review_claim_chat(
+    prompt: str,
+    *,
+    correlation_id: str = "",
+    requested_by: str = "chat:unified",
+) -> Optional[Dict[str, Any]]:
+    """Run the claim when the prompt matches; None means "not this workflow, continue the turn"."""
+    matched = match_pr_review_claim(prompt)
+    if matched is None:
+        return None
+
+    from scripts import main as hub_main
+
+    loop = getattr(hub_main, "session_roundup_loop", None)
+    if loop is None or not hasattr(loop, "claim_pr_review"):
+        text = (
+            "I heard the review-claim ask for "
+            f"PR #{matched['pr_number']}, but Hub's session round-up loop is not running."
+        )
+        return {
+            "ok": False,
+            "type": "chat_response",
+            "text": text,
+            "chat_route": CHAT_ROUTE_PR_REVIEW_CLAIM,
+            "pr_number": matched["pr_number"],
+            "outcome": "roundup_unavailable",
+        }
+
+    result = await loop.claim_pr_review(
+        pr_number=matched["pr_number"],
+        requested_by=requested_by,
+        correlation_id=str(correlation_id or "")[:128],
+        allow_over_allot=True,
+    )
+    text = str(result.get("receipt") or result.get("error") or "Claim finished with no receipt.")
+    logger.info(
+        "pr_review_claim_chat pr=%s outcome=%s ok=%s corr=%s",
+        matched["pr_number"],
+        result.get("outcome"),
+        result.get("ok"),
+        correlation_id,
+    )
+    return {
+        "ok": bool(result.get("ok")),
+        "type": "chat_response",
+        "text": text,
+        "chat_route": CHAT_ROUTE_PR_REVIEW_CLAIM,
+        "pr_number": matched["pr_number"],
+        "matched_alias": matched["matched_alias"],
+        "claim": result,
+        "outcome": result.get("outcome"),
+    }

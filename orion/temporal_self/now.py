@@ -266,6 +266,9 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
+    # Swing A: used only when a stored finding bet carries no label of its own.
+    "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
+                              else "a finding bet"),
 }
 
 

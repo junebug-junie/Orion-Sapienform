@@ -12,6 +12,8 @@
                                           sessions until one replies on the thread)
 ``GET  /api/session-threads/{id}``        one thread with every turn
 ``GET  /api/debug/session-threads``       the loop's last tick
+``POST /api/session-threads/claim-review`` chat claim: put a named PR into Orion's review slots
+                                          (cancel newest held if full; force past the 15-min bucket)
 
 Design: docs/superpowers/specs/2026-11-15-session-threads-design.md. Loop and store:
 scripts/session_roundup_loop.py.
@@ -64,6 +66,15 @@ class DeliveredBody(BaseModel):
     turn_ids: List[str] = Field(min_length=1, max_length=200)
     # The claiming session. Empty (an older client): the turn is claimed once in total.
     session_id: str = Field(default="", max_length=200)
+
+
+class ClaimReviewBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    pr_number: int = Field(ge=1, le=10_000_000)
+    requested_by: str = Field(default="chat", min_length=1, max_length=64)
+    correlation_id: str = Field(default="", max_length=128)
+    allow_over_allot: bool = True
 
 
 def _pool(request: Request) -> Any:
@@ -127,6 +138,27 @@ async def post_message(request: Request, body: MessageBody) -> dict:
         "answer_phase": bool(result.get("answer_phase")),
         "orion_has_read": False,
     }
+
+
+@router.post("/api/session-threads/claim-review")
+async def claim_review(request: Request, body: ClaimReviewBody) -> dict:
+    """Chat-driven claim: Orion reviews PR ``pr_number`` now, within the soft 3-slot budget."""
+    _pool(request)
+    loop = _loop()
+    result = await loop.claim_pr_review(
+        pr_number=body.pr_number,
+        requested_by=body.requested_by,
+        correlation_id=body.correlation_id,
+        allow_over_allot=body.allow_over_allot,
+    )
+    status = 200 if result.get("ok") else 409
+    if result.get("outcome") in ("pr_not_found", "pr_closed"):
+        status = 404
+    if result.get("outcome") in ("no_github_reader", "github_not_ready", "roundup_disabled"):
+        status = 503
+    if status >= 400:
+        raise HTTPException(status_code=status, detail=result)
+    return result
 
 
 @router.get("/api/session-threads")

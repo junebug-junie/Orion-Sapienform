@@ -290,9 +290,9 @@ def _turn_run_rows(bet_rows: list[dict]) -> list[dict]:
     db.create_aggregate("bool_and", 1, _BoolAnd)
     db.row_factory = sqlite3.Row
     db.execute("CREATE TABLE prediction_turn_self_bet (correlation_id text, placed_at text, settled_at text, "
-               "status text, void_reason text)")
-    db.executemany("INSERT INTO prediction_turn_self_bet VALUES (:correlation_id, :placed_at, :settled_at, "
-                   ":status, :void_reason)", bet_rows)
+               "status text, void_reason text, faculty text NOT NULL DEFAULT 'turn.self.asks_question')")
+    db.executemany("INSERT INTO prediction_turn_self_bet (correlation_id, placed_at, settled_at, status, void_reason) "
+                   "VALUES (:correlation_id, :placed_at, :settled_at, :status, :void_reason)", bet_rows)
     return [dict(r) for r in db.execute(sql, {"since": "2000-01-01"})]
 
 

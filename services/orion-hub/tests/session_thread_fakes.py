@@ -51,9 +51,34 @@ class FakeStore:
         self.n = 0
         self.on_read: Callable[[], None] = lambda: None   # runs inside thread_turns (a slow read)
 
-    def install(self, monkeypatch) -> None:
-        for name in STORE_FUNCTIONS:
-            monkeypatch.setattr(srl, name, getattr(self, name))
+    def install(self, monkeypatch, *extra_modules) -> None:
+        # Full-suite tests sometimes purge and reimport ``scripts.*``. That leaves
+        # already-imported callers (e.g. ``session_thread_routes.store``) on an older
+        # module object than ``session_thread_fakes.srl``. Patching only ``srl`` then
+        # leaves route intake on the real ``intake_precheck`` (pool.fetchrow against the
+        # dummy ``object()`` pool → AttributeError). Seen on PR #4729 CI.
+        # Pass those live module objects as ``extra_modules`` (usually ``routes.store``).
+        import sys
+
+        targets: list = []
+        for mod in (srl, *extra_modules):
+            if mod is not None and mod not in targets:
+                targets.append(mod)
+        for mod in list(sys.modules.values()):
+            if mod is None:
+                continue
+            if getattr(mod, "__name__", None) == "scripts.session_roundup_loop" and mod not in targets:
+                targets.append(mod)
+            store_mod = getattr(mod, "store", None)
+            if (
+                store_mod is not None
+                and getattr(store_mod, "__name__", None) == "scripts.session_roundup_loop"
+                and store_mod not in targets
+            ):
+                targets.append(store_mod)
+        for target in targets:
+            for name in STORE_FUNCTIONS:
+                monkeypatch.setattr(target, name, getattr(self, name))
 
     def _id(self, prefix: str) -> str:
         self.n += 1

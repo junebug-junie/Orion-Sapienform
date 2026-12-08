@@ -61,7 +61,7 @@ SELF_MODEL_INTROSPECT_TOOLS = _SELF_MODEL_INTROSPECT_TOOLS
 def internal_source_fetches_enabled(environ: Optional[dict] = None) -> bool:
     """Whether dig/self_model rows are recorded into source_fetches."""
     env = environ if environ is not None else os.environ
-    return str(env.get(INTERNAL_SOURCE_FETCHES_ENV, "false")).strip().lower() in (
+    return str(env.get(INTERNAL_SOURCE_FETCHES_ENV, "true")).strip().lower() in (
         "1", "true", "yes", "on",
     )
 _FETCH_TOOLS = {

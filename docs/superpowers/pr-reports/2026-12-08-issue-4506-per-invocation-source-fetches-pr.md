@@ -158,3 +158,12 @@ Pass: `tool_uses > 0`, `keyed = n`, and `extra > 0`. Old rows fail `keyed = n` a
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4665
+
+## Orion round 2 (keep-up run, 2026-12-08)
+
+- **Live size census.** Read as `orion_readonly` over 7 days: 1,079 internal rows (897 `self_model`, 182 `dig`), every one with `content_chars > 0`. So the size problem covers the whole live internal population, not an edge case. After deploy, new internal rows carry `content_chars=0`.
+- **Reading lane.** The kind filter in `source_page_candidates` changes no reading verdict today. An internal row's `url` is a command string with no host, so `same_site` already refused it, and the document path only accepts Hub's snapshot tool. It is defence in depth.
+- **Inflation outside chat.** Chat holds only 19 of the 1,079 internal rows. Curiosity and durable runs store no motor steps, so their inflation cannot be estimated before deploy. Issue #4687's deploy+7d query counts sites per Bash call from `tool_use_id`, which needs no replay, and now splits by `workflow`.
+- **Query text changes shape.** Old psql identities carry a ` ;` where a newline sat inside quoted SQL (498 of 850 psql identities in 7 days). New identities keep the newline. No measure in this PR or issue #4687 keys on identity text; they count by `tool_use_id` and `invocation_index`. Do not compare identity text across the deploy.
+- **Switch default.** Live runs with `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED=true` from the primary checkout's `services/orion-harness-governor/.env`. The `.env_example`, compose default, settings default and the runtime reader default were all false, so a recreate without the key would have closed the Epic 1 lane. All four now default to true.
+- **Fixture provenance.** `multi_psql_809d4803` and `dig_plus_quoted_dig_d464da09` are captured live steps. `derived_mixed_fail_ok` is built from the d464da09 shape. The real multi-site case is the four-psql turn; a captured turn with several real digs on one line does not exist in replayable history yet, so issue #4687's post-deploy check is where that is proven.

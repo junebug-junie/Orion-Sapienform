@@ -704,8 +704,11 @@ def test_self_model_requires_dsn_token_on_same_psql_argv():
     assert tracker.source_fetches() == []
 
 
-def test_internal_reads_off_by_default_env_gate():
-    tracker = ReadingReceiptTracker(None)  # record_internal_reads=None → env default off
+def test_internal_reads_off_when_env_switch_false(monkeypatch):
+    from orion.harness.reading_receipts import INTERNAL_SOURCE_FETCHES_ENV
+
+    monkeypatch.setenv(INTERNAL_SOURCE_FETCHES_ENV, "false")
+    tracker = ReadingReceiptTracker(None)  # record_internal_reads=None → env switch
     tracker.observe(_bash_use("d-1", "python -P -m orion.dig know arturo"))
     tracker.observe(_tool_result("d-1", "know: arturo\n"))
     assert tracker.source_fetches() == []
@@ -841,7 +844,10 @@ def test_failed_bash_with_two_digs_yields_no_rows():
     assert tracker.source_fetches() == []
 
 
-def test_internal_reads_per_invocation_still_off_by_default():
+def test_internal_reads_per_invocation_still_off_when_switch_false(monkeypatch):
+    from orion.harness.reading_receipts import INTERNAL_SOURCE_FETCHES_ENV
+
+    monkeypatch.setenv(INTERNAL_SOURCE_FETCHES_ENV, "false")
     tracker = ReadingReceiptTracker(None)
     tracker.observe(_bash_use("off-1", "python -P -m orion.dig a; python -P -m orion.dig b"))
     tracker.observe(_tool_result("off-1", "ok\n"))
@@ -901,3 +907,12 @@ def test_self_model_and_dig_share_invocation_lexing_helpers():
 
     assert rr.shell_tokens is inv.shell_tokens
     assert rr.command_position is inv.command_position
+
+
+def test_internal_source_fetches_default_is_on_when_env_unset():
+    """PR #4665 r2: live runs with the switch on; a recreate without the key
+    must not silently close the Epic 1 self-model receipt lane."""
+    from orion.harness.reading_receipts import internal_source_fetches_enabled
+
+    assert internal_source_fetches_enabled({}) is True
+    assert internal_source_fetches_enabled({"HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED": "false"}) is False

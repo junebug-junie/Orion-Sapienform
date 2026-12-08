@@ -154,6 +154,8 @@ Not covered: any text that does not run through a harness turn or the page fold.
 
 ## Risks / concerns
 
+- Issues opened in round 1: issue #4704 (former names outside harness turns and the page fold), issue #4705 (who may mint a rename rule, needs Juniper).
+
 - Severity: medium. Concern: a page sentence that cites no rename record and says "el Coco was Arturo Sol" is refused. Mitigation: the retry note names the exact form; 3 tries a night.
 - Severity: medium. Concern: replies that name both as living dogs are counted, not fixed. Mitigation: issue #4670 tracks the count after deploy.
 - Severity: low. Concern: a past-tense mention with no marker right before it ("Arturo Sol was such a sweet boy") is rewritten to the current name. That is still true, since the records say it is the same dog.

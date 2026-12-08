@@ -47,6 +47,7 @@ def test_alarm_set_is_exactly_the_glossary_trigger_entries() -> None:
     Patch 2) whose value is "it fired" is an alarm. The id set must not drift from it."""
     assert ALARM_NODE_IDS == {
         "node:substrate.cabinet", "node:substrate.strain", "node:substrate.street",
+        "node:substrate.room_arrival",
     }
     assert ALARM_NODE_IDS == _glossary_trigger_nodes()
     assert not ALARM_NODE_IDS & RETIRED_PREDICTION_ERROR_NODE_IDS

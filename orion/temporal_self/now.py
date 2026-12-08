@@ -249,6 +249,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "vision_percept": lambda p: "saw " + ", ".join(str(x) for x in (p.get("entities") or [])[:6]),
     "metacog_observation": lambda p: f"metacog trigger {p.get('trigger_kind')}",
     "presence_transition": lambda p: f"room presence {p.get('from_state')} -> {p.get('to_state')}",
+    "room_arrival": lambda p: f"room arrival on {p.get('stream_id') or 'cam0'}",
+    "hub_browse": lambda p: (f"Hub browse ({p['path']})" if p.get("path") else "Hub browse"),
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
     "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}",

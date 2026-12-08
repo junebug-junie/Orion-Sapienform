@@ -222,6 +222,23 @@ class Settings(BaseSettings):
     street_camera_up_max_age_sec: float = Field(
         600.0, gt=0.0, alias="SUBSTRATE_STREET_CAMERA_UP_MAX_AGE_SEC"
     )
+    # Room arrival events -> node:substrate.room_arrival (issue #4537).
+    room_attention_enabled: bool = Field(True, alias="SUBSTRATE_ROOM_ATTENTION_ENABLED")
+    room_events_channel: str = Field(
+        "orion:vision:room:events", alias="SUBSTRATE_ROOM_EVENTS_CHANNEL"
+    )
+    room_attention_tick_interval_sec: float = Field(
+        30.0, gt=0.0, alias="SUBSTRATE_ROOM_ATTENTION_TICK_INTERVAL_SEC"
+    )
+    room_camera_up_max_age_sec: float = Field(
+        180.0, gt=0.0, alias="SUBSTRATE_ROOM_CAMERA_UP_MAX_AGE_SEC"
+    )
+    room_attention_stream_ids: str = Field("cam0", alias="SUBSTRATE_ROOM_ATTENTION_STREAMS")
+    room_arrival_look_enabled: bool = Field(True, alias="SUBSTRATE_ROOM_ARRIVAL_LOOK_ENABLED")
+    room_look_request_channel: str = Field(
+        "orion:vision:room:look:request", alias="SUBSTRATE_ROOM_LOOK_REQUEST_CHANNEL"
+    )
+    attention_world_hub_enabled: bool = Field(True, alias="SUBSTRATE_ATTENTION_WORLD_HUB_ENABLED")
     # Strain news -> the workspace competition (docs/superpowers/specs/2026-10-20-strain-loop-design.md
     # Part 2; orion/regulation/strain_news.py). Reads orion:regulation:latest every tick and writes
     # node:substrate.strain's prediction_error = 1.0 on a strain news event (onset / escalation /

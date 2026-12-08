@@ -134,3 +134,24 @@ class Settings(BaseSettings):
             "COUNCIL_EVIDENCE_SKIP_MAX_SEC",
         ),
     )
+
+    # Room-arrival look (issue #4537 patches 3-4).
+    look_cam0_enabled: bool = Field(True, alias="ORION_LOOK_CAM0_ENABLED")
+    look_cam0_max_per_day: int = Field(6, alias="ORION_LOOK_CAM0_MAX_PER_DAY")
+    look_cam0_cooldown_sec: float = Field(1800.0, alias="ORION_LOOK_CAM0_COOLDOWN_SEC")
+    # Default matches .env_example so a missing live key does not open six
+    # failed look acts a day (Orion PR #4627 q4). Override per host if needed.
+    # Retired: cam0 stills come from retina frames under FOVEAL_FRAMES_DIR
+    # (orion-vision-retina-office). Kept only so old .env keys do not crash settings.
+    look_still_url: str = Field("", alias="ORION_LOOK_CAM0_STILL_URL")
+    look_still_timeout_sec: float = Field(12.0, alias="ORION_LOOK_CAM0_STILL_TIMEOUT_SEC")
+    look_host_request_channel: str = Field(
+        "orion:exec:request:VisionHostService", alias="LOOK_HOST_REQUEST_CHANNEL"
+    )
+    look_host_reply_prefix: str = Field("orion:council:look:reply", alias="LOOK_HOST_REPLY_PREFIX")
+    look_host_timeout_sec: float = Field(45.0, alias="LOOK_HOST_TIMEOUT_SEC")
+    look_enrolled_subject: str = Field("juniper", alias="ORION_LOOK_ENROLLED_SUBJECT")
+    named_scene_max_age_sec: float = Field(1800.0, alias="ORION_NAMED_SCENE_MAX_AGE_SEC")
+    room_look_request_channel: str = Field(
+        "orion:vision:room:look:request", alias="ROOM_LOOK_REQUEST_CHANNEL"
+    )

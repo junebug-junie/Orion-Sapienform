@@ -28,18 +28,31 @@ def test_measured_energy_is_counted_among_joined_acts_only():
 
 
 def test_exact_thresholds_pass_and_zero_acts_never_divides():
-    rows = ev.parse("x|4|2|2\ny|10|5|4\n")
+    rows = ev.parse("x|4|2|2\ny|20|10|10\n")
     assert ev.gate(rows, ["x", "y"]) == []
     assert ev.gate({}, ["z"], min_acts=0) == ["z: 0 closed acts in the window, fewer than 0 (cannot judge)"]
 
 
 def test_gate_uses_rates_and_a_minimum_sample():
-    rows = ev.parse("topic_foundry.run|65|0|0\nhub.retro_leisure|10|9|5\nthought.dream_hop|5|5|5\n"
-                    "thought.painting|10|6|6\nprime|2|2|2\nnoise line\n")
+    rows = ev.parse("topic_foundry.run|65|0|0\nhub.retro_leisure|10|9|8\nthought.dream_hop|5|5|5\n"
+                    "thought.painting[artifact_produced]|8|5|5\nthought.painting[output_used]|2|1|1\n"
+                    "prime|2|2|2\nnoise line\n")
     assert rows["thought.dream_hop"] == (5, 5, 5)
     bad = ev.gate(rows, ["topic_foundry.run", "hub.retro_leisure", "thought.dream_hop", "thought.painting",
                          "prime", "aitown.session"])
     assert bad == ["topic_foundry.run: 0/65 acts joined to a lease, under 0.50",
-                   "hub.retro_leisure: 5/9 joined acts with wh_by_host, under 0.80",
+                   "hub.retro_leisure: 8/9 joined acts with wh_by_host, under 0.95",
                    "prime: 2 closed acts in the window, fewer than 3 (cannot judge)",
                    "aitown.session: 0 closed acts in the window, fewer than 3 (cannot judge)"]
+
+
+def test_paintings_are_split_by_signal_and_totalled():
+    rows = ev.parse("thought.painting[artifact_produced]|8|5|5\nthought.painting[output_used]|2|1|0\n")
+    assert rows["thought.painting"] == (10, 6, 5)
+    assert "a.signal_id" in ev.family_sql("2026-12-09", ("thought.painting",))
+
+
+def test_stamp_sql_counts_leases_whose_turn_is_no_act():
+    sql = ev.stamp_sql("2026-12-09")
+    assert "not exists (select 1 from grammar_acts a where a.correlation_id = g.turn_correlation_id)" in sql
+    assert "'orion-topic-foundry'" in sql and "'orion-hub-retro'" in sql and "'orion-thought'" in sql

@@ -20,8 +20,24 @@ GATE (--require A,B), per required family, rates not bare counts (Orion's review
   failed before its first model call has no lease, so 1.0 is not expected; the measured control
   hub.retro_watch read 24/48 = 0.5 over 2026-12-01..08). This is a floor, not proof of a fix: read the
   printed rows too (a topic-foundry run that made model calls should almost always join);
-* wh / joined >= --min-wh-rate (default 0.8: an expired painting whose producer never closed keeps no
-  cost, 38 of 348 in 30 d).
+* wh / joined >= --min-wh-rate (default 0.95). Expected ~0.99: the fill runs at the producer's close,
+  and an act its producer never closed keeps no cost. Live 30 d to 2026-12-08: 1 of 336 paintings and 4
+  of 43 leisure acts had no producer close (cost_json.seconds is null); dream hops and topic-foundry
+  runs 0. What a miss below 0.95 catches: a fill that ran but measured nothing (no idle floor, no
+  chassis reading, a card missing from the pool config: basis.wh says "unmeasured: ..."), or leases
+  that land outside the fill window (opened_at - 1 h .. close + 120 s).
+
+Paintings are printed split by signal (``thought.painting[artifact_produced]`` and
+``[output_used]``) as well as in total. Live 30 d to 2026-12-08: 336 painting acts, 290
+artifact_produced (producer close, mean 1.6 min), 46 output_used (the lane began the week of
+2026-11-30; every one had its producer close, and the fill runs at that deferred close; 38 were then
+closed as expired at the 24 h horizon, which keeps the stored cost). Expected wh/joined: ~0.99 for both.
+
+STAMPS (report, not gated): for the holders that now name an act on their leases (orion-topic-foundry,
+orion-hub-retro, orion-thought), the terminal leases since --since and how many carry a turn id that is
+no act's correlation id. A wrong stamp would move watt-hours silently; gateway logs (journald) keep
+about one day on athena, so this count comes from gpu_pool_events (30 days), not from logs.
+orion-hub-retro also serves co-play and commentary; its unmatched count includes their stand-alone calls.
 Exit 1 when any required family fails. Window: hub.retro_leisure closes ~1.5 acts a day, so start
 --since at the deploy and run it 3 or more days later. gpu_pool_events keeps 30 days, so --since
 must be within the last 30 days. Run after the deploy of the fix:
@@ -41,14 +57,18 @@ READER = REPO / "scripts" / "orion_sql_read.py"
 # hub.retro_watch is the control: its planner calls already carry its act id (live 2026-12-08: measured).
 FAMILIES = ("topic_foundry.run", "hub.retro_leisure", "thought.dream_hop", "thought.painting", "prime",
             "hub.retro_watch")
+SPLIT_BY_SIGNAL = ("thought.painting",)
+STAMP_HOLDERS = ("orion-topic-foundry", "orion-hub-retro", "orion-thought")
 
 
 def family_sql(since: str, families: tuple[str, ...]) -> str:
     """One row per family: actor|acts|joined|wh. Literals only (the reader takes one SQL string)."""
     fam = ",".join("'" + f.replace("'", "''") + "'" for f in families)
     ts = since.replace("'", "''")
+    split = ",".join("'" + f + "'" for f in SPLIT_BY_SIGNAL)
     return (
-        "select a.actor, count(*) acts, "
+        f"select case when a.actor in ({split}) then a.actor || '[' || coalesce(a.signal_id, '-') || ']' "
+        "else a.actor end, count(*) acts, "
         "count(*) filter (where exists (select 1 from gpu_pool_events g "
         "  where g.turn_correlation_id = a.correlation_id "
         "    and g.event in ('released','expired','aborted') "
@@ -66,16 +86,38 @@ def family_sql(since: str, families: tuple[str, ...]) -> str:
 
 
 def parse(out: str) -> dict[str, tuple[int, int, int]]:
+    """Rows by key; a split family (``thought.painting[signal]``) also gets its total under the bare name."""
     rows: dict[str, tuple[int, int, int]] = {}
     for line in out.splitlines():
         parts = line.strip().split("|")
         if len(parts) == 4 and parts[1].isdigit():
             rows[parts[0]] = (int(parts[1]), int(parts[2]), int(parts[3]))
-    return rows
+    return _with_totals(rows)
+
+
+def _with_totals(rows: dict[str, tuple[int, int, int]]) -> dict[str, tuple[int, int, int]]:
+    totals: dict[str, list[int]] = {}
+    for key, (a, j, w) in rows.items():
+        if "[" in key:
+            t = totals.setdefault(key.split("[", 1)[0], [0, 0, 0])
+            t[0] += a; t[1] += j; t[2] += w
+    return {**rows, **{k: (v[0], v[1], v[2]) for k, v in totals.items()}}
+
+
+def stamp_sql(since: str, holders: tuple[str, ...] = STAMP_HOLDERS) -> str:
+    """holder|leases|unmatched: terminal leases since --since, and those whose turn id is no act's."""
+    hs = ",".join("'" + h.replace("'", "''") + "'" for h in holders)
+    ts = since.replace("'", "''")
+    return (
+        "select g.holder, count(distinct g.lease_id), count(distinct g.lease_id) filter (where not exists "
+        "(select 1 from grammar_acts a where a.correlation_id = g.turn_correlation_id)) "
+        f"from gpu_pool_events g where g.holder in ({hs}) and g.event in ('released','expired','aborted') "
+        f"and g.generated_at >= '{ts}'::timestamptz group by 1 order by 1"
+    )
 
 
 def gate(rows: dict[str, tuple[int, int, int]], required: list[str], *, min_acts: int = 3,
-         min_join_rate: float = 0.5, min_wh_rate: float = 0.8) -> list[str]:
+         min_join_rate: float = 0.5, min_wh_rate: float = 0.95) -> list[str]:
     """The failures, in words. Empty = pass."""
     bad = []
     for fam in required:
@@ -95,15 +137,22 @@ def main() -> int:
     ap.add_argument("--require", default="", help="comma-separated families that must pass the gate")
     ap.add_argument("--min-acts", type=int, default=3)
     ap.add_argument("--min-join-rate", type=float, default=0.5)
-    ap.add_argument("--min-wh-rate", type=float, default=0.8)
+    ap.add_argument("--min-wh-rate", type=float, default=0.95)
     args = ap.parse_args()
     out = subprocess.run([sys.executable, str(READER), family_sql(args.since, FAMILIES)],
                          capture_output=True, text=True, check=True).stdout
     rows = parse(out)
     print("family|acts|joined_to_lease|wh_measured")
     for fam in FAMILIES:
-        acts, joined, wh = rows.get(fam, (0, 0, 0))
-        print(f"{fam}|{acts}|{joined}|{wh}")
+        for key in [fam] + sorted(k for k in rows if k.startswith(fam + "[")):
+            acts, joined, wh = rows.get(key, (0, 0, 0))
+            print(f"{key}|{acts}|{joined}|{wh}")
+    stamps = subprocess.run([sys.executable, str(READER), stamp_sql(args.since)],
+                            capture_output=True, text=True, check=True).stdout
+    print("holder|leases|turn_id_matches_no_act")
+    for line in stamps.splitlines():
+        if line.count("|") == 2:
+            print(line.strip())
     bad = gate(rows, [f.strip() for f in args.require.split(",") if f.strip()], min_acts=args.min_acts,
                min_join_rate=args.min_join_rate, min_wh_rate=args.min_wh_rate)
     for line in bad:

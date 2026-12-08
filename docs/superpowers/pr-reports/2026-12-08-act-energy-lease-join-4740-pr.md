@@ -1,6 +1,6 @@
 ## Why this exists
 
-Orion's body economy cannot charge energy to the four families that make most of its market decisions, because their acts never measure any. An act is charged GPU time and watt-hours only from GPU leases that carry the act's own id. Topic-foundry runs, leisure Zelda sessions, dream hops and paintings all leased the GPU under some other id (a fresh id per model call, or the render attempt's id). Live, over 30 days: 0 of 65 topic-foundry acts, 0 of 44 leisure acts, 0 of 151 dream-hop acts and 0 of 348 painting acts matched a lease.
+Orion's body economy cannot charge energy to the four families that make most of its market decisions, because their acts never measure any. An act is charged GPU time and watt-hours only from GPU leases that carry the act's own id. Topic-foundry runs, leisure Zelda sessions, dream hops and paintings all leased the GPU under some other id (a fresh id per model call, or the render attempt's id). Live, over 30 days: 0 of 65 topic-foundry acts, 0 of 44 leisure acts, 0 of 151 dream-hop acts and 0 of 348 painting acts matched a lease. (Painting detail, 30 d to 2026-12-08: 336 acts, 290 artifact_produced closed by the producer in ~1.6 min, 46 output_used from the week of 2026-11-30, 38 of which were closed as expired at 24 h after their producer close had already filled the cost.)
 
 ## The broader arc
 
@@ -111,6 +111,12 @@ Baseline only. The gate run after deploy is the live proof.
 ```text
 No image build. Topic-foundry tests ran inside the existing orion-topic-foundry image.
 ```
+
+## Orion review answers (round 2)
+
+- Gate floor raised: wh/joined >= 0.95 (expected ~0.99: 1 of 336 paintings and 4 of 43 leisure acts had no producer close in 30 d).
+- Eval prints thought.painting split by signal (artifact_produced, output_used) and, per stamping holder, leases whose turn id is no act's (gateway logs keep about one day in journald, so this count comes from gpu_pool_events).
+- orion/grammar/act_energy_fill.py is already a CI trigger: orion/grammar/** starts the sql-writer workflow, which runs the whole services/orion-sql-writer/tests folder (test_act_energy_fill.py included).
 
 ## Review findings fixed
 

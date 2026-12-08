@@ -2,7 +2,8 @@
 
 List, search, and open. A hit is a document, not a memory. The command reads
 the directory in ``REFERENCE_LIBRARY_ROOT``. It does not call recall or the
-shared vector store.
+shared vector store. Search and open write a receipt when the shelf database
+answers. A missing database leaves the lines and the hit text in place.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from orion.reference_library.shelf import (
     open_passage,
     search,
 )
+from orion.reference_library.store import live_connect, write_receipts
 
 LINE_CHARS = 240
 
@@ -90,15 +92,59 @@ def _payload_hit(hit: Hit) -> dict:
     }
 
 
+def _receipt_plan(payload: dict) -> tuple[str, list[dict]]:
+    """Rows for this result. A list, a miss, and an unknown id record nothing."""
+    if payload.get("status") == "hits":
+        query = payload.get("query")
+        rows = [
+            {
+                "passage_id": hit.get("passage_id"),
+                "document_id": hit.get("document_id"),
+                "query": query,
+                "score": hit.get("score"),
+            }
+            for hit in payload.get("hits") or ()
+        ]
+        return "retrieved", rows
+    if payload.get("status") == "opened":
+        return "opened", [{
+            "passage_id": payload.get("passage_id"),
+            "document_id": payload.get("document_id"),
+            "query": None,
+            "score": None,
+        }]
+    return "retrieved", []
+
+
+def _with_receipts(lines: list[str], payload: dict, *, env: dict, dig_id: str, connect) -> tuple[list[str], dict]:
+    kind, rows = _receipt_plan(payload)
+    dsn = (env.get("REFERENCE_LIBRARY_DSN") or "").strip() or None
+    try:
+        payload["receipts"] = write_receipts(
+            dig_id,
+            kind,
+            rows,
+            dsn=dsn,
+            connect=connect if connect is not None else live_connect,
+        )
+    except Exception:
+        payload["receipts"] = "receipts_not_stored"
+    return lines, payload
+
+
 def run(args: list[str], *, environ: Optional[dict] = None,
         documents: Optional[tuple[Document, ...]] = None,
-        passages: Optional[tuple[Passage, ...]] = None) -> tuple[list[str], dict]:
+        passages: Optional[tuple[Passage, ...]] = None,
+        dig_id: str = "",
+        connect=None) -> tuple[list[str], dict]:
     """Return ``(lines, payload)``. ``unavailable`` is a result, not an exception."""
     env = dict(os.environ if environ is None else environ)
     ok, reason = library_gate(env)
     if not ok:
         payload = {"status": "unavailable", "reason": reason, "kind": None}
-        return [f"library: unavailable ({reason})"], payload
+        return _with_receipts(
+            [f"library: unavailable ({reason})"], payload, env=env, dig_id=dig_id, connect=connect,
+        )
     if documents is None or passages is None:
         root = Path(env["REFERENCE_LIBRARY_ROOT"])
         try:
@@ -115,14 +161,17 @@ def run(args: list[str], *, environ: Optional[dict] = None,
                 for d in documents
             ],
         }
-        return render_list(documents), payload
+        return _with_receipts(render_list(documents), payload, env=env, dig_id=dig_id, connect=connect)
     if args[0] == "open":
         if len(args) != 2 or not args[1].startswith("refpsg:"):
             raise LibraryError('usage: library open <passage_id>')
         found = open_passage(passages, documents, args[1])
         if found is None:
             payload = {"status": "no_hits", "passage_id": args[1], "kind": None}
-            return [f"library open {args[1]}: no passage with that id."], payload
+            return _with_receipts(
+                [f"library open {args[1]}: no passage with that id."],
+                payload, env=env, dig_id=dig_id, connect=connect,
+            )
         passage, document = found
         payload = {
             "status": "opened",
@@ -133,7 +182,9 @@ def run(args: list[str], *, environ: Optional[dict] = None,
             "locator": passage.locator,
             "text": passage.text,
         }
-        return render_open(passage, document), payload
+        return _with_receipts(
+            render_open(passage, document), payload, env=env, dig_id=dig_id, connect=connect,
+        )
     query = " ".join(args)
     result = search(documents, passages, query)
     payload = {
@@ -141,4 +192,6 @@ def run(args: list[str], *, environ: Optional[dict] = None,
         "query": query,
         "hits": [_payload_hit(h) for h in result.hits],
     }
-    return render_search(query, result), payload
+    return _with_receipts(
+        render_search(query, result), payload, env=env, dig_id=dig_id, connect=connect,
+    )

@@ -117,6 +117,13 @@ That closes a loop that uses only existing parts:
 
 Rev 1's cite-or-decline log (issue #4121) stays as data. It is not the grade.
 
+**Who writes `person_fact` (checked 2026-12-08, Orion's closing question):** every writer today takes its text from Juniper. The sources are:
+- Hub ask-card answers (`orion_ask.answer` and `answer_detail.why`, in `services/orion-sql-writer/app/person_record.py`)
+- her Hub People-page edits (`services/orion-hub/scripts/people_routes.py`)
+- pronouns from `people.yaml`
+
+No writer reads a chat turn, so no writer can read Orion's half of a chat row. C needs a new writer that turns her chat answer into a fact. That writer must read her turn only, never Orion's reply. A test must feed it a chat row where both halves are present and fail if any text from the reply is stored.
+
 ### D. Learning series about her and about Orion's theories
 
 These are proposed additions to `SERIES` (shared list). The partner design signed off on 2026-12-08 with one condition. Each series goes into `SERIES` only after this PR records its metric gate, with live data showing that it can read `flat` at rest. That means it is not pinned, and it has not decayed to 0. Until then, neither series is added:

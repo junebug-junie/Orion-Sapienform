@@ -2771,10 +2771,17 @@ async def run_recall_step(
                     debug["backend_counts"] = decision_dbg["backend_counts"]
                 recall_dbg = decision_dbg.get("recall_debug")
                 if isinstance(recall_dbg, dict):
-                    debug["source_gating"] = recall_dbg.get("source_gating") or {}
-                    debug["drop_counts"] = (decision_dbg.get("dropped") or {})
-                    debug["selected_summary"] = recall_dbg.get("selected_summary") or []
-                    debug["latency_breakdown_ms"] = recall_dbg.get("latency_breakdown_ms") or {}
+                    # Hoist only what recall sent. The stamp-only reply (diagnostic off) carries no
+                    # drop counts or selection summary; an empty {} here would read as "measured,
+                    # nothing dropped" (Orion r2 on PR #4741, q5).
+                    if isinstance(recall_dbg.get("source_gating"), dict):
+                        debug["source_gating"] = recall_dbg["source_gating"]
+                    if isinstance(decision_dbg.get("dropped"), dict):
+                        debug["drop_counts"] = decision_dbg["dropped"]
+                    if isinstance(recall_dbg.get("selected_summary"), list):
+                        debug["selected_summary"] = recall_dbg["selected_summary"]
+                    if isinstance(recall_dbg.get("latency_breakdown_ms"), dict):
+                        debug["latency_breakdown_ms"] = recall_dbg["latency_breakdown_ms"]
                     pe = recall_dbg.get("pressure_events")
                     if isinstance(pe, list) and pe:
                         debug["pressure_events"] = pe
@@ -2939,9 +2946,9 @@ async def run_recall_step(
             profile_source,
             override_source,
             len(recall_fragments),
-            debug.get("source_gating", {}),
-            debug.get("drop_counts", {}),
-            debug.get("latency_breakdown_ms", {}),
+            debug.get("source_gating"),
+            debug.get("drop_counts"),
+            debug.get("latency_breakdown_ms"),
             debug["items"],
         )
 

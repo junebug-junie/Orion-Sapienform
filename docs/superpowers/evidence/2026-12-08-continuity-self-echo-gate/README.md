@@ -287,3 +287,48 @@ setting, and the stamp shows what moving it would change.
 **Deploy record (filled in at deploy):** merge sha: TBD; deploy time (UTC): TBD. selected_ids
 before this time came from bundle.items before any bound existed, so the series meaning does not
 change across it; selected_ids_source starts appearing at this time.
+
+## Live gap after deploy (2026-12-08, fix/continuity-stamp-and-falkor)
+
+PR #4679 deployed at 14:37Z (recall), 14:33Z (cortex-exec), 14:36Z (governor). Two gaps:
+
+1. **No stamp on live turns.** 0 of ~103 harness_turn_trace rows after 14:37Z carried
+   continuity_authorship. recall's bus reply attached debug only when `options.diagnostic` was
+   set (worker.handle_recall), and the chat path never sets it, so cortex-exec's hoist had
+   nothing to read. Fix: the reply always carries the stamp alone; the full payload stays
+   diagnostic-only.
+2. **FalkorDB copies bypassed the bound and the leak fix.** `RECALL_FALKOR_IN_CHAT=true` live,
+   and chat.continuity.v1 did not turn it off. falkor_chat lines are not transcript sources in
+   fusion (no user-only lean) and carry no author tags (counted unknown, never capped). On
+   Juniper's turns 74e983da, beef7d21, 4cfbce70 the thread held turn 7a687d88 as
+   `ExactUserText ... OrionResponse ...` (720 Orion chars): Orion 0.95 of the thread (45-56
+   Juniper chars, 1,128 Orion chars). They are duplicates: recall_telemetry for turn 74e983da
+   selected 7a687d88 twice (sql_chat and falkor_chat, same turn id; falkor text is read back from
+   the same chat_history_log row). Fix: `enable_falkor_chat: false` in chat.continuity.v1 only.
+   The bound itself was live: chat-log outreach lines carried the bound's relabel and the
+   openings allowance (turn 7a687d88: 408 chars, outreach only).
+3. measure_continuity_self_echo.py now counts a line from any source other than sql_chat as
+   unknown (`unknown_source_lines`, `turns_with_unknown_lines`). Run after 14:37Z: 5 Hub turns,
+   3 with unknown lines (the falkor copies).
+
+### Orion r1 on PR #4741 (same day)
+
+- falkor_chat candidates now carry author tags (recency feed and entity injector); the measure
+  script treats falkor_chat as a tagged source. Lines from any other source still count as unknown.
+- Belief lane: `enable_falkor_chat` in chat.continuity.v1 does not reach belief recall, which runs on
+  its own belief profile; entity injection there is unchanged. The belief lane still renders FalkorDB
+  turns with Orion's reply. Measured 2026-12-08: Hub chat 2 digests, 233 Juniper / 503 Orion-reply
+  chars; session_roundup 28 digests, 3,168 / 1,026 (7,245 unattributed by the window cut). Whether to
+  strip it is a memory decision: issue #4743.
+- Governor: a continuity thread that arrives with no stamp logs `continuity_authorship_missing` and
+  sets `run_artifact.recall_debug.continuity_authorship_missing`.
+
+### Orion r2 on PR #4741: does turning FalkorDB off lose any turns?
+
+Checked from live data. For every chat.continuity.v1 recall in the 24 hours to 2026-12-08 19:55Z
+(459 rows of recall_telemetry), I rebuilt the set the chat-log fetch returns (the 6 newest
+chat_history_log rows in the 120 minutes before the recall, minus the active turn) and compared it
+with the chat ids recall selected. Turns that reached continuity only through FalkorDB: **0**.
+Every selected chat id was in the chat-log set; the FalkorDB lines were second copies (the same
+turn id appears twice in selected_ids). Limit: this checks selected lines, not FalkorDB candidates
+that fusion did not pick.

@@ -542,3 +542,91 @@ def test_opening_of_a_body_with_no_sentence_end_is_capped_at_the_floor():
     assert stamp["orion_openings_chars"] <= 2 * 280
     assert stamp["over_allowance"] is False
     assert stamp["orion_unprompted_chars"] <= stamp["allowance_chars"]
+
+
+
+def test_every_cut_line_ends_with_the_ellipsis_and_is_named():
+    # Orion r2 on PR #4741, q7: a cut at the opening sentence used to drop text with no mark.
+    items = [
+        ca_item("o_old", 'Orion: "OLD opening sentence here. ' + LONG_REPLY + '"', ca.ORION_UNPROMPTED, 100.0),
+        ca_item("o_new", 'Orion: "NEW opening sentence here. ' + LONG_REPLY + '"', ca.ORION_UNPROMPTED, 200.0),
+        ca_item("o_short", 'Orion: "Short and whole."', ca.ORION_UNPROMPTED, 150.0),
+    ]
+    out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=280)
+    by_id = {it.id: str(it.snippet) for it in out}
+    assert stamp["bound_fired"] is True
+    assert sorted(stamp["orion_cut_line_ids"]) == ["o_new", "o_old"]
+    for rid in stamp["orion_cut_line_ids"]:
+        assert by_id[rid].endswith(ca._ELLIPSIS), by_id[rid]
+    assert "Short and whole." in by_id["o_short"] and ca._ELLIPSIS not in by_id["o_short"]
+    assert "OLD opening sentence here." in by_id["o_old"]
+    assert stamp["over_allowance"] is False
+
+
+def _long(prefix):
+    return 'Orion: "' + prefix + " " + LONG_REPLY + '"'
+
+
+def test_cut_never_ends_mid_word_when_the_opening_sits_at_the_floor():
+    # Review on PR #4741: an opening at or just past floor_chars was cut mid-word.
+    for floor in (40, 41, 42, 60):
+        opening = ("word " * 20)[: floor - 1].rstrip() + "."
+        items = [ca_item("o1", _long(opening), ca.ORION_UNPROMPTED, 1.0),
+                 ca_item("o2", _long(opening), ca.ORION_UNPROMPTED, 2.0)]
+        out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=floor)
+        for it in out:
+            body = str(it.snippet).partition(": ")[2].strip('"')
+            assert body.endswith(ca._ELLIPSIS), body
+            kept = body[: -len(ca._ELLIPSIS)].rstrip()
+            assert kept.endswith(("word", "word.", ".")), (floor, body)
+        assert stamp["over_allowance"] is False
+
+
+def test_body_with_no_sentence_end_is_cut_at_a_word_with_the_mark():
+    body = "alpha beta gamma delta " * 60
+    items = [ca_item("o1", 'Orion: "' + body + '"', ca.ORION_UNPROMPTED, 1.0),
+             ca_item("o2", 'Orion: "' + body + '"', ca.ORION_UNPROMPTED, 2.0)]
+    out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=280)
+    for it in out:
+        text = str(it.snippet).partition(": ")[2]
+        assert text.endswith(ca._ELLIPSIS)
+        assert text[: -len(ca._ELLIPSIS)].rstrip().split()[-1] in {"alpha", "beta", "gamma", "delta"}
+    assert stamp["over_allowance"] is False
+
+
+def test_tiny_floor_is_raised_so_cut_lines_keep_words():
+    items = [ca_item("o1", _long("First sentence here."), ca.ORION_UNPROMPTED, 1.0)]
+    for floor in (0, 1, 3):
+        out, stamp = ca.apply_self_echo_bound(items, max_share=0.25, floor_chars=floor)
+        assert stamp["floor_chars"] == ca.MIN_FLOOR_CHARS
+        assert "First sentence here." in str(out[0].snippet)
+
+
+# --- Orion r3 on PR #4741, q1: one turn, one line --------------------------------------------
+
+
+def test_same_turn_from_two_chat_backends_renders_once(monkeypatch):
+    rows = [_row("t-1", "is the fan stalled again", "Checking the cabinet fan now.", 1_700_000_000.0)]
+    cands = _candidates(monkeypatch, rows)
+    # FalkorDB copy of the same chat_history_log row: same turn id, text from the same columns.
+    falkor = {**cands[0], "source": "falkor_chat", "source_ref": "falkordb", "uri": "t-1",
+              "text": cands[0]["text"] + " ", "score": 0.5, "tags": ["falkor", "chat", "chatturn", "author:user"]}
+    bundle, _ = render_continuity_bundle(candidates=cands + [falkor], profile=dict(CONTINUITY_PROFILE), query_text="")
+    stamp = bundle.stats.diagnostic["continuity_authorship"]
+    assert stamp["fusion_selected_ids"] == ["t-1"]
+    assert stamp["duplicate_turn_ids"] == 0
+    assert bundle.rendered.count("is the fan stalled again") == 1
+
+
+def test_stamp_counts_a_turn_id_selected_twice(monkeypatch):
+    from app.fusion import _bound_continuity_self_echo
+
+    rows = [_row("t-1", "is the fan stalled again", "Checking.", 1_700_000_000.0),
+            _row("t-2", "and the closet temp", "Reading it.", 1_700_000_060.0)]
+    bundle, _ = _render(monkeypatch, rows)
+    # A path that bypasses fusion's turn-id key (e.g. a new source) would leave two items with
+    # one id; the stamp must count it so acceptance fails.
+    first = bundle.items[0]
+    bundle.items = [first, first.model_copy()] + list(bundle.items[1:])
+    stamp = _bound_continuity_self_echo(bundle, dict(CONTINUITY_PROFILE))
+    assert stamp["duplicate_turn_ids"] == 1

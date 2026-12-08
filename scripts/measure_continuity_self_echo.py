@@ -12,9 +12,24 @@ never from the label in front of the text. Authorship rule:
 services/orion-recall/app/continuity_authorship.py.
 
 Usage:
-  python3 scripts/measure_continuity_self_echo.py --since 2026-12-01T03:40 [--until ...] [--json]
+  python3 scripts/measure_continuity_self_echo.py --since 2026-12-01T03:40 [--until ...] [--json] [--strict]
 
-Read-only. Every query goes through scripts/orion_sql_read.py: Orion's own read role
+Exit codes with --strict: 0 pass, 1 acceptance failed. A window where no turn had a continuity
+block is "nothing to judge": acceptance.verdict is nothing_to_judge, a NOTE goes to stderr, and the
+exit is 0, so a quiet night does not train anyone to ignore exit 1 (Orion r3 on PR #4741, q3).
+Without --strict the exit is always 0.
+
+The acceptance block also prints stamped_turns, turns_flagged_stamp_missing and the count of
+harness-governor log lines "continuity_authorship_missing" in the same window (docker logs; the
+value is "unavailable" where docker cannot be read, e.g. inside Orion's container).
+
+For acceptance after a deploy, --since must be after the deploy: older turns carry no stamp (or an
+older stamp without bound_enabled) and fail the acceptance block by design.
+
+Read-only. When ORION_READONLY_PG_DSN (root .env_example) or else ORION_CURIOSITY_PG_DSN (Orion's
+container) is set, it runs over TCP where docker exec is not allowed; it refuses any role but
+orion_readonly and any database but conjourney, and runs the same query checks inside a READ ONLY
+transaction. Otherwise every query goes through scripts/orion_sql_read.py: Orion's own read role
 (orion_readonly), one SELECT, inside a READ ONLY transaction. Keep-up runs and Orion can run it
 (or rerun the same SQL) with the same eyes. Run it after the recall / cortex-exec /
 harness-governor deploy to confirm the stamp, and whenever the share needs a fresh read.
@@ -22,11 +37,13 @@ harness-governor deploy to confirm the stamp, and whenever the share needs a fre
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -34,12 +51,105 @@ SQL_READ = [sys.executable, str(Path(__file__).resolve().parent / "orion_sql_rea
 FENCE = re.compile(r"```.*?```", re.DOTALL)  # closed fences only, as in continuity_authorship
 PAIR = re.compile(r'^ExactUserText: "(.*?)"\s*OrionResponse: "(.*)$', re.DOTALL)
 USER_ONLY = re.compile(r'^(?:Older_user_turn|ExactUserText): "(.*?)"?$', re.DOTALL)
+# Chat sources whose lines carry author tags from the row's columns (worker._sql_chat,
+# storage/falkor_chat_adapter.py, the entity injector). Every other source's line is unknown.
+TAGGED_SOURCES = {"sql_chat", "falkor_chat"}
+# Optional TCP path (Orion r1 on PR #4741, q3): Orion's container cannot docker exec, so a DSN for the
+# orion_readonly role runs the same checked query over TCP. Never a wider role: refused unless
+# current_user is orion_readonly. The DSN holds a password: set it in the environment, never commit it.
+# Existing keys only (Orion r2 on PR #4741, q1): ORION_READONLY_PG_DSN is the root .env_example key the
+# analysis scripts use; Orion's container carries ORION_CURIOSITY_PG_DSN, which connects as orion_readonly.
+DSN_ENVS = ("ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
+READ_ROLE = "orion_readonly"
+READ_DATABASE = "conjourney"
 LABELLED = re.compile(r"^(Orion(?: \([^)]*\))?|[^:]{1,48} \(in the room, not Orion\)): (.*)$", re.DOTALL)
 
 
+def _check(sql: str) -> str:
+    """The same query checks scripts/orion_sql_read.py applies (one read statement)."""
+    spec = importlib.util.spec_from_file_location("orion_sql_read", SQL_READ[1])
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.check(sql)
+
+
+def _q_dsn(sql: str, dsn: str) -> Any:
+    try:
+        import psycopg  # type: ignore
+
+        connect = psycopg.connect
+    except ImportError:  # pragma: no cover - depends on the host
+        import psycopg2  # type: ignore
+
+        connect = psycopg2.connect
+    query = _check(sql)  # refused before any connection is made
+    conn = connect(dsn)
+    try:
+        # Autocommit so BEGIN READ ONLY below is the transaction's first statement (an implicit
+        # transaction opened by an earlier SELECT could no longer be switched to read only).
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("BEGIN READ ONLY")
+        cur.execute("SET LOCAL statement_timeout = '60s'")
+        cur.execute("select current_user, current_database()")
+        role, database = cur.fetchone()
+        if role != READ_ROLE:
+            raise SystemExit(f"refused: the DSN connects as {role!r}; only {READ_ROLE} is allowed")
+        if database != READ_DATABASE:
+            raise SystemExit(f"refused: the DSN opens database {database!r}; only {READ_DATABASE} is allowed")
+        cur.execute(query)
+        row = cur.fetchone()
+        value = row[0] if row else None
+        return json.loads(value) if isinstance(value, str) else value
+    finally:
+        try:
+            conn.cursor().execute("ROLLBACK")
+        finally:
+            conn.close()
+
+
+def _dsn() -> str:
+    for key in DSN_ENVS:
+        value = os.environ.get(key, "").strip()
+        if value and "CHANGE_ME" not in value:
+            return value
+    return ""
+
+
 def _q(sql: str) -> Any:
+    dsn = _dsn()
+    if dsn:
+        return _q_dsn(sql, dsn)
     out = subprocess.run([*SQL_READ, sql], check=True, capture_output=True, text=True).stdout.strip()
     return json.loads(out) if out else None
+
+
+def _belief(digest: str) -> dict:
+    """Chat turns inside the belief digest, reported apart from the continuity share. The belief
+    lane cuts each turn to a window around the matched words, so a line may hold the user part,
+    the Orion part, both, or neither label ("... text ..."): text after "OrionResponse:" is
+    Orion's, text before it after "ExactUserText:" is the user's, a line with no label is unknown."""
+    c = {"belief_chat_lines": 0, "belief_user_chars": 0, "belief_orion_reply_chars": 0, "belief_unknown_chars": 0}
+    for line in (digest or "").split("\n"):
+        if not line.startswith("- [") or "] " not in line:
+            continue
+        source = line[3:].split(":", 1)[0].split("]", 1)[0]
+        if source not in TAGGED_SOURCES:
+            continue
+        body = line.split("] ", 1)[1]
+        c["belief_chat_lines"] += 1
+        before, sep, after = body.partition("OrionResponse:")
+        if sep:
+            c["belief_orion_reply_chars"] += len(after.strip().strip('"'))
+        user_part = before.partition("ExactUserText:")
+        if user_part[1]:
+            c["belief_user_chars"] += len(user_part[2].strip().strip('"'))
+        elif not sep:
+            c["belief_unknown_chars"] += len(body)
+        elif before.strip():
+            # "... tail of the user's words" OrionResponse: ...: the head was cut by the window.
+            c["belief_user_chars"] += len(before.strip().strip('"').lstrip(".").strip())
+    return c
 
 
 def _norm(s: str) -> str:
@@ -61,7 +171,8 @@ def _resp_author(row: dict | None) -> str:
 
 
 def _rebuild(digest: str, rows: list[dict]) -> dict:
-    c = {"user": 0, "quoted": 0, "orion_reply": 0, "orion_unprompted": 0, "peer": 0, "unknown": 0, "leaked_pairs": 0}
+    c = {"user": 0, "quoted": 0, "orion_reply": 0, "orion_unprompted": 0, "peer": 0, "unknown": 0, "leaked_pairs": 0,
+         "unknown_source_lines": 0}
     by_prompt = [(r, _norm(r.get("p"))) for r in rows if r.get("p")]
     by_resp = [(r, _norm(r.get("r"))) for r in rows if r.get("r")]
 
@@ -85,6 +196,13 @@ def _rebuild(digest: str, rows: list[dict]) -> dict:
         if block != "thread" or not line.startswith("- ["):
             continue
         body = line.split("] ", 1)[1] if "] " in line else ""
+        source = line[3:].split(":", 1)[0].split("]", 1)[0]
+        if source not in TAGGED_SOURCES:
+            # A line from a source the authorship rule does not tag (falkor_chat until 2026-12-08)
+            # counts as unknown, never as Juniper or Orion, so a second source cannot hide.
+            c["unknown"] += len(body)
+            c["unknown_source_lines"] += 1
+            continue
         m = PAIR.match(body)
         if m:
             c["leaked_pairs"] += 1
@@ -109,12 +227,48 @@ def _rebuild(digest: str, rows: list[dict]) -> dict:
     return c
 
 
+GOVERNOR_CONTAINER = "orion-athena-harness-governor"
+GOVERNOR_WARNINGS = ("continuity_authorship_missing", "continuity_without_pcr")
+
+
+def _docker_ts(value: str) -> str:
+    """docker logs accepts Z or +00:00, not +0000: always UTC with Z (naive input is UTC, as hosts run UTC)."""
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _governor_warning_lines(since: str, until: str | None, container: str) -> dict[str, Any]:
+    """Count governor warning lines in the window from docker logs, or "unavailable"."""
+    cmd = ["docker", "logs", "--since", _docker_ts(since)]
+    if until:
+        cmd += ["--until", _docker_ts(until)]
+    try:
+        out = subprocess.run(cmd + [container], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return {k: "unavailable" for k in GOVERNOR_WARNINGS}
+    if out.returncode != 0:
+        return {k: "unavailable" for k in GOVERNOR_WARNINGS}
+    text = (out.stdout or "") + (out.stderr or "")  # docker logs splits the app's stderr out (2>&1)
+    return {k: sum(1 for line in text.splitlines() if k in line) for k in GOVERNOR_WARNINGS}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--since", required=True, help="UTC timestamp, e.g. 2026-12-01T03:40")
     ap.add_argument("--until", default=None)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--strict", action="store_true",
+                    help="exit 1 when acceptance fails (for cron or keep-up runs); nothing to judge exits 0")
+    ap.add_argument("--governor-container", default=GOVERNOR_CONTAINER,
+                    help="harness-governor container whose log is counted for missing-stamp warnings")
+    ap.add_argument("--workflow", default="chat",
+                    help="harness_turn_trace.workflow to read (default chat, Juniper's Hub turns); "
+                         "a prefix ending in % matches many, e.g. 'session_roundup%%'")
     args = ap.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9_:\-]+%?", args.workflow):
+        raise SystemExit("refused: --workflow takes letters, digits, _ : - and an optional trailing %")
     for value in (args.since, args.until):
         if value is not None:
             datetime.fromisoformat(value)  # refuses anything that is not a timestamp
@@ -122,9 +276,13 @@ def main() -> int:
     traces = _q(
         "select json_agg(json_build_object('c',correlation_id,'t',created_at,"
         "'cd',run_artifact->'recall_debug'->>'continuity_digest',"
+        "'bd',run_artifact->'recall_debug'->>'belief_digest',"
+        "'missing',run_artifact->'recall_debug'->'continuity_authorship_missing',"
+        "'nopcr',run_artifact->'recall_debug'->'continuity_without_pcr',"
         "'stamp',coalesce(run_artifact->'recall_debug'->'continuity_authorship',"
         "run_artifact->'recall_debug'->'pcr'->'continuity_authorship')) order by created_at) "
-        f"from harness_turn_trace where workflow='chat' and created_at >= '{args.since}' {until}"
+        f"from harness_turn_trace where workflow {'like' if args.workflow.endswith('%') else '='} "
+        f"'{args.workflow}' and created_at >= '{args.since}' {until}"
     ) or []
     rows = _q(
         "select json_agg(json_build_object('p',prompt,'r',response,'m',client_meta)) from chat_history_log "
@@ -133,10 +291,12 @@ def main() -> int:
     per_turn = []
     for t in traces:
         stamp = t.get("stamp")
+        belief = _belief(t.get("bd") or "")
         if isinstance(stamp, dict):
-            per_turn.append({"corr": t["c"], "at": t["t"], "from": "stamp", **stamp})
+            per_turn.append({"corr": t["c"], "at": t["t"], "from": "stamp", **stamp, **belief})
         else:
-            per_turn.append({"corr": t["c"], "at": t["t"], "from": "rebuilt", **_rebuild(t.get("cd") or "", rows)})
+            per_turn.append({"corr": t["c"], "at": t["t"], "from": "rebuilt", **_rebuild(t.get("cd") or "", rows),
+                             **belief, "missing": bool(t.get("missing")), "nopcr": bool(t.get("nopcr"))})
     keys = ("user", "quoted", "orion_reply", "orion_unprompted", "peer", "unknown")
     tot = {k: sum(int(p.get(k, p.get(f"{k}_chars", 0)) or 0) for p in per_turn) for k in keys}
     orion = tot["orion_reply"] + tot["orion_unprompted"]
@@ -170,14 +330,93 @@ def main() -> int:
         "share_if_replies_removed": round(tot["orion_unprompted"] / (tot["orion_unprompted"] + tot["user"]), 4)
         if tot["orion_unprompted"] + tot["user"] else None,
         "turns_with_leaked_pairs": sum(1 for p in per_turn if p.get("leaked_pairs")),
+        # Lines no author rule covers: rebuilt turns count lines from untagged sources, stamped
+        # turns count the stamp's unknown_lines. Any non-zero value needs a look.
+        "turns_with_unknown_lines": sum(
+            1 for p in per_turn
+            if p.get("unknown_source_lines") or p.get("unknown_lines") or p.get("unknown_chars")
+            or (p["from"] == "rebuilt" and p.get("unknown"))
+        ),
         "turns_bound_fired": sum(1 for p in per_turn if p.get("bound_fired")),
+        # Unknown chars sit outside the share. Upper bound if every unknown char were Orion's, so
+        # untagged text cannot lower the reported share unseen (Orion r1 on PR #4741, q8).
+        "orion_share_if_unknown_is_orion": round(
+            (orion + tot["unknown"]) / (orion + tot["unknown"] + tot["user"]), 4
+        ) if orion + tot["unknown"] + tot["user"] else None,
+        # The governor flags a turn whose continuity thread arrived with no stamp.
+        "turns_flagged_stamp_missing": sum(1 for p in per_turn if p.get("missing")),
+        # A continuity thread from a path with no bound at all (no pcr_ran; governor flag).
+        "turns_flagged_continuity_without_pcr": sum(1 for p in per_turn if p.get("nopcr")),
+        # Same turn id selected twice in one thread (stamp's duplicate_turn_ids; Orion r3 q1).
+        # Rebuilt (pre-stamp) turns carry no ids, so they are not counted here.
+        "stamped_turns_with_duplicate_turn_ids": sum(1 for p in stamped if (p.get("duplicate_turn_ids") or 0) > 0),
+        # Belief lane, reported apart: chat turns (mostly FalkorDB entity-injected) inside belief_digest.
+        "belief_turns_with_chat_lines": sum(1 for p in per_turn if p.get("belief_chat_lines")),
+        "belief_user_chars": sum(p.get("belief_user_chars", 0) for p in per_turn),
+        "belief_orion_reply_chars": sum(p.get("belief_orion_reply_chars", 0) for p in per_turn),
+        "belief_unknown_chars": sum(p.get("belief_unknown_chars", 0) for p in per_turn),
         **{f"{k}_chars": v for k, v in tot.items()},
     }
+    # Acceptance (Orion r2 on PR #4741, q3). A measure_only stamp (bound off) or a removed leak is a fail.
+    reasons = []
+    if not with_block:
+        reasons.append("no turn had a continuity block: nothing to judge")
+    # A no-PCR thread owes no stamp (no bound ran); it has its own reason below, not this one.
+    nopcr = sum(1 for p in per_turn if p.get("nopcr"))
+    owed = with_block - nopcr
+    if len(stamped) < owed:
+        reasons.append(f"{owed - len(stamped)} turns with a continuity block carried no stamp")
+    off = sum(1 for p in stamped if not p.get("bound_enabled"))
+    if off:
+        reasons.append(f"{off} stamped turns ran with the bound off (measure_only)")
+    # Reply text that reached a user line upstream (the bound removed it; its presence means the
+    # upstream lean failed). orion_reply_chars is not used: an empty-prompt Orion row is legit.
+    removed = sum(1 for p in stamped if p.get("leaked_reply_chars_removed"))
+    if removed:
+        reasons.append(f"{removed} stamped turns had Orion reply chars removed from a user line")
+    labelled = sum(1 for p in stamped if p.get("user_lines_releaned"))
+    if labelled:
+        reasons.append(f"{labelled} stamped turns had a user line still carrying the pair label")
+    if summary["turns_with_leaked_pairs"]:
+        reasons.append(f"{summary['turns_with_leaked_pairs']} unstamped turns rendered a leaked ExactUserText/OrionResponse pair")
+    if summary["stamped_turns_over_allowance"]:
+        reasons.append(f"{summary['stamped_turns_over_allowance']} stamped turns over the allowance")
+    if summary["turns_with_unknown_lines"]:
+        reasons.append(f"{summary['turns_with_unknown_lines']} turns had lines no author rule covers")
+    if summary["stamped_turns_with_duplicate_turn_ids"]:
+        reasons.append(f"{summary['stamped_turns_with_duplicate_turn_ids']} stamped turns selected the same turn id twice")
+    if summary["turns_flagged_continuity_without_pcr"]:
+        reasons.append(f"{summary['turns_flagged_continuity_without_pcr']} turns rendered a continuity thread without PCR (no bound)")
+    nothing = not with_block
+    if nothing:
+        reasons = [r for r in reasons if not r.startswith("no turn had a continuity block")]
+    gov_lines = _governor_warning_lines(args.since, args.until, args.governor_container)
+    summary["acceptance"] = {
+        "verdict": "nothing_to_judge" if nothing and not reasons else ("pass" if not reasons else "fail"),
+        **({"note": "no turn had a continuity block: nothing to judge"} if nothing else {}),
+        "pass": not reasons and not nothing,
+        "reasons": reasons,
+        # Read together (Orion r3 q2): stamps that arrived, turns the governor flagged, and the
+        # governor's own warning lines for the same window. They should agree.
+        "stamped_turns": summary["stamped_turns"],
+        "turns_flagged_stamp_missing": summary["turns_flagged_stamp_missing"],
+        "governor_log_continuity_authorship_missing": gov_lines["continuity_authorship_missing"],
+        "governor_log_continuity_without_pcr": gov_lines["continuity_without_pcr"],
+    }
+    if summary["acceptance"]["verdict"] == "nothing_to_judge":
+        print("NOTE: no turn had a continuity block in this window: nothing to judge (not a pass, not a failure)",
+              file=sys.stderr)
+    if owed > 0 and not stamped:
+        summary["alarm"] = (
+            f"{owed} turns had a continuity block and none carried the stamp: the stamp is not reaching "
+            "harness_turn_trace (check recall's bus reply and the governor log continuity_authorship_missing)"
+        )
+        print(f"WARNING: {summary['alarm']}", file=sys.stderr)
     if args.json:
         print(json.dumps({"summary": summary, "turns": per_turn}, default=str, indent=2))
     else:
         print(json.dumps(summary, indent=2))
-    return 0
+    return 1 if args.strict and summary["acceptance"]["verdict"] == "fail" else 0
 
 
 if __name__ == "__main__":

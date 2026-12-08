@@ -50,7 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
-    from .continuity_authorship import author_tags
+    from .continuity_authorship import author_tags, row_line_author
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -84,7 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
-        from app.continuity_authorship import author_tags  # type: ignore
+        from app.continuity_authorship import author_tags, row_line_author  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -1118,7 +1118,8 @@ async def _compute_entity_relatedness_boost_map(
                         "ts": _to_epoch(ts_by_turn.get(turn_id)),
                         "tags": chat_source_tags(
                             client_meta, ["falkor", "chat", "chatturn", "entity_relatedness_injected"]
-                        ),
+                        )
+                        + author_tags(*row_line_author(prompt, response, client_meta)),
                         "score": 0.50,
                         "meta": {},
                     }
@@ -3057,6 +3058,8 @@ async def process_recall(
                 {
                     "latency_breakdown_ms": timing_breakdown_ms,
                     "selected_ids_source": selected_ids_source,
+                    # Small; rides the stamp-only bus reply so live turns show which backends ran.
+                    "source_gating": source_gating,
                     **({"lived_memory": lived_debug} if lived_debug else {}),
                     **({"eligible_belief_count": eligible_belief_count} if settings.RECALL_PCR_ENABLED and recall_phase in {"continuity", "purposeful"} else {}),
                     **({"pcr": pcr_debug} if pcr_debug else {}),
@@ -3256,4 +3259,23 @@ async def handle_recall(env: BaseEnvelope, *, bus) -> BaseEnvelope:
                 "recall_debug": decision.recall_debug,
             }
         }
+    else:
+        # Epic 4: the continuity stamp rides on every reply, diagnostic or not. Without it the
+        # live chat path (which never asks for diagnostics) carried no stamp: 0 of ~103 Hub turns
+        # after the PR #4679 deploy. Same path the full payload uses, so cortex-exec's hoist
+        # (executor.py, recall_dbg["pcr"]["continuity_authorship"]) reads it unchanged. Only
+        # the stamp: the full decision stays diagnostic-only.
+        stamp = ((decision.recall_debug or {}).get("pcr") or {}).get("continuity_authorship")
+        if isinstance(stamp, dict):
+            stamp_debug: Dict[str, Any] = {"pcr": {"continuity_authorship": stamp}}
+            gating = (decision.recall_debug or {}).get("source_gating")
+            if isinstance(gating, dict):
+                stamp_debug["source_gating"] = gating
+            debug_payload = {
+                "decision": {
+                    "corr_id": decision.corr_id,
+                    "profile": decision.profile,
+                    "recall_debug": stamp_debug,
+                }
+            }
     return build_reply_envelope(bundle, env, debug=debug_payload)

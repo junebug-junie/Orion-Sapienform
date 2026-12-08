@@ -54,6 +54,11 @@ OVERLAP_WEIGHT = 0.15
 EXACT_MATCH_WEIGHT = 0.45
 RECENCY_WEIGHT = 0.2
 TRANSCRIPT_SOURCES = {"sql_chat", "sql_timeline"}
+# Chat backends whose candidate id is the chat turn id (sql_chat: correlation_id; falkor_chat:
+# turn_id, whose text is read back from the same chat_history_log row by
+# sql_chat.fetch_chat_turns_by_id). Fusion keys these by that id, so a second backend cannot
+# put the same turn in the bundle twice (Orion r3 on PR #4741, q1).
+CHAT_TURN_ID_SOURCES = {"sql_chat", "falkor_chat"}
 _PLANNING_PREAMBLE_RE = re.compile(
     r"^\s*(okay,?\s+i\s+need\s+to|okay,?\s+so\s+the\s+user\s+wants|the\s+user\s+wants|i\s+should|need\s+to|let\s+me(?:\s+think)?|check\s+response\s+hazards|looking\s+at\s+the\s+memory\s+digest)\b",
     flags=re.IGNORECASE,
@@ -148,6 +153,9 @@ def _key_for(item: Dict[str, Any]) -> tuple[str, str]:
     uri = str(item.get("uri") or "").strip()
     src_id = str(item.get("id") or "").strip()
     snippet = str(item.get("text") or item.get("snippet") or "")
+    source = str(item.get("source") or "").strip().lower()
+    if source in CHAT_TURN_ID_SOURCES and src_id:
+        return f"turn:{_strong_turn_id(item) or src_id}", "transcript_turn_id"
     transcript_like = _is_transcript_like(item, snippet)
     if transcript_like:
         strong_id = _strong_turn_id(item)
@@ -781,6 +789,10 @@ def _bound_continuity_self_echo(bundle: MemoryBundleV1, profile: Dict[str, Any])
     # it as a series), so the worker reads fusion_selected_ids for it (Orion r2 q4). What reached
     # the prompt is rendered_ids; not_rendered_ids is the difference (empty or past the budget).
     stamp["fusion_selected_ids"] = [it.id for it in selected]
+    # Same turn id selected more than once (fusion dedupes chat backends by turn id, so any
+    # value above 0 means a path that bypasses that key). Acceptance fails on it (r3 q1).
+    chat_ids = [it.id for it in selected if str(it.source or "").strip().lower() in CHAT_TURN_ID_SOURCES]
+    stamp["duplicate_turn_ids"] = len(chat_ids) - len(set(chat_ids))
     stamp["rendered_ids"] = [it.id for it in rendered_items]
     stamp["not_rendered_ids"] = [it.id for it in selected if it.id not in emitted][:12]
     stamp["latest_user_line_kept"] = latest_user is None or latest_user in emitted

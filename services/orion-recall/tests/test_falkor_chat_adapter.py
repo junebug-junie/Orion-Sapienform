@@ -55,7 +55,8 @@ def test_fetch_falkor_chatturn_fragments_full_shape(monkeypatch) -> None:
     assert frag["uri"] == "turn-1"
     assert frag["text"] == 'ExactUserText: "hi Circe"\nOrionResponse: "hello"'
     assert frag["ts"] > 0
-    assert frag["tags"] == ["falkor", "chat", "chatturn"]
+    # Author tag from the row's columns (continuity_authorship.row_line_author), same rule as sql_chat.
+    assert frag["tags"] == ["falkor", "chat", "chatturn", "author:user"]
     assert frag["score"] == 0.50
     assert frag["meta"] == {}
 
@@ -105,7 +106,7 @@ def test_fetch_falkor_chatturn_fragments_aitown_row_gets_marker_and_tag(monkeypa
     assert len(out) == 1
     frag = out[0]
     assert frag["text"] == '[ai-town] Sable: "hi there"\nOrion (in ai-town): "hello traveler"'
-    assert frag["tags"] == ["falkor", "chat", "chatturn", "aitown"]
+    assert frag["tags"] == ["falkor", "chat", "chatturn", "aitown", "author:npc"]
 
 
 def test_fetch_falkor_chatturn_fragments_drops_turns_with_no_postgres_row(monkeypatch) -> None:

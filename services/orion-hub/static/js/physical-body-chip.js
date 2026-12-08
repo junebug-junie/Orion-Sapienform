@@ -29,7 +29,17 @@
     if (status === "never_published") return "Body: never published";
     const age = data.age_s == null ? "?" : Math.round(data.age_s) + "s";
     const s = data.state || {};
-    return "Body: " + status + " " + age + " · " + (s.control_mode || "?") + "/" + (s.command_owner || "?");
+    return "Body: " + status + " " + age + " · " + (s.control_mode || "?") + "/" + (s.command_owner || "?") + undrivable(s);
+  }
+
+  // Live but cannot drive: the serial link is not ready or speaks the old
+  // protocol. Shown in the chip text, not only the tooltip (issue #4713).
+  function undrivable(s) {
+    const v = (s && s.serial && s.serial.value) || null;
+    if (!v) return "";
+    if (v.proto != null && v.proto !== 2) return " · undrivable (proto " + v.proto + ")";
+    if (v.ready === false) return " · undrivable (link not ready)";
+    return "";
   }
 
   // Camera line from GET /api/vision/frames/latest?stream_id=orion-body.

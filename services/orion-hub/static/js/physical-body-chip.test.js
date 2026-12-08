@@ -36,3 +36,13 @@ test("camera with no frame or a failed read says so, never live", () => {
   assert.equal(cameraLine(null), "camera: unknown (frame read failed)");
   assert.doesNotMatch(chipTitle({ status: "live", state: {} }), /camera:/);
 });
+
+test("live but undrivable shows in the chip text (issue #4713)", () => {
+  const base = { status: "live", age_s: 1, state: { control_mode: "SAFE_IDLE", command_owner: "none" } };
+  const notReady = { ...base, state: { ...base.state, serial: { availability: "observed", value: { proto: 2, ready: false } } } };
+  assert.equal(chipText(notReady), "Body: live 1s · SAFE_IDLE/none · undrivable (link not ready)");
+  const old = { ...base, state: { ...base.state, serial: { availability: "observed", value: { proto: 1, ready: false } } } };
+  assert.equal(chipText(old), "Body: live 1s · SAFE_IDLE/none · undrivable (proto 1)");
+  const ok = { ...base, state: { ...base.state, serial: { availability: "observed", value: { proto: 2, ready: true } } } };
+  assert.equal(chipText(ok), "Body: live 1s · SAFE_IDLE/none");
+});

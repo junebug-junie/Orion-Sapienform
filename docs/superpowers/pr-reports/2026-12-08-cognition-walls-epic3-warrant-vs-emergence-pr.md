@@ -140,11 +140,20 @@ Code review ran in a subagent against commit 590ddbdcb7 (now deb4575af7 after re
 - Finding (nit): the emergence tag would crowd the next turn's prior-stance cache.
   - Fix: `_prior_stance_tags` drops the Epic 3 tags. Evidence: `test_prior_stance_cache_keeps_emergence_tags_out`.
 - Not fixed here (minor, predates this patch): the Mind-handoff shortcut never builds any speech contract. Issue #4677.
-- Not fixed (nit): chat-path belief log has no column for the flag; the thought path stores it in `thought_decision`, which the eval reads.
+- Not fixed (nit): chat-path belief log has no column for the flag. Since Orion round 1 the governor stamps it on `run_artifact`, which the eval reads.
+
+### Orion review round 1 (thread cb4ed2c130ad)
+
+- q1, q9 fixed: `run_artifact.invites_emergence` and `run_artifact.motor_discipline` on every turn with a stance (null = older governor), readable by orion_readonly; governor log line `harness_stance_contract`; cortex-exec's `chat_stance_brief_quality_guard` log carries the flag.
+- q2, q3 fixed: eval reads as orion_readonly over a DSN, samples on the stamped flag, and prints a verdict (n >= 20 flagged turns, read at deploy + 7 / + 14 days).
+- q7 fixed: flagged chat turns keep identity and relationship summaries and their own facets.
+- q8 fixed: both flags give one ordered instruction; Epic 1's own text is unchanged byte for byte.
+- q4 answered: no judge replay before merge (needs a GPU pool hold; tracked in issue #4678).
+- q5 ticketed: issue #4692. q6 ticketed (needs Juniper): issue #4693.
 
 ## Restart required
 
-Do not run now (lane rule: no deploy). After merge, from the clean primary main checkout, per `docs/agent-contract/docker-deploy.md`, rebuild together so no service reads the flag as false:
+Do not run now (lane rule: no deploy). After merge, from the clean primary main checkout, per `docs/agent-contract/docker-deploy.md`, rebuild together so no service reads the flag as false (sql-writer: `run_artifact` is stored raw, so the new artifact keys need no sql-writer rebuild; it is still listed because its `thought_decision` write re-validates the stance model and an old build drops the flag there):
 
 ```bash
 # services whose code or prompts changed or that re-validate the stance models
@@ -158,7 +167,7 @@ orion-thought orion-cortex-exec orion-harness-governor orion-mind orion-hub orio
 - Severity: low. Concern: deploy skew silently reads the flag as false. Mitigation: rebuild the list above together.
 - Severity: low. Concern: the eval cannot see a spine made of plain words. Mitigation: documented in the metric gate; not patched with a phrase list.
 - Not touched (sibling lanes): L1's finalize-side name check, L3 source_fetches, L4 continuity self-echo.
-- Issues opened: #4667 (pre-existing cortex-exec test failure), #4677 (Mind-handoff shortcut skips speech contract), #4678 (verify-live for this epic). Issues closed: none.
+- Issues opened: #4667 (pre-existing cortex-exec test failure), #4677 (Mind-handoff shortcut skips speech contract), #4678 (verify-live for this epic), #4692 (self-sense record-naming score vs want turns), #4693 (spoken wants are not stored; needs Juniper). Issues closed: none.
 
 ## PR link
 

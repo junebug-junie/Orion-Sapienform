@@ -100,7 +100,7 @@ Rev 1's cite-or-decline log (issue #4121) stays as data. It is not the grade.
 
 ### D. Learning series about her and about Orion's theories
 
-These are proposed additions to `SERIES` (shared list). Each must pass the metric gate first:
+These are proposed additions to `SERIES` (shared list). The partner design signed off on 2026-12-08 with one condition. Each series goes into `SERIES` only after this PR records its metric gate, with live data showing that it can read `flat` at rest. That means it is not pinned, and it has not decayed to 0. Until then, neither series is added:
 
 - `curiosity.finding_bets`: the log score of settled finding bets.
 - `juniper.page_help`: the weekly mean page gain from B.

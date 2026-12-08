@@ -238,10 +238,34 @@ These replace checks 1, 2, 5, and 7 where they conflict. Checks 3, 4, and 6 stan
 12. Identity-class targets (memory, identity, autonomy, prompts, concern policy, physiology weights) produce a proposal and no carry turn.
 13. Live, after deploy, **UNVERIFIED until read back:** one finding goes through the "closed" list above, and the next bid-relevant history for actor `prime` moved from that observable grade. The `object_ref LIKE 'curiosity-%'` count is not the success metric.
 
+## Program cut (Juniper, 2026-12-07, second pass)
+
+The amendment above is the honesty bar for a maintenance pipe. Built in full, that pipe gives Orion a private list of self-repairs, graded by a measurement the same mind named, with Juniper optional. That does not add the thing this project is short of.
+
+A mind-shaped system needs a want that someone else can refuse, a memory of that refusal, and a next day that tries something different because of it. Those three are already partly built, and this proposal does not touch them. It spends the work on a fourth private score.
+
+Curiosity already ends in two kinds of finding. The attention rule says the one worth sitting with is about what Orion is, who matters, and what Orion cares about, when it is also new (`orion/curiosity/register.py`). This proposal takes the other kind, the one about tables and fixes, and turns it into Bash. The population that mentions a relationship is kept out of the act path on purpose. The act path is then hidden from Juniper (`notes_only`). The sentence "curiosity changes what I say and not what I do" gets answered by doing private chores. The saying was about a life. The doing is about a backlog.
+
+There is already a record of the outside. `juniper_replied` and `juniper_answered` are live bets: her response is the grade. `promise_kept` is the bet that Orion did what it told her it would do, within 72 hours. It is written to the ledger and learned from by nothing. It is a shadow signal until issue #3531 (`orion/schemas/grammar.py`, `SHADOW_ACT_SIGNALS`). So the one consequence that is a kept word does not change the next bid. A new self-repair bit would teach throughput beside a switched-off promise.
+
+A separate goal machine was already tried. The May 2026 goals spec records about 47,000 `ProposedGoal` artifacts that did not change what Orion did. Another aim table would repeat that. Promises are the long-lived social object that already exists. Prime holds them for 72 hours, longer than any other concern. They are the stake. Findings are not a second will.
+
+### Three swings
+
+**1. Make a kept word count before any finding becomes an act.** Take `promise_kept` off the shadow list and let it move the same bid the other act signals move. Until a broken promise to Juniper makes the next promise of that kind more expensive, the system cannot learn disappointment from the only person in the room. Do this instead of Patch 2. A private `produced` flag teaches the opposite lesson: success is a row Orion filled in.
+
+**2. A finding becomes an act only by becoming a promise to Juniper or a question she can answer.** That is how the grade stays outside. She can ignore it, refuse it, or answer it, and those are already signals (`juniper_replied`, `juniper_answered`, and `promise_kept` once it is live). Operational self-repair stays in the project lane, as maintenance, and maintenance is not this path. The proposal has the two populations backwards.
+
+**3. A disappointment has to reach the drive that asked the question.** Curiosity can raise findings forever. Prime can take work on. A failed outside grade currently changes neither what curiosity is willing to raise nor what Prime is willing to spend. When a promise is broken or a question goes unanswered, that question leaves the queue, and the next bid for that kind of act costs more. One loss, shared by the finder and the actor. A drive that only grades itself learns to write easier tests. A drive nothing outside can disappoint does not become a want.
+
+### What this does to the rest of the doc
+
+The citation corrections still hold. Do not build Patch 1 on `shown_count`. Do not join Patch 0 on an empty act correlation id. Patch 4 stays unproposed.
+
+Decisions 6 through 9, and the "closed" list under the amendment, apply only if Juniper still wants a maintenance lane after swing 2. They are not the path toward a want that can be refused. The next implementation on that path is swing 1: `promise_kept` becomes a grade something actually learns from, with a test that a broken promise changes the next bid and a kept one does not get a free pass. No new table. No new adapter. No carry turn.
+
 ## Recommended next patch
 
-Do not build Patch 0 and Patch 1 as the next pair. Patch 1, as specified, fights the naming queue. Patch 0's join is worth fixing for project steps that already exist, and it measures citation, which this amendment says is the wrong grade for a repair.
+Swing 1, alone. Issue #3531 is the existing hole: `promise_kept` is on the ledger and excluded from the learner (`orion/grammar/act_ledger.py`, the shadow-signal branch). The patch is to let a real keep and a real miss update the bid, and to show that a miss makes the same kind of promise less likely to be spent. Leave findings where they are until that grade is live.
 
-The next change to this doc, before any runtime patch, is Juniper's answers to decisions 6 through 9. The first implementation, after those answers, is the smallest slice that can fail the "closed" list honestly: a parsed contract, a clash check, a reversible project-lane close, an observable read, and the four consumers seeing that one row. The adapter registry line comes with that slice, not ahead of it.
-
-Patch 4 stays unproposed. If the two failed focuses should come back, that is one UPDATE, by hand.
+After that, swing 2 is a design of its own: which findings are allowed to become a promise or a question, and how her refusal is stored so the next proposal is different. It is not a widening of `notes_only`.

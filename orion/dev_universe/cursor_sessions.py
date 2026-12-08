@@ -32,6 +32,7 @@ read defensively and a line that does not parse is counted, never fatal.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -66,14 +67,29 @@ def is_cursor_transcript(path: Path) -> bool:
     return path.parent.parent.name == "agent-transcripts" and path.stem == path.parent.name
 
 
-def slug_to_cwd(slug: str) -> str | None:
-    """The workspace folder for a project slug. Only the shapes seen on athena are mapped;
-    anything else is None rather than a guessed path."""
+def _existing_path(tokens: list[str], base: str = "/", isdir=os.path.isdir) -> str | None:
+    """The first existing folder whose path, with "/" and "-" both turned into "-", is the slug.
+    Cursor's slug cannot be undone by string rules alone (a folder name may hold "-")."""
+    if not tokens:
+        return base
+    for k in range(1, len(tokens) + 1):
+        candidate = os.path.join(base, "-".join(tokens[:k]))
+        if isdir(candidate):
+            found = _existing_path(tokens[k:], candidate, isdir)
+            if found:
+                return found
+    return None
+
+
+def slug_to_cwd(slug: str, isdir=os.path.isdir) -> str | None:
+    """The workspace folder for a project slug. An existing folder that matches wins. When
+    none exists (a removed worktree), /mnt/scripts/<rest> is kept for mnt-scripts-* slugs, so
+    Resume can say the folder is gone; any other shape is None rather than a guess."""
+    found = _existing_path(slug.split("-"), "/", isdir) if slug else None
+    if found and found != "/":
+        return found
     if slug.startswith("mnt-scripts-"):
         return "/mnt/scripts/" + slug[len("mnt-scripts-"):]
-    if slug.startswith("home-"):
-        user, _, rest = slug[len("home-"):].partition("-")
-        return f"/home/{user}" + (f"/{rest}" if rest else "")
     return None
 
 
@@ -221,13 +237,20 @@ def load_cursor_chats(chats_root: Path) -> dict[str, str | None]:
     saved. A chat in this map can be resumed with cursor-agent; others cannot."""
     out: dict[str, str | None] = {}
     for db in sorted(chats_root.glob("*/*/store.db")) if chats_root.is_dir() else []:
-        try:
-            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
+        rows = None
+        # A WAL-mode database with no -shm file beside it cannot open read-only (SQLite
+        # would have to create the -shm file). immutable=1 reads it without that file.
+        for mode in ("mode=ro", "immutable=1"):
             try:
-                rows = con.execute("SELECT value FROM meta").fetchall()
-            finally:
-                con.close()
-        except sqlite3.Error:
+                con = sqlite3.connect(f"file:{db}?{mode}", uri=True, timeout=1)
+                try:
+                    rows = con.execute("SELECT value FROM meta").fetchall()
+                finally:
+                    con.close()
+                break
+            except sqlite3.Error:
+                continue
+        if rows is None:
             continue
         for (value,) in rows:
             data = _decode_meta(value)

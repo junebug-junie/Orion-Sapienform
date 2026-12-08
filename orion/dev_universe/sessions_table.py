@@ -20,12 +20,17 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import time
+from datetime import datetime
 from typing import Any, Callable
 
 SESSION_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 1000
 COST_NOTE = "Claude Code's own list-price estimate. Not a bill. Never add these up."
+# Cursor sessions are not in Claude Code's live list. One whose transcript changed this
+# recently may still be running in Cursor, so it is "unknown", not "ended".
+CURSOR_ACTIVE_SECONDS = 180
 
 
 def resume_argv(source: str, session_id: str) -> list[str]:
@@ -57,7 +62,8 @@ def _branch(s: dict[str, Any], snapshot: dict[str, Any]) -> str | None:
     return s["branch"] if s.get("branch") and s.get("branch") != "HEAD" else None
 
 
-def live_state(sid: str, live_by_id: dict[str, Any], resumed: dict[str, Any], live_status: str) -> dict[str, Any]:
+def live_state(sid: str, live_by_id: dict[str, Any], resumed: dict[str, Any], live_status: str, *,
+               source: str = "claude", last_at: str | None = None, now: float | None = None) -> dict[str, Any]:
     lv = live_by_id.get(sid)
     if lv:
         return {"state": "live", "status": lv.get("status"), "kind": lv.get("kind"),
@@ -68,8 +74,18 @@ def live_state(sid: str, live_by_id: dict[str, Any], resumed: dict[str, Any], li
         return {"state": "tmux", "status": "waiting" if not tm.get("attached") else "open",
                 "tmux": tm["tmux"], "attached": tm.get("attached", 0), "why_not_open": None}
     # "unknown" when Claude Code's live list could not be read: ended would be a guess.
-    return {"state": "ended" if live_status == "ok" else "unknown", "status": None, "tmux": None,
-            "attached": 0, "why_not_open": None}
+    if live_status != "ok" and source != "cursor":
+        return {"state": "unknown", "status": None, "tmux": None, "attached": 0,
+                "why_not_open": "Claude Code's live list could not be read, so it may still be running."}
+    if source == "cursor" and last_at:
+        try:
+            age = (now or time.time()) - datetime.fromisoformat(last_at.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            age = None
+        if age is not None and age < CURSOR_ACTIVE_SECONDS:
+            return {"state": "unknown", "status": None, "tmux": None, "attached": 0,
+                    "why_not_open": "Its transcript changed in the last 3 minutes, so it may still be running in Cursor."}
+    return {"state": "ended", "status": None, "tmux": None, "attached": 0, "why_not_open": None}
 
 
 def resume_plan(row: dict[str, Any], *, folder_exists: Callable[[str], bool] = os.path.isdir) -> dict[str, Any]:
@@ -78,6 +94,8 @@ def resume_plan(row: dict[str, Any], *, folder_exists: Callable[[str], bool] = o
     why = None
     if row["live"]["state"] in ("live", "tmux"):
         why = "Already running. Use Open instead of starting a second copy."
+    elif row["live"]["state"] == "unknown":
+        why = (row["live"].get("why_not_open") or "Cannot tell if it is running.") + " Use Copy command if you are sure."
     elif not SESSION_ID_RE.match(row["id"]):
         why = "This session id is not a normal session id."
     elif row.get("transcript_missing"):
@@ -94,7 +112,7 @@ def resume_plan(row: dict[str, Any], *, folder_exists: Callable[[str], bool] = o
 
 
 def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str, Any], *,
-               folder_exists: Callable[[str], bool] = os.path.isdir) -> list[dict[str, Any]]:
+               folder_exists: Callable[[str], bool] = os.path.isdir, now: float | None = None) -> list[dict[str, Any]]:
     live_by_id = {s["session_id"]: s for s in (live or {}).get("sessions") or [] if s.get("session_id")}
     live_status = (live or {}).get("status") or "unknown"
     rows = []
@@ -124,7 +142,7 @@ def build_rows(snapshot: dict[str, Any], live: dict[str, Any], resumed: dict[str
             "transcript_path": s.get("transcript_path"),
             "transcript_missing": bool(s.get("transcript_missing")),
             "cli_resumable": s.get("cli_resumable"),
-            "live": live_state(s["id"], live_by_id, resumed, live_status),
+            "live": live_state(s["id"], live_by_id, resumed, live_status, source=source, last_at=s.get("last_at"), now=now),
         }
         row["resume"] = resume_plan(row, folder_exists=folder_exists)
         rows.append(row)

@@ -86,9 +86,7 @@ class SnapshotCache:
 
         self._parsed: tuple[float, dict] | None = None
 
-    def get(self, refresh: bool = False, min_age: float | None = None) -> bytes:
-        """The snapshot bytes. Rebuilt when older than ttl, or when refresh is asked and the
-        snapshot is older than min_age (MIN_REFRESH_SECONDS unless given)."""
+    def _get(self, refresh: bool, min_age: float | None) -> tuple[bytes, float]:
         path = self.state_dir / "snapshot.json"
         with self.lock:
             age = (time.time() - path.stat().st_mtime) if path.exists() else None
@@ -97,15 +95,22 @@ class SnapshotCache:
             forced = refresh and (age is None or age >= floor)
             if stale or forced:
                 self.builder(state_dir=self.state_dir, window_days=self.window_days)
-            return path.read_bytes()
+            # Bytes and mtime read under the lock, so a rebuild cannot slip in between.
+            return path.read_bytes(), path.stat().st_mtime
+
+    def get(self, refresh: bool = False, min_age: float | None = None) -> bytes:
+        """The snapshot bytes. Rebuilt when older than ttl, or when refresh is asked and the
+        snapshot is older than min_age (MIN_REFRESH_SECONDS unless given)."""
+        return self._get(refresh, min_age)[0]
 
     def parsed(self) -> dict:
         """The snapshot as a dict, parsed once per build."""
-        body = self.get()
-        mtime = (self.state_dir / "snapshot.json").stat().st_mtime
-        if self._parsed is None or self._parsed[0] != mtime:
-            self._parsed = (mtime, json.loads(body))
-        return self._parsed[1]
+        body, mtime = self._get(False, None)
+        cached = self._parsed
+        if cached is None or cached[0] != mtime:
+            cached = (mtime, json.loads(body))
+            self._parsed = cached
+        return cached[1]
 
     def built_at(self) -> float | None:
         try:
@@ -430,6 +435,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
             if row is None:
                 return web.json_response({"error": "No such session in the map's window."}, status=404)
             if not row["resume"]["available"]:
+                log_attach({"event": "resume_refused", "at": time.time(), "session_id": sid, "source": row["source"],
+                            "why": row["resume"]["why_not"], "remote": request.remote})
                 return web.json_response({"error": row["resume"]["why_not"], "live": row["live"],
                                           "shell": row["resume"]["shell"]}, status=409)
             try:
@@ -551,9 +558,9 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
             try:
                 pending = await loop.run_in_executor(None, watch.changed) or pending
                 if pending and time.time() - last_build >= WATCH_MIN_REBUILD_SECONDS:
-                    pending = False
                     last_build = time.time()
                     await loop.run_in_executor(None, lambda: snapshots.get(refresh=True, min_age=0.0))
+                    pending = False  # only after a good build: a failed one is tried again next tick
                     lives.at = 0.0
                     print(f"freshness rebuild: a session started or ended; snapshot rebuilt in "
                           f"{time.time() - last_build:.1f} s", flush=True)

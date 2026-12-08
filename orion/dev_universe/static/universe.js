@@ -226,6 +226,8 @@ renderer.domElement.addEventListener('pointerup', (ev) => {
 });
 
 // ---------- panels ----------
+// POSIX shell quoting, as sessions_table.shell_command does.
+const shq = (v) => (/^[\w@%+=:,.\/-]+$/.test(v) ? v : "'" + String(v).replace(/'/g, "'\"'\"'") + "'");
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function kindName(k) { return { prime: 'Prime', galaxy: 'Galaxy', session: 'Session', worktree: 'Worktree', pr: 'PR', spec: 'Spec', issue: 'Issue' }[k] || k; }
 function linkList(ids) {
@@ -273,7 +275,7 @@ function select(id) {
     if (d.last_prompt && d.last_prompt !== d.title) h += '<p><span class="k">Last prompt</span><br>' + esc(d.last_prompt) + '</p>';
     h += '<p><span class="k">Active</span> ' + esc(U.ago(d.first_at, now)) + ' → ' + esc(U.ago(d.last_at, now)) + ' · ' + d.human_turns + ' prompts · ' + esc(d.model || '?') + (d.cost_estimate_usd != null ? ' · <span title="Claude Code\'s own list-price estimate for this session\'s tokens. Not a bill.">est. $' + esc(String(d.cost_estimate_usd)) + ((d.derived_from || []).length ? ', includes the session it continues' : '') + ' (not a bill)</span>' : '') + '</p>';
     if (d.files_total > (d.files || []).length) h += '<p class="k">Showing ' + d.files.length + ' of ' + d.files_total + ' edited files</p>';
-    h += '<p><span class="k">Main workstream</span> ' + esc(d.workstream) + '<br><span class="k">Resume</span> <code>' + (d.cwd ? 'cd ' + esc(d.cwd) + ' && ' : '') + (d.source === 'cursor' ? 'cursor-agent' : 'claude') + ' --resume ' + esc(d.id) + '</code>' + (d.transcript_path ? '<br><span class="k">Transcript</span> <code>' + esc(d.transcript_path) + '</code>' : '') + '</p>';
+    h += '<p><span class="k">Main workstream</span> ' + esc(d.workstream) + '<br><span class="k">Resume</span> <code>' + (d.cwd ? 'cd ' + esc(shq(d.cwd)) + ' && ' : '') + (d.source === 'cursor' ? 'cursor-agent' : 'claude') + ' --resume ' + esc(d.id) + '</code>' + (d.transcript_path ? '<br><span class="k">Transcript</span> <code>' + esc(d.transcript_path) + '</code>' : '') + '</p>';
     if (Object.keys(d.peers_in || {}).length) h += '<p><span class="k">Messages from other sessions</span> ' + esc(Object.entries(d.peers_in).map(([k, v]) => k + ' ×' + v).join(', ')) + '</p>';
     if (d.files && d.files.length) h += '<details><summary class="k">Files edited (' + d.files.length + ')</summary><ul>' + d.files.map((f) => '<li><code>' + esc(f) + '</code></li>').join('') + '</ul></details>';
   } else {

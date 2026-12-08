@@ -89,6 +89,13 @@ def test_slug_and_time_parsing():
     assert cs.slug_to_cwd("mnt-scripts-Orion-Sapienform-cursor-dev-hooks") == "/mnt/scripts/Orion-Sapienform-cursor-dev-hooks"
     assert cs.slug_to_cwd("home-athena") == "/home/athena"
     assert cs.slug_to_cwd("1779064249600") is None
+    # A folder name that holds "-" is found by trying the real folders.
+    real = {"/home", "/home/juniper", "/home/juniper/Documents", "/home/juniper/Documents/dev",
+            "/home/juniper/Documents/dev/Orion-Sapienform-worktrees", "/home/juniper/Documents/dev/Orion-Sapienform-worktrees/memory-cards-v1"}
+    assert cs.slug_to_cwd("home-juniper-Documents-dev-Orion-Sapienform-worktrees-memory-cards-v1", isdir=real.__contains__) \
+        == "/home/juniper/Documents/dev/Orion-Sapienform-worktrees/memory-cards-v1"
+    assert cs.slug_to_cwd("home-nobody-gone", isdir=lambda p: False) is None
+    assert cs.slug_to_cwd("mnt-scripts-Orion-Sapienform-gone", isdir=lambda p: False) == "/mnt/scripts/Orion-Sapienform-gone"
     assert cs.parse_cursor_time("Friday, Dec 4, 2026, 12:08 AM (UTC-7)") == "2026-12-04T07:08:00+00:00"
     assert cs.parse_cursor_time("Saturday, Jul 4, 2026, 1:00 PM (UTC+5:30)") == "2026-07-04T07:30:00+00:00"
     assert cs.parse_cursor_time("yesterday") is None
@@ -112,6 +119,22 @@ def test_cursor_chat_names_skip_the_default_and_mark_cli_chats(tmp_path):
     chats = cs.load_cursor_chats(tmp_path)
     assert chats == {"aaaaaaaa-0000-0000-0000-000000000000": None, "bbbbbbbb-0000-0000-0000-000000000000": "Sky map labels"}
     assert cs.load_cursor_chats(tmp_path / "missing") == {}
+
+
+def test_wal_mode_store_without_shm_file_is_still_read(tmp_path):
+    agent = "c" * 8 + "-0000-0000-0000-" + "0" * 12
+    _store(tmp_path, agent, "WAL chat")
+    db = next(tmp_path.glob("*/*/store.db"))
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.close()
+    for extra in ("-wal", "-shm"):
+        Path(str(db) + extra).unlink(missing_ok=True)
+    db.parent.chmod(0o555)  # like a folder the reader cannot create the -shm file in
+    try:
+        assert cs.load_cursor_chats(tmp_path) == {agent: "WAL chat"}
+    finally:
+        db.parent.chmod(0o755)
 
 
 def _claude(**kw):

@@ -134,8 +134,17 @@
       const b = ev.target.closest("[data-dev-copy]");
       if (!b) return;
       const row = rows[+b.getAttribute("data-dev-copy")];
-      if (!row || !navigator.clipboard) return;
-      navigator.clipboard.writeText(row.resume.shell).then(() => { b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy command"; }, 1500); });
+      if (!row) return;
+      const done = () => { b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy command"; }, 1500); };
+      const fallback = () => {  // navigator.clipboard is missing on plain-http pages
+        const ta = document.createElement("textarea");
+        ta.value = row.resume.shell; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand("copy"); done(); } catch (_) { window.prompt("Copy this command:", row.resume.shell); }
+        ta.remove();
+      };
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(row.resume.shell).then(done, fallback);
+      else fallback();
     });
     if (!el("dev-sessions").classList.contains("hidden")) { visible = true; start(); }
   });

@@ -183,7 +183,7 @@ def test_poke_hook_touches_the_state_file(tmp_path):
                for block in settings["hooks"]["SessionStart"] for h in block["hooks"])
 
 
-def test_launch_builds_argv_in_its_own_scope_and_falls_back(tmp_path):
+def test_launch_builds_argv_in_its_own_scope_and_falls_back(tmp_path, monkeypatch):
     calls = []
 
     def run(argv):
@@ -194,13 +194,48 @@ def test_launch_builds_argv_in_its_own_scope_and_falls_back(tmp_path):
 
     conf = tmp_path / "claude-tmux.conf"
     conf.write_text("set -g prefix None\n")
-    out = resume_mod.launch("cursor", SID, str(tmp_path), run=run, conf=conf, exists=lambda n: bool(calls), use_scope=True)
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    out = resume_mod.launch("cursor", SID, str(tmp_path), run=run, conf=conf, exists=lambda n: len(calls) > 1, use_scope=True)
     assert out["scope"] is False and out["tmux"].startswith("cc-")
     scoped, direct = calls
     assert scoped[:4] == ["systemd-run", "--user", "--scope", "--quiet"]
     assert direct[:3] == ["tmux", "-L", out["tmux"]] and ["-f", str(conf)] == direct[3:5]
-    assert direct[-4:] == ["--", "cursor-agent", "--resume", SID]
+    # A login bash runs the argv as a list, so the pane gets Juniper's PATH and no shell parsing.
+    assert direct[-8:] == ["--", "bash", "-lic", 'exec "$@"', "_", "cursor-agent", "--resume", SID]
     assert direct[direct.index("-c") + 1] == str(tmp_path)
+
+
+def test_launch_never_falls_back_outside_a_scope_under_the_unit(tmp_path, monkeypatch):
+    import pytest
+
+    calls = []
+
+    def run(argv):
+        calls.append(argv)
+        return SimpleNamespace(returncode=1, stdout="", stderr="Failed to connect to bus")
+
+    monkeypatch.setenv("INVOCATION_ID", "abc")
+    with pytest.raises(RuntimeError):
+        resume_mod.launch("claude", SID, str(tmp_path), run=run, exists=lambda n: False, use_scope=None)
+    assert len(calls) == 1 and calls[0][0] == "systemd-run"
+
+
+def test_launch_does_not_retry_when_the_first_try_started_the_session(tmp_path, monkeypatch):
+    calls = []
+
+    def run(argv):
+        calls.append(argv)
+        return SimpleNamespace(returncode=1, stdout="", stderr="Failed to connect to bus")
+
+    monkeypatch.delenv("INVOCATION_ID", raising=False)
+    out = resume_mod.launch("claude", SID, str(tmp_path), run=run, exists=lambda n: True, use_scope=True)
+    assert len(calls) == 1 and out["scope"] is True
+
+
+def test_child_env_drops_the_map_servers_own_keys():
+    env = resume_mod.child_env({"PATH": "/usr/bin", "HOME": "/home/x", "PYTHONPATH": "/mnt/scripts/Orion-Sapienform",
+                                "INVOCATION_ID": "1", "JOURNAL_STREAM": "8:1", "TMUX": "/tmp/t"})
+    assert env == {"PATH": "/usr/bin", "HOME": "/home/x"}
 
 
 def test_launch_refuses_bad_input_and_a_session_that_exits_at_once(tmp_path):

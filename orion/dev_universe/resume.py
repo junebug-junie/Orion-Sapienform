@@ -37,20 +37,38 @@ def cc_name(folder: str, rand: Callable[[], int] = lambda: secrets.randbelow(0x1
     return f"cc-{slug}-{rand():04x}"
 
 
+# The map server's own environment (systemd unit keys, its PYTHONPATH) must not leak into
+# Juniper's session: a PYTHONPATH pointing at the main checkout would make a worktree's
+# scripts import main's code. The pane runs an interactive login bash instead, so it gets
+# the same PATH (nvm's node, ~/.local/bin) as a session started from her shell.
+_DROP_ENV = ("TMUX", "TMUX_PANE", "PYTHONPATH", "PYTHONUNBUFFERED", "INVOCATION_ID", "JOURNAL_STREAM",
+             "SYSTEMD_EXEC_PID", "MANAGERPID", "NOTIFY_SOCKET", "WATCHDOG_PID", "WATCHDOG_USEC")
+
+
+def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    src = os.environ if env is None else env
+    return {k: v for k, v in src.items() if k not in _DROP_ENV}
+
+
 def launch_argv(name: str, folder: str, source: str, session_id: str, *, conf: Path | None,
                 scope: bool) -> list[str]:
     tmux = ["tmux", "-L", name]
     if conf is not None:
         tmux += ["-f", str(conf)]
-    tmux += ["new-session", "-d", "-s", name, "-n", name, "-c", folder, "--", *resume_argv(source, session_id)]
+    # bash -lic 'exec "$@"' _ <argv>: the argv stays a list (no shell parsing of the id or
+    # folder); exec skips the claude() wrapper function, so no second tmux is nested.
+    tmux += ["new-session", "-d", "-s", name, "-n", name, "-c", folder, "--",
+             "bash", "-lic", 'exec "$@"', "_", *resume_argv(source, session_id)]
     if scope:
         return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit=orion-{name}", *tmux]
     return tmux
 
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
-    env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
-    return subprocess.run(argv, capture_output=True, text=True, timeout=20, env=env)
+    return subprocess.run(argv, capture_output=True, text=True, timeout=20, env=child_env())
+
+
+_NO_USER_BUS = ("bus", "connect", "XDG_RUNTIME_DIR", "No such file or directory")
 
 
 def launch(source: str, session_id: str, folder: str, *, run=_run, conf: Path | None = DEFAULT_CONF,
@@ -72,13 +90,18 @@ def launch(source: str, session_id: str, folder: str, *, run=_run, conf: Path | 
         name = cc_name(folder)
     if not TMUX_NAME_RE.match(name):
         raise ValueError(f"bad tmux name {name}")
-    scope = shutil.which("systemd-run") is not None if use_scope is None else use_scope
+    under_systemd = bool(os.environ.get("INVOCATION_ID"))
+    scope = (under_systemd or shutil.which("systemd-run") is not None) if use_scope is None else use_scope
     proc = run(launch_argv(name, folder, source, session_id, conf=conf, scope=scope))
-    if proc.returncode != 0 and scope:
-        # No user systemd bus (e.g. started from a plain SSH shell without linger): start tmux directly.
+    err = (proc.stderr or proc.stdout or "")
+    # Fall back to a plain tmux only when there is no user systemd bus (a plain SSH shell),
+    # never under the unit: there a tmux outside its own scope would die with the next
+    # restart of the map server. Never when the first try already started the session.
+    if (proc.returncode != 0 and scope and not under_systemd and not exists(name)
+            and any(w in err for w in _NO_USER_BUS)):
         scope = False
         proc = run(launch_argv(name, folder, source, session_id, conf=conf, scope=False))
-    if proc.returncode != 0:
+    if proc.returncode != 0 and not exists(name):  # the wrapper failed after tmux came up: it is running
         raise RuntimeError(((proc.stderr or proc.stdout or "").strip() or f"tmux exit {proc.returncode}")[:300])
     if not exists(name):
         raise RuntimeError("tmux started but the session is gone (the command exited at once)")

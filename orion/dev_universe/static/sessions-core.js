@@ -53,7 +53,10 @@
 
   function sourceName(s) { return s === 'cursor' ? 'Cursor' : 'Claude'; }
 
-  const api = { ago, local, liveText, action, costText, ghText, sourceName, ZONE };
+  // Only https GitHub links become hrefs.
+  function safeUrl(u) { return typeof u === 'string' && /^https:\/\/github\.com\//.test(u) ? u : '#'; }
+
+  const api = { ago, local, liveText, action, costText, ghText, sourceName, safeUrl, ZONE };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SessionsCore = api;
 })(typeof self !== 'undefined' ? self : this);

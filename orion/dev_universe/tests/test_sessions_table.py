@@ -70,8 +70,22 @@ def test_live_and_tmux_states_block_resume_and_offer_open():
     assert dead["live"]["state"] == "ended"
 
 
-def test_unreadable_live_list_says_unknown_not_ended():
-    assert rows(live={"status": "unavailable", "sessions": []})[0]["live"]["state"] == "unknown"
+def test_unreadable_live_list_says_unknown_not_ended_and_refuses_resume():
+    r = rows(live={"status": "unavailable", "sessions": []})[0]
+    assert r["live"]["state"] == "unknown"
+    assert not r["resume"]["available"] and "could not be read" in r["resume"]["why_not"]
+    assert "--resume" in r["resume"]["shell"]  # Copy command is still offered
+
+
+def test_recently_written_cursor_chat_is_unknown_not_ended():
+    from datetime import datetime
+    cur_last = datetime.fromisoformat("2026-12-08T01:00:00+00:00").timestamp()
+    recent = [x for x in st.build_rows(snapshot(), {"status": "ok", "sessions": []}, {},
+                                       folder_exists=lambda p: True, now=cur_last + 60) if x["id"] == CUR][0]
+    assert recent["live"]["state"] == "unknown" and not recent["resume"]["available"]
+    old = [x for x in st.build_rows(snapshot(), {"status": "ok", "sessions": []}, {},
+                                    folder_exists=lambda p: True, now=cur_last + 3600) if x["id"] == CUR][0]
+    assert old["live"]["state"] == "ended"
 
 
 def test_missing_folder_and_app_made_cursor_chat_refuse_resume_with_a_reason():

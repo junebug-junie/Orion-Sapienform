@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+from types import SimpleNamespace
 import os
 import re
 import shutil
@@ -125,7 +126,9 @@ def _call_route(monkeypatch, handler, **params):
     monkeypatch.setattr(mod.httpx, "AsyncClient", factory)
     monkeypatch.setattr(mod.settings, "HUB_DEV_UNIVERSE_URL", "http://map.test:8790/", raising=False)
     defaults = {"q": "", "source": "", "live": "", "limit": 100}
-    resp = asyncio.run(mod.dev_universe_sessions(**{**defaults, **params}))
+    client = params.pop("client", "127.0.0.1")
+    request = SimpleNamespace(client=SimpleNamespace(host=client))
+    resp = asyncio.run(mod.dev_universe_sessions(request, **{**defaults, **params}))
     return resp, json.loads(resp.body), seen
 
 
@@ -163,3 +166,26 @@ def test_tab_js_cases_pass_under_node() -> None:
                             capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "# fail 0" in result.stdout and "# pass 5" in result.stdout, result.stdout
+
+
+def test_proxy_answers_only_loopback_and_tailnet_clients(monkeypatch) -> None:
+    def handler(seen):
+        def h(request: httpx.Request) -> httpx.Response:
+            seen["called"] = True
+            return httpx.Response(200, json={"sessions": []})
+        return h
+
+    resp, body, seen = _call_route(monkeypatch, handler, client="192.168.1.20")
+    assert resp.status_code == 403 and "called" not in seen
+    for ok in ("100.92.216.81", "127.0.0.1", "::ffff:127.0.0.1"):
+        assert _call_route(monkeypatch, handler, client=ok)[0].status_code == 200
+
+
+def test_proxy_reports_a_non_json_upstream_answer(monkeypatch) -> None:
+    def handler(seen):
+        def h(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(403, text="host not allowed")
+        return h
+
+    resp, body, _ = _call_route(monkeypatch, handler)
+    assert resp.status_code == 502 and "403" in body["error"] and "host not allowed" in body["error"]

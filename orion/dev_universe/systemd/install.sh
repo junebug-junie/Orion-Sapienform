@@ -71,6 +71,7 @@ sleep 3
 systemctl --user --no-pager --lines=5 status "$UNIT" || true
 if [ "$linger" != yes ]; then
   echo
-  echo "WARNING: linger is '$linger' for $USER, so this unit stops when $USER's last login session ends."
+  echo "WARNING: linger is '$linger' for $USER, so this unit stops when $USER's last login session ends,"
+  echo "and so does every session started with Resume (each runs in its own user scope)."
   echo "Juniper, run once:  sudo loginctl enable-linger $USER"
 fi

@@ -33,3 +33,9 @@ test('labels: live words, cost as an estimate, PR state, source names', () => {
   assert.equal(S.ghText({ number: 7, state: 'DRAFT' }, 'pr'), 'PR #7 draft');
   assert.equal(S.sourceName('cursor'), 'Cursor');
 });
+
+test('safeUrl keeps only https GitHub links', () => {
+  assert.equal(S.safeUrl('javascript:alert(1)'), '#');
+  assert.equal(S.safeUrl('http://github.com/x'), '#');
+  assert.equal(S.safeUrl('https://github.com/a/b/pull/1'), 'https://github.com/a/b/pull/1');
+});

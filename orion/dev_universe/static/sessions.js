@@ -41,8 +41,8 @@
     const now = Date.now();
     $('rows').innerHTML = state.rows.map((r, i) => {
       const lv = S.liveText(r), act = S.action(r, state.paired);
-      const gh = r.prs.map((p) => '<a href="' + esc(p.url || '#') + '" target="_blank" rel="noopener">' + esc(S.ghText(p, 'pr')) + '</a>')
-        .concat(r.issues.map((x) => '<a href="' + esc(x.url || '#') + '" target="_blank" rel="noopener">' + esc(S.ghText(x, 'issue')) + '</a>')).join('<br>');
+      const gh = r.prs.map((p) => '<a href="' + esc(S.safeUrl(p.url)) + '" target="_blank" rel="noopener">' + esc(S.ghText(p, 'pr')) + '</a>')
+        .concat(r.issues.map((x) => '<a href="' + esc(S.safeUrl(x.url)) + '" target="_blank" rel="noopener">' + esc(S.ghText(x, 'issue')) + '</a>')).join('<br>');
       let btn = '';
       if (act.kind === 'open') btn = '<button data-open="' + esc(act.tmux) + '">Open</button>';
       else if (act.kind === 'resume') btn = '<button data-resume="' + i + '"' + (state.busy.has(r.id) ? ' disabled' : '') + '>Resume</button>';

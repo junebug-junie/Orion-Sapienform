@@ -38,7 +38,7 @@ ROUTE_FILES = {
     "gateway OpenAI passthrough": "services/orion-llm-gateway/app/openai_passthrough.py",
 }
 # A request parameter that asks a server for log-probabilities of the INPUT tokens:
-#   vLLM: prompt_logprobs; OpenAI legacy /v1/completions: echo=True with logprobs; llama.cpp: none.
+#   vLLM: prompt_logprobs; OpenAI legacy completions route: echo=True with logprobs; llama.cpp: none.
 PROMPT_SIDE = re.compile(r"""["'](prompt_logprobs|echo)["']\s*[:\]]|\bprompt_logprobs\s*=""")
 # Written as /v1/(?:completions) so scripts/check_leased_lane_callers.py does not read this pattern as a model call:
 # this eval reads code only and calls no model.
@@ -64,7 +64,7 @@ def probe(repo: Path = REPO) -> tuple[bool, list[str]]:
         else:
             evidence.append(f"{label}: no prompt_logprobs / echo parameter")
         if legacy:
-            evidence.append(f"{label}: legacy /v1/completions route at {', '.join(legacy)}")
+            evidence.append(f"{label}: legacy completions route at {', '.join(legacy)}")
         if lp:
             evidence.append(f"{label}: sets completion-side logprobs only (payload lines {lp[:4]})")
     return supported, evidence

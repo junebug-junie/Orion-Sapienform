@@ -404,6 +404,10 @@ def handle_messages_options() -> Response:
         headers={
             "Allow": "GET, POST, HEAD, OPTIONS",
             "Access-Control-Allow-Methods": "POST, OPTIONS, HEAD",
+            # x-orion-caller and x-orion-operator-holder stay off this list on purpose.
+            # Those names are for a program that calls the door itself (curl, a service,
+            # Claude Code). A browser preflight must not be able to attach a caller name.
+            # The OpenAI door has no OPTIONS handler, so the same limit holds there.
             "Access-Control-Allow-Headers": "content-type, x-api-key, anthropic-version, anthropic-beta",
         },
     )

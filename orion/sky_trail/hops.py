@@ -529,6 +529,8 @@ GENERIC_OK: dict[str, str] = {
     "retro_play": _GENERIC,
     "retro_look": _GENERIC,
     "street_event": _GENERIC,
+    "room_arrival": _GENERIC,
+    "hub_browse": "Hub browse ping (temporal_self_event); same-correlation and arc hops cover it",
     "body_binding": _SNAPSHOT,
     "faculty_status_changed": _SNAPSHOT,
     "office_session": _GENERIC,

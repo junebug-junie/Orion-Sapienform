@@ -83,6 +83,7 @@ def _run(
     sandbox_helper: str | None = None,
     chat_drain_helper: str | None = None,
     readonly_view_helper: str | None = None,
+    census_view_helper: str | None = None,
     env_extra: dict[str, str] | None = None,
     gh_shim: bool = False,
 ):
@@ -109,6 +110,8 @@ def _run(
         (fake_scripts / "wait_for_chat_turns_idle.py").write_text(chat_drain_helper)
     if readonly_view_helper is not None:
         (fake_scripts / "check_orion_readonly_view_live.py").write_text(readonly_view_helper)
+    if census_view_helper is not None:
+        (fake_scripts / "check_cortex_census_view_live.py").write_text(census_view_helper)
     if gh_shim:
         for name in ("install_gh_shim.sh", "gh_shim.sh", "github_app_bot.py"):
             shutil.copy2(ROOT / "scripts" / name, fake_scripts / name)
@@ -168,6 +171,7 @@ def _run(
     env.pop("ORION_POST_MERGE_REBUILD", None)
     env.pop("ORION_POST_PULL_SANDBOX_SYNC", None)
     env.pop("ORION_POST_PULL_READONLY_VIEW", None)
+    env.pop("ORION_POST_PULL_CENSUS_VIEW", None)
     # The GH_SHIM step installs into ~/.local/bin by default: off unless a test points it at tmp paths.
     env["ORION_POST_PULL_GH_SHIM"] = "0"
     # Many tests use orion-hub / orion-harness-governor as stand-in stacks: the chat
@@ -1190,6 +1194,37 @@ def test_readonly_view_step_runs_after_the_deferred_migration_pass(tmp_path: Pat
     assert calls[-1] == "view-helper --deploy", calls
     events = [ln.split(" ", 4)[3] for ln in _log_lines(tmp_path)]
     assert events.index("READONLY_VIEW") > max(i for i, e in enumerate(events) if e == "DEFERRED-APPLY")
+
+
+def test_census_view_step_runs_after_the_readonly_view_step(tmp_path: Path) -> None:
+    """A missing census view is applied on the same pull, and a crash does not fail the run."""
+    completed, calls = _run(
+        tmp_path, plan="", init_git=True,
+        readonly_view_helper=_view_helper("ok columns=26"),
+        census_view_helper=_view_helper("applied ok rows=14"),
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert calls == ["view-helper --deploy", "view-helper --deploy"]
+    log = [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path)]
+    assert "READONLY_VIEW ok columns=26" in log
+    assert "CENSUS_VIEW applied ok rows=14" in log
+    assert log.index("CENSUS_VIEW applied ok rows=14") > log.index("READONLY_VIEW ok columns=26")
+    off, off_calls = _run(
+        tmp_path / "off", plan="", init_git=True,
+        readonly_view_helper=_view_helper("ok columns=26"),
+        census_view_helper=_view_helper("applied ok rows=14"),
+        env_extra={"ORION_POST_PULL_CENSUS_VIEW": "0"},
+    )
+    assert off.returncode == 0, off.stderr
+    assert off_calls == ["view-helper --deploy"]
+    off_log = [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path / "off")]
+    assert "CENSUS_VIEW skipped reason=disabled (ORION_POST_PULL_CENSUS_VIEW=0)" in off_log
+    crashed, _ = _run(tmp_path / "crash", plan="orion-a,build", init_git=True,
+                      readonly_view_helper=_view_helper("ok columns=26"),
+                      census_view_helper=_view_helper("", rc=2))
+    assert crashed.returncode == 0, crashed.stderr
+    crash_log = [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path / "crash")]
+    assert any(ln.startswith("CENSUS_VIEW failed reason=helper_printed_nothing") for ln in crash_log)
 
 
 def test_readonly_view_helper_reads_the_run_log_and_a_missing_helper_fails(tmp_path: Path) -> None:

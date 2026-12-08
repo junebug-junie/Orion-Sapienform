@@ -63,20 +63,37 @@ logger = logging.getLogger("orion-llm-gateway.passthrough")
 # An eval's one-off call on an operator route (orion/evals/leased_llm.gateway_call) names its holder here,
 # so gpu_pool_events records which eval ran (``operator:<eval>``), not the passthrough's default holder.
 # Honoured only for operator classes and only in the ``operator:<name>`` shape: Orion's own routes keep
-# their holders.
+# their holders. When this header is accepted it wins over X-Orion-Caller.
 OPERATOR_HOLDER_HEADER = "x-orion-operator-holder"
 _OPERATOR_HOLDER_RE = re.compile(r"operator:[A-Za-z0-9_.:-]{1,64}")
 
+# Program identity on the OpenAI and Anthropic HTTP doors (#4260). A valid name is recorded as
+# ``<door>/<name>`` (``http:openai/ai-town``). The door prefix stays so cortex-exec's admission cue
+# (``holder NOT LIKE 'http:%'``) still treats the call as not Orion's. Absent or malformed: the door
+# label. One API key per caller was declined; a client that omits the header is not guessed.
+CALLER_HEADER = "x-orion-caller"
+_CALLER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
-def holder_for(request: Request, route_key: str, default: str) -> str:
+
+def _operator_holder(request: Request, route_key: str) -> Optional[str]:
     raw = (request.headers.get(OPERATOR_HOLDER_HEADER) or "").strip()
     if not raw or not _OPERATOR_HOLDER_RE.fullmatch(raw):
-        return default
+        return None
     try:
         work_class = route_spec(route_key).work_class
     except Exception:  # noqa: BLE001 -- an unknown route is refused later, with its own error
-        return default
-    return raw if is_operator_class(work_class) else default
+        return None
+    return raw if is_operator_class(work_class) else None
+
+
+def holder_for(request: Request, route_key: str, default: str) -> str:
+    named = _operator_holder(request, route_key)
+    if named:
+        return named
+    caller = (request.headers.get(CALLER_HEADER) or "").strip()
+    if caller and _CALLER_RE.fullmatch(caller):
+        return f"{default}/{caller}"
+    return default
 
 
 class _UpstreamStatus(Exception):

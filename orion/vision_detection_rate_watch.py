@@ -174,6 +174,25 @@ def evaluate_detection_rate(
 #: Day offsets are exact 86400 s (not calendar days), so a DST change in the
 #: session time zone cannot shift the baseline. Each offset is an index range
 #: scan on (stream_id, observed_at).
+# Person-specific share for cam0 (issue #4537 Patch 0): windows whose counts JSON
+# includes person > 0. Wire in scripts/check_substrate_ladder_liveness.py when a
+# person_rate:cam0 rung is added.
+PERSON_RATE_SQL = (
+    "SELECT d, count(v.window_id), count(v.window_id) FILTER ("
+    "WHERE COALESCE((v.counts->>'person')::int, 0) > 0) "
+    "FROM generate_series(0, %s) AS d "
+    "LEFT JOIN vision_scene_inventory v ON v.stream_id = %s "
+    "AND v.observed_at > %s::timestamptz - make_interval(secs => d * 86400 + %s) "
+    "AND v.observed_at <= %s::timestamptz - make_interval(secs => d * 86400) "
+    "GROUP BY d ORDER BY d"
+)
+
+
+def person_windows_with_detection(rows: Sequence[Sequence[int]]) -> tuple[SpanCount, list[SpanCount]]:
+    """Split PERSON_RATE_SQL rows into current and baseline day counts."""
+    return split_rows(rows)
+
+
 DETECTION_RATE_SQL = (
     "SELECT d, count(v.window_id), count(v.window_id) FILTER (WHERE v.counts <> '{}'::jsonb) "
     "FROM generate_series(0, %s) AS d "

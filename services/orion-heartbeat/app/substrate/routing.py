@@ -72,6 +72,7 @@ UNROUTED_PRODUCERS: dict[str, str] = {
     "orion-llm-gateway": "fixed-cadence window atoms with stamped fields; real counts exist only in summary text",
     "orion-sql-writer": "fixed-cadence window atoms with stamped fields; real counts exist only in summary text",
     "orion-vision-frame-router": "fixed-cadence window atoms with stamped fields; real counts exist only in summary text",
+    "orion-vision-council": "sparse room-arrival look act_opened/closed (PR #4627); not a fixed-cadence organ seat",
     "orion-substrate-runtime": "all-null bounded-input snapshots plus an audio spike derived from the biometrics cabinet sensor (not independent)",
     "orion-actions": "catalogued, no atoms in the 3-day ledger",
     "orion-dream": "catalogued, no atoms in the 3-day ledger",

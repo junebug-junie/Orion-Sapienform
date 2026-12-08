@@ -893,6 +893,44 @@ def _street_handoff(row: Row, tz_name: str) -> TemporalSelfEventV1 | None:
 _STREET_ORIGINS = {"motion_story": _street_story, "doorbell_ring": _street_ring, "street_event": _street_handoff}
 
 
+def room_arrival(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """vision_events row with event_type=room_arrival (issue #4537). Experience only; no arc fold in this slice."""
+    if str(row.get("event_type") or "") != "room_arrival":
+        return None
+    stream = str(row.get("stream_id") or "cam0")
+    label = clip(row.get("narrative")) or "someone came into the room"
+    return _event(
+        kind="room_arrival",
+        table="vision_events",
+        ref=row.get("event_id"),
+        at=row.get("created_at"),
+        tz_name=tz_name,
+        subject_ref=stream,
+        label=label,
+        payload={"stream_id": stream},
+    )
+
+
+def hub_browse(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows the Hub wrote when Juniper's tab pinged browse (experience only)."""
+    event_id = str(row.get("event_id") or "")
+    if not event_id.startswith("hub_browse:"):
+        return None
+    payload = _json(row.get("payload_json")) or {}
+    path = clip(payload.get("path")) if isinstance(payload, dict) else ""
+    label = f"browsing {path}" if path else "browsing the Hub"
+    return _event(
+        kind="hub_browse",
+        table="hub",
+        ref=event_id[len("hub_browse:") :],
+        at=row.get("occurred_at"),
+        tz_name=tz_name,
+        subject_ref="orion:hub",
+        label=label,
+        payload={"path": path} if path else {},
+    )
+
+
 def street_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One notable outside event, from one of three driver reads (``row['origin']``):
 
@@ -1543,6 +1581,8 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "retro_play": retro_play,
     "retro_look": retro_look,
     "street_event": street_event,
+    "room_arrival": room_arrival,
+    "hub_browse": hub_browse,
     "body_binding": body_binding,
     "faculty_status_changed": faculty_status_changed,
     "office_session": office_session,
@@ -1572,11 +1612,11 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
-                                   "finding_bet"})
+                                   "hub_browse", "room_arrival", "finding_bet"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
-                                    "prediction_turn_self_bet"})
+                                    "hub", "prediction_turn_self_bet"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

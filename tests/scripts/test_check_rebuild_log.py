@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -121,18 +121,28 @@ def _step(ts: str, rest: str) -> str:
 
 
 def test_a_step_failing_the_same_way_twice_is_reported_and_clears_on_ok(tmp_path, capsys) -> None:
+    # session-start drops a stuck step older than 72 h, so the stamps stay inside that window.
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    stamps = [(now - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ") for h in (3, 2, 1)]
     unlisted = "READONLY_VIEW failed reason=view_shows_unlisted_column secret_col (not applied: needs DROP VIEW)"
-    lines = [_step("2026-12-02T08:00:00Z", "READONLY_VIEW ok columns=25 orion_readonly=select"),
-             _step("2026-12-02T09:00:00Z", unlisted),
-             _step("2026-12-02T10:00:00Z", unlisted)]
+    lines = [_step(stamps[0], "READONLY_VIEW ok columns=25 orion_readonly=select"),
+             _step(stamps[1], unlisted),
+             _step(stamps[2], unlisted)]
     out = crl.stuck_steps(lines)
     assert len(out) == 1 and "READONLY_VIEW" in out[0] and "reason=view_shows_unlisted_column" in out[0]
-    assert "2026-12-02T10:00:00Z" in out[0]
+    assert stamps[2] in out[0]
     log = tmp_path / "log"
     log.write_text("".join(lines))
     crl.main(["--log", str(log), "--session-start"])
     assert "view_shows_unlisted_column" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
     assert crl.stuck_steps([*lines, _step("2026-12-02T11:00:00Z", "READONLY_VIEW ok columns=25")]) == []
+
+
+def test_census_view_stuck_the_same_way_is_reported() -> None:
+    line = "CENSUS_VIEW failed reason=still_wrong missing sql_sha=abc"
+    assert crl.stuck_steps([_step("2026-12-08T05:00:00Z", line)]) == []
+    out = crl.stuck_steps([_step("2026-12-08T05:00:00Z", line), _step("2026-12-08T06:00:00Z", line)])
+    assert len(out) == 1 and "CENSUS_VIEW" in out[0] and "still_wrong" in out[0]
 
 
 def test_one_failure_or_two_different_failures_are_not_stuck() -> None:

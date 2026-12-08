@@ -23,9 +23,13 @@ What counts as a direct model call (a "bypass"). One file can hold more than one
 Only Python string constants and names are read (AST). Docstrings and comments never count. Not seen:
 a path or kind assembled from pieces; a new file that reuses a listed client module (only the file that
 builds the request is listed); non-Python code (AI Town); top-level scripts/ (scripts/check_leased_lane_callers.py
-covers them). The gateway's llm_call_usage.holder column names the calling service for bus calls only: on the
-HTTP doors it is a fixed label ("http:openai", "http:anthropic"), so a new HTTP caller is not visible there
-either. This is a review gate, not a runtime fence. A file in scope that does not parse fails the gate.
+covers them). The gateway's llm_call_usage.holder column names the calling service for bus calls
+(source.name). On the HTTP doors, a client that sends X-Orion-Caller: <name> is recorded as
+"<door>/<name>" (http:openai/ai-town). A call with no valid header keeps the door label (http:openai,
+http:anthropic), so a client that omits the header is still one row per door. Decision #4260
+(2026-12-07): a header, not one API key per caller. Operator evals still override with
+X-Orion-Operator-Holder on operator work classes only. This is a review gate, not a runtime fence.
+A file in scope that does not parse fails the gate.
 
 What counts as using cortex (reported by --report only; the gate never needs it): the file names
 orion:cortex:request, orion:cortex:exec:request*, orion:cortex:gateway:request or orion:verb:request,

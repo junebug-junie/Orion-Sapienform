@@ -41,6 +41,7 @@ from scripts.world_pulse_read_routes import page_router as reading_page_router, 
 from scripts.exo_exploration_routes import router as exo_exploration_router
 from scripts.self_brain_routes import router as self_brain_router
 from scripts.inner_sky_routes import router as inner_sky_router
+from scripts.dev_universe_routes import router as dev_universe_router
 from scripts.chat_attachments import router as chat_attachments_router
 from scripts.hub_surface_routes import router as hub_surface_router, page_router as hub_surface_page_router
 from scripts.hub_surface_routes import _engine as hub_surface_engine
@@ -115,6 +116,10 @@ from scripts.harness_step_relay import HarnessStepRelay
 from scripts.signals_inspect_cache import SignalsInspectCache
 from scripts.cognition_trace_cache import CognitionTraceCache
 from scripts.embodiment_outcome_cache import EmbodimentOutcomeCache
+from scripts.physical_body_presence import (
+    physical_body_presence,
+    router as physical_body_router,
+)
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
@@ -261,6 +266,7 @@ def render_hub_index_html(*, memory_pool_ok: bool | None = None) -> str:
         "wsBaseOverride": settings.HUB_WS_BASE_OVERRIDE or "",
         "autoDefaultEnabled": bool(settings.HUB_AUTO_DEFAULT_ENABLED),
         "aitownEnabled": bool(getattr(settings, "HUB_AITOWN_ENABLED", False)),
+        "devUniverseUrl": str(getattr(settings, "HUB_DEV_UNIVERSE_URL", "") or "").rstrip("/"),
         "worldPulseFixtureRunEnabled": bool(settings.WORLD_PULSE_UI_FIXTURE_RUN_ENABLED),
         "memoryGraphSuggestFetchTimeoutMs": hub_client_fetch_timeout_ms(
             settings, escalation_enabled=mg_escalation
@@ -1360,6 +1366,13 @@ async def startup_event():
                         pass
                 embodiment_outcome_cache = None
 
+            # Physical body (Hermes car) state + drive outcomes; feeds
+            # GET /api/physical-body/state (issues #4569, #4606). Fail-open.
+            try:
+                await physical_body_presence.start(bus)
+            except Exception as exc:
+                logger.warning("physical_body_presence_start_failed error=%s", exc)
+
             if settings.HUB_GPU_POOL_ENABLED:
                 try:
                     await gpu_pool_feed.start(bus)
@@ -2299,6 +2312,10 @@ async def shutdown_event() -> None:
         except Exception:
             pass
     try:
+        await physical_body_presence.stop()
+    except Exception:
+        pass
+    try:
         await gpu_pool_feed.stop()
     except Exception:
         pass
@@ -2367,6 +2384,7 @@ app.include_router(reading_page_router)
 app.include_router(exo_exploration_router)
 app.include_router(self_brain_router)
 app.include_router(inner_sky_router)
+app.include_router(dev_universe_router)
 app.include_router(chat_attachments_router)
 app.include_router(hub_surface_router)
 app.include_router(hub_surface_page_router)
@@ -2378,6 +2396,7 @@ app.include_router(temporal_self_page_router)
 app.include_router(host_reach_router)
 app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
+app.include_router(physical_body_router)
 app.include_router(personality_router)
 app.include_router(personality_page_router)
 

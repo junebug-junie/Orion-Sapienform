@@ -327,6 +327,14 @@ class Settings(BaseSettings):
         alias="HUB_AITOWN_WORLD_ID",
         description="Optional AI Town world id (status display only; not a secret).",
     )
+    HUB_DEV_UNIVERSE_URL: str = Field(
+        default="http://100.92.216.81:8790",
+        alias="HUB_DEV_UNIVERSE_URL",
+        description=(
+            "Claude universe map server (orion/dev_universe/serve.py on athena). The Sessions tab "
+            "reads its /sessions.json server-side and opens its pages in a new tab. Empty hides the data."
+        ),
+    )
 
     # --- Self-observability (hub presence) ---
     HUB_PRESENCE_WRITER_ENABLED: bool = Field(

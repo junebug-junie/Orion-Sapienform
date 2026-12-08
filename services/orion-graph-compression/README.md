@@ -9,13 +9,20 @@ Offline service that federates Fuseki graph data, clusters it with Leiden commun
 Redis stream, empty `stale_queue`/`compression_artifacts`/`compression_jobs`
 tables, SPARQL federator pointed at a Fuseki container that no longer
 exists). `orion:graph:compression:stale` (explicit staleness marks from other
-services) is the only remaining trigger, and as of this writing nothing in
-the repo publishes to it either -- this worker currently has no live trigger
-path. See `orion/bus/channels.yaml`'s `orion:rdf:enqueue` entry for the full
-writeup.
+services) is the only remaining trigger. The listener runs under the shared
+`run_subscription` loop (resubscribe with backoff). Each mark is checked
+against `CompressionStalenessMarkV1`. A mark without `reason`,
+`source_service` or `ts` is logged as `stale_mark_rejected` and dropped.
+A valid mark logs `stale_mark_received` with its sender and goes to
+`stale_queue`. A mark with no scope makes the next tick re-cluster both
+scopes. Nothing in the repo publishes that channel yet, so a mark still has
+to come from outside before `stale_queue` grows (issue #4623).
+`scripts/publish_stale_mark.py` publishes one mark by hand (a live bus
+write). See
+`orion/bus/channels.yaml`'s `orion:rdf:enqueue` entry for the retired path.
 
 ```
-orion:graph:compression:stale (bus, explicit marks -- currently no producers)
+orion:graph:compression:stale (bus, explicit marks -- listener attaches; no producer yet)
         │
         ▼
 stale_listener.py   ──► stale_queue (Postgres)

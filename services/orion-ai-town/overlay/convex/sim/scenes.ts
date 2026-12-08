@@ -127,17 +127,20 @@ export const begin = internalMutation({
     });
     // Open a forecast keyed to this conversation id so commitScene can score it.
     // Same targetId join as quest forecasts (event id) — closes the dead lane.
-    const legalIds = legal.map((r: { id: string }) => r.id);
+    const legalIds = intent.legal.map((r: { id: string }) => r.id);
     await openPredictionRow(ctx, {
       worldId,
       targetId: args.conversationId,
       request: {
         kind: 'scene',
-        purpose: choice.purpose,
+        purpose: intent.purpose,
         legal: legalIds,
         legal_meanings: Object.fromEntries(
-          legal.map((r: { id: string; title: string }) => [r.id, r.title]),
+          intent.legal.map((r: { id: string; title: string }) => [r.id, r.title]),
         ),
+        // Remap is also on simScenes.error; carry it here so score/readers
+        // see a substituted legal set without joining the scene row.
+        remappedToBreeze: intent.remappedToBreeze,
         participants: args.participants,
         // 15 min: NPC writer + live chats can outlast the quest's 3 min window.
         deadline: Date.now() + 900_000,

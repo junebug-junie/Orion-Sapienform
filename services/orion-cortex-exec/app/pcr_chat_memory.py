@@ -17,6 +17,8 @@ from .executor import _last_user_message, run_recall_step
 # ctx key holding the search text PCR phase 0+1 used this turn (None = recall
 # condensed the fragment). Present once phase 0+1 ran, even when it skipped.
 PCR_RETRIEVAL_QUERY_KEY = "pcr_retrieval_query"
+# ctx key holding recall's continuity_authorship stamp (Epic 4) for the grounding capsule.
+CONTINUITY_AUTHORSHIP_CTX_KEY = "continuity_authorship"
 
 
 def pcr_retrieval_query(ctx: Dict[str, Any]) -> str | None:
@@ -223,6 +225,13 @@ async def run_pcr_phase0_and_1(
     _apply_pcr_to_ctx(ctx, pcr)
     if isinstance(recall_debug, dict) and "eligible_belief_count" in recall_debug:
         ctx["eligible_belief_count"] = recall_debug["eligible_belief_count"]
+    # Epic 4: who wrote this turn's continuity thread, and whether the self-echo bound fired.
+    # Phase 3 replaces pcr.recall_debug, so the stamp rides on ctx to the grounding capsule.
+    authorship = recall_debug.get("continuity_authorship") if isinstance(recall_debug, dict) else None
+    if isinstance(authorship, dict):
+        ctx[CONTINUITY_AUTHORSHIP_CTX_KEY] = dict(authorship)
+    else:
+        ctx.pop(CONTINUITY_AUTHORSHIP_CTX_KEY, None)
     logger.info(
         "pcr_phase1_continuity corr_id=%s profile=%s items=%s digest_chars=%s",
         correlation_id,

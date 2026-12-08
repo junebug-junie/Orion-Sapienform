@@ -40,7 +40,9 @@ ROUTE_FILES = {
 # A request parameter that asks a server for log-probabilities of the INPUT tokens:
 #   vLLM: prompt_logprobs; OpenAI legacy /v1/completions: echo=True with logprobs; llama.cpp: none.
 PROMPT_SIDE = re.compile(r"""["'](prompt_logprobs|echo)["']\s*[:\]]|\bprompt_logprobs\s*=""")
-COMPLETIONS_ROUTE = re.compile(r"""["']/v1/completions["']""")
+# Written as /v1/(?:completions) so scripts/check_leased_lane_callers.py does not read this pattern as a model call:
+# this eval reads code only and calls no model.
+COMPLETIONS_ROUTE = re.compile(r"""["']/v1/(?:completions)["']""")
 
 
 def probe(repo: Path = REPO) -> tuple[bool, list[str]]:

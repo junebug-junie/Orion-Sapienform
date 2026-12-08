@@ -8,6 +8,8 @@ want/form turn is "ordinary" and scrubs it.
 """
 from __future__ import annotations
 
+import pytest
+
 from app.chat_stance import (
     EMERGENCE_SPEECH_CONTRACT,
     FALLBACK_RESPONSE_POLICY_SUMMARY,
@@ -166,3 +168,42 @@ def test_prior_stance_cache_keeps_emergence_tags_out() -> None:
 
     tags = [EMERGENCE_PRIORITY, "a", "b", EMERGENCE_HAZARD, "c", "d", "e"]
     assert _prior_stance_tags(tags) == ["a", "b", "c", "d"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slice_json", "flag", "supplied"),
+    [
+        ('{"task_mode":"identity_dialogue","conversation_frame":"identity_emergence","invites_emergence":true}', True, True),
+        ('{"task_mode":"identity_dialogue","conversation_frame":"identity_emergence","invites_emergence":false}', False, True),
+        ('{"task_mode":"identity_dialogue","conversation_frame":"identity_emergence"}', False, False),
+    ],
+)
+async def test_grounding_hop_logs_the_forwarded_flag(monkeypatch, caplog, slice_json, flag, supplied) -> None:
+    """Orion r2 on PR #4680, q6: one docker-logs line per turn names the flag this
+    hop forwards, and whether the stance text carried the key (not a default)."""
+    import logging
+
+    from app import chat_stance
+    from app.grounding_capsule import assemble_stance_grounding
+    from app.settings import Settings
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", lambda **_: None)
+    cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=True, CHAT_PCR_ENABLED=False)
+    ctx: dict = {
+        "correlation_id": "corr-emerge",
+        "orion_identity_summary": [],
+        "juniper_relationship_summary": [],
+        "response_policy_summary": [],
+        "identity_kernel_source": "configured_yaml",
+    }
+    with caplog.at_level(logging.INFO, logger="orion.cortex.grounding_capsule"):
+        await assemble_stance_grounding(
+            bus=None, source=None, ctx=ctx, correlation_id="corr-emerge", recall_cfg={},
+            stance_step_text='{"stance_harness_slice":' + slice_json + "}", exec_settings=cfg,
+        )
+    lines = [r.getMessage() for r in caplog.records if "stance_contract_forwarded" in r.getMessage()]
+    assert lines == [
+        f"stance_contract_forwarded corr=corr-emerge invites_emergence={flag} supplied={supplied} "
+        "needs_self_model_check=False"
+    ]

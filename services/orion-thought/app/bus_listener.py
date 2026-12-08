@@ -39,6 +39,7 @@ from orion.schemas.thought import (
     ThoughtEventV1,
 )
 from orion.thought.coalition import prompt_turn_refs
+from orion.thought.stance_quality import stance_flag_supplied
 from orion.thought.stance_react import (
     apply_stance_react_pipeline,
     build_stance_react_failure_thought,
@@ -658,12 +659,23 @@ async def run_stance_react(
             _log_stance_prepare_overlap(
                 request, prepare_task, mind_ms=mind_ms, exec_result=exec_result
             )
+    # Read before parsing: parse_stance_react_payload pops keys off a dict payload.
+    emergence_supplied = stance_flag_supplied(raw_payload)
     thought = parse_stance_react_payload(
         raw_payload,
         correlation_id=request.correlation_id,
         session_id=request.session_id,
     )
     enriched = apply_stance_react_pipeline(thought, request, day_cue=day_cue)
+    # Epic 3 (Orion r2 on PR #4680, q6): one readable line per turn. supplied=False
+    # means the model omitted the key and the schema default made the flag false.
+    logger.info(
+        "stance_contract_flags corr=%s invites_emergence=%s supplied=%s needs_self_model_check=%s",
+        request.correlation_id,
+        enriched.stance_harness_slice.invites_emergence,
+        emergence_supplied,
+        enriched.stance_harness_slice.needs_self_model_check,
+    )
     if enriched.day_citations is not None:
         dc = enriched.day_citations
         logger.info("temporal_self_day_citations corr=%s label=%s shown=%s cited=%s rejected=%s uncited=%s",

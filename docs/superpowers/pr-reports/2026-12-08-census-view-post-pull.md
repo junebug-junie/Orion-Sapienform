@@ -87,6 +87,16 @@ This branch does not deploy. The step runs on the next pull after merge.
   - Fix: the stamps are 3, 2, and 1 hours before the test runs.
   - Evidence: `tests/scripts/test_check_rebuild_log.py` passed after the change.
 
+- Orion round 1, q3: a base-table revoke (`llm_call_usage`) gave the same "permission denied" as a view revoke, so the step would apply a file that cannot fix it.
+  - Fix: the step repairs only "permission denied for view cortex_routing_census_7d". A denied base table logs `failed reason=base_grant_missing` and names `scripts/sql/2026-12-02_grant_orion_readonly_llm_call_usage.sql`; nothing is applied.
+  - Evidence: `tests/test_check_cortex_census_view_live.py::test_base_table_revoke_is_named_and_not_applied`, and the drill below.
+- Orion round 1, q5: `ORION_CENSUS_VIEW_PSQL` could point the superuser apply at another container, and no test used it.
+  - Fix: removed. The apply command is fixed; tests inject `apply=`.
+  - Evidence: `test_apply_command_has_no_env_override`.
+- Orion round 1, q1: the apply-and-recheck path had never run against a real Postgres.
+  - Fix: `tests/test_cortex_routing_census_view_pg.py::test_deploy_step_drill_apply_and_recheck_end_to_end` drops the view, revokes its grant, then revokes the base grant on a throwaway database, reading as orion_readonly. Runs in CI (`orion-readonly-blind-guard.yml`).
+  - Evidence: local run on initdb, 120 passed, 0 skipped.
+
 ## Restart required
 
 ```text
@@ -98,6 +108,8 @@ No restart required. The step runs inside the next post-pull rebuild after this 
 - Severity: low
 - Concern: until this merges, a dropped view is still applied only by the hand command. The view is in the database now.
 - Mitigation: the shape test fails if the rebuild script stops naming the SQL file. Issue #4639 closes with this PR.
+
+- Opened: issue #4719 (verify-live: first live CENSUS_VIEW line), issue #4720 (Orion cannot rerun the check from its container).
 
 ## PR link
 

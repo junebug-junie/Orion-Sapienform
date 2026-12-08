@@ -134,3 +134,37 @@ def test_one_statement_shares_now_and_passes_the_reader_gate():
     for q in (mod.EXISTS_SQL, mod.COMPARE_SQL):
         assert orion_sql_read.check(q) == q
     assert mod.COMPARE_SQL.count("now()") == 2 and "FROM cortex_routing_census_7d" in mod.COMPARE_SQL
+
+
+def test_base_table_revoke_is_named_and_not_applied():
+    """Orion r1 on PR #4689, q3: a revoked llm_call_usage grant is not something the view file fixes."""
+    def run(query: str):
+        if query == mod.EXISTS_SQL:
+            return 0, "t"
+        return 1, "ERROR:  permission denied for table llm_call_usage"
+
+    def boom():
+        raise AssertionError("must not apply the view file for a base-table grant")
+
+    line = mod.deploy_step(run, STAMP, apply=boom, hosts_sql_db=lambda: True, apply_held=lambda _sha: False)
+    assert line.startswith("failed reason=base_grant_missing")
+    assert mod.BASE_GRANT_FILE in line
+
+
+def test_other_permission_denied_is_a_read_failure_not_an_apply():
+    def run(query: str):
+        if query == mod.EXISTS_SQL:
+            return 0, "t"
+        return 1, "ERROR:  permission denied for schema public"
+
+    def boom():
+        raise AssertionError("must not apply")
+
+    line = mod.deploy_step(run, STAMP, apply=boom, hosts_sql_db=lambda: True, apply_held=lambda _sha: False)
+    assert line.startswith("failed reason=read_failed")
+
+
+def test_apply_command_has_no_env_override(monkeypatch):
+    """Orion r1 on PR #4689, q5: the superuser apply path is fixed, never from env."""
+    monkeypatch.setenv("ORION_CENSUS_VIEW_PSQL", "psql -h elsewhere -U postgres")
+    assert mod.psql_cmd()[:4] == ["docker", "exec", "-i", "orion-athena-sql-db"]

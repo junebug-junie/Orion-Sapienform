@@ -17,7 +17,9 @@ was revoked).
 
 --deploy (the post-pull CENSUS_VIEW step in scripts/rebuild_services_from_git_diff.sh): when the view
 is missing, or orion_readonly cannot SELECT it, re-apply the SQL file and check again. An empty view
-or a share that does not match is not repaired: CREATE OR REPLACE VIEW does not add rows. Prints one
+or a share that does not match is not repaired: CREATE OR REPLACE VIEW does not add rows. A denied
+base-table read (llm_call_usage) is not repaired either: it logs failed reason=base_grant_missing and
+names the grant file, which this step never applies. Prints one
 verdict line (ok | applied | failed | skipped ...) and always exits 0. A view problem never fails the
 deploy run. Kill switch (in the rebuild script): ORION_POST_PULL_CENSUS_VIEW=0.
 
@@ -30,7 +32,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -82,18 +83,16 @@ def verdict(run: Runner, stamp: str) -> tuple[int, str]:
     return 0, f"ok {head} {body} match=yes"
 
 
-def psql_cmd(*, stdin: bool = False) -> list[str]:
-    custom = os.environ.get("ORION_CENSUS_VIEW_PSQL", "").strip()
-    if custom:
-        return shlex.split(custom)
-    flag = ["-i"] if stdin else []
-    return ["docker", "exec", *flag, SQL_DB, "psql", "-X", "-U", "postgres", "-d", "conjourney"]
+def psql_cmd() -> list[str]:
+    # Fixed, never from env (Orion r1 on PR #4689, q5): the apply path writes as postgres, so an override
+    # would let a caller point it at another container. Tests inject apply= instead.
+    return ["docker", "exec", "-i", SQL_DB, "psql", "-X", "-U", "postgres", "-d", "conjourney"]
 
 
 def apply_sql_file() -> None:
     """Re-apply the view file. It is one BEGIN ... COMMIT, so a failure changes nothing."""
     with SQL_FILE.open() as fh:
-        subprocess.run([*psql_cmd(stdin=True), "-q", "-v", "ON_ERROR_STOP=1"], stdin=fh,
+        subprocess.run([*psql_cmd(), "-q", "-v", "ON_ERROR_STOP=1"], stdin=fh,
                        capture_output=True, text=True, check=True, timeout=120)
 
 
@@ -126,11 +125,22 @@ def last_apply_still_wrong(sha: str) -> bool:
             and f"sql_sha={sha}" in last.split())
 
 
+# The view is security_invoker, so orion_readonly also needs SELECT on the base table. That grant lives in
+# its own file, which this step does not apply: a revoked base-table grant may be deliberate, and this step
+# only puts back what the view file itself grants (Orion r1 on PR #4689, q3).
+BASE_TABLE = "llm_call_usage"
+BASE_GRANT_FILE = "scripts/sql/2026-12-02_grant_orion_readonly_llm_call_usage.sql"
+
+
 def _repairable(code: int, line: str) -> bool:
-    """Missing view, or a grant the SQL file can put back. Empty and mismatch are not."""
+    """Missing view, or the view's own grant (the SQL file puts it back). Empty and mismatch are not."""
     if code == 1 and "is null" in line:
         return True
-    return code == 2 and "permission denied" in line
+    return code == 2 and f"permission denied for view {VIEW.split('.')[-1]}" in line
+
+
+def _base_grant_missing(code: int, line: str) -> bool:
+    return code == 2 and f"permission denied for table {BASE_TABLE}" in line
 
 
 def deploy_step(run: Runner,
@@ -155,6 +165,9 @@ def deploy_step(run: Runner,
         return f"failed reason=read_failed {type(exc).__name__}: {exc}"[:200]
     if code == 0:
         return line
+    if _base_grant_missing(code, line):
+        return (f"failed reason=base_grant_missing {line} (orion_readonly cannot SELECT {BASE_TABLE}; "
+                f"this step does not apply {BASE_GRANT_FILE}: needs a human)")
     if not _repairable(code, line):
         word = "empty" if line.startswith("empty") else "mismatch" if line.startswith("mismatch") else "read_failed"
         return f"failed reason={word} {line}"

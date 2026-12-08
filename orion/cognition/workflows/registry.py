@@ -46,6 +46,7 @@ class WorkflowInvocationMatch(BaseModel):
     normalized_prompt: str
     confidence: float = 1.0
     resolver: Literal["alias_registry"] = "alias_registry"
+    pr_number: Optional[int] = None
 
 
 def _normalize_text(text: str) -> str:
@@ -173,6 +174,36 @@ _WORKFLOWS: tuple[WorkflowDefinition, ...] = (
         planner_hints=["Use when the user explicitly asks Orion for a self review or metacognitive review."],
     ),
     WorkflowDefinition(
+        workflow_id="pr_review_claim",
+        display_name="PR Review Claim",
+        description=(
+            "Asks Hub to claim a PR session thread and prioritize Orion's code review for that pull request."
+        ),
+        aliases=[
+            "review this pr",
+            "review pr",
+            "take this code review",
+            "claim this code review",
+            "orion review this pr",
+        ],
+        user_invocable=True,
+        autonomous_invocable=False,
+        execution_mode="sync",
+        may_call_actions=False,
+        persistence_policy=(
+            "Writes nothing itself. Hub's session round-up loop owns thread claim and review scheduling."
+        ),
+        result_surface="Return whether the PR review claim request was published.",
+        steps=[
+            WorkflowStepDefinition(
+                step_id="request_pr_review_claim",
+                description="Publish one PrReviewClaimRequestV1; Hub runs claim_pr_review.",
+                adapter="bus:orion:session_threads:review_claim:request",
+            ),
+        ],
+        planner_hints=["Use when the user asks Orion to review a specific numbered pull request."],
+    ),
+    WorkflowDefinition(
         workflow_id="concept_induction_pass",
         display_name="Concept Induction Pass",
         description="Bounded concept review workflow that inspects existing concept induction profiles and synthesizes a compact review without uncontrolled mutation.",
@@ -269,6 +300,50 @@ def workflow_registry_payload(*, user_invocable_only: bool = False) -> List[Dict
     return [workflow.model_dump(mode="json") for workflow in list_workflows(user_invocable_only=user_invocable_only)]
 
 
+_PR_REVIEW_NUMBER_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"#\s*(\d+)\b", re.IGNORECASE),
+    re.compile(r"\bpr\s*[:#]?\s*(\d+)\b", re.IGNORECASE),
+    re.compile(r"\bpull\s*/\s*(\d+)\b", re.IGNORECASE),
+)
+
+
+def parse_pr_review_claim_number(prompt: str) -> Optional[int]:
+    """Extract a GitHub PR number from common chat forms (#1234, PR 1234, pr:1234, pull/1234)."""
+    text = prompt or ""
+    for pattern in _PR_REVIEW_NUMBER_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            number = int(match.group(1))
+            if number >= 1:
+                return number
+    return None
+
+
+def _pr_review_claim_alias_intent(normalized_prompt: str) -> Optional[str]:
+    """Return the longest matching pr_review_claim alias substring, if any."""
+    workflow = _WORKFLOW_INDEX.get("pr_review_claim")
+    if workflow is None:
+        return None
+    best: Optional[str] = None
+    padded = f" {normalized_prompt} "
+    for alias in workflow.aliases:
+        key = _normalize_text(alias)
+        if normalized_prompt == key or f" {key} " in padded:
+            if best is None or len(key) > len(best):
+                best = key
+    return best
+
+
+def _pr_review_claim_review_pr_intent(lowered: str) -> bool:
+    s = (lowered or "").strip()
+    if re.search(r"\bpull\s*/\s*\d+\b", s, re.IGNORECASE):
+        return True
+    if not re.search(r"\breview\b", s):
+        return False
+    # "review PR 1234" / "review this pr" / "review #1234" (number already parsed separately).
+    return bool(re.search(r"\bpr\b", s) or re.search(r"#\s*\d+\b", s))
+
+
 def _journal_discussion_window_command_intent(lowered: str) -> bool:
     """True when the prompt is clearly a user-directed journal/log command, not a passing mention of journaling."""
     s = (lowered or "").strip()
@@ -286,6 +361,9 @@ def resolve_user_workflow_invocation(prompt: str, *, allow_workflow_ids: Iterabl
     best: Optional[WorkflowInvocationMatch] = None
     for alias, workflow in _ALIAS_INDEX.items():
         if workflow.workflow_id not in allowed:
+            continue
+        # PR review claim only resolves when a PR number is present (see block below).
+        if workflow.workflow_id == "pr_review_claim":
             continue
         if normalized_prompt == alias or f" {alias} " in f" {normalized_prompt} ":
             candidate = WorkflowInvocationMatch(
@@ -308,4 +386,21 @@ def resolve_user_workflow_invocation(prompt: str, *, allow_workflow_ids: Iterabl
             )
             if best is None or len(candidate.matched_alias) > len(best.matched_alias):
                 best = candidate
+
+    # Chat-driven PR review claim: requires a parseable PR number plus alias or review+pr intent.
+    if "pr_review_claim" in allowed:
+        pr_number = parse_pr_review_claim_number(prompt)
+        if pr_number is not None:
+            lowered = (prompt or "").strip().lower()
+            matched_alias = _pr_review_claim_alias_intent(normalized_prompt)
+            if matched_alias is not None or _pr_review_claim_review_pr_intent(lowered):
+                synthetic = matched_alias or f"pr_review_claim_pr_{pr_number}"
+                candidate = WorkflowInvocationMatch(
+                    workflow_id="pr_review_claim",
+                    matched_alias=synthetic,
+                    normalized_prompt=normalized_prompt,
+                    pr_number=pr_number,
+                )
+                if best is None or len(candidate.matched_alias) > len(best.matched_alias):
+                    best = candidate
     return best

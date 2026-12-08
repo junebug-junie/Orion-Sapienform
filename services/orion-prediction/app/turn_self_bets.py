@@ -71,6 +71,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable
 
+from orion.curiosity.finding_bet import independence_key, one_per_observable_thread_day
 from orion.prediction.grading import grade, sorting_score
 from orion.harness.cut_short import CUT_SHORT_MARKER
 from orion.harness.stop_reason import is_outside_stop
@@ -294,9 +295,38 @@ def grade_faculty(faculty: str, rows: list[dict]) -> dict:
     return out
 
 
+FINDING_FACULTY = "curiosity.finding"   # orion/curiosity/finding_bet.FACULTY
+
+
+def finding_summary(rows: Iterable[dict]) -> dict:
+    """Curiosity finding bets (swing A), reported apart from the turn faculties: counts by status and void reason,
+    and for graded bets the hit rate, the mean stated chance, and the Brier score. Never mixed into a turn grade."""
+    rows = [r for r in rows if r.get("faculty") == FINDING_FACULTY]
+    counts: dict[str, int] = defaultdict(int)
+    for r in rows:
+        counts[r["void_reason"].split(":")[0] if r.get("status") == "void" and r.get("void_reason")
+               else r["status"]] += 1
+    graded = [r for r in rows if r.get("status") in ("happened", "not_happened") and r.get("stated_p") is not None]
+    n_graded_all = len(graded)
+    # Calibration independence (Orion review pt 10): one bet per (query, thread, day), newest first.
+    graded = one_per_observable_thread_day(
+        sorted(graded, key=lambda r: r["placed_at"], reverse=True),
+        lambda r: independence_key(r.get("observable") or r["bet_id"], r.get("thread") or r["correlation_id"],
+                                   r["placed_at"]))
+    out: dict = {"faculty": FINDING_FACULTY, "n_rows": len(rows), "counts": dict(counts),
+                 "n_graded_all": n_graded_all, "n_graded": len(graded)}
+    if graded:
+        hits = [1.0 if r["status"] == "happened" else 0.0 for r in graded]
+        ps = [float(r["stated_p"]) for r in graded]
+        out.update(hit_rate=sum(hits) / len(hits), mean_stated_p=sum(ps) / len(ps),
+                   brier=sum((p - h) ** 2 for p, h in zip(ps, hits)) / len(hits))
+    return out
+
+
 def live_summary(rows: Iterable[dict]) -> dict:
-    """Per faculty: overall grade, per-caller grades, and the status counts (void reasons included)."""
-    rows = list(rows)
+    """Per turn faculty: overall grade, per-caller grades, and the status counts (void reasons included). Finding
+    bets are dropped here (``n_rows`` counts turn rows only); ``finding_summary`` reports them."""
+    rows = [r for r in rows if r.get("faculty") != FINDING_FACULTY]
     out: dict = {"n_rows": len(rows), "faculties": {}}
     for faculty in FACULTIES:
         fr = [r for r in rows if r["faculty"] == faculty]
@@ -412,6 +442,8 @@ class TurnSelfBets:
             return self._live[1]
         start = since or self.clock() - LIVE_WINDOW
         out = live_summary(self.store.turn_self_bets(since=start, limit=VERDICT_ROWS))
+        finder = getattr(self.store, "finding_bets_settled", None)
+        out["finding_bets"] = finding_summary(finder(since=start) if finder else ())
         out.update(since=start, last_pass=self.last_pass)
         if since is None:
             self._live = (now, out)

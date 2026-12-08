@@ -1024,7 +1024,19 @@ def health():
         "listeners_down": listeners["down"],
         "listeners": listeners["listeners"],
         "retro_leisure_self_start": _retro_leisure_self_start_health(),
+        "curiosity_finding_bets": _curiosity_finding_bets_health(),
     }
+
+
+def _curiosity_finding_bets_health() -> dict[str, int] | None:
+    """Finding-bet placements since boot (scripts/curiosity_investigation.py): scheduled vs skipped_no_pool."""
+    try:
+        import scripts.main as hub_main
+
+        inv = getattr(hub_main, "curiosity_investigation", None)
+        return inv.finding_bet_health() if inv is not None else None
+    except Exception:  # noqa: BLE001 -- health never fails on a status block
+        return None
 
 
 def _retro_leisure_self_start_health() -> dict[str, Any] | None:
@@ -3205,7 +3217,26 @@ async def handle_chat_request(
     # through the plain cortex_client.chat() path below instead (a
     # different, untested behavior change, not the FCC fix this PR claims)
     # -- caught before merge, fixed here to match.
-    if str(payload.get("mode") or "").strip().lower() in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
+    _chat_mode = str(payload.get("mode") or "").strip().lower()
+    if _chat_mode in ("orion", "agent"):
+        from .pr_review_claim_chat import handle_pr_review_claim_chat
+
+        claim_reply = await handle_pr_review_claim_chat(
+            user_prompt, correlation_id=corr_id, requested_by=f"chat:http:{_chat_mode}")
+        if claim_reply is not None:
+            return {
+                "type": "chat_response",
+                "llm_response": claim_reply.get("text"),
+                "text": claim_reply.get("text"),
+                "chat_route": claim_reply.get("chat_route"),
+                "pr_review_claim": {
+                    "ok": claim_reply.get("ok"),
+                    "outcome": claim_reply.get("outcome"),
+                    "pr_number": claim_reply.get("pr_number"),
+                    "claim": claim_reply.get("claim"),
+                },
+            }
+    if _chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
         if not settings.ORION_HARNESS_GOVERNOR_ENABLED:
             return {
                 "type": "turn_error",

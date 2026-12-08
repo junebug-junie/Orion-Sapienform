@@ -301,6 +301,33 @@ async def threads_with_status(pool, status: str) -> List[Dict[str, Any]]:
     return [_thread(r) for r in rows]
 
 
+async def claim_census_threads(pool) -> List[Dict[str, Any]]:
+    """Threads that matter for chat review-claim slot math: held + reading (deferred does not count)."""
+    rows = await pool.fetch(
+        f"SELECT {_THREAD_COLUMNS} FROM orion_session_thread "
+        f"WHERE status = ANY($1::text[]) ORDER BY updated_at, thread_id",
+        [core.STATUS_HELD, core.STATUS_READING])
+    return [_thread(r) for r in rows]
+
+
+async def defer_thread(pool, thread_id: str, *, reason: str = core.DISPLACED_BY_CHAT_CLAIM) -> Optional[Dict[str, Any]]:
+    """Mark a held thread deferred so it no longer occupies a claim slot or round-up candidate set."""
+    row = await pool.fetchrow(
+        f"UPDATE orion_session_thread SET status = $2, status_reason = $3, updated_at = now() "
+        f"WHERE thread_id = $1 AND status = $4 RETURNING {_THREAD_COLUMNS}",
+        thread_id, core.STATUS_DEFERRED, (reason or core.DISPLACED_BY_CHAT_CLAIM)[:300], core.STATUS_HELD)
+    return _thread(row) if row else None
+
+
+async def rehold_deferred_thread(pool, thread_id: str) -> Optional[Dict[str, Any]]:
+    """Put a deferred thread back to held for a chat claim of that same PR."""
+    row = await pool.fetchrow(
+        f"UPDATE orion_session_thread SET status = $2, status_reason = NULL, updated_at = now() "
+        f"WHERE thread_id = $1 AND status = $3 RETURNING {_THREAD_COLUMNS}",
+        thread_id, core.STATUS_HELD, core.STATUS_DEFERRED)
+    return _thread(row) if row else None
+
+
 async def roundup_exists(pool, roundup_id: str) -> bool:
     """A round-up id already used: on a thread (the round in flight, or its last round), or on a turn (a round whose
     threads have moved on keeps its id on Orion's and Hub's turns). An id once used is never used again: its durable
@@ -989,6 +1016,9 @@ class SessionRoundupLoop:
         self._lock = asyncio.Lock()
         self._tasks: List[asyncio.Task] = []
         self.last_tick: Dict[str, Any] = {}
+        # Chat claim: thread_id -> {over_allot, pr_number}. Forces due selection without the bucket wait.
+        self._force_claims: Dict[str, Dict[str, Any]] = {}
+        self.last_claim: Dict[str, Any] = {}
 
     # -- lifecycle ------------------------------------------------------------------------------
 
@@ -1015,6 +1045,352 @@ class SessionRoundupLoop:
             except Exception:  # noqa: BLE001 -- one bad tick must not stop the loop
                 logger.exception("session_roundup_tick_failed")
             await asyncio.sleep(self.tick_sec)
+
+    # -- chat-driven PR review claim ------------------------------------------------------------
+
+    async def claim_pr_review(
+        self,
+        *,
+        pr_number: int,
+        requested_by: str = "chat",
+        correlation_id: str = "",
+        allow_over_allot: bool = True,
+    ) -> Dict[str, Any]:
+        """Claim a named PR into Orion's review queue from chat (Phase 1).
+
+        Soft slot math (``core.plan_review_claim``): reading + held count toward ``REVIEW_CLAIM_SLOTS``.
+        When full, cancel (defer) the newest other held thread. When full with nothing held left,
+        over-allot if allowed. Then ensure the PR has a held thread and force it past the bucket wait.
+        """
+        pool = self._pool_provider()
+        if pool is None:
+            raise RuntimeError("postgres_pool_unavailable")
+        pr = int(pr_number)
+        if not self.enabled:
+            out = {
+                "ok": False,
+                "outcome": "roundup_disabled",
+                "pr_number": pr,
+                "receipt": "Session round-up is off, so Orion will not read a claimed review.",
+            }
+            self.last_claim = out
+            return out
+
+        # Hold the round-up lock only for slot math + defer. GitHub intake and durable submit run
+        # outside so ticks are not starved for the whole claim (review finding, 2026-12-08).
+        canceled: Optional[Dict[str, Any]] = None
+        plan: Optional[core.ReviewClaimPlan] = None
+        async with self._lock:
+            census = await claim_census_threads(pool)
+            existing = await threads_for_pr(pool, pr)
+            plan_threads = list(census)
+            for row in existing:
+                if row["thread_id"] not in {t["thread_id"] for t in plan_threads}:
+                    plan_threads.append(row)
+            plan = core.plan_review_claim(
+                plan_threads, pr_number=pr, slots=self.max_concurrent, allow_over_allot=allow_over_allot)
+
+            if plan.noop_reason and not plan.force:
+                out = {
+                    "ok": True,
+                    "outcome": "noop",
+                    "pr_number": pr,
+                    "plan": plan.__dict__,
+                    "receipt": "\n".join(plan.receipt_lines()),
+                    "canceled": None,
+                    "thread_id": plan.target_thread_id,
+                    "forced": False,
+                    "over_allot": False,
+                    "requested_by": requested_by,
+                    "correlation_id": correlation_id,
+                }
+                self.last_claim = out
+                return out
+
+            if plan.cancel_thread_id:
+                deferred = await defer_thread(pool, plan.cancel_thread_id)
+                if deferred is None:
+                    out = {
+                        "ok": False,
+                        "outcome": "cancel_failed",
+                        "pr_number": pr,
+                        "receipt": (
+                            f"Could not cancel newest queued thread {plan.cancel_thread_id} "
+                            "(it was no longer held)."
+                        ),
+                        "plan": plan.__dict__,
+                    }
+                    self.last_claim = out
+                    return out
+                canceled = {
+                    "thread_id": deferred["thread_id"],
+                    "pr_number": deferred.get("pr_number"),
+                    "status": deferred.get("status"),
+                }
+                self._force_claims.pop(str(deferred["thread_id"]), None)
+
+        assert plan is not None
+        ensure = await self._ensure_pr_thread_for_claim(pool, pr, requested_by=requested_by)
+        if not ensure.get("ok"):
+            if canceled and canceled.get("thread_id"):
+                async with self._lock:
+                    await rehold_deferred_thread(pool, str(canceled["thread_id"]))
+            out = {
+                "ok": False,
+                "outcome": str(ensure.get("outcome") or "ensure_failed"),
+                "pr_number": pr,
+                "receipt": str(ensure.get("error") or "Could not open a session thread for that PR."),
+                "plan": plan.__dict__,
+                "canceled": None,
+            }
+            self.last_claim = out
+            return out
+
+        thread = ensure["thread"]
+        tid = str(thread["thread_id"])
+        force_result: Dict[str, Any] = {}
+        async with self._lock:
+            if thread.get("status") == core.STATUS_DEFERRED:
+                thread = await rehold_deferred_thread(pool, tid) or thread
+            fresh = await get_thread(pool, tid)
+            if fresh is not None:
+                thread = fresh
+            if thread.get("status") == core.STATUS_READING:
+                out = {
+                    "ok": True,
+                    "outcome": "already_reading",
+                    "pr_number": pr,
+                    "thread_id": tid,
+                    "receipt": "\n".join(plan.receipt_lines()),
+                    "canceled": canceled,
+                    "forced": False,
+                    "over_allot": False,
+                    "plan": plan.__dict__,
+                    "requested_by": requested_by,
+                    "correlation_id": correlation_id,
+                }
+                self.last_claim = out
+                return out
+
+            turns = await thread_turns(pool, [tid])
+            unread = [t for t in turns if t.get("speaker") == core.SPEAKER_SESSION and t.get("roundup_id") is None]
+            if not unread:
+                note = await self.intake(
+                    session_id="hub-chat-claim",
+                    session_name="Hub chat review claim",
+                    title=f"Chat claim: review PR #{pr}",
+                    body=(
+                        f"Juniper asked in Hub chat that Orion review pull request #{pr} now "
+                        f"(requested_by={requested_by})."
+                    ),
+                    pr_number=pr,
+                    pr_url=thread.get("pr_url"),
+                    branch=thread.get("branch"),
+                    thread_id=tid,
+                )
+                thread = (note or {}).get("thread") or thread
+                tid = str(thread["thread_id"])
+
+            self._force_claims[tid] = {
+                "over_allot": bool(plan.over_allot),
+                "pr_number": pr,
+                "requested_by": requested_by,
+                "correlation_id": correlation_id,
+            }
+            try:
+                force_result = await self._force_start_thread(pool, tid, over_allot=bool(plan.over_allot))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("session_review_claim_force_failed pr=%s err=%s", pr, type(exc).__name__)
+                force_result = {"error": type(exc).__name__}
+
+            thread_after = await get_thread(pool, tid)
+            forced = bool(thread_after and thread_after.get("status") == core.STATUS_READING)
+            receipt = "\n".join(plan.receipt_lines())
+            if canceled:
+                receipt += (
+                    f"\nCanceled thread {canceled['thread_id']}"
+                    + (f" (PR #{canceled['pr_number']})" if canceled.get("pr_number") else "")
+                    + "."
+                )
+            if ensure.get("created"):
+                receipt += "\nOpened a new session thread from GitHub for this claim."
+            if forced:
+                receipt += "\nForced into a round-up; Orion is reading it now."
+            elif tid in self._force_claims:
+                receipt += "\nQueued as a forced claim for the next free round-up seat."
+
+            out = {
+                "ok": True,
+                "outcome": "claimed" if forced or tid in self._force_claims else "claimed_held",
+                "pr_number": pr,
+                "thread_id": tid,
+                "receipt": receipt,
+                "canceled": canceled,
+                "forced": forced,
+                "over_allot": bool(plan.over_allot),
+                "created_thread": bool(ensure.get("created")),
+                "plan": plan.__dict__,
+                "force": {k: force_result.get(k) for k in ("started", "waiting", "skipped", "error")
+                          if k in force_result},
+                "requested_by": requested_by,
+                "correlation_id": correlation_id,
+            }
+            self.last_claim = out
+            logger.info(
+                "session_review_claim_done pr=%s thread=%s outcome=%s canceled=%s over_allot=%s forced=%s by=%s",
+                pr, tid, out["outcome"], (canceled or {}).get("thread_id"), plan.over_allot, forced, requested_by)
+            return out
+
+    async def _force_start_thread(self, pool, thread_id: str, *, over_allot: bool = False) -> Dict[str, Any]:
+        """Submit one round-up that contains only ``thread_id``, bypassing the bucket wait."""
+        from orion.schemas.session_roundup_run import session_roundup_bucket
+
+        in_flight = await self._in_flight(pool)
+        seat_cap = self.max_concurrent + (1 if over_allot else 0)
+        if len(in_flight) >= seat_cap:
+            return {"waiting": "at_capacity", "in_flight": len(in_flight)}
+
+        thread = await get_thread(pool, thread_id)
+        if not thread or thread.get("status") != core.STATUS_HELD:
+            return {"skipped": "not_held", "status": (thread or {}).get("status")}
+
+        turns = await thread_turns(pool, [thread_id])
+        cands = [c for c in self._candidates([thread], turns) if c[1]]
+        if not cands:
+            return {"skipped": "no_unread_session_turns"}
+
+        now = self._clock()
+        start = core.bucket_start(now, self.interval_sec)
+        free = await self._free_roundup_id(pool, start, max(1, len(in_flight) + 1))
+        if free is None:
+            return {"waiting": "durable_runs:id_check"}
+        roundup_id, _slot = free
+        # Avoid reusing a bucket id already tied to this thread's last failed round in the same bucket.
+        if session_roundup_bucket(thread.get("last_roundup_id") or "") == start and thread_id not in self._force_claims:
+            return {"skipped": "already_ran_this_bucket"}
+
+        selection = core.select_for_prompt(cands, budget_chars=self.budget_chars, nonce=fence_nonce(roundup_id))
+        if not selection.sections:
+            return {"skipped": "nothing_fits"}
+        await mark_round(
+            pool, roundup_id, selection.thread_ids,
+            [t["turn_id"] for c in cands if c[0]["thread_id"] in set(selection.thread_ids) for t in c[1]])
+        self._force_claims.pop(thread_id, None)
+        logger.info("session_review_claim_force_started roundup=%s thread=%s", roundup_id, thread_id)
+        result = {"started": roundup_id, **await self._submit(pool, roundup_id)}
+        return result
+
+    async def _ensure_pr_thread_for_claim(
+        self, pool, pr_number: int, *, requested_by: str
+    ) -> Dict[str, Any]:
+        """Return an existing thread for ``pr_number``, or intake one from GitHub. ``ok`` False on failure."""
+        existing = await threads_for_pr(pool, pr_number)
+        if existing:
+            return {"ok": True, "thread": existing[0], "created": False}
+
+        reader = self._diff_reader or (getattr(self._backfill, "reader", None) if self._backfill else None)
+        if reader is None:
+            return {
+                "ok": False,
+                "outcome": "no_github_reader",
+                "error": "No GitHub reader is configured on Hub, so a missing PR thread cannot be opened.",
+            }
+        not_ready = getattr(reader, "ready", lambda: None)()
+        if not_ready is not None:
+            return {
+                "ok": False,
+                "outcome": "github_not_ready",
+                "error": f"Hub's GitHub reader is not ready: {core.one_line(not_ready, 120)}",
+            }
+
+        from scripts import session_pr_backfill as backfill_mod
+        from orion.session_threads import pr_message
+
+        try:
+            async with reader.client() as client:
+                pull = await reader.pull(client, int(pr_number))
+                if pull is None:
+                    return {
+                        "ok": False,
+                        "outcome": "pr_not_found",
+                        "error": f"GitHub has no pull request #{int(pr_number)} in Hub's configured repo.",
+                    }
+                if str(pull.get("state") or "") == "closed" and not pull.get("merged_at"):
+                    return {
+                        "ok": False,
+                        "outcome": "pr_closed",
+                        "error": f"Pull request #{int(pr_number)} is closed without a merge; not claiming it.",
+                    }
+                files = await reader.files(client, int(pr_number))
+                specs = []
+                for path in pr_message.spec_paths(files):
+                    text = await reader.file_text(client, path, pull.get("head_sha") or "")
+                    if text and text.strip():
+                        specs.append({"path": path, "text": text})
+                diff = None
+                if pr_message.code_paths(files):
+                    diff = pr_message.diff_attachment(
+                        int(pr_number), await reader.diff(client, int(pr_number)), files,
+                        head_sha=pull.get("head_sha") or "")
+                reason = (
+                    backfill_mod.REASON_MERGED if pull.get("merged_at") else backfill_mod.REASON_MISSED
+                )
+                opener = (
+                    f"Hub chat claim ({requested_by}): Juniper asked Orion to review pull request "
+                    f"#{int(pr_number)} now. Hub opened the session thread from GitHub with {{what}}."
+                )
+                message = pr_message.build_message(
+                    number=int(pr_number),
+                    url=pull.get("url") or "",
+                    title=pull.get("title") or "",
+                    branch=pull.get("branch") or "",
+                    files=files,
+                    diff=diff,
+                    specs=specs,
+                    session_id="hub-chat-claim",
+                    session_name="Hub chat review claim",
+                    opener=opener,
+                )
+                if message is None:
+                    message = pr_message.build_message(
+                        number=int(pr_number),
+                        url=pull.get("url") or "",
+                        title=pull.get("title") or "",
+                        branch=pull.get("branch") or "",
+                        files=files,
+                        diff=None,
+                        specs=[],
+                        session_id="hub-chat-claim",
+                        session_name="Hub chat review claim",
+                        note=(
+                            opener.replace("{what}", "no attachment")
+                            + f" Hub could not read attachment text. Read it with: gh pr view {int(pr_number)}."
+                        ),
+                    )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_review_claim_github_failed pr=%s err=%s", pr_number, type(exc).__name__)
+            return {
+                "ok": False,
+                "outcome": "github_failed",
+                "error": f"Could not load PR #{int(pr_number)} from GitHub ({type(exc).__name__}).",
+            }
+
+        try:
+            result = await self.intake(**message, backfill_reason=reason)
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False,
+                "outcome": "intake_failed",
+                "error": f"Could not store the claim message for PR #{int(pr_number)}: {type(exc).__name__}.",
+            }
+        thread = (result or {}).get("thread")
+        if not thread:
+            return {
+                "ok": False,
+                "outcome": "intake_empty",
+                "error": f"Intake returned no thread for PR #{int(pr_number)}.",
+            }
+        return {"ok": True, "thread": thread, "created": True, "reason": reason}
 
     # -- intake ---------------------------------------------------------------------------------
 
@@ -1227,9 +1603,13 @@ class SessionRoundupLoop:
                 logger.exception("session_roundup_poll_failed roundup=%s", roundup_id)
                 results.append({"waiting": roundup_id, "for": f"poll_error:{type(exc).__name__}"})
         in_flight = await self._in_flight(pool)
-        if len(in_flight) >= self.max_concurrent:
-            return self._tick_result(results, in_flight, {"skipped": "at_capacity"})
         held = await threads_with_status(pool, core.STATUS_HELD)
+        force_ids = {tid for tid in self._force_claims if any(t["thread_id"] == tid for t in held)}
+        force_over = any(bool((self._force_claims.get(tid) or {}).get("over_allot")) for tid in force_ids)
+        # Soft concurrent cap; chat over-allot may take one extra seat when a forced thread is waiting.
+        seat_cap = self.max_concurrent + (1 if force_over else 0)
+        if len(in_flight) >= seat_cap:
+            return self._tick_result(results, in_flight, {"skipped": "at_capacity"})
         if not held:
             return self._tick_result(results, in_flight, {"skipped": "nothing_held"})
         turns = await thread_turns(pool, [t["thread_id"] for t in held])
@@ -1238,10 +1618,19 @@ class SessionRoundupLoop:
         now = self._clock()
         start = core.bucket_start(now, self.interval_sec)
         due = [c for c in self._candidates(held, turns) if c[1] and c[1][0]["created_at"] < start]
+        # Chat-forced claims skip the bucket wait (Phase 1 review claim).
+        forced = [c for c in self._candidates(held, turns)
+                  if c[1] and c[0]["thread_id"] in force_ids
+                  and c[0]["thread_id"] not in {x[0]["thread_id"] for x in due}]
+        due = due + forced
         # A thread is read at most once a bucket: one whose round of THIS bucket failed waits for the next one.
-        fresh = [c for c in due if session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
+        # Forced claims may re-enter the same bucket (that is the point of force).
+        fresh = [c for c in due if c[0]["thread_id"] in force_ids
+                 or session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
         # A thread with a strike waits core.STRUCK_THREAD_RETRY_SEC after it before its next round.
-        spaced = [c for c in fresh if _waits_after_strike(c[0], now)]
+        # Forced claims skip that wait (chat asked for this PR now).
+        spaced = [c for c in fresh
+                  if c[0]["thread_id"] not in force_ids and _waits_after_strike(c[0], now)]
         fresh = [c for c in fresh if c not in spaced]
         if not fresh:
             if spaced:
@@ -1250,12 +1639,14 @@ class SessionRoundupLoop:
                 "skipped": "nothing_due", "held": len(held),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat()}
             return self._tick_result(results, in_flight, skip)
-        due = sorted(fresh, key=lambda c: (c[1][0]["created_at"], c[0]["thread_id"]))
+        # Forced threads first, then oldest held (FIFO).
+        due = sorted(fresh, key=lambda c: (0 if c[0]["thread_id"] in force_ids else 1,
+                                           c[1][0]["created_at"], c[0]["thread_id"]))
         slot = 1
         taken = 0
-        # Up to max_concurrent rounds at once, each with the oldest threads that fit its prompt. A thread in a
+        # Up to seat_cap rounds at once, each with the oldest threads that fit its prompt. A thread in a
         # round is ``reading``, so it is never selected for a second round while the first is in flight.
-        while due and len(in_flight) < self.max_concurrent:
+        while due and len(in_flight) < seat_cap:
             free = await self._free_roundup_id(pool, start, slot)
             if free is None:
                 results.append({"waiting": "new_round", "for": "durable_runs:id_check"})
@@ -1271,6 +1662,8 @@ class SessionRoundupLoop:
             taken += len(chosen)
             await mark_round(pool, roundup_id, selection.thread_ids,
                              [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
+            for tid in chosen:
+                self._force_claims.pop(tid, None)
             due = [c for c in due if c[0]["thread_id"] not in chosen]
             logger.info("session_roundup_started roundup=%s threads=%s waiting=%s", roundup_id, len(chosen), len(due))
             result = {"started": roundup_id, **await self._submit(pool, roundup_id)}
@@ -2302,5 +2695,10 @@ class SessionRoundupLoop:
                 "durable_outages_1h": flaps[0],
                 "durable_down_min_1h": round(flaps[1] / 60, 1),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
+                "last_claim": self.last_claim,
+                "force_claims": {
+                    tid: {"pr_number": meta.get("pr_number"), "over_allot": bool(meta.get("over_allot"))}
+                    for tid, meta in self._force_claims.items()
+                },
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False},
                 "work_minutes": self.work_minutes(), "recon": self.last_recon}

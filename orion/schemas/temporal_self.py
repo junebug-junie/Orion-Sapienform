@@ -164,6 +164,10 @@ TemporalSourceKind = Literal[
     # the chronicle reads one row per window_end. Experience only (no arc folds it). The payload
     # holds each clock's rate, spread, and phase so the now can perceive the census.
     "rhythm_measure",
+    # Swing A (motive from the mesh, PR #4603): one settled curiosity finding bet (prediction_turn_self_bet,
+    # faculty curiosity.finding). surprise_nats = outcome_surprisal(stated_p, hit), payload surprise_kind
+    # 'surprisal', so Prime hunger reads it as an outcome surprisal. Experience only (no arc folds it).
+    "finding_bet",
 ]
 
 ArcKind = Literal[

@@ -82,9 +82,13 @@ organs:
     # Stance arc cites (patch 7d): curiosity runs (investigation, self-inquiry, self-fit) and a run's own outreach step. When their stance cites a day arc, the experiences behind it
     # count as curiosity's use (shown rows reader_organ=curiosity, run ref thought_decision:<corr>).
     stance_workflows: [curiosity, curiosity_outreach]
-    temporal_sources: [curiosity_run]
+    # finding_bet (swing A, PR #4603): one settled bet a curiosity run stated on a measurement it did not write,
+    # graded by orion-prediction at its deadline (prediction_turn_self_bet, faculty curiosity.finding). Magnitude
+    # surprise_nats = outcome_surprisal(stated_p, hit): a stated chance's own -ln q, which does not drift with age.
+    temporal_sources: [curiosity_run, finding_bet]
     salience_magnitude:
       curiosity_run: curiosity_moved_formed
+      finding_bet: surprise_nats
     families: [durable.curiosity_investigate, curiosity.replica, curiosity.compaction, curiosity.supervisor,
                durable.self_inquiry, hub.curiosity_finding]
     workflows: [curiosity.investigate, curiosity.compaction]
@@ -188,6 +192,8 @@ organs:
     temporal_sources: [chat_turn, hub_browse]
     families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, turn]
     workflows: [consult.orion_turn, session_roundup.orion_turn]
+    # Chat-driven PR review claim (PR #4729): cortex-orch publishes; Hub session round-up claims a PR thread.
+    channels: ["orion:session_threads:review_claim:request"]
     reads_now: null
     exempt_read: "the chat turn does not read the now: its stance reads the day frame's arcs, and those arc cites are stored as experience_use under each turn's own organ through POST /temporal-self/arcs/use (patch 7d). OPEN GAP: the Prime block shows the chat turn the now's top lines and nothing stores whether the reply used them (orion/hub/turn_orchestrator.py _log_prime_citations logs only; #4121)."
   play:

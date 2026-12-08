@@ -385,7 +385,7 @@ def _recall_fields_from_thought(thought: Any) -> tuple[dict[str, Any] | None, st
         recall_debug["continuity_authorship_missing"] = True
         logger.warning(
             "continuity_authorship_missing corr_id=%s continuity_chars=%s",
-            getattr(thought, "correlation_id", None) or getattr(thought, "corr_id", None),
+            getattr(thought, "correlation_id", None),
             len(str(capsule.continuity_digest or "")),
         )
     return recall_debug, memory_digest

@@ -310,3 +310,15 @@ PR #4679 deployed at 14:37Z (recall), 14:33Z (cortex-exec), 14:36Z (governor). T
 3. measure_continuity_self_echo.py now counts a line from any source other than sql_chat as
    unknown (`unknown_source_lines`, `turns_with_unknown_lines`). Run after 14:37Z: 5 Hub turns,
    3 with unknown lines (the falkor copies).
+
+### Orion r1 on PR #4741 (same day)
+
+- falkor_chat candidates now carry author tags (recency feed and entity injector); the measure
+  script treats falkor_chat as a tagged source. Lines from any other source still count as unknown.
+- Belief lane: `enable_falkor_chat` in chat.continuity.v1 does not reach belief recall, which runs on
+  its own belief profile; entity injection there is unchanged. The belief lane still renders FalkorDB
+  turns with Orion's reply. Measured 2026-12-08: Hub chat 2 digests, 233 Juniper / 503 Orion-reply
+  chars; session_roundup 28 digests, 3,168 / 1,026 (7,245 unattributed by the window cut). Whether to
+  strip it is a memory decision: issue #4743.
+- Governor: a continuity thread that arrives with no stamp logs `continuity_authorship_missing` and
+  sets `run_artifact.recall_debug.continuity_authorship_missing`.

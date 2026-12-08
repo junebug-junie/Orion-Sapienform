@@ -12,7 +12,7 @@ PR #4679 added the authorship rule, the cap on Orion's share of the recent threa
 
 ## Related tickets
 
-Issue #4668 asks to measure Orion's own-text share in the separate "RECENT CONVERSATION" block too; this PR does not do that, and it stays open. No ticket was filed for the gaps fixed here; the evidence is in this description.
+Issue #4668 asks to measure Orion's own-text share in the separate "RECENT CONVERSATION" block too; this PR does not do that, and it stays open. Issue #4743 (opened here) asks Juniper whether the belief lane should stop showing Orion's old replies from FalkorDB turns; this PR measures that lane but does not change it. No ticket was filed for the gaps fixed here; the evidence is in this description.
 
 ## What this changes
 
@@ -20,7 +20,7 @@ Once deployed, each Hub chat turn's log will show who wrote the recent-thread bl
 
 ## What this does not do
 
-It does not change FalkorDB use in any other recall profile. It does not touch the "RECENT CONVERSATION" block (issue #4668). It does not change cortex-exec or the governor. It is not verified on the running system until orion-recall is deployed and the measuring script shows stamped turns.
+It does not change FalkorDB use in any other recall profile, and the belief lane still shows Orion's old replies (issue #4743). It does not touch the "RECENT CONVERSATION" block (issue #4668). It does not change cortex-exec. The governor gains only a warning log and a flag when a recent thread arrives with no stamp. It is not verified on the running system until orion-recall is deployed and the measuring script shows stamped turns.
 
 ## Summary
 
@@ -28,6 +28,8 @@ It does not change FalkorDB use in any other recall profile. It does not touch t
 - `chat.continuity.v1` sets `enable_falkor_chat: false`. FalkorDB chat turns copied chat-log rows and rendered untagged with Orion's whole reply. Other profiles keep FalkorDB.
 - `measure_continuity_self_echo.py` counts any continuity line from a source other than `sql_chat` as unknown and flags the turn, so a second source cannot hide.
 - `service_rebuild_paths.yaml`: a recall profile edit now rebuilds orion-recall (it opens those YAML files itself).
+- FalkorDB candidates (recency feed and entity injector) carry author tags; the measure script reads the belief digest apart, can read over TCP as orion_readonly, and raises an alarm when nothing is stamped.
+- The governor logs `continuity_authorship_missing` and flags the turn when a recent thread arrives with no stamp.
 - Follows PR #4679 (Epic 4 self-echo bound), which deployed 2026-12-08 14:37Z.
 
 ## Outcome moved
@@ -51,7 +53,10 @@ It does not change FalkorDB use in any other recall profile. It does not touch t
 - `orion/recall/profiles/chat.continuity.v1.yaml`: `enable_falkor_chat: false`, with the evidence in a comment.
 - `scripts/measure_continuity_self_echo.py`: untagged-source lines count as unknown; `unknown_source_lines`, `turns_with_unknown_lines`.
 - `scripts/service_rebuild_paths.yaml`: orion-recall reads `orion/recall/profiles/`.
-- `services/orion-recall/tests/test_continuity_stamp_bus_reply.py`: regression tests through `handle_recall`.
+- `services/orion-recall/tests/test_continuity_stamp_bus_reply.py`: regression tests through `handle_recall`, the belief injection gate, the measure script.
+- `services/orion-recall/app/storage/falkor_chat_adapter.py`, `services/orion-recall/app/worker.py` (entity injector): author tags on falkor_chat candidates.
+- `services/orion-harness-governor/app/bus_listener.py`: missing-stamp warning and flag.
+- `services/orion-harness-governor/tests/test_continuity_authorship_recall_debug.py`, `services/orion-recall/tests/test_falkor_chat_adapter.py`, `services/orion-recall/tests/test_entity_relatedness_boost_map.py`: tests.
 - `services/orion-recall/README.md`, `docs/superpowers/evidence/2026-12-08-continuity-self-echo-gate/README.md`: the reply shape, the profile change, the live evidence.
 
 ## Schema / bus / API changes
@@ -97,6 +102,25 @@ Not run. Build and deploy are for after merge.
 
 ## Review findings fixed
 
+- Finding (Orion r1): enable_falkor_chat might also turn off belief-lane entity injection.
+  - Fix: none needed; belief recall runs on its own profile. Pinned by a test on the real profiles.
+  - Evidence: `test_falkor_off_in_continuity_leaves_belief_entity_injection_on`; `test_pcr_purposeful_entity_injection.py` passes.
+- Finding (Orion r1): a missing stamp after deploy was silent for hours.
+  - Fix: governor warning log plus `continuity_authorship_missing` flag; measure script `alarm`.
+  - Evidence: `test_missing_stamp_with_a_continuity_thread_is_loud`; live run prints the alarm today.
+- Finding (Orion r1): Orion's container cannot run orion_sql_read.py.
+  - Fix: `ORION_READONLY_DSN` TCP path, orion_readonly only, BEGIN READ ONLY first, same query checks.
+  - Evidence: `test_measure_script_dsn_success_path`, `test_measure_script_refuses_a_dsn_for_another_role`.
+- Finding (Orion r1): falkor_chat lines were untagged.
+  - Fix: author tags in the adapter and the entity injector; measure script treats falkor_chat as tagged.
+  - Evidence: adapter and injector tests assert the tag.
+- Finding (Orion r1): adding falkor_chat to fusion TRANSCRIPT_SOURCES.
+  - Fix: not done. It does not strip replies in the belief lane (belief profiles are not user-only) and it collapses similar entity-injected turns (`test_four_entity_turns_fit_ahead_of_top_ranked_source` failed). Belief-lane decision ticketed as issue #4743.
+  - Evidence: test run on the branch before revert.
+- Finding (review, delta): `--workflow` used LIKE, where `_` matches any character.
+  - Fix: `=` unless the value ends in `%`; regex guard tested.
+  - Evidence: `test_measure_script_refuses_a_bad_workflow`.
+
 - Finding: README and evidence docs were not in the commit.
   - Fix: committed.
   - Evidence: this branch.
@@ -119,7 +143,8 @@ Not run. Build and deploy are for after merge.
 ## Restart required
 
 ```bash
-scripts/safe_docker_build.sh orion-recall up -d   # from the clean primary main checkout, after merge
+scripts/safe_docker_build.sh orion-recall up -d             # profile YAML is baked into the image: rebuild
+scripts/safe_docker_build.sh orion-harness-governor up -d   # missing-stamp warning
 ```
 
 The post-pull rebuild list for this diff also names orion-actions, orion-cortex-exec, orion-cortex-orch, orion-hub and orion-thought, because they read recall profiles. Only orion-recall changes behavior.
@@ -128,7 +153,8 @@ The post-pull rebuild list for this diff also names orion-actions, orion-cortex-
 
 - Severity: low. Concern: with FalkorDB off, continuity has one chat source; if sql_chat fails, the thread is empty instead of falling back. Mitigation: FalkorDB lines were copies of the same rows, so they added no turns.
 - Severity: low. Concern: live proof is UNVERIFIED until deploy. Mitigation: after deploy run `python3 scripts/measure_continuity_self_echo.py --since <deploy UTC>`; expect stamped_turns > 0 and turns_with_unknown_lines 0.
-- Issues opened: none. Issues closed: none.
+- Severity: medium. Concern: the belief lane still shows Orion's old replies. Mitigation: measured and reported apart; decision in issue #4743 (needs-juniper).
+- Issues opened: issue #4743. Issues closed: none.
 
 ## PR link
 

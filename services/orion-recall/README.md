@@ -1252,7 +1252,15 @@ measured: `make eval-memory-scoreboard` (weekly; `ARGS=--phases retrieval` for t
 
 `chat.continuity.v1` sets `enable_falkor_chat: false`: FalkorDB chat turns copy
 chat_history_log rows that sql_chat already fetches, and they rendered untagged with Orion's
-whole reply. Other profiles keep FalkorDB.
+whole reply. Other profiles keep FalkorDB. FalkorDB candidates (recency feed and the entity
+injector) carry the same `author:` tags as sql_chat, from the row's columns.
+
+`scripts/measure_continuity_self_echo.py` options: `--workflow` (default `chat`; a trailing `%`
+matches a prefix, e.g. `session_roundup%`). Set `ORION_READONLY_DSN` (orion_readonly only; holds a
+password, never commit it) to read over TCP where `docker exec` is refused. It prints an `alarm`
+when turns had a continuity block and none carried the stamp, `turns_flagged_stamp_missing` (the
+governor's `run_artifact.recall_debug.continuity_authorship_missing`), an upper-bound share that
+counts unknown chars as Orion's, and belief-digest chat lines apart (`belief_*`).
 
 `RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED=false` keeps the measurement and turns the cap and
 relabel off. Gate write-up and live numbers:

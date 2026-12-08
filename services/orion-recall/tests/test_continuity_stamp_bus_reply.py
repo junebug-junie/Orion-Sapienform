@@ -201,11 +201,12 @@ def test_measure_script_reports_belief_chat_lines_apart():
         "Recent context:",
         '- [falkor_chat:falkordb] ExactUserText: "how did the loop close" OrionResponse: "Notes recorded."',
         "- [falkor_chat:falkordb] ... reverie chains overnight ...",
+        '- [sql_chat:chat_history_log] ExactUserText: "is the window cut here',
         "- [concept_region] Concept 1: not a chat line",
     ])
     c = mod._belief(digest)
-    assert c["belief_chat_lines"] == 2
-    assert c["belief_user_chars"] == len("how did the loop close")
+    assert c["belief_chat_lines"] == 3
+    assert c["belief_user_chars"] == len("how did the loop close") + len("is the window cut here")
     assert c["belief_orion_reply_chars"] == len("Notes recorded.")
     assert c["belief_unknown_chars"] == len("... reverie chains overnight ...")
 
@@ -225,17 +226,16 @@ def test_measure_script_refuses_a_dsn_for_another_role(monkeypatch):
             self.sql.append(sql)
 
         def fetchone(self):
-            return ("postgres",) if len(self.sql) == 1 else ('[{"x": 1}]',)
+            return ("postgres",) if self.sql[-1] == "select current_user" else ('[{"x": 1}]',)
 
     class _Conn:
+        autocommit = False
+
         def __init__(self):
             self.cur = _Cur()
 
         def cursor(self):
             return self.cur
-
-        def rollback(self):
-            pass
 
         def close(self):
             pass
@@ -246,8 +246,66 @@ def test_measure_script_refuses_a_dsn_for_another_role(monkeypatch):
     monkeypatch.setitem(sys.modules, "psycopg", fake)
     import pytest
 
+    conns = []
+
+    def _connect(dsn):
+        conns.append(_Conn())
+        return conns[-1]
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=_connect))
     with pytest.raises(SystemExit, match="only orion_readonly"):
         mod._q_dsn("select 1", "postgresql://postgres@x/db")
-    # A refused query never runs even as orion_readonly: the orion_sql_read checks apply.
+    sql = conns[-1].cur.sql
+    assert sql[0] == "BEGIN READ ONLY" and sql[-1] == "ROLLBACK"
+    assert "select 1" not in sql  # the query never ran as the wrong role
+    # A write is refused before any connection is made.
+    before = len(conns)
     with pytest.raises(ValueError):
-        mod._check("delete from chat_history_log")
+        mod._q_dsn("delete from chat_history_log", "postgresql://orion_readonly@x/db")
+    assert len(conns) == before
+
+
+def test_measure_script_dsn_success_path(monkeypatch):
+    import types
+
+    mod = _measure_module()
+
+    class _Cur:
+        def __init__(self, result):
+            self.sql, self.result = [], result
+
+        def execute(self, sql):
+            self.sql.append(sql)
+
+        def fetchone(self):
+            return ("orion_readonly",) if self.sql[-1] == "select current_user" else (self.result,)
+
+    for result in ('[{"x": 1}]', [{"x": 1}]):  # a driver that returns text, one that parses json
+        cur = _Cur(result)
+        closed = []
+        conn = types.SimpleNamespace(autocommit=False, cursor=lambda c=cur: c, close=lambda: closed.append(1))
+        monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=lambda dsn, c=conn: c))
+        assert mod._q_dsn("select 1", "postgresql://orion_readonly@x/db") == [{"x": 1}]
+        assert conn.autocommit is True
+        assert cur.sql[0] == "BEGIN READ ONLY"
+        assert cur.sql.index("select current_user") < cur.sql.index("select 1")
+        assert cur.sql[-1] == "ROLLBACK" and closed == [1]
+
+
+def test_measure_script_refuses_a_bad_workflow(monkeypatch):
+    import pytest
+
+    mod = _measure_module()
+    monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-08T00:00", "--workflow", "chat' or 1=1"])
+    monkeypatch.setattr(mod, "_q", lambda sql: (_ for _ in ()).throw(AssertionError("query ran")))
+    with pytest.raises(SystemExit, match="refused"):
+        mod.main()
+
+
+def _measure_module():
+    spec = importlib.util.spec_from_file_location(
+        "measure_continuity_self_echo", _REPO / "scripts" / "measure_continuity_self_echo.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod

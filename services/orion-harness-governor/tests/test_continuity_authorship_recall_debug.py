@@ -22,10 +22,12 @@ def test_recall_debug_omits_the_stamp_when_recall_sent_none():
 
 def test_missing_stamp_with_a_continuity_thread_is_loud(caplog):
     capsule = make_grounding_capsule(continuity_digest="[Recent thread - continuity only]\n- [sql_chat] hi")
+    thought = make_thought(grounding_capsule=capsule)
     with caplog.at_level("WARNING", logger="orion-harness-governor.bus"):
-        recall_debug, _ = bus_listener._recall_fields_from_thought(make_thought(grounding_capsule=capsule))
+        recall_debug, _ = bus_listener._recall_fields_from_thought(thought)
     assert recall_debug["continuity_authorship_missing"] is True
     assert "continuity_authorship_missing" in caplog.text
+    assert str(thought.correlation_id) in caplog.text
 
 
 def test_no_alarm_when_the_stamp_arrived():

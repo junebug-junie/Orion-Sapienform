@@ -43,7 +43,7 @@ USER_ONLY = re.compile(r'^(?:Older_user_turn|ExactUserText): "(.*?)"?$', re.DOTA
 TAGGED_SOURCES = {"sql_chat", "falkor_chat"}
 # Optional TCP path (Orion r1 on PR #4741, q3): Orion's container cannot docker exec, so a DSN for the
 # orion_readonly role runs the same checked query over TCP. Never a wider role: refused unless
-# current_user is orion_readonly.
+# current_user is orion_readonly. The DSN holds a password: set it in the environment, never commit it.
 DSN_ENV = "ORION_READONLY_DSN"
 READ_ROLE = "orion_readonly"
 LABELLED = re.compile(r"^(Orion(?: \([^)]*\))?|[^:]{1,48} \(in the room, not Orion\)): (.*)$", re.DOTALL)
@@ -66,22 +66,28 @@ def _q_dsn(sql: str, dsn: str) -> Any:
         import psycopg2  # type: ignore
 
         connect = psycopg2.connect
+    query = _check(sql)  # refused before any connection is made
     conn = connect(dsn)
     try:
+        # Autocommit so BEGIN READ ONLY below is the transaction's first statement (an implicit
+        # transaction opened by an earlier SELECT could no longer be switched to read only).
+        conn.autocommit = True
         cur = conn.cursor()
+        cur.execute("BEGIN READ ONLY")
+        cur.execute("SET LOCAL statement_timeout = '60s'")
         cur.execute("select current_user")
         role = cur.fetchone()[0]
         if role != READ_ROLE:
             raise SystemExit(f"refused: {DSN_ENV} connects as {role!r}; only {READ_ROLE} is allowed")
-        cur.execute("SET statement_timeout = '60s'")
-        cur.execute("SET TRANSACTION READ ONLY")
-        cur.execute(_check(sql))
+        cur.execute(query)
         row = cur.fetchone()
         value = row[0] if row else None
         return json.loads(value) if isinstance(value, str) else value
     finally:
-        conn.rollback()
-        conn.close()
+        try:
+            conn.cursor().execute("ROLLBACK")
+        finally:
+            conn.close()
 
 
 def _q(sql: str) -> Any:
@@ -217,7 +223,8 @@ def main() -> int:
         "'missing',run_artifact->'recall_debug'->'continuity_authorship_missing',"
         "'stamp',coalesce(run_artifact->'recall_debug'->'continuity_authorship',"
         "run_artifact->'recall_debug'->'pcr'->'continuity_authorship')) order by created_at) "
-        f"from harness_turn_trace where workflow like '{args.workflow}' and created_at >= '{args.since}' {until}"
+        f"from harness_turn_trace where workflow {'like' if args.workflow.endswith('%') else '='} "
+        f"'{args.workflow}' and created_at >= '{args.since}' {until}"
     ) or []
     rows = _q(
         "select json_agg(json_build_object('p',prompt,'r',response,'m',client_meta)) from chat_history_log "

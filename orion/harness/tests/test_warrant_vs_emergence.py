@@ -195,6 +195,76 @@ def test_acceptance_fake_instrument_claim_without_a_tool_still_fails() -> None:
     assert ctx["tool_execution"] == format_tool_execution_digest(None)
     assert ctx["tool_execution"].startswith("none")
     assert "Instrument honesty does not change" in prompt
-    assert 'When tool_execution is "none", that sentence is an unsupported claim and the draft is misaligned.' in prompt
+    assert "still needs tool_execution, grammar_receipts to show it" in prompt
+    assert "When none of them shows it, that sentence is an unsupported claim and the draft is misaligned." in prompt
     # The ordinary grounding rule is still above the emergence section, unchanged.
     assert "Is what draft_text says grounded in what this turn actually saw" in prompt
+
+
+def test_a_stated_number_is_still_graded_even_without_a_check_verb() -> None:
+    """Review finding 2: "the cabinet runs at 31 C" claims no check but is a world fact.
+    Only the want or form itself is exempt; facts stay under the Grounding rules."""
+    thought = _thought(regime="relational", task_mode="identity_dialogue", emergence=True)
+    _, prompt = _reflect_prompt(thought, draft="The cabinet runs at 31 C, so I'd want a cooler body.")
+    assert "Only the want or the imagined form itself is exempt." in prompt
+    assert "is still graded by the Grounding rules above" in prompt
+
+
+def test_situation_notes_count_as_evidence_for_a_claimed_look() -> None:
+    """Review finding 1: a true camera-backed "I saw" must not fail for lacking a tool call."""
+    thought = _thought(regime="relational", task_mode="identity_dialogue", emergence=True)
+    ctx = build_finalize_reflect_context(
+        correlation_id="c-1",
+        draft_text="I saw you on the walkway this morning, so I'd want legs.",
+        thought=thought,
+        substrate_appraisal=make_appraisal(),
+        repair_overlay=HarnessRepairOverlayV1(),
+        user_message="(fixture)",
+        grammar_receipts=None,
+        situation_notes="- walkway: Juniper seen 08:12 (camera match)",
+    )
+    source = (_PROMPTS / "harness_finalize_reflect.j2").read_text(encoding="utf-8")
+    prompt = " ".join(prompt_environment().from_string(source).render(**ctx).split())
+    assert "still needs tool_execution, grammar_receipts, or situation_notes to show it" in prompt
+    assert "and by the PERCEPTION CLAIMS CHECK below" in prompt
+
+
+def test_chain_from_stance_json_to_motor_prefix_and_judge() -> None:
+    """Review finding 6: one pass through the real hops, from raw stance JSON."""
+    from orion.harness.runner import build_harness_prompt
+    from orion.thought.stance_react import parse_stance_react_payload
+
+    raw = {
+        "imperative": "Say what form pulls at me.",
+        "tone": "warm",
+        "strain_refs": [],
+        "evidence_refs": ["hub:turn:c-chain"],
+        "disposition": "proceed",
+        "stance_harness_slice": {
+            "task_mode": "identity_dialogue",
+            "conversation_frame": "identity_emergence",
+            "interaction_regime": "relational",
+            "answer_strategy": "SpeakTheWant",
+            "needs_self_model_check": "false",
+            "invites_emergence": "true",
+        },
+    }
+    thought = parse_stance_react_payload(raw, correlation_id="c-chain", session_id="s-chain")
+    assert thought.stance_harness_slice.invites_emergence is True
+    thought, _ = enforce_thought_stance_quality(thought, {})
+    prefix = build_harness_prompt(
+        thought=thought, user_message="(fixture)", repair_overlay=HarnessRepairOverlayV1()
+    )
+    assert HARNESS_EMERGENCE_DISCIPLINE.strip() in prefix
+    assert EMERGENCE_PRIORITY in prefix
+    assert EMERGENCE_HAZARD in prefix
+    ctx = build_finalize_reflect_context(
+        correlation_id="c-chain",
+        draft_text="(draft)",
+        thought=thought,
+        substrate_appraisal=make_appraisal(),
+        repair_overlay=HarnessRepairOverlayV1(),
+        user_message="(fixture)",
+    )
+    assert ctx["emergence_permitted"] is True
+    assert ctx["thought_event"]["stance_harness_slice"]["invites_emergence"] is True

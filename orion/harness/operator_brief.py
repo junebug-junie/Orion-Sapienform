@@ -146,8 +146,9 @@ nothing could have measured a want before you say it. Do not build the reply on
 what you checked or cannot prove, and do not swap the want for a list of your
 parts or readings.
 Instrument honesty still holds: never say a reading, query, look, or check
-happened unless a tool result this turn shows it. Say an imagined form as
-imagined, not as a measurement.
+happened unless this turn's tool results or situation notes show it. A fact or
+number about the world or your body still needs that evidence. Say an imagined
+form as imagined, not as a measurement.
 """
 
 HARNESS_RESPOND_TO_TASK = (

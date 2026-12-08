@@ -114,8 +114,16 @@ from .chat_stance import (
     strip_self_definition_lines,
 )
 from .admission_cue import admission_cue_for_settings
+from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
 from orion.situational.context import build_situation_for_ctx
 from .world_context import fetch_latest_world_context_capsule
+
+_EMERGENCE_TAGS = frozenset({EMERGENCE_PRIORITY, EMERGENCE_HAZARD})
+
+
+def _prior_stance_tags(values: list[str]) -> list[str]:
+    """First four priority/hazard tags carried to the next turn, minus Epic 3's per-turn tags."""
+    return [v for v in values if v not in _EMERGENCE_TAGS][:4]
 from .world_context_capsule_cache import get_world_context_capsule_cache
 from .llm_lane import resolve_llm_lane_for_step
 
@@ -4766,8 +4774,10 @@ async def call_step_services(
                         _prior_stance_cache_set(_session_id, {
                             "interaction_regime": parsed_brief.interaction_regime,
                             "task_mode": parsed_brief.task_mode,
-                            "response_priorities": list(parsed_brief.response_priorities[:4]),
-                            "response_hazards": list(parsed_brief.response_hazards[:4]),
+                            # Epic 3 tags are this turn's contract, not a carry-over:
+                            # kept out so they do not crowd the next turn's priorities.
+                            "response_priorities": _prior_stance_tags(parsed_brief.response_priorities),
+                            "response_hazards": _prior_stance_tags(parsed_brief.response_hazards),
                         })
                     _md = ctx.get("metadata") if isinstance(ctx.get("metadata"), dict) else {}
                     _repair_contract = None

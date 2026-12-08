@@ -1243,11 +1243,16 @@ def suppress_chat_general_speech_identity_priming(ctx: Dict[str, Any]) -> bool:
     # Epic 3: kernel prose stays out (it is the spec-sheet a want turn falls
     # into), but a want/form turn keeps its identity mode and is not told
     # "no identity preamble".
-    if (
-        isinstance(brief, dict)
-        and not _is_relational_stance_brief(brief)
-        and not _brief_invites_emergence(brief)
-    ):
+    if isinstance(brief, dict) and _brief_invites_emergence(brief):
+        kept = dict(brief)
+        kept["active_identity_facets"] = _drop_identity_boilerplate_facets(
+            [str(f) for f in (brief.get("active_identity_facets") or [])]
+        )
+        kept["active_relationship_facets"] = _drop_identity_boilerplate_facets(
+            [str(f) for f in (brief.get("active_relationship_facets") or [])]
+        )
+        ctx["chat_stance_brief"] = kept
+    elif isinstance(brief, dict) and not _is_relational_stance_brief(brief):
         scrubbed = dict(brief)
         scrubbed["active_identity_facets"] = []
         scrubbed["active_relationship_facets"] = []
@@ -3409,6 +3414,23 @@ def fallback_chat_stance_brief(ctx: Dict[str, Any]) -> ChatStanceBrief:
     ))
 
 
+_FALLBACK_IDENTITY_BOILERPLATE = frozenset(
+    {"continuity", "juniper_builder", "known_person", "avoid_generic_assistant"}
+)
+
+
+def _is_identity_boilerplate_facet(facet: str) -> bool:
+    normalized = _normalize_brief_phrase(facet)
+    if normalized in _FALLBACK_IDENTITY_BOILERPLATE:
+        return True
+    lowered = normalized.lower()
+    return any(token in lowered for token in ("orion", "oríon", "juniper"))
+
+
+def _drop_identity_boilerplate_facets(facets: list[str]) -> list[str]:
+    return [f for f in facets if not _is_identity_boilerplate_facet(f)]
+
+
 def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> tuple[ChatStanceBrief, bool]:
     user_message = _compact(ctx.get("user_message") or "", limit=220)
     identity_turn = _is_identity_sensitive_turn(user_message)
@@ -3439,6 +3461,12 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
         merged = fallback_chat_stance_brief(ctx)
         # The fallback replaces a generic stance; it must not drop the flag.
         merged.invites_emergence = emergence
+        if emergence:
+            # The fallback brief is kernel facets plus an identity-answer policy:
+            # the same recital the floor above declines on a want turn.
+            merged.active_identity_facets = []
+            merged.active_relationship_facets = []
+            merged.response_priorities = []
         semantic_fallback = True
     if merged.task_mode == "triage":
         merged.identity_salience = "low"
@@ -3456,6 +3484,12 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
         merged = _upgrade_brief_for_relational_continuation(merged)
 
     if emergence:
+        # Kernel boilerplate stays out of a want turn; only the "no identity
+        # preamble" rewrite of the ordinary-turn block below is skipped.
+        merged.active_identity_facets = _drop_identity_boilerplate_facets(merged.active_identity_facets)
+        merged.active_relationship_facets = _drop_identity_boilerplate_facets(
+            merged.active_relationship_facets
+        )
         merged.response_priorities = _unique(
             [EMERGENCE_PRIORITY] + list(merged.response_priorities), limit=8
         )
@@ -3471,22 +3505,10 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
     ):
         if merged.task_mode != "identity_dialogue":
             merged.identity_salience = "low"
-        _fallback_identity_boilerplate = frozenset(
-            {"continuity", "juniper_builder", "known_person", "avoid_generic_assistant"}
+        merged.active_identity_facets = _drop_identity_boilerplate_facets(merged.active_identity_facets)
+        merged.active_relationship_facets = _drop_identity_boilerplate_facets(
+            merged.active_relationship_facets
         )
-        def _is_identity_boilerplate_facet(facet: str) -> bool:
-            normalized = _normalize_brief_phrase(facet)
-            if normalized in _fallback_identity_boilerplate:
-                return True
-            lowered = normalized.lower()
-            return any(token in lowered for token in ("orion", "oríon", "juniper"))
-
-        merged.active_identity_facets = [
-            f for f in merged.active_identity_facets if not _is_identity_boilerplate_facet(f)
-        ]
-        merged.active_relationship_facets = [
-            f for f in merged.active_relationship_facets if not _is_identity_boilerplate_facet(f)
-        ]
         if merged.identity_salience == "low":
             merged.active_identity_facets = []
             merged.active_relationship_facets = []

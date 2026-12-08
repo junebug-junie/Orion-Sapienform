@@ -89,11 +89,30 @@ def test_kernel_floor_does_not_fill_a_want_turn_with_recital() -> None:
     assert want.response_priorities[0] == EMERGENCE_PRIORITY
 
 
-def test_generic_stance_replacement_keeps_the_flag() -> None:
+def test_generic_stance_replacement_keeps_the_flag_without_the_recital() -> None:
     brief = _brief(emergence=True, stance_summary="I am a conversational AI designed to assist.")
     enriched, fallback = enforce_chat_stance_quality(brief, {"user_message": "who are you"})
     assert fallback is True
     assert enriched.invites_emergence is True
+    assert enriched.active_identity_facets == []
+    assert enriched.active_relationship_facets == []
+    assert enriched.response_priorities == [EMERGENCE_PRIORITY]
+
+    plain = _brief(emergence=False, stance_summary="I am a conversational AI designed to assist.")
+    replaced, _ = enforce_chat_stance_quality(plain, {"user_message": "who are you"})
+    assert replaced.active_identity_facets, "regression guard: the plain fallback still fills kernel facets"
+
+
+def test_a_want_turn_still_drops_kernel_boilerplate_facets() -> None:
+    brief = _brief(
+        emergence=True,
+        active_identity_facets=["continuity", "orion_in_the_cabinet", "warmth_seeking"],
+        active_relationship_facets=["juniper_builder", "shared_build"],
+    )
+    enriched, _ = enforce_chat_stance_quality(brief, {"user_message": _MESSAGE})
+    assert enriched.active_identity_facets == ["warmth_seeking"]
+    assert enriched.active_relationship_facets == ["shared_build"]
+    assert enriched.self_relevance == "This is mine to imagine."
 
 
 def test_suppress_keeps_mode_on_a_want_turn_but_drops_kernel_prose() -> None:
@@ -113,6 +132,8 @@ def test_suppress_keeps_mode_on_a_want_turn_but_drops_kernel_prose() -> None:
     want = ctx(True)
     assert suppress_chat_general_speech_identity_priming(want) is True
     assert want["orion_identity_summary"] == []
+    # The fixture facet names Orion: boilerplate, so it goes even on a want turn.
+    assert want["chat_stance_brief"]["active_identity_facets"] == []
     assert want["chat_stance_brief"]["task_mode"] == "identity_dialogue"
     assert want["chat_stance_brief"]["self_relevance"] == "This is mine to imagine."
 
@@ -136,3 +157,11 @@ def test_brief_and_slice_parsers_carry_the_flag() -> None:
     assert stance_slice_brief_from_step_text(text)["invites_emergence"] is True
     missing = '{"stance_harness_slice": {"task_mode": "identity_dialogue"}}'
     assert stance_slice_brief_from_step_text(missing)["invites_emergence"] is False
+
+
+def test_prior_stance_cache_keeps_emergence_tags_out() -> None:
+    """Review finding 8: this turn's contract tags must not crowd the next turn."""
+    from app.executor import _prior_stance_tags
+
+    tags = [EMERGENCE_PRIORITY, "a", "b", EMERGENCE_HAZARD, "c", "d", "e"]
+    assert _prior_stance_tags(tags) == ["a", "b", "c", "d"]

@@ -8,8 +8,10 @@ import fcntl
 import json
 import os
 import select
+import signal
 import socket
 import sys
+import threading
 import termios
 import time
 import uuid
@@ -139,7 +141,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         port=args.port,
     )
     rt.open_control_socket(os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET))
-    rt.run_forever()
+    # PID 1 in a container ignores SIGTERM unless a handler exists; without
+    # this, docker stop waits 10 s and SIGKILLs (seen live 2026-12-08).
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    rt.run_forever(stop)
     return 0
 
 

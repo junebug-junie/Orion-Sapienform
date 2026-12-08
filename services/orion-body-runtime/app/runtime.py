@@ -442,8 +442,26 @@ class Runtime:
         th = threading.Thread(target=pump, name="outbox-pump", daemon=True)
         th.start()
         log(f"run bus={'on' if self.pub.enabled else 'OFF (ORION_BUS_URL empty)'} node={self.tracker.node}")
-        while not stop.is_set():
-            self.step()
-            if self.mono() >= self._next_prune:
-                self._next_prune = self.mono() + 3600
-                self.store.prune()
+        try:
+            while not stop.is_set():
+                self.step()
+                if self.mono() >= self._next_prune:
+                    self._next_prune = self.mono() + 3600
+                    self.store.prune()
+        finally:
+            self.shutdown()
+            th.join(timeout=2.0)
+
+    def shutdown(self) -> None:
+        """Clean exit (docker stop / SIGTERM): fail any in-flight command,
+        tell the Uno to stop, release the port. Never leaves motion running."""
+        if self.pending:
+            self._finish("failed", "runtime_shutdown")
+        elif self.tracker.link_open:
+            self._send(format_stop())
+        try:
+            self.t.close()
+        except OSError:
+            pass
+        self.tracker.on_link(False, self.wall(), error="runtime shutdown")
+        log("shutdown: stop sent, port closed")

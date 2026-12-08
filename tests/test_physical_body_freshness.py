@@ -1,0 +1,55 @@
+"""Freshness rule for PhysicalBodyStateV1 readers (issue #4606)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from orion.embodiment.physical_body_freshness import (
+    LIVE_MAX_AGE_S,
+    UNREACHABLE_AGE_S,
+    classify,
+    newer,
+    project,
+)
+from orion.schemas.physical_body import PhysicalBodyLeafV1, PhysicalBodyStateV1
+
+T0 = datetime(2026, 12, 8, 4, 0, tzinfo=timezone.utc)
+
+
+def _state(at: datetime) -> PhysicalBodyStateV1:
+    obs = lambda: PhysicalBodyLeafV1(availability="observed", observed_at=at, source="t", value={"x": 1})
+    nf = lambda: PhysicalBodyLeafV1(availability="not_fitted", source="atlas")
+    return PhysicalBodyStateV1(
+        event_id="e", observed_at=at, control_mode="SAFE_IDLE", command_owner="none",
+        pi=obs(), uno=obs(), serial=obs(), motor_driver=obs(), battery=nf(), e_stop=nf(),
+    )
+
+
+def test_never_published_is_not_calm():
+    status, age = classify(None, now=T0)
+    assert status == "never_published" and age is None
+    assert project(None, now=T0)["state"] is None
+
+
+def test_live_stale_unreachable_boundaries():
+    s = _state(T0)
+    assert classify(s, now=T0 + timedelta(seconds=LIVE_MAX_AGE_S))[0] == "live"
+    assert classify(s, now=T0 + timedelta(seconds=LIVE_MAX_AGE_S + 0.1))[0] == "stale"
+    assert classify(s, now=T0 + timedelta(seconds=UNREACHABLE_AGE_S + 0.1))[0] == "unreachable"
+
+
+def test_project_ages_measured_leaves_keeps_values_and_not_fitted():
+    view = project(_state(T0), now=T0 + timedelta(seconds=30))
+    st = view["state"]
+    assert view["status"] == "stale"
+    assert st["uno"]["availability"] == "stale" and st["uno"]["value"] == {"x": 1}
+    assert st["battery"]["availability"] == "not_fitted"
+    far = project(_state(T0), now=T0 + timedelta(seconds=600))["state"]
+    assert far["serial"]["availability"] == "unreachable"
+
+
+def test_newer_orders_by_observed_at_not_arrival():
+    a, b = _state(T0 + timedelta(seconds=5)), _state(T0)
+    assert newer(None, b)
+    assert not newer(a, b), "late outbox replay of an older state must not replace a newer one"
+    assert newer(b, a)

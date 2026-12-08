@@ -6,40 +6,49 @@ See `docs/hardware/orion-body-wiring.md` for measured rails and host devices.
 
 ## Sketches
 
-| File | Role |
+| Path | Role |
 |---|---|
+| `orion_body_uno_v2/` | **Target (Phase 2):** protocol v2 with session + seq + cmd_id, hardware watchdog, E_STOP sense (compiled off until fitted). Core rules in `orion_body_proto.h`. |
+| `orion_body_uno_rc_pi_v1.ino` | v1.2 (on the car until reflashed). No session or seq. The runtime refuses motion on it. |
 | `orion_body_uno_rc_observe.ino` | Historical Phase 0 snapshot (RC only; telemetry out; no Pi RX) |
-| `orion_body_uno_rc_pi_v1.ino` | **Live target:** RC priority + Pi `m`/`stop` + TTL watchdog (boot `v1.2`) |
 
-## Serial contract (v1.2)
+## Serial contract v2
 
-- Baud: **115200 8N1**
-- Boot: `boot orion-body-uno v1.2`
-- Telemetry each loop (~21 Hz): `mode=<rc|pi|stop> steer=.. throttle=.. left=.. right=..`
-- Commands (newline-terminated):
-  - `stop`
-  - `m <left> <right> <ttl_ms>` with left/right in `[-120, 120]`, ttl in `[100, 1000]` (default 200)
-  - Out of range → `err m range` (no silent clamp)
-- Arbitration:
-  1. RC sticks outside deadzone → RC wins, Pi command cleared
-  2. Else, live Pi TTL → Pi drives (TX off or sticks centered OK)
-  3. Else stop
+Baud **115200 8N1**. Lines end with `\n`.
 
-## Host clients
+| Direction | Line |
+|---|---|
+| Uno boot | `boot orion-body-uno v2.0 proto=2 session=<hex8> reset=<por\|ext\|wdt\|bod\|other>` |
+| Pi → Uno | `hello` → `hello proto=2 fw=v2.0 session=<hex8> last_seq=<n> fault=<n> estop=<nf\|ok\|latched>` (clears reported fault bits) |
+| Pi → Uno | `stop` → `ok stop` |
+| Pi → Uno | `m <session_hex8> <seq> <cmd_id> <left> <right> <ttl_ms>` → `ack m <seq> <cmd_id> <l> <r> <ttl>` or `nak m <seq> <cmd_id> <parse\|session\|no_session\|estop\|replay\|range>` |
+| Uno telemetry (~14–21 Hz) | `t mode=<stop\|rc\|pi\|estop> steer=.. throttle=.. left=.. right=.. seq=<last> session=<hex8> fault=<n> estop=<nf\|ok\|latched> up=<ms>` |
 
-**Canonical (tested):** `services/orion-body-runtime` (`python -m app.cli` on Hermes).
+Rules, in the order the firmware applies them:
 
-**Lab helper only (untested duplicate):** `host_serial_probe.py` — flash/smoke aid; do not use from acts.
+1. The `m` session must equal the current boot session. A reboot (every USB port open resets the Uno) or an E_STOP engage makes a new session, so a command formed earlier can never drive.
+2. `hello` must come first for that session.
+3. E_STOP latched → refused.
+4. `seq` must be strictly greater than the last accepted seq in this session (replay and duplicate refused).
+5. Speeds in `[-120, 120]`, TTL in `[100, 1000]` ms, else `range` (no silent clamp).
+6. Arbitration per loop: E_STOP → drive off (STBY low). After an E_STOP release, nothing drives until the RC sticks return to centre once. RC sticks outside the deadzone always win and clear the Pi command. Otherwise a live Pi TTL drives. Otherwise stop.
+7. Hardware watchdog (500 ms). A hung loop resets the Uno into stop with a new session, and the boot line reports `reset=wdt`.
+
+## Tests
+
+`tests/obp_sim.cpp` compiles `orion_body_uno_v2/orion_body_proto.h` on the host. `services/orion-body-runtime/tests` drives the runtime against it. CI compiles the sketch for the Uno with `arduino-cli`.
+
+## E_STOP (decided Option A, issue #4449; **not fitted**)
+
+The NC mushroom cuts TB6612 `STBY` electrically. Pi + USB serial stay powered, and a twist-release clears it locally. For firmware sense, wire a second NC contact from `A0` to GND, then set `#define ESTOP_SENSE_FITTED 1`. The pin reads HIGH when the button is pressed or the wire breaks, which is fail-safe. Until then telemetry says `estop=nf`, and the bus `e_stop` leaf stays `not_fitted` (the declared Atlas pins it). Soft `stop` / RC / TTL are **not** Phase 0 E_STOP exit.
+
+## Flash
 
 ```bash
-# Canonical
-cd services/orion-body-runtime && PYTHONPATH=. python -m app.cli nudge --left 40 --right 40 --ttl-ms 200
+# On Hermes, after merge, from the primary main checkout:
+docker stop orion-orion-body-runtime
+~/bin/arduino-cli compile --upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/orion-body-uno/orion_body_uno_v2
+docker start orion-orion-body-runtime
 ```
 
-## E_STOP (design decided; not fitted / not in firmware yet)
-
-**Decided** Option A (wiring doc §5, issue #4449, 2026-12-06): cut **drive** by forcing TB6612 `STBY` (pin 3) inactive while leaving Pi + USB serial powered; local twist-release clear. Hardware still **not_fitted**. Today the sketch drives `PIN_Motor_STBY` HIGH in `setup()` and never reads a latch pin — the fitted latch must override STBY electrically (or a dedicated sense pin + firmware inhibit must land in Phase 2). Soft `stop` / RC / TTL are **not** Phase 0 E_STOP exit.
-
-## Flash note
-
-Not auto-flashed. Flash with `arduino-cli` / IDE when Juniper directs. After protocol changes (e.g. v1.1 → v1.2), reflash Hermes before relying on `err m range`. **Attended only** until the E_STOP latch is fitted and live-proven (issue #4449). Keep clear of wheels or expect floor motion on `nudge`.
+**Attended only** until the E_STOP latch is fitted and live-proven (issue #4449).

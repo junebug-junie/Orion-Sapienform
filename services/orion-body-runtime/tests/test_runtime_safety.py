@@ -272,6 +272,30 @@ def test_uno_goes_quiet_marks_stale_not_zero(rig):
     assert snap.uno.observed_at is not None
 
 
+def test_shutdown_fails_in_flight_and_sends_stop(rig):
+    clock, tr, pub, rt = rig
+    boot(clock, rt)
+    done = []
+    rt.request_motion(req(ttl_ms=1000), on_done=done.append)
+    run(clock, rt, 0.1)
+    rt.shutdown()
+    assert done[0]["status"] == "failed" and done[0]["reason"] == "runtime_shutdown"
+    assert tr.raw_written[-1] == "stop"
+
+
+def test_run_forever_exits_on_stop_event(rig):
+    import threading
+
+    clock, tr, pub, rt = rig
+    stop = threading.Event()
+    th = threading.Thread(target=rt.run_forever, args=(stop,))
+    th.start()
+    stop.set()
+    th.join(timeout=5)
+    assert not th.is_alive()
+    assert not rt.tracker.link_open
+
+
 def test_estop_engage_stops_rotates_session_and_needs_rc_rearm(sim_exe):
     clock = Clock()
     tr = SimTransport(sim_exe, clock, fitted=True)

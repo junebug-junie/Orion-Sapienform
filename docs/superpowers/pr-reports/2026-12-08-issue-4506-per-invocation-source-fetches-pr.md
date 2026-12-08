@@ -6,7 +6,8 @@
 - Each command on the line is classified on its own, in line order. A dig no longer hides a `psql` on the same line.
 - Internal rows gain two optional fields: `tool_use_id` (which tool call) and `invocation_index` (0-based position on the line). Together they identify a row even when two invocations have the same text.
 - Web-fetch rows are unchanged, byte for byte (a test pins this).
-- The `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` gate is unchanged. Off means no internal rows.
+- The `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` default is now on (was off) in all four places: governor `settings.py`, `docker-compose.yml`, `.env_example`, and the runtime reader in `reading_receipts.py`. `false` still turns internal rows off. Prediction's `fetches_outside` bets are protected by the consumer's kind filter (`is_outside_source_fetch` keeps only `web_fetch`), not by this default.
+- Internal rows carry `result_error_lines`: how many lines of the Bash output read as an error by the repo's one error-text check (`looks_like_error_text`). Coarse: shared by every row of the call, and an argparse `usage: … error:` line is not matched.
 - New read-only replay eval runs stored turn steps through the tracker, so the before/after count can be checked on real turns.
 
 ## Outcome moved
@@ -34,7 +35,7 @@ Harness tool-trace parsing only (runs in harness-governor). Shared schema `Sourc
 
 ## Schema / bus / API changes
 
-- Added: `SourceFetchEvidenceV1.tool_use_id`, `SourceFetchEvidenceV1.invocation_index` (optional, internal rows only).
+- Added: `SourceFetchEvidenceV1.tool_use_id`, `SourceFetchEvidenceV1.invocation_index`, `SourceFetchEvidenceV1.result_error_lines` (optional, internal rows only).
 - Removed: none.
 - Renamed: none.
 - Behavior changed: internal rows are one per static command site. Internal rows carry `content_chars=0`: one Bash output cannot be split by command (not `None`, because an older Hub validates it as a required int inside `HarnessRunV1`). The reading lane (`source_page_candidates`) now skips internal rows by kind. A quoted newline no longer ends a command in `shell_tokens` (issue #4663), so multi-line `-c` SQL keeps its text and passes the self-report hook when it is one SELECT.
@@ -45,19 +46,24 @@ Harness tool-trace parsing only (runs in harness-governor). Shared schema `Sourc
 - Added keys: none
 - Removed keys: none
 - Renamed keys: none
-- `.env_example` updated: no
-- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed
+- Changed default: `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` false → true (settings, compose, `.env_example`, runtime reader).
+- `.env_example` updated: yes (that default and its comment).
+- local `.env` synced: not needed. The live governor `.env` already sets the key (line 192), so the live value does not change.
+- Governors that run without the key: none found. Only `services/orion-harness-governor` builds a `ReadingReceiptTracker` (`orion/harness/runner.py:745`); no standby or second-host governor is in the repo's compose files or `config/integration/host_reach.yaml`. CI tests pass `record_internal_reads` explicitly.
 - skipped keys requiring operator action: none
 
 ## Tests run
 
 ```text
 .venv/bin/python -m pytest -q orion/dig/tests orion/harness/tests orion/harness/evals/test_internal_source_fetches_replay.py orion/world_pulse_read/tests
-  1798 passed
+Current at the Orion round-3 head (after merging origin/main):
+.venv/bin/python -m pytest -q orion/harness/tests orion/dig/tests orion/schemas orion/world_pulse_read/tests
+  1955 passed
 services/orion-prediction: tests/test_turn_self_bets.py  51 passed
-services/orion-hub: test_reading_turn_listener, reading handoff/dead-url evals, world_pulse_read stage2/pipeline  148 passed
+services/orion-hub: tests/test_reading_turn_listener.py  8 passed
 services/orion-sql-writer: tests/test_harness_turn_trace_sql_shape.py  15 passed
-services/orion-harness-governor: tests  123 passed, 1 failed (test_fcc_warm_pool_wiring::test_start_passes_settings_into_pool_config, fails the same on main)
+services/orion-harness-governor: tests  126 passed, 1 failed (test_fcc_warm_pool_wiring::test_start_passes_settings_into_pool_config, fails the same on main)
+(Earlier rounds reported 1798 on a narrower set, and 65 / 873 on single files; those numbers are superseded.)
 orion/fcc/tests: 1 failed (test_claude_spawn::test_fcc_agents_json_is_orions_sandbox_variant_not_the_operator_file, fails the same on main)
 scripts/check_integration_seam.py  OK
 ```

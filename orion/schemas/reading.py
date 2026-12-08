@@ -278,13 +278,23 @@ class SourceFetchEvidenceV1(BaseModel):
     # this invocation ran in, and its 0-based position on that command line.
     tool_use_id: str | None = None
     invocation_index: int | None = Field(default=None, ge=0)
+    # Internal rows only (PR #4665 Orion r3): how many lines of the whole Bash
+    # call's output read as an error by the repo's one error-text check
+    # (looks_like_error_text). Shared by every row of that call, like
+    # content_chars. A coarse signal until issue #4686: 0 does not prove each
+    # site succeeded (argparse "usage: ... error:" lines are not matched), and
+    # a positive count does not say which site failed.
+    result_error_lines: int | None = Field(default=None, ge=0)
 
     @model_serializer(mode="wrap")
     def _omit_unset_sha(self, handler):
         # Web-fetch evidence stays byte-identical to what it was before documents
         # and before Epic 0b's ``kind`` field (default omitted).
         data = handler(self)
-        for key in ("content_sha256", "content_text", "tool_use_id", "invocation_index"):
+        for key in (
+            "content_sha256", "content_text", "tool_use_id", "invocation_index",
+            "result_error_lines",
+        ):
             if data.get(key) is None:
                 data.pop(key, None)
         if data.get("kind") == "web_fetch":

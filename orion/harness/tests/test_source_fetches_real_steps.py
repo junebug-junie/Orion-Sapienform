@@ -42,6 +42,22 @@ def test_real_failed_site_still_mints_when_the_bash_call_exits_zero():
     assert "personality_disposition" in rows[3].url
 
 
+def test_real_failed_site_is_counted_in_result_error_lines():
+    """PR #4665 Orion r3: the permission-denied psql leaves a coarse mark.
+    Every row of the call carries the call's error-line count (1)."""
+    rows = _case("multi_psql_809d4803")
+    assert [r.result_error_lines for r in rows] == [1, 1, 1, 1]
+    dumped = rows[0].model_dump()
+    assert dumped["result_error_lines"] == 1
+
+
+def test_clean_dig_call_has_zero_error_lines_and_argparse_usage_is_not_matched():
+    """0 is not proof of success: argparse 'usage: ... error:' is not error
+    framing to looks_like_error_text (documented limit until issue #4686)."""
+    assert [r.result_error_lines for r in _case("dig_plus_quoted_dig_d464da09")] == [0]
+    assert [r.result_error_lines for r in _case("derived_mixed_fail_ok")] == [0, 0]
+
+
 def test_real_dig_with_quoted_dig_text_in_echo_is_one_row():
     rows = _case("dig_plus_quoted_dig_d464da09")
     assert [(r.kind, r.url) for r in rows] == [

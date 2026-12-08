@@ -16,6 +16,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from orion.cognition.cortex_payload_extract import looks_like_error_text
 from orion.dig.invocation import command_position, dig_invocations, shell_tokens
 from orion.schemas.reading import (
     DurableReadingReceiptV1,
@@ -44,9 +45,12 @@ _CONTEXT_FETCH_TOOL = mcp_tool(CONTEXT_MODE_PLUGIN, "ctx_fetch_and_index")
 _INTROSPECT_TOOL_PREFIX = f"mcp__{ORION_INTROSPECT}__"
 # Patch A's self-model door: the harness brief names this env var for psql.
 _SELF_MODEL_PG_DSN_TOKEN = "ORION_CURIOSITY_PG_DSN"
-# Epic 0b emission gate (Orion r2 on PR #4453). Default off so governor cannot
-# emit dig/self_model rows before prediction's outside_web_fetch.v1 settle is
-# live. Flip on deliberately after prediction deploys (same wave is fine).
+# Epic 0b emission gate (Orion r2 on PR #4453). It defaulted off until
+# prediction's outside_web_fetch.v1 settle was live. That settle is live, and
+# the protection for fetches_outside bets now lives in the consumer:
+# orion.schemas.reading.is_outside_source_fetch keeps only kind=web_fetch rows
+# (prediction turn_self_bets.py). So the default is on (PR #4665); "false"
+# still turns internal rows off.
 INTERNAL_SOURCE_FETCHES_ENV = "HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED"
 # Introspect tools that count as self_model. reading_results is world-facing
 # (outside reading corpus) and must not inflate a self_model census.
@@ -628,7 +632,7 @@ class ReadingReceiptTracker:
     ) -> None:
         self.binding = binding
         self.retain_text = retain_text
-        # None → env gate (default off). Tests pass True explicitly.
+        # None → env gate (default on). Tests pass True explicitly.
         self.record_internal_reads = (
             internal_source_fetches_enabled()
             if record_internal_reads is None
@@ -687,8 +691,9 @@ class ReadingReceiptTracker:
             )
             return
         # Epic 0b: dig / self-model reads share source_fetches with web fetches.
-        # Gated by HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED (default off) so a
-        # governor deploy before prediction cannot poison fetches_outside grades.
+        # Gated by HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED (default on). The
+        # kind filter in is_outside_source_fetch keeps these rows out of
+        # prediction's fetches_outside grades.
         # Issue #4506: one internal row per invocation. A Bash tool_use with
         # two digs, or a dig and a self-model psql, yields two rows that share
         # tool_use_id and differ by invocation_index (and usually by url).
@@ -764,6 +769,9 @@ class ReadingReceiptTracker:
             # output without is_error", not "this command succeeded": a failed
             # psql piped through head exits 0 and still mints its row.
             if not block.get("is_error") and body.strip():
+                error_lines = sum(
+                    1 for line in body.splitlines() if looks_like_error_text(line)
+                )
                 for index, (fetch_kind, query) in enumerate(pending.invocations):
                     self._successful_fetches.append(
                         SourceFetchEvidenceV1(
@@ -774,6 +782,7 @@ class ReadingReceiptTracker:
                             content_text=None,
                             tool_use_id=raw_id,
                             invocation_index=index,
+                            result_error_lines=error_lines,
                         )
                     )
             return

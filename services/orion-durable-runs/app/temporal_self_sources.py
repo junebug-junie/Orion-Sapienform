@@ -79,6 +79,9 @@ class SourceQuery:
     # (table, column) that may be absent. While missing, the SELECT reads it as NULL so one
     # late column cannot fail the chronicle window. Same idea as surprise_kind_from.
     optional_column: tuple[str, str] | None = None
+    # More columns that may be absent. Each missing name is read as NULL. A quoted
+    # copy of the name (a json key) is left alone.
+    optional_columns: tuple[tuple[str, str], ...] = ()
 
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
@@ -191,9 +194,20 @@ WHERE created_at >= %(lo)s AND created_at < %(hi)s
   AND jsonb_typeof(entities::jsonb) = 'array' AND jsonb_array_length(entities::jsonb) > 0
 """),
     # Read by write time (idx_episode_memory_created): available at created_at, so no slack.
+    # Dream-channel rows share the dream.cycle run act (object_ref durable_run:<run_id>), same join as
+    # dream_day (issue #4514). Chat distill is upkeep with no grammar act — act_correlation_id stays NULL.
     SourceQuery("memory_episode", """
-SELECT memory_id::text AS memory_id, episode_id, purpose, occurred_at, created_at
-FROM episode_memory WHERE created_at >= %(lo)s AND created_at < %(hi)s AND occurred_at IS NOT NULL
+SELECT m.memory_id::text AS memory_id, m.episode_id, m.purpose, m.occurred_at, m.created_at,
+  a.act_correlation_id
+FROM episode_memory m
+LEFT JOIN LATERAL (
+  SELECT correlation_id AS act_correlation_id FROM grammar_acts
+  WHERE m.channel = 'dream' AND m.run_id IS NOT NULL
+    AND actor = 'dream.cycle' AND object_ref = 'durable_run:' || m.run_id
+  ORDER BY created_at ASC NULLS LAST, act_id ASC
+  LIMIT 1
+) a ON true
+WHERE m.created_at >= %(lo)s AND m.created_at < %(hi)s AND m.occurred_at IS NOT NULL
 """),
     # Seam S1. The label column is selected only where identity was confirmed; the adapter
     # enforces the same rule again.
@@ -429,6 +443,38 @@ LEFT JOIN orion_project p ON p.project_id = s.project_id
 WHERE s.closed_at >= %(lo)s AND s.closed_at < %(hi)s
 """, optional_table="orion_project_step", also_requires=("orion_project",),
                 optional_column=("orion_project_step", "workdir")),
+    # Layer A1 close (#4503): one experience per daily measure window. Available at window_end
+    # (written once per Denver day, replaced on a same-day recompute, so the id is stable).
+    # optional_table: the measure table is created by manual_migration_rhythm_clock_measure_v1.sql.
+    # A database without it skips this kind and must not fail the chronicle window.
+    SourceQuery("rhythm_measure", """
+SELECT window_end,
+  count(*)::int AS clock_count,
+  count(*) FILTER (WHERE skip_reason IS NULL)::int AS measured_count,
+  count(*) FILTER (WHERE burst AND skip_reason IS NULL)::int AS burst_count,
+  count(*) FILTER (WHERE skip_reason IS NOT NULL)::int AS skipped_count,
+  max(load_holds_ge_10m) AS load_holds_ge_10m,
+  json_agg(json_build_object(
+    'id', clock_id,
+    'rate_period_sec', rate_period_sec,
+    'median_tick_gap_sec', median_tick_gap_sec,
+    'spread', spread,
+    'last_event_phase', last_event_phase,
+    'burst', burst,
+    'skip_reason', skip_reason,
+    'source_first_tick_at', source_first_tick_at,
+    'source_coverage_sec', source_coverage_sec,
+    'phase_carried_from', phase_carried_from
+  ) ORDER BY clock_id) AS clocks
+FROM rhythm_clock_measure
+WHERE window_end >= %(lo)s AND window_end < %(hi)s
+GROUP BY window_end
+HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
+""", optional_table="rhythm_clock_measure", optional_columns=(
+        ("rhythm_clock_measure", "source_first_tick_at"),
+        ("rhythm_clock_measure", "source_coverage_sec"),
+        ("rhythm_clock_measure", "phase_carried_from"),
+    )),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"
@@ -448,6 +494,12 @@ def without_optional_column(sql: str, column: str) -> str:
     """Read ``column`` (or ``alias.column``) as NULL. The table does not have it yet."""
     pat = re.compile(rf"(?<![\w])(?:[A-Za-z_][\w]*\.)?{re.escape(column)}\b")
     return pat.sub(f"NULL::text AS {column}", sql)
+
+
+def blank_unquoted_column(sql: str, column: str) -> str:
+    """Replace an unquoted ``column`` token with NULL. A quoted json key stays."""
+    pat = re.compile(rf"(?<!['\w.])(?:[A-Za-z_][\w]*\.)?{re.escape(column)}\b")
+    return pat.sub("NULL", sql)
 
 # One visit (sources.py "one visit", rule 1): the handoff loop's own same-passage links for these
 # stories (the statuses the Hub story card shows as "came from the door camera ..."). ``ambiguous``
@@ -544,21 +596,35 @@ class SourceReader:
                            table, q.kind)
         return without_surprise_kind(q.sql)
 
-    async def _optional_column_sql(self, conn: Any, q: SourceQuery, sql: str) -> str:
-        spec = q.optional_column
-        if spec is None or spec in self._has_optional_column:
-            return sql
+    async def _column_present(self, conn: Any, spec: tuple[str, str]) -> bool:
+        if spec in self._has_optional_column:
+            return True
         table, column = spec
         present = await _fetch(conn, COLUMN_EXISTS_SQL, {"t": table, "c": column})
         if present and present[0]["present"]:
             self._has_optional_column.add(spec)
-            return sql
-        if spec not in self._warned_optional_column:
-            self._warned_optional_column.add(spec)
-            logger.warning(
-                "temporal_self_source_column_missing table=%s column=%s kind=%s: read as NULL",
-                table, column, q.kind)
-        return without_optional_column(sql, column)
+            return True
+        return False
+
+    async def _optional_column_sql(self, conn: Any, q: SourceQuery, sql: str) -> str:
+        specs: list[tuple[str, str]] = []
+        if q.optional_column is not None:
+            specs.append(q.optional_column)
+        specs.extend(q.optional_columns)
+        for spec in specs:
+            if await self._column_present(conn, spec):
+                continue
+            table, column = spec
+            if spec not in self._warned_optional_column:
+                self._warned_optional_column.add(spec)
+                logger.warning(
+                    "temporal_self_source_column_missing table=%s column=%s kind=%s: read as NULL",
+                    table, column, q.kind)
+            if spec == q.optional_column:
+                sql = without_optional_column(sql, column)
+            else:
+                sql = blank_unquoted_column(sql, column)
+        return sql
 
     async def read(
         self, lo: datetime, hi: datetime, *, ticks: bool = True, kinds: Optional[Iterable[str]] = None,

@@ -4,6 +4,27 @@ import { internalMutation, internalQuery } from '../_generated/server';
 import { brierScore, frequencyBaseline } from './core';
 import { defaultWorldId } from './store';
 
+/** Shared opener — used by the mutation and by scenes.begin (mutations cannot runMutation). */
+export async function openPredictionRow(
+  ctx: { db: any },
+  args: { worldId: any; targetId: string; request: any },
+) {
+  const existing = await ctx.db
+    .query('simPredictions')
+    .withIndex('target', (q: any) => q.eq('worldId', args.worldId).eq('targetId', args.targetId))
+    .unique();
+  if (existing) return existing;
+  const id = await ctx.db.insert('simPredictions', {
+    worldId: args.worldId,
+    targetId: args.targetId,
+    status: 'open',
+    request: args.request,
+    probabilities: null,
+    score: null,
+  });
+  return await ctx.db.get(id);
+}
+
 export const open = internalMutation({
   args: {
     targetId: v.string(),
@@ -13,20 +34,11 @@ export const open = internalMutation({
   handler: async (ctx, args) => {
     const worldId = args.worldId ?? (await defaultWorldId(ctx));
     if (!worldId) throw new Error('no default world');
-    const existing = await ctx.db
-      .query('simPredictions')
-      .withIndex('target', (q) => q.eq('worldId', worldId).eq('targetId', args.targetId))
-      .unique();
-    if (existing) return existing;
-    const id = await ctx.db.insert('simPredictions', {
+    return await openPredictionRow(ctx, {
       worldId,
       targetId: args.targetId,
-      status: 'open',
       request: args.request,
-      probabilities: null,
-      score: null,
     });
-    return await ctx.db.get(id);
   },
 });
 

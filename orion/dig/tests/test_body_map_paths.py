@@ -1,0 +1,41 @@
+"""The shared mapper used by the review-brief preview and the write-time graph.
+
+An atlas that is not passed in is not invented. A service path still maps, and the gap flag is set.
+Passing ``atlas=None`` is a test that skipped the live read. It is not "the atlas failed."
+"""
+from __future__ import annotations
+
+import logging
+
+from orion.dig.body_map import _try_atlas, map_changed_paths
+
+
+def test_a_service_path_without_an_atlas_is_a_gap(tmp_path):
+    entries = map_changed_paths(
+        ["services/something-new/app/main.py"],
+        root=tmp_path,
+        atlas=None,
+        importers={},
+    )
+    assert len(entries) == 1
+    assert entries.atlas_unavailable is False
+    entry = entries[0]
+    assert entry.prefix == "services/something-new/"
+    assert entry.atlas_gap is True
+    assert entry.organ_id is None
+    assert entry.files == 1
+
+
+def test_a_failed_live_atlas_is_logged_and_marked_unavailable(tmp_path, caplog, monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("graph down")
+
+    monkeypatch.setattr("orion.body_atlas.names.load", boom)
+    with caplog.at_level(logging.WARNING, logger="orion.dig.body_map"):
+        assert _try_atlas() is None
+    assert "body_map_atlas_unavailable" in caplog.text
+    assert "graph down" in caplog.text
+    monkeypatch.setattr("orion.dig.body_map._try_atlas", lambda: None)
+    entries = map_changed_paths(["services/something-new/app/main.py"], root=tmp_path)
+    assert entries.atlas_unavailable is True
+    assert entries[0].atlas_gap is True and entries[0].organ_id is None

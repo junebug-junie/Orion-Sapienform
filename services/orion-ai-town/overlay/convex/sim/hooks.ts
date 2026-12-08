@@ -45,7 +45,9 @@ export async function townNpcMessage(
     });
   }
   if (!row || row.status !== 'ready' || !row.scene) {
-    if (row && row.status === 'ready') {
+    // Close pending/generating/ready-without-scene orphans so the next meeting
+    // does not hit an empty leave forever with no census row.
+    if (row) {
       await ctx.runMutation(refs.abandonIncomplete, {
         worldId: args.worldId,
         conversationId: args.conversationId,

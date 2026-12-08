@@ -129,6 +129,18 @@ def test_list_clocks_includes_configured_sec_and_measured_rate(client, monkeypat
     assert body["measures"]["orion-mind.prime_tick"]["load_holds_ge_10m"] == 5
     assert body["measures"]["orion-mind.day_letter"] is None
     assert body["measures"]["orion-heartbeat.tick"] is None
+    assert isinstance(body["census_emit_enabled"], bool)
+
+
+def test_list_clocks_reports_census_emit_from_settings(client, monkeypatch):
+    main, http, get_rhythm_store = client
+    store = FakeStore(latest={})
+    monkeypatch.setattr("app.rhythm_routes.load_clock_registry", _registry)
+    main.app.dependency_overrides[get_rhythm_store] = lambda: store
+    monkeypatch.setattr("app.rhythm_routes.census_emit_enabled", lambda: False)
+    assert http.get("/rhythm/clocks").json()["census_emit_enabled"] is False
+    monkeypatch.setattr("app.rhythm_routes.census_emit_enabled", lambda: True)
+    assert http.get("/rhythm/clocks").json()["census_emit_enabled"] is True
 
 
 def test_list_503_when_the_store_is_not_open(client, monkeypatch):

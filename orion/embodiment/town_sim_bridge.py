@@ -139,7 +139,8 @@ class TownSimBridge:
             raise ValueError((result or {}).get("reason") or "inject refused")
         self._bump(request.source)
         if request.quest:
-            # Open a quest forecast slot (legal = success).
+            # Open a quest forecast slot (legal = success). State/beliefs for the
+            # cortex call are attached at forecast() time from sim/state:snapshot.
             await asyncio.to_thread(
                 aitown_client.convex_mutation,
                 "sim/predict:open",
@@ -149,6 +150,14 @@ class TownSimBridge:
                         "kind": "quest",
                         "purpose": "quest_step",
                         "legal": ["success"],
+                        "legal_meanings": {
+                            "success": "quest goal conditions hold before deadline",
+                            "none": "quest fails, is abandoned, or misses deadline",
+                        },
+                        "participants": list(request.quest.participants),
+                        "title": request.title,
+                        "place": request.place,
+                        "goal": [c.model_dump(mode="json") for c in request.quest.goal],
                         # 3 min: poll is 5 s and cortex forecast gets 15 s; 30 s
                         # expired before a slow/refused attempt could submit.
                         "deadline": __import__("time").time() * 1000 + 180_000,
@@ -193,6 +202,8 @@ class TownSimBridge:
         from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
 
         correlation = str(uuid4())
+        request = dict(row.get("request") or {})
+        brief = await asyncio.to_thread(self._forecast_state_brief, request)
         req = PlanExecutionRequest(
             plan=build_plan_for_verb("town_forecast", mode="quick"),
             args=PlanExecutionArgs(
@@ -201,7 +212,7 @@ class TownSimBridge:
                 extra={"llm_route": "quick_background"},
             ),
             context={
-                "user_message": json.dumps(row.get("request") or {}),
+                "user_message": json.dumps(brief),
                 "metadata": {"surface": "aitown", "simulation": True},
             },
         )
@@ -227,8 +238,8 @@ class TownSimBridge:
             {"targetId": row["targetId"], "probabilities": probabilities},
         )
 
-    def _proposal_state_brief(self) -> dict[str, Any]:
-        """Compact town facts for town_add_event (entity rule needs real names)."""
+    def _town_state_slice(self) -> dict[str, Any]:
+        """Compact live town facts shared by propose + forecast prompts."""
         snap = aitown_client.convex_query("sim/state:snapshot", {"events": 5}) or {}
         state = snap.get("state") or {}
         characters = state.get("characters") or {}
@@ -241,13 +252,61 @@ class TownSimBridge:
             for e in events[:5]
             if isinstance(e, dict)
         ]
+        beliefs: list[dict[str, Any]] = []
+        if isinstance(characters, dict):
+            for name, card in list(characters.items())[:12]:
+                if not isinstance(card, dict):
+                    continue
+                held = card.get("beliefs") or card.get("facts") or {}
+                if isinstance(held, dict) and held:
+                    beliefs.append({"who": name, "held": dict(list(held.items())[:8])})
+                elif isinstance(held, list) and held:
+                    beliefs.append({"who": name, "held": held[:8]})
         return {
-            "note": "propose one modest town event from this state only",
             "people": sorted(characters.keys()) if isinstance(characters, dict) else [],
             "places": places,
             "stock_keys": stock_keys,
             "recent_events": recent,
+            "beliefs": beliefs,
             "minute": state.get("minute"),
+        }
+
+    def _proposal_state_brief(self) -> dict[str, Any]:
+        """Compact town facts for town_add_event (entity rule needs real names)."""
+        return {
+            "note": "propose one modest town event from this state only",
+            **self._town_state_slice(),
+        }
+
+    def _forecast_state_brief(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Design §6 inputs for town_forecast: request + state + belief slice."""
+        legal = list(request.get("legal") or [])
+        meanings = request.get("legal_meanings") or {}
+        if not isinstance(meanings, dict):
+            meanings = {}
+        # Always explain none; fill missing legal labels with plain stubs.
+        legal_meanings = {
+            **{str(k): f"labelled result {k}" for k in legal if str(k) not in meanings},
+            **{str(k): str(v) for k, v in meanings.items()},
+            "none": str(meanings.get("none") or "no labelled result occurs"),
+        }
+        return {
+            "note": (
+                "forecast probabilities for each legal result id and none; "
+                "use only the supplied state and beliefs"
+            ),
+            "request": {
+                "kind": request.get("kind"),
+                "purpose": request.get("purpose"),
+                "legal": legal,
+                "legal_meanings": legal_meanings,
+                "participants": request.get("participants") or [],
+                "title": request.get("title"),
+                "place": request.get("place"),
+                "goal": request.get("goal"),
+                "deadline": request.get("deadline"),
+            },
+            **self._town_state_slice(),
         }
 
     async def propose_event(self) -> None:
@@ -318,7 +377,7 @@ class TownSimBridge:
     async def proposal_loop(self) -> None:
         while not self.worker._stop.is_set():
             try:
-                if getattr(self.settings, "town_orion_propose_enabled", True) and self.worker._world_id:
+                if getattr(self.settings, "town_orion_propose_enabled", False) and self.worker._world_id:
                     await self.propose_event()
             except Exception:
                 log.warning("town event proposal failed", exc_info=True)

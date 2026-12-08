@@ -80,6 +80,18 @@ logger = logging.getLogger("orion-hub.intention_order")
 
 DETAIL_MAX_CHARS = 500
 DOOR = "intention"
+
+
+def _step_close_is_programming_error(exc: BaseException) -> bool:
+    """Code/bind bugs must fail closed. Outages (pool down, git, network) stay unavailable.
+
+    asyncpg.DataError on a bad closed_at bind is the live case that motivated this split
+    (PR #4526 Q1): unavailable would re-order until the concern horizon.
+    """
+    if isinstance(exc, (TypeError, ValueError, AttributeError)):
+        return True
+    # Match by name so tests need no asyncpg import; live Hub raises asyncpg.exceptions.DataError.
+    return type(exc).__name__ in {"DataError", "InterfaceError", "InternalClientError"}
 DELIVERED_SQL = "SELECT 1 FROM chat_history_log WHERE correlation_id = $1 AND session_id = $2 LIMIT 1"
 FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # Outreach reasons that refuse the reply's CONTENT (endogenous_outreach.offer_message): never written into the
@@ -557,8 +569,14 @@ class IntentionDesk:
             if str(exc) == "postgres_pool_unavailable":
                 return self._deliver_result(req, "unavailable", detail=str(exc))
             return self._deliver_result(req, "failed", detail=str(exc))
-        except Exception as exc:  # noqa: BLE001 -- postgres or git down: Prime asks again
-            return self._deliver_result(req, "unavailable", detail=f"step close: {type(exc).__name__}: {exc}")
+        except Exception as exc:  # noqa: BLE001 -- split: code bugs fail closed; outages retry
+            detail = f"step close: {type(exc).__name__}: {exc}"
+            if _step_close_is_programming_error(exc):
+                # DataError / TypeError from a bad bind is not an outage. Prime must not re-send
+                # forever (unavailable keeps the concern open until the horizon).
+                logger.exception("project_step_close_programming_error corr=%s", req.correlation_id)
+                return self._deliver_result(req, "failed", detail=detail)
+            return self._deliver_result(req, "unavailable", detail=detail)
         produced = int(existing.produced) == 1
         if produced:
             detail = f"project step closed produced=1 artifact={existing.artifact}; no chat ping"

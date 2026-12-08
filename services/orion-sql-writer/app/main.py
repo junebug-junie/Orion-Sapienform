@@ -944,6 +944,35 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("biometrics induction index migration failed: %s", e)
 
+    # Own transaction + verify (same hazard as biometrics induction index above).
+    # Backs orion/grammar/act_ledger.py::_juniper_chat_in_window (issue #4295 quiet void):
+    # EXISTS over ingress hops in (opened_at, horizon_at]. Live 2026-12-07: seq scan of
+    # ~198k rows took 227s (Orion PR #4532 r2); SQL_WRITER_DB_STATEMENT_TIMEOUT_MS=30000
+    # cancels the probe, _isolated returns unread, quiet void never fires. Partial index
+    # on ingress seq-0 by ts makes the window probe an index range.
+    try:
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            ddl(
+                "CREATE INDEX IF NOT EXISTS cockpit_turn_sighting_ingress_ts_idx "
+                "ON cockpit_turn_sighting (ts) "
+                "WHERE stage = 'ingress' AND seq = 0;"
+            )
+        with engine.connect() as conn:
+            present = conn.exec_driver_sql(
+                "SELECT 1 FROM pg_indexes "
+                "WHERE indexname = 'cockpit_turn_sighting_ingress_ts_idx';"
+            ).first()
+        if present:
+            logger.info("🔎 cockpit_turn_sighting_ingress_ts_idx present")
+        else:
+            logger.error(
+                "cockpit_turn_sighting_ingress_ts_idx MISSING after CREATE INDEX -- "
+                "output_used quiet-void probe will hit statement_timeout and never void"
+            )
+    except Exception as e:
+        logger.error("cockpit_turn_sighting ingress ts index migration failed: %s", e)
+
     # Deliberately NOT inside the long bootstrap transaction above (review
     # finding). That block runs ~700 statements under one engine.begin() with a
     # single swallowing handler, so any earlier statement failing rolls the
@@ -1034,6 +1063,33 @@ async def lifespan(app: FastAPI):
             )
     except Exception as e:
         logger.warning("chat_stance_belief_log classification mutation migration warning: %s", e)
+
+    # Epic 1: needs_self_model_check. Same UndefinedColumn hazard — a missing
+    # column fails every belief insert. Literal here so the boot guard can
+    # see the statement. Matches NEEDS_SELF_MODEL_CHECK_COLUMN_DDL.
+    # Fail boot loud (Orion PR #4533 r3): warn-and-continue left every stance
+    # belief insert dark if the ALTER never landed.
+    try:
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS needs_self_model_check BOOLEAN;"
+            )
+            present = conn.exec_driver_sql(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name = 'chat_stance_belief_log' "
+                "AND column_name = 'needs_self_model_check'"
+            ).fetchone()
+            if present is None:
+                raise RuntimeError(
+                    "chat_stance_belief_log.needs_self_model_check missing after ALTER"
+                )
+    except Exception as e:
+        logger.error(
+            "chat_stance_belief_log needs_self_model_check migration failed: %s", e
+        )
+        raise
 
     # drive_audits retention startup job removed 2026-08-13 (same patch that
     # fully untangled DriveAuditSQL's write path) -- the table and its boot
@@ -1366,9 +1422,11 @@ def health():
     from app.grammar_truth import build_grammar_operational_snapshot
 
     snap = build_grammar_operational_snapshot()
+    route_map_degraded = settings.route_map_degraded
     return {
-        "ok": snap["ok"],
-        "degraded": snap["degraded"],
+        "ok": snap["ok"] and not route_map_degraded,
+        "degraded": bool(snap["degraded"] or route_map_degraded),
+        "route_map_degraded": route_map_degraded,
         "service": settings.service_name,
         "version": settings.service_version,
     }

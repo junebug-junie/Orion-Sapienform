@@ -16,10 +16,20 @@ services:
     volumes:
       # PR field notes Patch 2: Orion's dig self dir (the same host dir orion-harness-governor's dig writes),
       # so the poller can write code records and verify a note turn's save receipt. Only
-      # app/pr_field_note_ledger.py touches it, and only the field-notes ledger in it; the daily reminiscence
+      # app/pr_field_note_ledger.py touches the field-notes ledger; app/pr_review_brief_ledger.py
+      # appends the review-brief ledger in the same directory. The daily reminiscence
       # reads its ledger here too (app/reminiscence_ledger.py, read-only: ids, dates and booleans), and the day
       # dream reads the read receipt `dig dream-day` leaves in it (app/dream_day_graph.py, read-only).
       - ${PR_FIELD_NOTES_SELF_HOST:-/mnt/orion-fcc/self}:${PR_FIELD_NOTES_LEDGER_DIR:-/mnt/orion-fcc/self}
+      # Deployed main, read-only, for the review-brief body map. Decision recorded 2026-12-06
+      # on PR #4495: keep the whole checkout. The live atlas reads channels, config, and
+      # service compose across this tree; the importer scan reads services/**/*.py. A narrower
+      # bind drops the atlas. .env files in the tree are readable, including DSNs. The reach
+      # census cannot carry a line for this bind: the door flags a writable bind under
+      # /mnt/scripts, and a read-only code checkout is not a data: memory root. A census key
+      # the door does not emit fails the gate as stale. Only Juniper marks an entry decided.
+      # This comment is the record. Not a second self mount.
+      - ${ORION_DIG_NOW_ROOT_HOST:-/mnt/scripts/Orion-Sapienform}:${ORION_DIG_NOW_ROOT:-/mnt/scripts/Orion-Sapienform}:ro
       # The daily reminiscence counts main's commits per week in the dig's clone (read-only), so quiet weeks
       # join onto the next week with a commit (app/reminiscence_ledger.py week_for, the dig's own rule).
       - ${REMINISCENCE_REPO_DIR:-/mnt/orion-fcc/repo}:${REMINISCENCE_REPO_DIR:-/mnt/orion-fcc/repo}:ro
@@ -183,6 +193,12 @@ services:
       - PR_FIELD_NOTES_NOT_BEFORE=${PR_FIELD_NOTES_NOT_BEFORE:-2026-11-04T06:00:00+00:00}
       - PR_FIELD_NOTES_LEDGER_DIR=${PR_FIELD_NOTES_LEDGER_DIR:-/mnt/orion-fcc/self}
       - PR_FIELD_NOTES_TURN_TIMEOUT_SEC=${PR_FIELD_NOTES_TURN_TIMEOUT_SEC:-900}
+      - BODY_CHANGE_REVIEW_BRIEF_ENABLED=${BODY_CHANGE_REVIEW_BRIEF_ENABLED:-true}
+      - BODY_CHANGE_REVIEW_NOT_BEFORE=${BODY_CHANGE_REVIEW_NOT_BEFORE:-2026-12-06T00:00:00+00:00}
+      - BODY_CHANGE_REVIEW_LEDGER_DIR=${BODY_CHANGE_REVIEW_LEDGER_DIR:-/mnt/orion-fcc/self}
+      - ORION_DIG_NOW_ROOT=${ORION_DIG_NOW_ROOT:-/mnt/scripts/Orion-Sapienform}
+      - FALKORDB_URI=${FALKORDB_URI:-redis://orion-athena-falkordb:6379}
+      - FALKORDB_BUS_GRAPH=${FALKORDB_BUS_GRAPH:-orion_bus_synapse}
       - REMINISCENCE_ENABLED=${REMINISCENCE_ENABLED:-true}
       - REMINISCENCE_POLL_SEC=${REMINISCENCE_POLL_SEC:-600}
       - REMINISCENCE_HOUR_LOCAL=${REMINISCENCE_HOUR_LOCAL:-3}
@@ -208,6 +224,8 @@ services:
       - CORE_PAGE_FOLD_MAX_ATTEMPTS_PER_DAY=${CORE_PAGE_FOLD_MAX_ATTEMPTS_PER_DAY:-3}
       - CORE_PAGE_PIN_QUOTES=${CORE_PAGE_PIN_QUOTES:-true}
       - RHYTHM_MEASURE_ENABLED=${RHYTHM_MEASURE_ENABLED:-false}
+      - RHYTHM_MEASURE_RETENTION_DAYS=${RHYTHM_MEASURE_RETENTION_DAYS:-30}
+      - RHYTHM_CENSUS_EMIT_ENABLED=${RHYTHM_CENSUS_EMIT_ENABLED:-false}
 
 networks:
   app-net:

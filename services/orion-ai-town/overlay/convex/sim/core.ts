@@ -724,7 +724,9 @@ function questNumber(id: string): number {
 // (failed). A quest whose resolution throws is abandoned with the reason and
 // logged as a rejected event; the tick carries on (one bad quest must never
 // wedge the cron).
-function resolveQuests(s0: State, out: AppliedEvent[]): State {
+export type QuestResolution = { id: string; outcome: 'succeeded' | 'failed' | 'abandoned' };
+
+function resolveQuests(s0: State, out: AppliedEvent[], resolutions: QuestResolution[]): State {
   let s = s0;
   for (const qid of keys(s.quests)) {
     const q = s.quests[qid];
@@ -743,6 +745,7 @@ function resolveQuests(s0: State, out: AppliedEvent[]): State {
       }, true);
       s = r.state;
       out.push(r.event);
+      resolutions.push({ id: qid, outcome });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       s = clone(s);
@@ -756,6 +759,7 @@ function resolveQuests(s0: State, out: AppliedEvent[]): State {
         id: '', minute: s.minute, source: 'sim', kind: 'quest_resolved', title: `Quest abandoned: ${title}`.slice(0, 200),
         place: null, effects: [], seed: s.rng, status: 'rejected', reason: reason.slice(0, 200),
       });
+      resolutions.push({ id: qid, outcome: 'abandoned' });
     }
   }
   pruneQuests(s);
@@ -776,11 +780,16 @@ function pruneQuests(s: State) {
 // MAX_TICK_MINUTES). tick(s, 60) gives the same world and events as twelve
 // tick(s, 5) calls, except `version`, which counts calls (+1 per tick call,
 // +1 per applied event).
-export function tick(state: State, minutes: number): { state: State; events: AppliedEvent[] } {
+export function tick(state: State, minutes: number): {
+  state: State;
+  events: AppliedEvent[];
+  questResolutions: QuestResolution[];
+} {
   check(Number.isInteger(minutes) && minutes > 0 && minutes % STEP_MINUTES === 0 && minutes <= MAX_TICK_MINUTES,
     `minutes must be a positive multiple of ${STEP_MINUTES}, at most ${MAX_TICK_MINUTES}`);
   let s = clone(state);
   const events: AppliedEvent[] = [];
+  const questResolutions: QuestResolution[] = [];
   for (let step = 0; step < minutes / STEP_MINUTES; step++) {
     s.minute += STEP_MINUTES;
     drift(s);
@@ -798,11 +807,11 @@ export function tick(state: State, minutes: number): { state: State; events: App
       s = r.state;
       events.push(r.event);
     }
-    s = resolveQuests(s, events);
+    s = resolveQuests(s, events, questResolutions);
     syncMoney(s);
   }
   s.version += 1;
-  return { state: s, events };
+  return { state: s, events, questResolutions };
 }
 
 // ---- scenes (living-world design §4) ----
@@ -830,8 +839,10 @@ export function choosePurpose(state: State, participants: string[]): { purpose: 
   for (const id of participants) check(has(state.characters, id), `unknown participant ${id}`);
   const s = clone(state);
   const lead = s.characters[participants[0]];
-  const weights = s.characters[participants[0]].visitor
-    ? PURPOSES.map(() => 1)
+  // Visitors have no seeded beliefs and cannot be belief_set targets, so
+  // trade_news/deceive would only ever yield agree_* leftovers — exclude them.
+  const weights = lead.visitor
+    ? PURPOSES.map((p) => (p === 'trade_news' || p === 'deceive' ? 0 : 1))
     : PURPOSES.map((p) => {
       const w = lead.purpose_weights!;
       const base = p === 'trade_news' ? w.trade_news
@@ -898,7 +909,11 @@ export function legalResults(s: State, participants: string[], purpose: Purpose)
       const q = s.quests[qid];
       return q.status === 'open' && participants.every((p) => q.participants.includes(p));
     });
-    if (shared) {
+    // Quest/scenes read generator.fixed; tick templates read workshop.broken.
+    // Offer repair only while the fact goal is unmet (t0 seeds fixed=false with
+    // broken unset — that is a valid talk-path repair, not a no-op).
+    const needsFix = !has(s.facts, 'generator.fixed') || s.facts['generator.fixed'] !== true;
+    if (shared && needsFix) {
       // Prefer the participant who can afford the repair (usually the workshop hand).
       const fixer = [b, a].find((id) => (s.stock[`${id}.parts`] ?? 0) >= 3) ?? b;
       const fn = s.characters[fixer].name;
@@ -922,6 +937,21 @@ export function legalResults(s: State, participants: string[], purpose: Purpose)
     ]);
   }
   return out;
+}
+
+// After the purpose roll, empty non-breeze legal lists (visitor trade_news/deceive,
+// or any other unaffordable draw) become breeze so the row's label matches what
+// can actually apply. A4's non-breeze denominator should count post-remap rows.
+export function freezeSceneIntent(
+  state: State,
+  participants: string[],
+): { purpose: Purpose; state: State; legal: LegalResult[]; remappedToBreeze: boolean } {
+  const choice = choosePurpose(state, participants);
+  const legal = legalResults(choice.state, participants, choice.purpose);
+  if (choice.purpose !== 'breeze' && legal.length === 0) {
+    return { purpose: 'breeze', state: choice.state, legal: [], remappedToBreeze: true };
+  }
+  return { purpose: choice.purpose, state: choice.state, legal, remappedToBreeze: false };
 }
 
 export function normalizeTownLine(text: string): string {

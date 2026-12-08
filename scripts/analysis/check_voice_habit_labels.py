@@ -497,6 +497,15 @@ def habit_records(
                 # checked against her own words (round 3, Q2).
                 "spot_check_by": (_verdicts(spot).get(name) or {}).get("by"),
                 "spot_check_source": (_verdicts(spot).get(name) or {}).get("source"),
+                # Correlation ids Juniper flipped (no reply text). Empty/absent when agreed or pending.
+                "spot_check_disagreed_correlation_ids": (
+                    [
+                        str(d["correlation_id"])
+                        for d in ((_verdicts(spot).get(name) or {}).get("disagreed") or [])
+                        if isinstance(d, Mapping) and d.get("correlation_id")
+                    ]
+                    or None
+                ),
                 # Why a definition was rejected: one line and its hash, so a dark habit says why.
                 "spot_check_reason": _one_line((_verdicts(spot).get(name) or {}).get("reason")) or None,
                 "spot_check_reason_sha256": (
@@ -510,10 +519,49 @@ def habit_records(
     return out
 
 
+def _spot_labels(record: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    labels = (record or {}).get("labels") if isinstance(record, Mapping) else None
+    return labels if isinstance(labels, Mapping) else {}
+
+
+def _spot_list_sha_ok(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _spot_committed_protects(labels: Mapping[str, Any]) -> bool:
+    """Committed agreed/corrected + list sha must not be wiped by a pending recompute."""
+    return labels.get("spot_check_status") in SPOT_CLEARS and _spot_list_sha_ok(labels.get("spot_list_sha256"))
+
+
+def _spot_incoming_supersedes(labels: Mapping[str, Any]) -> bool:
+    """Incoming may replace a protected record only with a real spot verdict on a list sha."""
+    status = labels.get("spot_check_status")
+    return status in (*SPOT_CLEARS, "definition_rejected") and _spot_list_sha_ok(labels.get("spot_list_sha256"))
+
+
 def merge_quality(existing: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
-    """Replace only the given habits' records; keep every other habit's. Pure."""
+    """Replace only the given habits' records; keep every other habit's.
+
+    Refuses to replace a habit whose committed ``spot_check_status`` is ``agreed`` or
+    ``corrected`` (with a valid ``spot_list_sha256``) unless the incoming record also carries
+    a spot verdict (``agreed`` / ``corrected`` / ``definition_rejected``) with a valid list sha.
+    Same-list re-check or a new-list supersede both pass; a blind recompute that would restore
+    ``pending`` and the unflipped counts does not.
+    """
     habits = dict((existing or {}).get("habits") or {})
-    habits.update(records)
+    for name, new_rec in records.items():
+        old_labels = _spot_labels(habits.get(name) if isinstance(habits.get(name), Mapping) else None)
+        if _spot_committed_protects(old_labels) and not _spot_incoming_supersedes(_spot_labels(new_rec)):
+            old_sha = str(old_labels.get("spot_list_sha256") or "")
+            new_labels = _spot_labels(new_rec)
+            raise SystemExit(
+                f"refused: habit {name} has committed spot_check_status="
+                f"{old_labels.get('spot_check_status')} on spot_list_sha256={old_sha[:12]}…; "
+                f"re-run spot-check (same or new list) before --write-quality "
+                f"(incoming status={new_labels.get('spot_check_status')!r}, "
+                f"list_sha={(str(new_labels.get('spot_list_sha256') or '')[:12] or None)!r})"
+            )
+        habits[name] = new_rec
     return {"bar": {"precision": MIN_PRECISION, "recall": MIN_RECALL}, "habits": dict(sorted(habits.items()))}
 
 

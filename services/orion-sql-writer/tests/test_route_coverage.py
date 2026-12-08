@@ -131,6 +131,22 @@ def test_an_unreadable_registry_does_not_raise(tmp_path: Path) -> None:
     )
 
 
+def test_unknown_route_target_is_named() -> None:
+    from app.route_coverage import find_unknown_route_targets
+
+    assert find_unknown_route_targets(
+        {"causal.geometry.snapshot.v2": "CausalGeometrySnapshotV2SQL"},
+        {"CausalGeometrySnapshotSQL"},
+    ) == [("causal.geometry.snapshot.v2", "CausalGeometrySnapshotV2SQL")]
+
+
+def test_inline_route_targets_are_not_unknown() -> None:
+    from app.route_coverage import ROUTE_TARGETS_OUTSIDE_MODEL_MAP, find_unknown_route_targets
+
+    route_map = {f"kind.{name}": name for name in ROUTE_TARGETS_OUTSIDE_MODEL_MAP}
+    assert find_unknown_route_targets(route_map, set()) == []
+
+
 def test_log_route_coverage_returns_the_offenders(tmp_path: Path) -> None:
     """The logging wrapper must surface what it found, so a caller (or a
     future health endpoint) can assert on it rather than scrape stderr."""

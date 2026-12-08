@@ -327,4 +327,26 @@ out.tick_too_long = err(() => tick(s0, 1445));
     },
   };
 }
+
+// Prediction join: quest open event id is the same id tick reports for scoring.
+{
+  const opened = applyEvent(s0, {
+    source: 'juniper', kind: 'quest', title: 'Parts for the generator',
+    quest: {
+      goal: [{ kind: 'stock', target: 'diner.coffee', cmp: '>=', value: 999 }],
+      participants: ['sofia_bell'],
+      deadline_in_minutes: 10,
+      reward: [], penalty: [],
+    },
+  });
+  const qid = opened.event.id;
+  const late = tick(opened.state, 10); // past deadline -> failed
+  out.predict_join = {
+    event_id: qid,
+    resolution_ids: late.questResolutions.map((r) => r.id),
+    outcomes: late.questResolutions.map((r) => r.outcome),
+    joined: late.questResolutions.some((r) => r.id === qid && r.outcome === 'failed'),
+  };
+}
+
 console.log(JSON.stringify(out));

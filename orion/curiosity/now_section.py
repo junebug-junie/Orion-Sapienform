@@ -11,9 +11,9 @@ there as ``rejected_not_shown``, so an invented cite is measured, not hidden.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Optional
 
-from orion.schemas.temporal_self import NOW_MAX_CITES, TemporalNowV1
+from orion.schemas.temporal_self import NOW_MAX_CITES, TemporalNowV1, coerce_temporal_now
 from orion.temporal_self.now import EXPERIENCE_PREFIX
 
 # A cite as Orion writes it in the turn text. Event ids carry colons, dots and dashes
@@ -25,15 +25,11 @@ HEADER = "WHAT YOUR OTHER ORGANS LIVED SINCE YOUR LAST RUN"
 
 
 def parse_now(raw: Any) -> Optional[TemporalNowV1]:
-    """The endpoint's body as ``TemporalNowV1``, or None when it is not one (never raises)."""
-    if isinstance(raw, TemporalNowV1):
-        return raw
-    if not isinstance(raw, Mapping):
-        return None
-    try:
-        return TemporalNowV1.model_validate(raw)
-    except Exception:  # noqa: BLE001 -- a malformed body is no section, never a failed kickoff
-        return None
+    """The endpoint's body as ``TemporalNowV1``, or None when it is not one (never raises).
+
+    One item this build cannot parse is dropped. The rest of the now stays.
+    """
+    return coerce_temporal_now(raw)
 
 
 def format_now_section(now: Optional[TemporalNowV1]) -> list[str]:

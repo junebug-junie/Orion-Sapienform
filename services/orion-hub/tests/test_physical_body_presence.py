@@ -52,7 +52,7 @@ def _outcome(action_id: str, status: str, reason: str = "r") -> dict:
 
 
 def test_never_published_before_any_state() -> None:
-    cache = pbp.PhysicalBodyPresenceCache()
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
     snap = cache.snapshot(now=T0)
     assert snap["status"] == "never_published"
     assert snap["state"] is None
@@ -62,7 +62,7 @@ def test_never_published_before_any_state() -> None:
 
 
 def test_keeps_newest_by_observed_at_when_older_arrives_later() -> None:
-    cache = pbp.PhysicalBodyPresenceCache()
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
     assert cache.ingest_state(_state(T0, "new", mode="RC_CONTROL", owner="physical_rc"))
     # Outbox replay: an older state arrives after the newer one.
     assert cache.ingest_state(_state(T0 - timedelta(seconds=30), "old"))
@@ -74,7 +74,7 @@ def test_keeps_newest_by_observed_at_when_older_arrives_later() -> None:
 
 
 def test_stale_then_unreachable_as_the_state_ages() -> None:
-    cache = pbp.PhysicalBodyPresenceCache()
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
     cache.ingest_state(_state(T0))
     assert cache.snapshot(now=T0 + timedelta(seconds=5))["status"] == "live"
     stale = cache.snapshot(now=T0 + timedelta(seconds=30))
@@ -89,7 +89,7 @@ def test_stale_then_unreachable_as_the_state_ages() -> None:
 
 
 def test_invalid_payloads_are_counted_and_dropped() -> None:
-    cache = pbp.PhysicalBodyPresenceCache()
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
     bad = _state(T0)
     bad["control_mode"] = "FLYING"
     assert cache.ingest_state(bad) is False
@@ -108,7 +108,7 @@ def test_invalid_payloads_are_counted_and_dropped() -> None:
 
 
 def test_outcomes_dedupe_by_action_and_status_newest_first() -> None:
-    cache = pbp.PhysicalBodyPresenceCache()
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
     cache.ingest_outcome(_outcome("a1", "accepted"))
     cache.ingest_outcome(_outcome("a1", "accepted"))  # replay duplicate
     cache.ingest_outcome(_outcome("a1", "completed"))
@@ -122,7 +122,7 @@ def test_outcomes_dedupe_by_action_and_status_newest_first() -> None:
 
 
 def test_outcome_ring_is_bounded() -> None:
-    cache = pbp.PhysicalBodyPresenceCache()
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
     for i in range(30):
         cache.ingest_outcome(_outcome(f"a{i}", "accepted"))
     outs = cache.snapshot(now=T0)["outcomes"]
@@ -131,7 +131,7 @@ def test_outcome_ring_is_bounded() -> None:
 
 
 def test_bus_handler_routes_by_channel_and_counts_bad_envelopes() -> None:
-    cache = pbp.PhysicalBodyPresenceCache()
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
 
     class _Codec:
         def decode(self, data):
@@ -155,7 +155,7 @@ def test_bus_handler_routes_by_channel_and_counts_bad_envelopes() -> None:
 
 
 def test_route_returns_projection(monkeypatch) -> None:
-    cache = pbp.PhysicalBodyPresenceCache()
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
     monkeypatch.setattr(pbp, "physical_body_presence", cache)
     app = FastAPI()
     app.include_router(pbp.router)
@@ -176,3 +176,10 @@ def test_route_returns_projection(monkeypatch) -> None:
     assert body["outcomes"][0]["status"] == "stopped_by_safety"
     assert body["received_count"] == 2
     assert body["invalid_count"] == 0
+
+
+def test_pi_clock_ahead_does_not_keep_silent_body_live() -> None:
+    """Liveness uses the Hub's receive clock, not the Pi's observed_at."""
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
+    assert cache.ingest_state(_state(T0 + timedelta(seconds=600), "fast-clock"))
+    assert cache.snapshot(now=T0 + timedelta(seconds=30))["status"] == "stale"

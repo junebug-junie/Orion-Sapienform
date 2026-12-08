@@ -124,9 +124,12 @@ def test_duplicate_action_id_refused_by_runtime(rig):
     boot(clock, rt)
     rt.request_motion(req())
     run(clock, rt, 1.0)
+    before = [o["status"] for o in outcomes(rt, pub)]
     adm = rt.request_motion(req())
     assert not adm.ok and adm.reason == "duplicate_action_id:completed"
     assert len([l for l in tr.raw_written if l.startswith("m ")]) == 1
+    # The refusal must not publish under the original action_id.
+    assert [o["status"] for o in outcomes(rt, pub)] == before
 
 
 def test_uno_reboot_mid_command_fails_and_old_command_is_dead(rig):
@@ -310,7 +313,7 @@ def test_estop_engage_stops_rotates_session_and_needs_rc_rearm(sim_exe):
         old = [l for l in tr.raw_written if l.startswith("m ")][0]
         tr.set_estop(True)
         run(clock, rt, 0.1)
-        assert done[0]["status"] in ("stopped_by_safety", "failed")
+        assert done[0]["status"] == "stopped_by_safety"
         assert rt.tracker.telemetry.mode == "estop"
         # Atlas still says not_fitted, so the bus state must not claim E_STOP.
         snap = rt.tracker.snapshot(clock.wall(), clock.mono())

@@ -48,6 +48,7 @@ ACK_TIMEOUT_S = 0.3
 SETTLE_AFTER_TTL_S = 0.4
 REOPEN_BACKOFF_S = 2.0
 NETWORK_UP_WINDOW_S = 15.0
+CLIENT_IDLE_S = 5.0
 
 
 def log(msg: str) -> None:
@@ -92,6 +93,7 @@ class Runtime:
         self._last_ping = -1e9
         self._ctl: Optional[socket.socket] = None
         self._clients: dict[socket.socket, bytes] = {}
+        self._client_since: dict[socket.socket, float] = {}
         self._next_prune = 0.0
 
     # ------------------------------------------------------------------ link
@@ -150,7 +152,11 @@ class Runtime:
             if prev_session and p.proto == 2 and p.session != prev_session:
                 log(f"uno session changed {prev_session} -> {p.session}")
                 if self.pending:
-                    self._finish("failed", "uno_session_changed")
+                    # E_STOP also rotates the session; report the real cause.
+                    if p.mode == "estop":
+                        self._finish("stopped_by_safety", "uno reports estop (session rotated)")
+                    else:
+                        self._finish("failed", "uno_session_changed")
                 self._next_hello = now_m  # re-open the new session promptly
             self._track_pending(p)
         elif isinstance(p, BootBanner):
@@ -207,8 +213,10 @@ class Runtime:
         if not adm.ok:
             log(f"motion refused action_id={req.action_id} source={req.source} reason={adm.reason}")
             if not adm.reason.startswith("duplicate_action_id"):
+                # A duplicate must not publish under the original action_id:
+                # it would shadow that action's own outcome for readers.
                 self.store.record_action(req.action_id, req.source, "rejected")
-            self._emit_outcome(req, None, "rejected", f"gate:{adm.reason}")
+                self._emit_outcome(req, None, "rejected", f"gate:{adm.reason}")
             if on_done:
                 on_done({"status": "rejected", "reason": f"gate:{adm.reason}", "action_id": req.action_id})
             return adm
@@ -347,9 +355,13 @@ class Runtime:
                 c, _ = self._ctl.accept()
                 c.setblocking(False)
                 self._clients[c] = b""
+                self._client_since[c] = self.mono()
         except BlockingIOError:
             pass
         for c in list(self._clients):
+            if self.mono() - self._client_since.get(c, self.mono()) > CLIENT_IDLE_S:
+                self._drop_client(c)
+                continue
             try:
                 chunk = c.recv(4096)
             except BlockingIOError:
@@ -370,6 +382,7 @@ class Runtime:
 
     def _drop_client(self, c: socket.socket) -> None:
         self._clients.pop(c, None)
+        self._client_since.pop(c, None)
         try:
             c.close()
         except OSError:
@@ -377,7 +390,7 @@ class Runtime:
 
     def _reply(self, c: socket.socket, obj: dict) -> None:
         try:
-            c.setblocking(True)
+            c.settimeout(1.0)
             c.sendall((json.dumps(obj, sort_keys=True) + "\n").encode())
         except OSError:
             pass
@@ -387,6 +400,9 @@ class Runtime:
         try:
             msg = json.loads(line)
         except ValueError:
+            self._reply(c, {"status": "rejected", "reason": "bad_json"})
+            return
+        if not isinstance(msg, dict):
             self._reply(c, {"status": "rejected", "reason": "bad_json"})
             return
         op = msg.get("op")
@@ -404,13 +420,16 @@ class Runtime:
                 action_id=str(msg.get("action_id") or f"attended-{uuid.uuid4().hex}"),
                 left=int(msg["left"]), right=int(msg["right"]), ttl_ms=int(msg["ttl_ms"]),
                 correlation_id=str(msg.get("correlation_id") or uuid.uuid4()),
-                who=str(msg.get("who") or "unknown"), i_am_present=bool(msg.get("i_am_present")),
+                who=str(msg.get("who") or "unknown"), i_am_present=msg.get("i_am_present") is True,
             )
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             self._reply(c, {"status": "rejected", "reason": "bad_request"})
             return
         # Client gets its reply when the command reaches a terminal outcome.
         self._clients.pop(c, None)
+        self._client_since.pop(c, None)
+        # A client that disconnects mid-drive does not stop it early; the
+        # command TTL (<= 1 s) bounds it either way.
         self.request_motion(req, on_done=lambda res: self._reply(c, res))
 
     # ----------------------------------------------------------------- loop
@@ -444,7 +463,13 @@ class Runtime:
         log(f"run bus={'on' if self.pub.enabled else 'OFF (ORION_BUS_URL empty)'} node={self.tracker.node}")
         try:
             while not stop.is_set():
-                self.step()
+                try:
+                    self.step()
+                except Exception as exc:  # noqa: BLE001 - one bad step must not end the body loop
+                    log(f"step error (loop continues): {exc!r}")
+                    if self.pending:
+                        self._finish("failed", f"runtime_error: {type(exc).__name__}")
+                    stop.wait(0.2)
                 if self.mono() >= self._next_prune:
                     self._next_prune = self.mono() + 3600
                     self.store.prune()

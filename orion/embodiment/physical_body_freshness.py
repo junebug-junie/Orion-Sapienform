@@ -42,14 +42,24 @@ def _utc(dt: datetime) -> datetime:
 
 
 def classify(
-    state: Optional[PhysicalBodyStateV1], *, now: Optional[datetime] = None
+    state: Optional[PhysicalBodyStateV1],
+    *,
+    now: Optional[datetime] = None,
+    last_received_at: Optional[datetime] = None,
 ) -> tuple[FreshnessStatus, Optional[float]]:
-    """Return (status, age_seconds) for the newest received state."""
+    """Return (status, age_seconds) for the newest received state.
+
+    Pass last_received_at (the reader's own clock when it last accepted any
+    valid state) whenever the reader has it. Age is then measured on one
+    clock, so a Pi clock running ahead cannot keep a silent body "live".
+    Without it, age falls back to the Pi's observed_at.
+    """
 
     if state is None:
         return "never_published", None
     now_utc = _utc(now or datetime.now(timezone.utc))
-    age = max(0.0, (now_utc - _utc(state.observed_at)).total_seconds())
+    ref = _utc(last_received_at) if last_received_at is not None else _utc(state.observed_at)
+    age = max(0.0, (now_utc - ref).total_seconds())
     if age <= LIVE_MAX_AGE_S:
         return "live", age
     if age <= UNREACHABLE_AGE_S:
@@ -59,7 +69,11 @@ def classify(
 
 def newer(a: Optional[PhysicalBodyStateV1], b: PhysicalBodyStateV1) -> bool:
     """True when ``b`` should replace ``a``. Outbox replay can deliver old
-    states late; ordering is by the Pi's observed_at, never arrival order."""
+    states late; ordering is by the Pi's observed_at, never arrival order.
+
+    Known limit: if the Pi clock steps backwards, newer states are held back
+    until it catches up. Liveness does not depend on this (it uses the
+    reader's receive clock), so the reader still shows the body as live."""
 
     if a is None:
         return True
@@ -67,7 +81,10 @@ def newer(a: Optional[PhysicalBodyStateV1], b: PhysicalBodyStateV1) -> bool:
 
 
 def project(
-    state: Optional[PhysicalBodyStateV1], *, now: Optional[datetime] = None
+    state: Optional[PhysicalBodyStateV1],
+    *,
+    now: Optional[datetime] = None,
+    last_received_at: Optional[datetime] = None,
 ) -> dict[str, Any]:
     """Reader view: status + age + the last state with leaves aged honestly.
 
@@ -76,7 +93,7 @@ def project(
     ``not_fitted`` / ``expected_offline`` leaves keep their availability.
     """
 
-    status, age = classify(state, now=now)
+    status, age = classify(state, now=now, last_received_at=last_received_at)
     if state is None:
         return {
             "status": status,

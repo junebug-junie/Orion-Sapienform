@@ -52,26 +52,17 @@ jobs:
           python -m pytest -q \
             tests/scripts/test_rebuild_affected_services.py::test_athena_pull_never_rebuilds_body_runtime \
             tests/scripts/test_rebuild_affected_services.py::test_circe_pull_never_rebuilds_body_runtime
-      - name: Compose config (devices + listen; Dockerfile idle)
+      - name: Compose config (devices + run daemon; Dockerfile idle)
         working-directory: services/orion-body-runtime
         run: |
           docker compose -f docker-compose.yml config >/tmp/body-compose.yml
           grep -E '^[[:space:]]*devices:' /tmp/body-compose.yml
           grep -F '/dev/ttyUSB0' /tmp/body-compose.yml
           grep -F 'app.cli' /tmp/body-compose.yml
-          grep -E '^[[:space:]]*- run
+          grep -E '^[[:space:]]*- run$' /tmp/body-compose.yml
       - name: Firmware tree present + host_reach decided
         run: |
           test -f firmware/orion-body-uno/orion_body_uno_v2/orion_body_uno_v2.ino
-          test -f docs/hardware/orion-body-wiring.md
-          ! grep -E 'listen --seconds' services/orion-body-runtime/Dockerfile
-          grep -F 'orion-body-runtime idle' services/orion-body-runtime/Dockerfile
-          pip install -q PyYAML
-          python3 -c "import yaml; from pathlib import Path; e=yaml.safe_load(Path('config/integration/host_reach.yaml').read_text())['services']['services/orion-body-runtime/docker-compose.yml:orion-body-runtime']['devices:/dev/ttyUSB0']; assert e['status']=='decided' and e['ref']=='#4485', e; print('host_reach body-runtime decided ok')"
- /tmp/body-compose.yml
-      - name: Firmware tree present + host_reach decided
-        run: |
-          test -f firmware/orion-body-uno/orion_body_uno_rc_pi_v1.ino
           test -f docs/hardware/orion-body-wiring.md
           ! grep -E 'listen --seconds' services/orion-body-runtime/Dockerfile
           grep -F 'orion-body-runtime idle' services/orion-body-runtime/Dockerfile

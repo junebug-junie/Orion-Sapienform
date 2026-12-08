@@ -32,7 +32,7 @@ Rules, in the order the firmware applies them:
 4. `seq` must be strictly greater than the last accepted seq in this session (replay and duplicate refused).
 5. Speeds in `[-120, 120]`, TTL in `[100, 1000]` ms, else `range` (no silent clamp).
 6. Arbitration per loop: E_STOP → drive off (STBY low). After an E_STOP release, nothing drives until the RC sticks return to centre once. RC sticks outside the deadzone always win and clear the Pi command. Otherwise a live Pi TTL drives. Otherwise stop.
-7. Hardware watchdog (500 ms). A hung loop resets the Uno into stop with a new session, and the boot line reports `reset=wdt`.
+7. Hardware watchdog (500 ms). A hung loop resets the Uno into stop with a new session. The boot line reports the reset cause (`reset=wdt` etc.) only if the bootloader passes it on. Newer optiboot leaves it in r2, but optiboot 4.4 (common on clones) clears it, and then every reset reads `reset=other`. Which bootloader this ELEGOO board has is **UNVERIFIED**. Safety does not depend on it: every reset still comes up stopped with a new session.
 
 ## Tests
 

@@ -107,7 +107,7 @@ class BodyTracker:
         age = self.telemetry_age(mono)
         if t is None or age is None or age > UNO_FRESH_S:
             return ControlInputs(), "uno telemetry not fresh; owner unknown, shown as SAFE_IDLE"
-        latch_fitted = declared_parts_by_role()["e_stop"].facts.get("fitted") == "true"
+        latch_fitted = _latch_fitted()
         note = None
         fault = bool(t.fault)
         if t.mode == "estop" and not latch_fitted:
@@ -127,6 +127,29 @@ class BodyTracker:
             ),
             note,
         )
+
+    def _estop_leaf(self, t: Optional[Telemetry], t_obs, age: Optional[float]) -> PhysicalBodyLeafV1:
+        sense = t.estop if t else None
+        if not _latch_fitted():
+            return PhysicalBodyLeafV1(
+                availability="not_fitted", source="body_atlas:declared",
+                reason="STBY latch not fitted (issue #4449); soft stop only",
+                value={"firmware_sense": sense},
+            )
+        if t is None or age is None or age > UNO_FRESH_S:
+            return PhysicalBodyLeafV1(availability="unknown", source=SOURCE,
+                                      reason="latch fitted; no fresh uno telemetry",
+                                      value={"firmware_sense": sense})
+        if sense == "latched":
+            return PhysicalBodyLeafV1(availability="inhibited", observed_at=t_obs, source=SOURCE,
+                                      reason="E_STOP latch engaged; drive cut until local release",
+                                      value={"firmware_sense": sense})
+        if sense == "ok":
+            return PhysicalBodyLeafV1(availability="observed", observed_at=t_obs, source=SOURCE,
+                                      value={"firmware_sense": sense})
+        return PhysicalBodyLeafV1(availability="unknown", source=SOURCE,
+                                  reason="Atlas says latch fitted but firmware sense is compiled off (nf)",
+                                  value={"firmware_sense": sense})
 
     def snapshot(self, wall: float, mono: float) -> PhysicalBodyStateV1:
         now = _ts(wall)
@@ -189,11 +212,7 @@ class BodyTracker:
             availability="not_fitted", source="body_atlas:declared",
             reason="no battery sense path (issue #4448 allowance)",
         )
-        e_stop = PhysicalBodyLeafV1(
-            availability="not_fitted", source="body_atlas:declared",
-            reason="STBY latch not fitted (issue #4449); soft stop only",
-            value={"firmware_sense": t.estop if t else None},
-        )
+        e_stop = self._estop_leaf(t, t_obs, age)
         prov = {"producer": SOURCE, "node": self.node, "owner_reason": owner.reason}
         if note:
             prov["note"] = note
@@ -207,6 +226,10 @@ class BodyTracker:
             active_action_id=self.active.action_id if self.active else None,
             provenance=prov,
         )
+
+
+def _latch_fitted() -> bool:
+    return declared_parts_by_role()["e_stop"].facts.get("fitted") == "true"
 
 
 def signature(s: PhysicalBodyStateV1) -> tuple:

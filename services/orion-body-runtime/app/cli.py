@@ -59,7 +59,11 @@ def open_port(path: str, baud: int) -> int:
             f"serial busy (exclusive lock): {path}: {exc}. "
             "Stop orion-body-runtime before host CLI nudge/listen."
         ) from exc
-    attrs = termios.tcgetattr(fd)
+    try:
+        attrs = termios.tcgetattr(fd)
+    except termios.error:
+        os.close(fd)
+        raise
     attrs[0] = 0
     attrs[1] = 0
     attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
@@ -68,7 +72,11 @@ def open_port(path: str, baud: int) -> int:
     attrs[5] = BAUD_MAP[baud]
     attrs[6][termios.VMIN] = 0
     attrs[6][termios.VTIME] = 0
-    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except termios.error:
+        os.close(fd)
+        raise
     return fd
 
 

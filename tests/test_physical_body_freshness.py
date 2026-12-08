@@ -48,6 +48,13 @@ def test_project_ages_measured_leaves_keeps_values_and_not_fitted():
     assert far["serial"]["availability"] == "unreachable"
 
 
+def test_pi_clock_ahead_cannot_keep_silent_body_live():
+    ahead = _state(T0 + timedelta(seconds=300))  # Pi clock 5 min fast
+    rx = T0
+    assert classify(ahead, now=T0 + timedelta(seconds=30), last_received_at=rx)[0] == "stale"
+    assert classify(ahead, now=T0 + timedelta(seconds=30))[0] == "live"  # the old, wrong reading
+
+
 def test_newer_orders_by_observed_at_not_arrival():
     a, b = _state(T0 + timedelta(seconds=5)), _state(T0)
     assert newer(None, b)

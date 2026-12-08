@@ -21,8 +21,8 @@ import asyncio
 import logging
 import threading
 from collections import deque
-from datetime import datetime
-from typing import Any, Deque, Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Any, Callable, Deque, Dict, List, Optional
 
 from fastapi import APIRouter
 from pydantic import ValidationError
@@ -53,11 +53,17 @@ class PhysicalBodyPresenceCache:
         state_channel: str = STATE_CHANNEL,
         outcome_channel: str = OUTCOME_CHANNEL,
         max_outcomes: int = OUTCOME_RING_MAX,
+        clock: Optional[Callable[[], datetime]] = None,
     ) -> None:
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         self.state_channel = state_channel
         self.outcome_channel = outcome_channel
         self._lock = threading.Lock()
         self._state: Optional[PhysicalBodyStateV1] = None
+        # Hub clock when any valid state last arrived. Liveness is measured
+        # from this, not from the Pi's clock. A late outbox replay also counts:
+        # it only arrives while the Pi is up and publishing.
+        self._last_received_at: Optional[datetime] = None
         self._outcomes: Deque[Dict[str, Any]] = deque(maxlen=int(max_outcomes))
         self._outcome_keys: Deque[tuple] = deque(maxlen=int(max_outcomes))
         self.received_count = 0
@@ -67,7 +73,7 @@ class PhysicalBodyPresenceCache:
 
     # --- ingest (pure; tests call these directly) ---
 
-    def ingest_state(self, payload: Any) -> bool:
+    def ingest_state(self, payload: Any, *, received_at: Optional[datetime] = None) -> bool:
         """Validate and keep when newer by observed_at. False when invalid."""
         with self._lock:
             self.received_count += 1
@@ -77,6 +83,7 @@ class PhysicalBodyPresenceCache:
             self._mark_invalid("state")
             return False
         with self._lock:
+            self._last_received_at = received_at or self._clock()
             if freshness.newer(self._state, state):
                 self._state = state
         return True
@@ -90,7 +97,7 @@ class PhysicalBodyPresenceCache:
         except (ValidationError, TypeError, ValueError):
             self._mark_invalid("outcome")
             return False
-        key = (outcome.action_id, outcome.status)
+        key = (outcome.action_id, outcome.status, outcome.reason)
         with self._lock:
             if key in self._outcome_keys:
                 return True
@@ -113,9 +120,10 @@ class PhysicalBodyPresenceCache:
     def snapshot(self, *, now: Optional[datetime] = None) -> Dict[str, Any]:
         with self._lock:
             state = self._state
+            last_rx = self._last_received_at
             outcomes = list(reversed(self._outcomes))
             received, invalid = self.received_count, self.invalid_count
-        out = freshness.project(state, now=now)
+        out = freshness.project(state, now=now or self._clock(), last_received_at=last_rx)
         out["outcomes"] = outcomes
         out["invalid_count"] = invalid
         out["received_count"] = received

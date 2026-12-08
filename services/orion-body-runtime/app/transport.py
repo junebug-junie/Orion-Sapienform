@@ -31,7 +31,13 @@ class SerialTransport:
             self.fd = open_port(self.path, self.baud)
         except SystemExit as exc:  # open_port raises SystemExit with a message
             raise OSError(str(exc)) from exc
-        termios.tcflush(self.fd, termios.TCIOFLUSH)
+        except termios.error as exc:  # not an OSError subclass; device vanished mid-open
+            raise OSError(f"serial setup failed: {exc}") from exc
+        try:
+            termios.tcflush(self.fd, termios.TCIOFLUSH)
+        except termios.error as exc:
+            self.close()
+            raise OSError(f"serial flush failed: {exc}") from exc
         self._buf = b""
 
     def close(self) -> None:

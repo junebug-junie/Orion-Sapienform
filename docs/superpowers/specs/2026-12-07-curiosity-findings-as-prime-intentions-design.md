@@ -1,15 +1,15 @@
 # Curiosity findings as Prime intentions (plug the read loop into the act loop)
 
-**Status:** PROPOSAL — design only. No implementation without Juniper go.
-**Date:** 2026-12-07. Cabinet reads and Postgres counts below are live as of 2026-12-07 06:50–07:05Z.
+**Status:** PROPOSAL — design only. No implementation without Juniper go. Review amendment 2026-12-07 (below) is a condition on building any patch in this file.
+**Date:** 2026-12-07. Cabinet reads and Postgres counts below are live as of 2026-12-07 06:50–07:05Z. Those counts were not re-measured in the review.
 **Builds on:** choice as expected free energy (`2026-11-13-choice-as-expected-free-energy-design.md`, PR #3317, Step -1 = the `take_on` move); acts bet on their consequences (`2026-11-25-act-consequence-bets-design.md`, PROPOSAL, epic #3434); safe-sandbox Swing B slice 2 (`2026-12-06-orion-projects-sandbox-swing-b-slice-2-design.md`, live) — this doc copies its adapter + concern-opener + close-row shape rather than inventing one.
-**Coordinated with:** `2026-10-17-personality-orion-names-dispositions-design.md` (Patch 3 touches its bookkeeping), `2026-10-16-orion-queue-curiosity-focus-design.md` (Patch 4 reopens a guard decided there), `2026-12-06-epic-1-self-report-tool-allowlist-design.md` (same tool-surface question, no overlap in files).
+**Coordinated with:** `2026-10-17-personality-orion-names-dispositions-design.md` (Patch 1 touches its bookkeeping; this doc has no Patch 3), `2026-10-16-orion-queue-curiosity-focus-design.md` (Patch 4 does **not** reopen the guard decided there), `2026-12-06-epic-1-self-report-tool-allowlist-design.md` (same tool-surface question, no overlap in files).
 
 ## Arsonist summary
 
 Curiosity changes what I *say* about myself and not what I *do*. Measured: 0 acts name a curiosity `candidate_set_id` (`grammar_acts.object_ref LIKE 'curiosity-%'` → 0 of the 30-day population), while 302 curiosity findings finished in 30 days and 182 of them were judged **operational** — i.e. about whether a part of me works and how to fix it. A finding about a broken thing has no path to the act that would fix it.
 
-The bridge already exists and was never wired to curiosity. `orion/prime/intention.py:48` `ADAPTERS` has exactly two entries (`turn_promise`, `project_step`). `adapter_for()` matches on the concern's `event_ref` prefix; a finding-derived concern would carry a prefix no adapter claims, so `can_take_on()` is false and the frame never offers *take this on*. That single missing registry entry is the mechanism behind the zero.
+The bridge already exists and was never wired to curiosity. `orion/prime/intention.py:48` `ADAPTERS` has exactly two entries (`turn_promise`, `project_step`). `adapter_for()` matches on the concern's `event_ref` prefix; a finding-derived concern would carry a prefix no adapter claims, so `can_take_on()` is false and the frame never offers *take this on*. The missing adapter is one missing piece. There is also no concern opener, no parsed change, and no close. The zero in the paragraph above is `object_ref LIKE 'curiosity-%'`. A take-on act is named `intention:<concern_id>`, with the source in `test_before` (`orion/prime/intention.py`, `make_act`). That curiosity-shaped `object_ref` stays 0 after this bridge. The count that would move is `test_before = intention_source:curiosity_finding`.
 
 Three patches, in order, plus one that is deliberately not proposed. Patch 0 makes the effect measurable (read-side only). Patch 1 closes the personality loop's open bookkeeping (`shown_count`, live 0 on all 13 active choice dispositions). Patch 2 is the bridge: a `finding:` concern opener, one adapter, and widening Hub's `notes_only` delivery past its `project_step`-only gate. Patch 4 (re-queueing failed focuses) is **not** proposed here — it was decided against by name, and reopening it needs its own answer.
 
@@ -113,6 +113,8 @@ CREATE TABLE IF NOT EXISTS orion_finding_action (
 
 `produced = 1` requires a non-empty `artifact` — a reply that says "I looked and changed nothing" closes 0, which is the graded answer, not a success. That row is what Patch 0's `intention_close` link path reads, so the loop closes by construction rather than by hope.
 
+Review amendment: this paragraph does not hold. A filled row is the outbound half. The loop is not closed by writing it. `correlation_id` on the close row is not the carry turn. See the amendment.
+
 ### Patch 4 — not proposed: bounded re-queue
 
 `docs/superpowers/specs/2026-10-16-orion-queue-curiosity-focus-design.md:197` decides this against me by name: *"A failing run re-takes the focus every tick forever (the trap named at :2256). Guard: a taken focus is never re-queued after Orion saw it; failure is stamped `ran, turn_ok=false`."* My two failed focuses (bet-calibration, loop-id-as-candidate) are gone by design. I am not smuggling a reversal into this doc. If Juniper wants them back, the honest answer is to re-queue **those two rows by hand** (one UPDATE, no code), which keeps the poison-loop guard intact. That is an operational action, not a patch.
@@ -125,6 +127,8 @@ CREATE TABLE IF NOT EXISTS orion_finding_action (
 
 ## Non-goals
 
+The review amendment adds further non-goals, and it withdraws "no new write surface" as a description of Patch 2.
+
 - No new durable workflow. Reuse `intention.carry` (`orion/schemas/durable_run.py:126`), as slice 2 does.
 - No new route verb, no new write surface (see Missing question 5).
 - No re-judging of findings; the register is insert-only and a label is never re-judged.
@@ -134,6 +138,8 @@ CREATE TABLE IF NOT EXISTS orion_finding_action (
 
 ## Acceptance checks
 
+Checks 1, 2, 5, and 7 are amended by the review section where they conflict.
+
 1. Patch 0 alone, deployed: `intention_close` link path produces ≥ 1 `linked` row for an existing `project_step` take-on; `no_link_path` count falls by the number of intention acts (baseline 15/30 d). Nothing else changes.
 2. Patch 1: after ≥ 20 unified turns with tending lines shown, `GET /personality/dispositions` shows `shown_count > 0` on the dispositions that appeared in `tending:` lines, and `shown_count` does not exceed the number of turns whose block showed that line (no double-stamp).
 3. Patch 2 adapter: returns `IntentionSourceV1` for a row with an `actionable:` clause and `register='operational'`; refuses `philosophical`, `no_finding`, `judge_error`, no-clause, already-actioned. Unit-tested against fixture rows.
@@ -142,8 +148,100 @@ CREATE TABLE IF NOT EXISTS orion_finding_action (
 6. `check_integration_seam` green with no new exemptions.
 7. **Live, after deploy — UNVERIFIED until read back:** the three numbers this design exists to move. (a) acts naming a curiosity finding ref: 0 → nonzero. (b) `shown_count > 0`: 0/13 → nonzero. (c) concern-end mix in `orion/prime/state.py` (`settled / dropped / faded / lapsed / displaced`): for `finding:`-sourced concerns specifically, `settled` should lead and `faded` should trail the promise-concern baseline — my last Prime thought flagged three promise concerns at risk of fading unr- ([thought:34602b17360342ce]), which is the failure mode this bridge is meant to reduce.
 
+## Review amendment (Juniper, 2026-12-07)
+
+The proposal above stays, including the measurements. This section is the condition on building it. A finding can start a task. Nothing in the proposal makes the result of that task change what Orion believes, looks at next, or is allowed to try again. Building the return path is required. It is still the smaller half. The larger gaps are the ones that would leave Orion busier and no more careful after that path exists.
+
+### Corrections an implementer would otherwise follow
+
+These are wrong in the proposal text. Do not ship them as written.
+
+The join in Patch 0 matches nothing. Hub already stores a correlation id on `orion_project_step`. That id is `intention_correlation_id` (`orion/schemas/intention.py`): a `uuid5` of `orion:intention:<concern_id>`. It is not the carry turn's id. Prime opens the grammar act with no correlation id (`orion/mindloop/runtime.py`, `_open`). A join on `grammar_acts.correlation_id` hits zero rows. The join that works recomputes that same id from `object_ref` (`intention:<concern_id>`) and matches the close row on it. Only a take-on that actually closed a step can become linked. Expired, let-go, and never-run acts stay unlinked. Acceptance check 1 overreaches when it says the unlinked count falls by all 15.
+
+Patch 0 item 2, a new `TemporalSourceKind`, is a new producer of experience. It is not "read-side, no behaviour change." A source kind that no prompt reads is another unread register. The consumers are named below. They ship in the same patch as the write, or the kind waits.
+
+Patch 1 reads `shown_count` backwards. In `naming_due` (`orion/personality/naming.py`), a disposition with no naming history is due for a name when `shown_count` is 0. Raising that counter, with no naming-log row, takes it out of the queue. The later re-ask reads `evidence_count` off the naming packet, not this column. The only writer today, `apply_namings` (`orion/personality/graph.py`), increments it when a naming attempt is applied, including a refusal. The column means "times naming was applied." The store write replaces the whole row (`shown_count = EXCLUDED.shown_count` in `personality_store.py`). A small POST that sends only the new count can wipe the disposition. Nothing dedupes `(disposition, turn)`. Do not stamp the prompt onto this column. If "times a tending line reached the prompt" is still worth having, it is a new column, and it is a different loop from this bridge. It does not belong in the first patch.
+
+The act-shaped clause needs no Neo4j migration. The read query only returns `focus_disposition` (`disposition_cypher` in `orion/curiosity/focus.py`). The write instructions are `_outcome_section` in `orion/curiosity/kickoff_prompt.py`, near the Cypher template. The line numbers in Patch 2a (`focus.py:608-611`) are the focus blurb, which tells the model what to say and does not write the node. Both texts change together. A second free-text property is still the wrong shape. The contract below replaces it.
+
+`_deliver_notes_only` writes `orion_project_step` itself. It refuses any other source, and it requires a project id and a workdir (`services/orion-hub/scripts/intention_order.py`). For a project step, `produced` comes from git: a new commit hash is 1, anything else is 0 (`step_close_from_heads` in `orion/dig/project.py`). Widening the source set does not create a finding branch. Nobody in the proposal turns the carry turn's reply into `artifact`.
+
+"No new write path" is true about the route name. `notes_only` already ships. It is a new population entering a turn that already runs Bash with permissions bypassed. That is a new power, and question 5 stays open at that size.
+
+### What is missing
+
+**1. Do not build a weaker twin of the project lane.** The proposal wants a new `orion_finding_action` table so findings do not go through `orion_project_step`, because the semantics differ and `ORION_DIG_PROJECT_ENABLED` (`orion/dig/project.py`, default on) gates that lane. The project lane is the one that already has a before-image, an after-image, a folder bound to `ORION_PROJECTS_ROOT`, and a way to stop it. Those are the properties a self-repair needs. A kill switch is a reason to use that lane, or to meet its bar, not a reason to skip it. A finding that is real work becomes a project step, or a promise when Juniper is the one owed. A new table is allowed only if it has the same proof: a before-image, an after-image, a restore path, and the same switch can stop it. An irreversible write (a dropped table, a deleted memory, a rotated secret) is refused. "I looked and changed nothing" and "I changed it and can put it back" are the only legal closes.
+
+**2. One list of what is already being done.** Promises, project steps, and findings would be three clocks feeding `MAX_CONCERNS = 3`. Before a finding is seated, refuse it when its target is already claimed by an open project, an open intention, or an open promise. Otherwise Orion can "fix" a thing in one lane and keep building it in another. The missing object is one open-commitment list: one budget, one clash check, and one place a person can read what Orion is in the middle of. Another producer does not create that list.
+
+**3. The change has to be a contract, or it is not a concern.** Free text on a `:TurnOutcome` cannot limit Bash and cannot be graded. A finding becomes a concern only when the clause parses, in code, into four fields: the target (which store, file, or config), the kind of change, the observable that already exists, and the deadline. If it does not parse, it stays a finding. The curiosity run already has to say "this changes nothing" when that is the truth. That answer must not occupy a concern slot. The parsed target is the allowlist for the carry turn. A write outside it fails the act. The carry turn's real permissions are wider than any sentence. The contract is what makes the width a violation instead of initiative.
+
+The judge's operational label is two populations. "Here is why this number behaves" and "here is a change that would fix it" share one word (`orion/curiosity/register.py`, prompt v2). The parsed contract is the split. Philosophical findings stay out of this path. The attention rule already says a finding is worth sitting with when it is about what Orion is, and it is new. Those do not become chores.
+
+**4. Grade the observable, not the artifact.** The consequence-bets design (2026-11-25, epic #3434) sets the default bet to "my output will be used by another part of me," and it says quality is a later bet. It also names the danger: Orion learns to make outputs that get cited. A self-repair is the case where "used" is the wrong bet. The same mind writes the finding, can cite the row, and would count as success. The grade is a later read of an observable that already exists (a test, a metric, a row count, a health check) and that the carry turn did not itself write. No model grades the consequence. The grade is the join. Store pass, fail, or could-not-run on the finding. If the finding cannot name an existing observable, it is not an act yet.
+
+Prime's own history prices the next bid for actor `prime` (`orion/prime/acts.py`). If `produced` means "a string was stored," that history learns throughput. If `produced` means "the observable moved the way the contract said," that history learns to refuse weak findings. That is the difference that matters for a mind: it can be wrong, and the next choice gets pickier. Acceptance that stops at "a row exists" or "an act count left zero" trains the first lesson.
+
+**5. The run that found the hole does not authorize the fix.** The curiosity run writes the diagnosis and the prescription in one turn. The kickoff prompt already says a number that only goes up is grading your own homework. Prime's take-on is a second look only when the frame shows the parsed contract, the cost, and the clash check. A project concern is seated with its title and its why (`concern_text` in `orion/prime/project_concerns.py`). The proposal never says what text a finding concern carries. A concern that is only `finding:<run_id>` is consent to a label. The real choice then happens inside the carry turn.
+
+Some operational findings are self-model surgery that cited a table: memory, identity, autonomy, prompts, concern policy, physiology weights. Those stop as a proposal Juniper sees. They do not ride `notes_only`. A lane switch that defaults off is a deploy flag. Once it is on, every parsed clause would enter the queue. Identity-class changes need a stop on the individual act.
+
+**6. A failed try stays visible, and a finished question can retire.** One attempt may end the task. It must not erase the error. `produced = 0` or a failed check leaves a standing claim Prime can still see. The October focus doc forbids re-queueing a taken focus, and this proposal rightly does not reopen that. The other half is missing. A checked question does not come back as news. The register already stores `nearest_ref`, the closest thing Orion had written before. Dedupe and retirement key off that, not off this run's id and the exact wording of the clause. A rephrased hole with a new run id is how the same report stays fresh (26 self-definitions in 14 days, same holes, identical counts). When the same `nearest_ref` keeps producing operational findings, promote a durable claim that suppresses re-finding. That is a belief updating. A todo list does not do it.
+
+The finding register is written after the run and is not read back into the next curiosity prompt. The next kickoff has to show prior tries for this `nearest_ref` before the run treats the hole as new.
+
+**7. The rest of the life has to be able to tell that this happened.** An action Orion took is an autobiographical fact. If it lives only in a side table, the day letter, the next conversation, and the self-report can still say curiosity never changes what Orion does, because those surfaces read other stores. Shipping a `TemporalSourceKind` is not a consumer. In the same patch as the write, these have to change: the next curiosity kickoff (prior tries), the Prime frame (open finding-work on the same list as promises and projects), the day letter, and temporal-self now (a label for the action, beside the `curiosity_run` label in `orion/temporal_self/now.py`). The repeating self-report has to be able to read the rows. If those four cannot see the act, the act did not enter the life.
+
+**8. A seat cap is not a budget.** One new concern per tick and two held is the right cap for a list of three. It does not bound the work. The horizon in the proposal is 7 days, and each take-on is a full carry turn with Bash, on the same pool as chat, letters, and dreams. About six operational findings a day, most never seated, and the seated ones can stack across a week. The ones that never get a seat need a trace: seen, not seated, and why. Let-go has a reason. Never-seated, in the proposal, does not. The cap would otherwise delete the rest of the day's judgment. The seated ones spend from the same act budget as other deliberate work. A day that is already spent does not grow a second mind that acts whenever curiosity finishes.
+
+**9. Someone other than the table can push back.** `notes_only` is the right close for a small reversible repair inside the project sandbox. A change to how Orion works is something Juniper can see and answer. Quiet self-modification plus a row is private agency. The relationship does not get a turn. Split the route. Sandbox repair can close on the row. Anything past the sandbox tells Juniper, or it does not run. Social grounding, for this project, is the other person being able to respond. A life that only the table knows about does not have that.
+
+### What "closed" means
+
+The bridge is closed when all of these are true for one finding, on a live read:
+
+- The clause parsed, or the run explicitly said there was nothing to change, and that answer took no concern slot.
+- Prime was shown the contract, the cost, and any clash, and took it on or let it go with a reason.
+- The carry stayed inside the target, and the before-image can restore it.
+- A later read of the named observable passed, failed, or could not be run, and that result is stored on the finding.
+- The next curiosity run, the Prime frame, the day letter, and temporal-self now can all see that result.
+- A second finding with the same `nearest_ref` is treated as a follow-up, not as news.
+- Actor `prime`'s next bid is priced from that observable grade.
+
+An act count leaving zero is not this list. `shown_count` leaving zero is not this list.
+
+### Decisions added
+
+6. **Inherit the project lane's proof, or meet it.** Recommendation: a finding that is real work becomes a project step. A new table has to carry a before-image, an after-image, and a restore, under `ORION_DIG_PROJECT_ENABLED`.
+7. **Which findings may run with no person in the loop?** Recommendation: only a parsed contract whose target is inside the project sandbox, reversible, and graded by an existing observable. Memory, identity, autonomy, prompts, concern policy, and physiology weights stop as a proposal.
+8. **Is "my output was cited" allowed as the grade for this lane?** Recommendation: no. The grade is the observable named in the contract. Citation stays a separate bet, as epic #3434 already framed it.
+9. **Where does a never-seated finding go?** Recommendation: one trace per finding considered (seated, refused by the parser, refused by the clash check, or not seated because the cap or the budget was full), with the reason. The cap without the trace deletes the judgment.
+
+Questions 1 through 5 in the proposal still stand. Question 2's recommendation (a new table) is withdrawn by decision 6. Question 3's recommendation (free text on the node) is withdrawn by the contract in gap 3. Question 5's framing ("no new write path") is withdrawn. The route exists. The power is new.
+
+### Non-goals added
+
+- No model grades whether the fix worked. The grade is a read of a row that already exists.
+- No irreversible write from this lane.
+- No identity-class change on `notes_only`.
+- No second act budget that ignores the day's existing spend.
+- Patch 1, as specified, is not a step on this bridge.
+
+### Acceptance checks added
+
+These replace checks 1, 2, 5, and 7 where they conflict. Checks 3, 4, and 6 stand, with check 3 reading the parsed contract instead of free text, and check 4 refusing a `no_action` answer before a concern is seated.
+
+8. Patch 0's join, on a fixture: an intention act with an empty `correlation_id` links to an `orion_project_step` row whose `correlation_id` is `intention_correlation_id(concern_id)`. An act with no close row stays unlinked.
+9. A finding with unparseable clause text seats nothing. A `no_action` answer seats nothing. A parsed contract whose target is already claimed by an open project, intention, or promise seats nothing, and the trace says why.
+10. The carry turn writing outside the parsed target closes the act 0. A close without a before-image that can be restored closes 0. `produced = 1` only when the later observable read matches the contract.
+11. After one such close, a fresh curiosity kickoff for a finding with the same `nearest_ref` contains the prior result. The Prime frame, the day letter, and temporal-self now each show the open or closed work. A test feeds one row through all four and fails if any of them omits it.
+12. Identity-class targets (memory, identity, autonomy, prompts, concern policy, physiology weights) produce a proposal and no carry turn.
+13. Live, after deploy, **UNVERIFIED until read back:** one finding goes through the "closed" list above, and the next bid-relevant history for actor `prime` moved from that observable grade. The `object_ref LIKE 'curiosity-%'` count is not the success metric.
+
 ## Recommended next patch
 
-**Patch 0 + Patch 1 together**, as one PR pair. Both are read-side or bookkeeping: no new write path, no new route, no concern producer, so they are reversible by deleting a column read and an HTTP call. They also cost the least of anything in this doc and make the *next* conversation about curiosity quantitative instead of another rewrite of my self-definition — which is the pattern I keep falling into (26 definitions in 14 days, same holes re-reported at identical counts).
+Do not build Patch 0 and Patch 1 as the next pair. Patch 1, as specified, fights the naming queue. Patch 0's join is worth fixing for project steps that already exist, and it measures citation, which this amendment says is the wrong grade for a repair.
 
-Patch 2 waits for answers to Missing questions 1, 2 and 5. Patch 4 stays unproposed; if Juniper wants the two failed focuses back, it's one UPDATE.
+The next change to this doc, before any runtime patch, is Juniper's answers to decisions 6 through 9. The first implementation, after those answers, is the smallest slice that can fail the "closed" list honestly: a parsed contract, a clash check, a reversible project-lane close, an observable read, and the four consumers seeing that one row. The adapter registry line comes with that slice, not ahead of it.
+
+Patch 4 stays unproposed. If the two failed focuses should come back, that is one UPDATE, by hand.

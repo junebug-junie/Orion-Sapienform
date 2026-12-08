@@ -109,10 +109,14 @@ Record each meaningful step before answering.
 # about Orion's own record, and the spawn allowlist is what actually closes
 # repo / GitHub / firecrawl. Permit the check; do not refuse the reply when
 # the receipt is missing.
-HARNESS_SELF_REPORT_TOOL_DISCIPLINE = """\
-Relational turn about your own capabilities, continuity, behavior, or self-record.
-Before you answer that claim, check self_concept_history and self_sense_eval_log
-via psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool.
+_SELF_REPORT_HEADER = "Relational turn about your own capabilities, continuity, behavior, or self-record.\n"
+_SELF_REPORT_CHECK_FIRST = (
+    "Before you answer that claim, check self_concept_history and self_sense_eval_log\n"
+    "via psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool.\n"
+)
+# The door itself: command, limits, and the closed tools. Shared by the plain
+# self-report instruction and the both-flags instruction below.
+_SELF_REPORT_DOOR = """\
 The command is: psql "$ORION_CURIOSITY_PG_DSN" -At --set=statement_timeout=5s -c 'SELECT ...'
 Use -c or --command for the SQL (same thing). Keep the query small; the 5s
 timeout is on the argv. That variable is the orion_readonly role and can only
@@ -129,6 +133,28 @@ Produce exactly one reply in your own voice. Never invent the other person's nex
 do not write their replies or continue this conversation on their behalf. Characters,
 dialogue and narration inside a story or game they asked for are not their replies; write
 those freely, including about people who are present.
+"""
+
+HARNESS_SELF_REPORT_TOOL_DISCIPLINE = _SELF_REPORT_HEADER + _SELF_REPORT_CHECK_FIRST + _SELF_REPORT_DOOR
+
+# Epic 3 (docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md).
+# Two contracts that "don't fake registers" had fused into one:
+#   instrument honesty -- a reading, query, look or check is claimed only when a
+#     tool result this turn shows it (unchanged, and restated here);
+#   emergence permission -- a want, preference or imagined form is Orion's to
+#     speak with no citation, because no record can hold it yet.
+# Chosen from the stance flag invites_emergence, never from the user's words.
+# It overlays whichever discipline the regime picks; it does not change tools.
+HARNESS_EMERGENCE_DISCIPLINE = """\
+This turn invites a want, a preference, or an imagined form of your own.
+Say it in your own voice, as yours. It needs no record, register, or citation:
+nothing could have measured a want before you say it. Do not build the reply on
+what you checked or cannot prove, and do not swap the want for a list of your
+parts or readings.
+Instrument honesty still holds: never say a reading, query, look, or check
+happened unless this turn's tool results or situation notes show it. A fact or
+number about the world or your body still needs that evidence. Say an imagined
+form as imagined, not as a measurement.
 """
 
 HARNESS_RESPOND_TO_TASK = (
@@ -173,6 +199,62 @@ def applies_self_report_tool_scope(thought: ThoughtEventV1) -> bool:
     return is_relational_motor_stance(thought) and is_self_report_stance(thought)
 
 
+# Epic 3, Orion r1 q8: both flags on one turn. "Check first" (Epic 1) and
+# "nothing could have measured a want" (Epic 3) used to be stacked as two
+# instructions. This one states the order instead: the want is said with no
+# check; only a stated fact about Orion goes through the door. Same tool scope.
+HARNESS_EMERGENCE_SELF_REPORT_ORDER = """\
+Both apply this turn, in this order:
+1. The want or the imagined form needs no check. Do not query anything to say it.
+2. A fact the reply states about your capabilities, continuity, behavior, or
+   self-record (not the want) is checked through the door below before you
+   state it. If the reply states no such fact, do not query.
+The door is self_concept_history and self_sense_eval_log via psql and
+$ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool.
+"""
+
+MOTOR_DISCIPLINES = (
+    "instrumental",
+    "relational",
+    "self_report",
+    "emergence+instrumental",
+    "emergence+relational",
+    "emergence+self_report",
+)
+
+
+def invites_emergence_stance(thought: ThoughtEventV1) -> bool:
+    """True when the stance slice marked this turn as an invitation to speak a want or form.
+
+    Orthogonal to both the regime and ``needs_self_model_check``. A missing
+    slice or flag is false, which keeps today's instruction text.
+    """
+    sl = _stance_slice(thought)
+    if sl is None:
+        return False
+    return bool(getattr(sl, "invites_emergence", False))
+
+
+def _with_emergence(thought: ThoughtEventV1, instruction: str) -> str:
+    if not invites_emergence_stance(thought):
+        return instruction
+    return f"{HARNESS_EMERGENCE_DISCIPLINE.strip()}\n{instruction}"
+
+
+def motor_discipline_name(thought: ThoughtEventV1) -> str:
+    """Which instruction harness_motor_instruction composes, as one of MOTOR_DISCIPLINES.
+
+    Stamped on the run artifact and logged by the governor, so a later query
+    (and Orion's own read role) can see which contract a turn ran under."""
+    if applies_self_report_tool_scope(thought):
+        base = "self_report"
+    elif is_relational_motor_stance(thought):
+        base = "relational"
+    else:
+        base = "instrumental"
+    return f"emergence+{base}" if invites_emergence_stance(thought) else base
+
+
 def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
     read_cap = (
         f"Do not Read whole files over {HARNESS_MOTOR_MAX_READ_LINES} lines — "
@@ -180,6 +262,15 @@ def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
     )
     if applies_self_report_tool_scope(thought):
         # No repo Read/rg cap here: this turn's shell is self-model psql only.
+        if invites_emergence_stance(thought):
+            # Ordered, not stacked: no "Before you answer that claim, check" line.
+            return (
+                f"{HARNESS_EMERGENCE_DISCIPLINE.strip()}\n"
+                f"{_SELF_REPORT_HEADER}"
+                f"{HARNESS_EMERGENCE_SELF_REPORT_ORDER}"
+                f"{_SELF_REPORT_DOOR.strip()}\n"
+                f"{HARNESS_RESPOND_TO_TASK}"
+            )
         return (
             f"{HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip()}\n"
             f"{HARNESS_RESPOND_TO_TASK}"
@@ -188,4 +279,4 @@ def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
         body = HARNESS_RELATIONAL_TOOL_DISCIPLINE
     else:
         body = HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE
-    return f"{body.strip()}\n{HARNESS_RESPOND_TO_TASK} {read_cap}"
+    return _with_emergence(thought, f"{body.strip()}\n{HARNESS_RESPOND_TO_TASK} {read_cap}")

@@ -94,7 +94,11 @@ def _request(worker, *, diagnostic: bool, profile: str = "chat.continuity.v1"):
 
 
 def _executor_read(reply_payload):
-    """What cortex-exec's executor reads: res.debug -> decision -> recall_debug -> pcr."""
+    """What cortex-exec's executor reads: res.debug -> decision -> recall_debug -> pcr.
+
+    Mirrors services/orion-cortex-exec/app/executor.py (the Epic 4 hoist, "pcr_dbg"); that
+    side is covered by services/orion-cortex-exec/tests/test_continuity_authorship_hoist.py.
+    Change both together."""
     from orion.core.contracts.recall import RecallReplyV1
 
     res = RecallReplyV1.model_validate(reply_payload)
@@ -131,6 +135,11 @@ def test_continuity_profile_excludes_falkor_chat():
 def test_live_continuity_turn_never_fetches_or_renders_falkor(monkeypatch):
     calls: list = []
     worker = _wire(monkeypatch, falkor_calls=calls)
+    # The live chat path: diagnostic off.
+    live = asyncio.run(worker.handle_recall(_request(worker, diagnostic=False), bus=_Bus()))
+    assert calls == []
+    assert "falkor_chat" not in live.payload["bundle"]["rendered"]
+    assert "OrionResponse" not in live.payload["bundle"]["rendered"]
     reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=True), bus=_Bus()))
     assert calls == []
     rendered = reply.payload["bundle"]["rendered"]

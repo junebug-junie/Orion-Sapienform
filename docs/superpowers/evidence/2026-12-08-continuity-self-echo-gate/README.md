@@ -287,3 +287,26 @@ setting, and the stamp shows what moving it would change.
 **Deploy record (filled in at deploy):** merge sha: TBD; deploy time (UTC): TBD. selected_ids
 before this time came from bundle.items before any bound existed, so the series meaning does not
 change across it; selected_ids_source starts appearing at this time.
+
+## Live gap after deploy (2026-12-08, fix/continuity-stamp-and-falkor)
+
+PR #4679 deployed at 14:37Z (recall), 14:33Z (cortex-exec), 14:36Z (governor). Two gaps:
+
+1. **No stamp on live turns.** 0 of ~103 harness_turn_trace rows after 14:37Z carried
+   continuity_authorship. recall's bus reply attached debug only when `options.diagnostic` was
+   set (worker.handle_recall), and the chat path never sets it, so cortex-exec's hoist had
+   nothing to read. Fix: the reply always carries the stamp alone; the full payload stays
+   diagnostic-only.
+2. **FalkorDB copies bypassed the bound and the leak fix.** `RECALL_FALKOR_IN_CHAT=true` live,
+   and chat.continuity.v1 did not turn it off. falkor_chat lines are not transcript sources in
+   fusion (no user-only lean) and carry no author tags (counted unknown, never capped). On
+   Juniper's turns 74e983da, beef7d21, 4cfbce70 the thread held turn 7a687d88 as
+   `ExactUserText ... OrionResponse ...` (720 Orion chars): Orion 0.95 of the thread (45-56
+   Juniper chars, 1,128 Orion chars). They are duplicates: recall_telemetry for turn 74e983da
+   selected 7a687d88 twice (sql_chat and falkor_chat, same turn id; falkor text is read back from
+   the same chat_history_log row). Fix: `enable_falkor_chat: false` in chat.continuity.v1 only.
+   The bound itself was live: chat-log outreach lines carried the bound's relabel and the
+   openings allowance (turn 7a687d88: 408 chars, outreach only).
+3. measure_continuity_self_echo.py now counts a line from any source other than sql_chat as
+   unknown (`unknown_source_lines`, `turns_with_unknown_lines`). Run after 14:37Z: 5 Hub turns,
+   3 with unknown lines (the falkor copies).

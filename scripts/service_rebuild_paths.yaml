@@ -56,6 +56,7 @@ orion_data_readers:
   orion/recall/profiles/:
     - orion.cognition.recall_query
     - orion.cognition.daily_metacog_budget
+    - orion-recall  # services/orion-recall/app/profiles.py opens these YAMLs itself
   orion/core/storage/sql/graphiti_projection.sql:
     - orion-graphiti-adapter
   orion/core/storage/sql/memory_cards.sql:

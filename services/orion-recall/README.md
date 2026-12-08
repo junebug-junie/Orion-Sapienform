@@ -1246,7 +1246,13 @@ measured: `make eval-memory-scoreboard` (weekly; `ARGS=--phases retrieval` for t
   `chat.story.kids.v1`) the item snippet is now the user line only, and dedupe compares the
   user's words only. `author:*` tags ride on every sql_chat candidate, all profiles;
 - stamps the measurement as `recall_debug.pcr.continuity_authorship`, which reaches
-  `harness_turn_trace.run_artifact.recall_debug.continuity_authorship`.
+  `harness_turn_trace.run_artifact.recall_debug.continuity_authorship`. The bus reply carries
+  the stamp on every request (`debug.decision.recall_debug.pcr.continuity_authorship`); the
+  full decision payload stays diagnostic-only (`options.diagnostic`).
+
+`chat.continuity.v1` sets `enable_falkor_chat: false`: FalkorDB chat turns copy
+chat_history_log rows that sql_chat already fetches, and they rendered untagged with Orion's
+whole reply. Other profiles keep FalkorDB.
 
 `RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED=false` keeps the measurement and turns the cap and
 relabel off. Gate write-up and live numbers:

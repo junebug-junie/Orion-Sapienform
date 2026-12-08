@@ -184,7 +184,9 @@ def main() -> int:
         # Lines no author rule covers: rebuilt turns count lines from untagged sources, stamped
         # turns count the stamp's unknown_lines. Any non-zero value needs a look.
         "turns_with_unknown_lines": sum(
-            1 for p in per_turn if p.get("unknown_source_lines") or p.get("unknown_lines") or p.get("unknown_chars")
+            1 for p in per_turn
+            if p.get("unknown_source_lines") or p.get("unknown_lines") or p.get("unknown_chars")
+            or (p["from"] == "rebuilt" and p.get("unknown"))
         ),
         "turns_bound_fired": sum(1 for p in per_turn if p.get("bound_fired")),
         **{f"{k}_chars": v for k, v in tot.items()},

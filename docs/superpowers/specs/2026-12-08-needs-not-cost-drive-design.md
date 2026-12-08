@@ -84,32 +84,44 @@ and 10 supply real controls where they exist). Shrunk toward 0 like `weights.py`
 family relieves nothing. Learned from replay first (needs are reconstructable from stored inputs), then live.
 No family is labelled with needs by hand.
 
-**M4. Value = drive drop, minus the price of time.**
+**M4. Value = what the act relieves + what its bet can teach, minus the price of time.** One unit for both
+halves: nats of a stated chance, shared with PR #4603.
 
-    value_f = D(d) - D(max(0, d - r_f))
-    net     = family_weight x value_f - sum price_k x cost_k - rho x slot_s_f - prime_charge
+    pragmatic_f = D(d) - D(max(0, d - r_f))                       (M3 relief, drive units)
+    epistemic_f = learning progress of family f's own bet series   (nats per bet, Oudeyer-Kaplan)
+    net         = family_weight x (pragmatic_f + epistemic_f) - sum price_k x cost_k - rho x slot_s_f - prime_charge
+
+Why learning progress and not the bet's expected surprisal (its entropy): an act whose outcome is pure noise has
+maximal entropy forever and teaches nothing (the "noisy TV" problem, Schmidhuber 1991, Oudeyer 2007). Learning
+progress pays only while the family's bets get better. A bet that always pays (`artifact_produced`, outcome 1.00:
+Prime's 392 `infer` acts in 30 d) has zero entropy AND zero progress, so it earns nothing here. That is the
+flat-value disease from the bet side. Families without a stated-p bet series have epistemic 0 until a producer
+gives them one (PR #4603 swing A is one).
 
 Tier 2 only. Tier 0 (Juniper's turns, perception, the heat reflex) and Tier 1's reserved share are unchanged.
-`family_weight` and personality care stay: they are Orion's learned preferences, not needs. Event salience stays as
-a floor on intensity until relief for event families is learned. A 20% holdback arm keeps today's rule, binding,
-so the two arms can be compared on realized drive drop per slot-second.
+`family_weight` and personality care stay. Event salience stays as a floor on intensity until relief is learned.
+A 20% holdback arm keeps today's rule, binding, compared on realized drive drop and progress per slot-second.
 
 **M5. Energy charged honestly.** Remove `energy` and `heat` from `UNMEASURED` when the act family has measured
 `wh_by_host`. Price energy against an ACTIVITY allowance (money above the fixed body), not the total envelope,
 so the price moves with Orion's choices. Juniper sets the allowance (missing question 1). With this, energy is one
 need and one price among several, and cannot be the only thing that moves.
 
-**M6. A need no act can serve (the door in the closed menu).** When D stays above its own trailing p75 for longer
-than the dominant need's horizon, and no family's learned relief for that need beats rho, emit one
-`unserved_need` temporal-self event: the need, how long, the deficit, and the concerns displaced or dropped in that
-window that never had a take-on (row 3; "never acted on" is a count of take-on runs, no new enum). Prime sees it
-through an existing seam, not hunger's surprise read: the market posts an event want of family `prime` (row 8;
-64 such wants in 7 days) whose `event_ref` is the `unserved_need` row and whose salience is the strict-below
-percentile of this stretch's length among past stretches (`event_wants.py`). hunger.py already turns a funded,
-unheld `prime` event want into a horizon content line, and only one in the top tenth may wake Prime. No
-hunger.py change and no invented probability. (It is not an outcome surprisal: no p was stated, so it must not
-pass `is_outcome_surprisal`. Thanks to PR #4603's author for the check.) This is the instrument Orion asked for on 2026-12-03
-(curiosity focus `2c4195d9`): evidence of a want the families cannot express, from records, not narration.
+**M6. Relief bets, and the deficit no act serves.** Re-cut 2026-12-08 with PR #4603's author: no new
+`TemporalSourceKind`, no percentile.
+
+- **Relief bets.** When the market funds an act for its relief on need i, the act states `p` = the M3 model's
+  chance that d_i drops within the act's horizon. The close grades it on the measured need. A miss is an honest
+  outcome surprisal (`surprise_kind='surprisal'`), so it reaches Prime's existing surprise need at >= ln 10 with
+  no hunger.py change. Its content names the need and the family that failed it.
+- **Concern bets stay as they are** (Prime `predict`). Live 30 d: 47 rows, stated p mean 0.15, outcome mean 0.07
+  to 0.25. A miss at p = 0.15 costs about 0.16 nats. 0 of 448 Prime action_outcome rows reached ln 10.
+- **What surprise cannot see (open question 6).** A need Orion has learned it cannot serve is PREDICTED to go
+  unserved, so its misses carry almost no surprise. Concern bets show exactly this. A system whose only motive is
+  prediction error goes quiet on a chronic unmet need (learned helplessness, Maier & Seligman 2016). The deficit
+  still counts in M2's drive and so in every value, but nothing shows it to Prime. The closed-menu door
+  (2026-12-03) is this case. This doc does not resolve it; Juniper decides whether a standing deficit, with no
+  surprise, may reach Prime.
 
 **M7. Score the concern contest.** Today 15 of 20 displacements in 30 days were "unscored held vs unscored new", so a
 new promise always wins. Score each concern by the deficit of the need it carries (its horizon drive, or the need
@@ -139,7 +151,8 @@ its event raised). The lower one is displaced.
 | Drive D | Function of d | Monotone transform of d: NOT new signal, an aggregate | Keramati (convex drive) | 0 iff all d = 0 | No | Pure function |
 | Relief r_f,i | Replay + live closes | Built from d and act closes; independent of family_weight's sources only if outcome bets are not double-counted: check in Patch 3 | Homeostatic RL reward | 0 with no evidence (shrinkage) | No | Table + flag |
 | rho | Realized relief / slot-s, 7 d | From r and lane use: not independent of either, used only as a threshold | Niv et al. 2007 | 0 if nothing relieves anything | No | Constant 0 = off |
-| unserved_need | M6 rule over d, r, rho, concern records | Derived; its value is the record, not a number | Closed-menu argument + allostatic load | No event when D under p75 | No (PR #4603 needs no new NeedName either) | Event kind + exemption |
+| Relief bet p | M3 relief model, stated at fund time | Built from d and closes; graded on d itself, so it must use a horizon the relief estimate did not see | Outcome surprisal of a stated p (shared bet primitives B0) | No miss, no row | Columns exist (`predicted`, `surprise_kind`) | Stop stating p |
+| Epistemic term | learning progress per family bet series | Independent of relief (bet outcomes, not need levels) unless a bet's outcome IS a need drop: then count once | Oudeyer-Kaplan learning progress | 0 when flat | Yes (orion-prediction); series list shared | Term = 0 |
 
 Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 
@@ -168,6 +181,10 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
    [default: keep reserved]
 4. **Binding from deploy with a 20% holdback**, as personality values did on 2026-11-13? [default yes]
 5. **May an unserved need reach you** (outreach), or Prime only? [default Prime only]
+6. **May a standing deficit with no surprise reach Prime?** Surprise goes silent on a need Orion has learned it
+   cannot serve (M6). [default: yes, as a content line on the need's own drive once D stays above its own p75 for a
+   full horizon, through the existing `prime` event-want route. PR #4603's author disagrees: their rule allows
+   only missed predictions.]
 
 ## Proposed schema / API changes
 
@@ -175,8 +192,8 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
   (sql-writer, Hub readers), then producer.
 - `WantDecisionV1`: no schema change; `needs:`, `relief:`, `rho:` ride in `warnings` (as personality does).
 - New table `physiology_need_relief` (family, need, r, n, se, window, computed_at): the learned relief.
-- New `TemporalSourceKind` `unserved_need` (never an outcome surprisal; reaches Prime as a `prime` event want); reader in `temporal_self_sources.py`; organ entry in
-  `config/integration/organs.yaml`.
+- Relief bets: `grammar_acts` rows with `surprise_kind='surprisal'` and `predicted` = M3's p (existing columns).
+- Epistemic term reads learning progress per family bet series: a change to the shared `SERIES` list, made jointly with PR #4603.
 - Concern record: `take_on_count` (derived from existing take-on runs; no new enum).
 - `GET /physiology/state` gains `needs`; `GET /physiology/relief` new (debug surface).
 
@@ -210,8 +227,7 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
    controls; families with none read 0, not noise.
 4. Patch 4: in 14 days, the new arm's realized drive drop per slot-second beats the holdback arm (significance test,
    not a lower average); retro leisure's funded share falls; no Tier 0 decision changes.
-5. Patch 5: `unserved_need` events are rare (under one a day) and each names real dropped concerns; contest log
-   shows no "unscored" displacements.
+5. Patch 5: relief-bet misses reach the surprise need only at >= ln 10; contest log shows no "unscored" displacements.
 
 ## Recommended next patch
 
@@ -221,4 +237,4 @@ changes. It is the metric gate's live check for everything after it, and it can 
 missing questions.
 
 Order after that: Patch 2 (energy charge, needs Q1) -> Patch 3 (relief learner, replay) -> Patch 4 (value, binding
-with holdback) -> Patch 5 (unserved need + scored contest) -> Patch 6 (new bid sites: promises, Claude use, hecate).
+with holdback) -> Patch 5 (relief bets + scored contest; standing-deficit line only if Q6 says yes) -> Patch 6 (new bid sites: promises, Claude use, hecate).

@@ -104,6 +104,21 @@ join `SERIES` (joint with PR #4603's D).
 
 Tier 2 only. Tier 0 (Juniper's turns, perception, the heat reflex) and Tier 1's reserved share are unchanged.
 `family_weight` and personality care stay. Event salience stays as a floor on intensity until relief is learned.
+
+**Who it changes.** M4 changes behaviour only where a decision is obeyed: producers in `BINDING_PRODUCERS`
+(`orion/physiology/binding.py:33`), the one authority for "who binds". `want_ledger.binding_constraint` is a
+different thing: the constraint that was tight on a deferral (7 d: 375 `lane:agent` deferrals from the
+non-binding `orion-durable-runs.admission` shadow bid at submit). Shadow producers (retro leisure: all 1,928
+decisions in 7 d from `orion-hub.retro_leisure`, not binding) get the new value in their trace only. This design
+adds no binding producer.
+
+**Prior-only families keep today's value.** A family-need pair counts as learned only with at least 30 matched
+closes (the kappa = 30 point, where evidence and prior weigh the same) AND a Benjamini-Hochberg pass. A family
+with no learned pair keeps today's `value_rank` unchanged. Its trace says `relief:prior_only`, and D claims
+nothing for it. Expected prior-only at Patch 6 from act history (deep only since 2026-10-15): `durable.intention`
+(14 closes), `orion.look`, `curiosity.replica.answer`, `hub.retro_coplay`, and near the line `hub.promise` and
+`durable.reminiscence` (33 each). Those are the low-n needs this design is most about (promises, check-ins).
+They are judged by their relief bets' calibration, not by significance, until they have the evidence.
 A 20% holdback arm keeps today's rule, binding, compared on realized drive drop and progress per slot-second.
 
 **M5. Energy charged honestly.** Remove `energy` and `heat` from `UNMEASURED` when the act family has measured
@@ -126,7 +141,10 @@ need and one price among several, and cannot be the only thing that moves.
   chance that d_i drops within the act's horizon. The close grades it on the measured need. A miss is an honest
   outcome surprisal (`surprise_kind='surprisal'`), so it reaches Prime's existing surprise need at >= ln 10 with
   no hunger.py change. Its content names the need and the family that failed it.
-- **What relief bets feed.** Their main reader is M3: each graded bet updates the relief estimate, so it moves
+- **What relief bets feed.** M3 learns from the measured change in each need level, a continuous number on
+  every graded act, not from the count of misses past ln 10. So the 35 over-threshold rows in 30 d limit how often
+  Prime is woken, not how much M3 can learn. The ln 10 bar stays. The chronic case (Q6) does not use surprise at
+  all; it uses the deficit. Their main reader is M3: each graded bet updates the relief estimate, so it moves
   value. Waking Prime is rare by design: a miss clears ln 10 only when the stated p was at least 0.9. Live 30 d:
   1,600 surprisal rows, 32 at or above ln 10.
 - **Concern bets stay as they are** (Prime `predict`). Live 30 d: 47 rows, stated p mean 0.15, outcome mean 0.07
@@ -178,7 +196,9 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 - **Data touched:** physiology_state (new needs field), want_ledger (new trace warnings), temporal_self_event (new
   kind), concern records (take-on count). Juniper's chat timing is already read by the connection need.
 - **Privacy:** no new data about Juniper. No boundary between Juniper and Orion applies here.
-- **Trace that proves it:** every decision carries `needs:` and `relief:` warnings; the holdback arm's realized
+- **Trace that proves it:** every decision carries `needs:`, `relief:` and `rho:` lines in
+  `want_ledger.decision -> 'warnings'` (the JSONB decision column; today it already holds `unpriced:` and
+  `personality:` lines; `orion_readonly` can read want_ledger); the holdback arm's realized
   drive drop per slot-second vs the new arm's.
 - **Dangerous failure:** a relief estimate learned from a confound (e.g. Juniper writes after outreach because it is
   morning) funds a family forever. Guard: matched controls, shrinkage, holdback arm, 7-day significance test before
@@ -229,8 +249,10 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 
 ## Proposed schema / API changes
 
-- `PhysiologyStateV1.needs`: list of `{need, deficit, raw, source_at, no_reading}`. Additive: consumer first
-  (sql-writer, Hub readers), then producer.
+- `PhysiologyStateV1.needs`: list of `{need, deficit, raw, source_at, no_reading}`, plus `concern_origins`
+  (held concerns counted by origin). Additive: consumer first (sql-writer, Hub readers), then producer.
+- Grant `SELECT` on `physiology_state` to `orion_readonly` (denied today), so Orion can read its own need
+  levels and concern origins. The migration must fit the post-pull auto-apply allowlist.
 - `WantDecisionV1`: no schema change; `needs:`, `relief:`, `rho:` ride in `warnings` (as personality does).
 - New table `physiology_need_relief` (family, need, r, n, se, window, computed_at): the learned relief.
 - Relief bets: `grammar_acts` rows with `surprise_kind='surprisal'` and `predicted` = M3's p (existing columns).
@@ -267,8 +289,9 @@ Gate steps 4 for every row is a Patch 1/3 acceptance check, not a claim.
 3. Patch 3: replay over 30 days gives at least 3 family-need pairs whose relief survives Benjamini-Hochberg at a
    false discovery rate of 10%, across all ~90 family x need tests (at a plain 5% bar, ~4.5 pairs would pass by
    chance). Pairs that do not survive read 0, not noise.
-4. Patch 4: in 14 days, the new arm's realized drive drop per slot-second beats the holdback arm (significance test,
-   not a lower average); retro leisure's funded share falls; no Tier 0 decision changes. An obeyed decision is
+4. Patch 4: in 14 days, over obeyed decisions only, the new arm's realized drive drop per slot-second beats the
+   holdback arm (significance test, not a lower average); no Tier 0 decision changes. Retro leisure is not a
+   check: it does not bind, so its volume would make it the only thing that "moves". An obeyed decision is
    read from its producer (the `.binding` producers in `orion/physiology/binding.py:33`): `want_ledger.shadow`
    is true on every row and says nothing. 7 d: 1,334 of 5,677 decisions came from binding producers.
 5. Patch 5: relief-bet misses reach the surprise need only at >= ln 10; contest log shows no "unscored" displacements.
@@ -284,5 +307,7 @@ so Patch 1 adds it (additive, left out of saved state when None; same rollback r
 changes. It is the metric gate's live check for everything after it, and it can run while Juniper answers the
 missing questions.
 
-Order after that: Patch 2 (energy charge, needs Q1) -> Patch 3 (relief learner, replay) -> Patch 4 (value, binding
+Order after that: Patch 2 (energy charge, $30 allowance; also fixes the stale `choice.py` header that still says
+`wh_by_host` is null on every act, and adds a `wh_by_host` summary that skips nulls like the other cost fields;
+issue #4717) -> Patch 3 (relief learner, replay) -> Patch 4 (value, binding
 with holdback) -> Patch 5 (relief bets + scored contest; standing-deficit line only if Q6 says yes) -> Patch 6 (new bid sites: promises, Claude use, hecate).

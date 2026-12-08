@@ -95,6 +95,8 @@ Prime's concern openers and the want path that seats curiosity products gain thi
 
 A small table, not a graph of goals. One row is one claim: the text, the source ref (a `chat_turn` id or a forecast series id), when it was confirmed, when it last matched. Cap as in question 2. Writers: her messages and measured series only. Orion's prose cannot insert a row. A later message of hers that the chat path marks as a change to a claim, or a first message about a part of her life that has no row, becomes a hunger content line of a new need, `her_life`, with the turn ref. Drive is high when there is no row, and high when a row is contradicted by her later words. The promotion class is the no-row case.
 
+**Source rule: her half of the row only.** `chat_history_log` has no author column. One row holds her `prompt` and Orion's `response`. Live, `source` is empty or `hub_orion`, and `user_id` is empty in every row of the last 30 days. So a `chat_turn` ref that resolves proves nothing about who wrote the claim. The ref names the half: `chat_history_log:<id>#prompt`. The claim row also stores `source_quote`, a verbatim span of her words. The one writer, and a `BEFORE INSERT` trigger on the table, refuse the row unless `source_quote` is non-empty and is a substring of that row's `prompt`. A quote that appears only in `response` is refused. **UNVERIFIED:** whether every `prompt` is words she typed. A turn Orion started (outreach, a harness turn) may hold a prompt Orion wrote. Until a field that marks those turns is found, the writer accepts only turns from her chat input path (open question on issue #4669).
+
 This is the content model the timing model does not provide. Reachable answers "will she speak this hour." It cannot answer "what changed in her work."
 
 ### 3. The social motor has to pass through the present
@@ -131,7 +133,7 @@ Not touched: curiosity's kickoff prompt as a source of chores, `notes_only` wide
 
 1. A fixture curiosity finding, self-definition, or project step cannot open a concern and cannot raise a hunger need. A surprise row that is an outcome surprisal of at least ln 10 still can.
 2. Replay of the promotion class: her turn carries news with no standing claim. The stored grade is a miss if the reply does not ask one question and does not record the hole. A reply that asks one question writes one claim row whose source ref is her turn, and writes no second claim from Orion's own sentence.
-3. Over the cap, the next claim replaces the least recently confirmed row. A row with no her-turn or series source cannot be inserted.
+3. Over the cap, the next claim replaces the least recently confirmed row. A row with no her-turn or series source cannot be inserted. A row whose `source_quote` is not in its turn's `prompt`, including a quote found only in `response`, cannot be inserted.
 4. Chat stores cite-or-decline for an exafferent item that was in the block. Camera, body, and prediction still do not read the now (registry test).
 5. A finding-derived intention is refused before an act opens. Existing promise and project-step carries still run.
 6. Live, **UNVERIFIED until read:** over two weeks, the learning-progress series that hunger already reads are listed with better / worse / flat. The definition-write count is reported beside them and is not the success number. Connection's wakes and any reachable consumer are both counted, and a double wake on the same gap is a failure of question 3.

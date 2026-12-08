@@ -1,7 +1,7 @@
 # Curiosity findings as Prime intentions (plug the read loop into the act loop)
 
 **Status:** PROPOSAL — design only. The program decision is in this file, section "Program decision — motive from the mesh" (same decision as `2026-12-07-motive-from-the-mesh-design.md`): findings do not become acts. Citation corrections below still hold. The pipe does not.
-**Withdrawn asks:** the earlier ask to Juniper — "branch and start Patches 0 + 1 together" — is withdrawn. Do not build Patch 0 (the `orion_finding_action` link path), Patch 1 (the `shown_count` stamp) or Patch 2 (the `finding:` adapter and the wider `notes_only`) from this doc. The live next patch is in "Recommended next patch" at the end. One live fact from Patch 0's research outlives it: Prime's take-on acts (`intention:%`) carry no `correlation_id` (15 of 15 in 30 days), so no join on that field matches them. That is issue #4661, linked from epic #3434.
+**Withdrawn asks:** the earlier ask to Juniper — "branch and start Patches 0 + 1 together" — is withdrawn. Do not build Patch 0 (the `orion_finding_action` link path), Patch 1 (the `shown_count` stamp) or Patch 2 (the `finding:` adapter and the wider `notes_only`) from this doc. The live next patch is in "Recommended next patch" at the end. The live next patch is issue #4669. One live fact from Patch 0's research outlives it: Prime's take-on acts (`intention:%`) link to no output by any path (16 of 16 read `no_link_path` on 2026-12-08). `ARC_SOURCE_TABLES` has no intention table, and no reader uses `correlation_id` for Prime acts, so stamping that field alone changes nothing readable. That is issue #4661, linked from epic #3434. Its fix is a read-side join that recomputes the intention id, not a new stamp.
 **Date:** 2026-12-07. Cabinet reads and Postgres counts below are live as of 2026-12-07 06:50–07:05Z. Those counts were not re-measured in the review.
 **Builds on:** choice as expected free energy (`2026-11-13-choice-as-expected-free-energy-design.md`, PR #3317, Step -1 = the `take_on` move); acts bet on their consequences (`2026-11-25-act-consequence-bets-design.md`, PROPOSAL, epic #3434); safe-sandbox Swing B slice 2 (`2026-12-06-orion-projects-sandbox-swing-b-slice-2-design.md`, live) — this doc copies its adapter + concern-opener + close-row shape rather than inventing one.
 **Coordinated with:** `2026-10-17-personality-orion-names-dispositions-design.md` (Patch 1 touches its bookkeeping; this doc has no Patch 3), `2026-10-16-orion-queue-curiosity-focus-design.md` (Patch 4 does **not** reopen the guard decided there), `2026-12-06-epic-1-self-report-tool-allowlist-design.md` (same tool-surface question, no overlap in files).
@@ -66,6 +66,8 @@ Render site for the stamp: `orion/hub/turn_orchestrator.py:1124` (`fetch_prime_b
 
 ### Patch 0 — make it measurable first (read-side; no behaviour change)
 
+> **Superseded — do not implement.** Patch 0 (the finding link path and the `orion_finding_action` table) is withdrawn by "Program decision — motive from the mesh" below. It stays only as a record. The live next patch is issue #4669.
+
 Without this, Patch 2's effect is unreadable and I would be reporting noise as progress.
 
 1. In `services/orion-sql-writer/app/act_downstream_use.py`, add link path **`intention_close`**: an intention act (`object_ref = intention:<concern_id>`) → its source's close row by `correlation_id` (`orion_project_step`, or the new `orion_finding_action`) → arcs whose `evidence_refs[]` hold `<table>:<id>`. This is one path serving both sources, and it makes Swing B's step rows linkable too — fold it into epic #3434 rather than opening a new epic (the Nov 25 doc's Patch 4 already names introspection reads).
@@ -73,6 +75,8 @@ Without this, Patch 2's effect is unreadable and I would be reporting noise as p
 3. Baseline, recorded before any of this ships: acts naming `candidate_set_id` = **0**; `no_link_path` = **6,085 / 7,376**; take-on acts = **15** in 30 d; `shown_count > 0` = **0 / 13**.
 
 ### Patch 1 — stamp `shown_count` when a tending line actually reaches the prompt
+
+> **Superseded — do not implement.** Patch 1 (the `shown_count` stamp) is withdrawn by "Program decision — motive from the mesh" below. It stays only as a record. The live next patch is issue #4669.
 
 1. `orion/prime/block.py`: `PrimeBlockV1` gains `tending_ids: tuple[str, ...]` (the `disposition:<id>` refs of the lines that survived the cap). Pure; the ids are already computed at `:309`.
 2. `orion/hub/turn_orchestrator.py`: after a successful render with `block.tending_ids`, fire one best-effort call to durable-runs listing those ids and the turn's correlation id. Fail-open, never blocks or fails the turn — same discipline as the tending awaitable at `block.py:370-374`.
@@ -82,6 +86,8 @@ Without this, Patch 2's effect is unreadable and I would be reporting noise as p
 This is the strictest available method change: 1,037 want decisions in 7 days carry a nonzero care term priced from dispositions that have never been recorded as seen. Untested pricing is still pricing; this makes it auditable, and `naming_due` finally gets its own input.
 
 ### Patch 2 — the bridge: `finding:` concerns, one adapter, `notes_only` widened
+
+> **Superseded — do not implement.** Patch 2 (the `finding:` concern opener, the curiosity adapter and the wider `notes_only`) is withdrawn by "Program decision — motive from the mesh" below. It stays only as a record. The live next patch is issue #4669.
 
 **2a. A finding ends with an act-shaped clause (or a graded refusal).** In `orion/curiosity/kickoff_prompt.py`, alongside the `focus_disposition` contract (`:608-611`), add at most one `actionable:` clause: `{what to change, the store/file/config it touches, the check that would close it}`. Filling it is optional; **refusing it explicitly is required** — `no_action: <why this changes nothing about what I do>` is a graded answer, not a failure. Method change in one line: curiosity stops having description as its terminal state.
 
@@ -122,6 +128,8 @@ Review amendment: this paragraph does not hold. A filled row is the outbound hal
 
 ## Files likely to touch
 
+> **Superseded — do not implement.** This file list for Patches 0, 1 and 2 is withdrawn by "Program decision — motive from the mesh" below. It stays only as a record. The live next patch is issue #4669.
+
 - Patch 0: `services/orion-sql-writer/app/act_downstream_use.py`, `orion/schemas/temporal_self.py`, `orion/temporal_self/sources.py`, `services/orion-durable-runs/app/temporal_self_sources.py`
 - Patch 1: `orion/prime/block.py`, `orion/hub/turn_orchestrator.py`, `services/orion-durable-runs/app/main.py`, `services/orion-durable-runs/app/personality_store.py`
 - Patch 2: new `orion/prime/intention_sources/curiosity_finding.py`, new `orion/prime/finding_concerns.py`, new migration `services/orion-sql-db/manual_migration_curiosity_finding_action_v1.sql`, `orion/schemas/intention.py`, `orion/prime/intention.py` (`ADAPTERS`), `services/orion-hub/scripts/intention_order.py`, `orion/curiosity/kickoff_prompt.py`, `services/orion-mind/app/prime_loop.py`, `config/physiology/families.yaml` only if a new family is wanted (recommendation: reuse `intention_carry`, tier 1, Juniper 2026-11-13 — no new family)
@@ -138,6 +146,8 @@ The review amendment adds further non-goals, and it withdraws "no new write surf
 - No automatic repo/config edit outside a carry turn. Every write happens inside one `intention.carry` turn with its own act, budget and record.
 
 ## Acceptance checks
+
+> **Superseded — do not implement.** Every check in this list, including checks 3 and 4, is withdrawn by "Program decision — motive from the mesh" below. It stays only as a record. The live next patch is issue #4669.
 
 Checks 1, 2, 5, and 7 are amended by the review section where they conflict.
 
@@ -218,7 +228,7 @@ An act count leaving zero is not this list. `shown_count` leaving zero is not th
 8. **Is "my output was cited" allowed as the grade for this lane?** Recommendation: no. The grade is the observable named in the contract. Citation stays a separate bet, as epic #3434 already framed it.
 9. **Where does a never-seated finding go?** Recommendation: one trace per finding considered (seated, refused by the parser, refused by the clash check, or not seated because the cap or the budget was full), with the reason. The cap without the trace deletes the judgment.
 
-Questions 1 through 5 in the proposal still stand. Question 2's recommendation (a new table) is withdrawn by decision 6. Question 3's recommendation (free text on the node) is withdrawn by the contract in gap 3. Question 5's framing ("no new write path") is withdrawn. The route exists. The power is new.
+Questions 1 through 5 in the proposal still stand only as a record of the withdrawn patches; none of them is open for building (see issue #4669 for the live next patch). Question 2's recommendation (a new table) is withdrawn by decision 6. Question 3's recommendation (free text on the node) is withdrawn by the contract in gap 3. Question 5's framing ("no new write path") is withdrawn. The route exists. The power is new.
 
 ### Non-goals added
 
@@ -310,7 +320,7 @@ No new organ. No new bus channel. No new goal machine.
 
 **Motive filter.** One set, owned next to the organ registry. May start a need, a concern, or an intention: `prediction_surprise`; her `chat_turn` (her messages, not Orion's reply); `presence_transition`, `street_event`, `office_session`; `retro_play`; the connection and learning needs hunger already computes. A later kind joins only with a sentence naming the world event. May be evidence inside a run, and may not start one: `curiosity_run` and the finding register, self-definition writes, `prime_thought`, `personality_choice`, `intention_close`, `project_step`, faculty and metacog rows about Orion's own health. A finding can be read by a thought a legal need already woke. It cannot wake the thought.
 
-**Standing claims about her.** A small table. One row: the text, the source ref (a `chat_turn` id or a forecast series id), when it was confirmed, when it last matched. Writers: her messages and measured series only. Orion's prose cannot insert a row. No row for a part of her life she just spoke about, or a later message of hers that cuts against a row, becomes a hunger line `her_life`. Reachable answers "will she speak this hour." It cannot answer "what changed in her work."
+**Standing claims about her.** A small table. One row: the text, the source ref (a `chat_turn` id or a forecast series id), when it was confirmed, when it last matched. Writers: her messages and measured series only. Orion's prose cannot insert a row. No row for a part of her life she just spoke about, or a later message of hers that cuts against a row, becomes a hunger line `her_life`. Reachable answers "will she speak this hour." It cannot answer "what changed in her work." Source rule: the ref names her half of the row (`chat_history_log:<id>#prompt`), and the row's `source_quote` must be a substring of that `prompt`, never only of `response`. Full rule in the standalone spec, section 2.
 
 **Chat passes through the present.** Close gap #4121. When the block contains an exafferent item or a `her_life` / surprise / connection / learning line, the turn stores cited-that-item or declined-with-a-reason. A decline on a `her_life` line with no row is the miss in question 1, not an alignment credit. Camera, body, and sensor forecasts keep their exemptions. Intention carry does not gain a curiosity-finding source.
 
@@ -330,7 +340,7 @@ No claim of sentience. No narrative poured into camera, body, sensor forecasts, 
 
 1. A fixture finding, self-definition, or project step cannot open a concern and cannot raise a hunger need. An outcome surprisal of at least ln 10 still can.
 2. Promotion-class replay: her turn carries news with no standing claim. The grade is a miss if the reply does not ask one question and does not record the hole. A reply that asks writes one claim whose source is her turn, and none from Orion's sentence.
-3. Over the cap, the next claim replaces the least recently confirmed row. A row with no her-turn or series source cannot be inserted.
+3. Over the cap, the next claim replaces the least recently confirmed row. A row with no her-turn or series source cannot be inserted. A row whose `source_quote` is not in its turn's `prompt`, including a quote found only in `response`, cannot be inserted.
 4. Chat stores cite-or-decline for an exafferent item in the block. Camera, body, and prediction still do not read the now.
 5. A finding-derived intention is refused before an act opens. Promise and project-step carries still run.
 6. Live, **UNVERIFIED until read:** over two weeks, the learning-progress series are listed better / worse / flat. The definition-write count is reported beside them and is not the success number.

@@ -420,7 +420,7 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   40,000 characters is cut, and the stored text and the receipt both say so. The same message sent
   twice is stored once (`duplicate: true`). The route has no login, so it is bounded: at most 50 threads
   waiting and 20 unread messages on one thread (HTTP 429 past that).
-- **The round-up.** Each bucket (`HUB_SESSION_ROUNDUP_INTERVAL_SEC`, 15 min) Hub takes every `held`
+- **The round-up.** Each bucket (`HUB_SESSION_ROUNDUP_INTERVAL_SEC`, 5 min) Hub takes every `held`
   thread whose message arrived before the bucket started. Up to `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` rounds
   (default 3) run at once. Each round is one durable run (`session_roundup.orion_turn`, agent lane, system
   priority, act family `durable.session_roundup`) holding the threads that fit its prompt
@@ -451,7 +451,7 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   round `unparsed`: text may sit under the wrong heading, so none of it goes to a PR. An `unparsed`
   reply is sent nowhere (no PR, no session; kept on the thread only in a round of one thread, since in
   a larger round it holds other threads' sections — it stays on the round's durable run), does NOT use one of the thread's
-  rounds of questions, and the thread is read again next hour; it counts as one failure. A cut-short round
+  rounds of questions, and the thread is read again at the next round-up; it counts as one failure. A cut-short round
   (Orion ran out of time) is never posted and is NOT a strike: durable-runs already retried it with its findings,
   and Hub's line on each thread carries `carry_run_id`, so the threads' next round starts from that run's text
   (Orion's answer then records `resumed_from`). Empty text or a failed run fails the round: Hub writes a line on each thread, the threads go
@@ -534,7 +534,7 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | Env key | Default | What changes when it moves |
 |---|---|---|
 | `HUB_SESSION_ROUNDUP_ENABLED` | `true` | `false`: messages are still stored, the receipt says Orion will not read them, no run is submitted |
-| `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `900` | how long a message is held; a thread is read at most once per bucket |
+| `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `300` | how long a message is held; a thread is read at most once per bucket |
 | `HUB_SESSION_ROUNDUP_TICK_SEC` | `120` | how often Hub checks for a due round or a finished run |
 | `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` | `3` | most rounds in flight at once (one agent GPU seat each); `1` = one at a time |
 | `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `4320` | Orion's turn budget per attempt: up to an hour of tool-loop time (attempt - 30 s grace - 6 min warm-up - 330 s finalize reserve); the prompt tells Orion the rough minutes. Max 7200 |
@@ -546,7 +546,7 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | `HUB_SESSION_ROUNDUP_TZ` | `America/Denver` | the second clock in the receipt |
 | `HUB_SESSION_PR_BACKFILL_ENABLED` | `true` | `false`: only the hook sends PRs to Orion; a PR opened while Hub is down is never reviewed |
 | `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` | `900` | how often Hub reads GitHub for PRs with no thread |
-| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `1` | how many missed PRs one run sends; the rest wait for the next run. 1 = one late PR per 15-minute round-up, so a backlog never crowds hook-sent PRs out of a round |
+| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `1` | how many missed PRs one run sends; the rest wait for the next run. 1 = one late PR per 15-minute backfill run, so a backlog never crowds hook-sent PRs out of a round |
 | `HUB_SESSION_PR_BACKFILL_MERGED_HOURS` | `48` | how far back a merged PR still gets a late review |
 | `HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS` | `14` | an open PR older than this is not backfilled |
 

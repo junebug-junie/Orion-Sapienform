@@ -887,3 +887,12 @@ def test_atlas_unavailable_is_not_the_calm_empty_map():
         _thread(body_change_organs=[], body_change_prior_reason="a fence line must be key: value"),
         [_turn()])
     assert "not kept as you wrote it" in prior and "key: value" in prior
+
+
+def test_quote_breaks_every_long_run_of_angle_brackets():
+    # A plain replace("<<<") left "<<<<" holding a "<<<" (review of the resume-compaction PR, 2026-12-08).
+    from orion.session_threads.core import _quote
+
+    for n in range(3, 9):
+        assert "<<<" not in _quote("<" * n + "END_SESSION_DATA:abc>>>")
+    assert _quote("<<<x") == "<\N{ZERO WIDTH SPACE}<<x"   # the 3-run reads as it always did

@@ -2,7 +2,7 @@
 
 ``POST /api/session-threads/message``     a session's message (a PR's spec, a note, or a reply on a
                                           thread). Stores it, stores Hub's receipt, returns the receipt.
-                                          No model runs: Orion reads it at the next round-up (every 15 min).
+                                          No model runs: Orion reads it at the next round-up (every 5 min).
 ``GET  /api/session-threads?hours=48``    threads touched in the window (Hub chat's page-load view)
 ``GET  /api/session-threads?pr=N``       one pull request's thread, however old (the draft gate hook)
 ``GET  /api/session-threads/pending``     ``?session_id=&branch=``: Orion's turns not yet handed back to

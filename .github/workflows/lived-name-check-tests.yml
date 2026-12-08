@@ -1,0 +1,65 @@
+# Cognition walls Epic 1b + issue #4428: one referent, one current name, by the records.
+# orion/memory/episode/name_aliases.py derives former -> current names from supersede successors;
+# the page fold refuses a page that names one referent as two; the harness governor rewrites a
+# former name spoken as living, in the motor's memory and in the reply, and traces it on
+# run_artifact.lived_name_check. No DB, bus or LLM (fakes only).
+
+name: lived-name-check-tests
+
+on:
+  pull_request:
+    paths:
+      - "orion/memory/episode/name_aliases.py"
+      - "orion/memory/episode/tests/test_name_aliases.py"
+      - "orion/memory/pages/referents.py"
+      - "orion/harness/lived_names.py"
+      - "orion/harness/tests/test_lived_names.py"
+      - "orion/harness/evals/lived_name_replay_eval.py"
+      - "orion/harness/runner.py"
+      - "orion/schemas/harness_finalize.py"
+      - "services/orion-harness-governor/app/bus_listener.py"
+      - "services/orion-harness-governor/tests/test_lived_name_check.py"
+      - "scripts/check_lived_name_check.py"
+      - "tests/test_check_lived_name_check.py"
+      - ".github/workflows/lived-name-check-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "orion/memory/episode/name_aliases.py"
+      - "orion/memory/pages/referents.py"
+      - "orion/harness/lived_names.py"
+      - "orion/harness/runner.py"
+      - "orion/schemas/harness_finalize.py"
+      - "services/orion-harness-governor/app/bus_listener.py"
+      - ".github/workflows/lived-name-check-tests.yml"
+
+jobs:
+  lived-names:
+    name: record-derived current names (fold check + governor rewrite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-harness-governor/requirements.txt
+          python -m pip install -r requirements-dev.txt
+      - name: Alias derivation, page check, capsule rewrite
+        run: |
+          python -m pytest -q -p no:cacheprovider orion/memory/episode/tests/test_name_aliases.py \
+            orion/memory/pages/tests/test_referents.py orion/harness/tests/test_lived_names.py \
+            tests/test_check_lived_name_check.py
+      - name: Governor reply gate and run_artifact trace
+        working-directory: services/orion-harness-governor
+        run: |
+          python -m pytest -q -p no:cacheprovider tests/test_lived_name_check.py tests/test_unverified_correction_claim.py \
+            tests/test_draft_preview.py tests/test_interrupted_resumable.py tests/test_harness_governor_rpc.py \
+            tests/test_finalize_reply_budget.py
+      - name: Replay eval (fixture)
+        run: python orion/harness/evals/lived_name_replay_eval.py

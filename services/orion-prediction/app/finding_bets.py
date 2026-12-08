@@ -9,7 +9,7 @@ clause in curiosity_finding_bet. This module grades each placed bet once its dea
 3. Run it READ ONLY as orion_readonly with a statement timeout (PostgresStore.read_observable). Its EXPLAIN plan is
    checked first, so a view over a denied table is caught by the tables it really reads, before execution.
 4. Exactly one finite number -> graded (happened / not_happened against the expected clause); anything else void
-   (query_error, no_row, more_than_one_row, not_one_column, null_value, non_numeric).
+   (timeout when the statement timeout cancels the query, query_error, no_row, more_than_one_row, not_one_column, null_value, non_numeric).
 
 One prediction_turn_self_bet row per bet (bet_id 'curiosity.finding:<run_id>'), written insert-only like the
 turn self-bets, in the same settle loop. When the grader cannot read at all (role missing, connection
@@ -74,6 +74,8 @@ def grade_one(store, bet: dict, now: datetime) -> dict | None:
     except Exception as exc:  # noqa: BLE001 -- the query's own error: void, never a guess
         if type(exc).__name__ == "InsufficientPrivilege":
             return void(f"permission_denied: {_err(exc)}")
+        if type(exc).__name__ == "QueryCanceled":   # the statement timeout fired: slow query, not a broken one
+            return void(fb.VOID_TIMEOUT)
         return void(f"query_error: {_err(exc)}")
     if refused:
         return void(refused)

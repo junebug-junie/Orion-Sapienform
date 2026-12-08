@@ -47,6 +47,7 @@ EXPIRY_AFTER_DEADLINE = timedelta(days=7)
 # Its void reason. Not 'expired_unsettled' (the turn bets' word, which the self-monitor grades as a miss): a grader
 # that could not read is not Orion being wrong, so the self-monitor drops this reason.
 VOID_EXPIRED_UNREAD = "expired_unread"
+VOID_TIMEOUT = "timeout"   # the statement timeout cancelled the read (QueryCanceled); kept apart from query_error
 CAP_TEXT = 300
 
 STATUS_PLACED = "placed"

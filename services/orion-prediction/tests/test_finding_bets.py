@@ -74,6 +74,14 @@ def test_a_query_error_is_void_with_the_error():
     assert row["status"] == "void" and row["void_reason"].startswith("query_error: RuntimeError")
 
 
+def test_a_statement_timeout_is_its_own_void_reason():
+    """Orion review pt 6: QueryCanceled voids as 'timeout', apart from query_error."""
+    class QueryCanceled(Exception):
+        pass
+    row = grade_one(_Store(error=QueryCanceled("canceling statement due to statement timeout")), _bet(), NOW)
+    assert row["status"] == "void" and row["void_reason"] == "timeout"
+
+
 def test_a_stored_clause_that_no_longer_passes_the_check_is_refused():
     row = grade_one(_Store(rows=[{"n": 1}]), _bet(sql="DELETE FROM x"), NOW)
     assert row["status"] == "void" and row["void_reason"].startswith("refused:")

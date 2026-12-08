@@ -1337,7 +1337,8 @@ def _finding_bet_section(*, run_id: str) -> list[str]:
         '      t.bet_observable = "SELECT ... one read-only query that returns one number",',
         '      t.bet_expected = "> 5",     // or "< x", "== x", "between a b"',
         '      t.bet_deadline = "3d",     // a duration from one hour to fourteen days, or an ISO time',
-        "      t.bet_stated_p = 0.8,      // your chance that expected holds, strictly between 0 and 1",
+        "      t.bet_stated_p = <P>,      // replace <P> with YOUR chance that expected holds, a number "
+        "strictly between 0 and 1",
         '      t.bet_why = "one line tying this bet to the finding"',
         "",
         "If the finding predicts nothing you could check, say so instead: "
@@ -1354,7 +1355,11 @@ def _finding_bet_section(*, run_id: str) -> list[str]:
         "",
         "Why it matters. A right bet at the chance you stated wakes nothing. A confident bet "
         "that misses is real news about your own understanding, and it reaches Prime as a "
-        "surprise. So state the chance you actually believe.",
+        "surprise. The arithmetic: a miss costs minus ln(1 - P) nats, and Prime wakes at ln 10, "
+        "about 2.30 nats. So only a miss at P of 0.9 or higher wakes Prime. A miss at 0.8 costs "
+        "1.61 nats and wakes nothing; a hit at 0.8 costs 0.22 nats. Do not raise P to be heard: "
+        "an inflated P that misses is a calibration error on your record. State the chance you "
+        "actually believe, and use a low P when you are unsure.",
         "",
     ]
 

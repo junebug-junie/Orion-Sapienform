@@ -181,3 +181,17 @@ def test_read_bet_from_the_graph():
     assert fb.read_bet(_Reader([]), "ab12cd34", NOW).reason == "absent"
     assert fb.read_bet(_Reader(boom=True), "ab12cd34", NOW).reason == "graph_unread"
     assert fb.read_bet(None, "ab12cd34", NOW).reason == "graph_unread"
+
+
+def test_prompt_shows_no_numeric_stated_p_and_its_arithmetic_is_true():
+    """Orion review pt 4: an example number anchors the bet; the stated arithmetic must match the bar."""
+    import math
+    import re
+
+    from orion.curiosity.kickoff_prompt import _finding_bet_section
+    text = "\n".join(_finding_bet_section(run_id="abc123"))
+    assert not re.search(r"bet_stated_p\s*=\s*[0-9.]", text)
+    assert "bet_stated_p = <P>" in text
+    assert -math.log(1 - 0.9) >= math.log(10) - 1e-9 > -math.log(1 - 0.89)
+    assert f"{-math.log(1 - 0.8):.2f} nats" in text and f"{-math.log(0.8):.2f} nats" in text
+    assert f"{math.log(10):.2f} nats" in text

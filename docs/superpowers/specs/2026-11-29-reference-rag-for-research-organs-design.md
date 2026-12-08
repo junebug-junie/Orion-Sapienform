@@ -11,7 +11,7 @@ Juniper and Orion need one shelf of books, papers, and notes that Juniper chose.
 
 A hit is a document. It is not a memory, a belief, or proof. The shelf does not write into lived memory, chat history, or the shared vector store.
 
-The first build is lexical search over text Juniper put in one directory, stored in Postgres. No second vector database, no new embedding model, and no move of the chat recall scorer.
+The first build is lexical search over text Juniper put in one directory. The dig command reads that directory, so a missing database grant cannot hide the shelf. Postgres holds a copy of the same documents, passages, and receipts once the migration is applied. No second vector database, no new embedding model, and no move of the chat recall scorer.
 
 ## Current architecture
 
@@ -130,8 +130,8 @@ First patch:
 - `orion/dig/tests/` — command tests, brief length
 - `orion/curiosity/kickoff_prompt.py` and its dig-list test
 - `services/orion-hub/static/catalog/orion-abilities.json`
-- `scripts/sql/<date>_reference_library.sql`
-- `scripts/sql/<date>_grant_orion_readonly_reference_library.sql`
+- `services/orion-sql-db/manual_migration_reference_library_v1.sql`
+- `scripts/sql/2026-12-07_grant_orion_readonly_reference_library.sql`
 - `services/<service>/.env_example` only if a service process needs the two env keys. The dig command reads them from the environment. Do not invent a key with no reader.
 
 Not in the first patch: `services/orion-recall/app/lived_memory.py`, Chroma, the vector writer, the embedding host, chat prompt assembly beyond the one brief sentence.
@@ -161,7 +161,7 @@ The vector-writer README change already on this branch stays. It removes a Qdran
 - `orion_readonly` grant lines exist for the three tables.
 - Token output for one fixed sentence matches recall's `tokenize`.
 - The dig brief names the command, stays within the raised cap, and the abilities catalog includes it.
-- A chat turn that does not run the command does not gain shelf text in its prompt.
+- A chat turn that does not run the command does not gain a passage in its prompt. The brief may name the command.
 
 ## Recommended next patch
 

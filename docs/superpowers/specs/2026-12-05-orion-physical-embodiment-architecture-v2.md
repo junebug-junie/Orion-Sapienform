@@ -938,6 +938,8 @@ Exit: diagrams, minimal schemas, state machine, and tests describe one command o
 
 Exit: disconnected network/LLM/Redis does not prevent local stop or physical RC control; stale/replayed commands cannot cause motion; serial reconnect does not replay old motion; firmware/runtime paths are visible to CI.
 
+**Status 2026-12-08 (branch feat/body-car-phase2):** firmware v2 (session + seq + cmd_id, watchdog, E_STOP sense compiled off), runtime daemon (gate, outbox, state + outcome publish), Hub reader with freshness rule. Exit criteria are proven against the real firmware core in CI simulation. On the car: publish smoke only, on v1.2 firmware. Flash + attended proofs: issue #4682. The E_STOP circuit is still not fitted (issue #4449), so the "Implement E_STOP circuit" bullet stays open and Phase 0 is not exited.
+
 ### Phase 3 — Perception and live self-state
 
 - Add Orion Retina stream orion-body and Hub dropdown/cache support.

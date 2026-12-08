@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local serial CLI for Hermes body bring-up."""
+"""orion-body-runtime CLI: run (daemon), status, nudge (attended), listen (debug)."""
 
 from __future__ import annotations
 
@@ -8,14 +8,17 @@ import fcntl
 import json
 import os
 import select
+import signal
+import socket
 import sys
+import threading
 import termios
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.serial_protocol import format_motor, format_stop, parse_line
+from app.serial_protocol import parse_line
 
 BAUD_MAP = {
     9600: termios.B9600,
@@ -25,6 +28,7 @@ BAUD_MAP = {
 DEFAULT_DRIVE_LOG = os.path.expanduser("~/.orion/body_drive_log.jsonl")
 # Decided host_reach device (issue #4485). Compose mounts this path literally.
 DECIDED_SERIAL_PORT = "/dev/ttyUSB0"
+DEFAULT_CONTROL_SOCKET = "/run/orion-body/control.sock"
 
 
 def require_decided_port(path: str) -> None:
@@ -55,7 +59,11 @@ def open_port(path: str, baud: int) -> int:
             f"serial busy (exclusive lock): {path}: {exc}. "
             "Stop orion-body-runtime before host CLI nudge/listen."
         ) from exc
-    attrs = termios.tcgetattr(fd)
+    try:
+        attrs = termios.tcgetattr(fd)
+    except termios.error:
+        os.close(fd)
+        raise
     attrs[0] = 0
     attrs[1] = 0
     attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
@@ -64,7 +72,11 @@ def open_port(path: str, baud: int) -> int:
     attrs[5] = BAUD_MAP[baud]
     attrs[6][termios.VMIN] = 0
     attrs[6][termios.VTIME] = 0
-    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except termios.error:
+        os.close(fd)
+        raise
     return fd
 
 
@@ -121,7 +133,33 @@ def cmd_listen(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_run(args: argparse.Namespace) -> int:
+    """Long-lived daemon: owns the port, publishes body state, serves the control socket."""
+    from app.bus import BusPublisher
+    from app.runtime import Runtime
+    from app.store import BodyStore
+    from app.transport import SerialTransport
+
+    require_decided_port(args.port)
+    store = BodyStore(os.environ.get("ORION_BODY_STORE_PATH", "/data/body.sqlite"))
+    rt = Runtime(
+        transport=SerialTransport(args.port, args.baud),
+        store=store,
+        publisher=BusPublisher(os.environ.get("ORION_BUS_URL", "")),
+        port=args.port,
+    )
+    rt.open_control_socket(os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET))
+    # PID 1 in a container ignores SIGTERM unless a handler exists; without
+    # this, docker stop waits 10 s and SIGKILLs (seen live 2026-12-08).
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    rt.run_forever(stop)
+    return 0
+
+
 def cmd_nudge(args: argparse.Namespace) -> int:
+    """Attended operator nudge, sent to the running daemon (which owns the port)."""
     if not args.i_am_present:
         print(
             "refusing nudge: pass --i-am-present (attended operator required until E_STOP)",
@@ -129,39 +167,68 @@ def cmd_nudge(args: argparse.Namespace) -> int:
         )
         return 2
     require_decided_port(args.port)
-    try:
-        payload = format_motor(args.left, args.right, args.ttl_ms)
-    except ValueError as exc:
-        print(f"err m range: {exc}", file=sys.stderr)
-        return 2
-
     correlation_id = args.correlation_id or str(uuid.uuid4())
+    action_id = f"attended-{uuid.uuid4().hex}"
+    who = os.environ.get("ORION_BODY_OPERATOR") or os.environ.get("USER") or os.environ.get("LOGNAME") or "unknown"
     record = {
         "kind": "body_drive_nudge",
-        "who": os.environ.get("USER") or os.environ.get("LOGNAME") or "unknown",
+        "who": who,
         "when": datetime.now(timezone.utc).isoformat(),
         "host": os.uname().nodename,
-        "port": args.port,
         "left": args.left,
         "right": args.right,
         "ttl_ms": args.ttl_ms,
         "correlation_id": correlation_id,
+        "action_id": action_id,
         "i_am_present": True,
     }
-    log_path = append_drive_log(record)
-    print(f"drive_log={log_path} correlation_id={correlation_id}", file=sys.stderr)
-
-    fd = open_port(args.port, args.baud)
+    req = dict(record, op="nudge")
+    sock_path = os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET)
+    buf = b""
     try:
-        termios.tcflush(fd, termios.TCIOFLUSH)
-        os.write(fd, payload)
-        for line in iter_lines(fd, max(0.5, args.ttl_ms / 1000.0 + 0.3)):
-            print(line, flush=True)
-        os.write(fd, format_stop())
-        for line in iter_lines(fd, 0.4):
-            print(line, flush=True)
-    finally:
-        os.close(fd)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5.0)
+            s.connect(sock_path)
+            s.sendall((json.dumps(req) + "\n").encode())
+            while b"\n" not in buf:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+    except OSError as exc:
+        # The log line carries the verdict, so a nudge that never reached the
+        # daemon is recorded as exactly that, not as a drive.
+        append_drive_log(dict(record, verdict="daemon_unreachable", verdict_reason=str(exc)))
+        print(f"daemon not reachable at {sock_path}: {exc}", file=sys.stderr)
+        return 3
+    try:
+        res = json.loads(buf)
+    except ValueError:
+        append_drive_log(dict(record, verdict="no_reply"))
+        return 3
+    log_path = append_drive_log(dict(record, verdict=res.get("status"), verdict_reason=res.get("reason")))
+    print(f"drive_log={log_path} action_id={action_id} correlation_id={correlation_id}", file=sys.stderr)
+    print(buf.decode().strip())
+    return 0 if res.get("status") == "completed" else 1
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    sock_path = os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(5.0)
+            s.connect(sock_path)
+            s.sendall(b'{"op": "status"}\n')
+            buf = b""
+            while b"\n" not in buf:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+    except OSError as exc:
+        print(f"daemon not reachable at {sock_path}: {exc}", file=sys.stderr)
+        return 3
+    print(json.dumps(json.loads(buf), indent=2, sort_keys=True))
     return 0
 
 
@@ -171,15 +238,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--baud", type=int, default=int(os.environ.get("ORION_BODY_SERIAL_BAUD", "115200")))
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_listen = sub.add_parser("listen")
+    p_listen = sub.add_parser("listen", help="Debug: print raw serial lines (daemon must be stopped).")
     p_listen.add_argument(
         "--seconds",
         type=float,
         default=3.0,
-        help="How long to read. <=0 means until killed (compose long-lived listen).",
+        help="How long to read. <=0 means until killed.",
     )
 
-    p_nudge = sub.add_parser("nudge")
+    sub.add_parser("run", help="Daemon: own the port, publish body state, serve the control socket.")
+    sub.add_parser("status", help="Ask the running daemon for its current body state.")
+
+    p_nudge = sub.add_parser("nudge", help="Attended nudge through the running daemon.")
     p_nudge.add_argument("--left", type=int, default=40)
     p_nudge.add_argument("--right", type=int, default=40)
     p_nudge.add_argument("--ttl-ms", type=int, default=200)
@@ -191,12 +261,16 @@ def main(argv: list[str] | None = None) -> int:
     p_nudge.add_argument(
         "--correlation-id",
         default="",
-        help="Optional id written to the local drive log.",
+        help="Optional id written to the local drive log and the outcome event.",
     )
 
     args = ap.parse_args(argv)
     if args.cmd == "listen":
         return cmd_listen(args)
+    if args.cmd == "run":
+        return cmd_run(args)
+    if args.cmd == "status":
+        return cmd_status(args)
     if args.cmd == "nudge":
         return cmd_nudge(args)
     return 2

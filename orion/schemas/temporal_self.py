@@ -109,6 +109,10 @@ TemporalSourceKind = Literal[
     "retro_look",
     # one notable outside (walkway / doorbell) event: story, ring, or gated handoff (PR #2763 item 1)
     "street_event",
+    # debounced room arrival (vision_events event_type=room_arrival, issue #4537)
+    "room_arrival",
+    # Juniper has a Hub tab open / is paging around (substrate_hub_presence browse ping)
+    "hub_browse",
     # the physiology node's binding-constraint rows (felt state: onset, change, keepalive, release)
     "body_binding",
     # the self-monitor's held faculty status changes and keepalives (self-monitor organ patch 2)

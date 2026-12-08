@@ -596,6 +596,8 @@
             <button id="askClaudeButton" type="button" title="Ask Claude to weigh in on this conversation" class="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-40">Ask Claude</button>
             <span id="askClaudeStatusChip" class="hidden rounded-full border border-amber-600/50 bg-amber-700/20 px-2 py-0.5 text-[10px] text-amber-200">thinking…</span>
             <span id="presenceStatusChip" class="rounded-full border border-gray-600 bg-gray-700/40 px-2 py-0.5 text-[10px] text-gray-200">Solo</span>
+            <!-- Hermes car body state (static/js/physical-body-chip.js). -->
+            <span id="physicalBodyChip" class="rounded-full border border-gray-600 bg-gray-700/40 px-2 py-0.5 text-[10px] text-gray-300" title="GET /api/physical-body/state">Body: …</span>
             </div>
           </div>
         </div>
@@ -4992,6 +4994,7 @@
   <script src="/static/js/hub-tab-launcher.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/gpu_pool_leases.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/presence-form.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/physical-body-chip.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-live-audio.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-message-tray.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-abilities.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

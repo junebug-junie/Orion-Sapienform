@@ -34,6 +34,9 @@ from orion.memory.pages.fold import (  # noqa: E402
     CURRENT_PAGE_SQL, MAX_VERSION_SQL, PRODUCED_BY, current_page_from_row, handle_map, retry_note,
     with_retry_note,
 )
+from orion.memory.pages.referents import (  # noqa: E402
+    ALIAS_PAIRS_SQL, alias_note, aliases_from_rows, apply_referent_check, prompt_current, referent_retry_note,
+)
 from orion.memory.pages.registry import FOLD_SPECS as SPECS  # noqa: E402
 
 
@@ -59,7 +62,9 @@ def load(dsn: str, spec):
         rows = {name: [dict(r) for r in conn.execute(sql).fetchall()] for name, sql in spec.source_sql.items()}
         current = conn.execute(CURRENT_PAGE_SQL, params).fetchone()
         top = conn.execute(MAX_VERSION_SQL, params).fetchone()
-    return rows, current, int((top or {}).get("v") or 0)
+        # Same pairs the nightly fold reads (issue #4428): names the records hold as one referent.
+        aliases = aliases_from_rows([dict(r) for r in conn.execute(ALIAS_PAIRS_SQL).fetchall()])
+    return rows, current, int((top or {}).get("v") or 0), aliases
 
 
 def call_gateway(url: str, route: str, prompt: str, *, max_tokens: int, timeout: float,
@@ -101,16 +106,18 @@ def main() -> int:
         raise SystemExit("the page fold never runs on the fast or metacog lanes")
 
     spec = SPECS[args.page]
-    rows, current_row, top = load(default_dsn(), spec)
+    rows, current_row, top, aliases = load(default_dsn(), spec)
     sources = spec.sources(rows)
     current = current_page_from_row(current_row)
     handles = handle_map(sources)
-    prompt = spec.prompt(sources, current)
+    shown, alias_dropped = prompt_current(current, aliases)
+    prompt = with_retry_note(spec.prompt(sources, shown), alias_note(aliases))
     kinds = {}
     for src in sources:
         kinds[src.kind] = kinds.get(src.kind, 0) + 1
     print(f"page={spec.concept_id} rows={ {k: len(v) for k, v in rows.items()} } sources={len(sources)} {kinds} "
-          f"prompt_chars={len(prompt)} current_version={current.version if current else None}", file=sys.stderr)
+          f"prompt_chars={len(prompt)} current_version={current.version if current else None} "
+          f"name_aliases={len(aliases)} alias_sentences_dropped={alias_dropped}", file=sys.stderr)
     if args.sources_only:
         print(prompt)
         return 0
@@ -119,7 +126,7 @@ def main() -> int:
     for attempt in range(1, max(1, args.attempts) + 1):
         reply = call_gateway(args.gateway, args.route, with_retry_note(prompt, note), max_tokens=args.max_tokens,
                              timeout=args.timeout)
-        check = spec.check(reply["text"], handles)
+        check = apply_referent_check(spec.check(reply["text"], handles), aliases, handles)
         tries.append({"attempt": attempt, "reply": reply, "check": check.as_dict(), "errors": check.errors})
         print(f"attempt {attempt}: model={reply['model']} latency_ms={reply['latency_ms']} "
               f"finish={reply['finish_reason']} check={json.dumps(check.as_dict())}", file=sys.stderr)
@@ -127,7 +134,8 @@ def main() -> int:
             break
         for err in check.errors[:10]:
             print(f"  - {err}", file=sys.stderr)
-        note = retry_note(check.errors, check.sentence_count)
+        note = "\n".join(n for n in (retry_note(check.errors, check.sentence_count),
+                                      referent_retry_note(check.errors, aliases)) if n) or None
     print("\n=== %s (would be version %d; NOT written) ===\n" % (spec.concept_id, top + 1))
     print("(page text withheld: --no-page)" if args.no_page else check.clean_text)
     print("\n=== check ===")

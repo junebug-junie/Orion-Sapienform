@@ -162,6 +162,9 @@ class HarnessMotorResult:
     # Fetch tool calls that returned usable source content (tool-trace evidence,
     # see SourceFetchEvidenceV1). Empty on every path that never ran the motor.
     source_fetches: list[SourceFetchEvidenceV1] = field(default_factory=list)
+    # Epic 1b: the record-derived former -> current name pairs for this turn. The governor sets
+    # them after the motor runs; its reply gate (bus_listener._gate_claims) rewrites with them.
+    name_aliases: list[Any] = field(default_factory=list)
 
 
 def _default_harness_node_name() -> str:

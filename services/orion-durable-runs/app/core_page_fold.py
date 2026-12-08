@@ -48,6 +48,10 @@ from orion.memory.pages.guard import (
     GuardReport, PageVersion, PinCheck, Veto, drop_vetoed, guard_report, page_refs, page_sentences, pin_check, pin_note, pin_retry_note, pins_for,
     veto_check, veto_note, veto_retry_note,
 )
+from orion.memory.pages.referents import (
+    ALIAS_PAIRS_SQL, NameAlias, alias_note, aliases_from_rows, apply_referent_check, prompt_current,
+    referent_retry_note,
+)
 from orion.memory.pages.guard_sql import (
     ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, VETO_REFUSED_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, VETO_TABLE_MISSING,
     VETO_VALVE_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL, LAST_ATTEMPT_BEFORE_SQL,
@@ -57,6 +61,9 @@ from orion.memory.pages.guard_sql import (
 )
 
 logger = logging.getLogger("orion-durable-runs.core_page_fold")
+
+# The alias read failed: the referent check (#4428) did not run on this attempt.
+NAME_ALIASES_UNREADABLE = "name_aliases_unreadable"
 
 try:
     from psycopg.errors import UndefinedTable as _UndefinedTable
@@ -118,6 +125,10 @@ class FoldResult:
     veto_fallback_dropped: int = 0
     # Notes for the attempt row's error kinds and the tick row (e.g. pinned_without_veto_valve).
     notes: list[str] = field(default_factory=list)
+    # Issue #4428: name pairs the records hold as one referent (former -> current), read with the sources;
+    # stored-page sentences that named one as two and were kept out of the prompt.
+    name_aliases: int = 0
+    alias_sentences_dropped: int = 0
 
     def as_dict(self, *, with_text: bool = True) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -201,6 +212,9 @@ class CorePageFolder:
         self._veto_table_missing = False
         # The Denver date the veto fallback last ran (published or blocked): at most once a day.
         self._fallback_on: date | None = None
+        # Name pairs the records hold as one referent (issue #4428), read with the sources each tick.
+        # None: the read failed, so the referent check did not run (noted as NAME_ALIASES_UNREADABLE).
+        self._aliases: list[NameAlias] | None = []
 
     async def _fetch(self) -> tuple[dict[str, list[dict]], dict | None, datetime | None, int]:
         params = {"cid": self.spec.concept_id, "by": PRODUCED_BY}
@@ -223,6 +237,17 @@ class CorePageFolder:
                 self._veto_table_missing = True
             else:
                 self._veto_table_missing = False
+            try:   # after the vetoes: a failed read must not cut the reads above short
+                self._aliases = aliases_from_rows(
+                    [dict(r) for r in await (await conn.execute(ALIAS_PAIRS_SQL)).fetchall()])
+            except Exception as exc:  # noqa: BLE001 -- the check cannot run tonight; say so, fold anyway
+                try:
+                    await conn.rollback()
+                except Exception:  # noqa: BLE001 -- the reads that matter are already done
+                    pass
+                self._aliases = None
+                logger.warning("core_page_fold_aliases_unreadable page=%s %s", self.spec.concept_id,
+                               type(exc).__name__)
             veto_at = _aware((veto_newest or {}).get("veto_newest"))
             if veto_at is not None:
                 try:
@@ -379,8 +404,15 @@ class CorePageFolder:
         pins = pins_for(current.content if current else None, sources, vetoes) if pin_quotes else PinCheck()
         result.pinned_quotes = len(pins.pinned)
         pins.fallback = bool(result.her_words_error)
-        prompt = self.spec.prompt(sources, current)
-        for line in (veto_note(vetoes), pin_note(pins, fallback=pins.fallback), note):
+        aliases = list(self._aliases or [])
+        result.name_aliases = len(aliases)
+        if self._aliases is None:
+            result.notes.append(NAME_ALIASES_UNREADABLE)
+        # The stored page is fed back as "my current page": a sentence on it that names one referent as two
+        # would be copied again (#4428), so the prompt never sees it. Pins still read the whole stored page.
+        shown, result.alias_sentences_dropped = prompt_current(current, aliases)
+        prompt = self.spec.prompt(sources, shown)
+        for line in (alias_note(aliases), veto_note(vetoes), pin_note(pins, fallback=pins.fallback), note):
             prompt = with_retry_note(prompt, line)
         if not dry_run:
             self._attempts = {today: self._attempts.get(today, 0) + 1}
@@ -395,7 +427,7 @@ class CorePageFolder:
             return result
         result.latency_ms = int((time.monotonic() - started) * 1000)
         result.model = reply.get("model")
-        check = self.spec.check(str(reply.get("text") or ""), handles)
+        check = apply_referent_check(self.spec.check(str(reply.get("text") or ""), handles), aliases, handles)
         result.check = check.as_dict()
         result.errors = list(check.errors)
         result.page_text = check.clean_text
@@ -403,7 +435,8 @@ class CorePageFolder:
         if not check.ok:
             result.decision = "rejected"
             if not dry_run:   # a dry run never shapes the nightly prompt
-                fresh = retry_note(check.errors, check.sentence_count)
+                fresh = "\n".join(n for n in (retry_note(check.errors, check.sentence_count),
+                                              referent_retry_note(check.errors, aliases)) if n)
                 self._retry_note = (today, fresh) if fresh else None
             logger.warning("core_page_fold_rejected %s", json.dumps(result.as_dict(with_text=False)))
             return result

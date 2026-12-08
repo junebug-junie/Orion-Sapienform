@@ -1,0 +1,45 @@
+"""orion/harness/lived_names.py: capsule rewrite and the trace shape (Epic 1b)."""
+from __future__ import annotations
+
+import asyncio
+
+from orion.harness import lived_names
+from orion.memory.episode.name_aliases import AliasesUnavailable, NameAlias
+from orion.schemas.thought import CorePageV1, GroundingCapsuleV1
+
+ALIASES = [NameAlias("el Coco", "Arturo Sol")]
+
+
+def _page(text):
+    return CorePageV1.model_validate({"concept_id": "page:juniper", "version": 17, "text": text,
+                                      "evidence_count": 3})
+
+
+def test_core_page_and_digest_rewritten_and_counted():
+    capsule = GroundingCapsuleV1(belief_digest="Arturo Sol likes the crate.",
+                                 core_pages=[_page("We adopted Arturo Sol in November. She loves cats.")])
+    new, hits = lived_names.rewrite_capsule(capsule, ALIASES)
+    assert new.belief_digest == "el Coco likes the crate."
+    assert new.core_pages[0].text == "We adopted el Coco in November. She loves cats."
+    assert hits == [{"current": "el Coco", "former": "Arturo Sol", "count": 2}]
+    assert capsule.belief_digest == "Arturo Sol likes the crate."   # the original is not mutated
+
+
+def test_no_aliases_or_no_capsule_is_a_no_op():
+    capsule = GroundingCapsuleV1(memory_digest="Arturo Sol")
+    assert lived_names.rewrite_capsule(capsule, []) == (capsule, [])
+    assert lived_names.rewrite_capsule(None, ALIASES) == (None, [])
+
+
+def test_load_failure_reads_unavailable(monkeypatch):
+    def boom(*a, **k):
+        raise AliasesUnavailable("OperationalError")
+
+    monkeypatch.setattr(lived_names, "load_aliases", boom)
+    assert asyncio.run(lived_names.load_turn_aliases()) == ([], lived_names.UNAVAILABLE)
+
+
+def test_trace_shape():
+    t = lived_names.name_check_trace("ran", ALIASES, reply=[{"current": "el Coco", "former": "Arturo Sol", "count": 1}])
+    assert t == {"status": "ran", "aliases": 1, "digest_rewrites": [],
+                 "reply_rewrites": [{"current": "el Coco", "former": "Arturo Sol", "count": 1}], "fired": True}

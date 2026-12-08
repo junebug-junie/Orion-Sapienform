@@ -1,0 +1,358 @@
+"""Former name -> current name, read from the memory records (cognition-walls Epic 2 close-out + Epic 1b).
+
+One referent, two names. The records say so in one shape: a supersede successor (relation
+``update``) restates the old row with the old name replaced by ``<current> (formerly <former>)``
+(``orion/memory/episode/rename_alias.py`` writes it; any later rename pass that keeps that format
+is read the same way). Nothing here names a dog or a person: every pair comes from a row.
+
+What this module does, in order:
+
+1. ``ALIAS_PAIRS_SQL`` reads each active successor next to the row it retired.
+2. ``aliases_from_rows`` diffs the two statements. The old row said ``<former>`` where the new
+   row says ``<current> (formerly <former>)``, so the words that replaced ``<former>`` are the
+   current name. A pair that does not diff that way gives nothing (no guess).
+3. ``page_referent_errors`` is the fold-output check (issue #4428). In one page sentence it
+   counts how many times the referent is named: each current name is one mention (a former name
+   attached to it, "el Coco (formerly Arturo Sol)" or "el Coco, formerly Arturo Sol", is the same
+   mention), and each former name standing on its own is another. Two mentions in one sentence is
+   one referent written as two (``one_referent_as_two``), with one exception: a sentence that
+   relates a marked former name to the current name ("the dog formerly named X has been renamed
+   Y") passes when it cites a record that itself relates the two (the rename record). A former
+   name with no marker at all is a dead name spoken as living (``former_name_as_living``),
+   always refused: the page writes "Y (formerly X)" instead.
+4. ``drop_split_referent_sentences`` removes those sentences from the stored page before it is
+   handed back to the fold as "my current page", so the stale sentence is not copied again.
+5. ``rewrite_living_former_names`` is the generation-side rewrite (Epic 1b): a former name that
+   a reply speaks as a living name becomes the current name. A former name with a former / past
+   marker right before it ("was named", "formerly"), inside a double-quoted span, or in a sentence
+   that also says the current name (the reply is relating the two names) is left alone.
+
+The marker words are English grammar (tense and "formerly"), not a list of topics or feelings.
+Pure functions plus one cached read (``load_aliases``).
+"""
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping, Optional, Sequence
+
+logger = logging.getLogger(__name__)
+
+# Active successors next to the row they retired by an update. '%%' is a literal wildcard pair:
+# safe whether or not the driver formats the query.
+ALIAS_PAIRS_SQL = (
+    "SELECT n.statement AS new_statement, o.statement AS old_statement "
+    "FROM episode_memory n JOIN episode_memory o ON o.memory_id = n.supersedes_memory_id "
+    "WHERE n.status = 'active' AND o.invalid_reason = 'update' "
+    "AND n.statement ILIKE '%%(formerly %%'"
+)
+
+# A name is at most this many words. Longer diffs are an edit of the event, not a rename.
+MAX_NAME_WORDS = 5
+
+_FORMERLY_PAREN = re.compile(r"\s*\(formerly ([^)]+)\)", re.IGNORECASE)
+# Grammar that marks a name as former or past: "(formerly X)", "formerly named X", "was named X",
+# "originally X", "the name X". Checked on the words right before the name.
+_PAST_MARKER = re.compile(
+    r"(?:\b(?:formerly|originally|previously|once|was|were|used to be)"
+    r"(?:\s+(?:named|called|known as))?|\bthe name)\s*[\"“']?\s*$",
+    re.IGNORECASE,
+)
+# A former name attached to the current name right before it: "el Coco (formerly X)", "el Coco, formerly X".
+_ATTACH_GAP = re.compile(r"^\s*(?:\(|,)?\s*formerly(?:\s+(?:named|called|known as))?\s*$", re.IGNORECASE)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+@dataclass(frozen=True)
+class NameAlias:
+    current: str
+    former: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"current": self.current, "former": self.former}
+
+
+def _norm_ws(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def alias_from_pair(new_statement: str, old_statement: str) -> list[NameAlias]:
+    """The renames one successor records against the row it retired. [] when it does not diff as a rename."""
+    new, old = _norm_ws(new_statement), _norm_ws(old_statement)
+    out: list[NameAlias] = []
+    for match in _FORMERLY_PAREN.finditer(new):
+        former = _norm_ws(match.group(1))
+        stripped = new[:match.start()] + new[match.end():]
+        # Longest common prefix / suffix, snapped to word edges, so "Coco" vs "Cocoa" does not split a word.
+        p = 0
+        while p < min(len(stripped), len(old)) and stripped[p] == old[p]:
+            p += 1
+        while p > 0 and not (stripped[p - 1].isspace() or not stripped[p - 1].isalnum()):
+            p -= 1
+        s = 0
+        while (s < min(len(stripped), len(old)) - p and stripped[len(stripped) - 1 - s] == old[len(old) - 1 - s]):
+            s += 1
+        while s > 0 and not (stripped[len(stripped) - s].isspace() or not stripped[len(stripped) - s].isalnum()):
+            s -= 1
+        current = stripped[p:len(stripped) - s].strip(" ,;")
+        replaced = old[p:len(old) - s].strip(" ,;")
+        if not current or replaced.lower() != former.lower():
+            continue
+        if len(current.split()) > MAX_NAME_WORDS or len(former.split()) > MAX_NAME_WORDS:
+            continue
+        if current.lower() == former.lower():
+            continue
+        alias = NameAlias(current=current, former=former)
+        if alias not in out:
+            out.append(alias)
+    return out
+
+
+def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
+    """Rows of ALIAS_PAIRS_SQL -> every distinct (current, former) pair. Rows without both statements give none."""
+    out: list[NameAlias] = []
+    for row in rows:
+        new, old = row.get("new_statement"), row.get("old_statement")
+        if not new or not old:
+            continue
+        for alias in alias_from_pair(str(new), str(old)):
+            if alias not in out:
+                out.append(alias)
+    # A former name that is also some alias's current name is a chain; keep it, the checks read each pair.
+    return sorted(out, key=lambda a: (a.current.lower(), -len(a.former), a.former))
+
+
+def _current_re(current: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w]){re.escape(current)}(?![\w])", re.IGNORECASE)
+
+
+def _former_re(formers: Sequence[str]) -> re.Pattern[str]:
+    # Longest first, so "Arturo Sol" is one mention, not "Arturo" plus a stray "Sol". Case-sensitive:
+    # a former name is a proper name, and an ordinary word that happens to match must not count.
+    alts = "|".join(re.escape(f) for f in sorted(set(formers), key=len, reverse=True))
+    return re.compile(rf"(?<![\w])(?:{alts})(?![\w])")
+
+
+def _by_current(aliases: Iterable[NameAlias]) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
+    keys: dict[str, str] = {}
+    for a in aliases:
+        key = keys.setdefault(a.current.lower(), a.current)
+        groups.setdefault(key, [])
+        if a.former not in groups[key]:
+            groups[key].append(a.former)
+    return groups
+
+
+def _quoted_ranges(text: str) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    for m in re.finditer(r"\"[^\"]*\"|“[^”]*”", text):
+        out.append((m.start(), m.end()))
+    return out
+
+
+def _inside(pos: int, ranges: Sequence[tuple[int, int]]) -> bool:
+    return any(a <= pos < b for a, b in ranges)
+
+
+@dataclass(frozen=True)
+class Mentions:
+    current: int           # times the current name is said
+    attached: int          # former names attached to a current name ("X (formerly Y)")
+    marked: int            # former names with a past marker of their own ("was named Y")
+    living: int            # former names said as a living name
+
+    @property
+    def referents(self) -> int:
+        """How many separate mentions the sentence makes. An attached former is the same mention."""
+        return self.current + self.marked + self.living
+
+
+def sentence_mentions(sentence: str, current: str, formers: Sequence[str]) -> Mentions:
+    cur_spans = [(m.start(), m.end()) for m in _current_re(current).finditer(sentence)]
+    attached = marked = living = 0
+    for m in _former_re(formers).finditer(sentence):
+        before = sentence[:m.start()]
+        # Attached: the nearest current name ends right before this former, with only a former marker between.
+        if any(_ATTACH_GAP.match(sentence[end:m.start()]) for _, end in cur_spans if end <= m.start()):
+            attached += 1
+        elif _PAST_MARKER.search(before):
+            marked += 1
+        else:
+            living += 1
+    return Mentions(current=len(cur_spans), attached=attached, marked=marked, living=living)
+
+
+ONE_REFERENT_AS_TWO = "one_referent_as_two"
+FORMER_NAME_AS_LIVING = "former_name_as_living"
+
+
+def relates_names(text: str, current: str, formers: Sequence[str]) -> bool:
+    """True when a record itself says the former and the current name in one breath, as two
+    mentions (the rename record: "X and Y are the same dog", "formerly named X has been renamed Y").
+    A successor that only writes "Y (formerly X)" is one mention, not a rename record."""
+    return sentence_mentions(text, current, formers).referents >= 2
+
+
+def sentence_referent_errors(sentence: str, aliases: Sequence[NameAlias],
+                             cited_texts: Sequence[str] = ()) -> list[str]:
+    """Kind-first errors for one page sentence (the kind before the colon; the rest may quote text).
+    ``cited_texts``: the records the sentence cites. Empty means no rename record is cited."""
+    errors: list[str] = []
+    for current, formers in _by_current(aliases).items():
+        m = sentence_mentions(sentence, current, formers)
+        if m.living:
+            errors.append(f"{FORMER_NAME_AS_LIVING}: {current} in: {sentence[:120]}")
+        sameness = (m.current == 1 and m.living == 0 and m.marked >= 1
+                    and any(relates_names(t, current, formers) for t in cited_texts))
+        if m.referents >= 2 and not sameness:
+            errors.append(f"{ONE_REFERENT_AS_TWO}: {current} in: {sentence[:120]}")
+    return errors
+
+
+def page_referent_errors(sentences: Iterable[Any], aliases: Sequence[NameAlias]) -> list[str]:
+    """The fold-output check: errors for every page sentence that names one referent as two.
+    Each item is a sentence, or (sentence, cited record texts)."""
+    if not aliases:
+        return []
+    out: list[str] = []
+    for item in sentences:
+        sentence, cited = (item, ()) if isinstance(item, str) else (item[0], tuple(item[1]))
+        out.extend(sentence_referent_errors(sentence, aliases, cited))
+    return out
+
+
+_ERROR_NAME = re.compile(rf"^(?:{ONE_REFERENT_AS_TWO}|{FORMER_NAME_AS_LIVING}): (.+?) in: ")
+
+
+def referent_retry_note(errors: Sequence[str], aliases: Sequence[NameAlias]) -> Optional[str]:
+    """The line the next fold attempt ends with after this check refused a page, or None."""
+    names = sorted({m.group(1) for m in (_ERROR_NAME.match(str(e)) for e in errors) if m})
+    if not names:
+        return None
+    groups = _by_current(aliases)
+    forms = []
+    for name in names:
+        formers = groups.get(name) or next((v for k, v in groups.items() if k.lower() == name.lower()), [])
+        if formers:
+            forms.append(f"{name} (formerly {max(formers, key=len)})")
+    if not forms:
+        return None
+    return ("Your last page was thrown away because one sentence named the same one as two. "
+            f"These are one, by the records: {'; '.join(forms)}. Name each once per sentence, by the "
+            "current name; the former name may follow it only as \"(formerly ...)\". Never say there is another one.")
+
+
+def alias_note(aliases: Sequence[NameAlias]) -> Optional[str]:
+    """The fold prompt line that says which names the records hold as one."""
+    groups = _by_current(aliases)
+    if not groups:
+        return None
+    forms = [f"{cur} (formerly {', '.join(sorted(formers, key=len, reverse=True))})" for cur, formers in groups.items()]
+    return ("These names are one each, by the records (a rename, not a second one): " + "; ".join(forms)
+            + ". Use the current name; add \"(formerly ...)\" at most once.")
+
+
+def rewrite_living_former_names(text: str, aliases: Sequence[NameAlias]) -> tuple[str, list[dict[str, Any]]]:
+    """A reply's former names spoken as living -> the current name. Returns (text, hits).
+
+    Left alone: a former name inside double quotes (someone's words), one with a past or former
+    marker right before it ("was named Arturo Sol"), one attached to the current name, and any
+    mention in a sentence that also says the current name (the reply is relating the two names).
+    A hit is {"current", "former", "count"}: names only, from the records, never reply text."""
+    if not text or not aliases:
+        return text, []
+    counts: dict[tuple[str, str], int] = {}
+    out_parts: list[str] = []
+    pos = 0
+    groups = _by_current(aliases)
+    pieces = []
+    for m in _SENTENCE_SPLIT.finditer(text):
+        pieces.append((pos, m.start()))
+        pos = m.end()
+    pieces.append((pos, len(text)))
+    last = 0
+    for start, end in pieces:
+        sentence = text[start:end]
+        new_sentence = sentence
+        for current, formers in groups.items():
+            if _current_re(current).search(new_sentence):
+                continue
+            quotes = _quoted_ranges(new_sentence)
+            rebuilt: list[str] = []
+            cursor = 0
+            for m in _former_re(formers).finditer(new_sentence):
+                if _inside(m.start(), quotes) or _PAST_MARKER.search(new_sentence[:m.start()]):
+                    continue
+                rebuilt.append(new_sentence[cursor:m.start()])
+                rebuilt.append(current)
+                cursor = m.end()
+                counts[(current, m.group(0))] = counts.get((current, m.group(0)), 0) + 1
+            rebuilt.append(new_sentence[cursor:])
+            new_sentence = "".join(rebuilt)
+        out_parts.append(text[last:start])
+        out_parts.append(new_sentence)
+        last = end
+    out_parts.append(text[last:])
+    hits = [{"current": c, "former": f, "count": n} for (c, f), n in sorted(counts.items())]
+    return ("".join(out_parts) if hits else text), hits
+
+
+# ---- one cached read for the harness (orion-harness-governor reads as orion_readonly) ----
+
+CACHE_TTL_SEC = 600.0
+# After a failed read, wait this long before trying again, so an unreachable database costs one
+# connect timeout a minute, not one per turn.
+FAIL_TTL_SEC = 60.0
+_cache_lock = threading.Lock()
+_cache: dict[str, tuple[float, list[NameAlias]]] = {}
+_failed: dict[str, tuple[float, str]] = {}
+
+
+class AliasesUnavailable(RuntimeError):
+    """The alias rows could not be read. The caller records the check as not run; it never guesses."""
+
+
+def _load_sync(dsn: str) -> list[NameAlias]:
+    import psycopg2  # type: ignore
+    import psycopg2.extras  # type: ignore
+
+    conn = psycopg2.connect(dsn, connect_timeout=5)
+    try:
+        conn.set_session(readonly=True, autocommit=True)
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(ALIAS_PAIRS_SQL)
+            return aliases_from_rows([dict(r) for r in cur.fetchall()])
+    finally:
+        conn.close()
+
+
+def load_aliases(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> list[NameAlias]:
+    """The alias pairs, cached for ``ttl_sec`` per DSN (same DSN keys as the mesh-edge check)."""
+    if dsn is None:
+        from orion.memory.mesh_edge import resolve_dsn
+
+        dsn = resolve_dsn()
+    if not dsn:
+        raise AliasesUnavailable("no database DSN")
+    with _cache_lock:
+        hit = _cache.get(dsn)
+        if hit is not None and time.monotonic() - hit[0] < ttl_sec:
+            return list(hit[1])
+        failed = _failed.get(dsn)
+        if failed is not None and time.monotonic() - failed[0] < FAIL_TTL_SEC:
+            raise AliasesUnavailable(failed[1])
+    try:
+        aliases = _load_sync(dsn)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("name_aliases_load_failed err=%s", type(exc).__name__)
+        with _cache_lock:
+            _failed[dsn] = (time.monotonic(), type(exc).__name__)
+        raise AliasesUnavailable(type(exc).__name__) from exc
+    with _cache_lock:
+        _cache[dsn] = (time.monotonic(), aliases)
+        _failed.pop(dsn, None)
+    return list(aliases)

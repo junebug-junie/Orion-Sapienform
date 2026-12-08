@@ -587,3 +587,9 @@ class HarnessRunV1(BaseModel):
     self_report_tool_scope: bool | None = None
     # How many tool names that allowlist pre-approved. None when not scoped.
     self_report_allowed_tool_count: int | None = None
+    # Epic 1b (cognition walls): the record-derived current-name check (orion/harness/lived_names.py).
+    # {"status": "ran"|"unavailable", "aliases": n, "digest_rewrites": [...], "reply_rewrites": [...],
+    #  "fired": bool}; each rewrite is {"current", "former", "count"} (names from the records, never
+    # reply text). None on a refused request and on a governor that predates the field.
+    # Query run_artifact->'lived_name_check'->>'fired'.
+    lived_name_check: dict[str, Any] | None = None

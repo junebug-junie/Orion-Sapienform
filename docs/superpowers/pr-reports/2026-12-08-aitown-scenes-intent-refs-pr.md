@@ -16,28 +16,31 @@ Convex push and frontend image typecheck can succeed for living-world PR3–PR5 
 
 ## Architecture touched
 
-- AI Town overlay Convex scene writer only.
+- AI Town overlay Convex scene writer.
+- Embodiment compose pass-through for living-world sim keys (still default off).
 
 ## Files changed
 
 - `services/orion-ai-town/overlay/convex/sim/scenes.ts`: bind forecast open to `intent.*`
+- `services/orion-embodiment/docker-compose.yml`: pass `EMBODIMENT_TOWN_SIM_*` from host `.env` (defaults false / empty)
 
 ## Schema / bus / API changes
 
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: scene start can open a prediction row without a ReferenceError
-- Compatibility notes: additive bugfix; no wipe
+- Behavior changed: scene start can open a prediction row without a ReferenceError; embodiment container can read town-sim env later without another compose patch
+- Compatibility notes: additive bugfix; no wipe; `EMBODIMENT_TOWN_SIM_ENABLED` stays false
 
 ## Env/config changes
 
-- Added keys: none
+- Added keys: none (keys already in `.env_example` / settings; compose now forwards them)
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: no
 - local `.env` synced: not required
 - skipped keys: none
+- Compose defaults: `EMBODIMENT_TOWN_SIM_ENABLED=false`, `EMBODIMENT_TOWN_ORION_PROPOSE_ENABLED=false`
 
 ## Tests run
 

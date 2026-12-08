@@ -90,7 +90,10 @@ def test_readout_counts_rows_from_the_window() -> None:
     assert r.rates["n"] == 2 and r.rates["counts"] == {"contrast_not": 1}
     assert r.left_out["other_models"] == 1 and r.choices == {"contrast_not": "stop"}
     sql, (start, end) = conn.calls[0]
-    assert sql == READOUT_SQL and (end - start).days == 28 and end == NOW
+    # Binds are naive UTC (chat_history_log.created_at has no tz); wall time matches NOW.
+    assert sql == READOUT_SQL and (end - start).days == 28
+    assert end == NOW.astimezone(timezone.utc).replace(tzinfo=None)
+    assert start.tzinfo is None and end.tzinfo is None
     assert conn.executed == ["SET LOCAL statement_timeout = 45000"]
 
 

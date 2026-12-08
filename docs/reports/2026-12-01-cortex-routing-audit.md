@@ -1,5 +1,7 @@
 # Cortex routing audit, 2026-12-01
 
+Slice 1 (2026-12-07, Juniper said yes): room-companion `claude_session.py` and the Graphiti trial client are `decided` on issue #4162. Topic-foundry's LLM client and memory-consolidation classify now call cortex (`topic_foundry_extract`, `memory_turn_classify`). Recall, mind, durable-runs, and vision-council stay unreviewed on that issue. The tables below are the 2026-12-01 census; they are not rewritten.
+
 Juniper asked two things: who uses cortex-orch / cortex-exec and who does not, and a check that stops new code from going around cortex without a reason. This file is the audit. The check is `scripts/check_cortex_routing.py` with its registry `config/integration/cortex_routing.yaml`.
 
 ## The short answer

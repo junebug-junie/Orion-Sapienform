@@ -216,7 +216,7 @@ def _session_roundup_step(brief: SessionRoundupBriefV1) -> dict[str, Any]:
 
 def build_session_roundup_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
     """session_roundup.orion_turn: the same one-step graph; the step is Orion's read of the messages coding
-    sessions sent (a round every 15 min). A cut-short attempt is retried WITH its findings, as for consults
+    sessions sent (a round every 5 min). A cut-short attempt is retried WITH its findings, as for consults
     (2026-12-01, Juniper: cut-short work is carried forward, never thrown away), and so is a failed attempt
     whose harness sent back an unfinished draft. The last attempt keeps the honest cut-short text; Hub never
     posts it, and points the threads' next round at this run so that round starts from it. A turn whose Hub

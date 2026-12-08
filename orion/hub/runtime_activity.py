@@ -22,6 +22,11 @@ Sources folded (all pre-existing):
 - orion-gpu-pool state (Hub's live pool feed) -- per-role leases held / slots and
   leases waiting, since the 2026-09-24 gateway cutover (was the gateway's own
   ``/admission`` gauges). A different multiplexer from the governor's.
+  Its granted leases also say which pool role (GPU seat) each turn is really
+  on: a lease's ``turn_correlation_id`` is the turn's correlation_id. A turn
+  asks for a lane (``lane``, from its model label), but the pool may grant
+  another seat (a round-up that asked for agent was granted the lent chat seat,
+  2026-12-08), so the snapshot groups a turn by ``pool_role`` once one is seen.
 
 Runtime truth rule: a turn is "running" only once a step has been observed;
 a run is "active" only while its last transition says running/resumed.
@@ -144,6 +149,18 @@ class TurnRecord:
     compliance_verdict: str | None = None
     fcc_elapsed_sec: float | None = None
     served_model: str | None = None
+    # The pool role (GPU seat) this turn sits on now; None: no live lease for it.
+    # Set from a granted request lease that carries the turn's id. Between model
+    # calls it follows the run's hold lease (pool_hold_id, learned from the request
+    # lease's hold_lease_id). When neither is live the role clears on the next poll,
+    # so a recalled, expired or moved hold does not leave a stale seat on the turn.
+    pool_role: str | None = None
+    pool_hold_id: str | None = None
+
+    @property
+    def group(self) -> str:
+        """The snapshot lane this turn is listed under: the seat it is on, else the lane it asked for."""
+        return self.pool_role or self.lane
 
     @property
     def phase(self) -> str:
@@ -395,6 +412,59 @@ class RuntimeActivity:
             rec.error = (error or "no_result")[:300]
         self._bump()
 
+    # -------------------------------------------------------------- pool roles
+    def pool_leases(self, leases: list[dict[str, Any]] | None) -> int:
+        """Tag each unfinished turn with the pool role (GPU seat) it sits on now.
+
+        1. A granted lease whose turn_correlation_id is the turn's id names the seat directly.
+           A request lease's hold_lease_id names the run's hold (a hold lease names itself).
+           A request beats a hold for the same turn: it is the seat the call runs on now.
+           Live 2026-12-08: a hold carries the durable run's correlation_id and the request the
+           harness turn's, so for a durable run the two do not meet; the rule is for a run that
+           does share one id (Orion, PR #4721 r2 Q2).
+        2. Between model calls no request lease is live: the turn takes the role of its
+           remembered hold, while that hold is still granted or recalling.
+        3. Neither is live (hold recalled, expired, cancelled; or a turn with no hold
+           between calls): the role and the remembered hold clear, and the turn goes back
+           under the lane it asked for.
+
+        ``None`` means the pool could not be read: nothing changes. No bump of its own:
+        the pool poll calls gateway_admission right after, which bumps. Returns how many
+        turns changed role."""
+        if leases is None:
+            return 0
+        live = [x for x in leases if isinstance(x, dict) and x.get("status") in ("granted", "recalling") and x.get("role")]
+        holds = {str(x["lease_id"]): str(x["role"]) for x in live if x.get("kind") == "hold" and x.get("lease_id")}
+        # Two granted leases for one turn (rare): a request beats a hold, then the newest grant
+        # wins; equal or missing granted_at falls back to lease_id, so the pick does not depend
+        # on list order. A lease with no kind is a request (the pool's default).
+        direct: dict[str, tuple[tuple[int, str, str], str, str | None]] = {}
+        for lease in live:
+            cid = str(lease.get("turn_correlation_id") or "")
+            if not cid:
+                continue
+            is_hold = lease.get("kind") == "hold"
+            key = (0 if is_hold else 1, str(lease.get("granted_at") or ""), str(lease.get("lease_id") or ""))
+            if cid not in direct or key > direct[cid][0]:
+                hold = lease.get("lease_id") if is_hold else lease.get("hold_lease_id")
+                direct[cid] = (key, str(lease["role"]), str(hold) if hold else None)
+        changed = 0
+        for cid, rec in self._turns.items():
+            if rec.finished_at is not None:
+                continue
+            if cid in direct:
+                _, role, hold = direct[cid]
+                rec.pool_hold_id = hold or rec.pool_hold_id
+            elif rec.pool_hold_id in holds:
+                role = holds[rec.pool_hold_id]
+            else:
+                role = None
+                rec.pool_hold_id = None   # the hold is gone: a later poll never revives it
+            if rec.pool_role != role:
+                rec.pool_role = role
+                changed += 1
+        return changed
+
     # -------------------------------------------------------------- gateway
     def gateway_admission(self, snapshot: dict[str, Any] | None, *, error: str | None = None) -> None:
         self._gateway_at = self._now()
@@ -468,7 +538,11 @@ class RuntimeActivity:
         end = t.finished_at if t.finished_at is not None else now
         return {
             "correlation_id": t.correlation_id,
+            # lane: what the turn asked for (governor queue). pool_role: the GPU seat it
+            # was granted (null until a lease is seen). group: where the snapshot lists it.
             "lane": t.lane,
+            "pool_role": t.pool_role,
+            "group": t.group,
             "mode": t.mode,
             "model_label": t.model_label,
             "source": t.source,
@@ -495,12 +569,14 @@ class RuntimeActivity:
         runs = sorted(self._runs.values(), key=lambda r: (not r.active, -r.updated_at))
         turns = list(self._turns.values())
         lanes: dict[str, Any] = {}
-        for lane in GOVERNOR_LANES + ("unknown",):
-            mine = [t for t in turns if t.lane == lane]
+        # Governor lanes always present; any other pool role only when a turn is on it.
+        extra = sorted({t.group for t in turns} - set(GOVERNOR_LANES) - {"unknown"})
+        for lane in GOVERNOR_LANES + tuple(extra) + ("unknown",):
+            mine = [t for t in turns if t.group == lane]
             running = [t for t in mine if t.phase == "running"]
             queued = sorted((t for t in mine if t.phase == "queued"), key=lambda t: t.requested_at)
             recent = sorted((t for t in mine if t.phase == "finished"), key=lambda t: -(t.finished_at or 0.0))
-            if lane == "unknown" and not mine:
+            if lane not in GOVERNOR_LANES and not mine:
                 continue
             lanes[lane] = {
                 "running": [self._turn_dict(t, now) for t in running],

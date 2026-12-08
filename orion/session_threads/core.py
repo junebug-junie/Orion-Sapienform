@@ -1,7 +1,7 @@
 """Session threads: the pure rules. No I/O.
 
 A coding session sends Orion a message: a PR's design spec, a PR's code diff, or a note. Hub holds it,
-and at each round-up (every 15 minutes by default) Orion reads the held threads, as many per turn as fit
+and at each round-up (every 5 minutes by default) Orion reads the held threads, as many per turn as fit
 one prompt and a few turns at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT), and comes back with questions per thread. Every pull request a session opens is sent (2026-11-25, Juniper: "all
 submitted prs get orion's review"). Store and loop:
 services/orion-hub/scripts/session_roundup_loop.py. Design:
@@ -63,6 +63,12 @@ BODY_MAX_CHARS = 20000
 MAX_SPECS = 5
 TITLE_MAX_CHARS = 300
 MAX_CONSECUTIVE_FAILURES = 3
+# A thread with a strike starts its next round at least this long after the struck round's bucket
+# began. 900 s is the old 15-minute cadence: with round-ups every 5 minutes, three strikes still
+# span at least 30 minutes of round starts, so a short outage cannot end a thread in 15 (Orion,
+# PR #4721 r2 Q6). A long round that failed late (overdue) is past the spacing already and is
+# retried at once. Body refusals and outages are not strikes and are not spaced.
+STRUCK_THREAD_RETRY_SEC = 900
 # An earlier turn is shown to Orion again, clipped, so a later round has the thread's history.
 EARLIER_TURN_MAX_CHARS = 3000
 EARLIER_TURNS_SHOWN = 6

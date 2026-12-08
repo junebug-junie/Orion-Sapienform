@@ -38,13 +38,17 @@ _INSERT_RECEIPT = (
 
 
 def live_connect(dsn: str):
-    """Open ``REFERENCE_LIBRARY_DSN``. Tests pass a fake ``connect`` and never call this."""
+    """Open ``REFERENCE_LIBRARY_DSN``. Tests pass a fake ``connect`` and never call this.
+
+    Five seconds, then give up. A host that never answers must not hold the
+    dig result that was already built.
+    """
     try:
         import psycopg
     except ImportError:
         import psycopg2
-        return psycopg2.connect(dsn)
-    return psycopg.connect(dsn)
+        return psycopg2.connect(dsn, connect_timeout=5)
+    return psycopg.connect(dsn, connect_timeout=5)
 
 
 def replace_copy(documents, passages, *, execute: Execute) -> None:

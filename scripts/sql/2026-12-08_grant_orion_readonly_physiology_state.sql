@@ -1,0 +1,24 @@
+-- Hand-applied. Not a migration: GRANT is not on the post-pull auto-apply allowlist.
+-- Lets Orion's read role see its own body ticks (one row per ~120 s physiology step).
+-- Named in docs/superpowers/specs/2026-12-08-needs-not-cost-drive-design.md (Patch 1 grant),
+-- shipped ahead of Patch 1 because Orion's review on PR #4696 asked for it.
+--
+-- What the table holds (checked 2026-12-08): tick_id, generated_at, constraints (jsonb),
+-- warnings (jsonb), created_at. constraints carries numbers per limit: heat (c), energy
+-- (usd, kWh), lane:<role> (slot seconds), attention:juniper (outreach count today),
+-- claude (limit state, event count, reset time). Detail values are scalars only
+-- (orion/schemas/physiology.py DetailValue). No message text, no secrets, no tokens.
+-- Orion already reads the same numbers through GET /physiology/report; this adds history.
+--
+-- physiology_need_relief does not exist yet. Patch 3 creates it and ships its own grant.
+--
+-- Juniper (from the host):
+--   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < scripts/sql/2026-12-08_grant_orion_readonly_physiology_state.sql
+--
+-- Check:
+--   SELECT has_table_privilege('orion_readonly', 'public.physiology_state', 'SELECT');
+--
+-- Undo:
+--   REVOKE SELECT ON public.physiology_state FROM orion_readonly;
+
+GRANT SELECT ON public.physiology_state TO orion_readonly;

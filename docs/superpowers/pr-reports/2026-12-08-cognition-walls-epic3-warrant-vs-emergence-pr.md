@@ -162,6 +162,6 @@ orion-thought orion-cortex-exec orion-harness-governor orion-mind orion-hub orio
 
 ## PR link
 
-See the PR this file belongs to.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4680
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

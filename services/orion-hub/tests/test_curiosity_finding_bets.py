@@ -132,3 +132,16 @@ def test_kickoff_shows_settled_bets_and_asks_for_a_new_one():
     for prop in ("t.bet_observable", "t.bet_expected", "t.bet_deadline", "t.bet_stated_p", "t.bet_why", "t.no_bet"):
         assert prop in ask
     assert f'MERGE (t:TurnOutcome {{run_id: "{RUN}"}})' in ask and "VOID" in ask
+
+
+def test_no_pool_is_logged_and_counted_not_silent(caplog):
+    """Orion review pt 8: a bet that cannot be placed for want of a pool leaves a warning and a health count."""
+    import logging
+
+    from scripts.curiosity_investigation import SELF_INQUIRY_TAG, CuriosityInvestigation
+    inv = object.__new__(CuriosityInvestigation)
+    inv._pool_provider = lambda: None
+    with caplog.at_level(logging.WARNING, logger="orion-hub.curiosity_investigation"):
+        inv._schedule_finding_bet("aa1100", SELF_INQUIRY_TAG)
+    assert "finding_bet_skipped_no_pool run_id=aa1100" in caplog.text
+    assert inv.finding_bet_health() == {"scheduled": 0, "skipped_no_pool": 1}

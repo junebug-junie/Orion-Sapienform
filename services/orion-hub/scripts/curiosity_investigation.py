@@ -1666,15 +1666,24 @@ class CuriosityInvestigation:
         task.add_done_callback(self._register_tasks.discard)
         task.add_done_callback(lambda _t: self._register_inflight.discard(run_id))
 
+    def finding_bet_health(self) -> dict[str, int]:
+        """Placement counts since boot, for the hub /health block ``curiosity_finding_bets``."""
+        return dict(self.__dict__.get("_finding_bet_counts") or {"scheduled": 0, "skipped_no_pool": 0})
+
     def _schedule_finding_bet(self, run_id: str, source_tag: str) -> None:
         """Place the bet the run stated on its :TurnOutcome, or record no_bet, in the background (swing A,
         scripts/curiosity_finding_bets.py). Both curiosity lines; never blocks or fails the turn."""
         if not run_id or source_tag not in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
             return
+        counts = self.__dict__.setdefault("_finding_bet_counts", {"scheduled": 0, "skipped_no_pool": 0})
         provider = getattr(self, "_pool_provider", None)
         pool = provider() if callable(provider) else None
         if pool is None:
+            # The run's bet clause stays on its :TurnOutcome but is never placed: say so (Orion review pt 8).
+            counts["skipped_no_pool"] += 1
+            logger.warning("finding_bet_skipped_no_pool run_id=%s source=%s", run_id, source_tag)
             return
+        counts["scheduled"] += 1
         line = LINE_SELF_INQUIRY if source_tag == SELF_INQUIRY_TAG else LINE_INVESTIGATE
         task = asyncio.create_task(place_finding_bet(pool, getattr(self, "_reader", None), run_id, line))
         tasks = self.__dict__.setdefault("_finding_bet_tasks", set())

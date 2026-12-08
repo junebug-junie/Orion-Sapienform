@@ -172,3 +172,12 @@ def test_llm_client_sends_the_run_turn_as_the_gateway_lease_option(monkeypatch):
         llm_client.RUN_LEASE_TURN.reset(token)
     client.request_json(system_prompt="s", user_prompt="u", temperature=0.1)
     assert sent == ["run-corr", None]
+
+
+def test_a_failed_run_still_clears_the_lease_turn(harness):
+    from app.services import llm_client
+
+    harness.state["raise_in"] = "artifacts"
+    _run()
+    assert harness.events[-1].act.outcome.value == 0.0
+    assert llm_client.RUN_LEASE_TURN.get() is None

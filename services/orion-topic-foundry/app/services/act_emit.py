@@ -56,7 +56,8 @@ RUN_BASIS = (
 )
 
 def run_correlation_id(run_id: Any) -> str:
-    """A UUID derived only from the run id (the act's correlation; no lease carries it yet)."""
+    """A UUID derived only from the run id: the act's correlation id, and the lease turn id of every LLM
+    call the run makes (llm_client.RUN_LEASE_TURN, issue #4740)."""
     return str(uuid5(NAMESPACE_URL, f"orion:topic_foundry.run:{run_id}"))
 
 

@@ -893,9 +893,10 @@ def shape_unit_costs(rate: Optional[float], heat_hosts: Sequence[HeatHost], heat
     A run-cost row (energy_run_cost: GPU energy above the card's baseline only) is put on the same
     footing as the per-act rows, whole machine at the wall above rest: ``wh`` and ``usd`` are the GPU
     figure x the node's overhead factor (an ESTIMATE, status ``derived``); the measured GPU figure stays
-    in ``wh_component``. Painting acts (thought.painting) carry no whole-machine cost yet: their act
-    does not share a correlation id with its diffusion lease (PR #2977), so this row is the painting
-    cost until they do."""
+    in ``wh_component``. Painting acts (thought.painting) carried no whole-machine cost before issue #4740:
+    their diffusion lease carried the attempt id, not the act's correlation id. Since that fix the lease
+    carries the act's id, so acts closed after its deploy carry their own cost; this row stays a separate
+    run-level figure (a row of its own, never summed with the acts)."""
     rows: list[dict] = []
     missing: list[dict] = []
     if rate is not None:

@@ -449,7 +449,8 @@ async def _generate_work(attempt_id: str, plan: vc.VisualPlan, observed: dict, h
             # unbounded wait here would wedge the single-flight lock until restart.
             # The act this render belongs to: the one an earlier generate of this attempt opened
             # (its id is stored beside the marker), else this step's own (it opened the act just now).
-            act_corr = marked["stage_json"].get("act_correlation_id") or act_correlation_id
+            # A row marked opened with no stored id (before 2026-10-27) names no act we know: the attempt id.
+            act_corr = marked["stage_json"].get("act_correlation_id") or (act_correlation_id if opened else None)
             stored = await asyncio.wait_for(_generate_and_store(plan.prompt, attempt_id, hold, bus,
                                                                 lease_turn_id=act_corr),
                                             timeout=_in_flight_window_sec())

@@ -17,7 +17,7 @@ GATE (--require A,B): every required family has acts and joined > 0 and wh > 0. 
 Run after the deploy of the fix, with --since at the deploy time:
 
     python3 services/orion-sql-writer/evals/act_lease_join_by_family.py --since '2026-12-09 00:00+00' \
-        --require topic_foundry.run,hub.retro_leisure,thought.dream_hop
+        --require topic_foundry.run,hub.retro_leisure,thought.dream_hop,thought.painting
 """
 from __future__ import annotations
 

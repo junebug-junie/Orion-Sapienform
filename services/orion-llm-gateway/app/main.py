@@ -393,8 +393,13 @@ async def _dispatch_chat(body: ChatBody, *, correlation_id: str, holder: str = "
         logger.warning("resource_lease_rejected correlation_id=%s reason=%s", correlation_id, exc)
         return {"text": "", "content": "", "route": plan.route,
                 "raw": {"error": "resource_lease_rejected", "details": {"reason": str(exc)}}}
-    # The lease names the caller's act when it says so (issue #4740); logs keep the envelope id.
+    # The lease names the caller's act when it says so (issue #4740). The value is trusted as sent (any
+    # bus caller could name any act), so every override is logged with both ids: the lease's own log
+    # lines (pool_placement) then print the act id, and this line joins them back to the envelope.
     lease_turn_id = pool_placement.caller_lease_turn_id(body.options) or correlation_id
+    if lease_turn_id != correlation_id:
+        logger.info("gateway_lease_turn_override env_corr=%s lease_turn=%s holder=%s route=%s",
+                    correlation_id, lease_turn_id, holder, plan.route)
     return await _dispatch_on_pool(plan, correlation_id=correlation_id, holder=holder, hold=hold, timing=timing,
                                    lease_turn_id=lease_turn_id)
 

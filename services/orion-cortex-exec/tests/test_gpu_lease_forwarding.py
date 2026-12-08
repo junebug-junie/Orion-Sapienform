@@ -50,3 +50,11 @@ def test_a_legacy_resource_lease_is_not_forwarded_and_does_not_pick_the_route():
     req = _run_finalize_step({"resource_lease": token, "options": {"resource_lease": token, "gpu_lease": ref}})
     assert req.route == "agent"
     assert req.options["gpu_lease"] == ref and "resource_lease" not in req.options
+
+
+def test_a_callers_lease_turn_id_reaches_the_gateway_options():
+    """Issue #4740: topic foundry names its run's act for the GPU lease in CortexClientRequest.options;
+    the gateway stamps it on the lease. It must survive this seam unchanged."""
+    req = _run_finalize_step({"options": {"gateway_lease_turn_id": "run-act-1"}})
+    assert req.options["gateway_lease_turn_id"] == "run-act-1"
+    assert "gateway_lease_turn_id" not in _run_finalize_step({}).options

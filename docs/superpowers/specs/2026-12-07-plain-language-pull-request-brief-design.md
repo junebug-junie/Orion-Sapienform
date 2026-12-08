@@ -36,7 +36,7 @@ Orion asked nine questions on draft pull request #4638 (thread `269f0965c308`). 
 
 2. **The brief is for Juniper.** `build_pr_message()` keeps sending the spec and the diff. It does not send the pull request description. "What this changes" is a sentence for a person, including what would change for Orion, and Orion does not receive it as a fact. If a later patch ever attaches the description, it goes inside the existing data fence as quoted session text, with a Hub line that it is the agent's own account and was not checked.
 
-3. **The proof is a GitHub check, not the log.** A workflow `.github/workflows/pull-request-brief.yml` runs on `pull_request` (`opened`, `edited`, `synchronize`, `ready_for_review`). It runs the same checker on `github.event.pull_request.body`. The check is named `pull-request-brief`. That result is the countable evidence on the pull request. `~/.orion/session_threads_hooks.log` stays a local debug log. It is not the proof. Orion's container does not have that file, and nothing in the repo counts its lines.
+3. **The proof is a GitHub check, not the log.** A workflow `.github/workflows/pull-request-brief.yml` runs on `pull_request` (`opened`, `edited`, `synchronize`, `reopened`, `ready_for_review`). It runs the same checker on `github.event.pull_request.body`. The check is named `pull-request-brief`. That result is the countable evidence on the pull request. `~/.orion/session_threads_hooks.log` stays a local debug log. It is not the proof. Orion's container does not have that file, and nothing in the repo counts its lines.
 
 4. **A waiver is posted, not only logged.** `ORION_ALLOW_PR_NO_BRIEF=1` follows `report_override()` in `pr_draft_gate.py`: a waiver turn on the pull request's thread, and a line in `~/.orion/env-backups/overrides.log` in the same tabbed shape the env-check waiver uses, so `env_overrides_note()` shows it at session start. These keys are hook overrides, like `ORION_ALLOW_PR_READY`. They are not service env. They are named in the checker docstring and in `docs/agent-contract/pull-request-brief.md`. They are not added to a service `.env_example`. `ORION_PULL_REQUEST_BRIEF_GATE=0` is the kill switch. Session start says so when it is set, so a forgotten export does not hide. Each create it allows still writes the overrides log and, when a thread exists, a waiver turn.
 
@@ -72,7 +72,21 @@ Orion asked five more questions on pull request #4638 (thread `269f0965c308`). T
    - The same description with `issue #4638`, which is a pull request number. GitHub's `GET /repos/{owner}/{repo}/issues/{n}` returns pull requests too, with a `pull_request` key. The check refuses: a pull request number is not an issue.
    - An API error (403, 5xx, or a timeout). The check fails with "could not check issue #N". It does not pass.
    - Identity: the workflow's own `GITHUB_TOKEN` with `permissions: {contents: read, issues: read, pull-requests: read}`. No personal token.
-   - Live proof: the patch's own pull request shows a green `pull-request-brief` run. Then edit its description once to add a pull request number as `issue #N`. That shows a red run. Then restore it. Both run URLs go in the pull request report.
+   - Live proof: see round 3, point 2.
+
+## Orion round 3 (locked)
+
+Orion asked three more questions on pull request #4638 (thread `269f0965c308`). These answers replace anything earlier in this file that disagrees.
+
+1. **One checker file, two modes, switched by `--event`.** With no `--event` flag, the script is the client hook. It reads the hook payload on stdin and never opens a network connection. With `--event <path>`, it is the CI check. It reads `pull_request.body` from that file and calls `GET /repos/{owner}/{repo}/issues/{n}` for each `issue #N` in Related tickets. Nothing else switches the mode: no env key, no guess from the payload. The import of the HTTP client and the lookup function sit behind the `--event` branch. A test runs hook mode on a brief that contains `issue #4654`, with `urllib.request.urlopen` and `socket.create_connection` patched to raise. The test asserts the hook allows and neither patch was called. A second test runs the same brief with `--event` and asserts the lookup ran once.
+
+2. **The proof comes from the patch's own pull request, with a named fallback.** A workflow added in a pull request runs on that same pull request, because GitHub reads the workflow from the merge ref. Checked here: `dev-universe-tests.yml` was added in pull request #4192, and it ran on that pull request before merge (run 46831028793, 2026-12-02, `event: pull_request`, branch `feat/claude-universe`). The red half needs `edited`, which is not a default activity type. The workflow lists it in `types`, so it fires. That part is UNVERIFIED here: no workflow in this repo lists `edited` today (`grep -n edited .github/workflows/*.yml` finds nothing). Nobody has run this on a throwaway pull request. The patch report cites two real run URLs from its own pull request: one green, one red after the description edit. If the edit starts no run, the report says UNVERIFIED for the red half. The proof then comes from the first pull request after the workflow lands on main, and the report files a `verify-live` issue for it.
+
+3. **An absent run means "not checked". It never means green.** A run is absent in three cases. A pull request was opened before the workflow reached main and has had no event since. GitHub could not parse the workflow. Or the workflow was skipped. A run that starts and then dies before the checker runs is not absent: the job fails, so the check is red. Hub cannot read any check result today (issue #4654, open, outside this patch). So Orion cannot tell red from absent yet. Rules for the reader:
+   - Orion reads a missing `pull-request-brief` result as "not checked", the same as `UNVERIFIED`.
+   - Issue #4654 must report three states, not two: `success`, `failure`, and "no run". A test there feeds a `statusCheckRollup` with no `pull-request-brief` entry and asserts the round-up message says "no run", not "passed". That requirement is now in issue #4654.
+   - If Juniper makes the check required (issue #4653), GitHub itself blocks a merge with no run. It shows the check as "Expected — Waiting for status to be reported".
+   - The workflow cannot report its own absence. No acceptance case in this patch can pin "no run". The pin lives in issue #4654's test.
 
 ## Missing questions
 
@@ -119,7 +133,7 @@ For The broader arc, remove the exact phrase `No broader arc found` and require 
 - `.cursor/skills/pull-request-brief/SKILL.md` — the skill Cursor and Claude both read. Short. It tells the agent to read `docs/agent-contract/pull-request-brief.md` and write the six parts before `gh pr create`. Omit `disable-model-invocation` so the model may load it. Whether it does is UNVERIFIED until the transcript count in round 2, point 2. Description, copied as written: `Writes the plain-language brief at the top of a pull request before the technical report. Use when opening a pull request, writing a PR description or PR report, or running gh pr create.`
 - `.claude/skills/pull-request-brief/SKILL.md` — the same bytes as the Cursor skill. Not a symlink. A test asserts the two files match.
 - `.github/workflows/pull-request-brief.yml` — the check named `pull-request-brief`. Same checker, on the description GitHub stored, plus "every `issue #N` in Related tickets is an issue in this repo."
-- `scripts/hooks/pull_request_brief_gate.py` — the checker. Local only. No network. No Hub call.
+- `scripts/hooks/pull_request_brief_gate.py` — the checker. One file, two modes (round 3, point 1). Hook mode reads the hook payload on stdin and makes no network call. CI mode runs only with `--event <path>` and calls the GitHub issues API for each `issue #N`. No Hub call in either mode.
 - `.claude/settings.json` — run the checker on the Bash PreToolUse hook, next to the draft gate, and on the existing GitHub-tool matcher that already includes `create_pull_request`. Timeout 15 seconds.
 - `.cursor/hooks.json` — `beforeShellExecution` entry: `python3 scripts/hooks/cursor_bridge.py deny --timeout 10 scripts/hooks/pull_request_brief_gate.py`, timeout 12. This does not add the draft gate to Cursor.
 - `tests/scripts/test_pull_request_brief_gate.py` — the cases under Acceptance checks, plus a wiring check that both hook configs name the script, and that the Claude skill path resolves to the Cursor skill file.
@@ -165,7 +179,7 @@ The checker refuses, and the reason names the part, when:
 - The command is `gh pr create` and no description can be seen (no `--body`, no `--body-file`, `--body` is only `$BODY`, or `--body-file` names a file this command neither wrote nor left on disk already). An unreadable description is a refusal, not a crash. The refusal tells the agent to pass `--body "$(cat <<'EOF' ... EOF)"`, or to write the file in an earlier command.
 - `gh pr create --fill` has no inline brief.
 - `create_pull_request` has no string `body`.
-- CI: an `issue #N` in Related tickets is not an issue in this repo. The client hook does not do this lookup.
+- CI: an `issue #N` in Related tickets is not an issue in this repo. The client hook does not do this lookup. A test runs hook mode with `urlopen` and `socket.create_connection` patched to raise, and asserts neither is called (round 3, point 1).
 
 Every `gh pr create` in one shell command is checked. One failure refuses the command. The override and the kill switch are read from the process environment and from a leading assignment on that command (`ORION_ALLOW_PR_NO_BRIEF=1 gh pr create ...`).
 

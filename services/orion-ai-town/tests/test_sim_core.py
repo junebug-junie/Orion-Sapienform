@@ -2,7 +2,7 @@
 
 Runs the shipped overlay/convex/sim/core.ts + seed.ts under Node >= 22.6 with
 type stripping (no Convex, no LLM): acceptance A1 (a seeded 24 game-hour run
-moves stock, needs and trust; replay is exact) and the Juniper half of A7.
+moves stock, needs and trust; replay is exact) and A7 core sources (caps in embodiment).
 Skips without a new enough node unless AITOWN_REQUIRE_TOOLS=1 (CI:
 aitown-patch-chain.yml). The other tests are plain Python.
 """
@@ -159,11 +159,12 @@ def test_growth_stays_bounded(report):
     assert g["state_bytes"] < 50_000
 
 
-def test_only_juniper_can_be_injected(report):
+def test_inject_allows_orion_and_mirror_refuses_sim(report):
     i = report["inject"]
     assert i["juniper"] is None
+    assert i["orion"] is None
+    assert i["mirror"] is None
     assert "source sim cannot be injected" in i["sim"]
-    assert "source orion cannot be injected" in i["orion"]
 
 
 def test_schedules_are_hours_0_to_23_and_every_wage_pays(report):
@@ -179,11 +180,12 @@ def test_free_text_event_is_a_rumor_and_moves_no_numbers(report):
     assert f["rumors_kept"] == 20 and f["oldest_kept"] == 6
 
 
-def test_a7_juniper_source_accepted_others_refused(report):
+def test_a7_sources_accept_orion_and_mirror(report):
     s = report["sources"]
     assert (s["juniper_status"], s["juniper_source"], s["juniper_fact"]) == ("applied", "juniper", True)
-    for name in ("orion", "mirror", "missing"):
-        assert s[name].startswith("SimError: unknown source"), name
+    assert (s["orion_status"], s["orion_source"]) == ("applied", "orion")
+    assert (s["mirror_status"], s["mirror_source"]) == ("applied", "mirror")
+    assert s["missing"].startswith("SimError: unknown source")
 
 
 def test_quest_succeeds_and_fails(report):

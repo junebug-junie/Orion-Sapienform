@@ -12,7 +12,7 @@
 export type Value = number | string | boolean;
 export type NeedName = 'money' | 'rest' | 'social' | 'purpose';
 export type Needs = { money: number; rest: number; social: number; purpose: number };
-export type Source = 'sim' | 'juniper';
+export type Source = 'sim' | 'juniper' | 'orion' | 'mirror';
 export type EffectOp = 'stock_delta' | 'need_delta' | 'fact_set' | 'trust_delta' | 'place_flag' | 'belief_set';
 // `source` is only set for belief_set (who taught the belief). Other ops stay
 // exactly {op, target, value} so simEvents rows stay schema-strict.
@@ -119,9 +119,10 @@ export type AppliedEvent = {
   reason: string | null;
 };
 
-export const SOURCES: readonly string[] = ['sim', 'juniper'];
+export const SOURCES: readonly string[] = ['sim', 'juniper', 'orion', 'mirror'];
 // Sources allowed through sim/events:inject. Only the tick makes `sim` events.
-export const INJECT_SOURCES: readonly string[] = ['juniper'];
+// Caps for orion/mirror are enforced by embodiment before inject (design §2).
+export const INJECT_SOURCES: readonly string[] = ['juniper', 'orion', 'mirror'];
 export const EFFECT_OPS: readonly string[] = ['stock_delta', 'need_delta', 'fact_set', 'trust_delta', 'place_flag', 'belief_set'];
 export const PURPOSES: readonly Purpose[] = ['breeze', 'ask_favor', 'trade_news', 'persuade', 'deceive', 'quest_step'];
 export const STEP_MINUTES = 5;
@@ -723,7 +724,9 @@ function questNumber(id: string): number {
 // (failed). A quest whose resolution throws is abandoned with the reason and
 // logged as a rejected event; the tick carries on (one bad quest must never
 // wedge the cron).
-function resolveQuests(s0: State, out: AppliedEvent[]): State {
+export type QuestResolution = { id: string; outcome: 'succeeded' | 'failed' | 'abandoned' };
+
+function resolveQuests(s0: State, out: AppliedEvent[], resolutions: QuestResolution[]): State {
   let s = s0;
   for (const qid of keys(s.quests)) {
     const q = s.quests[qid];
@@ -742,6 +745,7 @@ function resolveQuests(s0: State, out: AppliedEvent[]): State {
       }, true);
       s = r.state;
       out.push(r.event);
+      resolutions.push({ id: qid, outcome });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       s = clone(s);
@@ -755,6 +759,7 @@ function resolveQuests(s0: State, out: AppliedEvent[]): State {
         id: '', minute: s.minute, source: 'sim', kind: 'quest_resolved', title: `Quest abandoned: ${title}`.slice(0, 200),
         place: null, effects: [], seed: s.rng, status: 'rejected', reason: reason.slice(0, 200),
       });
+      resolutions.push({ id: qid, outcome: 'abandoned' });
     }
   }
   pruneQuests(s);
@@ -775,11 +780,16 @@ function pruneQuests(s: State) {
 // MAX_TICK_MINUTES). tick(s, 60) gives the same world and events as twelve
 // tick(s, 5) calls, except `version`, which counts calls (+1 per tick call,
 // +1 per applied event).
-export function tick(state: State, minutes: number): { state: State; events: AppliedEvent[] } {
+export function tick(state: State, minutes: number): {
+  state: State;
+  events: AppliedEvent[];
+  questResolutions: QuestResolution[];
+} {
   check(Number.isInteger(minutes) && minutes > 0 && minutes % STEP_MINUTES === 0 && minutes <= MAX_TICK_MINUTES,
     `minutes must be a positive multiple of ${STEP_MINUTES}, at most ${MAX_TICK_MINUTES}`);
   let s = clone(state);
   const events: AppliedEvent[] = [];
+  const questResolutions: QuestResolution[] = [];
   for (let step = 0; step < minutes / STEP_MINUTES; step++) {
     s.minute += STEP_MINUTES;
     drift(s);
@@ -797,11 +807,11 @@ export function tick(state: State, minutes: number): { state: State; events: App
       s = r.state;
       events.push(r.event);
     }
-    s = resolveQuests(s, events);
+    s = resolveQuests(s, events, questResolutions);
     syncMoney(s);
   }
   s.version += 1;
-  return { state: s, events };
+  return { state: s, events, questResolutions };
 }
 
 // ---- scenes (living-world design §4) ----
@@ -1066,4 +1076,37 @@ export function breezeFallback(participants: string[], s: State): Scene {
     results: [],
     why: 'breeze fallback after scene checks failed',
   };
+}
+
+// ---- prediction scoring (living-world design §6; PR 4) ----
+
+/** Multi-label binary Brier: results are not mutually exclusive (0–2 may occur). */
+export function brierScore(
+  probabilities: Record<string, number>,
+  chosen: string[],
+  ids: string[],
+): number {
+  const keys = [...ids, 'none'];
+  check(
+    Object.keys(probabilities).length === keys.length && keys.every((k) => has(probabilities, k)),
+    'forecast keys mismatch',
+  );
+  let sum = 0;
+  for (const k of keys) {
+    const p = probabilities[k];
+    check(isNum(p) && p >= 0 && p <= 1, 'invalid probability');
+    const y = k === 'none' ? Number(chosen.length === 0) : Number(chosen.includes(k));
+    sum += (p - y) ** 2;
+  }
+  return sum / keys.length;
+}
+
+export function frequencyBaseline(samples: string[][], ids: string[]): Record<string, number> {
+  check(samples.length > 0, 'no baseline samples');
+  const out: Record<string, number> = {};
+  for (const id of [...ids, 'none']) {
+    out[id] = samples.filter((s) => (id === 'none' ? s.length === 0 : s.includes(id))).length
+      / samples.length;
+  }
+  return out;
 }

@@ -35,9 +35,21 @@ export async function saveState(ctx: MutationCtx, docId: Id<'simState'>, state: 
   await ctx.db.patch(docId, { version: state.version, minute: state.minute, state });
 }
 
-export async function logEvent(ctx: MutationCtx, worldId: Id<'worlds'>, e: AppliedEvent) {
+export async function logEvent(
+  ctx: MutationCtx,
+  worldId: Id<'worlds'>,
+  e: AppliedEvent,
+  provenance?: {
+    snapshotId?: string | null;
+    sourceRefId?: string | null;
+    sourceRefKind?: string | null;
+  },
+) {
   await ctx.db.insert('simEvents', {
     worldId, eventId: e.id, kind: e.kind, source: e.source, title: e.title, place: e.place,
     effects: e.effects, seed: e.seed, status: e.status, reason: e.reason, minute: e.minute,
+    snapshotId: provenance?.snapshotId ?? null,
+    sourceRefId: provenance?.sourceRefId ?? null,
+    sourceRefKind: provenance?.sourceRefKind ?? null,
   });
 }

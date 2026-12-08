@@ -36,6 +36,7 @@ class TestMetacogRouteProfile(unittest.TestCase):
         self.assertEqual(result.status, "success")
         req = llm_chat.await_args.kwargs["req"]
         self.assertEqual(req.route, "metacog")
+        self.assertEqual(req.options["verb"], "internal_metacog_probe")
         self.assertIsNone(req.profile)
 
     def test_metacog_background_also_leaves_profile_to_gateway(self) -> None:
@@ -60,6 +61,7 @@ class TestMetacogRouteProfile(unittest.TestCase):
         self.assertEqual(result.status, "success")
         req = llm_chat.await_args.kwargs["req"]
         self.assertEqual(req.route, "metacog_background")
+        self.assertEqual(req.options["verb"], "internal_metacog_probe")
         self.assertIsNone(req.profile)
 
     def test_metacog_route_keeps_explicit_profile_name(self) -> None:
@@ -91,6 +93,7 @@ class TestMetacogRouteProfile(unittest.TestCase):
         self.assertEqual(result.status, "success")
         req = llm_chat.await_args.kwargs["req"]
         self.assertEqual(req.route, "metacog")
+        self.assertEqual(req.options["verb"], "internal_metacog_probe")
         self.assertEqual(req.profile, "explicit-profile")
 
 

@@ -42,9 +42,14 @@ export const simTables = {
     status: v.string(),
     reason: v.union(v.string(), v.null()),
     minute: v.number(),
+    // Mirror provenance (A9). Null for non-mirror rows.
+    snapshotId: v.optional(v.union(v.string(), v.null())),
+    sourceRefId: v.optional(v.union(v.string(), v.null())),
+    sourceRefKind: v.optional(v.union(v.string(), v.null())),
   })
     .index('worldMinute', ['worldId', 'minute'])
-    .index('worldSource', ['worldId', 'source', 'minute']),
+    .index('worldSource', ['worldId', 'source', 'minute'])
+    .index('snapshot', ['worldId', 'snapshotId']),
   // One row per conversation. NPC↔NPC scenes are generated whole; live chats
   // (Orion/Juniper) pick results after the transcript ends.
   simScenes: defineTable({
@@ -62,7 +67,7 @@ export const simTables = {
     error: v.union(v.string(), v.null()),
   })
     .index('conversation', ['worldId', 'conversationId'])
-    .index('status', ['worldId', 'status']),,
+    .index('status', ['worldId', 'status']),
   simPredictions: defineTable({
     worldId: v.id('worlds'),
     targetId: v.string(),
@@ -82,4 +87,20 @@ export const simTables = {
   })
     .index('pending', ['worldId', 'acknowledged'])
     .index('eventId', ['worldId', 'eventId']),
+  // Weather/digest provenance for mirror events (design §5). Never private context.
+  simMirrorSnapshots: defineTable({
+    worldId: v.id('worlds'),
+    snapshotId: v.string(),
+    kind: v.union(v.literal('weather'), v.literal('digest')),
+    providerUrl: v.union(v.string(), v.null()),
+    region: v.union(v.string(), v.null()),
+    observedAt: v.union(v.string(), v.null()),
+    acquiredAt: v.string(),
+    fields: v.any(),
+    sourceRefId: v.string(),
+    // Set when inject accepts a mirror event for this snapshot (retry seam).
+    acceptedEventId: v.optional(v.union(v.string(), v.null())),
+  })
+    .index('snapshot', ['worldId', 'snapshotId'])
+    .index('sourceRef', ['worldId', 'kind', 'sourceRefId']),
 };

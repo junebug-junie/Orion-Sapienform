@@ -120,7 +120,9 @@ Gates:
 - `python orion/body_atlas/evals/run_field_note_truth_eval.py`: Orion's PR field notes (spec
   `2026-11-04-pr-field-notes-design.md`, acceptance check 7). Built-in cases: a clean note passes, and a
   note with a ref outside its PR, an organ outside its body map, or a changed spec it never read each
-  fails exactly that check. `--live` re-checks every live note in the ledger against the PR on GitHub
+  fails exactly that check. The same run checks that a planted review brief is visible in the field-note
+  "earlier review" section (its own impact, flags, live checks, and brief id), and that a second line
+  for the same turn or a brief for another PR is not. `--live` re-checks every live note in the ledger against the PR on GitHub
   (read-only, through `gh`): refs per label, organs, read, plus two printed rates (figures in `pr_text`
   sentences found in the PR's own text, and flags equal to today's flag rule).
 

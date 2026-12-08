@@ -322,7 +322,9 @@ class VisionEventBundleItem(BaseModel):
     event_id: str
     event_type: str
     narrative: str
-    entities: List[str]
+    # Usually a list of object names. ``named_scene`` rows (issue #4537) store a
+    # structured dict here (arrival_event_id, face fields, grounded, …).
+    entities: Union[List[str], Dict[str, Any]] = Field(default_factory=list)
     tags: List[str]
     # None = no measurement stands behind this row. The council sets it from
     # the detector's score for the labels the row names, and leaves it None
@@ -686,3 +688,65 @@ class StreetEventV1(BaseModel):
     arrival_log_score: Optional[float] = None
     evidence_refs: List[str] = Field(default_factory=list)
     correlation_id: str
+
+
+class RoomArrivalEventV1(BaseModel):
+    """Someone walked into the room and stayed (debounced onset).
+
+    Spec: docs/superpowers/specs/2026-11-03-room-arrival-attention-event-design.md
+    Channel: ``orion:vision:room:events``. Producer: orion-vision-window.
+    Consumer: orion-substrate-runtime (node:substrate.room_arrival).
+
+    ``extra="forbid"``: consumer-first.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["vision.room.arrival.v1"] = "vision.room.arrival.v1"
+    event_id: str
+    stream_id: str
+    appeared_at: datetime
+    confirmed_at: datetime
+    absent_before_sec: float = Field(ge=0.0)
+    transition_id: Optional[str] = None
+    # Only when the people record has a probable face match at confirm time.
+    identity_label: Optional[str] = None
+    # Street event that passed in the 10 minutes before this arrival (decision 3).
+    preceded_by_street_event_id: Optional[str] = None
+    correlation_id: str
+    evidence_refs: List[str] = Field(default_factory=list)
+
+
+class RoomArrivalLookRequestV1(BaseModel):
+    """Ask orion-vision-council to run one priced look for a room-arrival win.
+
+    Channel: ``orion:vision:room:look:request``. Producer: orion-substrate-runtime.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["vision.room.look.request.v1"] = "vision.room.look.request.v1"
+    arrival_event_id: str
+    stream_id: str = "cam0"
+    correlation_id: str
+    requested_at: datetime
+    # Optional body-economy decline without running (priced_out stub for patch 3).
+    decline_reason: Optional[str] = None
+
+
+class NamedSceneEntitiesV1(BaseModel):
+    """Structured ``vision_events.entities`` payload for ``event_type=named_scene``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    arrival_event_id: str
+    act_id: str
+    still_id: str
+    face_label: Optional[str] = None
+    face_strength: Optional[str] = None
+    face_score: Optional[float] = None
+    model: Optional[str] = None
+    lane: Optional[str] = None
+    grounded: bool
+    grounding_reason: str
+    observed_at: datetime

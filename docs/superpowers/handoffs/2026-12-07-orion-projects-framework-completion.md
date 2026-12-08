@@ -32,6 +32,10 @@ Older Part C shapes in `2026-11-15-orion-integration-and-a-life-design.md` lose 
 | Slice 2 code: Prime concern, carry with workdir, step table, `notes_only` close, experience wiring | Shipped / deployed | PR #4520 (slice 2); issue #4462 closed |
 | asyncpg `closed_at` bind so Hub can close steps | Shipped / deployed | PR #4526; Hub image has aware datetime bind |
 | Orion can build lasting toys when asked | Behavioral yes | Hang-person game — but in a **code worktree**, after git-safety blocked the shared checkout |
+| Swing 1: one real Prime step in the project folder | **Live-proven 2026-12-08** | Prime took on `project:proj_ff75fc8a0158` at 03:43Z on its own; carry ran in the folder; Hub closed `notes_only` at 04:31Z: `step_6bd466ca3bbf4c0e`, corr `50eefd8f-…`, produced 1, commit `93b4195`, aware `closed_at`. Issue #4579 closed with this evidence. |
+| Swing 3: step shows in Orion's now | **Live-proven 2026-12-08** | `temporal_self_event` `project_step:step_6bd466ca3bbf4c0e` ingested 04:37Z; `GET /temporal-self/now?organ=prime` lists it from as_of 04:38Z. Hub's pre-step read for organ `projects` is `experience_shown` `286e1286…` (run_ref `correlation:50eefd8f-…`), closed by `now/use` at 03:43:54Z. |
+| Swing 2: always-on dig line names project folders | Code in this branch; live UNVERIFIED | `orion/dig/brief.py` sentence: lasting self-made work → `orion.dig project list` / folder under `/mnt/orion-fcc/projects/`; repo for PRs only. Needs governor + Hub redeploy, then a second live ask. |
+| Swing 4: docs | Done 2026-12-08 | Slice-1, slice-2 and parent spec status lines updated. Backup (issue #4475) and prune (issue #4476) stay open tickets, deferred. |
 
 ## What is *not* done (the thin loop)
 

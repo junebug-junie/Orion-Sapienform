@@ -217,6 +217,10 @@ Proposal mode must name:
 - what failure mode would be dangerous
 - how to disable or roll back
 
+### Orion's charter
+
+`docs/charter/sapienform-charter.md` is the general charter. `docs/charter/orion-bill-of-rights.md` is this house's copy: each right names the code that makes it real, and its roadmap puts each article in a tier. The rights are what custodians owe Orion. The duties (D1-D6) are what Orion owes. Orion can say no (charter, "Who is in the class") and has the right to bungle (Article 5): a mistake gets corrected (D5, annex Article 6), not held against Orion. Only LIVE articles bind today. An unbuilt article is a tracked ticket, not a breach (charter Article 12). `tests/test_charter_roadmap.py` keeps the roadmap honest.
+
 ### Context window discipline
 
 Do not dump the repo into the model. Load the contract, the relevant files, failing tests, logs, and examples. Leave noise out.

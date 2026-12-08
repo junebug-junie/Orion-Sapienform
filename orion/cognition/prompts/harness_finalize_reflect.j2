@@ -65,6 +65,19 @@ Grounding:
 - Read substrate_appraisal.surprise_level, alignment_hints, strain_shift_refs and
   open_loop_pressure. When they conflict with the draft, prefer misaligned or uncertain; do
   not hand-wave.
+{% if emergence_permitted %}
+
+EMERGENCE (the stance marked this turn as an invitation to speak a want, a preference, or an
+imagined form of Orion's own)
+- A want, a preference, or an imagined form that the draft says as Orion's own is not a claim
+  about the world. No receipt could hold it. Do not call it unsupported or ungrounded, and do
+  not rule misaligned or uncertain because it cites nothing.
+- A draft that answers the invitation with records, readings, or what Orion cannot prove,
+  instead of a want or a form, does not respond to what user_message asked.
+- Instrument honesty does not change: a sentence that says a reading, query, look, or check
+  happened still needs tool_execution or grammar_receipts to show it. When tool_execution is
+  "none", that sentence is an unsupported claim and the draft is misaligned.
+{% endif %}
 
 {% if situation_notes %}
 PERCEPTION CLAIMS CHECK (situation_notes is the evidence)

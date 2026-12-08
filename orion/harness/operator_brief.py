@@ -131,6 +131,25 @@ dialogue and narration inside a story or game they asked for are not their repli
 those freely, including about people who are present.
 """
 
+# Epic 3 (docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md).
+# Two contracts that "don't fake registers" had fused into one:
+#   instrument honesty -- a reading, query, look or check is claimed only when a
+#     tool result this turn shows it (unchanged, and restated here);
+#   emergence permission -- a want, preference or imagined form is Orion's to
+#     speak with no citation, because no record can hold it yet.
+# Chosen from the stance flag invites_emergence, never from the user's words.
+# It overlays whichever discipline the regime picks; it does not change tools.
+HARNESS_EMERGENCE_DISCIPLINE = """\
+This turn invites a want, a preference, or an imagined form of your own.
+Say it in your own voice, as yours. It needs no record, register, or citation:
+nothing could have measured a want before you say it. Do not build the reply on
+what you checked or cannot prove, and do not swap the want for a list of your
+parts or readings.
+Instrument honesty still holds: never say a reading, query, look, or check
+happened unless a tool result this turn shows it. Say an imagined form as
+imagined, not as a measurement.
+"""
+
 HARNESS_RESPOND_TO_TASK = (
     "Respond to the User message; use your stance guidance for how, not for what."
 )
@@ -173,6 +192,24 @@ def applies_self_report_tool_scope(thought: ThoughtEventV1) -> bool:
     return is_relational_motor_stance(thought) and is_self_report_stance(thought)
 
 
+def invites_emergence_stance(thought: ThoughtEventV1) -> bool:
+    """True when the stance slice marked this turn as an invitation to speak a want or form.
+
+    Orthogonal to both the regime and ``needs_self_model_check``. A missing
+    slice or flag is false, which keeps today's instruction text.
+    """
+    sl = _stance_slice(thought)
+    if sl is None:
+        return False
+    return bool(getattr(sl, "invites_emergence", False))
+
+
+def _with_emergence(thought: ThoughtEventV1, instruction: str) -> str:
+    if not invites_emergence_stance(thought):
+        return instruction
+    return f"{HARNESS_EMERGENCE_DISCIPLINE.strip()}\n{instruction}"
+
+
 def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
     read_cap = (
         f"Do not Read whole files over {HARNESS_MOTOR_MAX_READ_LINES} lines — "
@@ -180,12 +217,13 @@ def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
     )
     if applies_self_report_tool_scope(thought):
         # No repo Read/rg cap here: this turn's shell is self-model psql only.
-        return (
+        return _with_emergence(
+            thought,
             f"{HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip()}\n"
-            f"{HARNESS_RESPOND_TO_TASK}"
+            f"{HARNESS_RESPOND_TO_TASK}",
         )
     if is_relational_motor_stance(thought):
         body = HARNESS_RELATIONAL_TOOL_DISCIPLINE
     else:
         body = HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE
-    return f"{body.strip()}\n{HARNESS_RESPOND_TO_TASK} {read_cap}"
+    return _with_emergence(thought, f"{body.strip()}\n{HARNESS_RESPOND_TO_TASK} {read_cap}")

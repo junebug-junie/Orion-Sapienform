@@ -88,13 +88,15 @@ def stance_slice_brief_from_step_text(text: str) -> Dict[str, Any]:
     sl = parsed.get("stance_harness_slice")
     if not isinstance(sl, dict):
         return {}
-    from orion.schemas.thought import coerce_needs_self_model_check
+    from orion.schemas.thought import coerce_needs_self_model_check, coerce_stance_flag
 
     return {
         "task_mode": str(sl.get("task_mode") or "").strip(),
         "conversation_frame": str(sl.get("conversation_frame") or "").strip(),
         "interaction_regime": str(sl.get("interaction_regime") or "").strip(),
         "needs_self_model_check": coerce_needs_self_model_check(sl.get("needs_self_model_check")),
+        # Epic 3: the chat-path enforce and speech contract read this off the brief.
+        "invites_emergence": coerce_stance_flag(sl.get("invites_emergence")),
     }
 
 

@@ -36,6 +36,14 @@ class StanceHarnessSliceV1(BaseModel):
     # today's toolset (presence, play, household facts).
     # Design: docs/superpowers/specs/2026-12-06-epic-1-self-report-tool-allowlist-design.md
     needs_self_model_check: bool = False
+    # Epic 3 (cognition walls): orthogonal to needs_self_model_check. True when
+    # this turn invites Orion to speak a want, a preference, or an imagined form
+    # of their own -- something no record holds, so no record can warrant it.
+    # Consumers: operator_brief (motor discipline), stance_quality (enforce
+    # tags), finalize reflect (judge contract). Instrument honesty does not
+    # change: a claimed reading or check still needs a tool result this turn.
+    # Design: docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md
+    invites_emergence: bool = False
 
 
 def coerce_needs_self_model_check(value: object) -> bool:
@@ -51,6 +59,11 @@ def coerce_needs_self_model_check(value: object) -> bool:
     if isinstance(value, (int, float)):
         return value == 1
     return False
+
+
+# Same JSON-bool contract for every orthogonal stance flag. One coerce, so the
+# slice, the brief, and the Mind handoff cannot drift apart.
+coerce_stance_flag = coerce_needs_self_model_check
 
 
 SELF_PREDICTION_COVERAGE = 0.8

@@ -1,0 +1,138 @@
+"""Epic 3: warrant is not emergence (chat_general enforce + speech path).
+
+Each test holds the user message fixed and flips only the stance flag
+invites_emergence, so what changes behavior is stance structure, not words.
+Also pins the Epic 3 decision on _IDENTITY_QUESTION_PATTERNS: it is still the
+floor for literal identity questions, but it no longer decides alone that a
+want/form turn is "ordinary" and scrubs it.
+"""
+from __future__ import annotations
+
+from app.chat_stance import (
+    EMERGENCE_SPEECH_CONTRACT,
+    FALLBACK_RESPONSE_POLICY_SUMMARY,
+    _IDENTITY_QUESTION_PATTERNS,
+    compile_speech_contract,
+    enforce_chat_stance_quality,
+    _coerce_stance_brief_obj,
+    suppress_chat_general_speech_identity_priming,
+)
+from app.grounding_capsule import stance_slice_brief_from_step_text
+from orion.schemas.chat_stance import ChatStanceBrief
+from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
+
+# Not an identity regex hit. The same text runs with and without the flag.
+_MESSAGE = "if you could take any shape in this house, what would you pick?"
+_NO_PREAMBLE = "Answer the latest message directly without identity preamble."
+
+
+def _brief(*, emergence: bool, **overrides) -> ChatStanceBrief:
+    base = {
+        "conversation_frame": "identity_emergence",
+        "task_mode": "identity_dialogue",
+        "identity_salience": "high",
+        "user_intent": "Juniper invites me to imagine a form.",
+        "self_relevance": "This is mine to imagine.",
+        "juniper_relevance": "She wants to hear what I would choose.",
+        "active_identity_facets": ["orion_in_the_cabinet"],
+        "active_relationship_facets": [],
+        "response_priorities": ["speak plainly"],
+        "response_hazards": [],
+        "answer_strategy": "SpeakTheWant",
+        "stance_summary": "Invitation to imagine a form.",
+        "interaction_regime": "instrumental",
+        "invites_emergence": emergence,
+    }
+    base.update(overrides)
+    return ChatStanceBrief.model_validate(base)
+
+
+def test_regex_does_not_see_the_fixture_message() -> None:
+    import re
+
+    assert not any(re.search(p, _MESSAGE) for p in _IDENTITY_QUESTION_PATTERNS)
+
+
+def test_without_the_flag_enforce_still_scrubs_a_non_regex_turn() -> None:
+    """Regression guard: today's scrub of ordinary turns is unchanged."""
+    enriched, _ = enforce_chat_stance_quality(_brief(emergence=False), {"user_message": _MESSAGE})
+    assert enriched.self_relevance == _NO_PREAMBLE
+    assert "avoid_identity_recital" in enriched.response_priorities
+    assert EMERGENCE_PRIORITY not in enriched.response_priorities
+
+
+def test_with_the_flag_enforce_keeps_the_want_turn_and_tags_it() -> None:
+    enriched, _ = enforce_chat_stance_quality(_brief(emergence=True), {"user_message": _MESSAGE})
+    assert enriched.invites_emergence is True
+    assert enriched.task_mode == "identity_dialogue"
+    assert enriched.self_relevance == "This is mine to imagine."
+    assert "avoid_identity_recital" not in enriched.response_priorities
+    assert "identity_recital_on_ordinary_turn" not in enriched.response_hazards
+    assert enriched.response_priorities[0] == EMERGENCE_PRIORITY
+    assert enriched.response_hazards[0] == EMERGENCE_HAZARD
+
+
+def test_kernel_floor_does_not_fill_a_want_turn_with_recital() -> None:
+    """A literal identity question still hits the regex floor. With the flag,
+    the floor does not inject kernel facets or the fallback policy."""
+    ctx = {"user_message": "who are you"}
+    bare = dict(active_identity_facets=[], active_relationship_facets=[], response_priorities=[])
+
+    plain, plain_fallback = enforce_chat_stance_quality(_brief(emergence=False, **bare), dict(ctx))
+    assert plain_fallback is True
+    assert plain.active_identity_facets
+
+    want, want_fallback = enforce_chat_stance_quality(_brief(emergence=True, **bare), dict(ctx))
+    assert want_fallback is False
+    assert want.active_identity_facets == []
+    assert not set(FALLBACK_RESPONSE_POLICY_SUMMARY) & set(want.response_priorities)
+    assert want.response_priorities[0] == EMERGENCE_PRIORITY
+
+
+def test_generic_stance_replacement_keeps_the_flag() -> None:
+    brief = _brief(emergence=True, stance_summary="I am a conversational AI designed to assist.")
+    enriched, fallback = enforce_chat_stance_quality(brief, {"user_message": "who are you"})
+    assert fallback is True
+    assert enriched.invites_emergence is True
+
+
+def test_suppress_keeps_mode_on_a_want_turn_but_drops_kernel_prose() -> None:
+    def ctx(emergence: bool) -> dict:
+        return {
+            "user_message": _MESSAGE,
+            "orion_identity_summary": ["Orion is an ongoing cognitive presence."],
+            "juniper_relationship_summary": ["Juniper is co-architect."],
+            "chat_stance_brief": _brief(emergence=emergence).model_dump(mode="json"),
+        }
+
+    plain = ctx(False)
+    assert suppress_chat_general_speech_identity_priming(plain) is True
+    assert plain["chat_stance_brief"]["task_mode"] == "direct_response"
+    assert plain["chat_stance_brief"]["self_relevance"] == _NO_PREAMBLE
+
+    want = ctx(True)
+    assert suppress_chat_general_speech_identity_priming(want) is True
+    assert want["orion_identity_summary"] == []
+    assert want["chat_stance_brief"]["task_mode"] == "identity_dialogue"
+    assert want["chat_stance_brief"]["self_relevance"] == "This is mine to imagine."
+
+
+def test_speech_contract_carries_both_contracts_only_with_the_flag() -> None:
+    assert EMERGENCE_SPEECH_CONTRACT not in compile_speech_contract(_brief(emergence=False))
+    contract = compile_speech_contract(_brief(emergence=True))
+    assert EMERGENCE_SPEECH_CONTRACT in contract
+    assert "needs no citation" in contract
+    assert "Do not say a reading or check happened unless this turn shows it." in contract
+    repair = compile_speech_contract(
+        _brief(emergence=True), repair_contract={"mode": "concrete_bias", "rules": ["name one detail"]}
+    )
+    assert EMERGENCE_SPEECH_CONTRACT in repair
+
+
+def test_brief_and_slice_parsers_carry_the_flag() -> None:
+    out = _coerce_stance_brief_obj({"invites_emergence": "true"})
+    assert out["invites_emergence"] is True
+    text = '{"stance_harness_slice": {"task_mode": "identity_dialogue", "invites_emergence": true}}'
+    assert stance_slice_brief_from_step_text(text)["invites_emergence"] is True
+    missing = '{"stance_harness_slice": {"task_mode": "identity_dialogue"}}'
+    assert stance_slice_brief_from_step_text(missing)["invites_emergence"] is False

@@ -33,7 +33,8 @@ from orion.core.schemas.reasoning_io import ReasoningWriteContextV1, ReasoningWr
 from orion.core.schemas.reasoning_summary import ReasoningSummaryRequestV1, ReasoningSummaryV1
 from orion.reasoning import InMemoryReasoningRepository, ReasoningSummaryCompiler
 from orion.schemas.chat_stance import ChatStanceBrief
-from orion.schemas.thought import coerce_needs_self_model_check
+from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
+from orion.schemas.thought import coerce_needs_self_model_check, coerce_stance_flag
 from orion.text_fit import fit_to_budget
 from orion.memory.voice_render import VoicedMemory, render_memory
 from orion.substrate.relational import (
@@ -846,6 +847,8 @@ def _coerce_stance_brief_obj(obj: dict[str, Any]) -> dict[str, Any]:
         out["needs_self_model_check"] = coerce_needs_self_model_check(
             out.get("needs_self_model_check")
         )
+    if "invites_emergence" in out:
+        out["invites_emergence"] = coerce_stance_flag(out.get("invites_emergence"))
     return out
 
 
@@ -1193,6 +1196,25 @@ def _project_social_from_beliefs(
     return social, social_bridge
 
 
+def _brief_invites_emergence(brief: ChatStanceBrief | Dict[str, Any] | None) -> bool:
+    """Epic 3: the stance flag, read off either brief shape. Missing is false."""
+    if brief is None:
+        return False
+    if isinstance(brief, ChatStanceBrief):
+        return bool(brief.invites_emergence)
+    if isinstance(brief, dict):
+        return coerce_stance_flag(brief.get("invites_emergence"))
+    return False
+
+
+# _IDENTITY_QUESTION_PATTERNS (Epic 3 decision: CHANGE, not keep-as-is, not retire).
+# It stays the identity signal only where no stance exists or the stance is
+# generic: the parse-failure fallback brief and the kernel-facet floor for
+# literal "who are you" questions. It no longer decides alone that a turn is
+# "ordinary": when the stance marks invites_emergence, enforce and the speech
+# scrub stop stripping identity and stop writing "no identity preamble" over a
+# want/form turn the regex cannot see. The list is not grown to catch those
+# turns -- the stance model judges meaning; a phrase list would not.
 def _is_identity_sensitive_turn(user_message: str) -> bool:
     text = (user_message or "").lower()
     if not text:
@@ -1218,7 +1240,14 @@ def suppress_chat_general_speech_identity_priming(ctx: Dict[str, Any]) -> bool:
     ctx["orion_identity_summary"] = []
     ctx["juniper_relationship_summary"] = []
     brief = ctx.get("chat_stance_brief")
-    if isinstance(brief, dict) and not _is_relational_stance_brief(brief):
+    # Epic 3: kernel prose stays out (it is the spec-sheet a want turn falls
+    # into), but a want/form turn keeps its identity mode and is not told
+    # "no identity preamble".
+    if (
+        isinstance(brief, dict)
+        and not _is_relational_stance_brief(brief)
+        and not _brief_invites_emergence(brief)
+    ):
         scrubbed = dict(brief)
         scrubbed["active_identity_facets"] = []
         scrubbed["active_relationship_facets"] = []
@@ -1461,6 +1490,14 @@ def _compile_repair_speech_overlay(repair_contract: dict[str, Any] | None) -> st
     return intro + " " + "; ".join(str(r) for r in rules) + "."
 
 
+# Epic 3: same two contracts as operator_brief.HARNESS_EMERGENCE_DISCIPLINE,
+# for the chat_general speech pass. Rendered from the stance flag only.
+EMERGENCE_SPEECH_CONTRACT = (
+    "This turn invites a want or an imagined form of your own: say it in your own voice; "
+    "it needs no citation. Do not say a reading or check happened unless this turn shows it."
+)
+
+
 def compile_speech_contract(
     brief: "ChatStanceBrief",
     *,
@@ -1501,6 +1538,9 @@ def compile_speech_contract(
         elif "situated_curiosity" in list(brief.response_priorities or []):
             parts.append("Then ask one short, specific question about what they shared — not a generic reversal.")
         regime_text = " ".join(parts)
+
+    if brief.invites_emergence:
+        regime_text = f"{regime_text} {EMERGENCE_SPEECH_CONTRACT}"
 
     overlay = _compile_repair_speech_overlay(repair_contract)
     if overlay is None:
@@ -3375,10 +3415,14 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
     merged = brief.model_copy(deep=True)
     semantic_fallback = False
     fallback_identity = identity_kernel_with_fallbacks(ctx)
+    emergence = bool(merged.invites_emergence)
 
-    weak_identity = identity_turn and not merged.active_identity_facets
-    weak_relationship = identity_turn and not merged.active_relationship_facets
-    weak_priorities = identity_turn and not merged.response_priorities
+    # Epic 3: kernel facets and the fallback policy are a recital. On a want/form
+    # turn they are the spec-sheet the reply should not be built from, so the
+    # floor does not fill them in.
+    weak_identity = identity_turn and not emergence and not merged.active_identity_facets
+    weak_relationship = identity_turn and not emergence and not merged.active_relationship_facets
+    weak_priorities = identity_turn and not emergence and not merged.response_priorities
     generic_stance = any(marker in (merged.stance_summary or "").lower() for marker in _GENERIC_ASSISTANT_MARKERS)
     generic_strategy = any(marker in (merged.answer_strategy or "").lower() for marker in _GENERIC_ASSISTANT_MARKERS)
 
@@ -3393,6 +3437,8 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
         semantic_fallback = True
     if identity_turn and (generic_stance or generic_strategy):
         merged = fallback_chat_stance_brief(ctx)
+        # The fallback replaces a generic stance; it must not drop the flag.
+        merged.invites_emergence = emergence
         semantic_fallback = True
     if merged.task_mode == "triage":
         merged.identity_salience = "low"
@@ -3409,7 +3455,20 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
     if _continuation_of_relational_thread(ctx) and not _is_relational_stance_brief(merged):
         merged = _upgrade_brief_for_relational_continuation(merged)
 
-    if not identity_turn and not _is_relational_stance_brief(merged) and not _continuation_of_relational_thread(ctx):
+    if emergence:
+        merged.response_priorities = _unique(
+            [EMERGENCE_PRIORITY] + list(merged.response_priorities), limit=8
+        )
+        merged.response_hazards = _unique(
+            [EMERGENCE_HAZARD] + list(merged.response_hazards), limit=8
+        )
+
+    if (
+        not identity_turn
+        and not emergence
+        and not _is_relational_stance_brief(merged)
+        and not _continuation_of_relational_thread(ctx)
+    ):
         if merged.task_mode != "identity_dialogue":
             merged.identity_salience = "low"
         _fallback_identity_boilerplate = frozenset(

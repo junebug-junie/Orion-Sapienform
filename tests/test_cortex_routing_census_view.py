@@ -43,12 +43,24 @@ def test_grants_the_view_and_reuses_the_table_grant():
     assert "Not a migration" in SQL
 
 
-def test_file_is_one_transaction_and_off_the_auto_apply_allowlist():
+def test_file_is_one_transaction_and_the_migration_allowlist_still_refuses_select():
+    """SELECT stays off the migration applier. The pull applies this file in CENSUS_VIEW."""
     assert BODY.strip().startswith("BEGIN;") and BODY.strip().endswith("COMMIT;")
     assert "SET LOCAL lock_timeout = '10s';" in BODY
     reasons = auto_apply_refusals(SQL)
-    assert reasons, "a view with a SELECT must not auto-apply"
+    assert reasons, "a view with a SELECT must not ride the migration allowlist"
     assert any("SELECT" in reason for reason in reasons)
+    rebuild = (REPO / "scripts/rebuild_services_from_git_diff.sh").read_text()
+    assert rebuild.count("sync_census_view") >= 4
+    assert "check_cortex_census_view_live.py" in rebuild
+    assert "ORION_POST_PULL_CENSUS_VIEW" in rebuild
+    helper = (REPO / "scripts/check_cortex_census_view_live.py").read_text()
+    assert "2026-12-07_cortex_routing_census_7d.sql" in helper
+    assert "--deploy" in helper
+    sky = (REPO / "scripts/check_orion_readonly_view_live.py").read_text()
+    assert "cortex_routing_census_7d" not in sky
+    log = (REPO / "scripts/check_rebuild_log.py").read_text()
+    assert "CENSUS_VIEW" in log
 
 
 def test_audit_points_at_the_view_instead_of_a_stale_gap():
@@ -64,18 +76,22 @@ def test_audit_points_at_the_view_instead_of_a_stale_gap():
     assert "lower bound" in AUDIT
 
 
-def test_audit_keeps_current_numbers_conditional_on_the_apply():
-    # The view is hand-applied (issue #4639). Until it exists, the doc must not say it is the census.
-    assert "Current rows come from" not in AUDIT
-    assert "After the hand apply, current rows come from" in AUDIT
-    assert "After the hand apply, today's numbers are the view" in AUDIT
-    assert "true only after the apply" in AUDIT
+def test_audit_says_the_pull_applies_the_view():
+    assert "CENSUS_VIEW" in AUDIT
+    assert "scripts/check_cortex_census_view_live.py --deploy" in AUDIT
+    assert "ORION_POST_PULL_CENSUS_VIEW" in AUDIT
+    assert "It does not apply this file" in AUDIT
+    assert "Apply by hand" not in AUDIT
+    assert "Current rows come from `cortex_routing_census_7d`" in AUDIT
+    assert "Today's numbers are the view" in AUDIT
+    assert "The view is not in the database yet" not in AUDIT
+    assert "0.190403" in AUDIT
     # A reader needs a range to tell a broken census from a changed one.
     assert "between 0.165 and 0.215" in AUDIT
     assert "count(*) > 0" in AUDIT
-    # Orion round 3, q1: a dated positive line replaces the null line after the apply.
+    # Orion round 3, q1: a dated positive line, posted on the issue.
     assert "scripts/check_cortex_census_view_live.py" in AUDIT
-    assert "posts that line on issue #4639" in AUDIT
+    assert "posted on issue #4639" in AUDIT
     assert "check_cortex_census_view_live.py" in SQL
 
 

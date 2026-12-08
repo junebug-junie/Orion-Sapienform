@@ -22,7 +22,7 @@ This file records **measured** rails and devices. Anything not measured is marke
 | Chassis | ELEGOO Smart Robot Car V4.0 class (TB6612 shield path) |
 | RC | FlySky receiver; CH1 steer → Uno pin **11**; CH2 throttle → Uno pin **10** |
 | Camera | Logitech C920 PRO HD (`046d:08e5`) → `/dev/video0`; JPEG capture via GStreamer works |
-| Mic / speaker | `arecord -l` empty on 2026-12-05 → treat as **not_fitted / not detected** until rechecked |
+| Mic / speaker | Mic: C920 built-in stereo mic, ALSA card 1, capture only (`/proc/asound/card1/stream0`, checked 2026-12-08 20:05 UTC). Speaker: none. The 2026-12-05 "`arecord -l` empty" was a bad probe: user hermes is not in the `audio` group. Use `/proc/asound` as the probe. |
 | Battery telemetry | **not_fitted** (no voltage/current sense path measured on Pi; sketch has no battery channel) |
 | E_STOP latch | **not_fitted** — design **decided Option A** (STBY drive-cut) 2026-12-06; relayed by coding session on PR #4543 from parent-agent instruction (not a Juniper chat-lane A/B reply) — issue #4449; soft stops below are **not** Phase 0 E_STOP exit until the latch is fitted and live-proven. |
 
@@ -189,7 +189,7 @@ RC-path human reaction time is outside this table (operator → stick).
 gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink location=/tmp/hermes_cam_snap.jpg
 ```
 
-- Audio devices: not detected (`arecord -l` empty) → **not_fitted** until a mic/speaker is attached and rechecked.
+- Audio devices: the C920's built-in stereo mic is ALSA card 1 with a capture device only (`/proc/asound/card1` lists `pcm0c`, no `pcm0p`; checked 2026-12-08 20:05 UTC). No speaker. The earlier "not detected (`arecord -l` empty)" was wrong: `arecord` run as user hermes, which is not in the `audio` group, prints "no soundcards found". Probe with `/proc/asound`, not `arecord`.
 
 ## 7. Battery telemetry decision
 

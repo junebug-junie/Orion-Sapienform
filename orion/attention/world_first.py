@@ -1147,6 +1147,9 @@ HUB_NOT_BROWSING_LABEL = "Hub tab quiet"
 # Designed-sparse rest for world:hub: almost always 0.0 (no browse). A fresh
 # browse is 1.0 against that calm baseline so judge_candidate can admit it
 # (empty history was permanently insufficient_history — Orion PR #4627 q1).
+# Point count = DEFAULT_MIN_READINGS (~200 one-minute ticks ≈ 3.3 h), NOT a
+# 7-day window — habituation across sittings needs a real node history
+# (deferred; Orion PR #4627 r2 q3).
 _HUB_CALM_HISTORY_POINTS = DEFAULT_MIN_READINGS
 
 
@@ -1160,7 +1163,8 @@ def hub_candidate(
     """Hub UI activity (page visible / browse ping), separate from chat turns.
 
     Competes as an external ``trigger``: quiet most of the time, unusual while
-    a browse ping is fresh (``HUB_BROWSE_FRESH_SEC``).
+    a browse ping is fresh (``HUB_BROWSE_FRESH_SEC``). Synthetic calm history
+    means every fresh browse is unusual by design (doorbell, not habituation).
     """
     from orion.schemas.attention_candidate import WORLD_HUB_SOURCE_ID
 
@@ -1188,9 +1192,8 @@ def hub_candidate(
         observed = _aware(last_browse_at)
         fresh = observed > now - timedelta(seconds=HUB_BROWSE_FRESH_SEC)
     value = 1.0 if fresh else 0.0
-    # Synthetic calm ticks: one 0.0 per minute across the 7-day window floor.
-    # Same shape the street node gets from writing real 0.0 every tick — Hub
-    # has no substrate node yet, so the designed rest is stated here.
+    # Synthetic calm ticks: one 0.0 per minute for DEFAULT_MIN_READINGS points
+    # (~3.3 h). Hub has no substrate node writer yet, so rest is stated here.
     calm = [(now - timedelta(minutes=i + 1), 0.0) for i in range(_HUB_CALM_HISTORY_POINTS)]
     mag = compute_prediction_error_magnitude(
         value=value,

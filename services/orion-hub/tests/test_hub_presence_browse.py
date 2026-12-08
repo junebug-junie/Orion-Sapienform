@@ -28,10 +28,15 @@ from scripts import hub_presence  # noqa: E402
 def test_record_browse_updates_snapshot() -> None:
     hub_presence.reset()
     hub_presence.record_browse("/#inner-sky", now=1000.0)
+    # Browse alone must write a presence row (Orion PR #4627 r2 q6).
     snap = hub_presence.presence_snapshot(1010.0)
-    assert snap is None  # no chat turns yet
+    assert snap is not None
+    assert snap.get("connection_health") == "browse_only"
+    assert snap.get("last_browse_age_sec") == 10.0
+    assert snap.get("browse_path") == "/#inner-sky"
     hub_presence.record_turn(now=1000.0)
     snap = hub_presence.presence_snapshot(1010.0)
     assert snap is not None
+    assert snap.get("connection_health") == "active"
     assert snap.get("last_browse_age_sec") == 10.0
     assert snap.get("browse_path") == "/#inner-sky"

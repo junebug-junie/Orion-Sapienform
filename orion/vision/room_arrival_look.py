@@ -15,9 +15,12 @@ LOOK_ACTOR = "vision.room_arrival"
 LOOK_OBJECT_REF = "camera:cam0"
 LOOK_SIGNAL_ID = "look_face_verdict_possible"
 LOOK_HORIZON_SEC = 300.0
+# Produced closes on a grounded named_scene (Orion PR #4627 r2 q10). The
+# PredictableSignal id stays look_face_verdict_possible until a rename patch;
+# the basis text is the live contract for this act.
 LOOK_BASIS = (
-    "look_face_verdict_possible within 300s: face check on the arrival still reads "
-    "possible or probable (orion/schemas/action_prediction.py)"
+    "grounded named_scene narrative stored within 300s from the arrival still "
+    "(detector-grounded caption; face hedge is metadata only)"
 )
 
 FACE_VERDICT_POSSIBLE = frozenset({"possible", "probable"})
@@ -42,22 +45,30 @@ def hedged_person_hint(
     score: float | None,
     enrolled_subject: str,
 ) -> str:
-    """Face-verdict-bounded hint for the foveal question. Never stronger than state."""
+    """Face-verdict-bounded name hedge for the scene opening.
+
+    Never stronger than state. Raw model scores stay out of prose (situation.py
+    contract; Orion PR #4627 r2 q8/q9) — score belongs in NamedSceneEntitiesV1.
+    ``score`` is accepted for call-site compatibility and ignored here.
+    """
+    del score  # kept on the signature; never rendered into scene_summary
     name = display_name(subject, enrolled_subject=enrolled_subject)
     st = str(state or "no_face")
     if st == "probable" and name:
-        core = f"probably {name}"
-    elif st == "possible" and name:
-        core = f"possibly {name}"
-    else:
-        return "a person"
-    if score is not None and st in FACE_VERDICT_POSSIBLE:
-        return f"{core} ({st}, {score:.2f})"
-    return core
+        return f"probably {name}"
+    if st == "possible" and name:
+        return f"possibly {name}"
+    return "a person"
 
 
-def format_foveal_question(person_hint: str) -> str:
-    return f"The person is {person_hint}. Describe what they are doing."
+def format_foveal_question(person_hint: str | None = None) -> str:
+    """Identity-blind foveal prompt so the caption can contradict a weak match.
+
+    ``person_hint`` is ignored (kept for call-site compatibility). The hedge is
+    appended only after the description via ``format_named_scene_opening``.
+    """
+    del person_hint
+    return "Describe what the person in this frame is doing."
 
 
 def format_named_scene_opening(person_hint: str) -> str:

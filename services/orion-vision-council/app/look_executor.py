@@ -27,7 +27,6 @@ from orion.vision.room_arrival_look import (
     format_foveal_question,
     format_named_scene_opening,
     hedged_person_hint,
-    look_face_verdict_possible,
     parse_face_candidate,
 )
 from orion.vision.still_client import StillError, request_still
@@ -223,7 +222,9 @@ async def run_room_arrival_look(
     face_raw = await deps.run_face(image_path, req.stream_id)
     subject, state, score = parse_face_candidate(face_raw)
     hint = hedged_person_hint(state=state, subject=subject, score=score, enrolled_subject=enrolled)
-    question = format_foveal_question(hint)
+    # Identity-blind foveal first; hedge is only appended after the caption
+    # (Orion PR #4627 r2 q8). Score stays in entities, not prose (q9).
+    question = format_foveal_question()
     try:
         scene_body = (await deps.run_foveal(image_path, question)).strip()
     except Exception as exc:  # noqa: BLE001
@@ -232,7 +233,8 @@ async def run_room_arrival_look(
         return {"ok": False, "reason": note}
 
     labels = await deps.run_detect_labels(image_path, req.stream_id)
-    person_in_frame = "person" in labels or state in ("possible", "probable")
+    # Do not let a weak face match satisfy grounding by itself (r2 q8).
+    person_in_frame = "person" in labels
     grounded_body, grounded, g_reason = ground_named_scene(
         scene_body, hard_labels=frozenset(labels), person_in_frame=person_in_frame
     )
@@ -268,7 +270,8 @@ async def run_room_arrival_look(
     )
     await bus.publish(settings.CHANNEL_COUNCIL_PUB, out_env)
 
-    expect_met = look_face_verdict_possible(state) >= 1.0
+    # Act success = grounded named_scene stored, not face band alone (r2 q10).
+    expect_met = bool(grounded)
     lim.record()
     note = f"face={state} grounded={grounded} expect_met={expect_met}"
     await _close_act(

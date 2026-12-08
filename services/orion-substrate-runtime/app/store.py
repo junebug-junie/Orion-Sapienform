@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import random
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple
@@ -900,7 +901,12 @@ class BiometricsSubstrateStore:
 
         Returns ``(last_browse_at, browse_path, absent_reason)``. ``last_browse_at`` is
         reconstructed from ``last_browse_age_sec`` when the row is fresh; ``None`` browse with no
-        absent reason means simply not browsing recently."""
+        absent reason means simply not browsing recently.
+
+        Rows whose ``updated_at`` is older than ``HUB_PRESENCE_STALE_SEC`` (default 1 h)
+        read as absent, not calmly quiet (Orion PR #4627 r2 q6).
+        """
+        stale_sec = float(os.environ.get("HUB_PRESENCE_STALE_SEC", "3600") or 3600)
         with self._engine.connect() as conn:
             row = conn.execute(
                 text(
@@ -923,8 +929,12 @@ class BiometricsSubstrateStore:
         updated_at = row[1]
         if updated_at.tzinfo is None:
             updated_at = updated_at.replace(tzinfo=timezone.utc)
-        age = payload.get("last_browse_age_sec")
+        now = datetime.now(timezone.utc)
+        row_age = (now - updated_at).total_seconds()
         path = str(payload.get("browse_path") or "").strip() or None
+        if row_age > stale_sec:
+            return None, path, f"hub presence stale ({int(row_age)}s)"
+        age = payload.get("last_browse_age_sec")
         if age is None:
             return None, path, None
         try:

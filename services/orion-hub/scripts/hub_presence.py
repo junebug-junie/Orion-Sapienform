@@ -53,28 +53,39 @@ def reset() -> None:
 
 
 def presence_snapshot(now: float | None = None) -> dict[str, Any] | None:
-    """Presence from in-process turn history; None before the first turn."""
+    """Presence from in-process turn/browse history.
+
+    Returns None only when there is neither a chat turn nor a browse ping yet
+    (Orion PR #4627 r2 q6: browse alone must still write a presence row).
+    """
     ts = float(now if now is not None else time.time())
     with _lock:
         turns = list(_turn_timestamps)
-    if not turns:
-        return None
-    last_turn_age_sec = max(0.0, ts - turns[-1])
-    recent = sum(1 for t in turns if ts - t <= _TURNS_WINDOW_SEC)
-    if last_turn_age_sec < _ACTIVE_MAX_AGE_SEC:
-        health = "active"
-    elif last_turn_age_sec < _IDLE_MAX_AGE_SEC:
-        health = "idle"
-    else:
-        health = "dormant"
-    out = {
-        "last_turn_age_sec": round(last_turn_age_sec, 3),
-        "turns_per_minute": round(recent / (_TURNS_WINDOW_SEC / 60.0), 3),
-        "connection_health": health,
-    }
-    with _lock:
         browse_at = _last_browse_at
         browse_path = _last_browse_path
+    if not turns and browse_at is None:
+        return None
+    if turns:
+        last_turn_age_sec = max(0.0, ts - turns[-1])
+        recent = sum(1 for t in turns if ts - t <= _TURNS_WINDOW_SEC)
+        if last_turn_age_sec < _ACTIVE_MAX_AGE_SEC:
+            health = "active"
+        elif last_turn_age_sec < _IDLE_MAX_AGE_SEC:
+            health = "idle"
+        else:
+            health = "dormant"
+        out: dict[str, Any] = {
+            "last_turn_age_sec": round(last_turn_age_sec, 3),
+            "turns_per_minute": round(recent / (_TURNS_WINDOW_SEC / 60.0), 3),
+            "connection_health": health,
+        }
+    else:
+        # Browse-only: no chat yet after restart. Do not invent turn ages.
+        out = {
+            "last_turn_age_sec": None,
+            "turns_per_minute": 0.0,
+            "connection_health": "browse_only",
+        }
     if browse_at is not None:
         out["last_browse_age_sec"] = round(max(0.0, ts - browse_at), 3)
         if browse_path:
@@ -119,14 +130,18 @@ def _write_hub_browse_event(path: str, occurred_at: datetime) -> None:
         return
     try:
         import json
-        import uuid
         from zoneinfo import ZoneInfo
 
         from sqlalchemy import create_engine, text
 
-        ref = uuid.uuid4().hex[:16]
+        # One event per UTC minute + path (Orion PR #4627 r2 q7): random refs
+        # could not dedupe a sitting, so ON CONFLICT never fired.
+        local = occurred_at.astimezone(ZoneInfo("America/Denver"))
+        day_id = local.strftime("%Y-%m-%d")
+        minute_key = occurred_at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M")
+        path_key = (path or "_").strip()[:80] or "_"
+        ref = f"{minute_key}:{path_key}"
         event_id = f"hub_browse:{ref}"
-        day_id = occurred_at.astimezone(ZoneInfo("America/Denver")).strftime("%Y-%m-%d")
         payload = json.dumps({"path": path})
         engine = create_engine(uri, pool_pre_ping=True)
         try:
@@ -147,7 +162,7 @@ def _write_hub_browse_event(path: str, occurred_at: datetime) -> None:
                         "event_id": event_id,
                         "day_id": day_id,
                         "occurred_at": occurred_at,
-                        "source_ref": ref,
+                        "source_ref": ref[:120],
                         "label": f"browsing {path}" if path else "browsing the Hub",
                         "payload": payload,
                     },

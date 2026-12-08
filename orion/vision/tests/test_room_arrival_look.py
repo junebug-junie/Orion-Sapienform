@@ -19,8 +19,12 @@ def test_look_face_verdict_possible() -> None:
 
 
 def test_hedge_never_stronger_than_verdict() -> None:
+    # Score must not appear in prose (situation.py / Orion PR #4627 r2 q9).
     assert hedged_person_hint(state="possible", subject="juniper", score=0.53, enrolled_subject="juniper") == (
-        "possibly Juniper (possible, 0.53)"
+        "possibly Juniper"
+    )
+    assert "0.53" not in hedged_person_hint(
+        state="possible", subject="juniper", score=0.53, enrolled_subject="juniper"
     )
     assert hedged_person_hint(state="probable", subject="juniper", score=0.61, enrolled_subject="juniper").startswith(
         "probably Juniper"
@@ -29,9 +33,10 @@ def test_hedge_never_stronger_than_verdict() -> None:
     assert hedged_person_hint(state="unsure", subject="juniper", score=0.2, enrolled_subject="juniper") == "a person"
 
 
-def test_foveal_question() -> None:
-    q = format_foveal_question("possibly Juniper (possible, 0.53)")
-    assert "possibly Juniper" in q and "Describe what they are doing" in q
+def test_foveal_question_is_identity_blind() -> None:
+    q = format_foveal_question("possibly Juniper")
+    assert "Juniper" not in q
+    assert "Describe what the person in this frame is doing" in q
 
 
 def test_one_look_per_event_dedupe() -> None:

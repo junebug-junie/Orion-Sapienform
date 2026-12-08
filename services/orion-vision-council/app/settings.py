@@ -141,7 +141,9 @@ class Settings(BaseSettings):
     look_cam0_cooldown_sec: float = Field(1800.0, alias="ORION_LOOK_CAM0_COOLDOWN_SEC")
     # Default matches .env_example so a missing live key does not open six
     # failed look acts a day (Orion PR #4627 q4). Override per host if needed.
-    look_still_url: str = Field("http://orion-vision-edge:8080/still", alias="ORION_LOOK_CAM0_STILL_URL")
+    # app-net DNS alias for orion-athena-vision-edge (compose service aliases:
+    # vision-edge). Hostname orion-vision-edge does not resolve live.
+    look_still_url: str = Field("http://vision-edge:8080/still", alias="ORION_LOOK_CAM0_STILL_URL")
     look_still_timeout_sec: float = Field(12.0, alias="ORION_LOOK_CAM0_STILL_TIMEOUT_SEC")
     look_host_request_channel: str = Field(
         "orion:exec:request:VisionHostService", alias="LOOK_HOST_REQUEST_CHANNEL"

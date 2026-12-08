@@ -17,6 +17,8 @@ def test_fresh_hub_browse_is_eligible() -> None:
     assert cand.unusualness.percentile_now is not None
     verdict = judge_candidate(cand)
     assert verdict.eligible is True
+    # Against synthetic all-zero calm history a fresh 1.0 is always top-band.
+    # This does not prove habituation with real browse history (r2 q3/q4).
     assert verdict.score is not None and verdict.score >= 0.99
 
 

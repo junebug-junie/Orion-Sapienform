@@ -134,7 +134,7 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 scripts/safe_docker_build.sh orion-harness-governor up -d --build
 ```
 
-Then verify: `python3 scripts/measure_continuity_self_echo.py --since <deploy UTC time>` shows `stamped_turns` > 0, `orion_reply_chars_chars`/`orion_reply_chars` 0, `turns_with_leaked_pairs` 0.
+Then verify: `python3 scripts/measure_continuity_self_echo.py --since <deploy UTC time>` shows `stamped_turns` > 0, `orion_reply_chars` 0, `turns_with_leaked_pairs` 0. (The post-pull rebuild, `scripts/rebuild_services_from_git_diff.sh`, picks up all three services from the diff.)
 
 ## Risks / concerns
 

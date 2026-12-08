@@ -21,6 +21,18 @@ def test_an_empty_wh_map_is_not_counted_as_measured():
     assert "<> '{}'::jsonb" in ev.family_sql("2026-12-09", ("x",))
 
 
+def test_measured_energy_is_counted_among_joined_acts_only():
+    # Follow-up review: wh over all acts could exceed joined and pass a wh/joined rate above 1.0.
+    sql = ev.family_sql("2026-12-09", ("x",))
+    assert sql.count("g.turn_correlation_id = a.correlation_id") == 2
+
+
+def test_exact_thresholds_pass_and_zero_acts_never_divides():
+    rows = ev.parse("x|4|2|2\ny|10|5|4\n")
+    assert ev.gate(rows, ["x", "y"]) == []
+    assert ev.gate({}, ["z"], min_acts=0) == ["z: 0 closed acts in the window, fewer than 0 (cannot judge)"]
+
+
 def test_gate_uses_rates_and_a_minimum_sample():
     rows = ev.parse("topic_foundry.run|65|0|0\nhub.retro_leisure|10|9|5\nthought.dream_hop|5|5|5\n"
                     "thought.painting|10|6|6\nprime|2|2|2\nnoise line\n")

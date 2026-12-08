@@ -150,7 +150,17 @@ def test_the_prompt_is_lean_and_spells_out_every_command():
     p = build_prompt(PrFieldNoteBriefV1.model_validate(initial()["brief"]))
     assert f"python -P -m orion.dig field-note {PR}`" in p
     assert f"python -P -m orion.dig field-note {PR} write" in p
+    assert p.index(f"field-note {PR}`") < p.index(f"field-note {PR} write")
     assert f"field-note #{PR} saved <note_id>" in p
+    assert "Your earlier review of this change" in p
+    assert "Do not invent a review the packet does not show" in p
+    assert "A brief id is not a ref the write accepts" in p
+    assert "Do not run the live checks in this turn" in p
+    assert "not a settled fact" in p
+    assert "other than code record" in p
+    assert "code record are not an impact sentence" in p
+    assert "no impact text" in p
+    assert "refused words, not checked is what you wrote, but it failed the claim check" in p
     assert "ONLY when a sentence claims something about code that the packet does not state" in p
     assert f"never more than {TOOL_CALLS_MAX}" in p and len(p) < 2600
 

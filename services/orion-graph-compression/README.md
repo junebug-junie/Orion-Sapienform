@@ -1,6 +1,6 @@
 # orion-graph-compression
 
-Offline service that federates Fuseki graph data, clusters it with Leiden community detection, summarizes regions via the LLM Gateway bus RPC, and writes cached `CompressionRegionV1` artifacts to `orion:compressions` for downstream recall.
+Offline service that federates Fuseki graph data, clusters it with Leiden community detection, summarizes regions through the cortex verb `graph_compression_summarize`, and writes cached `CompressionRegionV1` artifacts to `orion:compressions` for downstream recall.
 
 ## Architecture
 
@@ -34,7 +34,7 @@ stale_listener.py   ──► stale_queue (Postgres)
                          │
                  region_builder.py
                          │
-                  summarizer.py (LLM Gateway RPC, structural fallback)
+                  summarizer.py (cortex verb, structural fallback)
                          │
                     writer.py
                          │
@@ -153,7 +153,11 @@ the mechanism that exists if/when it's flipped on.
 | `ENABLE_COMPRESSION_RUNTIME` | `true` | Gate to disable worker entirely |
 | `COMPRESSION_POLL_INTERVAL_SEC` | `300` | Worker poll interval |
 | `COMPRESSION_BATCH_SIZE` | `10` | Stale queue drain batch size |
-| `COMPRESSION_LLM_BUDGET_PER_TICK` | `5000` | Token budget per tick (future LLM path) |
+| `COMPRESSION_LLM_BUDGET_PER_TICK` | `5000` | Token budget per tick for cortex summaries |
+| `CORTEX_REQUEST_CHANNEL` | `orion:cortex:request` | Where the summarizer publishes `graph_compression_summarize` |
+| `CORTEX_RESULT_PREFIX` | `orion:cortex:result` | Reply channel prefix (`<prefix>:<correlation id>`) |
+| `COMPRESSION_LLM_TIMEOUT_SEC` | `120` | How long one summary waits for cortex |
+| `ENABLE_LLM_SUMMARIES` | `true` | Off: every region gets a structural summary |
 | `POSTGRES_URI` | — | Postgres for artifact index + stale queue |
 | `RDF_STORE_QUERY_URL` | — | Fuseki SPARQL query endpoint |
 | `RDF_STORE_UPDATE_URL` | — | Fuseki SPARQL update endpoint |

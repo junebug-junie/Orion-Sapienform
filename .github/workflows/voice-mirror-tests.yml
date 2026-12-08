@@ -34,6 +34,8 @@ on:
       - "services/orion-hub/scripts/voice_readout.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "services/orion-hub/tests/test_voice_mirror_readout.py"
+      - "services/orion-hub/tests/test_voice_readout_bind_postgres.py"
+      - "services/orion-hub/requirements.txt"
       - "services/orion-hub/evals/run_voice_readout_eval.py"
       - "scripts/analysis/freeze_voice_baseline.py"
       - "scripts/analysis/tests/test_freeze_voice_baseline.py"
@@ -53,8 +55,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install hub test dependencies
-        run: python -m pip install -r services/orion-hub/tests/requirements-reading.txt
+      - name: Install hub test dependencies and local PostgreSQL
+        run: |
+          python -m pip install -r services/orion-hub/tests/requirements-reading.txt
+          # The bind smoke asserts asyncpg driver behavior (aware bind -> DataError).
+          # Install the exact driver the running Hub pins, so only a hub pin change moves the gate.
+          HUB_ASYNCPG="$(grep -E '^asyncpg==' services/orion-hub/requirements.txt)"
+          test -n "$HUB_ASYNCPG" || { echo "services/orion-hub/requirements.txt has no asyncpg== pin"; exit 1; }
+          python -m pip install "$HUB_ASYNCPG"
+          python -c "import asyncpg; print('asyncpg', asyncpg.__version__)"
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'voice-mirror-test';"
+          sudo -u postgres createdb voice_mirror_test
       - name: Pure modules and prompt
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -72,6 +86,13 @@ jobs:
         run: |
           cd services/orion-hub
           python -m pytest -q -p no:cacheprovider tests/test_voice_mirror_readout.py
+      - name: Hub readout asyncpg bind smoke (naive UTC vs timestamp without tz)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          ORION_TEST_PG_URI: postgresql://postgres:voice-mirror-test@127.0.0.1:5432/voice_mirror_test
+        run: |
+          cd services/orion-hub
+          python -m pytest -q -p no:cacheprovider tests/test_voice_readout_bind_postgres.py
       - name: Readout eval (fixtures)
         env:
           PYTHONPATH: ${{ github.workspace }}

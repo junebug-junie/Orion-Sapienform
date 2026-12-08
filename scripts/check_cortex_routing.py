@@ -108,7 +108,7 @@ _EXCLUDED_DIRS = frozenset({
 # --- detectors -------------------------------------------------------------------------------
 
 # llm.chat.request is what the gateway serves (orion-llm-gateway app/main.py handle_chat); chat.request.v1 is
-# refused there but is still an attempt to call it (graph-compression, #4139). The gateway also accepts
+# refused there but is still an attempt to call it (the kind graph-compression sent before issue #4139). The gateway also accepts
 # legacy.message, but that is the bus's generic kind (a dozen listeners compare against it), so it is not a
 # marker; such a call is still seen by its f-string reply channel.
 GATEWAY_KINDS = frozenset({"llm.chat.request", "chat.request.v1"})

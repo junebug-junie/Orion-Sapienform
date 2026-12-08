@@ -1,0 +1,37 @@
+name: graph_compression_summarize
+label: Graph compression summary
+description: >
+  One to three sentences naming what a clustered region of semantic memory
+  nodes is about. Read-only cache text for compression_artifacts. No tools,
+  no plan, no chat.
+
+category: memory
+version: "1.0"
+
+timeout_ms: 90000
+
+services:
+  - LLMGatewayService
+
+prompt_template: graph_compression_summarize.j2
+
+steps:
+  - name: summarize_region
+    description: One short prose summary of the cluster the caller described.
+    order: 0
+    services:
+      - LLMGatewayService
+    prompt_template: graph_compression_summarize.j2
+    requires_gpu: true
+    requires_memory: false
+    timeout_ms: 80000
+
+# Body economy: who pays for this verb. Parsed by plan_loader.load_verb_physiology;
+# checked by scripts/check_verb_physiology.py. Tier 2, background, same window as
+# the other memory digests. The family is exempt from temporal experience
+# (config/integration/organs.yaml): the text is a compression_artifacts row.
+physiology:
+  tier: 2
+  family: graph.compression
+  lanes: [fast]
+  deferrable_window_s: 86400

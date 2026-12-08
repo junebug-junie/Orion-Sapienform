@@ -64,11 +64,14 @@ bypass:
     decided_by: "keepup stand-in for session 0ec53823 (Juniper's merge of #4192 is the decision)"
     decided_on: "2026-12-02"
 
-  # --- unreviewed: Claude outside FCC chat
+  # --- decided: Claude outside FCC chat, not Orion's cognition (Juniper, 2026-12-07, #4162)
   services/orion-room-companion/app/claude_session.py:
     rails: [claude]
-    status: unreviewed
-    reason: "The social-room Claude companion runs 'claude -p' and speaks as itself, not as Orion. Audit recommends decided (it is not Orion's cognition); needs Juniper's yes."
+    status: decided
+    reason: "The social-room Claude companion runs 'claude -p' and speaks as itself, not as Orion. Juniper said yes on 2026-12-07: this is not Orion's cognition, so it stays off cortex. Audit: docs/reports/2026-12-01-cortex-routing-audit.md."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-07"
 
   # --- unreviewed: inside cortex-orch, but skipping cortex-exec
   services/orion-cortex-orch/app/decision_router.py:
@@ -101,14 +104,13 @@ bypass:
     rails: [bus_gateway]
     status: unreviewed
     reason: "memory.episode_distill calls the gateway under the run's GPU pool hold (channels.yaml, 2026-10-02)."
-  services/orion-graph-compression/app/summarizer.py:
-    rails: [bus_gateway]
-    status: unreviewed
-    reason: "Region summaries. Broken: it sends kind chat.request.v1, which the gateway refuses, and compression_artifacts is empty live (2026-12-01). #4139."
   services/orion-graphiti-adapter/scripts/graphiti_trial_clients.py:
     rails: [http_model]
-    status: unreviewed
-    reason: "Graphiti engine trial (operator script): OpenAI client on the gateway passthrough with a pool hold. Not live cognition."
+    status: decided
+    reason: "Graphiti engine trial (operator script): OpenAI client on the gateway passthrough with a pool hold. Not live cognition. Juniper said yes on 2026-12-07: an operator trial, so it stays off cortex. Audit: docs/reports/2026-12-01-cortex-routing-audit.md."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-07"
   services/orion-hub/scripts/concept_relation_classifier.py:
     rails: [bus_gateway]
     status: unreviewed
@@ -129,10 +131,6 @@ bypass:
     rails: [bus_gateway]
     status: unreviewed
     reason: "VL read of Juniper's affect from clip frames (channels.yaml, 2026-08-26)."
-  services/orion-memory-consolidation/app/classify.py:
-    rails: [bus_gateway]
-    status: unreviewed
-    reason: "Memory consolidation classifier."
   services/orion-mind/app/llm_client.py:
     rails: [bus_gateway]
     status: unreviewed
@@ -141,10 +139,6 @@ bypass:
     rails: [bus_gateway]
     status: unreviewed
     reason: "Lived-memory query rewrite: one quick_turn call per chat turn (#3534). Latency-sensitive."
-  services/orion-topic-foundry/app/services/llm_client.py:
-    rails: [bus_gateway]
-    status: unreviewed
-    reason: "Topic foundry's own gateway client."
   services/orion-vision-council/app/foveal_probe.py:
     rails: [bus_gateway]
     status: unreviewed

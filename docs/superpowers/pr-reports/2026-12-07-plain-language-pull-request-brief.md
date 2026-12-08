@@ -89,9 +89,9 @@ No restart required.
 - Concern: the check is not required on main, so a red check does not block a merge by itself. Juniper still merges.
 - Mitigation: issue #4653 tracks that choice. The `no-brief` label was not built. The design says to add it only if Juniper says yes.
 - Severity: low
-- Concern: the red half of the live proof (a description edit that fails the check) is UNVERIFIED until this pull request's own runs are cited.
-- Mitigation: cite the run URLs on this pull request after they exist. If the edit starts no run, file a `verify-live` issue.
+- Concern: a description edit has to be what fires the red check. It did, on this pull request.
+- Mitigation: green run https://github.com/junebug-junie/Orion-Sapienform/actions/runs/48001923590 and red run https://github.com/junebug-junie/Orion-Sapienform/actions/runs/48002355357 (`Missing: What this changes`). The description was put back after the red run.
 
 ## PR link
 
-Filled in when the pull request is open.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4699

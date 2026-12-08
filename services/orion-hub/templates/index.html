@@ -175,6 +175,13 @@
             role="button"
           >Orion Energy</a>
           <a
+            id="devSessionsTabButton"
+            href="#dev-sessions"
+            data-hash-target="#dev-sessions"
+            class="px-3 py-1.5 text-xs font-semibold rounded-full bg-gray-800 text-gray-200 border border-gray-700 hover:bg-gray-700"
+            role="button"
+          >Sessions</a>
+          <a
             id="bodyEconomyTabButton"
             href="#body-economy"
             data-hash-target="#body-economy"
@@ -3078,6 +3085,38 @@
         </div>
       </section>
 
+      <section id="dev-sessions" data-panel="dev-sessions" class="hidden w-full bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col gap-4">
+        <div>
+          <h2 class="text-xl font-bold text-white">Sessions</h2>
+          <p class="text-xs text-gray-400 mt-0.5">The latest Claude and Cursor sessions on athena, newest first, from the Claude universe map server. Open and Resume open the map server's own page in a new tab (Hub never carries the terminal). Times are Mountain time.</p>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center text-xs">
+          <input id="devSessionsQuery" type="search" placeholder="Filter: title, prompt, worktree, branch, PR…" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100 w-80" autocomplete="off" />
+          <select id="devSessionsSource" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">Claude + Cursor</option><option value="claude">Claude only</option><option value="cursor">Cursor only</option></select>
+          <select id="devSessionsLive" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">running + ended</option><option value="running">running now</option><option value="ended">ended</option></select>
+          <select id="devSessionsHeadless" title="Headless runs: claude -p scripts such as Orion's PR keep-up. Hidden by default." class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">hide headless runs</option><option value="show">show headless runs</option><option value="only">only headless runs</option></select>
+          <a id="devSessionsMapLink" href="#" target="_blank" rel="noopener" class="px-2 py-1 rounded border border-gray-700 bg-gray-800 text-gray-100">Open the map server's own table</a>
+          <span id="devSessionsStatus" class="text-gray-400 ml-auto">not loaded</span>
+        </div>
+        <div class="overflow-x-auto rounded-xl border border-gray-800">
+          <table class="w-full text-xs text-left">
+            <thead class="text-gray-400 bg-gray-950/60"><tr>
+              <th class="p-2">Title</th><th class="p-2">Source</th><th class="p-2">State</th><th class="p-2">Last active</th><th class="p-2">Started</th>
+              <th class="p-2">Worktree · branch</th><th class="p-2">Model</th><th class="p-2">Prompts</th><th class="p-2">PRs · issues</th>
+              <th class="p-2" title="Claude Code's own list-price estimate. Not a bill. Never add these up.">Est. cost (not a bill)</th><th class="p-2">Last prompt</th><th class="p-2">Get back in</th>
+            </tr></thead>
+            <tbody id="devSessionsRows"></tbody>
+          </table>
+        </div>
+        <div>
+          <h3 class="text-sm font-semibold text-white">3D map</h3>
+          <p id="devSessionsMapNote" class="text-xs text-gray-400"></p>
+          <div id="devSessionsMapBox" class="rounded-xl border border-gray-800 overflow-hidden hidden">
+            <iframe id="devSessionsMapFrame" class="w-full border-0" style="height:44rem" title="Claude universe map" loading="lazy"></iframe>
+          </div>
+        </div>
+      </section>
+
       <section id="body-economy" data-panel="body-economy" class="hidden w-full bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col gap-4 min-h-[56rem]">
         <div>
           <h2 class="text-xl font-bold text-white">Body Economy</h2>
@@ -4945,6 +4984,7 @@
   <script src="/static/js/substrate-effect-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/collapse-mirror.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/aitown-panel.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/dev-sessions.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/attention-organ.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/dream-tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/reverie-tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

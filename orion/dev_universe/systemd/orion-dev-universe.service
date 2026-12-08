@@ -1,0 +1,37 @@
+# Claude universe map server (orion/dev_universe/serve.py): the 3D session map, the
+# sessions table (/sessions), live state, Resume, and the browser terminal into cc-* tmux
+# sessions. A systemd *user* unit, because it reads ~/.claude and ~/.cursor and drives
+# the user's tmux servers, which no container can.
+#
+# Install or update: orion/dev_universe/systemd/install.sh (from the primary main checkout).
+# It runs code from /mnt/scripts/Orion-Sapienform, never from a worktree, so pruning a
+# worktree cannot break the page (issue #4193).
+#
+# The server refuses to start on the tailnet address when a peer belongs to another
+# login or tailscale cannot be read (exit 2, logged). Restart=on-failure retries with a
+# growing delay, so it comes up once tailscaled is ready after a reboot.
+# State, key and attach log: ~/.orion/dev-universe/ (mode 700; never mount it into a container).
+
+[Unit]
+Description=Orion Claude universe map server (sessions map, sessions table, browser terminal)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/scripts/Orion-Sapienform
+Environment=PYTHONPATH=/mnt/scripts/Orion-Sapienform
+Environment=PYTHONUNBUFFERED=1
+# claude, cursor-agent (~/.local/bin), gh, tmux, tailscale, systemd-run.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/mnt/scripts/Orion-Sapienform/.venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790 --allow-host athena
+Restart=on-failure
+RestartSec=5
+# Back off 5 s -> 5 min over six failures (systemd >= 254; athena runs 255).
+RestartSteps=6
+RestartMaxDelaySec=300
+# Sessions started by Resume run in their own systemd-run scopes (resume.py), so a
+# restart of this unit does not kill them. Browser terminals only detach.
+
+[Install]
+WantedBy=default.target

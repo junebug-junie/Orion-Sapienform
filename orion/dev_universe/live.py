@@ -53,6 +53,37 @@ def tmux_panes(run: Runner = _run, socket_dir: Path | None = None) -> dict[int, 
     return out
 
 
+_RESUME_ARG_RE = re.compile(r"--resume[ =]['\"]?([0-9a-fA-F-]{36})")
+
+
+def tmux_resumed(run: Runner = _run, socket_dir: Path | None = None) -> dict[str, dict[str, Any]]:
+    """session id -> {tmux, attached, dead} for every cc-* server whose pane was started
+    with `--resume <id>` (claude or cursor-agent). This is how a session resumed from the
+    sessions table, or with r on a brief pane, is found while it runs: `claude agents`
+    does not list Cursor sessions, and a fresh resume has no Claude pid yet."""
+    out: dict[str, dict[str, Any]] = {}
+    d = socket_dir or tmux_socket_dir()
+    if not d.is_dir():
+        return out
+    for sock in sorted(d.glob("cc-*")):
+        name = sock.name
+        if not TMUX_NAME_RE.match(name):
+            continue
+        try:
+            text = run(["tmux", "-L", name, "list-panes", "-a", "-F",
+                        "#{pane_dead}\t#{session_attached}\t#{pane_start_command}"])
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            continue
+        for line in text.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) != 3:
+                continue
+            m = _RESUME_ARG_RE.search(parts[2])
+            if m:
+                out[m.group(1).lower()] = {"tmux": name, "attached": int(parts[1] or 0), "dead": parts[0] == "1"}
+    return out
+
+
 def tmux_exists(name: str, run: Runner = _run) -> bool:
     if not TMUX_NAME_RE.match(name or ""):
         return False

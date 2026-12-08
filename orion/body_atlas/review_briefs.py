@@ -45,8 +45,10 @@ LOCK_FILE = ".pr_review_briefs.lock"
 DESIGN_PREFIX = "docs/superpowers/"
 LABELS = ("pr_diff", "review_answer", "reflection")
 FACTUAL_LABELS = ("pr_diff", "review_answer")
+REFUSED_IMPACT_MAX = 1200
 # organ: + 10 hex, the atlas id shape (field notes uses the same).
 _ORGAN_ID = re.compile(r"\borgan:[0-9a-f]{10}\b")
+_REF_JOINERS = frozenset({"and", "&"})
 _TAG = re.compile(r"\[\s*(" + "|".join(LABELS) + r")\b([^\]]*)\]")
 
 
@@ -108,6 +110,9 @@ class BodyChangeReviewBriefV1(BaseModel):
     impact: str | None = None
     # Why impact is null when a fence was peeled and then refused. Empty when nothing was refused.
     refusal_reason: str | None = None
+    # Orion's impact words when they were refused. Not checked, never an impact. Kept so a
+    # later fix can re-run the claim check, and so a reader sees what the review said (#4635).
+    refused_impact: str | None = None
     live_checks: list[str] = Field(default_factory=list)
     claims: list[ClaimV1] = Field(default_factory=list)
     mapped_head_sha: str  # prompt-time head the map was built from
@@ -189,7 +194,9 @@ def parse_impact(
         sentence = text[m.end():end].strip()
         if not sentence:
             raise ReviewBriefError(f"label [{m.group(1)}] has no sentence after it")
-        refs = [r for r in re.split(r"[\s,;]+", m.group(2).lstrip(" :")) if r]
+        # "and" or "&" between paths is a separator, not a file (issue #4635).
+        refs = [r for r in re.split(r"[\s,;]+", m.group(2).lstrip(" :"))
+                if r and r.lower() not in _REF_JOINERS]
         label = cast(Literal["pr_diff", "review_answer", "reflection"], m.group(1))
         out.append((label, refs, sentence))
     return out
@@ -355,7 +362,9 @@ def validate_and_build_brief(
         reasons.append("fence organs rejected: " + ", ".join(rejected[:5]))
     if claim_error is not None:
         reasons.append(str(claim_error))
+    refused_impact: str | None = None
     if rejected or claim_error is not None:
+        refused_impact = impact[:REFUSED_IMPACT_MAX] if impact else None
         impact = None
         claims_in = []
     elif impact is None:
@@ -406,6 +415,7 @@ def validate_and_build_brief(
         flags=flags,
         impact=stored_impact,
         refusal_reason=refusal,
+        refused_impact=refused_impact,
         live_checks=live_checks,
         claims=claims,
         mapped_head_sha=mapped_head_sha,
@@ -467,6 +477,132 @@ def append(path: Path, rec: BodyChangeReviewBriefV1) -> BodyChangeReviewBriefV1:
             return rec
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+# --- field-note packet section (design section 4) -----------------------------------------------
+
+EARLIER_REVIEW_TITLE = "Your earlier review of this change"
+_EARLIER_IMPACT_CHARS = 160
+_EARLIER_PRINT_BRIEFS = 3
+_EARLIER_CHECK_CHARS = 120
+_EARLIER_CHECK_MAX = 3
+
+
+def earlier_review_section(records: list[BodyChangeReviewBriefV1], pr_number: int) -> dict:
+    """Live briefs for one PR, oldest first. The first line for a turn is the live one.
+
+    The field-note packet prints this. A brief for another PR is not included.
+    """
+    rows = [rec for rec in live(records).values() if rec.pr_number == pr_number]
+    rows.sort(key=lambda rec: (rec.written_at, rec.round_index, rec.brief_id))
+    return {
+        "title": EARLIER_REVIEW_TITLE,
+        "pr_number": pr_number,
+        "briefs": [
+            {
+                "brief_id": rec.brief_id,
+                "round_index": rec.round_index,
+                "impact": rec.impact,
+                "flags": rec.flags.model_dump(),
+                "live_checks": list(rec.live_checks),
+                "refusal_reason": rec.refusal_reason,
+                "refused_impact": rec.refused_impact,
+            }
+            for rec in rows
+        ],
+    }
+
+
+def _cut(text: str, limit: int) -> str:
+    line = " ".join(str(text).split())
+    if len(line) <= limit:
+        return line
+    return line[: limit - 1].rstrip() + "…"
+
+
+def _earlier_impact_print(impact: str | None) -> str:
+    """Short print. A long impact keeps its start and its end, so a closing caveat is not dropped."""
+    if not impact or not str(impact).strip():
+        return "code record"
+    line = " ".join(str(impact).split())
+    if len(line) <= _EARLIER_IMPACT_CHARS:
+        return line
+    keep = (_EARLIER_IMPACT_CHARS - 3) // 2
+    return line[:keep].rstrip() + " … " + line[-keep:].lstrip()
+
+
+def _brief_has_signal(brief: dict) -> bool:
+    """True when the brief holds an impact, a flag, a live check, or a refusal.
+
+    A row with none of those is a code record that said nothing. The print summarises those
+    instead of inviting a note about a review that is not there.
+    """
+    impact = brief.get("impact")
+    if impact and str(impact).strip():
+        return True
+    if any((brief.get("flags") or {}).values()):
+        return True
+    if brief.get("live_checks"):
+        return True
+    return bool(brief.get("refusal_reason"))
+
+
+def _check_print(checks: list) -> str:
+    if not checks:
+        return "none"
+    shown = [_cut(c, _EARLIER_CHECK_CHARS) for c in checks[:_EARLIER_CHECK_MAX]]
+    text = "; ".join(shown)
+    extra = len(checks) - len(shown)
+    if extra:
+        text += f" (+{extra} more)"
+    return text
+
+
+def earlier_review_lines(section: dict) -> list[str]:
+    """The printout of :func:`earlier_review_section`. The packet file keeps the full impact.
+
+    ``ledger_path`` and ``ledger_exists`` on the section name the file this read used. A missing
+    file is not printed as "you never reviewed this".
+    """
+    lines = [section["title"]]
+    path = section.get("ledger_path")
+    exists = section.get("ledger_exists", True)
+    if path and exists is False:
+        lines.append(f"ledger missing: {path} (a missing file, not a review that said nothing)")
+    elif path:
+        lines.append(f"ledger: {path}")
+    briefs = section.get("briefs") or []
+    number = section["pr_number"]
+    if not briefs:
+        if path and exists is not False:
+            lines.append(f"no earlier review brief for #{number} in {path}")
+        else:
+            lines.append(f"no earlier review brief for #{number}")
+        return lines
+    quiet = [b for b in briefs if not _brief_has_signal(b)]
+    signal = [b for b in briefs if _brief_has_signal(b)]
+    if quiet:
+        noun = "brief" if len(quiet) == 1 else "briefs"
+        ids = " ".join(b["brief_id"] for b in quiet)
+        lines.append(f"{len(quiet)} earlier {noun}, no impact recorded: {ids}")
+    extra = signal[_EARLIER_PRINT_BRIEFS:]
+    for brief in signal[:_EARLIER_PRINT_BRIEFS]:
+        on = [name for name, value in (brief.get("flags") or {}).items() if value]
+        flags = ", ".join(on) if on else "none"
+        lines.append(
+            f"{brief['brief_id']}  round {brief.get('round_index')}  "
+            f"impact: {_earlier_impact_print(brief.get('impact'))}")
+        lines.append(f"  flags: {flags}")
+        lines.append(f"  live_checks: {_check_print(brief.get('live_checks') or [])}")
+        if brief.get("refusal_reason"):
+            lines.append(f"  reason: {_cut(brief['refusal_reason'], _EARLIER_IMPACT_CHARS)}")
+        if brief.get("refused_impact"):
+            lines.append(
+                f"  refused words, not checked: {_earlier_impact_print(brief['refused_impact'])}")
+    if extra:
+        noun = "brief" if len(extra) == 1 else "briefs"
+        lines.append(f"{len(extra)} more {noun} in the file")
+    return lines
 
 
 @contextmanager

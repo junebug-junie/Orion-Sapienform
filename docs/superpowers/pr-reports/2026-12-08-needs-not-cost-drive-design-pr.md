@@ -66,6 +66,7 @@ Not applicable (docs only).
   - Fix: epistemic term = learning progress of the family's bet series, not entropy (noisy-TV problem).
 - Finding (my data check): concern bets cannot carry a chronic need. 47 Prime `predict` rows in 30 d, mean stated p 0.15, 0 of 448 rows at >= ln 10.
   - Fix: Q6, the deficit-vs-preference rule now shared with PR #4603.
+- Orion round 1 (8 questions): energy scalar and units, NULL/0 Wh, epistemic term 0 until series exist, multiple-comparison guard (Benjamini-Hochberg), binding read from the producer, live concern origins. Fixed in 86ad9c77cd.
 - No code-review subagent ran: there is no code.
 
 ## Restart required
@@ -80,7 +81,7 @@ No restart required.
 - Severity: medium. Concern: guard 1 removes horizon wakes for Orion-authored concerns; horizon wakes Prime most. Mitigation: count held concerns by origin before shipping (UNVERIFIED today).
 - UNVERIFIED: which want_ledger decisions bind (every row says shadow=t); how often Prime sends regulate charges.
 - Partner swing B (juniper.page_help series) is BLOCKED: no route returns prompt-side logprobs (PR #4711). This design does not depend on it; the epistemic term uses per-family bet series.
-- Issues opened / closed: none.
+- Issues opened: issue #4717 (per-act energy never charged), issue #4718 (want_ledger.shadow always true). Closed: none.
 
 ## PR link
 

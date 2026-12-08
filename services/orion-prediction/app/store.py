@@ -864,8 +864,17 @@ class PostgresStore:
             conn.close()
 
     def turn_self_bets(self, since: datetime, limit: int = 20000) -> list[dict]:
+        """Turn self-bets only: a curiosity finding bet (faculty curiosity.finding) is a bet on the world, read
+        separately by ``finding_bets_settled`` so it never enters a turn aggregate."""
         return self._all(f"SELECT {', '.join(TURN_SELF_BET_COLS)} FROM prediction_turn_self_bet "
-                         "WHERE placed_at >= %s ORDER BY placed_at DESC LIMIT %s", (since, limit))
+                         "WHERE placed_at >= %s AND faculty <> 'curiosity.finding' "
+                         "ORDER BY placed_at DESC LIMIT %s", (since, limit))
+
+    def finding_bets_settled(self, since: datetime, limit: int = 5000) -> list[dict]:
+        """Settled curiosity finding bets placed since ``since``, for their own block in the live summary."""
+        return self._all(f"SELECT {', '.join(TURN_SELF_BET_COLS)} FROM prediction_turn_self_bet "
+                         "WHERE placed_at >= %s AND faculty = 'curiosity.finding' "
+                         "ORDER BY placed_at DESC LIMIT %s", (since, limit))
 
     # --- Act chain (app/act_chain.py; read-only, grammar_acts is orion-sql-writer's) ---------------
     def grammar_acts(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime, str]]:

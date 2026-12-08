@@ -27,6 +27,9 @@ on:
       - "services/orion-durable-runs/tests/test_core_page_origin_postgres.py"
       - "services/orion-durable-runs/tests/test_core_page_lately_postgres.py"   # runs in orion-durable-runs-tests (needs Postgres)
       - "orion/memory/mesh_edge.py"
+      - "orion/memory/episode/name_aliases.py"
+      - "orion/memory/episode/tests/test_name_aliases.py"
+      - "services/orion-durable-runs/tests/test_core_page_fold_referents.py"
       - "orion/memory/lived_memory.py"
       - "orion/memory/tests/test_mesh_edge.py"
       - "scripts/core_page_dry_run.py"
@@ -56,6 +59,9 @@ on:
       - "services/orion-durable-runs/tests/test_core_page_origin_postgres.py"
       - "services/orion-durable-runs/tests/test_core_page_lately_postgres.py"
       - "orion/memory/mesh_edge.py"
+      - "orion/memory/episode/name_aliases.py"
+      - "orion/memory/episode/tests/test_name_aliases.py"
+      - "services/orion-durable-runs/tests/test_core_page_fold_referents.py"
       - "orion/memory/lived_memory.py"
       - "orion/memory/tests/test_mesh_edge.py"
       - "scripts/core_page_dry_run.py"
@@ -87,10 +93,11 @@ jobs:
             orion/harness/tests/test_core_page_relationship_block.py \
             orion/substrate/tests/test_felt_state_core_page_lane.py \
             orion/substrate/tests/test_felt_state_self_definition_lane.py \
-            orion/memory/tests/test_mesh_edge.py
+            orion/memory/tests/test_mesh_edge.py \
+            orion/memory/episode/tests/test_name_aliases.py
       - name: orion-durable-runs nightly fold tick
         working-directory: services/orion-durable-runs
-        run: python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py
+        run: python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py tests/test_core_page_fold_referents.py
 
   cortex-exec:
     name: page:juniper on the grounding capsule (orion-cortex-exec)

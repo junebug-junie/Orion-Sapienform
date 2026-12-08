@@ -587,6 +587,12 @@ class HarnessRunV1(BaseModel):
     self_report_tool_scope: bool | None = None
     # How many tool names that allowlist pre-approved. None when not scoped.
     self_report_allowed_tool_count: int | None = None
+    # Epic 1b (cognition walls): the record-derived current-name check (orion/harness/lived_names.py).
+    # Shape: orion.harness.lived_names.name_check_trace (status ran|empty|unavailable|user_named_former,
+    # aliases, digest/reply rewrites with before/after spans, left, kept_name_subject, two_name_sentences,
+    # fired). None on a refused request and on a governor that predates the field.
+    # Query run_artifact->'lived_name_check'->>'fired'.
+    lived_name_check: dict[str, Any] | None = None
     # Epic 3 (Orion r1 on PR #4680, q1/q9). The stance flag the motor ran under,
     # stamped on every chat turn the governor answers: True / False on a governor
     # with Epic 3, None (key null) on one that predates it. Readable by

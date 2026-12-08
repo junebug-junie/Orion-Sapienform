@@ -415,6 +415,31 @@ def test_three_failed_rounds_in_a_row_leave_the_thread_failed_and_a_new_message_
     run(mode, monkeypatch, scenario)
 
 
+def test_a_struck_thread_waits_out_the_retry_spacing_before_its_next_round(monkeypatch):
+    """Orion, PR #4721 r2 Q6: at 5-minute round-ups, three strikes must not end a thread in 15
+    minutes. A struck thread's next round starts core.STRUCK_THREAD_RETRY_SEC after the struck
+    round's bucket at the earliest; a clean thread does not wait."""
+    async def scenario(w):
+        w.loop = w.make_loop(interval_sec=300)
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [RuntimeError("timeout"), answer((tid, "1. a question?"))]
+        w.clock.advance(seconds=301)
+        tick = await w.loop.tick()
+        assert tick["strike"] is True
+        thread, _ = await state(w, tid)
+        assert thread["roundup_failures"] == 1 and thread["status"] == "held"
+        # The next two 5-minute buckets: still inside the spacing, nothing starts.
+        for _ in range(2):
+            w.clock.advance(seconds=300)
+            assert (await w.loop.tick())["skipped"] == "struck_thread_waits"
+        assert len(w.durable.new_runs) == 1
+        # 15 minutes after the strike: the thread is read again.
+        w.clock.advance(seconds=301)
+        assert (await w.loop.tick())["asked"] == 1
+
+    run("fake", monkeypatch, scenario)
+
+
 @pytest.mark.parametrize("mode", BOTH)
 def test_durable_runs_down_waits_and_a_refused_run_counts_as_a_failure(mode, monkeypatch):
     async def scenario(w):

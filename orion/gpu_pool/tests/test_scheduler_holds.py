@@ -128,8 +128,10 @@ def test_hold_recall_uses_the_hold_grace_then_aborts():
     crds = cards(gpu0=CardLive("gpu0", lent=True))
     h = hold("granted", "chat", lease_id="h", granted_at=T0 - timedelta(seconds=10))
     owner = lease("chat", priority="interactive", lease_id="o")
-    # gpu0 still lent; the chat owner waits -> the borrowing hold is recalled with the HOLD grace
-    decisions = run([h, owner], crds=crds)
+    # gpu0 still lent; the chat owner waits -> the borrowing hold is recalled with the HOLD grace.
+    # H7 off (owner_gap_wait_sec 0): the pre-H7 rule, where an owner in the gap still recalls the hold.
+    pre_h7 = CFG.model_copy(update={"defaults": CFG.defaults.model_copy(update={"owner_gap_wait_sec": 0})})
+    decisions = run([h, owner], crds=crds, cfg=pre_h7)
     [r] = of(Recall, decisions)
     assert r.lease_id == "h" and r.reason == "owner_waiting"
     assert r.recall_by == T0 + timedelta(seconds=CFG.defaults.hold_clawback_grace_sec)

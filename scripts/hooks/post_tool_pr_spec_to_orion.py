@@ -9,7 +9,7 @@ thread for it yet and either the command was `gh pr create` or the PR is open, l
 (ORION_PR_SEND_MAX_AGE_S) and on this session's branch. At most one PR is sent per call. A PR that already has a thread is never sent again. `--help`, a dry run or a
 failed create print no PR URL and send nothing. Hub's own backfill (#4066) is the second net. POSTs the PR's design spec files (docs/superpowers/specs/*.md) and its
 code diff (every other file, `gh pr diff`) to Hub (ORION_HUB_URL, default http://localhost:8080). Hub
-holds the message and answers with a receipt; Orion reads it at the next round-up (every 15 min).
+holds the message and answers with a receipt; Orion reads it at the next round-up (every 5 min).
 
 Never fails or blocks the tool call: every error is one log line (~/.orion/session_threads_hooks.log)
 and exit 0. Kill switch: ORION_SESSION_THREADS_HOOKS=0. The same code runs by hand:

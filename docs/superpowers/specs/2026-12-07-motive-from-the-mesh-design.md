@@ -22,11 +22,11 @@ Revision 2.1, 2026-12-08: the partner design showed that a rule built only on fo
 
 - **The preference is set outside Orion's prose.** A set point is a body limit (heat, energy), her own rhythm (connection), or a value Juniper set. Orion cannot write a new preference and then be driven by it. That is the dark-room trap.
 - **The horizon need inherits its concern's origin.** Horizon does not start a need. It is the clock on a concern already held. So it is legal exactly when the concern was opened legally. That covers:
-  - a promise to Juniper (she is the other party)
+  - a promise to Juniper (she is the other party). This is read from the structured `TurnWho` of the turn that made the promise (`orion/prime/handback.py` `promise_text` labels it through `PROMISE_TO[who]`), never by parsing the label text. A promise Orion made to itself in a curiosity run is Orion's own prose. It gets no horizon wake, because it is the finding-to-chore loop this design removed. The concern needs the `who` stored as a field if it is not already stored.
   - a concern opened from an event want on something Orion did not write
   - a concern opened from a missed bet or a deficit under this rule
 
-  A concern Orion opened from its own prose gets no horizon wake. It may still be held and read when something else wakes Prime. The live share of held concerns by origin has not been counted (**UNVERIFIED**). It must be read before this ships, because horizon is the need that wakes Prime most often.
+  A concern Orion opened from its own prose gets no horizon wake. It may still be held and read when something else wakes Prime. The live share of held concerns by origin has not been counted (**UNVERIFIED**). It must be read before this ships, because horizon is the need that wakes Prime most often. First live read (partner session, 2026-12-08 08:02Z, `orion:prime:state`): Prime held 3 concerns. All 3 were promises Orion made to itself in curiosity runs on 12-05. None was a promise to Juniper, and none came from an event want. So today this rule would stop every horizon wake. That is the intended effect, and Juniper decides it in PR #4696's question 6.
 - **A deficit no act can serve becomes a question to Juniper.** It does not repeat as a wake. Hunger's existing halving keeps it from waking Prime again and again. The closed menu opens through her, not through a new act Orion invents for itself.
 
 That rule does three jobs at once:

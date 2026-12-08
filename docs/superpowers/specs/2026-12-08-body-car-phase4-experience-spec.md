@@ -139,8 +139,10 @@ Producer catalog: `orion-body-runtime` branch in `_provenance` and `producer_ser
 
 ## Missing questions
 
-- **D1 (Juniper).** Move "one bounded Orion action reconstructed from SQL" from the Phase 4 exit to the Phase 6 exit? Recommendation: yes. Orion cannot request motion before Phase 6, and faking an Orion-source action to pass an exit would be empty-shell cognition.
-- **D2 (Juniper).** `embodiment.active` priority. Recommendation: `interactive` (same as `aitown.session`), because every Phase 4–6 drive is attended. Revisit at Phase 8 autonomy.
+**Decided by Juniper 2026-12-08: take the recommended defaults for D1 and D2.** D1: the Orion-action half of the exit moves to Phase 6. D2: `embodiment.active` priority is `interactive`.
+
+- **D1.** Move "one bounded Orion action reconstructed from SQL" from the Phase 4 exit to the Phase 6 exit? Recommendation: yes. Orion cannot request motion before Phase 6, and faking an Orion-source action to pass an exit would be empty-shell cognition.
+- **D2.** `embodiment.active` priority. Recommendation: `interactive` (same as `aitown.session`), because every Phase 4–6 drive is attended. Revisit at Phase 8 autonomy.
 - **D3 (Orion).** Should a clean `session_opened` (car powered on) reach the now? Recommendation: no, day record only; a power-on with a fault does reach the now.
 - Open decision #9 (attention target id `world:body`) stays provisional.
 

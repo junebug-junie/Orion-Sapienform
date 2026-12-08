@@ -17,7 +17,7 @@ Phase 3 does three things:
 3. **Self-inspection.** A read-only Cortex verb, `body.inspect`, returns the same honest projection the Hub chip shows: status, ages, leaves, last outcomes, and the latest body frame pointer. Orion can now ask "what is my body's state" and get "unreachable, last seen 85 s ago" instead of a guess.
 
 What we cut from the parent's Phase 3 list:
-- **Audio.** The car has no mic or speaker (`docs/hardware/orion-body-wiring.md:25,192`; Atlas `sensor:mic:hermes` = not_fitted), and no path exists for a non-browser device to push audio into Hub (STT/TTS run through the browser websocket). Audio waits on a hardware decision (D1).
+- **Audio capture.** Juniper notes (2026-12-08) the C920 has a microphone built in (the C920 has a stereo mic; it has no speaker). The wiring doc recorded "no mic found", so this is UNVERIFIED on Hermes until `arecord -l` runs with the car on. Even with the mic, the car has no speaker (`docs/hardware/orion-body-wiring.md:25,192`; Atlas `sensor:mic:hermes` = not_fitted), and no path exists for a non-browser device to push audio into Hub (STT/TTS run through the browser websocket). Audio waits on a hardware decision (D1).
 - **Live Body Map revival.** Optional in the parent; not needed for the exit.
 - **Continuous captioning.** The Vision Host is not called on every body frame. It is called only on frames a drive or a request selects.
 
@@ -76,8 +76,10 @@ Caveat: with the wheels off the ground (all attended tests so far), the camera d
 
 ## Missing questions
 
-- **D1 (Juniper): audio.** Buy a USB mic + small speaker for the car (and accept a later Pi-side audio bridge into Hub STT/TTS), or record an allowance "audio not_fitted" like the battery (Option B)? Recommendation: allowance now. Speech through the car is not needed until Phase 7, and the bridge is a real project.
-- **D2 (Juniper): camera privacy at idle.** The car sits in the house. Idle frames every 10 s go to percept-store (1 h retention). Is that fine, or should idle capture be off and the camera run only in drive windows and on `body.inspect look=true`? Recommendation: drive windows + on request only. It is cheaper and enough for the witness and for inspection.
+**Decided by Juniper 2026-12-08: take the recommended defaults for D1 and D2.** D1: audio is an allowance in Phase 3, with one change. If `arecord -l` on Hermes shows the C920 mic, the Atlas `sensor:mic:hermes` leaf becomes `fitted` (evidence: that output), and the state `audio` leaf reads observed or unreachable from the device. No capture and no STT bridge in Phase 3. The speaker stays not_fitted. D2: the camera runs only in drive windows and on request; no idle capture. With D2, §3.1's idle cadence is 0 fps, and the camera leaf reads from the last drive-window or on-request frame, not a 30 s idle window.
+
+- **D1: audio.** Buy a USB mic + small speaker for the car (and accept a later Pi-side audio bridge into Hub STT/TTS), or record an allowance "audio not_fitted" like the battery (Option B)? Recommendation: allowance now. Speech through the car is not needed until Phase 7, and the bridge is a real project.
+- **D2: camera privacy at idle.** The car sits in the house. Idle frames every 10 s go to percept-store (1 h retention). Is that fine, or should idle capture be off and the camera run only in drive windows and on `body.inspect look=true`? Recommendation: drive windows + on request only. It is cheaper and enough for the witness and for inspection.
 - **D3 (Orion): `body.inspect` summary wording.** Does a deterministic one-liner ("body unreachable, last seen 85 s ago; e_stop not fitted; battery not fitted") read right to you, or do you want the raw fields only?
 
 ## Files likely to touch

@@ -107,7 +107,7 @@ Caveat: with the wheels off the ground (all attended tests so far), the camera d
 2. Unit: camera leaf ages from frame pointers (observed → stale → unreachable), never from config.
 3. Unit: `body.inspect` returns the Hub projection fields unchanged, `hub_unreachable` on Hub failure, deterministic summary.
 4. Live on Hermes: Retina `orion-body` frames visible in the Hub dropdown; Pi CPU and upload numbers recorded.
-5. Live, attended: the ≥20 labeled pairs separate (metric gate step 4) before `motion_observed` is wired; numbers in the PR.
+5. Live, attended: the ≥30 labeled pairs separate (metric gate step 4) before `motion_observed` is wired; per-pair peak shift and peak strength in the PR, at least one lighting pair and one drive pair shown side by side. Status 2026-12-08: no live pair exists yet and the witness function is not written (this PR is a spec). The gate is open, not assumed passed.
 6. Live: Orion runs `body.inspect` with the car on, then off, and gets `live` then `stale`/`unreachable` with real ages (parent Phase 3 exit: distinguish unavailable from stale/unknown).
 
 ## Recommended next patch

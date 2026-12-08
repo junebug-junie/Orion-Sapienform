@@ -116,8 +116,8 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 |---|---|---|
 | RC_CONTROL | FlySky / Uno firmware | Live and Pi-independent when sticks active |
 | Pi observe | Hermes reads USB serial | Works |
-| Pi lab command (`m` / `stop`) | Hermes host CLI → Uno v1.2 | **Attended operator only**; TTL-bounded; **not** Hub/`ORION_COMMAND` |
-| ORION_COMMAND / HUB_MANUAL | **not available** | No Hub lease, no act path, no bus body state |
+| Pi lab command (attended nudge) | `orion-body-runtime` daemon → Uno (protocol v2 after reflash) | **Attended operator only**; gated (session, seq, freshness, RC/E_STOP, dedupe); TTL-bounded; published as `HUB_MANUAL` / `attended:<who>:<corr>` on the bus; **not** `ORION_COMMAND`. On v1.2 firmware the daemon refuses all motion. |
+| ORION_COMMAND / Hub browser lease | **not available** | Gate refuses Orion motion (`no_orion_lease`) until Phase 6; no Hub drive UI. Body state + drive outcomes **are** on the bus (Phase 2). |
 | E_STOP hardware latch | **not_fitted** | Soft stop = RC sticks win, or Pi TTL expiry, or `stop` |
 
 ### Attended-only rule (until E_STOP)
@@ -125,7 +125,7 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 - **No unattended `m`.** Latch fitted **or** a written Juniper waiver in this doc / issue #4449 must exist before Hermes may leave a live Pi drive path without an operator present.
 - **Locked 2026-12-05 (Juniper):** attended-only `m` until E_STOP; reflash in-repo firmware (v1.2+) when the serial contract changes.
 - **Locked 2026-12-06 (Juniper):** decided Hermes `host_reach` for `/dev/ttyUSB0` (issue #4485); Docker serial bring-up allowed on Hermes only. Still no unattended `m`.
-- **Code gate:** `python -m app.cli nudge` requires `--i-am-present` or it refuses. Each accepted nudge appends one JSON line to `ORION_BODY_DRIVE_LOG` (default `~/.orion/body_drive_log.jsonl`) with who/when/host/speeds/ttl/correlation_id. That log is **host-local** — not yet a bus/`embodied_body_event` Orion can read. Phase 2 must publish an attributable drive record into Orion-readable state.
+- **Code gate:** `python -m app.cli nudge` requires `--i-am-present` or it refuses, then asks the running daemon over its control socket. Each nudge appends one JSON line to the drive log (`/data/body_drive_log.jsonl` in the container), and the daemon publishes the attributable outcome (`PhysicalBodyOutcomeV1`, evidence `who:` / `source:` / Uno session / seq) on `orion:physical_body:outcome`. Durable SQL rows / `embodied_body_event` are Phase 4.
 
 ### E_STOP latch (decided Option A — issue #4449)
 
@@ -169,6 +169,17 @@ Firmware loop ≈ two `pulseIn(..., 25000)` (up to 25 ms each) + `delay(20)` ≈
 | TX on, sticks centered | — | **No** inhibit except stick out of deadzone, `stop`, or TTL expiry. Centered TX does **not** block Pi. |
 
 RC-path human reaction time is outside this table (operator → stick).
+
+### Phase 2 runtime + firmware v2 (2026-12-08, PR pending)
+
+| Item | Status |
+|---|---|
+| Listener container on Hermes with CH340 present | **Live 2026-12-08 03:43Z** (main `9fb378d92`, `listen`, `mode=stop` stream) |
+| Branch daemon publishes `PhysicalBodyStateV1` from Hermes to the bus | **Live smoke 2026-12-08 04:12Z** on v1.2 firmware: `status` showed `bus_up=true`, `outbox_unsent=0`, uno `observed`, battery/e_stop `not_fitted`, `SAFE_IDLE/none`. Receipt by a Hub reader **UNVERIFIED** (Hub consumer not deployed yet). |
+| Firmware v2 compiles for `arduino:avr:uno` | **Done** on Hermes `~/bin/arduino-cli` (9860 B flash, 947 B RAM) |
+| Firmware v2 flashed | **NOT DONE**. The car still runs v1.2. Reflash after merge (firmware README § Flash). |
+| Session/seq/replay/reboot/reconnect/RC/TTL/E_STOP-rotation proofs | **Simulated**, against the real `orion_body_proto.h` compiled on the host (CI). Live on the car: **UNVERIFIED**. |
+| E_STOP latch | **not_fitted** (issue #4449 open). Firmware sense compiled off. |
 
 ## 6. Camera / audio
 

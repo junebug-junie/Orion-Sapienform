@@ -102,7 +102,7 @@ channels:
   - name: "orion:cortex:request"
     kind: "request"
     schema_id: "CortexClientRequest"
-    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream"]
+    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream", "orion-graph-compression"]
     consumer_services: ["orion-cortex-orch"]
     single_consumer: true
     stability: "experimental"
@@ -120,7 +120,7 @@ channels:
     kind: "result"
     schema_id: "CortexClientResult"
     producer_services: ["orion-cortex-orch"]
-    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream"]
+    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream", "orion-graph-compression"]
     stability: "experimental"
     since: "2026-01-08"
 
@@ -1350,6 +1350,28 @@ channels:
     consumer_services: ["orion-substrate-runtime"]
     stability: "experimental"
     since: "2026-10-20"
+
+  # Room arrival (docs/superpowers/specs/2026-11-03-room-arrival-attention-event-design.md):
+  # debounced someone-came-into-the-room events from orion-vision-window.
+  # Consumer: orion-substrate-runtime (room_attention -> node:substrate.room_arrival).
+  - name: "orion:vision:room:events"
+    kind: "event"
+    schema_id: "RoomArrivalEventV1"
+    message_kind: "vision.room.arrival.v1"
+    producer_services: ["orion-vision-window"]
+    consumer_services: ["orion-substrate-runtime"]
+    stability: "experimental"
+    since: "2026-12-07"
+
+  - name: "orion:vision:room:look:request"
+    kind: "event"
+    schema_id: "RoomArrivalLookRequestV1"
+    message_kind: "vision.room.look.request.v1"
+    producer_services: ["orion-substrate-runtime"]
+    consumer_services: ["orion-vision-council"]
+    stability: "experimental"
+    since: "2026-12-07"
+    description: "One deliberate cam0 look after node:substrate.room_arrival wins attention (issue #4537 patch 3)."
 
   - name: "orion:vision:events:sql-write"
     kind: "event"
@@ -3134,6 +3156,8 @@ channels:
       # per-window vision organ traces (vision.organ:), gated by
       # VISION_ORGAN_GRAMMAR_ENABLED -- services/orion-vision-frame-router/app/grammar_emit.py
       - orion-vision-frame-router
+      # act ledger (issue #4537 / PR #4627): room-arrival look acts (actor vision.room_arrival)
+      - orion-vision-council
     # orion-equilibrium-service added for the chat_turn metacog trigger's
     # correlator, which filters this stream to semantic_role=="exec_turn_timeout"
     # only (services/orion-hub/scripts/grammar_emit.py::build_turn_timeout_grammar_events,
@@ -3166,7 +3190,9 @@ channels:
     kind: "event"
     schema_id: "CompressionStalenessMarkV1"
     message_kind: "graph.compression.stale.v1"
-    producer_services: ["orion-graph-compression"]
+    # The listener attaches with subscribe(channel) and reads the pubsub.
+    # Nothing publishes this yet, so the queue stays empty until a producer exists. Issue #4623.
+    producer_services: []
     consumer_services: ["orion-graph-compression"]
     stability: "experimental"
     since: "2026-06-06"
@@ -3879,21 +3905,30 @@ channels:
     stability: "experimental"
     since: "2026-07-07"
 
-  # --- Physical body (Hermes car). Phase 1 contract channel; live publish is Phase 2.
+  # --- Physical body (Hermes car). Phase 2: orion-body-runtime publishes from
+  # its local outbox; orion-hub caches the newest state by observed_at and
+  # applies the freshness rule (orion/embodiment/physical_body_freshness.py).
   # Distinct from orion:embodiment:* (AI Town sprite bridge). ---
   - name: "orion:physical_body:state"
     kind: "event"
     schema_id: "PhysicalBodyStateV1"
     message_kind: "physical_body.state.v1"
     producer_services: ["orion-body-runtime"]
-    # "*" until Phase 2/3 names real subscribers (issue #4569). Gate:
-    # tests/test_physical_body_bus_catalog.py fails once a service publishes
-    # this channel while consumers are still ["*"]. sql-writer must not be
-    # listed before it SUBSCRIBEs (test_subscription_matches_declared_consumers).
-    consumer_services: ["*"]
+    # sql-writer joins in Phase 4 (durable body events); not listed before it SUBSCRIBEs.
+    consumer_services: ["orion-hub"]
     stability: "experimental"
     since: "2026-12-06"
-    description: "Thin PhysicalBodyStateV1 from Hermes orion-body-runtime. Phase 1 registers the contract only; live heartbeat publish and named Hub/Cortex/sql-writer subscribers are Phase 2/3 (issue #4569). Until then silence means absent/never-published — not calm. Athena staleness/never-started distinction tracked in issue #4606 (do not invent a rule from this string)."
+    description: "PhysicalBodyStateV1 from Hermes orion-body-runtime: published on every mode/owner/fault/leaf change, else heartbeat (1 s while not SAFE_IDLE, 5 s idle). Leaves are honest (observed/stale/unreachable/unknown/not_fitted). Readers age it with physical_body_freshness: silence after 12 s is stale, after 60 s unreachable, never-received is never_published (not calm). Outbox replay can deliver old states late: order by observed_at, never arrival."
+
+  - name: "orion:physical_body:outcome"
+    kind: "event"
+    schema_id: "PhysicalBodyOutcomeV1"
+    message_kind: "physical_body.outcome.v1"
+    producer_services: ["orion-body-runtime"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-08"
+    description: "Attributable drive outcome for one motion action_id from orion-body-runtime: accepted / applied (Uno telemetry shows the command running) / completed / timeout / rejected (gate or Uno nak, with reason) / interrupted_manual_takeover / stopped_by_safety / failed. evidence_refs carry who, source, Uno session and seq. Event id pbo-<action_id>-<status> is stable across outbox replay."
 
   # --- Self-study semantic enrichment (dev-tooling-adjacent, not yet a live
   # consumer-facing cognition capability) ---

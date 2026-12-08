@@ -102,12 +102,13 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   camera:
-    temporal_sources: [vision_percept, presence_transition, street_event, office_session]
+    temporal_sources: [vision_percept, presence_transition, street_event, room_arrival, office_session]
     # vision_percept has no magnitude: entity count stepped from 1 to 4-5 per percept on 2026-11-09 (a
     # producer change), so against its 30-day history every ordinary scene read >= 0.9 (88% live, 11-15).
     salience_magnitude:
       office_session: visit_seconds
     families: [vision.council, perception, perception.office, orion.look, orion.look_check, vision.ask, autonomic]
+    channels: ["orion:vision:room:events", "orion:vision:room:look:request"]
     reads_now: null
     # Integration patch 7b looked and kept this exempt: no camera model step should cite other organs' experiences.
     exempt_read: "no model step of its own that could cite: a look (orion.look, orion.look_check) is a dig command inside a chat or curiosity turn that copies a frame or files a check, so its read of the now is that turn's organ's; vision.council and perception describe frames, and mixing other organs' experiences into perception would corrupt it; camera asks (vision.ask) are opened by rules in sql-writer. A cite here would be another organ's cite under the camera's name (#3429)"
@@ -184,7 +185,7 @@ organs:
     # Stance arc cites (patch 7d): Juniper's chat, consult turns, session roundups and outreach (hub.outreach is a chat family). When their stance cites a day arc, the experiences behind it
     # count as chat's use (shown rows reader_organ=chat, run ref thought_decision:<corr>).
     stance_workflows: [chat, consult_orion_turn, session_roundup, endogenous_outreach]
-    temporal_sources: [chat_turn]
+    temporal_sources: [chat_turn, hub_browse]
     families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, turn]
     workflows: [consult.orion_turn, session_roundup.orion_turn]
     reads_now: null
@@ -315,10 +316,11 @@ organs:
     exempt_emit: "Phase 1 contracts only (PhysicalBodyStateV1 + action/command/outcome). embodied_action / embodied_episode / embodied_observation / embodied_body_event TemporalSourceKind values + adapters ship in Phase 4 after Athena readers exist; Pi must not emit first (architecture v2 §16 deploy order)"
     reads_now: null
     exempt_read: "Phase 1 has no Cortex physical-goal path yet; reads_now module orion/embodiment/physical_now.py is planned for Phase 4/6 with high-level physical goals. The Pi control loop must never wait on Temporal Self (architecture v2 §16)"
-    channels: ["orion:physical_body:state"]
+    channels: ["orion:physical_body:state", "orion:physical_body:outcome"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
+  graph.compression: "region summaries are cache rows (Postgres compression_artifacts, Fuseki orion:compressions), not a temporal experience. orion-recall can load that text later as a fragment; that read is not an organ cite. The worker does not choose from other organs' now. Whether a summary write should emit one is issue #4642. Issue #4139."
   execution_dispatch.maintain: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.inspect: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.substrate: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"

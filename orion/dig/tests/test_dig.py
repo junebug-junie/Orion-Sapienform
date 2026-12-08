@@ -147,7 +147,8 @@ def test_printout_caps_keep_the_file_path():
 
 def dig_help_cap() -> int:
     """The one cap on `dig help` length; test_capacities_cmd.py reads it from here."""
-    return 5750
+    # 5750 -> 6000 (2026-12-07): `library` added three lines (reference shelf, PR #4027; main was at 5834).
+    return 6000
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -333,3 +334,14 @@ def test_capacities_output_carries_the_line_the_brief_points_at():
 
     assert 'f"to claim a job: {CLAIM_CMD}' in inspect.getsource(dig_main.cmd_capacities)
     assert "Unclaimed jobs: claim each you can back with evidence now" in inspect.getsource(dig_main.claim_block)
+
+
+def test_brief_sends_lasting_self_made_work_to_a_project_folder():
+    """Swing B (handoff 2026-12-07): Orion built a lasting toy in a repo worktree because the line never
+    named the project folders. The line now points lasting work at /mnt/orion-fcc/projects/ and keeps the
+    repo for Orion-Sapienform PRs."""
+    assert "`orion.dig project list`" in DIG_BRIEF_LINE
+    assert "/mnt/orion-fcc/projects/" in DIG_BRIEF_LINE
+    assert "`project open`" in DIG_BRIEF_LINE
+    assert "for Orion-Sapienform PRs only" in DIG_BRIEF_LINE
+    assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS

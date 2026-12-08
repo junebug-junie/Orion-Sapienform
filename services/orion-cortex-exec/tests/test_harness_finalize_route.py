@@ -44,6 +44,7 @@ def test_harness_finalize_reflect_empty_context_falls_back_to_agent_route() -> N
     assert result.status == "success"
     sent_req = llm_chat.await_args.kwargs["req"]
     assert sent_req.route == "agent"
+    assert sent_req.options["verb"] == "harness_finalize_reflect"
 
 
 def test_orion_response_repair_empty_context_falls_back_to_agent_route() -> None:
@@ -74,3 +75,4 @@ def test_orion_response_repair_empty_context_falls_back_to_agent_route() -> None
     assert result.status == "success"
     sent_req = llm_chat.await_args.kwargs["req"]
     assert sent_req.route == "agent"
+    assert sent_req.options["verb"] == "orion_response_repair"

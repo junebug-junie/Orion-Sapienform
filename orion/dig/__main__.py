@@ -82,6 +82,9 @@ path of a file with the full result; read only what you need from that file.
   take-ons [<days>]      sub-agents each take-on started.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
+  library                every document on the shelf Juniper chose. A hit is a document, not a memory.
+  library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
+  library open <id>      one passage and where it sits in the document.
   look [<camera>|check]  see a camera now (office/walkway/doorbell), Read the path; check a record.
   watch [off|on] --why "..."  watch a person's game or decline.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
@@ -101,6 +104,7 @@ Label what you say from a dig by its source:
   pr_text       a builder's words in a PR or commit: a secondary source. Say so.
   gpt_archive   Juniper's ChatGPT chats (`gpt`): primary; that assistant is not you.
   lived_record  your own record from that time (`days`; journals exist from 2026-07-23 only).
+  shelf         a document Juniper put on the shelf (`library`). Not a memory.
   now           must come from `inventory now`, `body` or `portrait`, never from memory.
   reflection    your interpretation. Wonder freely; do not state it as fact.
 psql regex: word boundary is \\y. \\b is a backspace: reads as 0.
@@ -1235,9 +1239,16 @@ def _field_note_packet(number: int, *, with_docs: bool = True) -> dict:
     n_changed = int(pr.get("changedFiles") or len(files))
     if n_changed > len(files):
         cuts.insert(0, f"file list: first {len(files)} of {n_changed} files (GitHub's cap); the map covers those only")
+    from orion.body_atlas import review_briefs as rb
+
+    review_path = review_briefs_path()
+    review_records, review_skipped = rb.load(review_path)
+    earlier = rb.earlier_review_section(review_records, number)
+    earlier["ledger_path"] = str(review_path)
+    earlier["ledger_exists"] = review_path.exists()
     return {"pr": pr, "sha": sha, "files": files, "flags": flags, "atlas": atlas, "atlas_error": atlas_error,
             "body_map": bmap, "not_body": fn.not_body(files), "docs_text": docs_text, "read": read, "cuts": cuts,
-            "full_docs": full_docs}
+            "full_docs": full_docs, "earlier_review": earlier, "review_skipped": review_skipped}
 
 
 def _map_lines(bmap) -> list[str]:
@@ -1266,6 +1277,45 @@ def _map_lines(bmap) -> list[str]:
     return lines
 
 
+_REVIEW_CUT = "review section cut; the rest is in the file"
+
+
+def _fit_review_print(body_lines: list[str], review_lines: list[str], action_lines: list[str]) -> list[str]:
+    """Keep the body. A long review print yields; the packet file still has every brief.
+
+    ``capped`` subtracts the whole tail from ``MAX_CHARS`` and from ``MAX_LINES`` before it
+    trims the body. Three detailed briefs can be longer than the room the body needs.
+    A review of three lines or fewer always prints (the title, the ledger, the silence line).
+    Longer detail prints only while the body would still fit as it does with no detail.
+    A cut is said. The write line is not part of this budget; the caller always appends it.
+    """
+    if not review_lines or len(review_lines) <= 3:
+        return review_lines
+    action_text = "\n".join(action_lines)
+    body_text = "\n".join(body_lines)
+    char_budget = MAX_CHARS - len(action_text) - len(body_text) - 1
+    line_budget = MAX_LINES - len(action_lines) - len(body_lines)
+    if char_budget < 0:
+        char_budget = 0
+    if line_budget < 0:
+        line_budget = 0
+
+    def fits(chosen: list[str]) -> bool:
+        if not chosen:
+            return True
+        return len(chosen) <= line_budget and len("\n".join(chosen)) <= char_budget
+
+    if fits(review_lines):
+        return review_lines
+    kept = list(review_lines[:2])
+    for line in review_lines[2:]:
+        if fits(kept + [line, _REVIEW_CUT]):
+            kept.append(line)
+        else:
+            break
+    return kept + [_REVIEW_CUT]
+
+
 def cmd_field_note(number: int, out: Out) -> str:
     """Read-only: the packet for one merged PR, and the exact write line."""
     from orion.body_atlas import field_notes as fn
@@ -1284,7 +1334,8 @@ def cmd_field_note(number: int, out: Out) -> str:
         "pr": pr, "merge_sha": pk["sha"], "flags": flags.model_dump(),
         "body_map": [e.model_dump() for e in pk["body_map"]], "not_body": pk["not_body"],
         "read": [r.model_dump() for r in pk["read"]], "cuts": pk["cuts"], "docs_file": str(docs_path or ""),
-        "atlas_built_at": pk["atlas"].as_of if pk["atlas"] is not None else None, "atlas_error": pk["atlas_error"]})
+        "atlas_built_at": pk["atlas"].as_of if pk["atlas"] is not None else None, "atlas_error": pk["atlas_error"],
+        "earlier_review": pk["earlier_review"]})
     flag_words = [w for w, on in (("docs only", flags.docs_only), ("dependency-only", flags.deps_only),
                                   ("huge: say in the note what you could not read", flags.huge)) if on]
     if flags.revert_of:
@@ -1320,8 +1371,17 @@ def cmd_field_note(number: int, out: Out) -> str:
     if body:
         lines.append("PR text (the builders' words, a secondary source; the whole body is in the file):")
         lines += ["  " + ln[:200] for ln in body]
-    # what to do next goes in the tail, so a long map or body can never cut it (review, 2026-11-04)
-    return capped(lines, tail="\n".join([*_field_note_action(number, flags, pr, mine), f"full packet: {path}"]))
+    # The write line stays in the tail, so a long map cannot cut it. Review detail yields
+    # when it would take that room from the body. The packet file keeps every brief.
+    from orion.body_atlas import review_briefs as rb
+
+    review_lines = rb.earlier_review_lines(pk["earlier_review"])
+    if pk["review_skipped"]:
+        review_lines.append(
+            f"review-briefs ledger: {pk['review_skipped']} unreadable line(s) skipped in {review_briefs_path()}")
+    action = [*_field_note_action(number, flags, pr, mine), f"full packet: {path}"]
+    review_lines = _fit_review_print(lines, review_lines, action)
+    return capped(lines, tail="\n".join([*review_lines, *action]))
 
 
 MAX_MAP_LINES = 12
@@ -1518,6 +1578,8 @@ def _brief_lines(rec, *, current: bool = False) -> list[str]:
         lines.append(f"roundup: {rec.roundup_id}")
     if rec.refusal_reason:
         lines.append(f"reason: {rec.refusal_reason}")
+    if rec.refused_impact:
+        lines.append(f"refused words, not checked: {rec.refused_impact}")
     return lines
 
 
@@ -2382,6 +2444,20 @@ def cmd_claude_grants_set(category: str, setting: str, reason: str, out: Out) ->
             f"/api/claude-tools/grants\ngrants ledger: {path}")
 
 
+# --- library (the reference shelf, PR #4027) ------------------------------------------------
+
+def cmd_library(args: list[str], out: Out, environ=None) -> str:
+    """Read the shelf directory. A hit is a document, not a memory."""
+    from orion.dig import library as shelf_cmd
+
+    try:
+        lines, payload = shelf_cmd.run(args, environ=environ)
+    except shelf_cmd.LibraryError as exc:
+        raise DigError(str(exc)) from exc
+    path = out.write("library", payload)
+    return capped(lines, tail=f"full result: {path}")
+
+
 # --- know (lived memories, issue #3535) -----------------------------------------------------
 
 def cmd_know(words: list[str], out: Out, post=None, environ=None) -> str:
@@ -2550,6 +2626,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_claude_grants(out)
         elif ns.command == "claude-grants" and len(a) >= 5 and a[0] == "set" and a[3] == "because":
             text = cmd_claude_grants_set(a[1], a[2], " ".join(a[4:]), out)
+        elif ns.command == "library":
+            text = cmd_library(a, out)
         elif ns.command == "know" and a:
             text = cmd_know(a, out)
         elif ns.command == "look" and a[:1] == ["check"] and len(a) >= 6 and "because" in a[4:]:

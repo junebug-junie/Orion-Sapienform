@@ -664,6 +664,16 @@ async def run_stance_react(
         session_id=request.session_id,
     )
     enriched = apply_stance_react_pipeline(thought, request, day_cue=day_cue)
+    # Epic 3 (Orion r2 on PR #4680, q6): one readable line per turn. supplied=False
+    # means the model omitted the key and the schema default made the flag false.
+    logger.info(
+        "stance_contract_flags corr=%s invites_emergence=%s supplied=%s needs_self_model_check=%s",
+        request.correlation_id,
+        enriched.stance_harness_slice.invites_emergence,
+        # Same value the governor stamps into run_artifact (set in normalize).
+        enriched.stance_harness_slice.invites_emergence_supplied,
+        enriched.stance_harness_slice.needs_self_model_check,
+    )
     if enriched.day_citations is not None:
         dc = enriched.day_citations
         logger.info("temporal_self_day_citations corr=%s label=%s shown=%s cited=%s rejected=%s uncited=%s",

@@ -115,6 +115,10 @@ from scripts.harness_step_relay import HarnessStepRelay
 from scripts.signals_inspect_cache import SignalsInspectCache
 from scripts.cognition_trace_cache import CognitionTraceCache
 from scripts.embodiment_outcome_cache import EmbodimentOutcomeCache
+from scripts.physical_body_presence import (
+    physical_body_presence,
+    router as physical_body_router,
+)
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
@@ -1360,6 +1364,13 @@ async def startup_event():
                         pass
                 embodiment_outcome_cache = None
 
+            # Physical body (Hermes car) state + drive outcomes; feeds
+            # GET /api/physical-body/state (issues #4569, #4606). Fail-open.
+            try:
+                await physical_body_presence.start(bus)
+            except Exception as exc:
+                logger.warning("physical_body_presence_start_failed error=%s", exc)
+
             if settings.HUB_GPU_POOL_ENABLED:
                 try:
                     await gpu_pool_feed.start(bus)
@@ -2299,6 +2310,10 @@ async def shutdown_event() -> None:
         except Exception:
             pass
     try:
+        await physical_body_presence.stop()
+    except Exception:
+        pass
+    try:
         await gpu_pool_feed.stop()
     except Exception:
         pass
@@ -2378,6 +2393,7 @@ app.include_router(temporal_self_page_router)
 app.include_router(host_reach_router)
 app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
+app.include_router(physical_body_router)
 app.include_router(personality_router)
 app.include_router(personality_page_router)
 

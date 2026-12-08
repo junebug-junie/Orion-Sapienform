@@ -255,7 +255,7 @@ jobs:
       - name: Cortex routing gate (direct model calls are registered with a reason)
         run: |
           python scripts/check_cortex_routing.py --require-base
-          python -m pytest tests/test_check_cortex_routing.py -q -p no:cacheprovider
+          python -m pytest tests/test_check_cortex_routing.py tests/test_cortex_routing_census_view.py tests/test_check_cortex_census_view_live.py -q -p no:cacheprovider
 
       # Host-reach gate (safe-sandbox spec, patch D2): runs Orion's Docker door rule, host_reach(), on every
       # service in every services/*/docker-compose*.yml. A socket, privileged, host network, devices, a host

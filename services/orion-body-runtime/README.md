@@ -1,43 +1,48 @@
 # orion-body-runtime
 
-Pi-side runtime for Orion's physical ELEGOO body (**Hermes only**).
+Pi-side runtime for Orion's physical ELEGOO body. **Hermes only.** It is the single owner of the Uno serial port and the single place that may send a motion command.
 
-This first slice is **serial protocol only**: parse Uno telemetry, format `m`/`stop` commands, and unit-test the contract. No bus publish / Cortex authority yet.
+Design: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md` §4.2–4.3, §5, §7.2, §21 Phase 2. Wiring: `docs/hardware/orion-body-wiring.md`.
 
 **Do not deploy on athena or circe.** Athena post-pull rebuild and bring-up read `mesh-utilities/common/exclude_services.txt` (lists this service). Circe uses `include_services_circe.txt` and does not list it.
 
-Live host today: Hermes (`/dev/ttyUSB0`, firmware `orion-body-uno` — reflash to **v1.2** for `err m range` / min TTL 100). Wiring: `docs/hardware/orion-body-wiring.md`.
+## What it does
 
-Compose mounts `/dev/ttyUSB0` (`devices:`, literal) and runs `app.cli listen --seconds 0` (streams lines until killed). Decided `host_reach` entry: issue #4485 (Juniper 2026-12-06). **Hermes only** — do not `up` on athena/circe. Nothing in compose refuses another hostname yet (follow-up).
+Compose runs `python -m app.cli run`, a daemon that:
 
-Dockerfile stays **idle** so a bare `docker run` without devices is not a fake listener.
+1. Opens `/dev/ttyUSB0` exclusively (`TIOCEXCL`). If the Uno is unplugged it reports the serial leaf `unreachable` (or `unknown` if never opened) and retries every 2 s. It does not crash-loop.
+2. Opens a firmware session. The Uno resets when the port opens and prints `boot … proto=2 session=<hex>`. The daemon sends `hello`, and motion is refused until the reply arrives. An Uno still on v1.x firmware (proto 1) is reported honestly, and all motion is refused (`firmware_proto_1_reflash_required`).
+3. Publishes `PhysicalBodyStateV1` on `orion:physical_body:state` on every change of mode, owner, fault, session or leaf availability. Otherwise it sends a heartbeat: every 1 s when not `SAFE_IDLE`, every 5 s when idle. Battery and E_STOP leaves are `not_fitted` (issues #4448 and #4449).
+4. Gates every motion request (`app/motion_gate.py`). A request needs all of these: an open session, Uno telemetry younger than 0.5 s, no RC, no E_STOP, no fault, no command in flight, an in-range speed and TTL, and an `action_id` it has never seen. Orion-sourced motion also needs a dedupe store that is not blank (a blank store and no network means refuse) and a Cortex lease. No Cortex lease exists before Phase 6, so Orion motion is always refused today (`no_orion_lease`).
+5. Follows each command to one terminal outcome on `orion:physical_body:outcome`. Possible outcomes are `accepted` → `applied` (Uno telemetry shows the command running) → `completed`, or `rejected` / `timeout` / `interrupted_manual_takeover` / `stopped_by_safety` / `failed`. It then sends `stop` and records the `action_id` for 24 h.
+6. Writes every event to a SQLite outbox (`/data/body.sqlite`, named volume) before the bus. If Redis or the network is down, events wait and replay in order later. Old heartbeats (>10 s) are dropped instead of replayed. Change events and outcomes are never dropped. "Sent" means Redis accepted the PUBLISH; a durable SQL-writer ack is Phase 4.
+7. On `docker stop` (SIGTERM) it fails any in-flight command, sends `stop`, and closes the port.
 
-**Single owner of the serial port.** `open_port` takes `TIOCEXCL`. `listen`/`nudge` refuse any port other than decided `/dev/ttyUSB0`. Path is pinned three ways (cli `DECIDED_SERIAL_PORT`, compose devices/env, host_reach) — change all three + a new decided entry together. Compose listen is long-lived (`--seconds 0`); after open it prints `body-runtime listen opened …` then streams `mode=` lines.
+Nothing retries motion. A lost link fails the in-flight command. The firmware session check also refuses any command formed before a reboot or E_STOP.
 
-One operator command while compose is deployed:
+## Firmware
+
+`firmware/orion-body-uno/orion_body_uno_v2/` (protocol v2). Reflash after merging: the daemon refuses motion on v1.x.
+
+## Attended nudge (operator present, wheels clear)
 
 ```bash
 cd services/orion-body-runtime
 ./attended_nudge.sh --left 40 --right 40 --ttl-ms 200 --i-am-present
 ```
 
-(That script stops the service, runs nudge, starts it again.)
+This runs `docker exec … app.cli nudge`. It talks to the daemon over `/run/orion-body/control.sock`, so the daemon keeps the port. The nudge prints the terminal outcome as JSON and appends one line to `/data/body_drive_log.jsonl`. On the bus the drive shows as `HUB_MANUAL` / `hub_lease` with lease id `attended:<who>:<correlation_id>`. That is the human manual lease until the Hub lease ships. Attended only until the E_STOP latch is fitted (issue #4449).
 
-## Local CLI (on Hermes; container stopped)
+Status of the running daemon: `docker exec orion-orion-body-runtime python -m app.cli status`.
 
-```bash
-python3 -m app.cli listen --port /dev/ttyUSB0
-python3 -m app.cli nudge --port /dev/ttyUSB0 --left 40 --right 40 --ttl-ms 200 --i-am-present
-```
+## Readers
 
-`nudge` refuses without `--i-am-present`. Each nudge appends one line to `~/.orion/body_drive_log.jsonl` (or `ORION_BODY_DRIVE_LOG`). That file is host-local until Phase 2 publishes body drive events.
-
-Run from `services/orion-body-runtime/` with `PYTHONPATH=.`.
-
-**Orion perception:** this listener only prints to journald. No bus publish. Body state Orion can read remains **UNVERIFIED** until Phase 2 (`embodied_body_event` or chosen body state). Live proof after deploy is operator-side: Hermes `docker logs` / journald show `mode=` lines — not a Hub check Orion can run from their turn.
+orion-hub subscribes to both channels and serves `GET /api/physical-body/state`. That route applies the freshness rule in `orion/embodiment/physical_body_freshness.py`: `never_published` / `live` (≤12 s) / `stale` (≤60 s) / `unreachable`. Old values are kept and never zeroed.
 
 ## Tests
 
 ```bash
-pytest services/orion-body-runtime/tests -q
+cd services/orion-body-runtime && PYTHONPATH=. pytest tests -q
 ```
+
+`tests/test_runtime_safety.py` compiles `firmware/orion-body-uno/tests/obp_sim.cpp` with g++. That file includes the same `orion_body_proto.h` the Uno runs. The runtime is then driven against the real firmware rules: no motion before hello, replay refused, reboot kills old commands, reconnect never resends, RC takeover, TTL expiry, E_STOP rotation and RC re-arm, and a bus outage does not block a local stop. CI also compiles the sketch with `arduino-cli` for `arduino:avr:uno`.

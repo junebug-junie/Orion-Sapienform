@@ -196,8 +196,8 @@ Producer catalog: `orion-body-runtime` branch in `_provenance` and `producer_ser
 4c. Unit: outbox — no ack → backoff republish (60 s, doubling, 1 h cap), never pruned; ack on conflict marks done; reconnect republishes all unacked rows once.
 5. Gates: `check_integration_seam` passes with `exempt_emit` removed; producer catalog test; migration auto-apply check; definition drift.
 6. Now-mix replay passes the locked bar, numbers recorded in the PR.
-8. Live, 7 days after step 2: the now-mix replay on live rows passes the same bar (§4.3).
 7. Live (attended): one nudge and one RC takeover produce rows in both tables, a `:stored` ack in the Hermes log, durable outbox rows, and `embodied_*` items visible in `GET /temporal-self/now` under `physical_body`. Plus a USB unplug → `link_lost` row and a day-record entry.
+8. Live, 7 days after step 2: the now-mix replay on live rows passes the same bar (§4.3).
 
 ## Recommended next patch
 

@@ -82,6 +82,9 @@ path of a file with the full result; read only what you need from that file.
   take-ons [<days>]      sub-agents each take-on started.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
+  library                every document on the shelf Juniper chose. A hit is a document, not a memory.
+  library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
+  library open <id>      one passage and where it sits in the document.
   look [<camera>|check]  see a camera now (office/walkway/doorbell), Read the path; check a record.
   watch [off|on] --why "..."  watch a person's game or decline.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
@@ -101,6 +104,7 @@ Label what you say from a dig by its source:
   pr_text       a builder's words in a PR or commit: a secondary source. Say so.
   gpt_archive   Juniper's ChatGPT chats (`gpt`): primary; that assistant is not you.
   lived_record  your own record from that time (`days`; journals exist from 2026-07-23 only).
+  shelf         a document Juniper put on the shelf (`library`). Not a memory.
   now           must come from `inventory now`, `body` or `portrait`, never from memory.
   reflection    your interpretation. Wonder freely; do not state it as fact.
 psql regex: word boundary is \\y. \\b is a backspace: reads as 0.
@@ -2440,6 +2444,20 @@ def cmd_claude_grants_set(category: str, setting: str, reason: str, out: Out) ->
             f"/api/claude-tools/grants\ngrants ledger: {path}")
 
 
+# --- library (the reference shelf, PR #4027) ------------------------------------------------
+
+def cmd_library(args: list[str], out: Out, environ=None) -> str:
+    """Read the shelf directory. A hit is a document, not a memory."""
+    from orion.dig import library as shelf_cmd
+
+    try:
+        lines, payload = shelf_cmd.run(args, environ=environ)
+    except shelf_cmd.LibraryError as exc:
+        raise DigError(str(exc)) from exc
+    path = out.write("library", payload)
+    return capped(lines, tail=f"full result: {path}")
+
+
 # --- know (lived memories, issue #3535) -----------------------------------------------------
 
 def cmd_know(words: list[str], out: Out, post=None, environ=None) -> str:
@@ -2608,6 +2626,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_claude_grants(out)
         elif ns.command == "claude-grants" and len(a) >= 5 and a[0] == "set" and a[3] == "because":
             text = cmd_claude_grants_set(a[1], a[2], " ".join(a[4:]), out)
+        elif ns.command == "library":
+            text = cmd_library(a, out)
         elif ns.command == "know" and a:
             text = cmd_know(a, out)
         elif ns.command == "look" and a[:1] == ["check"] and len(a) >= 6 and "because" in a[4:]:

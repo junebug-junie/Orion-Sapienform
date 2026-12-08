@@ -65,7 +65,10 @@ class CompressionStore:
         # listener would otherwise enqueue a row per write, growing the queue without
         # bound (the worker re-clusters the whole scope regardless of row count).
         # IS NOT DISTINCT FROM gives NULL-safe equality (scope-wide marks have NULL
-        # region_id; region marks have NULL scope).
+        # region_id; region marks have NULL scope). A mark with no scope (region-only
+        # or NULL/NULL) makes the next tick re-cluster both scopes: worker._tick
+        # falls back to ["episodic", "substrate"]. An empty scope writes no artifact
+        # (scope_empty / no_viable_communities return before the writer).
         with self._engine.begin() as conn:
             conn.execute(
                 text(

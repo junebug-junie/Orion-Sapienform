@@ -213,7 +213,16 @@ v1). Same `correlation_id` join as regime/mode.
    as today).
 3. **Live or harness smoke:** replay “what can’t you do right now” → at least
    one `source_fetches` row with `kind=self_model` (Patch A door or allowlisted
-   introspect). Do not treat dig count alone as success.
+   introspect). Do not treat dig count alone as success. A row means the
+   door was invoked inside a Bash call that returned output without
+   `is_error`, not that the query succeeded (issue #4506; a failed `psql`
+   piped through `head` still mints one). So "named tool/query visible"
+   counts queries that failed too. Until issue #4686 records a per-site
+   outcome, the only failure mark is `result_error_lines` on each internal
+   row: the number of output lines of that whole Bash call that
+   `looks_like_error_text` reads as an error (PR #4665). Rows from calls with
+   `result_error_lines > 0` may include a failed site. A 0 does not prove
+   success (an argparse `usage: … error:` line is not matched).
 4. **Belief log:** `needs_self_model_check` queryable by `correlation_id` with
    regime/mode.
 5. **Both stance paths:** held-out messages set the flag consistently on

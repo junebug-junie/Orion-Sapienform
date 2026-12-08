@@ -1,6 +1,6 @@
 # Swing B: projects are the sandbox (thin first slice)
 
-Status: Slice 1 LIVE (PR #4461 merged + deployed 2026-12-06; live open `proj_e71465730fc3`, issue #4478 closed). Slice 2 OPEN (issue #4462): project steps as governor turns + experience. Builds on `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md` Swing B (~lines 109–119). Prefer those choices over older Part C CLI shape in `2026-11-15-orion-integration-and-a-life-design.md` when they conflict.
+Status: Slice 1 LIVE (PR #4461 merged + deployed 2026-12-06; live open `proj_e71465730fc3`, issue #4478 closed). Slice 2 LIVE (PR #4520 + PR #4526 merged and deployed; first real Prime step 2026-12-08: `step_6bd466ca3bbf4c0e`, corr `50eefd8f-f98a-5166-8096-19ff4580f78c`, commit `93b4195` in `proj_ff75fc8a0158`, issue #4579). Builds on `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md` Swing B (~lines 109–119). Prefer those choices over older Part C CLI shape in `2026-11-15-orion-integration-and-a-life-design.md` when they conflict.
 Date: 2026-12-06 (status refresh 2026-12-06 handoff).
 Related: issue #3428 (parked until guardrails), issue #4230 (wall gate), issue #4441 (`/mnt/orion-fcc` write-prefix hole), issue #4440 (who may stamp `decided`), issue #4462 (slice 2), issue #4475 (backup, needs-juniper), issue #4476 (prune closed folders), issue #4477 (wall attest outside governor).
 

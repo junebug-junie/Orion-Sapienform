@@ -52,6 +52,13 @@ def test_scenes_begin_opens_prediction_on_conversation_id():
     assert "openPredictionRow" in text
     assert "targetId: args.conversationId" in text
     assert "kind: 'scene'" in text
+    # Regression for PR #4688: forecast open must use freezeSceneIntent fields,
+    # not undeclared legal/choice (TS2304 / runtime ReferenceError).
+    assert "intent.legal" in text
+    assert "intent.purpose" in text
+    assert "remappedToBreeze: intent.remappedToBreeze" in text
+    assert "const legalIds = legal.map" not in text
+    assert "purpose: choice.purpose" not in text
 
 
 def test_tick_scores_quest_resolutions_on_same_id():

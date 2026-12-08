@@ -1,4 +1,4 @@
-"""Session threads: coding sessions write to Orion; Orion asks questions at each round-up (15 min).
+"""Session threads: coding sessions write to Orion; Orion asks questions at each round-up (5 min).
 
 Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
 Pure rules (caps, the round-up bucket, receipt, prompt, parser, PR comment text): ``orion/session_threads/core.py``.
@@ -8,7 +8,7 @@ Pure rules (caps, the round-up bucket, receipt, prompt, parser, PR comment text)
    attachment with ``kind: "diff"``). Hub stores it as a
    ``session`` turn, stores its own receipt as a ``hub`` turn, and shows both in Hub chat. The receipt
    is Hub's, never Orion's, and says Orion has NOT read the message. No GPU.
-2. **The round-up** (``tick``): every bucket (``HUB_SESSION_ROUNDUP_INTERVAL_SEC``, 15 min by default) Hub takes the held
+2. **The round-up** (``tick``): every bucket (``HUB_SESSION_ROUNDUP_INTERVAL_SEC``, 5 min by default) Hub takes the held
    threads whose message arrived before the bucket started and submits durable runs
    (``session_roundup.orion_turn``), oldest threads first, each prompt holding as many threads as fit. Up to
    ``HUB_SESSION_ROUNDUP_MAX_CONCURRENT`` rounds are in flight at once (one agent GPU lease each), and each round in
@@ -282,6 +282,17 @@ async def thread_turns(pool, thread_ids: Sequence[str]) -> List[Dict[str, Any]]:
         f"SELECT {_TURN_COLUMNS} FROM orion_session_turn WHERE thread_id = ANY($1::text[]) ORDER BY seq",
         list(thread_ids))
     return [_turn(r) for r in rows]
+
+
+def _waits_after_strike(thread: Dict[str, Any], now: datetime) -> bool:
+    """True while a thread with a strike is inside core.STRUCK_THREAD_RETRY_SEC of its struck round's bucket start
+    (the round is the thread's last_roundup_id: a strike keeps it)."""
+    from orion.schemas.session_roundup_run import session_roundup_bucket
+
+    at = session_roundup_bucket(thread.get("last_roundup_id") or "")
+    if not int(thread.get("roundup_failures") or 0) or at is None:
+        return False
+    return (now - at).total_seconds() < core.STRUCK_THREAD_RETRY_SEC
 
 
 async def threads_with_status(pool, status: str) -> List[Dict[str, Any]]:
@@ -1616,7 +1627,14 @@ class SessionRoundupLoop:
         # Forced claims may re-enter the same bucket (that is the point of force).
         fresh = [c for c in due if c[0]["thread_id"] in force_ids
                  or session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
+        # A thread with a strike waits core.STRUCK_THREAD_RETRY_SEC after it before its next round.
+        # Forced claims skip that wait (chat asked for this PR now).
+        spaced = [c for c in fresh
+                  if c[0]["thread_id"] not in force_ids and _waits_after_strike(c[0], now)]
+        fresh = [c for c in fresh if c not in spaced]
         if not fresh:
+            if spaced:
+                return self._tick_result(results, in_flight, {"skipped": "struck_thread_waits", "due": len(due)})
             skip = {"skipped": "roundup_already_ran_this_hour", "due": len(due)} if due else {
                 "skipped": "nothing_due", "held": len(held),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat()}

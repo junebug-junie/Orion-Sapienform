@@ -22,6 +22,11 @@ PHYSICAL_BODY_COMMAND_KIND = "physical_body.command.v1"
 PHYSICAL_BODY_OUTCOME_KIND = "physical_body.outcome.v1"
 PHYSICAL_BODY_CONTROL_OWNER_KIND = "physical_body.control_owner.v1"
 
+# Reason on a "completed" outcome when the car has no wheel encoders: the Uno
+# applied the output and its TTL ran out; nobody observed the wheels move.
+# Readers must check the reason, never treat status "completed" as motion.
+COMPLETED_NO_ENCODERS_REASON = "applied_output_ttl_elapsed (no encoders: wheel motion not observed)"
+
 # Leaf availability: measured vs missing vs inhibited. ``not_fitted`` means the
 # hardware path is known-absent (battery sense, mic, E_STOP latch), not "we
 # forgot to look."

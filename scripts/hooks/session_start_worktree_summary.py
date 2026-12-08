@@ -14,6 +14,7 @@ Fails silently (no output) on any error -- never blocks session start.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -93,6 +94,14 @@ def check_log_note(log_path: Path | None = None) -> str:
             "Run make env-check on your branch before an env PR (not ORION_ALLOW_PR_NO_ENV_CHECK).")
 
 
+def brief_gate_off_note() -> str:
+    """Say so when the client hook that requires the pull request brief is switched off."""
+    if os.environ.get("ORION_PULL_REQUEST_BRIEF_GATE", "1").strip().lower() in ("0", "false", "off", "no"):
+        return ("ORION_PULL_REQUEST_BRIEF_GATE is off, so the client hook will not refuse a pull request "
+                "that skips the brief. The GitHub check still reads the stored description.")
+    return ""
+
+
 def main() -> None:
     try:
         worktrees, merged_set = mergeable_worktrees()
@@ -105,7 +114,7 @@ def main() -> None:
         f"(candidates for: python3 scripts/prune_merged_worktrees.py)."
     )
 
-    for note in (pre_push_note(), env_overrides_note(), check_log_note()):
+    for note in (pre_push_note(), env_overrides_note(), check_log_note(), brief_gate_off_note()):
         if note:
             summary += " " + note
 

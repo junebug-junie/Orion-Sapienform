@@ -111,6 +111,10 @@ Defaults:
 
 Override: `AITOWN_LLM_GATEWAY_URL`, `AITOWN_LLM_CHAT_ROUTE`, `AITOWN_EMBEDDING_DIMENSION`.
 
+Caller identity on the gateway (#4260): send `X-Orion-Caller: ai-town` on each chat request. The gateway then records `llm_call_usage.holder` as `http:openai/ai-town`. Without that header the row stays the door label `http:openai`, shared with every other unnamed OpenAI client. `wire_llm_gateway.sh` only sets Convex env (`LLM_API_URL`, `LLM_MODEL`, embeddings). The HTTP client that would attach the header lives in the AI Town upstream clone, which this repo does not build. Until that client sends the header, town traffic stays on the door label. Tracked in issue #4616. Do not invent a second API key for this; the decision is the header.
+
+Order for issue #4616: first widen the exact-match readers so they still count both `http:openai` and `http:openai/ai-town`, and deploy that. Then confirm no lane switchback window is open. Only then send the header. If the header lands first, town leases leave `TOWN_NPC_LEASE` and fall into the non-town grant-wait baseline, with no error. There is no code guard. The client is not in this repo.
+
 > **`LLM_MODEL` must never be `chat` (circe-worker-1).** That lane is
 > reserved for Juniper's direct deep/FCC turns (see
 > `services/orion-llm-gateway/README.md`'s mesh-LLM-wiring note). Post-Atlas

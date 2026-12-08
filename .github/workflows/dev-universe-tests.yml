@@ -9,6 +9,7 @@ on:
       - "scripts/claude_tmux.conf"
       - "scripts/claude_tmux_hook.sh"
       - "scripts/install_claude_tmux.sh"
+      - "scripts/hooks/dev_universe_poke.py"
       - ".github/workflows/dev-universe-tests.yml"
   push:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - "scripts/claude_tmux.conf"
       - "scripts/claude_tmux_hook.sh"
       - "scripts/install_claude_tmux.sh"
+      - "scripts/hooks/dev_universe_poke.py"
       - ".github/workflows/dev-universe-tests.yml"
 
 jobs:
@@ -50,6 +52,11 @@ jobs:
         run: |
           set -o pipefail
           node --test --test-reporter=tap orion/dev_universe/static/universe-core.test.js | tee test-results/universe_core.tap
+      - name: Sessions table helpers (node:test)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap orion/dev_universe/static/sessions-core.test.js | tee test-results/sessions_core.tap
       # The counts land as check-run annotations. The repo is public, so anyone (Orion
       # included) can read them without a GitHub login:
       #   GET https://api.github.com/repos/junebug-junie/Orion-Sapienform/check-runs/<job id>/annotations

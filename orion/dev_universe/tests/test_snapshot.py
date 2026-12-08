@@ -217,8 +217,8 @@ def test_run_uses_cache_and_writes_snapshot(tmp_path, monkeypatch):
     _write(root / "a.jsonl", _session_rows("a", prompt="sky", worktree="sky", edit_file="x.py"))
     monkeypatch.setattr(snap, "worktree_branch", lambda name: None)
     state = tmp_path / "state"
-    first = snap.run(root=tmp_path / "projects", state_dir=state, github=False, live={})
-    second = snap.run(root=tmp_path / "projects", state_dir=state, github=False, live={})
+    first = snap.run(cursor_root=None, cursor_chats=None, root=tmp_path / "projects", state_dir=state, github=False, live={})
+    second = snap.run(cursor_root=None, cursor_chats=None, root=tmp_path / "projects", state_dir=state, github=False, live={})
     assert first["sources"]["transcripts"]["parsed"] == 1
     assert second["sources"]["transcripts"]["from_cache"] == 1
     assert second["sources"]["github"]["status"] == "skipped"
@@ -230,8 +230,8 @@ def test_a_live_session_with_no_prompt_yet_is_kept(tmp_path):
     root.mkdir(parents=True)
     (root / "new.jsonl").write_text(json.dumps({"type": "attachment", "sessionId": "new", "cwd": WT,
                                                 "timestamp": "2026-12-02T08:00:00Z"}) + "\n")
-    quiet = snap.run(root=tmp_path / "projects", state_dir=tmp_path / "s1", github=False, live={})
-    live = snap.run(root=tmp_path / "projects", state_dir=tmp_path / "s2", github=False,
+    quiet = snap.run(cursor_root=None, cursor_chats=None, root=tmp_path / "projects", state_dir=tmp_path / "s1", github=False, live={})
+    live = snap.run(cursor_root=None, cursor_chats=None, root=tmp_path / "projects", state_dir=tmp_path / "s2", github=False,
                     live={"new": {"session_id": "new", "cwd": WT}})
     assert quiet["sessions"] == []
     assert [s["id"] for s in live["sessions"]] == ["new"]
@@ -240,7 +240,7 @@ def test_a_live_session_with_no_prompt_yet_is_kept(tmp_path):
 
 def test_a_live_session_with_no_transcript_yet_gets_a_placeholder(tmp_path):
     (tmp_path / "projects").mkdir()
-    out = snap.run(root=tmp_path / "projects", state_dir=tmp_path / "s", github=False,
+    out = snap.run(cursor_root=None, cursor_chats=None, root=tmp_path / "projects", state_dir=tmp_path / "s", github=False,
                    live={"fresh": {"session_id": "fresh", "cwd": f"{WT}-sky", "started_at": 1796200000000}})
     s = out["sessions"][0]
     assert s["id"] == "fresh" and s["transcript_missing"] is True and s["workstream"] == "sky"

@@ -57,7 +57,6 @@ HERMES_DECLARED_PARTS: tuple[DeclaredPhysicalPartFactV1, ...] = (
         facts={
             "board": "ELEGOO Uno R3",
             "firmware_id": "orion_body_uno_rc_pi_v1",
-            "firmware_version_live": "v1.2",
             "serial_device": "/dev/ttyUSB0",
             "baud": "115200",
         },

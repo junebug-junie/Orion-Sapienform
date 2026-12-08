@@ -33,7 +33,12 @@ from orion.harness.fcc_motor import (
     summarize_harness_step,
     text_tool_call,
 )
-from orion.harness.operator_brief import applies_self_report_tool_scope
+from orion.harness.operator_brief import (
+    applies_self_report_tool_scope,
+    invites_emergence_stance,
+    is_self_report_stance,
+    motor_discipline_name,
+)
 from orion.harness.grammar_emit import (
     HarnessGrammarCollector,
     build_harness_grammar_events,
@@ -162,6 +167,9 @@ class HarnessMotorResult:
     # Fetch tool calls that returned usable source content (tool-trace evidence,
     # see SourceFetchEvidenceV1). Empty on every path that never ran the motor.
     source_fetches: list[SourceFetchEvidenceV1] = field(default_factory=list)
+    # Epic 1b: the record-derived former -> current name pairs for this turn. The governor sets
+    # them after the motor runs; its reply gate (bus_listener._gate_claims) rewrites with them.
+    name_aliases: list[Any] = field(default_factory=list)
 
 
 def _default_harness_node_name() -> str:
@@ -270,6 +278,25 @@ def self_report_scope_applies(request: Any) -> bool:
         and not is_gh_read_only_request(request)
         and self_report_chat_workflow(request)
     )
+
+
+def stance_contract_artifact_fields(request: Any) -> dict[str, Any]:
+    """Epic 3: the stance contract this turn's motor ran under. Empty without a thought.
+
+    Unlike the Epic 1 keys this is stamped on every turn that has a stance, true
+    or false, so a null key means a governor that predates Epic 3."""
+    thought = getattr(request, "thought_event", None)
+    if thought is None:
+        return {}
+    return {
+        "invites_emergence": invites_emergence_stance(thought),
+        "needs_self_model_check": is_self_report_stance(thought),
+        "motor_discipline": motor_discipline_name(thought),
+        # None passes through: an orion-thought older than this field is "unknown", not False.
+        "invites_emergence_supplied": getattr(
+            getattr(thought, "stance_harness_slice", None), "invites_emergence_supplied", None
+        ),
+    }
 
 
 def self_report_artifact_fields(request: Any) -> dict[str, Any]:

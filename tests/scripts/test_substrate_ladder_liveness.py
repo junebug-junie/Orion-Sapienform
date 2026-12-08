@@ -156,8 +156,9 @@ def test_camera_rungs_read_scene_change_rows_not_receipts():
 
 
 def test_alarm_rungs_read_the_signal_table_only():
-    """#4234: the three alarms write only substrate_node_signal_history since #4187. One rung each,
-    on that table alone, so the read works as orion_readonly (no grant on the PE table)."""
+    """#4234: alarms write only substrate_node_signal_history since #4187. One rung each,
+    on that table alone, so the read works as orion_readonly (no grant on the PE table).
+    room_arrival joined the set in PR #4627 (was 3, now 4)."""
     from orion.prediction.alarm_nodes import ALARM_NODE_IDS
 
     names = {r.name: r for r in ll.RUNGS}
@@ -169,7 +170,7 @@ def test_alarm_rungs_read_the_signal_table_only():
         sql = ll.freshness_sql(rung)
         assert "substrate_node_signal_history" in sql and "prediction_error" not in sql
     alarm_rungs = {n for n, r in names.items() if r.lane_value in ALARM_NODE_IDS}
-    assert len(alarm_rungs) == len(ALARM_NODE_IDS) == 3
+    assert len(alarm_rungs) == len(ALARM_NODE_IDS) == 4
 
 
 def test_an_alarm_quiet_past_its_limit_is_red_and_a_worst_seen_gap_is_not():

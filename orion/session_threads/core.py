@@ -1,7 +1,7 @@
 """Session threads: the pure rules. No I/O.
 
 A coding session sends Orion a message: a PR's design spec, a PR's code diff, or a note. Hub holds it,
-and at each round-up (every 15 minutes by default) Orion reads the held threads, as many per turn as fit
+and at each round-up (every 5 minutes by default) Orion reads the held threads, as many per turn as fit
 one prompt and a few turns at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT), and comes back with questions per thread. Every pull request a session opens is sent (2026-11-25, Juniper: "all
 submitted prs get orion's review"). Store and loop:
 services/orion-hub/scripts/session_roundup_loop.py. Design:
@@ -73,6 +73,12 @@ BODY_MAX_CHARS = 20000
 MAX_SPECS = 5
 TITLE_MAX_CHARS = 300
 MAX_CONSECUTIVE_FAILURES = 3
+# A thread with a strike starts its next round at least this long after the struck round's bucket
+# began. 900 s is the old 15-minute cadence: with round-ups every 5 minutes, three strikes still
+# span at least 30 minutes of round starts, so a short outage cannot end a thread in 15 (Orion,
+# PR #4721 r2 Q6). A long round that failed late (overdue) is past the spacing already and is
+# retried at once. Body refusals and outages are not strikes and are not spaced.
+STRUCK_THREAD_RETRY_SEC = 900
 # An earlier turn is shown to Orion again, clipped, so a later round has the thread's history.
 EARLIER_TURN_MAX_CHARS = 3000
 EARLIER_TURNS_SHOWN = 6
@@ -274,10 +280,20 @@ def question_lines(text: str) -> int:
 # --- the prompt --------------------------------------------------------------------------------
 
 
+_LT_RUN = re.compile(r"<{3,}")
+
+
+def _break_lt_run(m: "re.Match[str]") -> str:
+    """"<<<" -> "<" ZWSP "<<" as before; a longer run gets a ZWSP every two more, so no "<<<" survives."""
+    rest = m.group(0)[1:]
+    return "<​" + "​".join(rest[i:i + 2] for i in range(0, len(rest), 2))
+
+
 def _quote(text: str) -> str:
     """Session text inside a data fence: it cannot close the fence or open another one, and a line
     of it cannot read as one of Hub's `thread:` headings."""
-    text = str(text or "").replace("<<<", "<\u200b<<").replace("[Hub]", "[Hub\u200b]")   # no forged Hub line
+    # Every run of 3+ "<" is broken after its first one: a plain replace left "<<<<" holding a "<<<".
+    text = _LT_RUN.sub(_break_lt_run, str(text or "")).replace("[Hub]", "[Hub\u200b]")
     return _QUOTED_HEADING_RE.sub("\\1\u200b\\2", text)
 
 

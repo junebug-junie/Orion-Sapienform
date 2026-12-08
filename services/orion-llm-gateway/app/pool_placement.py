@@ -60,7 +60,9 @@ MIN_CTX_EXCEEDS_PREFIX = "min_ctx_exceeds_class:"
 _UNREACHABLE_CACHE_SEC = 5.0
 LLAMACPP_BACKEND = "llamacpp"  # legacy catalog default; dispatch uses the granted role
 
-HOLDER_OPENAI = "http:openai"      # AI Town NPC traffic; cortex-exec's first-person wait cue skips http:*
+# Door labels when the client sends no X-Orion-Caller. A named caller is "<label>/<name>"
+# and must still match http:%: admission_cue skips those holders (not Orion's own waits).
+HOLDER_OPENAI = "http:openai"
 HOLDER_ANTHROPIC = "http:anthropic"
 
 _STATE_CACHE_SEC = 10.0

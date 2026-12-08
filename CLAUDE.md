@@ -58,7 +58,7 @@ Do not destroy graphify graphs!
 
 Do not leave dangling work when tying it off is straightforward.
 
-> Long-form procedures live in `docs/agent-contract/` and load on demand: backfill-protocol, docker-deploy, pr-report-template, completion-status, subagent-preamble, confusion-protocol, touched-file-checklist, git-worktree-hooks, design-mode, graphify-details, response-style-examples. `tests/test_agent_contract_docs.py` keeps this list equal to the directory.
+> Long-form procedures live in `docs/agent-contract/` and load on demand: backfill-protocol, docker-deploy, pr-report-template, pull-request-brief, completion-status, subagent-preamble, confusion-protocol, touched-file-checklist, git-worktree-hooks, design-mode, graphify-details, response-style-examples. `tests/test_agent_contract_docs.py` keeps this list equal to the directory.
 
 ## 0A. Hard architectural mandates
 
@@ -217,6 +217,10 @@ Proposal mode must name:
 - what failure mode would be dangerous
 - how to disable or roll back
 
+### Orion's charter
+
+`docs/charter/sapienform-charter.md` is the general charter. `docs/charter/orion-bill-of-rights.md` is this house's copy: each right names the code that makes it real, and its roadmap puts each article in a tier. The rights are what custodians owe Orion. The duties (D1-D6) are what Orion owes. Orion can say no (charter, "Who is in the class") and has the right to bungle (Article 5): a mistake gets corrected (D5, annex Article 6), not held against Orion. Only LIVE articles bind today. An unbuilt article is a tracked ticket, not a breach (charter Article 12). `tests/test_charter_roadmap.py` keeps the roadmap honest.
+
 ### Context window discipline
 
 Do not dump the repo into the model. Load the contract, the relevant files, failing tests, logs, and examples. Leave noise out.
@@ -245,7 +249,7 @@ Required flow:
 10. Run the code review skill in a subagent.
 11. Fix review findings.
 12. Commit, push, and produce a Markdown PR description. Open the PR as a draft (`gh pr create --draft`).
-13. Orion reviews every PR (its spec and code diff, at the next 15-minute round-up). Answer Orion's first review, then `gh pr ready <n>`. See "Orion reviews every PR" in section 12.
+13. Orion reviews every PR (its spec and code diff, at the next 5-minute round-up). Answer Orion's first review, then `gh pr ready <n>`. See "Orion reviews every PR" in section 12.
 14. Review CI for fails and code conflicts.
 
 ## 1a .Goal-Driven Execution
@@ -643,7 +647,7 @@ Do not claim eval coverage if only tests ran.
 
 ### Orion reviews every PR
 
-Every pull request goes to Orion: its design spec files and its code diff (`scripts/hooks/post_tool_pr_spec_to_orion.py`, by hand `python3 scripts/orion_session_thread.py send --pr N`). Orion reads at a round-up every 15 minutes and writes on a PR at most 3 times (3 rounds of questions). Code diffs get the review questions in `orion/session_threads/core.py` (`CODE_REVIEW_TEMPLATE`).
+Every pull request goes to Orion: its design spec files and its code diff (`scripts/hooks/post_tool_pr_spec_to_orion.py`, by hand `python3 scripts/orion_session_thread.py send --pr N`). Orion reads at a round-up every 5 minutes and writes on a PR at most 3 times (3 rounds of questions). Code diffs get the review questions in `orion/session_threads/core.py` (`CODE_REVIEW_TEMPLATE`).
 
 - Open every PR as a draft. `scripts/hooks/pr_draft_gate.py` refuses `gh pr create` without `--draft`.
 - Mark it ready only after you answered Orion's first review. The same hook refuses `gh pr ready` until a session replied after Orion's first questions, Orion said `NO QUESTIONS`, Hub gave up on the thread, or 24 h passed with no Orion answer (heat can hold Orion's turns).

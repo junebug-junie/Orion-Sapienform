@@ -45,12 +45,15 @@
 -- This file does not grant that table again. It grants the view. The view has no prompt
 -- text and no reply text. Those columns are not on the table.
 --
--- Not a migration: CREATE VIEW and GRANT are not on the post-pull auto-apply allowlist.
--- A view body is a SELECT, which that allowlist refuses. The post-pull READONLY_VIEW step
+-- Not a migration: CREATE VIEW and GRANT are not on the post-pull migration allowlist.
+-- A view body is a SELECT, which that allowlist refuses. The sky-trail READONLY_VIEW step
 -- (scripts/check_orion_readonly_view_live.py) applies orion_scope.substrate_action_outcomes
--- only. It does not apply this file. Until the hand apply, to_regclass of this view is null
--- (issue #4639). Idempotent while the column list stays the same. CREATE OR REPLACE VIEW
--- cannot drop or reorder columns: to narrow it, DROP it first. New columns go at the end.
+-- only. It does not apply this file. The post-pull CENSUS_VIEW step
+-- (scripts/check_cortex_census_view_live.py --deploy, kill switch
+-- ORION_POST_PULL_CENSUS_VIEW) applies this file when the view is missing or
+-- orion_readonly cannot SELECT it (issue #4639). Idempotent while the column list
+-- stays the same. CREATE OR REPLACE VIEW cannot drop or reorder columns: to narrow
+-- it, DROP it first. New columns go at the end.
 --
 -- Apply (from the host, as postgres, so postgres owns the view):
 --   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \

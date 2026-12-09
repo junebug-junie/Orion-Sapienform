@@ -1,14 +1,9 @@
 {
  "appraisal_frames_during_run": 2,
- "contention_observed": true,
+ "appraisal_query": "SELECT count(*) FROM substrate_system_one_appraisal WHERE generated_at BETWEEN :s AND :e",
  "ended_at": "2026-12-09T08:10:43.262730+00:00",
  "gate": {
   "checks": {
-   "contention": {
-    "ceiling_or_floor": ">= 1 appraisal frame",
-    "pass": true,
-    "value": 2
-   },
    "error": {
     "ceiling_or_floor": "<= 0.1",
     "pass": true,
@@ -31,12 +26,16 @@
    }
   },
   "chosen_layout": "state",
+  "contention": {
+   "appraisal_frames": 2,
+   "loaded": true,
+   "query": "SELECT count(*) FROM substrate_system_one_appraisal WHERE generated_at BETWEEN :s AND :e"
+  },
   "pass": false,
   "ship_mode": "agent"
  },
- "kev_url": "http://100.112.254.99:8009",
  "model": "jaredpalmer/kev-0.8b",
- "note": "Recomputed 2026-12-09 from the 9-repeat run with reply length and sentence index added. No chat text; per-call rows left out.",
+ "note": "Recomputed 2026-12-09 from the 9-repeat run (08:07:09Z-08:10:43Z) with reply length and sentence index added. No chat text, no endpoint; per-call rows left out.",
  "pairs": {
   "reverse": 2,
   "seeded": 30
@@ -66,6 +65,16 @@
      "done": 72,
      "needs_review": 72,
      "unfinished": 126
+    }
+   },
+   "done_called_not_done_by_reply_length": {
+    "over_1500": {
+     "called_not_done": 11,
+     "pairs": 13
+    },
+    "up_to_1500": {
+     "called_not_done": 4,
+     "pairs": 17
     }
    },
    "error_rate": 0.0,
@@ -151,6 +160,16 @@
      "unfinished": 81
     }
    },
+   "done_called_not_done_by_reply_length": {
+    "over_1500": {
+     "called_not_done": 9,
+     "pairs": 13
+    },
+    "up_to_1500": {
+     "called_not_done": 2,
+     "pairs": 17
+    }
+   },
    "error_rate": 0.0,
    "errors_by_kind": {},
    "flip_by_kind": {
@@ -213,5 +232,6 @@
    "trial_flip_rate": 0.28125
   }
  },
- "timeout_ms": 2000.0
+ "timeout_ms": 2000.0,
+ "window_sec": 214.0
 }

@@ -110,9 +110,16 @@ def test_both_real_failures_must_flip_even_when_the_pooled_rate_passes():
 
 
 @pytest.mark.parametrize("frames", [0, None])
-def test_latency_without_appraisal_load_does_not_pass(frames):
+def test_contention_is_reported_not_gated(frames):
     g = rr.gate(rr.summarize(_calls(_GOOD)), appraisal_frames=frames)
-    assert not g["checks"]["contention"]["pass"] and not g["pass"]
+    assert "contention" not in g["checks"] and g["contention"]["loaded"] is (None if frames is None else False)
+    assert "substrate_system_one_appraisal" in g["contention"]["query"]
+
+
+def test_main_refuses_to_run_without_a_dsn_and_kev_url(monkeypatch):
+    monkeypatch.delenv("ORION_EVAL_PG_DSN", raising=False)
+    monkeypatch.delenv("ORION_TURN_END_REVIEW_KEV_URL", raising=False)
+    assert rr.main([]) == 1
 
 
 def test_a_fast_clean_layout_wins_over_a_better_flipping_slow_one():
@@ -161,3 +168,17 @@ def test_summary_splits_by_reply_length_and_sentence_and_prints_the_auc_denomina
     assert s["flip_by_reply_length"] == {"over_1500": {"flipped": 1, "pairs": 1}, "up_to_1500": {"flipped": 0, "pairs": 1}}
     assert s["flip_by_sentence"] == {"0": {"flipped": 1, "pairs": 1}, "1": {"flipped": 0, "pairs": 1}}
     assert s["pdone_items"] == "3/4"
+
+
+def test_finished_side_misses_are_split_by_reply_length():
+    from orion.harness.evals import run_turn_end_review_replay as m
+
+    def call(pid, side, choice, chars):
+        return {"pair_id": pid, "kind": "seeded", "layout": "state", "repeat": 1, "side": side, "choice": choice,
+                "kev_ms": 1.0, "kev_error": None, "input_tokens": 1, "probabilities": None,
+                "reply_chars": chars, "sentence_index": 0}
+
+    calls = [call("seeded:a", "done", "unfinished", 3000), call("seeded:a", "not_done", "unfinished", 3000),
+             call("seeded:b", "done", "done", 100), call("seeded:b", "not_done", "done", 100)]
+    s = m.summarize(calls)["state"]["done_called_not_done_by_reply_length"]
+    assert s == {"over_1500": {"called_not_done": 1, "pairs": 1}, "up_to_1500": {"called_not_done": 0, "pairs": 1}}

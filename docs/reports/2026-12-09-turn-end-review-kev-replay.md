@@ -41,7 +41,7 @@ AUC denominator: 64 of 64 repeat-1 items carried a P(done), in each layout. Kev 
 | state | 3/13 flipped | 5/17 flipped |
 | instructions | 2/13 | 5/17 |
 
-In the state layout, Kev called the finished copy not done on 9 of the 13 long turns, against 2 of the 17 short ones. So cutting off the start of a long reply, where the delivery proof usually sits, causes part of the failure. Short turns still flip only 29%, far under 80%, so cutting is not the whole cause.
+In the state layout, Kev called the finished copy not done on 9 of the 13 long turns, against 2 of the 17 short ones. That fits the idea that cutting the start of a long reply, where the delivery proof usually sits, causes part of the failure. It is UNVERIFIED: in this sample "long" and "cut" are the same turns. The control is to send the whole reply and the tail side by side. It cannot run through `from_texts`, because the input field is capped at 1,500 characters. It needs a separate path that no longer matches the live hook, so it is not done. The numbers are in the JSON as `done_called_not_done_by_reply_length`.
 
 **By promise sentence.** 6 sentences, 5 pairs each. State layout: 1, 1, 1, 0, 2 and 3 of 5 flipped. Instructions: 1, 1, 1, 1, 2 and 1 of 5. No phrasing comes near 80%. The pooled rate is not carried by one or two phrasings.
 
@@ -65,4 +65,8 @@ In the state layout, Kev called the finished copy not done on 9 of the 13 long t
 
 ## Next
 
-Patch 2 ships the hook with `ORION_TURN_END_REVIEW` defaulting to `agent` (every covered turn gets Arm B). Kev can still run in shadow on Arm B turns, as the spec says, so live paired data keeps coming. Juniper decides whether to try a different Kev question or a different judge.
+Patch 2 ships the hook with `ORION_TURN_END_REVIEW` defaulting to `agent` (every covered turn gets Arm B). In agent mode the hook asks Kev nothing (`kev_error: "not_asked"` on every line), so no live paired Kev data comes from it. Live paired data needs `canary` mode, which waits on Juniper (issue #4885). Issue #4866 is the other route. Juniper decides whether to try a different Kev question or a different judge.
+
+## Contention (observation, not a gate)
+
+`SELECT count(*) FROM substrate_system_one_appraisal WHERE generated_at BETWEEN :s AND :e` over 08:07:09Z to 08:10:43Z (214 s) found 2 frames. That is near-empty load, so the p90 says little about Kev under real load. Contention is now reported, not gated: a default 1-repeat run (about 25 s) would rarely overlap a frame, and failing the gate on that would say nothing about Kev. A loaded measurement is a precondition for `kev`/`canary` mode (issue #4885).

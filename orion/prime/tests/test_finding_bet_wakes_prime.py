@@ -82,6 +82,27 @@ def test_a_miss_at_ninety_percent_sits_on_the_bar_and_still_wakes():
     assert wake is not None and wake.drive == pytest.approx(0.9)
 
 
+def test_a_ninety_percent_read_back_from_the_real_column_still_wakes():
+    """prediction_turn_self_bet.stated_p is real (4 bytes): 0.9 reads back as 0.8999999761581421, which would score
+    just under ln 10 if a reader ever sees the raw float (psycopg's text read gives 0.9 today). The reader rounds it back,
+    and the chronicle query prefers the clause's double-precision p."""
+    bet = placed(0.9)
+    graded = {**settle_row(bet, DEADLINE, value=0.2), "stated_p": 0.8999999761581421}
+    event = S.finding_bet(chronicle_row(bet, graded))
+    assert event.payload["stated_p"] == 0.9 and event.payload["surprise_nats"] >= hg.SURPRISE_BAR_NATS
+    assert hunger_read(event)
+
+
+def test_a_long_why_never_pushes_the_cite_off_the_wake_line():
+    bet = {**placed(0.95), "why": "w" * 400, "expected_op": "between", "expected_a": 0.25, "expected_b": 0.75}
+    graded = settle_row(bet, DEADLINE, value=0.9)
+    event = S.finding_bet({**chronicle_row(bet, graded), "expected_text": "between 0.25 and 0.75"})
+    [need] = hg.compute_needs(PrimeStateV1(), DEADLINE, {"surprises": hunger_read(event)})
+    assert len(need.content) <= hg.CONTENT_CAP
+    assert need.content.endswith(f"[experience:{event.event_id}]")
+    assert "finding bet: stated between 0.25 and 0.75 at 95%, missed: www" in need.content
+
+
 def test_a_seventy_percent_miss_and_a_confident_hit_wake_nothing():
     _, event, needs, wake = lifecycle(0.7, value=0.2)   # the live bet's own chance: ln(1/0.3) = 1.20 nats
     assert event is not None and event.payload["surprise_nats"] == pytest.approx(-math.log(0.3))

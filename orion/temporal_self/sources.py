@@ -1548,13 +1548,17 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
     p = _finite(row.get("stated_p"))
     if status not in ("happened", "not_happened") or p is None or not run_id:
         return None
+    # A p read from the real (4-byte) column is 0.9 -> 0.89999998; the clause states at most a few digits, so round
+    # back to them before scoring (a 90% miss must reach hunger's ln 10 bar).
+    p = round(p, 6)
     hit = status == "happened"
     payload: dict[str, Any] = {"run_id": run_id, "stated_p": p, "observed": _finite(row.get("observed")),
                                "expected": row.get("expected_text"), "deadline": _iso(row.get("deadline")),
                                "hit": hit, "surprise_nats": bet_surprisal(p, hit), "surprise_kind": "surprisal"}
     word = "held" if hit else "missed"
     expected = f" {row['expected_text']}" if row.get("expected_text") else ""
-    label = f"finding bet{expected} at {p:.0%} {word}: {row.get('why') or 'no why'}"
+    # now_label already prefixes the kind's words ("finding bet: "), so the label does not repeat them.
+    label = f"stated{expected} at {p:.0%}, {word}: {row.get('why') or 'no why'}"
     return _event(
         kind="finding_bet", table="prediction_turn_self_bet", ref=row.get("bet_id"), at=row.get("settled_at"),
         tz_name=tz_name, subject_ref=None, correlation_id=row.get("correlation_id") or f"finding:{run_id}",

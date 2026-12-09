@@ -353,10 +353,15 @@ def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, flo
         drive = surprise_drive(float(s.get("surprise_nats") or 0.0))
         if drive <= 0.0:
             continue
-        label = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:160]
-        content = (f"{s.get('organ') or '?'}: {label} -- {float(s['surprise_nats']):.2f} nats: "
-                   f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}; nobody has used it "
-                   f"yet [experience:{s['event_id']}]")
+        head = f"{s.get('organ') or '?'}: "
+        tail = (f" -- {float(s['surprise_nats']):.2f} nats: "
+                f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}; nobody has used it "
+                f"yet [experience:{s['event_id']}]")
+        # The label gives way, never the cite: compute_needs cuts content at CONTENT_CAP, so a long label (a finding
+        # bet's why) must not push the [experience:...] tag off the end.
+        room = max(0, CONTENT_CAP - len(head) - len(tail))
+        label = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:min(160, room)]
+        content = f"{head}{label}{tail}"
         out.append(("surprise", drive, content, f"experience:{s['event_id']}", SURPRISE_RECOVERY.total_seconds()))
     return out
 

@@ -22,9 +22,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: services/orion-graphiti-adapter/requirements.txt
       - name: Install adapter requirements
         run: python -m pip install -r services/orion-graphiti-adapter/requirements.txt pytest pytest-asyncio
       - name: Graphiti trial helper + scorer tests (offline)

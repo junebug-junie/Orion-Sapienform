@@ -48,9 +48,10 @@ jobs:
       ORION_BUS_ENABLED: 'false'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: services/orion-sql-writer/requirements.txt
       - run: pip install -r services/orion-sql-writer/requirements.txt pytest pytest-asyncio httpx PyYAML
       - name: Dream observations and unchanged decisions, including real Postgres
         run: >-

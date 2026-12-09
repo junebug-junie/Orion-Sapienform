@@ -30,9 +30,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       # The invite-route tests import scripts.api_routes, which needs most Hub
       # requirements (aiohttp, spacy, ...). faster-whisper/soundfile are left
       # out, as in notify-durable-messages-tests.yml: their `av` dependency

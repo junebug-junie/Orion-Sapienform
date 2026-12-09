@@ -206,9 +206,14 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-gpu-pool/requirements.txt
+            services/orion-vllm-host/requirements.txt
+            services/orion-llamacpp-host/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -298,9 +303,10 @@ jobs:
       GPU_POOL_TEST_POSTGRES_URI: postgresql://postgres:gpu-pool-test@127.0.0.1:5432/gpu_pool_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -340,9 +346,10 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: services/orion-world-model/requirements.txt
       - name: Install deps (CPU torch; the service's image uses the cu121 wheel)
         run: |
           python -m pip install --upgrade pip

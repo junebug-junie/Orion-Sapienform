@@ -55,9 +55,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
 
       # Static gate dependencies plus pytest for the env-sync regression suite.
       - name: Install minimal deps
@@ -149,6 +150,11 @@ jobs:
       # per shared runner IP and failed jobs before any test ran.
       - name: CI service images pulled from GHCR with credentials
         run: python -m pytest tests/test_ci_service_image_sources.py -q -p no:cacheprovider
+
+      # Python jobs use the shared pip-cache composite (2026-12-09). Direct
+      # actions/setup-python calls were cold-installing on every run.
+      - name: CI Python jobs use the pip-cache composite
+        run: python -m pytest tests/test_ci_pip_cache_composite.py -q -p no:cacheprovider
 
       # Field topology: every capability->capability edge must read a channel
       # some edge actually writes, and there is one topology file, not two.

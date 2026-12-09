@@ -36,9 +36,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-hub/tests/requirements-reading.txt
+            services/orion-notify/requirements.txt
       - name: Install
         run: |
           python -m pip install --upgrade pip
@@ -54,9 +57,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-sql-writer/requirements.txt
+            requirements-dev.txt
       # Same install as orion-sql-writer-tests.yml (its own pins differ from
       # orion-notify's, so it gets its own job).
       - name: Install
@@ -79,9 +85,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       # The proxy tests import scripts.api_routes, which needs most Hub
       # requirements (aiohttp, spacy, ...). faster-whisper/soundfile are left
       # out: their `av` dependency does not build on the runner and nothing

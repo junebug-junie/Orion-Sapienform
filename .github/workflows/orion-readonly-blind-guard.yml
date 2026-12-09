@@ -49,9 +49,10 @@ jobs:
       BLIND_ARM_GUARD_TEST_POSTGRES_URI: postgresql://postgres:test-only@localhost:5432/blind_arm_guard_test
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       - run: pip install pytest psycopg2-binary pydantic
       - name: psql client
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)

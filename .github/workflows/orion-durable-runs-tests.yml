@@ -284,9 +284,13 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            services/orion-durable-runs/tests/requirements-acceptance.txt
+            requirements-dev.txt
       - name: Install deps (services/orion-durable-runs/requirements.txt)
         run: |
           python -m pip install --upgrade pip
@@ -435,9 +439,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-llm-gateway/requirements.txt
+            requirements-dev.txt
       - name: Install Gateway and test dependencies
         run: |
           python -m pip install -r services/orion-llm-gateway/requirements.txt

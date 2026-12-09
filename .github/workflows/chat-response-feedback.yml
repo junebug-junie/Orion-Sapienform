@@ -15,8 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       - run: pip install pytest pydantic==2.11.5 PyYAML
       - run: python -m pytest tests/test_chat_response_feedback_schema.py services/orion-hub/tests/test_response_feedback_ui.py -q

@@ -25,9 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: services/orion-exo-exploration/requirements.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -70,9 +71,10 @@ jobs:
       EXO_EXPLORATION_PG_DSN: postgresql://postgres:postgres@localhost:5432/conjourney
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: services/orion-exo-exploration/requirements.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip

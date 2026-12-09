@@ -26,9 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: services/orion-embodiment/requirements.txt
       - run: pip install -r services/orion-embodiment/requirements.txt pytest pytest-asyncio
       - name: Service tests (session controller, timer, /health)
         working-directory: services/orion-embodiment

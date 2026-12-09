@@ -61,9 +61,12 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-hub/tests/requirements-reading.txt
+            services/orion-thought/requirements.txt
       - name: Install
         run: |
           python -m pip install -r services/orion-hub/tests/requirements-reading.txt

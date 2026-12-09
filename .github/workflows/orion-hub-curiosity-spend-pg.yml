@@ -54,9 +54,12 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-hub/requirements.txt
+            requirements-dev.txt
       - name: Install
         # Same install as orion-hub-full-suite (faster-whisper has no build for this runner).
         run: |

@@ -46,9 +46,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       - name: Install deps
         run: python -m pip install "pydantic>=2,<3" pyyaml pytest
       - name: Tests

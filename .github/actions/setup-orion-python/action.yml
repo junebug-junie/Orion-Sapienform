@@ -1,0 +1,35 @@
+# Shared Python setup for Orion CI.
+#
+# Why: every workflow used to call actions/setup-python with no pip cache,
+# so almost every job re-downloaded wheels on a cold ubuntu-latest VM.
+# This composite turns cache: pip on once; workflows keep their own
+# checkout and pip install steps.
+#
+# cache-dependency-path keys the GitHub Actions cache. Pass the
+# requirements files that job actually installs from so a bump in one
+# service does not bust every other job's cache.
+
+name: setup-orion-python
+description: setup-python with pip download cache for Orion CI jobs
+
+inputs:
+  python-version:
+    description: Python version for actions/setup-python
+    required: false
+    default: "3.12"
+  cache-dependency-path:
+    description: >
+      Newline-separated paths whose content hashes key the pip cache
+      (usually this job's requirements*.txt files).
+    required: false
+    default: "requirements-dev.txt"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python ${{ inputs.python-version }} (pip cache)
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+        cache-dependency-path: ${{ inputs.cache-dependency-path }}

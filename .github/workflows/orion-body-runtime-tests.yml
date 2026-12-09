@@ -34,9 +34,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: services/orion-body-runtime/requirements.txt
       - name: Install runtime deps
         run: pip install -r services/orion-body-runtime/requirements.txt
       - name: Firmware core host test build (same header the Uno compiles)

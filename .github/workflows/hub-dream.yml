@@ -20,9 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       - run: pip install pytest pytest-asyncio fastapi==0.111.0 httpx pydantic==2.11.5 pydantic-settings==2.5.2 SQLAlchemy Jinja2 redis PyYAML
       - run: python -m pytest services/orion-hub/tests/test_dream_routes.py tests/test_dream_hypotheses.py -q
       - run: node --check services/orion-hub/static/js/dream-tab.js

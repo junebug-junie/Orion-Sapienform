@@ -19,9 +19,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.11"
+          cache-dependency-path: services/orion-world-pulse/requirements.txt
       - name: Install service requirements
         run: python -m pip install -r services/orion-world-pulse/requirements.txt pytest-asyncio
       - name: World pulse unit + pipeline tests (offline; arXiv API is fixture-mocked)

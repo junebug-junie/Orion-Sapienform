@@ -17,9 +17,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-gpu-lane-controller/requirements.txt
+            requirements-dev.txt
       - run: pip install -r services/orion-gpu-lane-controller/requirements.txt -r requirements-dev.txt httpx pillow
       - run: python -m pytest services/orion-gpu-lane-controller/tests -q
       - run: python -m pytest services/orion-diffusion-host/tests -q

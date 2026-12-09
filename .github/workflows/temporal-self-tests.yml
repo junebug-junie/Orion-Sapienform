@@ -41,9 +41,10 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       # numpy: test_faculty_arcs.py builds rows with the producer's own builder (orion/self_monitor/host.py,
       # whose reducer imports orion/prediction/grading.py).
       - run: pip install pytest pydantic==2.10.3 PyYAML numpy

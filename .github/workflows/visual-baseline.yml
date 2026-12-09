@@ -49,9 +49,12 @@ jobs:
       ORION_BUS_URL: redis://100.92.216.81:6379/0
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-thought/requirements.txt
+            services/orion-cortex-exec/requirements.txt
       - run: pip install -r services/orion-thought/requirements.txt pytest pytest-asyncio
       - name: Admission and accounting contracts
         run: >-

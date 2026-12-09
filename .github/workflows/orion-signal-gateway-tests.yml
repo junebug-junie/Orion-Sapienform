@@ -42,9 +42,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: services/orion-signal-gateway/requirements.txt
       - name: Install deps (services/orion-signal-gateway/requirements.txt)
         run: |
           python -m pip install --upgrade pip
@@ -61,9 +62,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
       - name: Install deps for cache test only (see workflow header comment)
         run: |
           python -m pip install --upgrade pip

@@ -65,9 +65,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: requirements.txt
       - run: pip install pytest pydantic PyYAML requests
       - name: Reducers, organ, catalog, retired-host prune
         run: |

@@ -51,9 +51,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.11'
+          python-version: "3.11"
+          cache-dependency-path: services/orion-retro/requirements.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -66,9 +67,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.11'
+          python-version: "3.11"
+          cache-dependency-path: requirements-dev.txt
       - uses: actions/checkout@v4
         with:
           repository: libretro/libretro-fceumm
@@ -97,9 +99,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache-dependency-path: services/orion-retro/requirements.txt
       - run: python -m pip install PyYAML==6.0.2 aiohttp==3.12.15 -r services/orion-retro/requirements.txt
       - name: Build service through repository wrapper
         run: |

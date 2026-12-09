@@ -18,9 +18,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache-dependency-path: services/orion-hub/tests/requirements-reading.txt
       - name: Install deps
         run: python -m pip install -r services/orion-hub/tests/requirements-reading.txt
       - name: One rendered lived set; no hand-written pinned-lived filter anywhere (AST)

@@ -1,10 +1,27 @@
-## In plain words
+## Why this exists
 
-A handoff starts a new Claude session that carries on from an old one. Three things could go wrong after PR #4807 shipped:
+A handoff starts a fresh Claude session that carries on from an old one. After PR #4807 shipped, three cases went wrong. A handoff into an older worktree started a session the map never showed. A second handoff from the same session put two sessions in one folder, editing the same files. And a session that had handed off kept getting nudged to hand off again. The code is in `orion/dev_universe/control/server.py`.
 
-- **Old worktree.** A handoff into a worktree whose branch is older than PR #4807 starts a session that never shows up on the map. The control plane now refuses it with "merge main into that worktree first".
-- **Two successors.** A second handoff from the same session, while the first new session still runs, put two sessions in one folder editing the same files. The control plane now refuses it while the first successor's tmux runs.
-- **Nagging.** After a session handed off, the budget hook kept nudging it to hand off. It now stays quiet once a marker file says the handoff happened.
+## The broader arc
+
+The Claude universe design (`docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`): a map of Juniper's Claude sessions, plus handoffs, tangents and a Prime seat that watches them all. This PR hardens the handoff part.
+
+## What came before
+
+PR #4192 built the map and the browser terminal. PR #4807 added workers, handoffs and the Prime seat; this fix was pushed to its branch after it merged, so it never reached main.
+
+## Related tickets
+
+- Handoffs could create an invisible session or two sessions in one folder, and the nudge did not stop after a handoff: issue #4880 (this closes it).
+- Live checks still owed for PR #4807: issue #4826 (stays open).
+
+## What this changes
+
+A handoff into an old worktree fails with "merge main into that worktree first" instead of silently starting an invisible session. A second handoff waits until the first successor ends. A session that handed off stops getting the handoff nudge. This only affects Juniper's coding tools, not Orion.
+
+## What this does not do
+
+It does not merge main into old worktrees for you. It does not stop the old session; you still close it. It is not verified on the running system until it merges and `install.sh` runs again.
 
 ## Summary
 

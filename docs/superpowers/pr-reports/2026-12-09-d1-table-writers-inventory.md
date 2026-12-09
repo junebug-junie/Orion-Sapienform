@@ -127,6 +127,7 @@ No restart required.
 - Concern: 11 services run `CREATE TABLE IF NOT EXISTS` at boot (93 table entries). A limited role may fail that on Postgres 15 even when the table exists. UNVERIFIED.
 - Mitigation: test once with the pilot role before any swap; the house rule is to skip satisfied DDL.
 - Concern: the stale check matches a table name as a word; it does not prove the line writes the table.
+- Concern: after merge, every open PR that adds a table fails this gate until it adds one registry line. That is the point of rule 1. The failure text names the file and the shape. It already happened once here: main's body-car tables.
 - Decision for Juniper: the patch 2 pilot. The spec picked `orion-recall`. The inventory suggests `orion-exo-exploration` first: it reads and writes only its own 4 tables and nothing depends on it. Recall reads 3 tables `orion_readonly` cannot read, alters its table at boot, and sits on the chat path.
 - Issues opened: issue #4782. Issues closed: none.
 

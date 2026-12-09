@@ -2285,10 +2285,9 @@ class SessionRoundupLoop:
         for thread in threads:
             if str(thread["thread_id"]) not in asked:
                 continue
-            seen = await pool.fetchval(
-                "SELECT 1 FROM orion_session_turn WHERE thread_id = $1 AND speaker = 'hub' "
-                "AND meta->>'review_retry_of' = $2 AND meta->>'attempt' = $3", thread["thread_id"], roundup_id,
-                str(attempt))
+            seen = any(t.get("speaker") == "hub" and (t.get("meta") or {}).get("review_retry_of") == roundup_id
+                       and str((t.get("meta") or {}).get("attempt")) == str(attempt)
+                       for t in await thread_turns(pool, [str(thread["thread_id"])]))
             if seen:   # written before a restart
                 continue
             body = core.review_retry_text(int(thread.get("pr_number") or 0), error, attempt)

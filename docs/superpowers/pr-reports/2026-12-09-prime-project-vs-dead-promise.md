@@ -50,6 +50,7 @@ Failure mode removed: Orion's live project lost its slot to a promise nobody cou
 
 - `orion/prime/slots.py`: the protection, the wait reason, the outcome line, docstrings.
 - `orion/prime/tests/test_prime_handback.py`: tests for issue #4777 and the converse.
+- `services/orion-mind/tests/test_prime_self_monitor_gate.py`: the settings test clears the env var tests/conftest.py sets, so it no longer fails when run with tests/ (Orion's review Q3).
 - `docs/superpowers/pr-reports/2026-12-09-prime-project-vs-dead-promise.md`: this report.
 
 ## Schema / bus / API changes
@@ -115,7 +116,8 @@ scripts/safe_docker_build.sh orion-mind up -d --build   # after merge, from the 
 - Concern: a never-carried promise can now displace a letter thread or plain concern that the project used to shield by being weaker. That is the intended result.
 - Mitigation: the displacement keeps its usual close note, which wakes Prime.
 - Live path UNVERIFIED until orion-mind is redeployed.
-- Issues opened: none. Issues closed: issue #4777.
+- The waiting-concern contest can still close a live project after 12 quiet hours; it did live at 2026-12-09 08:15Z. Not in Juniper's decision, so ticketed: issue #4864 (needs-juniper).
+- Issues opened: issue #4864. Issues closed: issue #4777.
 
 ## PR link
 

@@ -35,6 +35,21 @@ def test_motion_gate_is_stricter_than_perception():
     assert motion_gate.TELEMETRY_FRESH_S <= body_state.UNO_FRESH_S
 
 
+def test_atlas_firmware_expected_matches_the_v2_sketch_version():
+    """Bumping FW_VERSION means bumping the declared Atlas firmware_expected in the same change."""
+    proto = REPO / "firmware" / "orion-body-uno" / "orion_body_uno_v2" / "orion_body_proto.h"
+    m = re.search(r'FW_VERSION\[\] = "([^"]+)"', proto.read_text())
+    assert m, "FW_VERSION missing"
+    assert declared_parts_by_role()["mcu_firmware"].facts["firmware_expected"] == m.group(1)
+
+
+def test_firmware_drift_reason():
+    assert body_state.firmware_drift("v2.0", "v2.0") is None
+    assert body_state.firmware_drift(None, "v2.0") is None
+    assert body_state.firmware_drift("v1.2", None) is None
+    assert body_state.firmware_drift("v1.2", "v2.0") == "firmware v1.2 differs from expected v2.0"
+
+
 def test_atlas_firmware_id_names_a_sketch_in_repo():
     fw = declared_parts_by_role()["mcu_firmware"].facts["firmware_id"]
     base = REPO / "firmware" / "orion-body-uno"

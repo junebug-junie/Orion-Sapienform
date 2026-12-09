@@ -1,0 +1,245 @@
+"""universe: what a session runs to talk to the Claude universe control plane.
+
+    scripts/universe <command>     (runs python3 -m orion.dev_universe.control.cli; see the README)
+
+    handoff new                           write a prefilled handoff page and print its path
+    handoff submit <path>                 check the page, log it, start the successor
+    tangent resolve <id> --built <PR> | --filed <issue> | --killed "<reason>"
+    blocked "<reason>"                    tell Prime this session is blocked
+    scope "<new scope>"                   tell Prime this session changed scope
+    log message --to <session> "<text>"   record a message you sent with SendMessage
+    digest [--since N] [--mark-read]      print Prime's digest (Prime's own read moves its cursor)
+    prime start                           start the one Prime seat
+
+Who is acting: the Prime seat (ORION_DEV_UNIVERSE_SEAT=prime) acts as prime with prime.token.
+Otherwise a Claude session acts as session:<id> (CLAUDE_CODE_SESSION_ID, or --session), and
+Juniper in a plain shell passes --actor juniper. Every write gets a fresh command_id, except
+handoff submit: its id comes from the page path and text, so a retry repeats, never doubles.
+
+When the control plane is not running (no token file, connection refused, or 503), every
+command that needs it prints one plain line and exits 2:
+"control plane not running: install with orion/dev_universe/systemd/install.sh", plus where
+the handoff page is saved for handoff submit. No traceback.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+from orion.dev_universe.control import flags as flags_mod
+from orion.dev_universe.control import handoff as handoff_mod
+from orion.dev_universe.control import tangents as tangents_mod
+from orion.dev_universe.control.log import EventLog, iso, state_dir
+
+DEFAULT_URL = "http://127.0.0.1:8791"
+
+
+class CliError(Exception):
+    pass
+
+
+class ControlDown(Exception):
+    """The control plane is not running: no token, nothing listening, or 503."""
+
+
+INSTALL_HINT = "control plane not running: install with orion/dev_universe/systemd/install.sh"
+
+
+def who(args: argparse.Namespace, env: dict[str, str] | None = None) -> tuple[str, str | None, str]:
+    """(actor, session id or None, token file name)."""
+    env = os.environ if env is None else env
+    sid = args.session or env.get("CLAUDE_CODE_SESSION_ID") or env.get("CLAUDE_SESSION_ID") or None
+    if env.get("ORION_DEV_UNIVERSE_SEAT") == "prime":
+        return "prime", sid, "prime.token"
+    if args.actor == "juniper":
+        return "juniper", sid, "control.token"
+    if not sid:
+        raise CliError("no session id: run this inside Claude Code, or pass --session <id> or --actor juniper")
+    return f"session:{sid}", sid, "control.token"
+
+
+class Client:
+    def __init__(self, url: str, token: str):
+        self.url, self.token = url.rstrip("/"), token
+
+    def call(self, method: str, path: str, body: dict | None = None) -> dict:
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, method=method,
+                                     headers={"X-DU-Token": self.token, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.loads(resp.read() or b"{}")
+        except TimeoutError:
+            raise CliError(f"{method} {path}: no answer from the control plane within 60 s. It may still be "
+                           "working; run the same command again (a handoff retry is safe).") from None
+        except urllib.error.HTTPError as exc:
+            if exc.code == 503:
+                raise ControlDown(f"{method} {path}: 503") from None
+            try:
+                why = json.loads(exc.read() or b"{}").get("error")
+            except ValueError:
+                why = None
+            raise CliError(f"{method} {path} refused ({exc.code}): {why or exc.reason}") from None
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise CliError(f"{method} {path}: no answer from the control plane within 60 s. "
+                               "Run the same command again (a handoff retry is safe).") from None
+            raise ControlDown(f"{self.url}: {exc.reason}") from None
+        except OSError as exc:  # connection reset or refused mid-request
+            raise ControlDown(f"{self.url}: {exc}") from None
+
+
+def _token(state: Path, name: str) -> str:
+    try:
+        return (state / name).read_text().strip()
+    except OSError:
+        raise ControlDown(f"no token at {state / name}") from None
+
+
+def _post(client: Client, path: str, actor: str, cls: str, *, command_id: str | None = None, **body: Any) -> dict:
+    return client.call("POST", path, {**body, "command_id": command_id or uuid.uuid4().hex, "actor": actor,
+                                      "authority_class": cls})
+
+
+def handoff_command_id(path: Path) -> str:
+    """One command_id per page path and content, so a retry after a timeout cannot start a
+    second successor: the control plane answers a repeated id with the first result."""
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        raise CliError(f"cannot read the page: {exc}") from None
+    return "hof-" + hashlib.sha256(str(path).encode() + b"\0" + content).hexdigest()[:40]
+
+
+def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
+    from orion.dev_universe.snapshot import worktree_of
+
+    events = EventLog(state).all()
+    lineage = handoff_mod.lineage_of(events, session_id)
+    open_t = tangents_mod.open_tangents(tangents_mod.reduce(events), lineage)
+    wt = worktree_of(cwd)
+    prs: list[int] = []
+    try:
+        snap = json.loads((state / "snapshot.json").read_text())
+        for s in snap.get("sessions") or []:
+            if s.get("id") == session_id:
+                prs = [p for p in s.get("prs") or [] if isinstance(p, int)]
+    except (OSError, ValueError, AttributeError):
+        pass
+    text = handoff_mod.render_template(lineage=lineage, from_session=session_id, written_at=iso(),
+                                       worktree=wt[2] if wt else cwd, prs=prs, open_tangents=open_t)
+    path = handoff_mod.next_page_path(state, lineage)
+    for folder in (state, state / "handoff", path.parent):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    return path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="universe", description="Claude universe control plane CLI")
+    ap.add_argument("--session", help="your Claude session id (default: CLAUDE_CODE_SESSION_ID)")
+    ap.add_argument("--actor", choices=["juniper"], help="act as juniper (a plain shell, no session)")
+    ap.add_argument("--url", default=os.environ.get("DU_CONTROL_URL") or DEFAULT_URL)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    h = sub.add_parser("handoff").add_subparsers(dest="sub", required=True)
+    h.add_parser("new")
+    hs = h.add_parser("submit")
+    hs.add_argument("path")
+    t = sub.add_parser("tangent").add_subparsers(dest="sub", required=True)
+    tr = t.add_parser("resolve")
+    tr.add_argument("id")
+    g = tr.add_mutually_exclusive_group(required=True)
+    g.add_argument("--built", metavar="PR")
+    g.add_argument("--filed", metavar="ISSUE")
+    g.add_argument("--killed", metavar="REASON")
+    sub.add_parser("blocked").add_argument("reason")
+    sub.add_parser("scope").add_argument("scope")
+    lm = sub.add_parser("log").add_subparsers(dest="sub", required=True).add_parser("message")
+    lm.add_argument("--to", required=True)
+    lm.add_argument("text")
+    d = sub.add_parser("digest")
+    d.add_argument("--since", type=int)
+    d.add_argument("--mark-read", action="store_true", help="move Prime's cursor even when you are not Prime")
+    d.add_argument("--json", action="store_true")
+    sub.add_parser("prime").add_subparsers(dest="sub", required=True).add_parser("start")
+    return ap
+
+
+def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, client: Client | None = None,
+        out=None) -> int:
+    out = out or sys.stdout
+    args = build_parser().parse_args(argv)
+    state = state_dir()
+    page: Path | None = None
+    try:
+        actor, sid, token_name = who(args, env)
+        if args.cmd == "handoff" and args.sub == "new":
+            if not sid:
+                raise CliError("handoff new needs your session id (--session)")
+            print(handoff_new(state, sid, os.getcwd()), file=out)
+            return 0
+        if args.cmd == "handoff":
+            page = Path(args.path).expanduser().resolve()
+        client = client or Client(args.url, _token(state, token_name))
+        if args.cmd == "handoff":
+            r = _post(client, "/handoffs", actor, "coordinate", command_id=handoff_command_id(page),
+                      page_path=str(page))
+            print(f"handed off: successor in tmux {r.get('tmux')} (spawn {r.get('spawn_id')}); "
+                  f"parked {r.get('parked')}, seconded {r.get('seconded')}. This session stays open; "
+                  "Juniper closes it.", file=out)
+        elif args.cmd == "tangent":
+            how, ref = (("built", args.built) if args.built is not None else ("filed", args.filed)
+                        if args.filed is not None else ("killed", args.killed))
+            tangents_mod.check_resolution(how, ref)
+            cls = "execute" if how == "killed" else "coordinate"
+            r = _post(client, f"/tangents/{urllib.parse.quote(args.id)}/resolve", actor, cls, how=how, ref=ref)
+            print(f"resolved {r.get('tangent_id')}: {r.get('how')} {r.get('ref')}", file=out)
+        elif args.cmd == "blocked":
+            _post(client, "/events", actor, "propose", kind="blocked", reason=args.reason, session_id=sid)
+            print("logged: blocked", file=out)
+        elif args.cmd == "scope":
+            _post(client, "/events", actor, "propose", kind="scope_change", scope=args.scope, session_id=sid)
+            print("logged: scope change", file=out)
+        elif args.cmd == "log":
+            _post(client, "/events", actor, "coordinate", kind="message_sent", to_session=args.to, text=args.text,
+                  session_id=sid)
+            print("logged: message", file=out)
+        elif args.cmd == "digest":
+            q = f"?since={args.since}" if args.since is not None else ""
+            d = client.call("GET", "/digest" + q)
+            print(json.dumps(d, indent=2, sort_keys=True) if args.json else flags_mod.render_digest(d), file=out)
+            if actor == "prime" or args.mark_read:
+                _post(client, "/events", actor, "observe", kind="prime_read", cursor=int(d["cursor"]))
+        elif args.cmd == "prime":
+            r = _post(client, "/prime/start", actor, "execute")
+            print(f"Prime seat started in tmux {r.get('tmux')}", file=out)
+        return 0
+    except ControlDown:
+        print(INSTALL_HINT + (f"; your page is saved at {page}" if page is not None else ""), file=sys.stderr)
+        return 2
+    except (CliError, ValueError, handoff_mod.HandoffError) as exc:
+        print(f"universe: {exc}", file=sys.stderr)
+        return 1
+    except TimeoutError:
+        print("universe: no answer from the control plane in time. Run the same command again.", file=sys.stderr)
+        return 1
+    except Exception as exc:  # never a traceback: say what broke in one line
+        print(f"universe: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())

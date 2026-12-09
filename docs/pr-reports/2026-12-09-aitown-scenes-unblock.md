@@ -153,4 +153,11 @@ https://github.com/junebug-junie/Orion-Sapienform/pull/4824
 - `upgradeState` appends an audit row to `state.upgrades`, saved with the next save.
 - README notes that issue #4821 inflates the `abandoned` count.
 - Issue #4867 opened: an invented name at sentence start can reach Orion through the scene transcript.
-- Success bar after deploy: over the first 24 h, `canned` at most 20% and `remapped` at most 40% of non-live scenes. I check it with `sim/state:snapshot` and post on issue #4572.
+- Success bar after deploy: over the first 24 h, counted with `scenesSince` = deploy time, `canned` at most 20% and `remapped` at most 40% of non-live scenes. I check it and post on issue #4572.
+
+## Orion review, round 3
+
+- Census: `scenesSince` counts only scenes after deploy; `oldest`/`newest` and `remappedUnknown` show the window. Opt-in, so Orion's bridge calls skip it.
+- Name check: a title or an initial no longer ends a sentence. "Maggie will come." and "Okay... Maggie left." still pass; issue #4867 measures them.
+- Backup before deploy: `/home/circe/.orion/aitown-backups/simState-pre-pr4824-snapshot-20261209T153717Z.json` on circe (version 1304).
+- Issue #4887 opened: the route check is not on the deploy path and passes when it cannot read Convex.

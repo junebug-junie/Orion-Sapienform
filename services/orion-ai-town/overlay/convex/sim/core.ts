@@ -298,25 +298,33 @@ export const BREEZE_FALLBACK_WHY = 'breeze fallback after scene checks failed';
 // Scene census for sim/state:snapshot. canned = the breeze fallback was posted
 // (its why survives commit and abandon; the "fallback:" error marker does not).
 export function summarizeScenes(
-  rows: { status: string; live?: boolean; remapped?: boolean; scene?: { why?: string } | null }[],
+  rows: { status: string; live?: boolean; remapped?: boolean; _creationTime?: number; scene?: { why?: string } | null }[],
 ) {
   const byStatus: Record<string, number> = {};
   let canned = 0;
   // Counted on top of the buckets below: a remapped row can still be model-written,
   // so a purpose-starved town shows here even when canned reads low.
   let remapped = 0;
+  // Rows begun before the remapped field existed: their remap is unknown, not 0.
+  let remappedUnknown = 0;
+  const times = rows.map((r) => r._creationTime).filter((t): t is number => typeof t === 'number');
   let live = 0;
   let model = 0;
   let noScene = 0;
   for (const r of rows) {
     byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
     if (r.remapped) remapped += 1;
+    else if (r.remapped === undefined) remappedUnknown += 1;
     if (r.live) live += 1;
     else if (!r.scene) noScene += 1;
     else if (r.scene.why === BREEZE_FALLBACK_WHY) canned += 1;
     else model += 1;
   }
-  return { total: rows.length, byStatus, canned, live, model, noScene, remapped };
+  return {
+    total: rows.length, byStatus, canned, live, model, noScene, remapped, remappedUnknown,
+    oldest: times.length ? Math.min(...times) : null,
+    newest: times.length ? Math.max(...times) : null,
+  };
 }
 
 // Visitors (sim: null on the card: Orion, Juniper) are not driven by the NPC
@@ -1062,7 +1070,8 @@ const ENTITY_STARTERS = new Set([
 // a sentence ("Maggie will come.") now passes; mid-sentence ones still fail.
 export function capitalizedNonStarters(text: string): string[] {
   const out: string[] = [];
-  for (const sentence of text.split(/(?<=[.!?…])\s+|\n+/)) {
+  // A period after an initial or a title (T. Maggie, Mr. Maggie) does not end a sentence.
+  for (const sentence of text.split(/(?<=(?<!\b(?:[A-Z]|Mr|Mrs|Ms|Dr|St))[.!?…])\s+|\n+/)) {
     const words = sentence.match(/\b[A-Z][a-zA-Z]+\b/g) ?? [];
     const first = sentence.match(/[A-Za-z]+/)?.[0];
     words.forEach((w, i) => { if (!(i === 0 && w === first)) out.push(w); });

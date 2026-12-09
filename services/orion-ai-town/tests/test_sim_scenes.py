@@ -108,11 +108,17 @@ def test_scene_census_counts_canned_by_why(report):
     assert c["total"] == 6
     # A remapped-to-breeze scene can be model-written; it still shows as remapped.
     assert c["remapped"] == 1
+    # Rows begun before the field existed are unknown, not "not remapped".
+    assert c["remappedUnknown"] == 3
+    assert c["oldest"] == 1000 and c["newest"] == 3000
 
 
 def test_scene_census_reads_this_world_by_index():
     state_ts = (_SIM / "state.ts").read_text(encoding="utf-8")
     assert "withIndex('world'" in state_ts
+    assert "scenesSince: v.optional(v.number())" in state_ts
+    assert "args.census || args.scenesSince !== undefined" in state_ts
+    assert "q.gt(q.field('_creationTime'), since ?? 0)" in state_ts
     schema = (_SIM / "schema.ts").read_text(encoding="utf-8")
     assert ".index('world', ['worldId'])" in schema and "remapped: v.optional(v.boolean())" in schema
     scenes = (_SIM / "scenes.ts").read_text(encoding="utf-8")
@@ -125,6 +131,8 @@ def test_sentence_start_words_are_not_ghost_names(report):
     assert "Maggie" in (s["mid_ghost"] or "")
     assert s["surnames_known"] == []
     assert s["split"] == ["Mara", "Lin"]
+    # A title or an initial does not end a sentence, so the name after it is checked.
+    assert s["abbrev"] == [["Maggie"], ["Maggie"], ["Maggie"]]
 
 
 def test_visitor_chats_are_live(report):

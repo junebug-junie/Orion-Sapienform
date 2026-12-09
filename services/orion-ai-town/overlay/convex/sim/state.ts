@@ -10,18 +10,23 @@ import { defaultWorldId, ensureState, loadState } from './store';
 // Newest 100 scenes: status counts plus who wrote the lines (summarizeScenes).
 // A town where every chat is canned must not read as healthy. Bounded read:
 // newest rows by creation time, never the whole table (each row holds a state).
-async function sceneCensus(ctx: any, worldId: any) {
+// since (ms epoch): count only scenes begun after it, e.g. the deploy time, so
+// old canned rows do not fill the window.
+async function sceneCensus(ctx: any, worldId: any, since?: number) {
   // Newest 100 of this world only (index 'world', so another world's rows never crowd it out).
   const rows = await ctx.db
     .query('simScenes')
     .withIndex('world', (q: any) => q.eq('worldId', worldId))
     .order('desc')
+    .filter((q: any) => q.gt(q.field('_creationTime'), since ?? 0))
     .take(100);
   return summarizeScenes(rows);
 }
 
 export const snapshot = internalQuery({
-  args: { events: v.optional(v.number()) },
+  // census / scenesSince: the scene census is opt-in, so Orion's bridge calls
+  // (events only) do not pay for the 100-row read.
+  args: { events: v.optional(v.number()), census: v.optional(v.boolean()), scenesSince: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const worldId = await defaultWorldId(ctx);
     if (!worldId) return null;
@@ -31,7 +36,7 @@ export const snapshot = internalQuery({
       .withIndex('worldMinute', (q) => q.eq('worldId', worldId))
       .order('desc')
       .take(Math.max(0, Math.min(args.events ?? 20, 200)));
-    return { worldId, state: doc?.state ?? null, clock: doc?.clock ?? null, events, scenes: await sceneCensus(ctx, worldId) };
+    return { worldId, state: doc?.state ?? null, clock: doc?.clock ?? null, events, scenes: args.census || args.scenesSince !== undefined ? await sceneCensus(ctx, worldId, args.scenesSince) : null };
   },
 });
 

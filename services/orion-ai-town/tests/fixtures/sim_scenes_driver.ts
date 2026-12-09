@@ -370,8 +370,8 @@ out.entities = checkEntities(s0, ['Mara', 'Maggie', 'blacksmith']);
 
 // Census counts canned scenes by their why, which survives commit and abandon.
 out.census = summarizeScenes([
-  { status: 'resolved', scene: { why: 'breeze fallback after scene checks failed' } },
-  { status: 'abandoned', scene: { why: 'breeze fallback after scene checks failed' } },
+  { status: 'resolved', remapped: false, _creationTime: 1000, scene: { why: 'breeze fallback after scene checks failed' } },
+  { status: 'abandoned', remapped: false, _creationTime: 3000, scene: { why: 'breeze fallback after scene checks failed' } },
   { status: 'resolved', scene: { why: 'Mara asks for help' } },
   { status: 'resolved', live: true, scene: { why: 'live transcript result selection' } },
   { status: 'abandoned', scene: null },
@@ -397,6 +397,11 @@ out.census = summarizeScenes([
     ]), s0, pair, 'breeze', [])),
     surnames_known: checkEntities(s0, ['Lin', 'Sable', 'Vale', 'Bell']),
     split: capitalizedNonStarters('Agreed. Ask Mara! "Then" we go?\nSounds good, Lin.'),
+    abbrev: [
+      capitalizedNonStarters('Mr. Maggie came by the diner.'),
+      capitalizedNonStarters('T. Maggie left early.'),
+      capitalizedNonStarters('Dr. Maggie said so.'),
+    ],
   };
 }
 

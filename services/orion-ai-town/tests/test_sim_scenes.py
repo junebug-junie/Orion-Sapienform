@@ -46,6 +46,7 @@ def report(tmp_path_factory):
     work = tmp_path_factory.mktemp("sim_scenes")
     for name in ("core.ts", "seed.ts"):
         shutil.copy2(_SIM / name, work / name)
+    shutil.copy2(_DRIVER.parent / "sim_state_pre_pr3.json", work / "sim_state_pre_pr3.json")
     shutil.copy2(_DRIVER, work / "driver.ts")
     run = subprocess.run(
         [node, "--experimental-strip-types", "--no-warnings", "driver.ts"],
@@ -71,6 +72,79 @@ def test_a2_ghost_names_rejected(report):
     # Capitalized "Maggie" is caught; lowercase role nouns still slip (follow-up).
     assert a2["maggie_caught"] == 100
     assert a2["lowercase_role_slips"] == 100
+
+
+def test_legacy_state_without_beliefs_is_upgraded(report):
+    """Live world saved before PR 3: no beliefs, facts or parts made every scene canned."""
+    g = report["legacy_state"]
+    assert "not affordable" in (g["legacy_scene_err"] or "")
+    assert g["upgraded_scene_err"] is None
+    assert g["facts"] == {"generator.fixed": False, "shipment.cancelled": False}
+    assert g["mara_parts"] == 0
+    assert g["cash_kept"] is True
+    assert g["beliefs_match_new_world"] is True
+    assert g["input_untouched"] is True
+    assert g["idempotent"] is True
+    assert g["current_untouched"] is True
+    assert g["keeps_learned_belief"] is True
+    assert g["fills_missing_belief"] is True
+    # The upgrade leaves an audit row, saved with the next save.
+    (rec,) = g["upgrades"]
+    assert rec["facts"] == ["generator.fixed", "shipment.cancelled"]
+    assert rec["parts"] > 0 and rec["beliefs"] > 0
+    legacy = g["legacy_purposes"]
+    assert set(legacy) <= {"breeze", "remapped", "throw"}
+    up = g["upgraded_purposes"]
+    assert up.get("throw", 0) == 0
+    assert sum(v for k, v in up.items() if k not in ("breeze", "remapped")) >= 80
+    assert "buy_part" not in g["legacy_favor_ids"]
+    assert "buy_part" in g["upgraded_favor_ids"]
+    assert any(i.startswith("tell_") for i in g["upgraded_news_ids"])
+
+
+def test_scene_census_counts_canned_by_why(report):
+    c = report["census"]
+    assert c["canned"] == 2 and c["model"] == 2 and c["live"] == 1 and c["noScene"] == 1
+    assert c["total"] == 6
+    # A remapped-to-breeze scene can be model-written; it still shows as remapped.
+    assert c["remapped"] == 1
+    # Rows begun before the field existed are unknown, not "not remapped".
+    assert c["remappedUnknown"] == 3
+    assert c["oldest"] == 1000 and c["newest"] == 3000
+
+
+def test_scene_census_reads_this_world_by_index():
+    state_ts = (_SIM / "state.ts").read_text(encoding="utf-8")
+    assert "withIndex('world'" in state_ts
+    assert "scenesSince: v.optional(v.number())" in state_ts
+    assert "args.census || args.scenesSince !== undefined" in state_ts
+    assert "q.gt(q.field('_creationTime'), since ?? 0)" in state_ts
+    schema = (_SIM / "schema.ts").read_text(encoding="utf-8")
+    assert ".index('world', ['worldId'])" in schema and "remapped: v.optional(v.boolean())" in schema
+    scenes = (_SIM / "scenes.ts").read_text(encoding="utf-8")
+    assert "remapped: intent.remappedToBreeze" in scenes
+
+
+def test_sentence_start_words_are_not_ghost_names(report):
+    s = report["starters"]
+    assert s["live_openers"] is None
+    assert "Maggie" in (s["mid_ghost"] or "")
+    assert s["surnames_known"] == []
+    assert s["split"] == ["Mara", "Lin"]
+    # A title or an initial does not end a sentence, so the name after it is checked.
+    assert s["abbrev"] == [["Maggie"], ["Maggie"], ["Maggie"]]
+
+
+def test_visitor_chats_are_live(report):
+    c = report["live_chat"]
+    assert c == {"orion_npc": True, "juniper_npc": True, "npc_npc": False, "human_flag": True}
+
+
+def test_patch_routes_visitor_chats_live():
+    patch = _PATCH.read_text(encoding="utf-8")
+    assert "townIsLiveChat([data.player.name, data.otherPlayer.name]" in patch
+    hooks = (_SIM / "hooks.ts").read_text(encoding="utf-8")
+    assert "townIsLiveChat([args.playerName, args.otherPlayerName]" in hooks
 
 
 def test_a3_partner_echo_helpers(report):

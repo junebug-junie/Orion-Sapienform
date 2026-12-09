@@ -65,7 +65,11 @@ export const simTables = {
     posted: v.number(),
     live: v.boolean(),
     error: v.union(v.string(), v.null()),
+    // Purpose drawn but no legal result: relabelled breeze at begin. error is
+    // overwritten later, so the census reads this field instead.
+    remapped: v.optional(v.boolean()),
   })
+    .index('world', ['worldId'])
     .index('conversation', ['worldId', 'conversationId'])
     .index('status', ['worldId', 'status']),
   simPredictions: defineTable({

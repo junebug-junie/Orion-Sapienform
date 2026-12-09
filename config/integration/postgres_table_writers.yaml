@@ -1,0 +1,1833 @@
+# Postgres table writers (D1 patch 1): which service may write which table in the mesh database.
+#
+# Spec: docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md
+# Gate: scripts/check_postgres_table_writers.py (CI: orion-static-gates; make check-postgres-table-writers)
+#
+# Seeded 2026-12-09 from code AND live data, not guesses:
+#   - every services/orion-sql-db/manual_migration_*.sql: REQUIRED-BY header + CREATE TABLE names;
+#   - every services/orion-sql-writer/app/models/*.py __tablename__;
+#   - non-test service code: INSERT INTO / UPDATE ... SET / DELETE FROM / COPY / TRUNCATE / boot CREATE TABLE,
+#     SQLAlchemy models a service merges, and f-string writes whose table is a named constant;
+#   - shared orion/ modules that write, credited to the service that imports the writing function;
+#   - live pg_stat_user_tables (n_tup_ins/upd/del) and pg_stat_statements on orion-athena-sql-db (read-only).
+#
+# Shape:
+#   services.<dir>        keyed by the services/ directory name.
+#     writer: true        the service writes rows. role must be orion_<short> (orion- stripped, - -> _) unless
+#                         role_exception {status: decided, why, ref, decided_by, decided_on} says otherwise.
+#     writer: false       read only: drops its superuser DSN for target_role (orion_readonly), gets no writer role.
+#     dsn_env_keys        the env keys that hold its Postgres DSN (in its .env_example or compose file).
+#     superuser_dsn       its .env_example holds postgresql://postgres: (counted by host_reach superuser_dsn_ceiling).
+#     dsn_from_root_env   its compose file takes POSTGRES_URI from the root .env (superuser today, NOT counted by
+#                         the ceiling, which only reads service .env_example files).
+#     tables[]            tables this service is the PRIMARY writer of. One primary per table.
+#       privileges        seed-time evidence from code (SELECT always added). Patch 2 re-reads the code
+#                         before it writes any GRANT; this list is not a GRANT yet.
+#       ref               a file that writes the table and names it (or names evidence_token).
+#       boot_ddl          the service runs CREATE TABLE for it at boot (needs CREATE on the schema, or a fix).
+#       shared_writers    other services that also write it, each with its own ref. primary_basis says how the
+#                         primary was picked (only writer / migration REQUIRED-BY / direct code write /
+#                         sql-writer model / most write paths).
+#   operator_writes       tables only an operator script writes (host-side, superuser today).
+#   operator_superuser_env  superuser .env_example files that are operator tooling, not a service.
+#   unattributed          tables with no writer found in code. Each says why. A NEW entry fails the gate:
+#                         attribute the table or drop it, do not park it here.
+#
+# Patch 1 is inventory only: no CREATE ROLE, no GRANT, no DSN change, no ceiling change.
+
+version: 1
+meta:
+  role_pattern: orion_<service_short>
+  seeded_on: '2026-12-09'
+  live_census:
+    taken_on: '2026-12-09'
+    database: conjourney
+    live_tables: 406
+services:
+  orion-actions:
+    writer: false
+    access: read_only
+    target_role: orion_readonly
+    read_ref: services/orion-actions/app/walkway_forecast.py
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+  orion-attention-runtime:
+    writer: true
+    role: orion_attention_runtime
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+    tables:
+    - name: public.field_dominance_run
+      privileges: [INSERT, SELECT]
+      ref: services/orion-attention-runtime/app/store.py
+    - name: public.substrate_attention_frames
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-attention-runtime/app/store.py
+    - name: public.substrate_attention_hour_rollup
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/attention/frame_rollup.py
+    - name: public.substrate_goal_provenance_streak
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-attention-runtime/app/store.py
+    - name: public.substrate_node_prediction_error_baseline
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-attention-runtime/app/store.py
+  orion-cortex-exec:
+    writer: true
+    role: orion_cortex_exec
+    dsn_env_keys: [POSTGRES_URI, ENDOGENOUS_RUNTIME_SQL_DATABASE_URL, SUBSTRATE_FELT_STATE_DATABASE_URL, ORION_AUTONOMY_STATE_DB_URL,
+      ORION_ACTION_OUTCOME_DB_URL]
+    superuser_dsn: true
+    tables:
+    - name: public.attention_salience_trace
+      privileges: [INSERT, SELECT]
+      ref: services/orion-cortex-exec/app/chat_attention_salience_trace.py
+  orion-cortex-orch:
+    writer: true
+    role: orion_cortex_orch
+    dsn_env_keys: [RECALL_PG_DSN, SUBSTRATE_CONTROL_PLANE_POSTGRES_URL]
+    superuser_dsn: true
+    tables:
+    - name: public.memory_card_edges
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/core/storage/memory_cards.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-hub
+        privileges: [INSERT, DELETE, SELECT]
+        ref: orion/core/storage/memory_cards.py
+    - name: public.memory_card_history
+      privileges: [INSERT, SELECT]
+      ref: orion/core/storage/memory_cards.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-hub
+        privileges: [INSERT, SELECT]
+        ref: orion/core/storage/memory_cards.py
+    - name: public.memory_cards
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/core/storage/memory_cards.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-hub
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/core/storage/memory_cards.py
+    - name: public.substrate_runtime_control_surface
+      privileges: [INSERT, SELECT]
+      ref: orion/substrate/mutation_control_surface.py
+      boot_ddl: true
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-hub
+        privileges: [INSERT, SELECT]
+        ref: orion/substrate/mutation_control_surface.py
+        boot_ddl: true
+    - name: public.substrate_runtime_control_surface_history
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/substrate/mutation_control_surface.py
+      boot_ddl: true
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-hub
+        privileges: [INSERT, DELETE, SELECT]
+        ref: orion/substrate/mutation_control_surface.py
+        boot_ddl: true
+  orion-dream:
+    writer: true
+    role: orion_dream
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+    tables:
+    - name: public.curiosity_compaction
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/curiosity/compaction_store.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-durable-runs
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/curiosity/compaction_store.py
+    - name: public.dream_cycle
+      privileges: [INSERT, SELECT]
+      ref: services/orion-dream/app/cycle_store.py
+    - name: public.dream_hypothesis
+      privileges: [INSERT, SELECT]
+      ref: services/orion-dream/app/cycle_store.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-hub
+        privileges: [UPDATE, SELECT]
+        ref: orion/dream/hypotheses.py
+    - name: public.dream_pressure_observation
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-dream/app/cycle_store.py
+    - name: public.dream_replay_item
+      privileges: [INSERT, SELECT]
+      ref: services/orion-dream/app/cycle_store.py
+  orion-durable-runs:
+    writer: true
+    role: orion_durable_runs
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: false
+    dsn_from_root_env: true
+    tables:
+    - name: public.checkpoint_blobs
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/main.py
+      evidence_token: AsyncPostgresSaver
+    - name: public.checkpoint_migrations
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/main.py
+      evidence_token: AsyncPostgresSaver
+    - name: public.checkpoint_writes
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/main.py
+      evidence_token: AsyncPostgresSaver
+    - name: public.checkpoints
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/main.py
+      evidence_token: AsyncPostgresSaver
+    - name: public.dream_day
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/dream_day_store.py
+    - name: public.durable_admission_runs
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/durable_runs/registry_store.py
+    - name: public.durable_resource_events
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/durable_runs/registry_store.py
+    - name: public.episode_distill_run
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/episode/store.py
+    - name: public.episode_memory
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/memory/episode/store.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/memory/episode/confirmation.py
+    - name: public.episode_memory_event
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/episode/store.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/episode/confirmation.py
+    - name: public.episode_memory_evidence
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/episode/store.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/episode/confirmation.py
+    - name: public.episode_memory_referent
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/episode/store.py
+    - name: public.experience_shown
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.experience_use
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.memory_page_fold_attempt
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/pages/guard_sql.py
+    - name: public.memory_page_fold_guard
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/pages/guard_sql.py
+    - name: public.memory_page_fold_tick
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/pages/guard_sql.py
+    - name: public.memory_supersede_run
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/episode/supersede.py
+    - name: public.orion_day_letter
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/orion_day_store.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-hub
+        privileges: [UPDATE, SELECT]
+        ref: services/orion-hub/scripts/orion_day_mailer.py
+    - name: public.personality_choice
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.personality_cursor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.personality_disposition
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.personality_evidence
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.personality_juniper_verdict
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.personality_weight_history
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/personality_store.py
+    - name: public.referent_alias
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/memory/referents/store.py
+    - name: public.rhythm_clock_measure
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/rhythm/store.py
+    - name: public.substrate_self_monitor_history
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/self_monitor_store.py
+    - name: public.substrate_signal_control_cells
+      privileges: [INSERT, SELECT]
+      ref: orion/autonomy/world_settlement_store.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, SELECT]
+        ref: orion/autonomy/world_settlement_store.py
+    - name: public.substrate_world_action_episodes
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/autonomy/world_episodes.py
+    - name: public.temporal_self_arc
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.temporal_self_cursor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.temporal_self_day
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.temporal_self_event
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-durable-runs/app/regulation_store.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-hub
+        privileges: [INSERT, SELECT]
+        ref: services/orion-hub/scripts/hub_presence.py
+    - name: public.temporal_self_projection
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.temporal_self_state
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/temporal_self_store.py
+  orion-equilibrium-service:
+    writer: false
+    access: read_only
+    target_role: orion_readonly
+    read_ref: services/orion-equilibrium-service/app/attention_self_model_reader.py
+    dsn_env_keys: [EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI]
+    superuser_dsn: true
+  orion-exo-exploration:
+    writer: true
+    role: orion_exo_exploration
+    dsn_env_keys: [EXO_EXPLORATION_PG_DSN]
+    superuser_dsn: true
+    tables:
+    - name: public.exo_exploration_crawl_runs
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-exo-exploration/app/storage/repository.py
+      boot_ddl: true
+    - name: public.exo_exploration_interest_rules
+      privileges: [INSERT, SELECT]
+      ref: services/orion-exo-exploration/app/storage/repository.py
+      boot_ddl: true
+    - name: public.exo_exploration_listings_current
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-exo-exploration/app/storage/repository.py
+      boot_ddl: true
+    - name: public.exo_exploration_listings_observed
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-exo-exploration/app/storage/repository.py
+      boot_ddl: true
+  orion-field-digester:
+    writer: true
+    role: orion_field_digester
+    dsn_env_keys: [POSTGRES_URI, SUBSTRATE_CONTROL_PLANE_POSTGRES_URL]
+    superuser_dsn: true
+    tables:
+    - name: public.substrate_field_applied_deltas
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-field-digester/app/store.py
+    - name: public.substrate_field_digest_cursor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-field-digester/app/store.py
+    - name: public.substrate_field_state
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-field-digester/app/store.py
+  orion-gpu-pool:
+    writer: true
+    role: orion_gpu_pool
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: false
+    dsn_from_root_env: true
+    tables:
+    - name: gpu_pool.checkpoint_blobs
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-gpu-pool/app/store.py
+    - name: gpu_pool.checkpoint_migrations
+      privileges: [INSERT, SELECT]
+      ref: services/orion-gpu-pool/app/main.py
+      evidence_token: AsyncPostgresSaver
+    - name: gpu_pool.checkpoint_writes
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-gpu-pool/app/store.py
+    - name: gpu_pool.checkpoints
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-gpu-pool/app/store.py
+    - name: public.gpu_pool_cards
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-gpu-pool/app/store.py
+    - name: public.gpu_pool_leases
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-gpu-pool/app/store.py
+  orion-graph-compression:
+    writer: true
+    role: orion_graph_compression
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+    tables:
+    - name: public.compression_artifacts
+      privileges: [INSERT, SELECT]
+      ref: services/orion-graph-compression/app/store.py
+      boot_ddl: true
+    - name: public.compression_jobs
+      privileges: [INSERT, SELECT]
+      ref: services/orion-graph-compression/app/store.py
+      boot_ddl: true
+    - name: public.stale_queue
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-graph-compression/app/store.py
+      boot_ddl: true
+  orion-graphiti-adapter:
+    writer: true
+    role: orion_graphiti_adapter
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+    tables:
+    - name: public.graphiti_edges
+      privileges: [INSERT, SELECT]
+      ref: services/orion-graphiti-adapter/app/store.py
+    - name: public.graphiti_entities
+      privileges: [INSERT, SELECT]
+      ref: services/orion-graphiti-adapter/app/store.py
+    - name: public.graphiti_episodes
+      privileges: [INSERT, SELECT]
+      ref: services/orion-graphiti-adapter/app/store.py
+  orion-hardware-watch:
+    writer: true
+    role: orion_hardware_watch
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: false
+    dsn_from_root_env: true
+    tables:
+    - name: public.hardware_watch_incident
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hardware-watch/app/store.py
+  orion-hub:
+    writer: true
+    role: orion_hub
+    dsn_env_keys: [RECALL_PG_DSN, SUBSTRATE_FELT_STATE_DATABASE_URL, DATABASE_URL, POSTGRES_URI, SUBSTRATE_CONTROL_PLANE_POSTGRES_URL,
+      SUBSTRATE_POLICY_POSTGRES_URL]
+    superuser_dsn: true
+    tables:
+    - name: public.attention_loop_outcome
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/ask_routes.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-durable-runs
+        privileges: [INSERT, SELECT]
+        ref: orion/autonomy/world_settlement_store.py
+      - service: orion-sql-writer
+        privileges: [INSERT, SELECT]
+        ref: orion/autonomy/world_settlement_store.py
+    - name: public.body_change_review_event
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-hub/scripts/session_roundup_loop.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-durable-runs
+        privileges: [UPDATE, SELECT]
+        ref: services/orion-durable-runs/app/pr_review_brief_store.py
+    - name: public.curiosity_finding_bet
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/curiosity_finding_bets.py
+    - name: public.curiosity_finding_register
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/curiosity_finding_register.py
+    - name: public.curiosity_focus_request
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/curiosity/focus.py
+    - name: public.curiosity_novelty_corpus
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/curiosity_finding_register.py
+    - name: public.curiosity_offer_decisions
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/curiosity_offer_decisions.py
+    - name: public.curiosity_offer_plans
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/curiosity_offer_decisions.py
+    - name: public.curiosity_run_outcomes
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/curiosity_offer_decisions.py
+    - name: public.curiosity_self_questions
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/curiosity/self_question_pool.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-thought
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/curiosity/self_question_pool.py
+    - name: public.endogenous_outreach_decisions
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/endogenous_outreach_decisions.py
+    - name: public.eval_label_review_item
+      privileges: [UPDATE, SELECT]
+      ref: services/orion-hub/scripts/ask_routes.py
+    - name: public.eval_label_review_state
+      privileges: [UPDATE, SELECT]
+      ref: services/orion-hub/scripts/ask_routes.py
+    - name: public.hub_attention_minute
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/hub_attention_routes.py
+    - name: public.memory_concept_relation_decisions
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/crystallization/repository.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-crystallizer
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
+    - name: public.memory_crystallization_claims
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/crystallization/repository.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-crystallizer
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
+    - name: public.memory_crystallization_history
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/crystallization/repository.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-crystallizer
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
+    - name: public.memory_crystallization_links
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/crystallization/links.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-crystallizer
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
+    - name: public.memory_crystallization_retrieval_events
+      privileges: [INSERT, SELECT]
+      ref: orion/memory/crystallization/repository.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-crystallizer
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
+    - name: public.memory_crystallization_sources
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/memory/crystallization/repository.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-memory-crystallizer
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
+    - name: public.memory_crystallizations
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/memory/crystallization/repository.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-crystallizer
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/memory/crystallization/repository.py
+    - name: public.memory_graph_suggest_drafts
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/memory_graph/draft_repository.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/memory_graph/draft_repository.py
+    - name: public.memory_page_review
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/memory_page_routes.py
+    - name: public.memory_page_veto
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/memory_page_routes.py
+    - name: public.orion_ask
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/motion_story_routes.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/memory/episode/confirmation.py
+      - service: orion-sql-writer
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: services/orion-sql-writer/app/person_record.py
+    - name: public.orion_consult
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/consult_loop.py
+    - name: public.orion_consult_turn
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/consult_loop.py
+    - name: public.orion_day_correction
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/orion_day/corrections.py
+    - name: public.orion_project_step
+      privileges: [INSERT, SELECT]
+      ref: orion/dig/project.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-mind
+        privileges: [INSERT, SELECT]
+        ref: orion/dig/project.py
+    - name: public.orion_schema_fingerprints
+      privileges: [INSERT, SELECT]
+      ref: orion/core/storage/schema_fingerprint.py
+      boot_ddl: true
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-cortex-orch
+        privileges: [INSERT, SELECT]
+        ref: orion/core/storage/memory_cards.py
+        evidence_token: apply_schema_file_once
+      - service: orion-memory-crystallizer
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/crystallization/repository.py
+        evidence_token: apply_schema_file_once
+    - name: public.orion_session_thread
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/session_roundup_loop.py
+    - name: public.orion_session_turn
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/session_roundup_loop.py
+    - name: public.person
+      privileges: [UPDATE, SELECT]
+      ref: services/orion-hub/scripts/people_routes.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, SELECT]
+        ref: services/orion-sql-writer/app/person_record.py
+    - name: public.person_fact
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/people_routes.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, SELECT]
+        ref: services/orion-sql-writer/app/person_record.py
+    - name: public.reading_document_snapshot
+      privileges: [INSERT, SELECT]
+      ref: orion/world_pulse_read/fetch_text.py
+    - name: public.reading_durable_turn
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/world_pulse_read/durable.py
+      boot_ddl: true
+    - name: public.reading_resonance
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/world_pulse_read/resonance_submit.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-durable-runs
+        privileges: [UPDATE, SELECT]
+        ref: services/orion-durable-runs/app/reading_resonance_store.py
+    - name: public.retro_line
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/retro_commentary.py
+    - name: public.retro_play_sessions
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/retro_memory_export.py
+    - name: public.retro_sitting
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/retro_sitting.py
+    - name: public.retro_watch_change_hist
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/retro_watch.py
+    - name: public.retro_watch_floor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/retro_watch.py
+    - name: public.retro_watch_look
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/retro_watch.py
+    - name: public.retro_watch_preference
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/retro_watch.py
+    - name: public.self_concept_history
+      privileges: [UPDATE, SELECT]
+      ref: services/orion-hub/scripts/backfill_self_answer_full_text.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: services/orion-sql-writer/app/models/self_concept_history.py
+    - name: public.substrate_graph_journal
+      privileges: [INSERT, SELECT]
+      ref: orion/substrate/graph_journal.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-memory-consolidation
+        privileges: [INSERT, SELECT]
+        ref: orion/substrate/graph_journal.py
+      - service: orion-substrate-runtime
+        privileges: [INSERT, SELECT]
+        ref: orion/substrate/graph_journal.py
+    - name: public.substrate_hub_presence
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/hub_presence.py
+    - name: public.substrate_mutation_active_surface
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_adoption
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_apply_block
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_cognitive_draft
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_cognitive_proposal_draft
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_cognitive_review
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_cognitive_stance_note
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_decision
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_pressure
+      privileges: [INSERT, SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_proposal
+      privileges: [INSERT, SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_queue
+      privileges: [INSERT, SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_recall_canary_judgment
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_recall_canary_review_artifact
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_recall_canary_run
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_recall_production_candidate_review
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_recall_shadow_eval_run
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_recall_strategy_profile
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_rollback
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_signal
+      privileges: [INSERT, SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_mutation_trial
+      privileges: [SELECT]
+      ref: orion/substrate/mutation_queue.py
+      boot_ddl: true
+    - name: public.substrate_policy_active_scope
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/substrate/policy_profiles.py
+      boot_ddl: true
+    - name: public.substrate_policy_audit
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/substrate/policy_profiles.py
+      boot_ddl: true
+    - name: public.substrate_policy_profile
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/substrate/policy_profiles.py
+      boot_ddl: true
+    - name: public.substrate_reverie_refractory
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/attention_loops_store.py
+    - name: public.substrate_review_queue_item
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/substrate/review_queue.py
+      boot_ddl: true
+    - name: public.substrate_review_telemetry
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/substrate/review_telemetry.py
+      boot_ddl: true
+    - name: public.vision_motion_story_part_verdict
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-hub/scripts/motion_story_routes.py
+    - name: public.vision_motion_story_verdict
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-hub/scripts/motion_story_routes.py
+    - name: public.vision_motion_story_verdict_source
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-hub/scripts/motion_story_routes.py
+    - name: public.world_pulse_read_seed
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/world_pulse_read/queue.py
+      boot_ddl: true
+  orion-memory-consolidation:
+    writer: true
+    role: orion_memory_consolidation
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: false
+    dsn_from_root_env: true
+    tables:
+    - name: public.memory_consolidation_windows
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-memory-consolidation/app/window_state.py
+    - name: public.memory_episode_shadow
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-memory-consolidation/app/episode_shadow.py
+    - name: public.memory_tension_shadow
+      privileges: [INSERT, SELECT]
+      ref: services/orion-memory-consolidation/app/referent_projector.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-durable-runs
+        privileges: [INSERT, SELECT]
+        ref: orion/memory/episode/store.py
+    - name: public.referent_projection
+      privileges: [INSERT, TRUNCATE, SELECT]
+      ref: services/orion-memory-consolidation/app/referent_projector.py
+  orion-memory-crystallizer:
+    writer: true
+    role: orion_memory_crystallizer
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+    tables: []
+  orion-mind:
+    writer: true
+    role: orion_mind
+    dsn_env_keys: [PRIME_ATTENTION_SCHEMA_PG_DSN, SELF_MONITOR_LEDGER_PG_DSN, CURIOSITY_REPLICA_PG_DSN]
+    superuser_dsn: true
+    tables: []
+  orion-pageindex:
+    writer: false
+    access: read_only
+    target_role: orion_readonly
+    read_ref: services/orion-pageindex/app/journal_repository.py
+    dsn_env_keys: [JOURNAL_PG_DSN, PAGEINDEX_SQL_DATABASE_URL, ENDOGENOUS_RUNTIME_SQL_DATABASE_URL, SQL_DATABASE_URL]
+    superuser_dsn: true
+  orion-prediction:
+    writer: true
+    role: orion_prediction
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: false
+    dsn_from_root_env: true
+    tables:
+    - name: public.prediction_act_chain_forecast
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_action_bet
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_bill_forecast
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_change_event
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_effect_estimate
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_exceedance
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_experiment
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_forecast
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_intervention
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_joint_surprise
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_model_run
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_reachable_forecast
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_shadow_forecast
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_turn_self_bet
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/store.py
+    - name: public.prediction_weather_hourly
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/store.py
+  orion-recall:
+    writer: true
+    role: orion_recall
+    dsn_env_keys: [RECALL_PG_DSN, RECALL_COMPRESSION_PG_DSN]
+    superuser_dsn: true
+    tables:
+    - name: public.recall_telemetry
+      privileges: [INSERT, SELECT]
+      ref: services/orion-recall/app/worker.py
+      boot_ddl: true
+  orion-social-memory:
+    writer: true
+    role: orion_social_memory
+    dsn_env_keys: [DATABASE_URL]
+    superuser_dsn: true
+    tables:
+    - name: public.social_participant_continuity
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-social-memory/app/models.py
+      boot_ddl: true
+    - name: public.social_peer_style_hint
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-social-memory/app/models.py
+      boot_ddl: true
+    - name: public.social_room_continuity
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-social-memory/app/models.py
+      boot_ddl: true
+    - name: public.social_room_ritual_summary
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-social-memory/app/models.py
+      boot_ddl: true
+    - name: public.social_stance_snapshot
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-social-memory/app/models.py
+      boot_ddl: true
+  orion-sql-writer:
+    writer: true
+    role: orion_sql_writer
+    dsn_env_keys: [DATABASE_URL, POSTGRES_URI]
+    superuser_dsn: true
+    tables:
+    - name: public.act_downstream_use
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/act_downstream_use.py
+    - name: public.action_outcomes
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/action_outcome.py
+      boot_ddl: true
+    - name: public.aitown_chat_history_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/aitown_chat_history_log.py
+    - name: public.bus_fallback_alert_state
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/fallback_alert_state.py
+    - name: public.bus_fallback_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/main.py
+    - name: public.bus_traffic_rollup_5m
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/bus_traffic_rollup.py
+    - name: public.cabinet_ambient_spike
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/cabinet_ambient_spike.py
+    - name: public.calibration_profile_audit
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/calibration_profile_audit.py
+    - name: public.calibration_profiles
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/calibration_profile_state.py
+    - name: public.causal_geometry_snapshots
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/causal_geometry_snapshot.py
+    - name: public.chat_gpt_conversation
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_gpt_conversation.py
+    - name: public.chat_gpt_derived_example
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_gpt_derived_example.py
+    - name: public.chat_gpt_import_run
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_gpt_import_run.py
+    - name: public.chat_gpt_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_gpt_log.py
+    - name: public.chat_gpt_message
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_gpt_message.py
+    - name: public.chat_history_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_history_log.py
+    - name: public.chat_message
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_message.py
+    - name: public.chat_response_feedback
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_response_feedback.py
+      boot_ddl: true
+    - name: public.chat_stance_belief_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_stance_belief.py
+    - name: public.claude_tool_call_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/claude_tool_call_log.py
+    - name: public.closet_env_sample
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/closet_env_sample.py
+    - name: public.cockpit_turn_sighting
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/cockpit_turn_sighting.py
+    - name: public.cognition_traces
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/cognition_trace.py
+    - name: public.collapse_enrichment
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/collapse_enrichment.py
+    - name: public.collapse_mirror
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/collapse_mirror.py
+    - name: public.curiosity_hop_reading
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/curiosity_hop_reading.py
+    - name: public.curiosity_peer_brief
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/curiosity_peer_brief.py
+    - name: public.dev_economics_ledger_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/dev_economics_ledger.py
+    - name: public.doc_semantic_drift_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/doc_semantic_drift.py
+    - name: public.dreams
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/dreams.py
+    - name: public.endogenous_runtime_audit
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/endogenous_runtime_audit.py
+    - name: public.endogenous_runtime_records
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/endogenous_runtime_record.py
+    - name: public.energy_bill_actual
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/energy.py
+    - name: public.energy_bill_forecast
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/energy.py
+    - name: public.energy_cost_accrued
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/energy.py
+    - name: public.energy_importer_status
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/energy.py
+    - name: public.energy_reconcile
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/energy.py
+    - name: public.energy_run_cost
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/energy.py
+    - name: public.energy_stakes_snapshot
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/energy.py
+    - name: public.energy_usage_interval
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/energy.py
+    - name: public.equilibrium_service_transitions
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/equilibrium_service_transition.py
+    - name: public.evidence_units
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/evidence_unit.py
+      boot_ddl: true
+    - name: public.external_room_messages
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/external_room_message.py
+      boot_ddl: true
+    - name: public.external_room_participants
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/external_room_participant.py
+      boot_ddl: true
+    - name: public.field_goal_episode
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/scripts/replay_field_goals_from_bus_fallback.py
+    - name: public.field_goal_episode_artifact
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/scripts/replay_field_goals_from_bus_fallback.py
+    - name: public.gpu_pool_events
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/gpu_pool_event.py
+    - name: public.gpu_pool_state_history
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/gpu_pool_state.py
+    - name: public.grammar_acts
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: orion/grammar/act_ledger.py
+    - name: public.grammar_atoms
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/grammar_trace.py
+    - name: public.grammar_compactions
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/grammar_trace.py
+    - name: public.grammar_edges
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/grammar_trace.py
+    - name: public.grammar_events
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/grammar_trace.py
+    - name: public.grammar_projections
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/grammar_trace.py
+    - name: public.grammar_temporal_hops
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/grammar_trace.py
+    - name: public.grammar_traces
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/grammar_trace.py
+    - name: public.harness_turn_trace
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/harness_turn_trace.py
+    - name: public.heartbeat_seat_rollup_5m
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/heartbeat_seat_rollup.py
+    - name: public.home_cooling_sample
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/home_cooling_sample.py
+    - name: public.journal_entries
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/journal_entry.py
+      boot_ddl: true
+    - name: public.journal_entry_index
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/journal_entry_index.py
+      boot_ddl: true
+    - name: public.juniper_affective_state_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/juniper_affective_state.py
+    - name: public.juniper_multimodal_affect_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/juniper_multimodal_affect.py
+    - name: public.llm_call_usage
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/llm_call_usage.py
+    - name: public.metacog_trigger
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/metacog_trigger.py
+    - name: public.metacognition_enriched
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/metacognition_enriched.py
+    - name: public.metacognition_ticks
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/metacognition_tick.py
+    - name: public.mind_runs
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/mind_run.py
+      boot_ddl: true
+    - name: public.notify_preferences
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/notify_models.py
+    - name: public.notify_receipts
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/notify_models.py
+    - name: public.notify_recipient_profiles
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/notify_models.py
+    - name: public.notify_requests
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/notify_models.py
+    - name: public.office_env_sample
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/office_env_sample.py
+    - name: public.orion_biometrics
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/biometrics_telemetry.py
+    - name: public.orion_biometrics_cluster
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/biometrics_cluster.py
+    - name: public.orion_biometrics_induction
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/biometrics_induction.py
+    - name: public.orion_biometrics_summary
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/biometrics_summary.py
+    - name: public.orion_disposition_naming
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/disposition_naming.py
+    - name: public.orion_docker_call
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_record.py
+    - name: public.orion_energy_attribution_hourly
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/orion_energy_attribution.py
+    - name: public.orion_energy_hourly
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/orion_energy_rollup.py
+    - name: public.orion_host_reach_census
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_record.py
+    - name: public.orion_metacog
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/metacog_entry.py
+    - name: public.orion_metacognitive_trace
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/main.py
+      boot_ddl: true
+    - name: public.orion_project
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_project.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-hub
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/dig/project.py
+      - service: orion-mind
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: orion/dig/project.py
+    - name: public.orion_turn_step
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_record.py
+    - name: public.person_link
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/person_record.py
+    - name: public.physiology_state
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/physiology_state.py
+    - name: public.power_intent_settled
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/power_intent_settled.py
+    - name: public.repair_pressure_appraisal_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/repair_pressure_appraisal.py
+    - name: public.self_knowledge_items
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/self_knowledge_item.py
+    - name: public.self_sense_eval_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/self_sense_eval_log.py
+    - name: public.self_signal_hour
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/self_signal_outcome.py
+    - name: public.self_signal_outcome_association
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/self_signal_outcome.py
+    - name: public.social_room_turns
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/social_room_turn.py
+      boot_ddl: true
+    - name: public.spark_introspection_log
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/spark_introspection_log.py
+    - name: public.spark_telemetry
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/main.py
+    - name: public.substrate_action_effect_posterior
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/autonomy/world_settlement_store.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-durable-runs
+        privileges: [INSERT, SELECT]
+        ref: orion/autonomy/world_settlement_store.py
+    - name: public.substrate_action_outcomes
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/autonomy/world_settlement_store.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-durable-runs
+        privileges: [INSERT, SELECT]
+        ref: orion/autonomy/world_settlement_store.py
+    - name: public.substrate_attention_schema
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/attention_schema.py
+    - name: public.substrate_durable_run_state
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/durable_run_state.py
+    - name: public.substrate_embodied_presence
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_individuals.py
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-vision-window
+        privileges: [INSERT, SELECT]
+        ref: services/orion-vision-window/app/presence.py
+    - name: public.substrate_organ_emissions
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/models/biometrics_substrate.py
+      primary_basis: sql-writer model
+      shared_writers:
+      - service: orion-substrate-runtime
+        privileges: [INSERT, SELECT]
+        ref: services/orion-substrate-runtime/app/store.py
+    - name: public.thought_decision
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/thought_decision.py
+    - name: public.town_sim_prediction_score
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/town_sim.py
+    - name: public.town_sim_scene_resolved
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/town_sim.py
+    - name: public.transport_baseline_hourly
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/transport_baseline_hourly.py
+    - name: public.vision_ask_picture_verdict
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_individuals.py
+    - name: public.vision_crop_observation
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/vision_crop_persist.py
+    - name: public.vision_events
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_handoff_loop.py
+    - name: public.vision_handoff
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/vision_handoff_loop.py
+    - name: public.vision_handoff_cursor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_handoff_loop.py
+    - name: public.vision_handoff_hypothesis
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/vision_handoff_loop.py
+    - name: public.vision_handoff_street_outbox
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/vision_handoff_loop.py
+    - name: public.vision_individual
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/vision_individuals.py
+    - name: public.vision_individual_pair_verdict
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/vision_individuals.py
+    - name: public.vision_individual_sighting
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/vision_individuals.py
+    - name: public.vision_individual_split
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_split.py
+    - name: public.vision_individuals_cursor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_individuals.py
+    - name: public.vision_motion_story
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/vision_motion_loop.py
+    - name: public.vision_motion_story_cursor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_motion_loop.py
+    - name: public.vision_motion_story_parts
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_motion_loop.py
+    - name: public.vision_object_inventory
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_object_permanence.py
+    - name: public.vision_object_permanence_cursor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_object_permanence.py
+    - name: public.vision_office_session
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_office_sessions.py
+      primary_basis: migration REQUIRED-BY
+      shared_writers:
+      - service: orion-hub
+        privileges: [UPDATE, SELECT]
+        ref: services/orion-hub/scripts/office_reach_out.py
+    - name: public.vision_percept_expectation
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_rhythm.py
+    - name: public.vision_person_attribution
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_person_model.py
+    - name: public.vision_person_bar
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-sql-writer/app/vision_person_model.py
+    - name: public.vision_person_exemplar
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_individuals.py
+    - name: public.vision_rhythm_cursor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_rhythm.py
+    - name: public.vision_rollup
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/vision_rollup.py
+    - name: public.vision_scene_inventory
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/vision_scene_inventory.py
+    - name: public.vision_unresolved
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/vision_walkway.py
+    - name: public.want_ledger
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/want_ledger.py
+    - name: public.world_pulse_article
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_article_cluster
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_claim
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_context_capsule
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_digest
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_digest_item
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_entity
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_event
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_hub_message
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_learning_delta
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_publish_status
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_run
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_situation_brief
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_situation_change
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_worth_reading
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+    - name: public.world_pulse_worth_watching
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/world_pulse.py
+      boot_ddl: true
+  orion-state-service:
+    writer: false
+    access: read_only
+    target_role: orion_readonly
+    read_ref: services/orion-state-service/app/pg.py
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+  orion-substrate-runtime:
+    writer: true
+    role: orion_substrate_runtime
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+    tables:
+    - name: public.substrate_active_node_pressure_projection
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: services/orion-sql-writer/app/models/biometrics_substrate.py
+    - name: public.substrate_attention_broadcast_log
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_attention_broadcast_projection
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_attention_self_model
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_brain_frame_log
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_chat_session_projection
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_coalition_dwell_log
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_codebase_delta_log
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_codebase_mass_baseline
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_endogenous_curiosity_candidates
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_episode_summaries
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_execution_trajectory_projection
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_llm_inference_projection
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_node_biometrics_projection
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: services/orion-sql-writer/app/models/biometrics_substrate.py
+    - name: public.substrate_node_prediction_error_history
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_node_signal_history
+      privileges: [INSERT, DELETE, SELECT]
+      ref: orion/substrate/signal_history.py
+      evidence_token: SIGNAL_HISTORY_TABLE
+    - name: public.substrate_perception_embedding_baseline
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_reducer_quarantine
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_reduction_cursor
+      privileges: [INSERT, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: services/orion-sql-writer/app/models/biometrics_substrate.py
+    - name: public.substrate_reduction_receipts
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+      primary_basis: direct code write
+      shared_writers:
+      - service: orion-sql-writer
+        privileges: [INSERT, UPDATE, SELECT]
+        ref: services/orion-sql-writer/app/models/biometrics_substrate.py
+    - name: public.substrate_route_arbitration_projection
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_storage_write_projection
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_system_one_appraisal
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_transport_bus_projection
+      privileges: [INSERT, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+    - name: public.substrate_turn_referent
+      privileges: [INSERT, SELECT]
+      ref: services/orion-substrate-runtime/app/turn_referent_store.py
+    - name: public.substrate_vision_organ_projection
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-substrate-runtime/app/store.py
+  orion-substrate-telemetry:
+    writer: true
+    role: orion_substrate_telemetry
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+    tables:
+    - name: public.substrate_tier_outcomes_events
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-substrate-telemetry/app/db.py
+      boot_ddl: true
+  orion-thought:
+    writer: true
+    role: orion_thought
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: true
+    tables:
+    - name: public.reverie_question
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-thought/app/store.py
+    - name: public.reverie_thread
+      privileges: [INSERT, SELECT]
+      ref: services/orion-thought/app/store.py
+    - name: public.reverie_visual_artifact
+      privileges: [INSERT, SELECT]
+      ref: services/orion-thought/app/store.py
+    - name: public.reverie_visual_attempt
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-thought/app/store.py
+    - name: public.reverie_visual_chain
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-thought/app/store.py
+    - name: public.visual_baseline_checkpoint
+      privileges: [UPDATE, SELECT]
+      ref: services/orion-thought/app/store.py
+  orion-topic-foundry:
+    writer: true
+    role: orion_topic_foundry
+    dsn_env_keys: [TOPIC_FOUNDRY_PG_DSN]
+    superuser_dsn: true
+    tables:
+    - name: public.topic_foundry_boundary_cache
+      privileges: [INSERT, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_conversation_blocks
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_conversation_overrides
+      privileges: [INSERT, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_conversations
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_datasets
+      privileges: [INSERT, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_drift
+      privileges: [INSERT, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_edges
+      privileges: [INSERT, DELETE, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_enrichment_cache
+      privileges: [INSERT, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_events
+      privileges: [INSERT, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_model_events
+      privileges: [INSERT, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_models
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_runs
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+    - name: public.topic_foundry_segments
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-topic-foundry/app/storage/repository.py
+      boot_ddl: true
+  orion-vision-window:
+    writer: true
+    role: orion_vision_window
+    dsn_env_keys: [POSTGRES_URI]
+    superuser_dsn: false
+    dsn_from_root_env: true
+    tables:
+    - name: public.vision_presence_transition
+      privileges: [INSERT, SELECT]
+      ref: services/orion-vision-window/app/presence.py
+  orion-world-pulse:
+    writer: false
+    access: read_only
+    target_role: orion_readonly
+    read_ref: services/orion-world-pulse/app/services/source_health.py
+    dsn_env_keys: [WORLD_PULSE_SOURCE_HEALTH_DB_URL, WORLD_PULSE_READ_HISTORY_DB_URL]
+    superuser_dsn: true
+operator_writes:
+- table: public.memory_supersede_eval_run
+  ref: scripts/memory_supersede_eval.py
+  why: --record-db inserts one row per precision eval; run by hand on the host
+- table: public.vision_person_model_eval
+  ref: services/orion-sql-writer/evals/run_person_recognition_eval.py
+  why: --write inserts one row per held-out eval; an operator eval, not the running service
+operator_superuser_env:
+- path: .env_example
+  reason: 'Root operator env: host-side migration and drift tooling (scripts/apply_post_pull_migrations.py, orion/sql_migration_drift.py).
+    Six writer services also take its POSTGRES_URI through compose interpolation (dsn_from_root_env). Not a service
+    writer.'
+unattributed:
+- table: public.autonomy_state_v2
+  evidence: 'created by manual_migration_autonomy_state_v2.sql (REQUIRED-BY: no header); written by orion/autonomy/state_store.py,
+    which no service imports; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.chat_topic
+  evidence: 'created by manual_migration_chat_topic.sql (REQUIRED-BY: no header); no non-test code writes it; live
+    2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.chat_topic_session_drift
+  evidence: 'created by manual_migration_chat_topic_analytics.sql (REQUIRED-BY: no header); no non-test code writes
+    it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.chat_topic_summary
+  evidence: 'created by manual_migration_chat_topic_analytics.sql (REQUIRED-BY: no header); no non-test code writes
+    it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.dream_compaction_delta
+  evidence: 'created by manual_migration_dream_compaction_delta.sql (REQUIRED-BY: no header); no non-test code writes
+    it; live 2026-12-09: ins=0 upd=0 del=0 rows=139'
+- table: public.dream_compaction_request_queue
+  evidence: 'created by manual_migration_dream_compaction_request_queue.sql (REQUIRED-BY: no header); no non-test
+    code writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.drive_audits
+  evidence: 'created by manual_migration_drive_audits_v1.sql (REQUIRED-BY: no header); no non-test code writes it;
+    live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.durable_elastic_slot
+  evidence: 'created by manual_migration_gpu2_elastic_v1.sql (REQUIRED-BY: no header); no non-test code writes it;
+    live 2026-12-09: not in live DB'
+- table: public.durable_gateway_permits
+  evidence: 'created by manual_migration_gateway_capacity_v1.sql (REQUIRED-BY: no header); no non-test code writes
+    it; live 2026-12-09: not in live DB'
+- table: public.durable_resource_demands
+  evidence: 'created by manual_migration_durable_resource_admission_v1.sql (REQUIRED-BY: no header); no non-test
+    code writes it; live 2026-12-09: not in live DB'
+- table: public.durable_resource_leases
+  evidence: 'created by manual_migration_durable_resource_admission_v1.sql (REQUIRED-BY: no header); no non-test
+    code writes it; live 2026-12-09: not in live DB'
+- table: public.field_channel_anomaly_score
+  evidence: 'no migration or model creates it (live only); its writer, the mood-arc encoder, was retired (PR #4323);
+    pg_stat_statements still shows 12269 old INSERT calls; no code writes it now; live 2026-12-09: ins=12269 upd=0
+    del=0 rows=71885'
+- table: public.gpu_pool_orion_shed
+  evidence: 'created by manual_migration_gpu_pool_orion_shed_v1.sql (REQUIRED-BY: no header); no non-test code writes
+    it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.identity_snapshots
+  evidence: 'created by manual_migration_identity_snapshot_v1.sql (REQUIRED-BY: no header); no non-test code writes
+    it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.memory_crystallization_projection_refs
+  evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
+    del=0 rows=0'
+- table: public.memory_crystallization_quarantine
+  evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
+    del=0 rows=0'
+- table: public.notify_attempts
+  evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
+    del=0 rows=0'
+- table: public.notify_digest_runs
+  evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
+    del=0 rows=101'
+- table: public.phi_rewards
+  evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
+    del=0 rows=32222'
+- table: public.reference_document
+  evidence: 'created by manual_migration_reference_library_v1.sql (REQUIRED-BY: none); written by orion/reference_library/store.py;
+    callers are the operator CLI (python -m orion.reference_library) and orion/dig/library.py write_receipts, which
+    no service imports directly; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.reference_library_receipt
+  evidence: 'created by manual_migration_reference_library_v1.sql (REQUIRED-BY: none); written by orion/reference_library/store.py
+    write_receipts via orion/dig/library.py, which no service imports directly; live 2026-12-09: ins=0 upd=0 del=0
+    rows=0'
+- table: public.reference_passage
+  evidence: 'created by manual_migration_reference_library_v1.sql (REQUIRED-BY: none); written by orion/reference_library/store.py;
+    callers are the operator CLI (python -m orion.reference_library) and orion/dig/library.py, which no service
+    imports directly; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.routing_decision
+  evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
+    del=0 rows=0'
+- table: public.self_state_predictions
+  evidence: 'created by manual_migration_self_state_prediction_v1.sql (REQUIRED-BY: no header); no non-test code
+    writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.spark_state_rollups
+  evidence: 'no migration or model creates it (live only); frozen history: orion-state-journaler stopped writing
+    it 2026-07-28 (services/orion-state-journaler/app/main.py); live 2026-12-09: ins=0 upd=0 del=0 rows=112400'
+- table: public.substrate_act_episodes
+  evidence: 'created by manual_migration_act_episodes_v1.sql (REQUIRED-BY: none); no non-test code writes it; live
+    2026-12-09: not in live DB'
+- table: public.substrate_action_effect_posterior_phase1_backup
+  evidence: 'created by manual_migration_action_value_control_arm.sql (REQUIRED-BY: no header); no non-test code
+    writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=7'
+- table: public.substrate_action_rating_posterior
+  evidence: 'created by manual_migration_artifact_rating.sql (REQUIRED-BY: no header); no non-test code writes it;
+    live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.substrate_action_ratings
+  evidence: 'created by manual_migration_artifact_rating.sql (REQUIRED-BY: no header); no non-test code writes it;
+    live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.substrate_consolidation_frames
+  evidence: 'created by manual_migration_consolidation_v1.sql (REQUIRED-BY: no header); no non-test code writes
+    it; live 2026-12-09: not in live DB'
+- table: public.substrate_dispatch_results
+  evidence: 'created by manual_migration_substrate_dispatch_results_v1.sql (REQUIRED-BY: no header); no non-test
+    code writes it; live 2026-12-09: not in live DB'
+- table: public.substrate_execution_dispatch_frames
+  evidence: 'created by manual_migration_execution_dispatch_frame_v1.sql (REQUIRED-BY: no header); no non-test code
+    writes it; live 2026-12-09: not in live DB'
+- table: public.substrate_execution_dispatch_inflight
+  evidence: 'created by manual_migration_feedback_control_reduction.sql (REQUIRED-BY: none); no non-test code writes
+    it; live 2026-12-09: not in live DB'
+- table: public.substrate_expectations
+  evidence: 'created by manual_migration_consolidation_expectations_v1.sql (REQUIRED-BY: no header); no non-test
+    code writes it; live 2026-12-09: not in live DB'
+- table: public.substrate_feedback_control_reductions
+  evidence: 'created by manual_migration_feedback_control_reduction.sql (REQUIRED-BY: none); no non-test code writes
+    it; live 2026-12-09: not in live DB'
+- table: public.substrate_feedback_frames
+  evidence: 'created by manual_migration_feedback_frame_v1.sql (REQUIRED-BY: no header); no non-test code writes
+    it; live 2026-12-09: not in live DB'
+- table: public.substrate_node_pe_history_snapshot_20261124
+  evidence: 'no migration or model creates it (live only); a one-off snapshot read by orion/introspect/node_history.py
+    (OLD_SCALE_SNAPSHOT_TABLE); no code or script creates or fills it; live 2026-12-09: ins=14472 upd=0 del=0 rows=14472'
+- table: public.substrate_policy_decision_frames
+  evidence: 'created by manual_migration_policy_decision_frame_v1.sql (REQUIRED-BY: no header); no non-test code
+    writes it; live 2026-12-09: not in live DB'
+- table: public.substrate_prediction_raw_reading
+  evidence: 'created by manual_migration_prediction_raw_reading_v1.sql (REQUIRED-BY: none); no non-test code writes
+    it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.substrate_proposal_frames
+  evidence: 'created by manual_migration_proposal_frame_v1.sql (REQUIRED-BY: no header); no non-test code writes
+    it; live 2026-12-09: not in live DB'
+- table: public.substrate_reverie_chain
+  evidence: 'created by manual_migration_substrate_reverie_chain.sql (REQUIRED-BY: no header); no non-test code
+    writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=38909'
+- table: public.substrate_reverie_resonance_alert
+  evidence: 'created by manual_migration_substrate_reverie_resonance_alert.sql (REQUIRED-BY: no header); no non-test
+    code writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=1375'
+- table: public.substrate_reverie_resonance_alert_cooldown
+  evidence: 'created by manual_migration_reverie_resonance_alert_cooldown.sql (REQUIRED-BY: no header); no non-test
+    code writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.substrate_reverie_thought
+  evidence: 'created by manual_migration_substrate_reverie_thought.sql (REQUIRED-BY: no header); no non-test code
+    writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.substrate_schema_candidates
+  evidence: 'created by manual_migration_consolidation_schema_candidates_v1.sql (REQUIRED-BY: no header); no non-test
+    code writes it; live 2026-12-09: not in live DB'
+- table: public.substrate_self_state
+  evidence: 'created by manual_migration_self_state_v1.sql (REQUIRED-BY: no header); no non-test code writes it;
+    live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.substrate_tensor_slices
+  evidence: 'created by manual_migration_consolidation_tensor_slices_v1.sql (REQUIRED-BY: no header); no non-test
+    code writes it; live 2026-12-09: not in live DB'
+- table: public.substrate_transport_bus_cursor
+  evidence: 'created by manual_migration_transport_substrate_loop.sql (REQUIRED-BY: no header); no non-test code
+    writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
+- table: public.vision_individual_reanchor
+  evidence: 'created by manual_migration_vision_reanchor_v1.sql (REQUIRED-BY: none); no non-test code writes it;
+    live 2026-12-09: ins=0 upd=0 del=0 rows=0'

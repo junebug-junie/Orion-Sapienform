@@ -60,6 +60,10 @@ class WindowWrite:
     state_gz: Optional[bytes] = None   # pack_state(state), precomputed off the event loop
     # event_id -> salience (Orion's now, integration patch 1); absent ids are stored NULL.
     salience: dict[str, Optional[float]] = field(default_factory=dict)
+    # Stored embodied_action events re-read with a moved available time (chronicle REVISABLE_KINDS): written, never
+    # folded, so INSERT_EVENT_SQL's revision branch can update the stored words. Written with late=True so the
+    # stored late_unfolded flag is kept as it is (old AND true = old).
+    revisions: list[TemporalSelfEventV1] = field(default_factory=list)
 
 
 @dataclass
@@ -74,16 +78,61 @@ class StaleWriterError(RuntimeError):
     """The stored watermark is not the one this window started from."""
 
 
+# The revision test for the one kind whose stored event may be updated (issue #4788; PR #4797 review, question 2).
+# Data fields only: the verdict and payload status (a late ack, timeout -> completed, or a second terminal outcome),
+# the reason, the witness fields and the earlier outcomes. Never the label text: the label is code-written from these
+# fields, so a deploy that only changes its wording must not mark every re-read drive revised (PR #4797 review 2).
+# When a data field changed, the label is rewritten with the rest. available_at alone (stored_at moved, nothing else)
+# is not a revision: it only moves the stored available_at (_MOVED below), so the chronicle's moved-row test stops
+# seeing the row as moved.
+_EMBODIED = "temporal_self_event.source_kind = 'embodied_action'"
+_REVISED = ("(" + _EMBODIED + " AND (temporal_self_event.verdict IS DISTINCT FROM EXCLUDED.verdict"
+            + "".join(f" OR temporal_self_event.payload_json->'{k}' IS DISTINCT FROM EXCLUDED.payload_json->'{k}'"
+                      for k in ("status", "reason", "witness_reason", "motion_observed", "earlier_outcomes"))
+            + "))")
+_MOVED = ("(" + _EMBODIED + " AND temporal_self_event.payload_json->'available_at'"
+          " IS DISTINCT FROM EXCLUDED.payload_json->'available_at')")
+# The words being replaced, kept in payload.supersedes (oldest first) so a cite made against them stays auditable
+# (PR #4797 review, question 3). The SET expressions read the old row, so these are the superseded values.
+_SUPERSEDED_ENTRY = ("jsonb_build_object('label', temporal_self_event.label,"
+                     " 'verdict', temporal_self_event.verdict,"
+                     " 'reason', temporal_self_event.payload_json->'reason',"
+                     " 'witness_reason', temporal_self_event.payload_json->'witness_reason',"
+                     " 'motion_observed', temporal_self_event.payload_json->'motion_observed',"
+                     " 'ingested_at', temporal_self_event.ingested_at)")
+_REVISED_PAYLOAD = ("EXCLUDED.payload_json || jsonb_build_object('supersedes',"
+                    " COALESCE(temporal_self_event.payload_json->'supersedes', '[]'::jsonb)"
+                    " || jsonb_build_array(" + _SUPERSEDED_ENTRY + "))")
 INSERT_EVENT_SQL = """
 INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, source_table, source_ref,
   correlation_id, subject_ref, related_refs, label, verdict, payload_json, late_unfolded, salience, surprise_nats)
 VALUES (%(event_id)s, %(day_id)s, %(occurred_at)s, %(source_kind)s, %(source_table)s, %(source_ref)s,
   %(correlation_id)s, %(subject_ref)s, %(related_refs)s, %(label)s, %(verdict)s, %(payload)s::jsonb, %(late)s,
   %(salience)s, %(surprise_nats)s)
-ON CONFLICT (event_id) DO UPDATE SET late_unfolded = false
-  WHERE temporal_self_event.late_unfolded AND NOT EXCLUDED.late_unfolded
-"""
+ON CONFLICT (event_id) DO UPDATE SET
+  late_unfolded = temporal_self_event.late_unfolded AND EXCLUDED.late_unfolded,
+  label = CASE WHEN {_W} THEN EXCLUDED.label ELSE temporal_self_event.label END,
+  verdict = CASE WHEN {_W} THEN EXCLUDED.verdict ELSE temporal_self_event.verdict END,
+  payload_json = CASE WHEN {_W} THEN {_P}
+    WHEN {_M} THEN jsonb_set(temporal_self_event.payload_json, '{available_at}', EXCLUDED.payload_json->'available_at')
+    ELSE temporal_self_event.payload_json END,
+  salience = CASE WHEN {_W} THEN COALESCE(EXCLUDED.salience, temporal_self_event.salience)
+    ELSE temporal_self_event.salience END,
+  ingested_at = CASE WHEN {_W} THEN now() ELSE temporal_self_event.ingested_at END
+  WHERE (temporal_self_event.late_unfolded AND NOT EXCLUDED.late_unfolded) OR {_W} OR {_M}
+""".replace("{_P}", _REVISED_PAYLOAD).replace("{_W}", _REVISED).replace("{_M}", _MOVED)
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
+# Every other conflict keeps the first row: an event is written once.
+#
+# One exception, embodied_action only (issue #4788): a drive that was already consequential (failed, timeout, ...)
+# is stored from its first row. A camera witness or a later terminal outcome lands later (sql-writer folds it in and
+# moves stored_at, so the adapter emits the same event id again). When a data field differs (_REVISED; never the label),
+# the stored label, verdict, payload and salience take the new values (salience only when the new row carries one:
+# the chronicle never re-scores a stored id, so a revision arrives NULL and keeps the stored salience), the replaced words are appended to
+# payload.supersedes, and ingested_at moves to now, so GET /temporal-self/now (which reads "new since you last looked"
+# by ingested_at) shows the drive again. now.now_label prefixes such a row "revised: ", so the second showing reads
+# as the same drive revised, not a second drive. A refold of the same row changes nothing (the fields are equal), so
+# it never resurfaces. occurred_at and the id stay.
 UPSERT_ARC_SQL = """
 INSERT INTO temporal_self_arc (arc_id, day_id, kind, subject_ref, began_at, ended_at, status,
   attention_returns, arc_json, updated_at)
@@ -155,7 +204,8 @@ def window_event_rows(w: WindowWrite) -> list[dict]:
     one cycle share occurred_at, so source-order inserts let anyone who can read the table recover the blinded arm
     from physical row order. event_id carries the random hypothesis id, so this order says nothing about the arm."""
     rows = ([event_row(e, salience=w.salience.get(e.event_id)) for e in w.events]
-            + [event_row(e, late=True, salience=w.salience.get(e.event_id)) for e in w.late_events])
+            + [event_row(e, late=True, salience=w.salience.get(e.event_id)) for e in w.late_events]
+            + [event_row(e, late=True, salience=w.salience.get(e.event_id)) for e in w.revisions])
     return sorted(rows, key=lambda r: r["event_id"])
 
 
@@ -344,16 +394,25 @@ class ChronicleStore:
                  "payload": r["payload_json"] or {}, "surprise_nats": r["surprise_nats"]} for r in rows]
 
 
+# Inside a kind, a row the store revised (payload.supersedes, embodied_action only, issue #4788) ranks first: it is
+# only a candidate when the revision is newer than the reader's since, so the reader has not seen it. Without this a
+# late witness on an old drive (first-store salience kept, never re-scored: issue #4841) is pushed out of the
+# per-kind cut by two newer drives with higher salience (PR #4797 review, question 4). now._kind_key uses the same
+# order. ranked_at: when the row became news, occurred_at except a revised row's revision time (ingested_at).
 NOW_CANDIDATES_SQL = """
 SELECT event_id, source_kind, occurred_at, label, verdict, related_refs, payload_json, salience, surprise_nats,
-  source_ref, correlation_id, subject_ref, kind_total
+  source_ref, correlation_id, subject_ref, kind_total, ranked_at
 FROM (
   SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.related_refs, e.payload_json,
-    e.salience, e.surprise_nats, e.source_ref, e.correlation_id, e.subject_ref,
+    e.salience, e.surprise_nats, e.source_ref, e.correlation_id, e.subject_ref, r.ranked_at,
     row_number() OVER (PARTITION BY e.source_kind
-                       ORDER BY e.salience DESC NULLS LAST, e.occurred_at DESC, e.event_id) AS rk,
+                       ORDER BY CASE WHEN jsonb_typeof(e.payload_json->'supersedes') = 'array'
+                                     AND jsonb_array_length(e.payload_json->'supersedes') > 0 THEN 0 ELSE 1 END,
+                                e.salience DESC NULLS LAST, r.ranked_at DESC, e.event_id) AS rk,
     count(*) OVER (PARTITION BY e.source_kind) AS kind_total
   FROM temporal_self_event e
+  CROSS JOIN LATERAL (SELECT CASE WHEN e.payload_json->'supersedes' IS NOT NULL
+                                  THEN GREATEST(e.occurred_at, e.ingested_at) ELSE e.occurred_at END AS ranked_at) r
   WHERE e.ingested_at > %(since)s AND e.ingested_at <= %(as_of)s AND e.source_kind <> ALL(%(own)s)
 ) x WHERE rk <= %(per_kind)s
 """
@@ -482,7 +541,7 @@ def _now_row(r: Any) -> dict:
             "label": r["label"], "verdict": r["verdict"], "related_refs": list(r["related_refs"] or []),
             "payload": r["payload_json"] or {}, "salience": r["salience"], "surprise_nats": r["surprise_nats"],
             "source_ref": r.get("source_ref"), "correlation_id": r.get("correlation_id"),
-            "subject_ref": r.get("subject_ref")}
+            "subject_ref": r.get("subject_ref"), "ranked_at": r.get("ranked_at")}
 
 
 class ExperienceStore:

@@ -1566,7 +1566,8 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
 # docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3. Rows come from the two tables
 # orion-sql-writer keeps (embodied_action, embodied_body_event). Only CONSEQUENTIAL rows become experience: a
 # completed drive with no witness is the Uno echoing a command, not something that happened to Orion, and a
-# link_restored or a clean power-on is not news. Those rows stay readable by SQL and `dig body`.
+# clean power-on is not news. Those rows stay readable by SQL and `dig body car`. link_restored IS now-worthy (Orion
+# round 3 on PR #4763): a felt link_lost needs its recovery entry, or the now says the link is down for good.
 
 EMBODIED_TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed", "timeout", "stopped_by_safety",
                                         "interrupted_manual_takeover", "unknown"})
@@ -1588,13 +1589,31 @@ def embodied_gate_refusal(row: Row) -> bool:
             and str(row.get("reason") or "").startswith(EMBODIED_GATE_REASON_PREFIX))
 
 
+def embodied_earlier_outcomes(row: Row) -> list[str]:
+    """Consequential terminal statuses in the row's timeline that are not its final status, oldest first.
+
+    sql-writer (physical_body_persist.merge_action_row) keeps every terminal outcome in the timeline column and
+    sets status to the newest. A late ack can turn a stored timeout into completed (Orion's review of PR #4797,
+    question 2): the timeout still happened, and the experience must be updated, not left saying timeout."""
+    tl = _json(row.get("timeline")) or []
+    final = str(row.get("status") or "")
+    out: list[str] = []
+    for e in tl if isinstance(tl, list) else []:
+        s = str(e.get("status") or "") if isinstance(e, dict) else ""
+        if s in EMBODIED_CONSEQUENTIAL_STATUSES and s != final and s not in out:
+            out.append(s)
+    return out
+
+
 def embodied_action_consequential(row: Row) -> bool:
     """Spec section 4.3: failed, timeout, stopped_by_safety, interrupted_manual_takeover, a gate refusal that
-    blocked an Orion-source action, or any terminal drive a witness judged (motion_observed true or false)."""
+    blocked an Orion-source action, or any terminal drive a witness judged (motion_observed true or false).
+    Also a drive whose final status is ordinary but that earlier reached one of those (a late ack after a
+    timeout): it was already an experience, so its update must reach the store."""
     status = str(row.get("status") or "")
     if status not in EMBODIED_TERMINAL_STATUSES:
         return False
-    if status in EMBODIED_CONSEQUENTIAL_STATUSES or embodied_witnessed(row):
+    if status in EMBODIED_CONSEQUENTIAL_STATUSES or embodied_witnessed(row) or embodied_earlier_outcomes(row):
         return True
     return embodied_gate_refusal(row) and str(row.get("source") or "") == "orion"
 
@@ -1628,8 +1647,8 @@ def _embodied_witness_words(row: Row) -> str:
 
 
 def embodied_action_label(row: Row) -> str:
-    """'drive 0.2 s at 40/40 (attended nudge; operator claimed: hermes, not verified, issue #4511) — applied, motion
-    not observed'. Code-written, no model prose.
+    """'drive 0.2 s at 40/40 — applied, motion not observed (attended nudge; operator claimed: hermes, not verified,
+    issue #4511)'. Code-written, no model prose.
 
     Says "drove" only when the camera witness saw motion (motion_observed True); the Uno ack is not motion."""
     req = _json(row.get("requested")) or {}
@@ -1640,12 +1659,16 @@ def embodied_action_label(row: Row) -> str:
     status = str(row.get("status") or "")
     who = _embodied_who(row)
     witness = _embodied_witness_words(row)
+    earlier = embodied_earlier_outcomes(row)
+    after = (" after " + ", ".join(s.replace("_", " ") for s in earlier)) if earlier else ""
     if status == "completed":
         verb = "drove" if (embodied_witnessed(row) and row.get("motion_observed") is True) else "drive"
-        return clip(f"{verb} {secs} at {speeds} ({who}) — applied, {witness}")
+        return clip(f"{verb} {secs} at {speeds} — applied{after}, {witness} ({who})")
     reason = str(row.get("reason") or "").strip()
-    what = status.replace("_", " ") + (f" ({reason})" if reason else "")
-    return clip(f"drive {secs} at {speeds} ({who}) — {what}, {witness}")
+    what = status.replace("_", " ") + (f" ({reason})" if reason else "") + after
+    # The who-clause goes last (PR #4797 review, question 7): the now cuts a label at NOW_LABEL_MAX after adding the
+    # kind word and a "revised: " marker, and a cut must take the unverified operator claim, not the witness words.
+    return clip(f"drive {secs} at {speeds} — {what}, {witness} ({who})")
 
 
 def _not_after_stored(t: Any, stored_at: Any) -> datetime | None:
@@ -1662,7 +1685,10 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     """One consequential terminal embodied_action row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS).
 
     The row is re-read whenever sql-writer changes it (stored_at moves), so a camera witness that lands after an
-    unwitnessed completed row makes the row consequential then, and it is emitted in that later window."""
+    unwitnessed completed row makes the row consequential then, and it is emitted in that later window. A drive that
+    was already consequential (failed, timeout, ...) re-emits the same event id with the witness words or a new
+    status (a late ack); the store updates that one row's label/verdict/payload and ingested_at and keeps the old
+    words in payload.supersedes (temporal_self_store.INSERT_EVENT_SQL, issue #4788, PR #4797 review)."""
     if not embodied_action_consequential(row):
         return None
     status = str(row.get("status") or "")
@@ -1674,6 +1700,7 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         "source": row.get("source"), "who": row.get("who"), "status": status, "reason": row.get("reason"),
         "requested": req if isinstance(req, dict) else {}, "applied": applied if isinstance(applied, dict) else {},
         "motion_observed": row.get("motion_observed"), "witness_reason": row.get("witness_reason"),
+        **({"earlier_outcomes": embodied_earlier_outcomes(row)} if embodied_earlier_outcomes(row) else {}),
         **_available_payload(row.get("stored_at")),
     }
     return _event(
@@ -1699,7 +1726,7 @@ def _fault_code(v: Any) -> int | None:
 
 def embodied_body_event_now_worthy(row: Row) -> bool:
     kind = str(row.get("kind") or "")
-    if kind in ("link_lost", "fault"):
+    if kind in ("link_lost", "link_restored", "fault"):
         return True
     if kind == "control_changed":
         return str(row.get("to_value") or "") in EMBODIED_NOW_CONTROL_MODES
@@ -1707,7 +1734,7 @@ def embodied_body_event_now_worthy(row: Row) -> bool:
         detail = _json(row.get("detail")) or {}
         code = _fault_code(detail.get("session_open_fault")) if isinstance(detail, dict) else None
         return bool(code)
-    return False  # link_restored, a clean session_opened, anything unknown
+    return False  # a clean session_opened, anything unknown
 
 
 def embodied_body_event_label(row: Row) -> str:
@@ -1717,6 +1744,12 @@ def embodied_body_event_label(row: Row) -> str:
     detail = detail if isinstance(detail, dict) else {}
     if kind == "link_lost":
         return "car lost its link to the motor board"
+    if kind == "link_restored":
+        # down_s runs from the last moment the link was seen open, so the true outage is at most this long
+        # (body_state.change_events; Orion's review of PR #4797, question 6).
+        down = _finite(detail.get("down_s"))
+        return clip(f"car link to the motor board restored, down up to {down:.1f} s (serial back)" if down is not None
+                    else "car link to the motor board restored (serial back)")
     if kind == "fault":
         return clip(f"car fault {to or 'set'}" + (f" (was {frm})" if frm else ""))
     if kind == "control_changed":

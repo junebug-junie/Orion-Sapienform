@@ -210,9 +210,13 @@ class BodyTracker:
             fresh = age is not None and age <= UNO_FRESH_S
             avail = "observed" if fresh else "stale"
             reason = None if fresh else f"last uno telemetry {age:.1f}s ago"
+            fw = self.hello.fw if self.hello else (self.boot.version if self.boot else None)
+            expected = expected_firmware()
+            drift = firmware_drift(fw, expected)
+            uno_reason = "; ".join(r for r in (reason, drift) if r) or None
             uno = PhysicalBodyLeafV1(
-                availability=avail, observed_at=t_obs, source=SOURCE, reason=reason,
-                value={"firmware": self.hello.fw if self.hello else (self.boot.version if self.boot else None),
+                availability=avail, observed_at=t_obs, source=SOURCE, reason=uno_reason,
+                value={"firmware": fw, "firmware_expected": expected,
                        "proto": t.proto, "session": t.session, "boot_reset": self.boot.reset if self.boot else None,
                        "fault": t.fault,
                        # Fault bits the Uno reported when this session opened
@@ -248,6 +252,18 @@ class BodyTracker:
         )
 
 
+def expected_firmware() -> Optional[str]:
+    """The declared Atlas build the Uno should run (mcu_firmware firmware_expected); None when not declared."""
+    return declared_parts_by_role()["mcu_firmware"].facts.get("firmware_expected") or None
+
+
+def firmware_drift(observed: Optional[str], expected: Optional[str]) -> Optional[str]:
+    """A reason when the Uno reports a firmware other than the declared one; None when equal or either is unknown."""
+    if not observed or not expected or observed == expected:
+        return None
+    return f"firmware {observed} differs from expected {expected}"
+
+
 def _latch_fitted() -> bool:
     return declared_parts_by_role()["e_stop"].facts.get("fitted") == "true"
 
@@ -269,7 +285,10 @@ def change_events(prev: PhysicalBodyStateV1, cur: PhysicalBodyStateV1) -> list[d
     """Phase 4 change kinds from two successive snapshots (spec §4.1).
 
     link_lost / link_restored: serial observed <-> unreachable (never-opened "unknown" is neither).
-    session_opened: the hello session changed to a new one (fw, session_open_fault, boot_reset).
+      link_restored carries down_s (last open -> back) when both times are known: an upper bound on the outage,
+      since the link dropped some time after it was last seen open (up to one poll later).
+    session_opened: the hello session changed to a new one (fw, fw_expected, session_open_fault, boot_reset;
+      fw_drift when the Uno's firmware differs from the declared Atlas build).
     control_changed: control_mode changed.
     fault: Uno fault bits went from zero to non-zero.
     """
@@ -278,14 +297,22 @@ def change_events(prev: PhysicalBodyStateV1, cur: PhysicalBodyStateV1) -> list[d
     if ps == "observed" and cs == "unreachable":
         out.append({"kind": "link_lost", "from": ps, "to": cs, "detail": {"reason": cur.serial.reason}})
     elif ps == "unreachable" and cs == "observed":
-        out.append({"kind": "link_restored", "from": ps, "to": cs, "detail": {}})
+        # down_s: from the last moment the link was open (the unreachable leaf's observed_at) to now.
+        down = None
+        if prev.serial.observed_at is not None and cur.serial.observed_at is not None:
+            down = round(max(0.0, (cur.serial.observed_at - prev.serial.observed_at).total_seconds()), 1)
+        out.append({"kind": "link_restored", "from": ps, "to": cs,
+                    "detail": {} if down is None else {"down_s": down}})
     psess = (prev.serial.value or {}).get("session")
     csess = (cur.serial.value or {}).get("session")
     if csess and csess != psess:
         uv = cur.uno.value or {}
-        out.append({"kind": "session_opened", "from": psess, "to": csess, "detail": {
-            "fw": uv.get("firmware"), "session_open_fault": uv.get("session_open_fault"),
-            "boot_reset": uv.get("boot_reset")}})
+        detail = {"fw": uv.get("firmware"), "session_open_fault": uv.get("session_open_fault"),
+                  "boot_reset": uv.get("boot_reset"), "fw_expected": uv.get("firmware_expected")}
+        drift = firmware_drift(uv.get("firmware"), uv.get("firmware_expected"))
+        if drift:
+            detail["fw_drift"] = drift
+        out.append({"kind": "session_opened", "from": psess, "to": csess, "detail": detail})
     if prev.control_mode != cur.control_mode:
         out.append({"kind": "control_changed", "from": prev.control_mode, "to": cur.control_mode, "detail": {
             "from_owner": prev.command_owner, "to_owner": cur.command_owner,

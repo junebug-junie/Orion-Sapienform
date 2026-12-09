@@ -100,6 +100,7 @@ Mutation check: with the 26 h override removed, test_census_written_three_hours_
 scripts/check_integration_seam.py: OK (44 source kinds covered)
 scripts/check_rhythm_registry.py: OK
 git diff --check: clean
+cd services/orion-durable-runs && pytest tests (against a throwaway postgres:15, ORION_ADMISSION_TEST_DSN set): 1478 passed, 1 skipped
 ```
 
 ## Evals run

@@ -141,6 +141,7 @@ def test_status_says_why_r_is_zero_and_slow_families_are_unlearnable_in_window()
     from orion.physiology.relief import summarize
     s = summarize(list(est.values()))
     assert s["by_status"]["no_closes"] == 1 and s["in_bh"] == 1
+    assert s["unlearnable"] == ["slow:heat"] and s["measured_null"] == 0
     rows = untested_rows(["slow"], ["learning"])
     assert rows[0].status == "no_series" and rows[0].r == 0.0 and not rows[0].learnable
 

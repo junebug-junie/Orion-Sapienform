@@ -412,6 +412,10 @@ def summarize(rows: Iterable[Any]) -> dict:
         "worsening_survivors": sum(1 for r in surv if g(r, "r") < 0),
         "learned": sum(1 for r in rows if g(r, "learned")),
         "unlearnable_in_window": sum(1 for r in in_bh if not g(r, "learnable")),
+        # r = 0 for two different reasons (round 3, question 3): could not be learned in this window, vs could
+        # have been and was not (a measured null).
+        "measured_null": sum(1 for r in in_bh if g(r, "learnable") and not g(r, "bh_pass")),
+        "unlearnable": sorted(f"{g(r, 'family')}:{g(r, 'need')}" for r in in_bh if not g(r, "learnable")),
         "rows": len(rows),
     }
 

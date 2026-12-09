@@ -145,6 +145,8 @@ async def main() -> int:
     print(f"in BH (m): {summ['in_bh']} family x need (tested: {summ['tested']}, too_few_pairs: "
           f"{summ['by_status']['too_few_pairs']}); unlearnable in this window (< {MIN_LEARNED_EPISODES} episodes "
           f"at the unclipped act horizon): {summ['unlearnable_in_window']}")
+    print(f"unlearnable in window: {', '.join(summ['unlearnable']) or 'none'}; measured nulls "
+          f"(learnable, not BH): {summ['measured_null']}")
     print(f"BH survivors at FDR 10%: {summ['bh_survivors']} ({summ['relief_survivors']} relief r>0, "
           f"{summ['worsening_survivors']} worsening r<0); learned (BH, r > 0, n >= {MIN_LEARNED_EPISODES}): "
           f"{summ['learned']}")

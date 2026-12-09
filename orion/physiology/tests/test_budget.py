@@ -218,8 +218,9 @@ def test_energy_priced_against_the_activity_allowance_moves_with_orions_activity
     assert d["activity_allowance_usd"] == 30.0 and d["activity_forecast_usd"] == p.use
     assert d["bill_forecast_usd"] > 100.0
     assert "the always-on floor alone ($0.243/h) reaches $" in p.why      # the report still parses the floor
-    assert out.strain.self_spent == ["energy"]
-    # The always-on body alone still overruns the $100 envelope: that alarm stays where it was (round 2, q 2).
+    # The always-on body alone still overruns the $100 envelope: that alarm stays where it was (round 2, q 2),
+    # and energy sits in exactly one strain list (round 3, q 2).
+    assert out.strain.self_spent == []
     assert d["always_on_over_envelope"] is True and d["always_on_forecast_usd"] > 100.0 and d["envelope_usd"] == 100.0
     assert out.strain.exogenous_bind == ["energy"] and "energy_always_on_over_envelope" in out.warnings
     # Activity on top of the body: 6 h a day at 4 kWh/h instead of 2 -> ~$45/month of activity, over $30.
@@ -501,3 +502,20 @@ def test_switching_to_the_activity_rule_rebases_the_carried_envelope_price():
     # The next tick under the same rule carries normally (no second re-base).
     _, out2, _ = run([reading], b=body(energy=e), carry=carry, now=NOW + timedelta(minutes=2), cfg=cfg)
     assert not any(w.startswith("energy_price_rebased") for w in out2.warnings)
+
+
+def test_energy_is_in_exactly_one_strain_list_and_a_stale_ruleless_carry_still_rebases():
+    """Round 3, questions 1 and 2. Under the envelope: energy is self_spent only. A rule-less carry of any age
+    (the live checkpoint today) re-bases: the first priced tick stores 0, never the carried 1.0."""
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)
+    to_date = 26 * 24 * 2.0 * 0.1213
+    reading = R(constraint="energy", unit="usd", level=round(to_date, 4), budget=500.0, budget_kind="envelope")
+    by, out, _ = run([reading], b=body(energy=e), cfg=cfg)
+    assert by["energy"].detail["always_on_over_envelope"] is False
+    assert out.strain.self_spent == ["energy"] and out.strain.exogenous_bind == []
+    for age_h in (0.05, 23.0, 72.0):
+        old = {"energy": {"price": 1.0, "bind": True, "at": (NOW - timedelta(hours=age_h)).isoformat()}}
+        by, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
+        assert by["energy"].price.value == 0.0, age_h
+        assert carry["energy"]["rule"] == "activity"

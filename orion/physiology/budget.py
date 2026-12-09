@@ -477,11 +477,13 @@ def strain_dial(constraints: list[PhysiologyConstraintReadingV1]) -> PhysiologyS
                 c.constraint == ENERGY and "activity_allowance_usd" in c.detail and p.bind_state != "no_reading"):
             # Energy priced against the activity allowance (M5) is Orion's own spending too.
             # Strain is the world pushing back; Orion filling its own budget is hunger's business.
-            self_.append(c.constraint)
+            # ONE list, never both (Orion's review of PR #4852, round 3, question 2): while the always-on body
+            # alone overruns the envelope, energy is out of Orion's hands (exogenous_bind, the alarm where it
+            # always was); otherwise it is Orion's own spending (self_spent). Neither moves the dial.
             if c.constraint == ENERGY and c.detail.get("always_on_over_envelope") is True:
-                # ...but the always-on body overrunning the envelope is still out of Orion's hands: keep the
-                # alarm where it always was (round 2, question 2).
                 exo.append(c.constraint)
+            else:
+                self_.append(c.constraint)
             continue
         if p.bind_state == "exogenous_bind":
             exo.append(c.constraint)

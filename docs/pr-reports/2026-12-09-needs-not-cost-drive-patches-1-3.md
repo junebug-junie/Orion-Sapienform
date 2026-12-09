@@ -182,6 +182,12 @@ No Docker build or live smoke was run. This branch is not deployed. Every live e
 - Finding (Orion, round 2): the "learned" floor equalled the window's ceiling (30 episodes); `learnable` used the clipped horizon; the eval and the route counted "tests" differently.
   - Fix: `MIN_LEARNED_EPISODES = 10` is separate from KAPPA (which only shrinks); `learnable` and `max_episodes` use the unclipped act horizon, and `act_horizon_sec` is stored; `relief.summarize` is the one definition both the eval and the route use (in_bh = tested + too_few_pairs).
   - Evidence: `test_learned_floor_is_ten_episodes_not_kappa`, the updated slow-family test, and the replay at 15:41Z: m = 112, 0 survivors, 4 unlearnable.
+- Finding (Orion, round 3): energy sat in both strain lists at once while the always-on body overran the envelope.
+  - Fix: one list only. Energy goes in exogenous_bind while always_on_over_envelope holds, and in self_spent otherwise.
+  - Evidence: `test_energy_is_in_exactly_one_strain_list_and_a_stale_ruleless_carry_still_rebases` (it also proves that a rule-less carry of any age re-bases to 0).
+- Finding (Orion, round 3): a relief r of 0 could mean "unlearnable in this window" or "a measured null".
+  - Fix: `relief.summarize` reports `unlearnable` (named) and `measured_null`.
+  - Evidence: replay at 16:52Z: unlearnable = the 4 vision.ask rows; measured nulls = 108.
 - Not fixed (minor): for about the first 24 h of each local month, the energy need says `no_price` where `no_history` is the true reason. The price carries no reason field to pass through. Rebuilding energy leaves out the partial hour, a small low bias.
 
 ## Restart required
@@ -216,7 +222,7 @@ Who validates `PhysiologyStateV1` live (Orion's review, question 6): only sql-wr
 - Severity: low
   - Concern: the 4-hour block cannot remove a clock rhythm inside the block. A test pins this known limit.
   - Mitigation: treat survivors as candidates; Patch 4 should require a plausible mechanism before trusting one.
-- Issues opened: issue #4844, issue #4845, issue #4875 (slow families), issue #4891 (9% of funded wants in families with no measured energy). Issues closed: issue #4717 (Fixes #4717).
+- Issues opened: issue #4844, issue #4845, issue #4875 (slow families), issue #4891 (9% of funded wants in families with no measured energy), issue #4892 (verify-live checks after deploy). Issues closed: issue #4717 (Fixes #4717).
 
 ## PR link
 

@@ -874,6 +874,26 @@ def _in_spans(pos: int, starts: List[int], spans: List[Tuple[int, int]]) -> bool
     return i >= 0 and spans[i][0] <= pos < spans[i][1]
 
 
+def _unwrap_whole_reply_block(text: str, round_ids: Set[str]) -> str:
+    """Orion sometimes wraps its WHOLE answer in one code block (live 2026-12-09: rounds 0410 and 0450,
+    every thread unparsed). Unwrap it only when: the reply ends with exactly one closed block, nothing
+    before the block names a thread, the block's first non-blank line is a heading for a thread of
+    this round, and no session-data fence sits inside. Otherwise the text is returned unchanged."""
+    spans = _code_spans(text)
+    if len(spans) != 1:
+        return text
+    start, end = spans[0]
+    if text[end:].strip() or _HEADER_RE.search(text[:start]):
+        return text
+    lines = text[start:end].split("\n")
+    inner = "\n".join(lines[1:-1])
+    first = next((ln for ln in inner.split("\n") if ln.strip()), "")
+    m = _HEADER_RE.match(first)
+    if not m or m.group(1).lower() not in round_ids or _ECHOED_DATA_RE.search(inner):
+        return text
+    return text[:start] + inner
+
+
 def parse_roundup_reply(text: str, thread_ids: Sequence[str],
                         answer_phase_ids: Sequence[str] = ()) -> List[ThreadAnswer]:
     """Orion's reply as one answer per thread of the round.
@@ -905,6 +925,7 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
     ``unparsed``: Hub does not post an empty comment, and it does not call that ``NO QUESTIONS``."""
     wanted = {tid.lower(): tid for tid in thread_ids}
     whole = strip_echoed_data(str(text or ""), list(wanted)).strip()
+    whole = _unwrap_whole_reply_block(whole, set(wanted)).strip()
     if not _has_words(_HEADER_RE.sub("", whole)):
         raise ValueError("empty_reply")
     found: Dict[str, str] = {}

@@ -1467,7 +1467,22 @@ class AdmissionRuntime:
                 await self._terminal(run_id, "failed", {**state, "last_error": error}, workflow=workflow)
                 return
             if not snap.next:
-                await self._terminal(run_id, state.get("status", "failed"), state, workflow=workflow)
+                status = state.get("status", "failed")
+                if status not in TERMINAL:
+                    # The graph has no node left but never reached an end status (live 2026-12-09: status
+                    # "retrying", next=[] after a PoolTimeout mid-resume). _terminal raised on it every tick
+                    # forever and the run held its callers. Fail it so they move on.
+                    error = f"graph_ended_nonterminal:{status}"
+                    logger.error("durable_graph_ended_nonterminal run=%s status=%s", run_id, status)
+                    released = await self.release(state, "graph_ended_nonterminal")
+                    try:
+                        await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": error},
+                                                  as_node="failed")
+                    except Exception:  # noqa: BLE001 -- the durable row must still go terminal
+                        logger.exception("durable_graph_ended_nonterminal_update_failed run=%s", run_id)
+                    await self._terminal(run_id, "failed", {**state, "last_error": error}, workflow=workflow)
+                    return
+                await self._terminal(run_id, status, state, workflow=workflow)
                 return
             try:
                 resume = None

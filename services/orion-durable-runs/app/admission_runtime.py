@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -239,8 +239,12 @@ TAKEBACK_RELEASE_REASONS = frozenset({HoldLost.release_reason, URGENT_PREEMPT})
 
 
 class AdmissionRuntime:
-    def __init__(self, settings, runner, pool, *, store=None, clock=None, holds=None, market_getter=None):
+    def __init__(self, settings, runner, pool, *, store=None, clock=None, holds=None, market_getter=None,
+                 lock_pool=None):
         self.settings, self.runner, self.pool = settings, runner, pool
+        # claim()'s own pool: a claim keeps its connection for the whole drive (a model turn), so it
+        # must never draw from the shared pool. None (tests): claims fall back to the shared pool.
+        self.lock_pool = lock_pool
         self.store = store or DurableRunRegistryStore(pool)
         self.now = clock or (lambda: datetime.now(timezone.utc))
         self.holds = holds or PoolHolds(runner._bus, source=settings.service_name)
@@ -1358,7 +1362,24 @@ class AdmissionRuntime:
     async def claim(self, run_id):
         # Session advisory locks serialize graph writers across service replicas.
         # Released immediately at an interrupt; no connection waits in a queue.
-        async with self.pool.connection() as conn:
+        # The lock's connection stays checked out for the whole drive (often a model turn), so it
+        # comes from the claim-only pool: held claims never starve checkpoint and store reads.
+        # No lock connection within claim_lock_wait_sec: not acquired, the next tick drives the run.
+        from psycopg_pool import PoolTimeout
+
+        pool = self.lock_pool if self.lock_pool is not None else self.pool
+        wait = float(getattr(self.settings, "claim_lock_wait_sec", 5.0))
+        async with AsyncExitStack() as stack:
+            try:
+                conn = await stack.enter_async_context(pool.connection(timeout=wait))
+            except PoolTimeout:
+                logger.warning("durable_claim_lock_pool_exhausted run=%s wait_sec=%.1f", run_id, wait)
+                conn = None
+            if conn is None:
+                # Outside the except: an error later in the caller's body must not chain to this
+                # PoolTimeout (listener_absence follows __context__ and would call it POOL_TIMEOUT).
+                yield False
+                return
             cursor = await conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired", ("orion:durable:"+run_id,))
             acquired = (await cursor.fetchone())["acquired"]
             try:

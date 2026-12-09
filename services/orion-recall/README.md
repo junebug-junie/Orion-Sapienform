@@ -1284,7 +1284,8 @@ trim the lived block afterwards; a cut made later by cortex-exec or the harness 
 `lived_none_found` replaces `lived_memories` when the reader ran degraded and its block only says
 it found nothing. `chat_thread` is set by any chat-author chars, unknown included (unknown lines
 fail acceptance on their own); `other_lines` is left for rendered lines with no chars at all.
-`not_measured` means the block had text before the lived memories and fusion left no stamp:
+`not_measured` (defensive; fusion always stamps when it rendered lines, so it is not expected
+live) means the block had text before the lived memories and fusion left no stamp:
 nobody measured who wrote it. The governor still logs `continuity_authorship_missing`
 (`reason=not_measured`) and the measure script counts the turn as unstamped. The measure script
 also fails a stamped turn whose digest shows "[Recent thread" while `block_holds` has no
@@ -1339,7 +1340,7 @@ the deploy; AI Town-shaped lines and role-labelled message lines still count as 
 the lines that rendered; should be 0), `belief_turns_bound_fired_injected` / `_recency` (which
 path the cap landed on: chat lines carry a `belief_path:injected` or `belief_path:recency` tag, and
 the stamp has `orion_lines_clamped_injected` / `_recency` / `_unknown_path`; a line with no path tag
-is `unknown_path`, never recency; a row that reached the bound by both routes is charged to injected), and `belief_turns_bound_added_orion_chars`
+is `unknown_path`, never recency (`belief_turns_bound_fired_unknown_path`, should be 0); a row that reached the bound by both routes is charged to injected), and `belief_turns_bound_added_orion_chars`
 (the stamp's `bound_added_orion_chars`: the capped digest rendered more Orion chars than the
 uncapped one, `orion_chars_rendered_if_bound_off`, at the same budget, because shorter replies let
 another Orion line fit; should be 0). Multi-recall turns only (none in the 7 days to

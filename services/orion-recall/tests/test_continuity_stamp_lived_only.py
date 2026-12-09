@@ -258,3 +258,17 @@ def test_measure_script_counts_not_measured_as_unstamped_and_flags_text_label_di
                                          "stamp": dict(LIVED_STAMP)}], full=True)
     assert lied["verdict"] == "fail"
     assert lied["reasons"] == ["1 stamped turns whose digest shows a chat thread the stamp does not name"]
+
+
+def test_not_measured_stamp_counts_in_flagged_missing_and_a_quoted_header_in_a_lived_line_passes(monkeypatch):
+    from test_continuity_stamp_bus_reply import _main_with, _measure_module
+
+    mod = _measure_module()
+    not_measured = {**EMPTY_STAMP, "block_holds": ["not_measured"]}
+    acc = _main_with(monkeypatch, mod, [{"c": "a", "t": "2026-12-09T01:00:00", "cd": "[Recent thread]\n- x",
+                                        "stamp": not_measured, "missing": True}], full=True)
+    assert acc["turns_flagged_stamp_missing"] == 1
+    quoted = _main_with(monkeypatch, mod, [{"c": "b", "t": "2026-12-09T01:00:00",
+                                           "cd": "[Lived memories that fit this turn]\n- I wrote '[Recent thread' in a header",
+                                           "stamp": dict(LIVED_STAMP)}], full=True)
+    assert quoted["verdict"] == "pass"

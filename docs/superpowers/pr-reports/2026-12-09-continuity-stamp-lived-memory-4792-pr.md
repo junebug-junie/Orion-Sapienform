@@ -65,7 +65,7 @@ Corr d782428e-7b5b-5b9c-9d65-1300206bd3ea (`consult_orion_turn:t3`): `recall_tel
 
 ## Architecture touched
 
-orion-recall only (worker, fusion, stamp helpers). The stamp is a dict that cortex-exec and the governor pass through unchanged; both gain no code change. The governor gains one test.
+orion-recall (worker, fusion, stamp helpers) and the harness-governor (warns on a `not_measured` stamp). cortex-exec passes the stamp through unchanged.
 
 ## Files changed
 
@@ -80,7 +80,7 @@ orion-recall only (worker, fusion, stamp helpers). The stamp is a dict that cort
 
 ## Schema / bus / API changes
 
-- Added: stamp fields `block_holds`, `lived_lines` (continuity); `orion_lines_clamped_injected`, `orion_lines_clamped_recency`, `bound_fired_injected`, `bound_fired_recency`, `orion_chars_rendered_if_bound_off`, `bound_added_orion_chars` (belief). Item tags `belief_path:injected` / `belief_path:recency`.
+- Added: stamp fields `block_holds`, `lived_lines_in_reply` (continuity); `orion_lines_clamped_injected`, `orion_lines_clamped_recency`, `orion_lines_clamped_unknown_path`, `bound_fired_injected`, `bound_fired_recency`, `bound_fired_unknown_path`, `orion_chars_rendered_if_bound_off`, `bound_added_orion_chars` (belief). Item tags `belief_path:injected` / `belief_path:recency`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: the continuity stamp now rides on every continuity reply, including no-thread ones. `selected_ids_source` can read `fusion_empty`.
@@ -143,15 +143,29 @@ Not run: no Docker build from this worktree. Recall code only; no dependency, co
   - Fix: test added.
   - Evidence: `test_governor_started_at_ignores_docker_zero_time`.
 
+## Orion review round 1 (fixed)
+
+- q1, the 8 unstamped "[Recent thread" turns with pcr_ran true: all 8 ran 2026-12-08 20:39Z to 21:56Z, before the recall deploy of PR #4741 at 22:01Z (recall then sent the stamp only on diagnostic replies). After 22:01Z: 57 "[Recent thread" turns in harness_turn_trace, 0 without a stamp. Not a cortex-exec loss. The measure script still fails any window that includes them ("10 turns with a continuity block carried no stamp" for 20:00Z to 22:00Z).
+- q2: `block_holds` `not_measured` (defensive) when the block has text and fusion left no stamp; the governor still warns (`reason=not_measured`); the measure script counts it as unstamped and in `turns_flagged_stamp_missing`.
+- q3: acceptance fails a stamped turn whose digest starts "[Recent thread" while `block_holds` has no `chat_thread` (`stamped_turns_text_label_disagree`).
+- q4: `chat_thread` counts `unknown_chars`.
+- q5: `lived_lines` renamed `lived_lines_in_reply`: the lived lines recall put in the block it returned.
+- q6: `_tag_recency` never overwrites `belief_path:injected`; untagged lines are `unknown_path`; a row on both paths is charged to injected. New `orion_lines_clamped_unknown_path`, `bound_fired_unknown_path`, `belief_turns_bound_fired_unknown_path`.
+- q7: `belief_turns_multi_recall` (was `belief_turns_multi_row_stamp`), labelled as multi-recall turns only.
+- q8: deploy waits on Juniper's merge; the deployer posts the measure run.
+
+Second code review (on the round-1 commit) found: the governor-agreement counters missed `not_measured` turns (fixed: stamped turns carry the governor flag); the "[Recent thread" check matched anywhere in the digest (fixed: start of digest only, test with a lived line quoting it); the no-stamp alarm ignored `not_measured` (fixed); the unknown-path fields were not merged or reported (fixed).
+
 ## Restart required
 
-Deploy is not done by this PR. After merge, from the clean primary main checkout:
+Deploy waits on Juniper's merge. After merge, from the clean primary main checkout:
 
 ```bash
 scripts/safe_docker_build.sh orion-recall up -d --build
+scripts/safe_docker_build.sh orion-harness-governor up -d --build
 ```
 
-No harness-governor or cortex-exec rebuild is needed (no code change there). Live proof after deploy: `python3 scripts/measure_continuity_self_echo.py --since <deploy time> --workflow '%'` should show `turns_flagged_stamp_missing` 0 and `stamped_turns_lived_only` > 0 once a consult or round-up turn runs, and the governor log should have no new `continuity_authorship_missing` lines for lived-only turns.
+The harness-governor rebuild is needed for the `not_measured` warning (`bus_listener.py`). No cortex-exec rebuild. Live proof after deploy: `python3 scripts/measure_continuity_self_echo.py --since <deploy time> --workflow '%'` should show `turns_flagged_stamp_missing` 0 and `stamped_turns_lived_only` > 0 once a consult or round-up turn runs. Orion's own check: turns whose digest opens "[Lived memories" carry `run_artifact.recall_debug.continuity_authorship.block_holds`.
 
 ## Risks / concerns
 

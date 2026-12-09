@@ -263,7 +263,7 @@ def _allowance_from_counts(stamps: list[dict]) -> dict[str, int]:
 
 
 # Flags that are true for a turn when any of its belief recalls set them.
-BELIEF_OR_FLAGS = ("bound_fired", "bound_fired_injected", "bound_fired_recency", "over_allowance",
+BELIEF_OR_FLAGS = ("bound_fired", "bound_fired_injected", "bound_fired_recency", "bound_fired_unknown_path", "over_allowance",
                    "rendered_over_allowance", "bound_added_orion_chars")
 # Settings, not counts: the latest row's value, never summed.
 BELIEF_SETTING_FIELDS = ("schema", "floor_chars", "max_share", "allowance_from", "bound_enabled")
@@ -275,7 +275,7 @@ BELIEF_SUM_FIELDS = ("user_chars", "quoted_chars", "orion_reply_chars", "orion_u
                      "rendered_allowance_chars", "orion_openings_chars", "orion_chars_rendered_if_bound_off",
                      "rendered_chat_lines", "chat_lines_selected", "chat_lines_not_rendered", "empty_chat_lines",
                      "labels_reattached", "orion_lines_clamped", "orion_lines_clamped_injected",
-                     "orion_lines_clamped_recency")
+                     "orion_lines_clamped_recency", "orion_lines_clamped_unknown_path")
 
 
 def _belief_stamp_census(belief_stamps: dict[str, dict] | None, traces: list[dict]) -> dict[str, Any]:
@@ -501,7 +501,9 @@ def main() -> int:
         if isinstance(bs, dict):
             belief["belief_stamp"] = bs
         if isinstance(stamp, dict):
-            per_turn.append({"corr": t["c"], "at": t["t"], "w": t.get("w"), "from": "stamp", **stamp, **belief})
+            # "missing": the governor also flags a stamped turn whose block was not measured.
+            per_turn.append({"corr": t["c"], "at": t["t"], "w": t.get("w"), "from": "stamp", **stamp, **belief,
+                             "missing": bool(t.get("missing"))})
         else:
             per_turn.append({"corr": t["c"], "at": t["t"], "w": t.get("w"), "from": "rebuilt", **_rebuild(t.get("cd") or "", rows),
                              **belief, "missing": bool(t.get("missing")), "nopcr": bool(t.get("nopcr"))})
@@ -590,6 +592,10 @@ def main() -> int:
         "belief_turns_bound_fired_recency": sum(
             1 for p in per_turn if (p.get("belief_stamp") or {}).get("bound_fired_recency")
         ),
+        # A cut line with no path tag: a route nobody tagged (never counted as recency). Should be 0.
+        "belief_turns_bound_fired_unknown_path": sum(
+            1 for p in per_turn if (p.get("belief_stamp") or {}).get("bound_fired_unknown_path")
+        ),
         # Turns where the capped digest rendered more Orion chars than the uncapped one would have
         # at the same budget (shorter replies let another Orion line fit). Should be 0.
         "belief_turns_bound_added_orion_chars": sum(
@@ -661,7 +667,7 @@ def main() -> int:
         1 for p, t in zip(per_turn, traces)
         if p["from"] == "stamp" and "block_holds" in p
         and "not_measured" not in (p.get("block_holds") or [])
-        and "[Recent thread" in (t.get("cd") or "")
+        and (t.get("cd") or "").startswith("[Recent thread")  # the header leads; a lived line may quote it
         and "chat_thread" not in (p.get("block_holds") or [])
     )
     summary["stamped_turns_text_label_disagree"] = text_label_disagree
@@ -742,7 +748,8 @@ def main() -> int:
     if summary["acceptance"]["verdict"] == "nothing_to_judge":
         print("NOTE: no turn had a continuity block in this window: nothing to judge (not a pass, not a failure)",
               file=sys.stderr)
-    block_stamped = sum(1 for p, t in zip(per_turn, traces) if p["from"] == "stamp" and (t.get("cd") or "").strip())
+    block_stamped = sum(1 for p, t in zip(per_turn, traces) if p["from"] == "stamp" and (t.get("cd") or "").strip()
+                        and "not_measured" not in (p.get("block_holds") or []))
     if owed > 0 and not block_stamped:
         summary["alarm"] = (
             f"{owed} turns had a continuity block and none carried the stamp: the stamp is not reaching "

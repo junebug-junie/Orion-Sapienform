@@ -61,7 +61,7 @@ def test_no_alarm_on_a_stamped_lived_memory_block():
     # Issue #4792: consult turns carry lived memories, not chat; recall now stamps them
     # (block_holds ["lived_memories"], chat chars 0), so the governor stays quiet.
     stamp = {"schema": "continuity_authorship.v1", "orion_share": None, "user_chars": 0,
-             "block_holds": ["lived_memories"], "lived_lines": 4, "bound_enabled": True}
+             "block_holds": ["lived_memories"], "lived_lines_in_reply": 4, "bound_enabled": True}
     capsule = make_grounding_capsule(
         continuity_digest="[Lived memories that fit this turn -- kind, record id, date]\n- (episode_memory) x",
         provenance={"identity_source": "configured_yaml", "pcr_ran": True, "continuity_authorship": stamp},

@@ -351,6 +351,8 @@ HOLDS_OTHER_LINES = "other_lines"
 # measured who wrote it. Never reported as "held nothing" (Orion r1 q2 on PR #4810); the
 # harness-governor still warns continuity_authorship_missing and the measure script counts the
 # turn as unstamped.
+# Defensive: fusion stamps whenever it rendered items, so this fires only if something drops
+# the stamp between fusion and the worker. Not expected live.
 HOLDS_NOT_MEASURED = "not_measured"
 
 

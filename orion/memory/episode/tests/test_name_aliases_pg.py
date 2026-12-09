@@ -150,7 +150,7 @@ def test_the_operator_pass_still_mints_and_orion_readonly_reads_it_after_the_gra
         conn.execute("RESET ROLE")
 
 
-def test_without_the_grant_the_governor_keeps_the_operator_pairs(conn):
+def test_without_the_grant_the_governor_keeps_the_operator_pairs(conn, caplog):
     # Deploy-order guard (review of the issue #4705 patch): a governor deployed before the grant must not
     # lose the operator pairs it reads today. _load_sync falls back to OPERATOR_ALIAS_PAIRS_SQL.
     import psycopg
@@ -174,6 +174,8 @@ def test_without_the_grant_the_governor_keeps_the_operator_pairs(conn):
         info = conn.info
         dsn = f"postgresql://{role}:pw@{info.host}:{info.port}/{db}"
         assert _load_sync(dsn) == [NameAlias("Biscuit", "Pip")]
+        # Orion r1 q7 on PR #4784: the slip is logged, not silent.
+        assert "name_aliases_chat_path_unreadable" in caplog.text
     finally:
         conn.execute(f"REVOKE ALL ON episode_memory, person, chat_history_log FROM {role}")
         conn.execute(f'REVOKE CONNECT ON DATABASE "{db}" FROM {role}')

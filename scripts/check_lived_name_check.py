@@ -35,7 +35,7 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
 from orion.memory.episode.name_aliases import (  # noqa: E402
-    ALIAS_PAIRS_SQL, MINTED_BY_PREFIX, OPERATOR_ALIAS_PAIRS_SQL, aliases_from_rows, minted_pairs,
+    ALIAS_PAIRS_SQL, JUNIPER_CHAT_SOURCES, MINTED_BY_PREFIX, OPERATOR_ALIAS_PAIRS_SQL, aliases_from_rows, minted_pairs,
 )
 import orion_sql_read  # noqa: E402
 
@@ -50,6 +50,13 @@ def queries(days: int) -> dict[str, str]:
         "pair_rows": f"SELECT coalesce(json_agg(p), '[]') FROM ({pairs}) p",
         "operator_pair_rows": ("SELECT coalesce(json_agg(p), '[]') FROM "
                                f"({OPERATOR_ALIAS_PAIRS_SQL.replace('%%', '%')}) p"),
+        # Turns she typed (a prompt, not her side exchange with Claude), by source, over a fixed 45 days: the
+        # mint path reads only JUNIPER_CHAT_SOURCES, so a typed prompt anywhere else is a rename it cannot see
+        # (PR #4784, Orion r1 q2).
+        "typed_sources": ("SELECT coalesce(json_object_agg(s, n), '{}') FROM (SELECT coalesce(source, '') AS s, "
+                          "count(*) AS n FROM chat_history_log WHERE coalesce(prompt, '') <> '' "
+                          "AND coalesce(client_meta->>'room_claude', '') = '' "
+                          f"AND created_at > now() - interval '{TYPED_SOURCE_DAYS} days' GROUP BY 1) t"),
         "rename_rows": ("SELECT count(*) FROM episode_memory WHERE status = 'active' "
                         f"AND prompt_version LIKE '{MINTED_BY_PREFIX}%'"),
         "turns": ("SELECT coalesce(json_agg(t), '[]') FROM (SELECT run_artifact->'lived_name_check'->>'status' AS status, "
@@ -74,6 +81,16 @@ def read(query: str) -> str:
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or f"exit {proc.returncode}")
     return proc.stdout.strip()
+
+
+TYPED_SOURCE_DAYS = 45
+
+
+def source_floor(typed: dict[str, int]) -> list[str]:
+    """Typed prompts in a source the mint path ignores. Empty: every typed turn is one it can read."""
+    blind = {s or "NULL": n for s, n in typed.items() if s not in JUNIPER_CHAT_SOURCES and n}
+    return [f"{n} typed prompts in source {s} the rename mint path never reads (JUNIPER_CHAT_SOURCES)"
+            for s, n in sorted(blind.items())]
 
 
 def by_source(rows: list[dict]) -> dict[str, list[dict]]:
@@ -127,11 +144,12 @@ def main(argv: list[str]) -> int:
     turns, folds = json.loads(read(q["turns"]) or "[]"), json.loads(read(q["folds"]) or "[]")
     latest = read(q["latest"])
     minted = by_source(pair_rows)
+    typed = json.loads(read(q["typed_sources"]) or "{}")
     print(json.dumps({"days": args.days, "pairs": pairs, "rename_rows": rename_rows, "latest": latest,
-                      "minted": minted, "turns": turns, "folds": folds}, indent=2))
+                      "minted": minted, "typed_sources_45d": typed, "turns": turns, "folds": folds}, indent=2))
     if not turns:
         print("no traced turn yet: the governor change is not deployed, or no turn ran in the window")
-    bad = floor(pairs, rename_rows, turns, latest)
+    bad = floor(pairs, rename_rows, turns, latest) + source_floor(typed)
     if chat_unreadable:
         bad.append("orion_readonly cannot read episode_memory_evidence: chat-minted renames are dark "
                    "(apply scripts/sql/2026-12-09_grant_orion_readonly_episode_memory_evidence.sql)")

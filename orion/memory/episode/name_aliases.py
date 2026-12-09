@@ -224,12 +224,19 @@ def juniper_turn_naming(alias: NameAlias, turns: Sequence[Mapping[str, str]]) ->
 
     Names match the way the rest of this module matches them: the former name case-sensitively and as whole
     words (_former_re: a proper name, so "pip" the word is not "Pip"), the current name by _current_re. One
-    sentence, so "Pip chewed a shoe. I bought Biscuit treats." does not back "Biscuit (formerly Pip)"."""
+    sentence, so "Pip chewed a shoe. I bought Biscuit treats." does not back "Biscuit (formerly Pip)".
+
+    Direction (PR #4784, Orion r1 q5): in that sentence she says the former name first ("Arturo Sol = el
+    Coco", "we renamed Arturo to el Coco"). The pair's direction comes from which row was retired; her word
+    order is a second, independent reading of it, so a successor with the names swapped ("Arturo (formerly
+    el Coco)") is refused. Word order, not a phrase list. A rename she says current-name-first ("Biscuit,
+    who used to be Pip") is refused too: the check fails closed."""
     former_re = _former_re([_plain_quotes(alias.former)])
     current_re = _current_re(_plain_quotes(alias.current))
     for t in turns:
         for sentence in _sentences(_plain_quotes(t["text"])):
-            if former_re.search(sentence) and current_re.search(sentence):
+            first_former = former_re.search(sentence)
+            if first_former and any(c.start() > first_former.start() for c in current_re.finditer(sentence)):
                 return t["turn_id"]
     return None
 
@@ -638,6 +645,14 @@ def load_aliases(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -
             _failed[dsn] = (time.monotonic(), type(exc).__name__)
         raise AliasesUnavailable(type(exc).__name__) from exc
     with _cache_lock:
+        before = _cache.get(dsn)
         _cache[dsn] = (time.monotonic(), aliases)
         _failed.pop(dsn, None)
+    # A pair appearing or going away is rare and worth one line (PR #4784, Orion r1 q3): 0 -> 1 is visible
+    # in the governor log, not only to someone who runs scripts/check_lived_name_check.py.
+    if before is None or set(before[1]) != set(aliases):
+        old = set(before[1]) if before else set()
+        logger.warning("name_alias_pairs_loaded count=%d added=%s removed=%s", len(aliases),
+                       sorted(f"{a.former}->{a.current}" for a in set(aliases) - old),
+                       sorted(f"{a.former}->{a.current}" for a in old - set(aliases)))
     return list(aliases)

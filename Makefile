@@ -291,6 +291,11 @@ attention-loop-decay-digest:
 # exceeds its own min-silence threshold by more than --max-overshoot-hours
 # (default 3h), which only happens if the digest cron entry died, was dropped
 # after a host migration, or the job is crashing. Requires POSTGRES_URI.
+# Lived-name check readout and floor (PR #4671, #4784): pairs by who minted them, traced turns, typed-prompt
+# sources. Read only, as orion_readonly. Exit 1 on a floor failure. Cron-ready like the line below.
+check-lived-name-check:
+	@python3 scripts/check_lived_name_check.py $(if $(DAYS),--days $(DAYS),)
+
 check-attention-loop-decay-liveness:
 	@python scripts/check_attention_loop_decay_liveness.py $(if $(MAX_OVERSHOOT_HOURS),--max-overshoot-hours $(MAX_OVERSHOOT_HOURS),)
 

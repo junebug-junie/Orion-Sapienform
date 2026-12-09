@@ -269,6 +269,20 @@ def test_the_live_rename_turn_would_have_minted_both_arturo_pairs():
     assert aliases_from_rows(rows) == ARTURO
 
 
+def test_a_swapped_successor_is_refused_by_her_word_order():
+    # Orion r1 q5 on PR #4784: "Arturo (formerly el Coco)" diffs cleanly if the wrong row was retired, and her
+    # sentence names both words. She says the former name first, so the swapped pair is refused.
+    from orion.memory.episode.name_aliases import minted_pairs
+    turns = [{"turn_id": "befe3cca", "text": "Also, Arturo Sol = el Coco. We renamed Arturo to el Coco."}]
+    swapped = {"minted_by": "juniper_chat", "juniper_turns": turns,
+               "old_statement": "Juniper said el Coco naps.", "new_statement": "Juniper said Arturo (formerly el Coco) naps."}
+    assert aliases_from_rows([swapped]) == []
+    assert minted_pairs([swapped])[0]["refused"] == "no_juniper_turn_names_both"
+    # Current name first in her sentence: fails closed, no rule.
+    row = {**_PIP_CHAT, "juniper_turns": [{"turn_id": "t-1", "text": "Biscuit used to be called Pip."}]}
+    assert aliases_from_rows([row]) == []
+
+
 def test_a_curly_apostrophe_in_her_message_still_matches():
     row = {"successor_id": "s-2", "minted_by": "juniper_chat",
            "old_statement": "Juniper said O'Neil barks.", "new_statement": "Juniper said Rex (formerly O'Neil) barks.",
@@ -310,3 +324,17 @@ def test_long_reply_stays_linear():
     started = time.monotonic()
     rewrite_living_former_names(text, ARTURO)
     assert time.monotonic() - started < 2.0
+
+
+def test_a_change_in_the_loaded_pairs_is_logged_once(monkeypatch, caplog):
+    # Orion r1 q3 on PR #4784: 0 -> 1 pair shows in the governor log, and a steady set logs nothing more.
+    from orion.memory.episode import name_aliases as na
+    loads = [[], [NameAlias("Biscuit", "Pip")], [NameAlias("Biscuit", "Pip")]]
+    monkeypatch.setattr(na, "_load_sync", lambda dsn: loads.pop(0))
+    monkeypatch.setattr(na, "_cache", {})
+    caplog.set_level("WARNING")
+    for _ in range(3):
+        na.load_aliases("dsn://x", ttl_sec=0)
+    lines = [r.getMessage() for r in caplog.records if "name_alias_pairs_loaded" in r.getMessage()]
+    assert lines == ["name_alias_pairs_loaded count=0 added=[] removed=[]",
+                     "name_alias_pairs_loaded count=1 added=['Pip->Biscuit'] removed=[]"]

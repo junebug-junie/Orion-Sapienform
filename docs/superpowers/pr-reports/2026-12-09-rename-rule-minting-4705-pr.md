@@ -150,6 +150,16 @@ No Docker build run. Shared library change; both consumers' unit suites ran.
 - Minor: curly apostrophes normalized; test fake matches by identity; operator row with a cite stays operator (pg test).
 - Not fixed, with reason: a distiller-invented "(formerly X)" from a sentence of hers naming both is still accepted (see "What this does not do"). Excluding "Orion — " prompts: that prefix is an eval noise filter, not a writer marker; 2 live rows.
 
+## Orion round 1 (answered)
+
+- q1 writer not decided: what makes a rename true is decided here (her one sentence, former name first). Issue #4785 now says the writer must ship with the schedule for the check.
+- q2 sources: live, every typed prompt in 45 days is `hub_orion` (329); all 631 NULL rows have an empty prompt (619 unsolicited outreach, 12 room_claude). New floor in the check script fails on any typed prompt in another source.
+- q3 who notices: governor logs `name_alias_pairs_loaded` when the set changes; `make check-lived-name-check` target, cron line offered to Juniper (not installed).
+- q4 grant: a standing read lane for Orion; recorded in its `scripts/sql` file, as every other grant; no central grant census exists.
+- q5 direction: her sentence must say the former name before the current name; a swapped successor is refused.
+- q6 CI: the pg test runs in `orion-memory-episode-tests` (945 passed, no skips; the job fails on "SKIPPED").
+- q7 live: 4 operator rows, 2 pairs, 0 chat; the 6 `juniper_revision` old rows have `invalid_reason` NULL; fallback log asserted in the pg test.
+
 ## Restart required
 
 Deploy order matters. Apply the grant first, then deploy. Ask Juniper before any deploy.

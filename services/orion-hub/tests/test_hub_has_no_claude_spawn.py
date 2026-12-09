@@ -55,6 +55,29 @@ def test_hub_import_closure_reaches_no_claude_spawn(monkeypatch) -> None:
     assert SpawnFinder(REPO_ROOT).service("services/orion-hub") == []
 
 
+# Modules that start claude. The walker above reads literal "import orion..." lines only, and its spawn detector is
+# textual (a subprocess call whose argv names claude in the same file). A dynamic import, or a helper that reads the
+# binary from config, is invisible to it. This runtime check (Orion's review, PR #4774) imports the Hub app for real.
+SPAWN_MODULES = ("orion.harness.fcc_motor", "orion.harness.fcc_warm_pool", "orion.harness.runner")
+
+
+def test_importing_the_hub_app_loads_no_claude_starting_module() -> None:
+    """A fresh interpreter imports the Hub's ASGI app and the turn orchestrator, then lists what got loaded.
+
+    On origin/main before this change it loaded orion.harness.fcc_motor and orion.harness.runner.
+    """
+    import subprocess
+    import sys
+
+    code = ("import sys, scripts.main, orion.hub.turn_orchestrator; "
+            f"print(sorted(m for m in sys.modules if m in {SPAWN_MODULES!r}))")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(HUB_ROOT), str(REPO_ROOT)])}
+    proc = subprocess.run([sys.executable, "-c", code], cwd=HUB_ROOT, env=env, capture_output=True, text=True,
+                          timeout=180, check=False)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert proc.stdout.strip().splitlines()[-1] == "[]"
+
+
 def test_agent_claude_modules_and_keys_are_gone() -> None:
     for rel in ("scripts/fcc_claude_bridge.py", "scripts/agent_claude_input.py", "scripts/fcc_env_catalog.py",
                 "scripts/fcc_mcp_config.py"):

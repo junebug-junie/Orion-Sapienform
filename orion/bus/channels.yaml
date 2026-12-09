@@ -3259,6 +3259,19 @@ channels:
     stability: "experimental"
     since: "2026-07-16"
 
+  - name: "orion:causal_geometry:structure"
+    kind: "event"
+    schema_id: "WholeBodyStructureV1"
+    message_kind: "causal.geometry.structure.v1"
+    # Causal geometry Layer 2 (Patch 4, issue #3291): one row per hour with only the features the
+    # Patch 2 gate kept (body coupling; body-mind coupling, display only). orion-field-digester
+    # publishes (orion/substrate/whole_body_structure_producer.py); orion-sql-writer stores it in
+    # whole_body_structure_hourly; orion-hub reads that table for /api/causal-geometry/structure.
+    producer_services: ["orion-field-digester"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-09"
+
   - name: "orion:bus:traffic:rollup"
     kind: "event"
     schema_id: "BusTrafficRollupV1"

@@ -188,3 +188,22 @@ async def test_api_causal_geometry_snapshot_route_registered_and_degrades_gracef
     payload = await api_routes.api_causal_geometry_snapshot()
     assert "source" in payload
     assert "data" in payload
+
+
+
+def test_causal_geometry_page_renders_the_hourly_structure_panel() -> None:
+    html = (HUB_ROOT / "templates" / "causal_geometry.html").read_text()
+    js = (HUB_ROOT / "static" / "js" / "causal-geometry.js").read_text()
+    assert 'id="causalGeometryStructure"' in html
+    assert "/api/causal-geometry/structure?limit=48" in js
+    assert "function renderStructure" in js
+    assert "structure: renderStructure" in js
+    assert "provisional" in js  # body-mind coupling is labelled display-only
+    # Orion's review of PR #4846: 20 draws shown as draws beaten, not as a probability.
+    assert "body draws beaten" in js and "body P(real)" not in js
+    assert "function drawsBeaten" in js
+    # Orion's round 2: the intro text matches the column, and says the two z values differ in strictness.
+    assert "P(real) = share" not in html and "draws beaten" in html
+    assert "not comparable" in html
+    # Orion's round 3: hours scored on a different channel set are marked.
+    assert "function channelSetChanges" in js and "channel set changed" in js

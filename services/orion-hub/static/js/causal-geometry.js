@@ -2,6 +2,7 @@
   const sections = {
     snapshot: document.getElementById('causalGeometrySnapshot'),
     history: document.getElementById('causalGeometryHistory'),
+    structure: document.getElementById('causalGeometryStructure'),
   };
   const proposalsContainer = document.getElementById('causalGeometryProposals');
   const sourceMeta = document.getElementById('causalGeometrySourceMeta');
@@ -278,6 +279,78 @@
     target.appendChild(table);
   }
 
+  function fmtNum(value, digits) {
+    return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : null;
+  }
+
+  // P(real) over 20 draws can only be 0.05..1.00, so show it as draws beaten ("17/20"), with the
+  // minimum gap between the shifted copies it was scored against (Orion's review of PR #4846).
+  function drawsBeaten(feature) {
+    const n = feature.n_null;
+    if (typeof feature.p_real !== 'number' || typeof n !== 'number') return null;
+    const gap = typeof feature.null_min_gap_buckets === 'number' ? `, gap ${feature.null_min_gap_buckets}` : '';
+    return `${Math.round(feature.p_real * n)}/${n}${gap}`;
+  }
+
+  // Rows come newest first, so data[i + 1] is the hour before. A changed channel set means the
+  // two hours are different measurements; say so instead of letting the column read as a trend.
+  function channelSetChanges(row, previous) {
+    if (!previous) return [];
+    const out = [];
+    for (const [key, label] of [['body_coupling', 'body'], ['body_mind_coupling', 'body-mind']]) {
+      const now = row?.[key]?.channel_set_hash;
+      const before = previous?.[key]?.channel_set_hash;
+      if (now && before && now !== before) out.push(`${label} channel set changed`);
+    }
+    return out;
+  }
+
+  function featureCells(feature) {
+    if (!feature || typeof feature !== 'object') return [null, null, null];
+    return [fmtNum(feature.z, 2), drawsBeaten(feature), feature.channels ?? null];
+  }
+
+  // Layer 2 rows (Patch 4): one per hour, newest first. A missing feature shows as a dash, and
+  // the row's notes say why (too little data, a group with no channels).
+  function renderStructure(target, payload) {
+    if (!target) return;
+    target.textContent = '';
+    const source = payload?.source || {};
+    const data = payload?.data;
+    if (!Array.isArray(data) || source.degraded) {
+      renderDegradedNotice(
+        target,
+        source,
+        source.error ? `No structure rows available: ${source.error}` : 'No structure rows available.',
+      );
+      return;
+    }
+    if (data.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'text-xs text-gray-400';
+      empty.textContent = 'No hourly structure rows yet. The field digester writes one a few minutes after each hour.';
+      target.appendChild(empty);
+      return;
+    }
+    const { table, tbody } = buildTable([
+      'window_end', 'body z', 'body draws beaten', 'body ch',
+      'body-mind z (provisional)', 'body-mind draws beaten', 'whole-body ch', 'notes',
+    ]);
+    for (let i = 0; i < data.length; i += 1) {
+      const row = data[i];
+      const [bz, bp, bch] = featureCells(row?.body_coupling);
+      const [mz, mp, mch] = featureCells(row?.body_mind_coupling);
+      const changed = channelSetChanges(row, data[i + 1]);
+      const notes = [...changed, ...(Array.isArray(row?.notes) ? row.notes : [])].join('; ') || null;
+      appendRow(
+        tbody,
+        [row?.window_end, bz, bp, bch, mz, mp, mch, notes],
+        row?.insufficient_data ? 'border-b border-gray-800 text-gray-500' : 'border-b border-gray-800 text-gray-300',
+      );
+    }
+    target.appendChild(table);
+  }
+
   function setActionError(error) {
     if (!actionError) return;
     if (!error) {
@@ -417,11 +490,13 @@
     const endpoints = [
       ['snapshot', '/api/causal-geometry/snapshot'],
       ['history', '/api/causal-geometry/history?limit=20'],
+      ['structure', '/api/causal-geometry/structure?limit=48'],
     ];
 
     const sectionRenderers = {
       snapshot: renderSnapshot,
       history: renderHistory,
+      structure: renderStructure,
     };
 
     const meta = [];

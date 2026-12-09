@@ -15,7 +15,11 @@
 #   services.<dir>        keyed by the services/ directory name.
 #     writer: true        the service writes rows. role must be orion_<short> (orion- stripped, - -> _) unless
 #                         role_exception {status: decided, why, ref, decided_by, decided_on} says otherwise.
-#     writer: false       read only: drops its superuser DSN for target_role (orion_readonly), gets no writer role.
+#     writer: false       read only: gets no writer role. target_role (orion_readonly) is a placeholder default,
+#                         NOT a decision: moving these services onto Orion's own orion_readonly would widen that
+#                         role and its blind-arm boundary; per-service read roles are recommended (issue #4794).
+#     current_role        the DSN user today, when it is not the superuser (rule 8 checks it).
+#     reads               optional, cheap hints only. Reads are NOT inventoried: this registry lists writers only.
 #     dsn_env_keys        the env keys that hold its Postgres DSN (in its .env_example or compose file).
 #     superuser_dsn       its .env_example holds postgresql://postgres: (counted by host_reach superuser_dsn_ceiling).
 #     dsn_from_root_env   its compose file takes POSTGRES_URI from the root .env (superuser today, NOT counted by
@@ -43,7 +47,10 @@ meta:
   live_census:
     taken_on: '2026-12-09'
     database: conjourney
-    live_tables: 406
+    # relkind r/p (tables and partitioned tables) in every non-system schema: 404 public + 4 gpu_pool.
+    # Re-read before patch 2; the gate's --report output is the source of truth for registry counts.
+    schemas: [public, gpu_pool]
+    live_tables: 408
 services:
   orion-actions:
     writer: false
@@ -76,6 +83,16 @@ services:
   orion-cortex-exec:
     writer: true
     role: orion_cortex_exec
+    # Per DSN key, read or write (checked in code 2026-12-09):
+    #   POSTGRES_URI: read (admission_cue.py, walkway and gpu_pool_events readers; self_study_analysis.py fallback).
+    #   ENDOGENOUS_RUNTIME_SQL_DATABASE_URL / SUBSTRATE_FELT_STATE_DATABASE_URL: WRITE attention_salience_trace
+    #     (chat_attention_salience_trace.py INSERT); every other use reads (endogenous_runtime_sql_reader.py,
+    #     felt_state_reader.py, metacog_trend_reader.py, recent_attention_reader.py, self_study_analysis.py,
+    #     verb_adapters.py discussion_window via orion/discussion_window/sql_fetch.py).
+    #   ORION_ACTION_OUTCOME_DB_URL: read action_outcomes (orion/autonomy/action_outcomes.py load_action_outcomes;
+    #     append_action_outcome writes a local JSON file, not Postgres).
+    #   ORION_AUTONOMY_STATE_DB_URL: unused. orion/autonomy/state_store.py (autonomy_state_v2) has no caller in any
+    #     service; the reducer that used it was retired 2026-07-16. Still set in .env_example.
     dsn_env_keys: [POSTGRES_URI, ENDOGENOUS_RUNTIME_SQL_DATABASE_URL, SUBSTRATE_FELT_STATE_DATABASE_URL, ORION_AUTONOMY_STATE_DB_URL,
       ORION_ACTION_OUTCOME_DB_URL]
     superuser_dsn: true
@@ -446,6 +463,16 @@ services:
     - name: public.hardware_watch_incident
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hardware-watch/app/store.py
+  orion-harness-governor:
+    writer: false
+    access: read_only
+    target_role: orion_readonly
+    current_role: orion_readonly
+    read_ref: orion/memory/mesh_edge.py
+    reads: [public.self_concept_history, public.episode_memory, public.memory_crystallizations, public.person_fact,
+      public.person]
+    dsn_env_keys: [ORION_MESH_EDGE_PG_DSN]
+    superuser_dsn: false
   orion-hub:
     writer: true
     role: orion_hub
@@ -705,84 +732,89 @@ services:
     - name: public.substrate_hub_presence
       privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/hub_presence.py
+    # substrate_mutation_*: orion-hub's SUBSTRATE_MUTATION_STORE (services/orion-hub/scripts/api_routes.py:452,
+    # SubstrateMutationStore with the control-plane postgres_url) runs the CREATE TABLE IF NOT EXISTS list at boot
+    # and _persist() writes every table through _upsert_sql(): INSERT ... ON CONFLICT DO UPDATE, so INSERT and
+    # UPDATE. The active-surface table is DELETE-all then INSERT. No other service builds the store (checked
+    # 2026-12-09: only hub scripts import it). Live 2026-12-09: substrate_mutation_pressure upd=3774; the rest 0.
     - name: public.substrate_mutation_active_surface
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_adoption
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_apply_block
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_cognitive_draft
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_cognitive_proposal_draft
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_cognitive_review
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_cognitive_stance_note
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_decision
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_pressure
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_proposal
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_queue
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_recall_canary_judgment
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_recall_canary_review_artifact
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_recall_canary_run
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_recall_production_candidate_review
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_recall_shadow_eval_run
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_recall_strategy_profile
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_rollback
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_signal
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_mutation_trial
-      privileges: [SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/substrate/mutation_queue.py
       boot_ddl: true
     - name: public.substrate_policy_active_scope

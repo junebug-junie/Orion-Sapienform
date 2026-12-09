@@ -302,6 +302,54 @@ def test_a_bad_privilege_fails(tmp_path: Path) -> None:
     assert any("unknown privilege" in f for f in res.failures), res.failures
 
 
+def test_a_select_only_writer_entry_fails_rule_9(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    reg = _base_registry()
+    reg["services"]["orion-fixture"]["tables"][0]["privileges"] = ["SELECT"]
+    res = _eval(root, reg)
+    assert any("public.fixture_events" in f and "rule 9" in f for f in res.failures), res.failures
+    reg = _base_registry()
+    reg["services"]["orion-fixture"]["tables"][0]["shared_writers"] = [
+        {"service": "orion-sql-writer", "privileges": ["SELECT", "TRUNCATE"],
+         "ref": "services/orion-fixture/app/store.py"}]
+    res = _eval(root, reg)
+    assert any("shared_writers[orion-sql-writer]" in f and "rule 9" in f for f in res.failures), res.failures
+    reg["services"]["orion-fixture"]["tables"][0]["shared_writers"][0]["privileges"] = ["DELETE"]
+    assert _eval(root, reg).failures == []
+
+
+def test_any_postgres_dsn_needs_a_registry_entry_and_a_current_role(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    gov = root / "services" / "orion-reader"
+    gov.mkdir(parents=True)
+    (gov / "docker-compose.yml").write_text(
+        "services:\n  app:\n    environment:\n"
+        "      # - OLD_DSN=postgresql://postgres:x@db/conjourney\n"
+        "      - MESH_PG_DSN=${MESH_PG_DSN:-postgresql://orion_readonly@db:5432/conjourney}\n")
+    res = _eval(root, _base_registry())
+    assert any("services/orion-reader" in f and "orion_readonly" in f and "rule 8" in f
+               for f in res.failures), res.failures
+    reg = _base_registry()
+    reg["services"]["orion-reader"] = {"writer": False, "access": "read_only", "dsn_env_keys": ["MESH_PG_DSN"],
+                                       "superuser_dsn": False}
+    res = _eval(root, reg)
+    assert any("services.orion-reader" in f and "current_role" in f for f in res.failures), res.failures
+    reg["services"]["orion-reader"]["current_role"] = "orion_readonly"
+    reg["services"]["orion-reader"]["reads"] = ["self_concept_history"]
+    res = _eval(root, reg)
+    assert any("services.orion-reader: reads" in f for f in res.failures), res.failures
+    reg["services"]["orion-reader"]["reads"] = ["public.self_concept_history"]
+    assert _eval(root, reg).failures == []
+
+
+def test_a_dsn_only_in_a_comment_does_not_count(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    other = root / "services" / "orion-quiet"
+    other.mkdir(parents=True)
+    (other / ".env_example").write_text("# OLD=postgresql://orion_readonly@db/conjourney\n")
+    assert _eval(root, _base_registry()).failures == []
+
+
 def _git(root: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
                    env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",

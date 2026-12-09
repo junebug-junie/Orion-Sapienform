@@ -2,18 +2,22 @@
 
 Spec: `docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md`.
 Registry: `config/integration/postgres_table_writers.yaml`. Gate: `scripts/check_postgres_table_writers.py`
-(`--report` prints the full inventory).
+(`--report` prints the full inventory). The counts below are a snapshot; the gate's `--report` output is the
+source of truth for registry counts.
 
 ## Counts
 
-- 422 tables in the inventory: every table a migration creates, every sql-writer model, and every table in
-  the live database (406 live tables on `orion-athena-sql-db`, database `conjourney`).
-- 371 tables have a named primary writer service. 46 of them also have other writers ("shared").
+- 424 tables in the inventory: every table a migration creates, every sql-writer model, and every table in
+  the live database. The live database `conjourney` on `orion-athena-sql-db` holds 408 tables on 2026-12-09
+  (relkind r and p, every non-system schema: 404 in `public`, 4 in `gpu_pool`).
+- 373 tables have a named primary writer service. 46 of them also have other writers ("shared").
 - 2 tables are written only by an operator script on the host (`operator_writes`).
 - 49 tables have no writer anywhere in the code (`unattributed`). Each entry says what was searched and
-  what the live database showed. 31 of them have had no writes since the server's stats began, and 16 do not
+  what the live database showed. 31 of them show no writes in the stats window (see "Stats window" below), and 16 do not
   exist in the live database at all (their migration was never applied).
-- 29 services are in the registry: 24 writers and 5 read-only services.
+- 30 services are in the registry: 24 writers and 6 read-only services. The sixth read-only service,
+  `orion-harness-governor`, already logs in as `orion_readonly` (`ORION_MESH_EDGE_PG_DSN`); it reads
+  `self_concept_history` and four memory tables through `orion/memory/mesh_edge.py`.
 - The 24 files under the superuser ceiling (`superuser_dsn_ceiling.count: 24` in `host_reach.yaml`) are
   the root `.env_example` (operator tooling) plus 23 services: 18 writers and 5 read-only.
   The read-only five are `orion-actions`, `orion-equilibrium-service`, `orion-pageindex`,
@@ -41,17 +45,26 @@ Registry: `config/integration/postgres_table_writers.yaml`. Gate: `scripts/check
    move: gpu-pool copies durable-runs' LangGraph tables from `public` into its `gpu_pool` schema at boot and
    deletes the originals (`adopt_public_checkpoints` in `services/orion-gpu-pool/app/store.py`). Each shared
    writer will need its own GRANT on the same table.
-4. **Dead tables.** 78 tables with a named writer had no writes since stats began, and most unattributed
+4. **Dead tables.** 78 tables with a named writer show no writes in the stats window, and most unattributed
    tables are empty. `field_channel_anomaly_score` (71,885 rows) lost its writer when the mood-arc encoder
    was retired (PR #4323). `spark_state_rollups`, `phi_rewards`, `notify_digest_runs` and the reverie tables
    are frozen history. These are candidates for a cleanup ticket, not for writer roles.
 5. **Every connection is `postgres` today.** `pg_stat_activity` and `pg_stat_statements` (installed) show
    all sessions as user `postgres`, so live data proves which tables get written, not who writes them. Writer
-   attribution comes from code; live data confirmed it for every table written since stats began, except
+   attribution comes from code; live data confirmed it for every table written in the stats window, except
    `field_channel_anomaly_score` (retired writer, listed as unattributed).
 6. **Half the migrations have no REQUIRED-BY header.** 132 of 265 `manual_migration_*.sql` files predate the
    header. Gate rule 1 covers every migration table anyway, headed or not, so all of them are in the
    registry (attributed from code, or listed as unattributed).
+
+## Stats window
+
+Live write counts come from `pg_stat_user_tables` (`n_tup_ins`, `n_tup_upd`, `n_tup_del`). They are not
+lifetime counts. `pg_stat_database.stats_reset` is NULL for `conjourney`, and the postmaster started
+2026-12-04 06:09Z. Postgres 15 keeps these counters across a clean restart but loses them on a crash, so the
+window start is unknown; it is at least 5 days. Example: `chat_history_log` holds 1,681 rows but shows only
+418 inserts. "No writes" in this file means "no writes in that window". Any drop decision must re-read the
+counters first.
 
 ## Pilot for patch 2
 
@@ -71,8 +84,26 @@ ceiling still drops 24 to 23), runs live, and nothing in Orion's cognition depen
 boot-DDL question (`app/storage/ddl.py`), so it tests that fix too, at low risk. Once the
 create-role / grant / swap / ceiling / pg_hba steps work there, recall is the second patch with its read list.
 
+## Open design points from Orion's review
+
+- **Live roles outside the registry.** `orion_analytics_reader` and `orion_analytics_transformer` exist live
+  (`services/orion-analytics/scripts/bootstrap_analytics_roles.sql`), with a `pg_default_acl` row in schema
+  `analytics`. They are already limited roles, so they are out of D1's writer scope. Live drift between roles
+  and the registry is tracked in issue #4793.
+- **Shared `orion_readonly`.** The registry's `target_role: orion_readonly` for read-only services is a
+  placeholder, not a decision. Moving the read-only services onto `orion_readonly` would widen Orion's own read
+  role and its blind-arm boundary in `orion_scope`. Recommendation: one read role per service, with SELECT
+  grants on the tables it reads, not `orion_readonly`. Tracked in issue #4794.
+- **Default privileges.** No `ALTER DEFAULT PRIVILEGES` for `orion_readonly`: it would expose blind tables
+  the moment they are created. Writer grants are generated from the registry instead, and gate rule 1 forces a
+  registry entry for every new migration table.
+- **Boot DDL.** Each service's boot `CREATE TABLE IF NOT EXISTS` must skip satisfied statements (check
+  `to_regclass` first) before that service's role swap. Tracked in issue #4795.
+
 ## Limits
 
+- Reads are not inventoried. The registry lists writers only; a read-only entry's optional `reads` list is a
+  hint, not a full read set.
 - Privileges in the registry are seed-time evidence from code, not GRANTs. Patch 2 re-reads the code for the
   one service it migrates.
 - Shared-module writes are credited to the service that imports the writing function. A service that

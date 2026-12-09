@@ -33,7 +33,13 @@ Rules (each one fails the gate):
      to operator_superuser_env), each service's superuser_dsn flag matches its .env_example, each
      dsn_env_keys entry is named in that service's .env_example or docker-compose file, and every service
      whose compose file fills POSTGRES_URI from the root .env (the superuser URL, which the host_reach
-     ceiling does not count) is registered with dsn_from_root_env: true.
+     ceiling does not count) is registered with dsn_from_root_env: true. Also: every service directory
+     whose .env_example or docker-compose*.yml holds a Postgres DSN for ANY user (postgresql://orion_readonly@
+     too; whole-line comments skipped) is registered, and a service whose DSNs name only non-superuser
+     users says which one in current_role. An optional reads list holds schema-qualified table names;
+     reads are not inventoried, so the gate checks only their shape;
+  9. write privileges: every primary table entry and every shared_writers entry lists at least one of
+     INSERT, UPDATE or DELETE. A table a service only reads is not a write; drop it, or name the real writer.
 
 Not checked: the live database (CI has none). The seed used live pg_stat_user_tables and pg_stat_statements;
 re-check live before patch 2 writes a GRANT. Privileges in the registry are seed-time evidence, not grants.
@@ -73,6 +79,8 @@ PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
 SERVICE_KEY_RE = re.compile(r"^orion-[a-z0-9][a-z0-9-]*$")
 TABLE_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$")
 SUPERUSER_DSN_RE = re.compile(r"postgres(ql)?(\+[A-Za-z0-9_]+)?://postgres:")
+ANY_DSN_RE = re.compile(r"postgres(?:ql)?(?:\+[A-Za-z0-9_]+)?://([A-Za-z0-9_]+)?[:@]")
+WRITE_PRIVILEGES = ("INSERT", "UPDATE", "DELETE")
 DECIDED_FIELDS = ("why", "ref", "decided_by", "decided_on")
 FIX = "Fix: edit " + REGISTRY + " (its header explains the shape)."
 
@@ -292,7 +300,7 @@ def _names(text: str, word: str) -> bool:
     return bool(re.search(r"(?<![A-Za-z0-9_])" + re.escape(word) + r"(?![A-Za-z0-9_])", text))
 
 
-def _check_privileges(where: str, entry: dict, failures: list[str]) -> None:
+def _check_privileges(where: str, entry: dict, failures: list[str], *, writer_entry: bool = True) -> None:
     privs = entry.get("privileges")
     if not isinstance(privs, list) or not privs:
         failures.append(f"{where}: privileges must be a non-empty list of {', '.join(PRIVILEGES)}")
@@ -300,6 +308,9 @@ def _check_privileges(where: str, entry: dict, failures: list[str]) -> None:
     bad = [p for p in privs if p not in PRIVILEGES]
     if bad:
         failures.append(f"{where}: unknown privilege(s) {bad}; allowed: {', '.join(PRIVILEGES)}")
+    if writer_entry and not any(p in WRITE_PRIVILEGES for p in privs):
+        failures.append(f"{where}: privileges {privs} hold no write ({', '.join(WRITE_PRIVILEGES)}) (rule 9). "
+                        "A writer entry says how it writes; a table this service only reads is not listed here.")
 
 
 _CODE_DIRS = ("services", "orion")
@@ -337,6 +348,26 @@ def takes_root_postgres_uri(root: Path, svc: str) -> bool:
     m = _ENV_POSTGRES_URI.search(env.read_text(encoding="utf-8", errors="replace")) if env.is_file() else None
     value = (m.group(1).strip() if m else "")
     return value in ("", "${POSTGRES_URI}")
+
+
+def service_dsn_users(root: Path, svc: str, tracked: Optional[set[str]] = None) -> set[str]:
+    """Users named by Postgres DSNs in a service's .env_example and docker-compose*.yml (whole-line comments
+    skipped). '' means a DSN with no user part. Empty set: the service holds no DSN literal."""
+    sdir = root / "services" / svc
+    users: set[str] = set()
+    for p in [sdir / ".env_example", *sorted(sdir.glob("docker-compose*.yml"))]:
+        if not p.is_file():
+            continue
+        if tracked is not None and p.relative_to(root).as_posix() not in tracked:
+            continue
+        for line in _code_lines(p.read_text(encoding="utf-8", errors="replace")).splitlines():
+            users.update((m.group(1) or "") for m in ANY_DSN_RE.finditer(line))
+    return users
+
+
+def _tracked_service_files(root: Path) -> Optional[set[str]]:
+    listed = _git(root, "ls-files", "services")
+    return None if listed is None else {p for p in listed.splitlines() if p}
 
 
 def _service_dir_ok(root: Path, svc: str) -> bool:
@@ -410,7 +441,7 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
                     fails.append(f"{swhere}: {other} has no services entry; add it (writer: true)")
                 elif (services.get(other) or {}).get("writer") is not True:
                     fails.append(f"{swhere}: {other} writes this table, so its entry says writer: true")
-                _check_privileges(swhere, sw, fails)
+                _check_privileges(swhere, sw, fails)  # rule 9 too
                 _check_ref(files, swhere, name, sw, fails)
 
     for name, e in ix.operator.items():
@@ -482,11 +513,23 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
             fails.append(f"{rel}: holds a postgresql://postgres: DSN and is neither a service .env_example nor "
                          "in operator_superuser_env (rule 8)")
     services_dir = root / "services"
+    tracked = _tracked_service_files(root)
+    dsn_users: dict[str, set[str]] = {}
     for sdir in sorted(services_dir.iterdir()) if services_dir.is_dir() else []:
-        if sdir.is_dir() and sdir.name not in services and takes_root_postgres_uri(root, sdir.name):
+        if not sdir.is_dir():
+            continue
+        dsn_users[sdir.name] = service_dsn_users(root, sdir.name, tracked)
+        if sdir.name in services:
+            continue
+        if takes_root_postgres_uri(root, sdir.name):
             fails.append(f"services/{sdir.name}: its compose file takes POSTGRES_URI (the superuser URL) from the "
                          f"root .env, but services.{sdir.name} is not in {REGISTRY} (rule 8). Add it with "
                          "dsn_from_root_env: true.")
+        elif dsn_users[sdir.name]:
+            who = ", ".join(sorted(u or "(no user)" for u in dsn_users[sdir.name]))
+            fails.append(f"services/{sdir.name}: its .env_example or compose file holds a Postgres DSN (user: {who}) "
+                         f"but services.{sdir.name} is not in {REGISTRY} (rule 8). Classify it: writer (with "
+                         "tables) or read_only, with current_role when the DSN user is not postgres.")
     for svc, entry in services.items():
         entry = entry or {}
         flag = entry.get("superuser_dsn")
@@ -501,6 +544,14 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
             fails.append(f"services.{svc}: dsn_from_root_env is {bool(entry.get('dsn_from_root_env'))} but its "
                          f"compose file {'does' if root_env else 'does not'} take POSTGRES_URI from the root .env "
                          "(rule 8)")
+        users = dsn_users.get(svc, set()) - {""}
+        if users and "postgres" not in users and entry.get("current_role") not in users:
+            fails.append(f"services.{svc}: its DSN names {', '.join(sorted(users))}, not the superuser; "
+                         f"current_role must say which (rule 8), got {entry.get('current_role')!r}")
+        reads = entry.get("reads")
+        if reads is not None and (not isinstance(reads, list)
+                                  or not all(TABLE_NAME_RE.match(str(r)) for r in reads)):
+            fails.append(f"services.{svc}: reads must be a list of schema-qualified table names (rule 8)")
         keys = entry.get("dsn_env_keys")
         if not isinstance(keys, list):
             fails.append(f"services.{svc}: dsn_env_keys must be a list (may be empty)")

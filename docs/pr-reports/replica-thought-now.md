@@ -186,9 +186,10 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Severity: medium. Concern: the design's replica gate counted plans. Without them it sees about 6 acts a week, under its 10-act floor. Mitigation: issue #4873 (needs Juniper), noted in the spec's gate line.
 - Severity: low. Concern: 18 of 46 clocks have no verified source, so the census skips them. Mitigation: the census label now says so; issue #4874 tracks wiring them.
 - Severity: low. Concern: a new registry clock added mid-day makes that day's census wait for the next pass. Mitigation: deploying the service reruns the pass at boot.
-- Issues opened: issue #4858, issue #4873, issue #4874, issue #4882. Issues closed: issue #4564 (`Fixes` below). Issue #4257 stays open for its one-week live check.
+- Issues opened: issue #4858, issue #4873, issue #4874, issue #4882, issue #4898. Issues closed: issue #4564, and issue #4900 (an orion-mind test fake on main missing `wh_q` after PR #4852; one field) (`Fixes` below). Issue #4257 stays open for its one-week live check.
 
 Fixes #4564
+Fixes #4900
 
 ## PR link
 

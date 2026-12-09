@@ -874,11 +874,17 @@ def _in_spans(pos: int, starts: List[int], spans: List[Tuple[int, int]]) -> bool
     return i >= 0 and spans[i][0] <= pos < spans[i][1]
 
 
-def _unwrap_whole_reply_block(text: str, round_ids: Set[str]) -> str:
+_BARE_ANSWER_HEADING_RE = re.compile(r"^###[^\S\n]*thread:([A-Za-z0-9_-]+)[^\S\n]*$")
+
+
+def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> str:
     """Orion sometimes wraps its WHOLE answer in one code block (live 2026-12-09: rounds 0410 and 0450,
-    every thread unparsed). Unwrap it only when: the reply ends with exactly one closed block, nothing
-    before the block names a thread, the block's first non-blank line is a heading for a thread of
-    this round, and no session-data fence sits inside. Otherwise the text is returned unchanged."""
+    every thread unparsed). Unwrap it only when it reads as Orion's own answer, not a quote:
+    the reply ends with exactly one closed block, nothing before the block names a thread, no
+    session-data fence sits inside, and every heading inside is a bare answer heading
+    (``### thread:<id>``, nothing else on the line: the prompt's own headings are ``## thread:<id>`` and
+    session text cannot write a heading line), one per round thread, all of them, in prompt order,
+    the first one opening the block. Otherwise the text is returned unchanged (the round stays unparsed)."""
     spans = _code_spans(text)
     if len(spans) != 1:
         return text
@@ -887,9 +893,14 @@ def _unwrap_whole_reply_block(text: str, round_ids: Set[str]) -> str:
         return text
     lines = text[start:end].split("\n")
     inner = "\n".join(lines[1:-1])
+    if _ECHOED_DATA_RE.search(inner):
+        return text
     first = next((ln for ln in inner.split("\n") if ln.strip()), "")
-    m = _HEADER_RE.match(first)
-    if not m or m.group(1).lower() not in round_ids or _ECHOED_DATA_RE.search(inner):
+    if not _BARE_ANSWER_HEADING_RE.match(first.strip()):
+        return text
+    heads = [m.group(0) for m in _HEADER_RE.finditer(inner)]
+    bare = [_BARE_ANSWER_HEADING_RE.match(h.strip()) for h in heads]
+    if not all(bare) or [b.group(1).lower() for b in bare] != [str(t).lower() for t in round_ids]:
         return text
     return text[:start] + inner
 
@@ -925,7 +936,7 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
     ``unparsed``: Hub does not post an empty comment, and it does not call that ``NO QUESTIONS``."""
     wanted = {tid.lower(): tid for tid in thread_ids}
     whole = strip_echoed_data(str(text or ""), list(wanted)).strip()
-    whole = _unwrap_whole_reply_block(whole, set(wanted)).strip()
+    whole = _unwrap_whole_reply_block(whole, list(thread_ids)).strip()
     if not _has_words(_HEADER_RE.sub("", whole)):
         raise ValueError("empty_reply")
     found: Dict[str, str] = {}

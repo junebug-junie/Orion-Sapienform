@@ -42,18 +42,14 @@ def test_no_hub_module_spawns_claude() -> None:
     assert offenders == [], f"Hub code spawns claude again: {offenders}"
 
 
-def test_hub_import_closure_reaches_no_claude_spawn() -> None:
+def test_hub_import_closure_reaches_no_claude_spawn(monkeypatch) -> None:
     """The Hub holds the Docker socket, so nothing it imports may start claude (issue #4407, Swing C).
 
     Uses the host-reach gate's own walker (scripts/check_host_reach.py rule 3): the Hub's .py files
     plus every orion/ module they import, import by import. It used to reach fcc_motor.py through
     runtime_activity.py and turn_orchestrator.py -> runner.py.
     """
-    import sys
-
-    scripts_dir = str(REPO_ROOT / "scripts")
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "scripts"))
     from check_host_reach import SpawnFinder
 
     assert SpawnFinder(REPO_ROOT).service("services/orion-hub") == []

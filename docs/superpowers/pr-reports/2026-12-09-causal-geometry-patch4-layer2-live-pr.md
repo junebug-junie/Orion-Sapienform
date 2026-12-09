@@ -83,15 +83,15 @@ Layer 2 goes from offline replay to a live hourly row. Spec success check 2 ("La
 - Changed keys: `SQL_WRITER_ROUTE_MAP_JSON` (+ `causal.geometry.structure.v1`), `SQL_WRITER_SUBSCRIBE_CHANNELS` (+ `orion:causal_geometry:structure`) (orion-sql-writer).
 - Removed keys: none. Renamed keys: none.
 - `.env_example` updated: yes, both services.
-- local `.env` synced: field digester with `--all-keys`. sql-writer by an additive hand edit (backup `~/.orion/manual-env-backups/orion-sql-writer.env.20261209T091936Z`), because the live file also holds `orion.want.v1` / `orion:dig:want` from open PR #4787, and `--force-keys` would delete them.
-- skipped keys requiring operator action: `--check` still fails on `SQL_WRITER_SUBSCRIBE_CHANNELS`, only because of PR #4787's extra live item (issue #4836).
+- local `.env` synced: field digester with `--all-keys`. sql-writer: first an additive hand edit, because the live file held PR #4787's `orion:dig:want` / `orion.want.v1` before that PR merged, and `--force-keys` would have deleted them. After PR #4787 merged (10:19Z) and this branch was rebased onto it, the live file had no entries the template lacked, so `--force-keys SQL_WRITER_SUBSCRIBE_CHANNELS orion-sql-writer` ran (backup `~/.orion/env-backups/orion-sql-writer.env.20261209T104133Z`). `--check` passes.
+- skipped keys requiring operator action: none.
 
 ## Tests run
 
 ```text
-orion/substrate + schemas + registry agreement: 71 passed
+orion/substrate + schemas + registry agreement: 57 passed (Layer 2 + publish + schema + registry files, after rebase)
 services/orion-field-digester/tests: 275 passed, 6 skipped
-services/orion-sql-writer/tests (full): 1452 passed, 329 skipped (before the review fix); shape tests after: 16 passed
+services/orion-sql-writer/tests (full, after rebase onto PR #4787): 1456 passed, 330 skipped
 services/orion-hub causal geometry api + page: 39 passed
 Gates: integration_seam, definition_drift, postgres_table_writers, migration_required_by, metric_lineage,
 cortex_routing, async_routes_not_blocking, system_health_producers, env_key_single_source, env_template_parity: pass
@@ -160,7 +160,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 
 - Severity: low. Concern: body-mind coupling may be one source read twice. Mitigation: labelled provisional and display only; nothing reads it.
 - Severity: low. Concern: count-channel outages read as quiet, not missing. Mitigation: same as the replay; documented.
-- Severity: medium (process). Concern: `sync_local_env_from_example.py --check` fails on `SQL_WRITER_SUBSCRIBE_CHANNELS` because the live list keeps open PR #4787's `orion:dig:want`. Mitigation: additive hand edit with backup; opened issue #4836; `gh pr create` needs Juniper's `ORION_ALLOW_PR_NO_ENV_CHECK=1`.
+- Severity: low (process). Concern: while PR #4787 was open, `sync_local_env_from_example.py --check` failed on a list key that held that PR's live item, and its only fix would have deleted it. Mitigation: waited for PR #4787 to merge and rebased; opened issue #4836 so the check handles this next time.
 - Issues opened: issue #4836. Issues closed: none. A `verify-live` issue for 48 h of rows is filed with this PR.
 
 ## PR link

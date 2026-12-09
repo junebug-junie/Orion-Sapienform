@@ -19,10 +19,10 @@ except ImportError:  # pragma: no cover - test harness path
 
 try:
     from .chat_source_tagging import render_quoted_chat_text
-    from .continuity_authorship import message_role_author, row_line_author
+    from .continuity_authorship import message_role_author, response_author, row_line_author
 except ImportError:  # pragma: no cover - test harness path
     from chat_source_tagging import render_quoted_chat_text  # type: ignore
-    from continuity_authorship import message_role_author, row_line_author  # type: ignore
+    from continuity_authorship import message_role_author, response_author, row_line_author  # type: ignore
 
 
 @dataclass
@@ -35,6 +35,10 @@ class ChatItem:
     # (continuity_authorship.row_line_author). None for rows without that knowledge.
     author: Optional[str] = None
     author_name: Optional[str] = None
+    # Who wrote the row's response column (continuity_authorship.response_author). The belief lane
+    # renders both halves of a pair, so it needs the reply's author too (issue #4743).
+    reply_author: Optional[str] = None
+    reply_author_name: Optional[str] = None
 
 
 def _to_epoch(value: Any) -> float:
@@ -358,6 +362,7 @@ async def fetch_chat_history_pairs(
             continue
         text = render_quoted_chat_text(prompt, response, row.get("client_meta"))
         author, author_name = row_line_author(prompt, response, row.get("client_meta"))
+        reply_author, reply_author_name = response_author(row.get("client_meta"))
         items.append(
             ChatItem(
                 id=row_id,
@@ -366,6 +371,8 @@ async def fetch_chat_history_pairs(
                 source_ref=source_ref,
                 author=author,
                 author_name=author_name,
+                reply_author=reply_author,
+                reply_author_name=reply_author_name,
             )
         )
     if suppressed:

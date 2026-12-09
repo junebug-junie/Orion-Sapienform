@@ -359,7 +359,8 @@ def _main_with(monkeypatch, mod, traces, *extra, full=False, gov=None):
     import json as _json
 
     monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-08T00:00", "--json", *extra])
-    calls = iter([traces, []])
+    # traces, chat rows, then the belief_authorship column check (0: not there yet, issue #4743).
+    calls = iter([traces, [], 0])
     monkeypatch.setattr(mod, "_q", lambda sql: next(calls))
     monkeypatch.setattr(mod, "_governor_warning_lines",
                         lambda *a: gov or {k: "unavailable" for k in mod.GOVERNOR_WARNINGS})

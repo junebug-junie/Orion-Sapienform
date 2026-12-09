@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core_page_fold import SELF_CONCEPT_CHANNEL, SELF_CONCEPT_KIND, CorePageFolder, FoldResult, in_window
+from orion.memory.episode.name_aliases import ALIAS_PAIRS_SQL
 from orion.memory.pages.juniper import PAGE_JUNIPER, PRODUCED_BY
 
 # 2026-11-15 01:30 Denver (MST = UTC-7): inside the default 01-03 window.
@@ -117,6 +118,8 @@ class FakePool:
 
                         raise UndefinedTable('relation "memory_page_review" does not exist')
                     return Cur([{"version": pool.reviewed}] if pool.reviewed else [])
+                if sql is ALIAS_PAIRS_SQL:   # these fixtures hold no rename
+                    return Cur([])
                 if "FROM episode_memory_evidence" in sql:
                     rows = QUOTE_EVIDENCE if pool.evidence is None else pool.evidence
                     return Cur([r for r in rows if r["memory_id"] in params["ids"]])
@@ -857,7 +860,7 @@ def test_an_unreadable_her_words_query_fails_closed(monkeypatch):
                 real = conn.execute
 
                 async def execute(sql, params=None):
-                    if "FROM episode_memory_evidence" in sql:
+                    if "FROM episode_memory_evidence" in sql and sql is not ALIAS_PAIRS_SQL:
                         raise RuntimeError("db away")
                     return await real(sql, params)
                 conn.execute = execute
@@ -880,7 +883,7 @@ def test_a_her_words_fallback_is_stored_on_the_attempt_and_the_prompt_claims_no_
                 real = conn.execute
 
                 async def execute(sql, params=None):
-                    if "FROM episode_memory_evidence" in sql:
+                    if "FROM episode_memory_evidence" in sql and sql is not ALIAS_PAIRS_SQL:
                         raise RuntimeError("db away")
                     return await real(sql, params)
                 conn.execute = execute

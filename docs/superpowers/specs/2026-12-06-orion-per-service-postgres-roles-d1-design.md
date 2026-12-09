@@ -6,6 +6,8 @@ Parent: `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-pri
 Builds on: safe-autonomy issue #3680 (superuser through Docker/exec), issue #4201 (superuser reachable over TCP with env password), issue #3981 (superuser visible in `docker inspect` — harmless for DB after D1).  
 Related: D2 `config/integration/host_reach.yaml` (`superuser_dsn_ceiling`), `scripts/check_host_reach.py`; grant pattern in `scripts/sql/`; migration contract `orion/sql_migration_drift.py` and `scripts/apply_post_pull_migrations.py`.
 
+Patch 1 (registry + gate) built 2026-12-09: `config/integration/postgres_table_writers.yaml`, `scripts/check_postgres_table_writers.py`. Findings and pilot advice: `docs/superpowers/handoffs/2026-12-09-d1-inventory-findings.md`.
+
 ## Arsonist summary
 
 Thirty-five running containers still carry a Postgres superuser URL in env. The door now refuses `docker exec` into sql-db as `postgres`, but any allowed path that can read another container's env — or any service that still holds `postgresql://postgres:` — can run arbitrary SQL over TCP. That is issue #4201's remaining hole and the moral hazard behind issue #3680.

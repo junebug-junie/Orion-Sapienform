@@ -601,9 +601,12 @@ def _project(cid="4ae6ca29d94aff9c", *, evidence_h=10.0):
                           opened_at=at, last_evidence_at=at, act_opened_at=at)
 
 
-def test_the_project_prefix_is_the_project_concerns_prefix():
-    from orion.prime import project_concerns, slots
-    assert slots.PROJECT_EVENT_PREFIX == project_concerns.PREFIX
+def test_the_project_prefix_has_one_home():
+    from orion.prime import project_concerns, slots, state
+    from orion.prime.intention_sources import project_step
+    assert slots.PROJECT_EVENT_PREFIX is state.PROJECT_EVENT_PREFIX
+    assert project_concerns.PREFIX is state.PROJECT_EVENT_PREFIX
+    assert project_step.PREFIX is state.PROJECT_EVENT_PREFIX
 
 
 def test_a_never_carried_promise_waits_rather_than_push_out_a_live_project():
@@ -635,6 +638,8 @@ def test_a_never_carried_promise_takes_the_next_weakest_slot_not_the_project(who
     assert seated and why is None and "4ae6ca29d94aff9c" in ids and "652567aaaaaaaaaa" in ids
     assert [r.concern_id for r in state.concern_record] == ["cccccccccccccccc"]
     assert any("did not push my project out" in o and "next weakest" in o for o in state.recent_outcomes)
+    # The close note (it reaches grammar_acts) also names the spared project (Orion's review, PR #4851 round 2).
+    assert "my live project (4ae6ca29d94aff9c) was spared" in (state.concern_record[-1].note or "")
 
 
 def test_a_graded_project_is_not_protected():

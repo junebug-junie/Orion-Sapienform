@@ -52,6 +52,7 @@ from orion.prime.state import (
     CARRIED_PROMISE_WHO,
     MAX_CONCERNS,
     MAX_RECENT_OUTCOMES,
+    PROJECT_EVENT_PREFIX,
     PrimeConcernV1,
     PrimeStateV1,
     close_concern,
@@ -71,8 +72,6 @@ LETTER_GROUP_CAP = 2
 PromiseBound = Callable[[PrimeStateV1, PrimeConcernV1], Optional[str]]
 # The frame line when a promise from a chat with Juniper moves a never-carried promise back to waiting (issue #3777).
 DEAD_PROMISE_INTAKE = "took the slot of a promise Hub can never carry"
-# orion/prime/project_concerns.py PREFIX (that module imports this one; a test pins the two together).
-PROJECT_EVENT_PREFIX = "project:"
 # Why a live project is not an intake victim for a promise Hub can never carry (issue #4777).
 PROJECT_SPARED = "my live project, and that promise can never reach Juniper"
 
@@ -201,9 +200,13 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
             return state, True, None
         if victim is not None:
             held = next(c for c in state.concerns if c.concern_id == victim.concern_id)
+            reason = "a new promise always gets a slot; this was my weakest concern that is not a promise and not taken on"
+            if spared is not None:
+                # In the act's close note too (grammar_acts), so the sparing is readable after the fact, not only in
+                # recent_outcomes in Redis (Orion's review of PR #4851, round 2).
+                reason += f"; my live project ({spared.concern_id}) was spared for this promise Hub can never carry"
             state = displace(state, held, promise, now=now, held_score=score(victim, now), by_score=None,
-                             reason="a new promise always gets a slot; this was my weakest concern that is not a "
-                                    "promise and not taken on")
+                             reason=reason)
             if spared is not None:
                 state = _outcome_line(state, f"a promise Hub can never carry ({promise.concern_id}) did not push my "
                                              f"project out of its slot ({spared.concern_id}, {spared.text[:100]!r}); "

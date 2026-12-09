@@ -198,15 +198,25 @@ Code review ran in a subagent against `origin/main...HEAD`. No material findings
 - Boot DDL third schema source: recommendation on issue #4795 (shared helper + gate on `boot_ddl` + migrations).
 - Orion cannot see exo output: `orion_readonly` SELECT grant file (deploy step 3); `/readyz` names missing privileges.
 
+### Orion's review (round 2), answered on this branch
+
+- Step 3 unapplied and nothing notices: waits on Juniper; orion_readonly grant files vs live grants is issue #4040 (comment with the relacl approach).
+- Crawl row does not prove the swap: every exo connection sets `application_name`; the drift check lists sessions per application and fails a "wrong login".
+- Rollback reads green: that same wrong-login rule catches it for exo; a census of every running container's login user is issue #4890.
+- Test copied the grants: the integration test now applies the real role SQL file. It passes on postgres 15.19 and 16.15; both refuse `CREATE TABLE IF NOT EXISTS` on an existing table without CREATE ("permission denied for schema public").
+- /readyz mixed two failures: now `missing_objects` (tables and all 9 indexes; needs a migration) and `missing_privileges` (needs the role SQL).
+- orion_want_event: created by `manual_migration_orion_want_v1.sql` (gate rule 1) and a sql-writer model (rule 2). Hub only SELECTs it, so it is a reader, not a shared writer. Census comment corrected.
+- Password in the log, backup, recovery, pg_hba: see Risks.
+
 ## Restart required
 
 Deploy order. Each step waits for the one before it.
 
 1. DONE 2026-12-09 09:44Z (orchestrator, with Juniper's OK): role SQL applied live through the header's stdin path. Evidence: `has_table_privilege` crawl_runs INSERT t, listings_current DELETE t, orion_docker_call SELECT f, schema CREATE f, rolsuper f; the drift check's grant comparison above shows no missing or extra grant. The single supported apply path is the one in the SQL header: it reads the password from `services/orion-exo-exploration/.env`. Re-running it resets the role to the `.env` password, which is the intended idempotent behavior.
 
-2. DONE 2026-12-09 (orchestrator): the password written into the gitignored primary-checkout `services/orion-exo-exploration/.env` (backup taken). A TCP login as the role returned `current_user = orion_exo_exploration`. The scratchpad copy was deleted; the `.env` is the password's only home.
+2. DONE 2026-12-09 (orchestrator): the password written into the gitignored primary-checkout `services/orion-exo-exploration/.env` (backup `exo_env.bak.1796809484380`, mode 600, in the session scratchpad on host athena; that scratchpad is cleared on reboot). A TCP login as the role returned `current_user = orion_exo_exploration`. The scratchpad copy was deleted; the `.env` is the password's only home.
 
-3. Apply Orion's read grant (new in this round; Orion asked to see this service's output):
+3. WAITING on Juniper's OK (the orchestrator asked her). Apply Orion's read grant (Orion asked to see this service's output):
 ```bash
 docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_exo_exploration.sql
 ```
@@ -222,9 +232,9 @@ scripts/safe_docker_build.sh orion-exo-exploration up -d --build
 ```bash
 curl -fsS localhost:8622/readyz   # expect {"ok": true, "postgres": "reachable", "role": "orion_exo_exploration"}; a lost grant answers 503 with missing_privileges
 docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select max(started_at), count(*) from exo_exploration_crawl_runs where started_at > now() - interval '10 minutes'"   # expect a new run (EXO_EXPLORATION_CRAWL_RUN_AT_STARTUP=true)
-make check-postgres-live-drift ARGS=--require-sessions   # during the startup crawl: sessions list orion_exo_exploration
+make check-postgres-live-drift ARGS=--require-sessions   # during the startup crawl: orion-exo-exploration sessions log in as orion_exo_exploration; any other login fails as "wrong login"
 ```
-   The session row only shows while a connection is open (the service opens one per call). The crawl-run row is the firmer proof: only the new role can write it after the swap. Orion can read that row too once step 3 is applied.
+   The session row only shows while a connection is open (the service opens one per call). A new crawl-run row shows the service writes, but it does NOT prove which role wrote it: the four exo tables stay writable by every superuser session, and the row records no user. The proof of the swap is the drift check: every connection sets `application_name=orion-exo-exploration`, and the check fails if those sessions log in as anyone but `orion_exo_exploration`.
 
 Rollback: put the old DSN back in `services/orion-exo-exploration/.env` from the step 2 backup and redeploy. The role can stay.
 
@@ -232,12 +242,14 @@ Rollback: put the old DSN back in `services/orion-exo-exploration/.env` from the
 
 - Severity: low. Concern: the drift check is run by hand only. Mitigation: issue #4865 wires it into a scheduled watch.
 - Severity: low. Concern: KSL returns 403 on some pages today (seen in the live log), so a smoke crawl run may finish `partial`. Mitigation: the smoke checks that a run row is written, not that the crawl succeeded.
-- Severity: low. Concern: if the server logs all statements, the `set_config` line holds the password in the server log. Mitigation: live `log_statement` is UNVERIFIED; check it before step 1, or rotate after.
+- Severity: low. Concern: the role SQL passes the password through `set_config`, which a server with `log_statement = all` would log. Reading: live `log_statement = none`, `log_min_duration_statement = -1` (2026-12-09 09:19Z). Nothing in the file guards this if logging is turned on; the header says to check both settings before a re-apply.
+- Lost password: no data is lost. The superuser re-runs the role SQL with a freshly generated password (ALTER ROLE path) after writing the new DSN into the `.env`, then redeploys. Written in the SQL header and the README.
+- pg_hba break-glass (issue #4833): the pilot does not need it. Recommend landing it before the swaps of the remaining writers, since each swap adds one more password that the trust rule makes moot.
 - Severity: low. Concern: PR #4787 (open) also edits `config/integration/postgres_table_writers.yaml`. Mitigation: different sections; a rebase may be needed.
 - Severity: low. Concern: `orion-harness-governor` keeps `orion_readonly` per the brief for this patch; Juniper's decision on issue #4794 covers per-service readers in general. Mitigation: the registry comment and gate rule make the carve-out explicit; Juniper can confirm.
 - UNVERIFIED: the service running as the role (boot, crawl row, readyz) until the merge deploy. Verified live: the role, its exact grants, a TCP login.
 - Boot DDL: patch 3 should be one shared helper, not eleven per-service fixes; recommendation posted on issue #4795.
-- Issues opened: issue #4833 (pg_hba follow-up), issue #4865 (schedule the drift check). Issues closed: none yet. After deploy and smoke: issue #4793 and issue #4794 can close; issue #4795 stays open for the other ten services with boot DDL.
+- Issues opened: issue #4833 (pg_hba follow-up), issue #4865 (schedule the drift check), issue #4890 (census which user each running container logs in as). Commented: issue #4040 (orion_readonly grant files vs live grants), issue #4795 (patch 3 recommendation). Issues closed: none yet. After deploy and smoke: issue #4793 and issue #4794 can close; issue #4795 stays open for the other ten services with boot DDL.
 
 ## PR link
 

@@ -24,9 +24,14 @@
 -- The password: hex only, at least 24 characters (python3 -c 'import secrets;print(secrets.token_hex(24))').
 -- Hex needs no URL encoding, so the DSN and the role hold the same text.
 --
--- Note: if the server logs statements (log_statement = 'all' or 'ddl'), the password reaches the
--- server log in the set_config text. Live setting UNVERIFIED. A failed CREATE/ALTER ROLE does not echo
--- its statement: the DO block re-raises with the SQLSTATE only.
+-- Lost password: no data is lost. The superuser re-runs this file with a freshly generated password (the
+-- ALTER ROLE path): write the new DSN into the .env first, re-apply with the command above, then redeploy.
+--
+-- Server log: live log_statement = none and log_min_duration_statement = -1 (read 2026-12-09 09:19Z), so the
+-- set_config line that carries the password is not logged today. Nothing in this file guards that: if someone
+-- turns on log_statement = all, a re-apply writes the password into the server log. Check those two settings
+-- before re-applying. A failed CREATE/ALTER ROLE does not echo its statement: the DO block re-raises with the
+-- SQLSTATE only.
 
 \set ON_ERROR_STOP on
 \if :{?pw}

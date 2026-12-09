@@ -77,6 +77,14 @@ table.
 - Role SQL (hand-applied, idempotent; the password comes from a psql variable):
   `scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql`. Its header has
   the one-line apply command, which reads the password from this service's `.env`.
+- Lost password: no data is lost. The superuser re-runs the role SQL with a
+  freshly generated hex password (its ALTER ROLE path); write the new DSN into
+  `.env` first, re-apply, then redeploy. The `.env` is the password's only home.
+- Every connection sets `application_name=orion-exo-exploration`, so
+  `make check-postgres-live-drift` can check its sessions log in as
+  `orion_exo_exploration` (a rollback to the superuser fails that check).
+- `/readyz` answers 503 with `missing_objects` (a table or index that needs a
+  migration) and `missing_privileges` (a lost grant: re-apply the role SQL).
 - `EXO_EXPLORATION_PG_DSN` has no default and no `POSTGRES_URI` fallback. If it
   is unset, boot fails with a clear error instead of reaching for the superuser.
 - Boot DDL skips tables and indexes that already exist (`to_regclass` first;

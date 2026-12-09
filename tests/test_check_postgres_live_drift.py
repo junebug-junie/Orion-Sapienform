@@ -215,3 +215,17 @@ def test_sessions_are_a_note_unless_required() -> None:
     d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, sessions={**sessions, "orion_pilot": 2},
                    require_sessions=True)
     assert not d.failed
+
+
+def test_a_service_that_names_itself_must_log_in_as_its_current_role() -> None:
+    # orion-pilot's registry says current_role orion_pilot; a rollback to the superuser DSN shows as postgres.
+    rows = [("postgres", "orion-pilot", 2), ("postgres", "", 80), ("postgres", "orion-hub", 15)]
+    d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, app_sessions=rows)
+    assert d.failed
+    assert d.wrong_login == ["orion-pilot: 2 session(s) log in as postgres, the registry's current_role is orion_pilot"]
+    assert d.sessions == {"postgres": 97}
+    # orion-hub is not swapped (no current_role): its superuser sessions are listed, not failed.
+    d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, app_sessions=[("orion_pilot", "orion-pilot", 1),
+                                                                ("postgres", "orion-hub", 15)])
+    assert not d.failed and d.wrong_login == []
+    assert "orion-pilot as orion_pilot: 1" in drift.render(d, _reg())

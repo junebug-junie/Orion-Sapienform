@@ -157,3 +157,5 @@ it stays red until deploy step 1 (apply the role SQL), and it would catch a depl
   by gate rule 2; census 409.
 - `dropped_tables` replaces `not_live_tables`: each entry names the migration that dropped it, the gate checks
   that file still drops it, and the drift check fails if a retired table turns up live.
+
+**Round 2 (2026-12-09):** postgres:16.15 behaves the same as 15.19: `CREATE TABLE IF NOT EXISTS` on an existing table fails with `permission denied for schema public` for a role without CREATE (CI runs the integration test on 16). The exo service sets `application_name=orion-exo-exploration`; `orion_readonly` can read every session's `application_name` (not the query), so the drift check ties that name to the registry's `current_role`.

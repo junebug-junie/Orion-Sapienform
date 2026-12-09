@@ -9,7 +9,9 @@ reachable POSTGRES_URI/EXO_EXPLORATION_PG_DSN is absent, so a plain local
 from __future__ import annotations
 
 import os
+import re
 import uuid
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -291,16 +293,21 @@ def test_mark_expired_deletes_rows_past_retention_regardless_of_listed_state(rep
 
 
 # --- D1 patch 2: the service works as its own limited role ---------------------
-# Same grants as scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql
-# (tests/test_d1_exo_role_sql.py keeps that file equal to the registry). A test
-# role name, so a CI or local run never touches the real role.
+# Applies the REAL role SQL (scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql), not a copy of
+# its grants (Orion round 2 on PR #4838). Only two things change: the role name (a test role, so a CI or
+# local run never touches the real one) and the psql variable :'pw', which psycopg2 cannot fill.
 _LIMITED_ROLE = "orion_exo_exploration_it"
-_LIMITED_GRANTS = {
-    "exo_exploration_crawl_runs": "SELECT, INSERT, UPDATE",
-    "exo_exploration_interest_rules": "SELECT, INSERT",
-    "exo_exploration_listings_current": "SELECT, INSERT, UPDATE, DELETE",
-    "exo_exploration_listings_observed": "SELECT, INSERT, DELETE",
-}
+_LIMITED_PW = "it0123456789abcdef0123456789"  # >= 24 chars: the file refuses shorter
+_ROLE_SQL = (Path(__file__).resolve().parents[3] / "scripts" / "sql"
+             / "2026-12-09_create_role_orion_exo_exploration.sql")
+
+
+def _role_sql_for_test(db: str) -> str:
+    text = _ROLE_SQL.read_text(encoding="utf-8")
+    body = text[text.index("BEGIN;"):text.index("COMMIT;") + len("COMMIT;")]
+    body = re.sub(r"\borion_exo_exploration\b", _LIMITED_ROLE, body)
+    body = body.replace(":'pw'", "'" + _LIMITED_PW + "'")
+    return body.replace("DATABASE conjourney", f'DATABASE "{db}"')
 
 
 def test_boot_and_writes_work_as_a_limited_role_without_create(repo, monkeypatch):
@@ -314,26 +321,25 @@ def test_boot_and_writes_work_as_a_limited_role_without_create(repo, monkeypatch
     admin.autocommit = True
     try:
         with admin.cursor() as cur:
-            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (_LIMITED_ROLE,))
-            if cur.fetchone() is None:
-                cur.execute(f"CREATE ROLE {_LIMITED_ROLE} LOGIN PASSWORD 'it-only'")
             cur.execute("SELECT current_database()")
             (db,) = cur.fetchone()
-            cur.execute(f'GRANT CONNECT ON DATABASE "{db}" TO {_LIMITED_ROLE}')
-            cur.execute(f"GRANT USAGE ON SCHEMA public TO {_LIMITED_ROLE}")
-            cur.execute(f"REVOKE CREATE ON SCHEMA public FROM {_LIMITED_ROLE}")
-            for table, privs in _LIMITED_GRANTS.items():
-                cur.execute(f"GRANT {privs} ON public.{table} TO {_LIMITED_ROLE}")
+            cur.execute(_role_sql_for_test(db))
             cur.execute("SELECT has_schema_privilege(%s, 'public', 'CREATE')", (_LIMITED_ROLE,))
             (can_create,) = cur.fetchone()
         if can_create:
             pytest.skip("PUBLIC still has CREATE on schema public here; this test needs Postgres 15+ defaults")
 
         parts = parse_dsn(_pg_dsn())
-        parts.update(user=_LIMITED_ROLE, password="it-only")
+        parts.update(user=_LIMITED_ROLE, password=_LIMITED_PW)
         monkeypatch.setattr(settings, "exo_exploration_pg_dsn", make_dsn(**parts))
 
         repo.ensure_tables()  # failed before the fix: permission denied for schema public
+
+        from app.storage.pg import pg_conn
+
+        with pg_conn() as conn, conn.cursor() as cur:  # the drift check ties this name to current_role
+            cur.execute("SELECT current_user, application_name FROM pg_stat_activity WHERE pid = pg_backend_pid()")
+            assert cur.fetchone() == (_LIMITED_ROLE, "orion-exo-exploration")
 
         crawl_id = uuid.uuid4()
         started = datetime.now(timezone.utc)
@@ -373,6 +379,16 @@ def test_boot_and_writes_work_as_a_limited_role_without_create(repo, monkeypatch
             cur.execute(f"REVOKE DELETE ON public.exo_exploration_listings_observed FROM {_LIMITED_ROLE}")
         resp = health.readyz()
         assert resp.status_code == 503 and b"DELETE on exo_exploration_listings_observed" in resp.body
+        assert b'"missing_objects":[]' in resp.body
+        # A dropped index is a missing object, not a privilege (the role could not recreate it).
+        with admin.cursor() as cur:
+            cur.execute("DROP INDEX ix_exo_exploration_crawl_runs_started_at")
+        resp = health.readyz()
+        assert b'"missing_objects":["ix_exo_exploration_crawl_runs_started_at"]' in resp.body
+        limited_dsn = settings.exo_exploration_pg_dsn
+        monkeypatch.setattr(settings, "exo_exploration_pg_dsn", _pg_dsn())
+        repo.ensure_tables()  # the superuser puts the index back for later tests
+        monkeypatch.setattr(settings, "exo_exploration_pg_dsn", limited_dsn)
 
         limited = psycopg2.connect(settings.exo_exploration_pg_dsn)
         try:

@@ -51,7 +51,8 @@ meta:
     taken_on: '2026-12-09'
     database: conjourney
     # relkind r/p (tables and partitioned tables) in every non-system schema: 404 public + 4 gpu_pool.
-    # 409 on 2026-12-09 after PR #4787 added public.orion_want_event (a sql-writer model; no migration).
+    # 409 on 2026-12-09 after PR #4787 added public.orion_want_event (manual_migration_orion_want_v1.sql,
+    # REQUIRED-BY orion-sql-writer, orion-hub; gate rules 1 and 2. Hub only reads it: wants_routes.py SELECTs).
     # Re-read before patch 2; the gate's --report output is the source of truth for registry counts.
     schemas: [public, gpu_pool]
     live_tables: 409

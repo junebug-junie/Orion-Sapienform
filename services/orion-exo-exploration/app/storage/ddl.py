@@ -155,12 +155,24 @@ REQUIRED_PRIVILEGES: dict[str, tuple[str, ...]] = {
     "exo_exploration_listings_observed": ("SELECT", "INSERT", "DELETE"),
 }
 
+# Tables and indexes this service needs that do not exist. The limited role cannot create them
+# (issue #4795), so each one needs a migration.
+MISSING_OBJECTS_SQL = """
+SELECT o FROM unnest(%s::text[]) AS req(o) WHERE to_regclass('public.' || o) IS NULL ORDER BY o
+"""
+
+# Privileges the logged-in role lacks on tables that DO exist (a missing table is reported above).
 MISSING_PRIVILEGES_SQL = """
 SELECT t, p FROM unnest(%s::text[], %s::text[]) AS req(t, p)
-WHERE to_regclass('public.' || t) IS NULL
-   OR NOT has_table_privilege(current_user, to_regclass('public.' || t)::oid, p)
+WHERE to_regclass('public.' || t) IS NOT NULL
+  AND NOT has_table_privilege(current_user, to_regclass('public.' || t)::oid, p)
 ORDER BY t, p
 """
+
+
+def object_names() -> list[str]:
+    """Every table and index name in TABLES."""
+    return [n for t in TABLES for n in (t.table, *(name for name, _ in t.indexes))]
 
 
 def privilege_pairs() -> tuple[list[str], list[str]]:

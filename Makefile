@@ -489,7 +489,7 @@ check-sql-migrations-applied-quiet:
 # (ORION_READONLY_PG_DSN from the environment or the root .env). Operator/agent command, not a CI
 # gate: CI has no database. Exit 1 = unexplained drift; 2 = could not check.
 check-postgres-live-drift:
-	$(METRIC_PYTHON) scripts/check_postgres_live_drift.py $(if $(JSON),--json,)
+	$(METRIC_PYTHON) scripts/check_postgres_live_drift.py $(if $(JSON),--json,) $(ARGS)
 
 # Postgres connection headroom. Needs a reachable Postgres AND psycopg2, so like
 # check-sql-migrations-applied this is an operator/agent command, not a CI gate.

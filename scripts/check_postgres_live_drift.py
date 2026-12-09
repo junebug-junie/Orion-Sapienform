@@ -31,6 +31,10 @@ What it compares:
           is its own role but has no backend is listed. --require-sessions makes that a failure; it is
           opt-in because a service that opens a connection per call can have none at a given moment.
           This is the live evidence that superuser use went down after a swap, not just a registry flag.
+  wrong login  a session whose application_name is a registry service (the service's directory name, set
+          by the service; orion-exo-exploration does) but whose login role is not that service's
+          current_role                                                                -> fails
+          This catches a rollback to the superuser DSN that the registry still calls swapped.
 
 Read-only: it connects with ORION_READONLY_PG_DSN (the root .env_example key the host analysis scripts use;
 taken from the environment, else from the repo's root .env, else from the primary checkout's root .env),
@@ -85,10 +89,11 @@ CROSS JOIN LATERAL aclexplode(c.relacl) a
 JOIN pg_roles r ON r.oid = a.grantee
 WHERE c.relkind IN ('r', 'p') AND c.relacl IS NOT NULL AND r.rolname = ANY(%s)
 """
+# application_name is visible to orion_readonly for every session (checked live 2026-12-09); the query text is not.
 LIVE_SESSIONS_SQL = """
-SELECT usename, count(*) FROM pg_stat_activity
+SELECT usename, coalesce(application_name, ''), count(*) FROM pg_stat_activity
 WHERE usename IS NOT NULL AND datname = current_database()
-GROUP BY usename
+GROUP BY 1, 2
 """
 
 
@@ -188,6 +193,8 @@ class Drift:
     missing_grants: list[str] = field(default_factory=list)
     extra_grants: list[str] = field(default_factory=list)
     sessions: dict[str, int] = field(default_factory=dict)
+    app_sessions: list[str] = field(default_factory=list)
+    wrong_login: list[str] = field(default_factory=list)
     roles_without_sessions: list[str] = field(default_factory=list)
     require_sessions: bool = False
     counts: dict[str, int] = field(default_factory=dict)
@@ -195,13 +202,14 @@ class Drift:
     @property
     def failed(self) -> bool:
         return bool(self.new_tables or self.missing_tables or self.resurrected or self.unknown_roles
-                    or self.missing_roles or self.missing_grants or self.extra_grants
+                    or self.missing_roles or self.missing_grants or self.extra_grants or self.wrong_login
                     or (self.require_sessions and self.roles_without_sessions))
 
 
 def diff(reg: dict[str, Any], live_tables: Iterable[str], live_roles: Iterable[str], *,
          live_grants: Optional[Iterable[tuple[str, str, str]]] = None,
-         sessions: Optional[dict[str, int]] = None, require_sessions: bool = False) -> Drift:
+         sessions: Optional[dict[str, int]] = None, require_sessions: bool = False,
+         app_sessions: Optional[Iterable[tuple[str, str, int]]] = None) -> Drift:
     live_t = {t.lower() for t in live_tables}
     live_r = set(live_roles)
     reg_t = registry_tables(reg)
@@ -234,6 +242,21 @@ def diff(reg: dict[str, Any], live_tables: Iterable[str], live_roles: Iterable[s
             d.missing_grants += [f"{role}: {p} on {t}" for t, p in sorted(want - have)]
             d.extra_grants += [f"{role}: {p} on {t}" for t, p in sorted(have - want)]
 
+    # A service that names itself (application_name = its services/ directory) must log in as the registry's
+    # current_role. This is what catches a rollback to the superuser DSN that the registry still calls swapped.
+    services = reg.get("services") or {}
+    rows = list(app_sessions or [])
+    if sessions is None and rows:
+        sessions = {}
+        for user, _app, n in rows:
+            sessions[user] = sessions.get(user, 0) + n
+    for user, app, n in sorted(rows):
+        if not app:
+            continue
+        d.app_sessions.append(f"{app} as {user}: {n}")
+        want = (services.get(app) or {}).get("current_role")
+        if want and user != want:
+            d.wrong_login.append(f"{app}: {n} session(s) log in as {user}, the registry's current_role is {want}")
     d.sessions = dict(sorted((sessions or {}).items()))
     if sessions is not None:
         d.roles_without_sessions = sorted(r for r in required if r not in known and not sessions.get(r))
@@ -268,6 +291,8 @@ def render(d: Drift, reg: dict[str, Any]) -> str:
     lines += block("missing grants (registry lists it, role lacks it)", d.missing_grants)
     lines += block("extra grants (role holds it, registry does not list it)", d.extra_grants)
     lines.append("sessions by login role: " + (", ".join(f"{r}={n}" for r, n in d.sessions.items()) or "none"))
+    lines.append("sessions by application_name: " + ("; ".join(d.app_sessions) or "none set"))
+    lines += block("wrong login (a service's sessions use another role than its current_role)", d.wrong_login)
     lines += block("service roles with no session now" + (" (--require-sessions: fails)" if d.require_sessions
                                                            else " (note; --require-sessions makes it fail)"),
                    d.roles_without_sessions, required)
@@ -287,6 +312,7 @@ class Live:
     roles: list[str]
     grants: list[tuple[str, str, str]]
     sessions: dict[str, int]
+    app_sessions: list[tuple[str, str, int]] = field(default_factory=list)
 
 
 _DSN_LINE = re.compile(r"^\s*" + DSN_ENV + r"\s*=\s*(.*?)\s*$")
@@ -358,9 +384,12 @@ def _read_catalog(conn, grant_roles: list[str]) -> Live:
     cur.execute(LIVE_GRANTS_SQL, (grant_roles,))
     grants = [(r[0], r[1], r[2]) for r in cur.fetchall()]
     cur.execute(LIVE_SESSIONS_SQL)
-    sessions = {r[0]: int(r[1]) for r in cur.fetchall()}
+    app_sessions = [(r[0], r[1], int(r[2])) for r in cur.fetchall()]
+    sessions: dict[str, int] = {}
+    for user, _app, n in app_sessions:
+        sessions[user] = sessions.get(user, 0) + n
     cur.execute("ROLLBACK")
-    return Live(tables, roles, grants, sessions)
+    return Live(tables, roles, grants, sessions, app_sessions)
 
 
 def load_registry(root: Path) -> dict[str, Any]:
@@ -387,7 +416,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"check_postgres_live_drift: cannot check: {exc}", file=sys.stderr)
         return 2
     d = diff(reg, live.tables, live.roles, live_grants=live.grants, sessions=live.sessions,
-             require_sessions=args.require_sessions)
+             require_sessions=args.require_sessions, app_sessions=live.app_sessions)
     if args.json:
         print(json.dumps({**asdict(d), "failed": d.failed}, indent=2))
     else:

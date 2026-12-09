@@ -1916,6 +1916,8 @@ _CALLER_GATEWAY_OPTION_KEYS = (
     "logprob_summary_only",
     "skip_spark_candidate_publish",
     "purpose",
+    # The caller's act id for the GPU lease (orion-llm-gateway pool_placement.LEASE_TURN_OPTION, issue #4740).
+    "gateway_lease_turn_id",
 )
 
 

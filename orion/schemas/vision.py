@@ -170,6 +170,13 @@ class VisionFramePointerPayload(BaseModel):
     width: Optional[int] = None
     height: Optional[int] = None
     format: Optional[str] = None
+    # Why this frame was sent, for streams that send only selected frames
+    # (body car Phase 3 spec §3.2, stream orion-body): "drive_window" (a
+    # before/after frame around a drive, action_id set) or "inspect_look"
+    # (body.inspect look=true). None for continuous streams. The frame router
+    # analyzes an orion-body frame only when this is set (require_selection).
+    selection: Optional[Literal["drive_window", "inspect_look"]] = None
+    action_id: Optional[str] = None
 
     @model_validator(mode="after")
     def _require_an_address(self) -> "VisionFramePointerPayload":

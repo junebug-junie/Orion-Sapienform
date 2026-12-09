@@ -892,3 +892,5 @@ exemptions:
   temporal_kind:rhythm_measure: "the daily measure pass is the census of the other clocks, not a loop of its own; one experience per Denver day is written from rhythm_clock_measure"
   temporal_kind:project_step: "one closed project step; not a period loop. The experience is the step row, not a scheduler tick"
   temporal_kind:finding_bet: "one graded curiosity finding bet; the grader pass is the poll, the experience is the settled bet row"
+  temporal_kind:embodied_action: "one finished body car drive action (terminal outcome row); event-driven, not a period loop. The runtime heartbeat is body state, not a mind clock"
+  temporal_kind:embodied_body_event: "one body car state change (mode/owner/fault/leaf); event-driven, not a period loop"

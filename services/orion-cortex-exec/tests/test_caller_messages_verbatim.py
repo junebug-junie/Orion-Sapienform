@@ -50,6 +50,11 @@ def test_logprob_and_spark_skip_keys_are_forwarded() -> None:
         assert key in _CALLER_GATEWAY_OPTION_KEYS
 
 
+def test_lease_turn_id_is_forwarded_to_the_gateway() -> None:
+    # Issue #4740: topic foundry names its run's act for the GPU lease through cortex.
+    assert "gateway_lease_turn_id" in _CALLER_GATEWAY_OPTION_KEYS
+
+
 def test_new_verbs_skip_identity_injection() -> None:
     for verb in ("memory_turn_classify", "topic_foundry_extract"):
         assert brain_reply_context_skipped(verb, {"mode": "brain"}) is True

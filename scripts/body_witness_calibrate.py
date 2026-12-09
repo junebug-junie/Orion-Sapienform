@@ -187,7 +187,9 @@ def split(pairs: list[Pair], *, min_heldout: int = MIN_HELDOUT_PAIRS) -> Split:
 
 def verdict(shift: float, strength: float, threshold: float) -> str:
     """What the witness says for these stored scores at this threshold: moved / not_moved / weak_pair.
-    Same logic as motion_witness.witness_pair (a test keeps the two equal)."""
+    Same logic as motion_witness.witness_pair (a test keeps the two equal). One limit: the witness compares
+    the strength before rounding it, and the row stores it rounded to 6 places. So for a pair within
+    0.000001 of the threshold this answer can differ from the witness's own."""
     if strength < threshold:
         return "weak_pair"
     return "moved" if shift >= MIN_SHIFT_PX else "not_moved"

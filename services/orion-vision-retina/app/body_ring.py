@@ -266,7 +266,7 @@ class Pin:
     action_id: str
     kind: str            # "orion" or "rc"
     at: float            # the runtime's applied / RC-start time (Pi wall clock)
-    pinned_at: float     # this process's clock when the pin was set; age counts from here
+    pinned_at: float     # this process's clock when the pin call arrived; age counts from here, not from "at"
     max_age_s: float
     frame: RingFrame
 
@@ -455,7 +455,7 @@ class BodyRingService:
         sel_b = self._select(before, "drive_window", action_id)
         sel_a = self._select(after, "drive_window", action_id)
         answer = {
-            "witness_reason": w.reason,  # "witnessed" or "uncalibrated"
+            "witness_reason": w.reason,  # "witnessed", "weak_pair" or "uncalibrated"
             "motion_observed": w.moved if w.reason == "witnessed" else None,
             "before_sha256": sel_b.sha256,
             "after_sha256": sel_a.sha256,

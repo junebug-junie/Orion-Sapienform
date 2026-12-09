@@ -234,6 +234,40 @@ def test_an_rc_pin_expires_after_60s():
     assert rig.svc.witness("rc-lease-9", 1000.0, 1059.0)[0]["missing"] == "before_pin_expired"
 
 
+def test_the_witness_call_itself_finds_an_expired_pin_with_no_health_or_pin_call_between():
+    # Nothing else touches the pin map between the pin and its late witness call: the witness call
+    # must do the age check on its own (the runtime's health poll is not what frees a pin).
+    rig = Rig(moved_from=1000.2).run_to(1000.0)
+    assert rig.pin("orion-a", "orion", 1000)["pinned"] is True
+    rig.run_to(1006.0)                                         # 1 s + 5 s: at the age, to the tick
+    answer, frames = rig.svc.witness("orion-a", 1000.0, 1001.0)
+    assert answer == {"witness_reason": "late_pair", "motion_observed": None, "missing": "before_pin_expired"}
+    assert frames == []
+    rc = Rig(moved_from=1000.2).run_to(1000.0)
+    assert rc.pin("rc-lease-1", "rc")["pinned"] is True
+    rc.run_to(1060.4)
+    assert rc.svc.witness("rc-lease-1", 1000.0, 1060.0)[0]["missing"] == "before_pin_expired"
+
+
+def test_one_tick_before_its_age_the_pin_is_still_used():
+    # The control for the test above: 0.2 s earlier the same call gets the pinned pair.
+    rig = Rig(moved_from=1000.2).run_to(1000.0)
+    rig.pin("orion-a", "orion", 1000)
+    rig.run_to(1005.8)
+    answer, _ = rig.svc.witness("orion-a", 1000.0, 1001.0)
+    assert answer["before_source"] == "pin" and answer["witness_reason"] == "uncalibrated"
+
+
+def test_pin_age_counts_from_the_pin_call_not_from_at():
+    # The pin call arrives 0.9 s after "at". The age (6 s) runs from the call: 1001.0 + 6 = 1007.0.
+    rig = Rig().run_to(1001.0)
+    assert rig.pin("orion-a", "orion", 1000, at=1000.1)["pinned"] is True
+    rig.run_to(1006.8)
+    assert rig.pins() == 1                                     # from "at" it would be gone at 1006.1
+    rig.run_to(1007.0)
+    assert rig.pins() == 0
+
+
 # ------------------------------------------------------------ pin life cycle
 def test_a_witness_call_frees_its_own_pin_and_a_second_pin_keeps_the_first_frame():
     rig = Rig(moved_from=1000.2).run_to(1000.0)
@@ -264,6 +298,18 @@ def test_a_pin_is_refused_when_off_down_or_past_the_ring_and_leaves_nothing():
     assert late.pins() == 0
     with pytest.raises(ValueError):
         late.svc.pin("a", 1010.0, "juniper")
+
+
+def test_a_pin_is_refused_when_the_ring_has_a_gap_of_more_than_1s_before_at():
+    # The camera dropped out from 1000.0 to 1001.8. A frame from before the gap is not a before frame.
+    rig = Rig().run_to(1000.0)
+    rig.ring.push(1001.8, STILL)
+    rig.ring.push(1002.0, STILL)
+    rig.t = 1002.0
+    assert rig.pin("orion-a", "orion", 1000, at=1001.7) == {"pinned": False, "reason": "no_before_frame"}
+    assert rig.pins() == 0
+    assert rig.pin("orion-b", "orion", 1000, at=1000.9) == {"pinned": True}   # 0.9 s after a frame: kept
+    assert rig.svc.pins.live(rig.t)[0].frame.ts == pytest.approx(1000.0)
 
 
 def test_a_witness_with_no_pin_uses_the_ring_as_before():
@@ -311,6 +357,22 @@ def test_a_witness_answered_before_the_threshold_was_set_stays_uncalibrated():
     assert again["witness_reason"] == "late_pair" and again["motion_observed"] is None and frames == []
 
 
+def test_a_weak_pair_after_calibration_still_carries_the_threshold_and_the_scores():
+    # Acceptance check 13b reads witness->>'threshold' and witness_reason from the stored row. A calibrated
+    # answer that gives no verdict (weak_pair) carries both, and the scores, like a witnessed one.
+    rig = Rig(threshold=0.99).run_to(1000.0)
+    rig.pin("orion-weak", "orion", 500)
+    noise = np.random.default_rng(5).integers(0, 255, size=(480, 640, 3), dtype=np.uint8)
+    for i in range(1, 8):
+        rig.ring.push(round(1000.0 + i * STEP, 6), noise)
+    rig.t = 1001.4
+    answer, frames = rig.svc.witness("orion-weak", 1000.0, 1000.5)
+    assert answer["witness_reason"] == "weak_pair" and answer["motion_observed"] is None
+    assert answer["threshold"] == 0.99 and answer["before_source"] == "pin"
+    assert 0 <= answer["peak_strength"] < 0.99 and "peak_shift_px" in answer
+    assert len(frames) == 2
+
+
 # ---------------------------------------------------------------- endpoints
 class Sink:
     def __init__(self):
@@ -337,6 +399,25 @@ def test_endpoints_pin_then_witness_uses_the_pin():
         w = c.post("/witness", json={"action_id": "rc-lease-1", "applied_at": 1000.0, "ended_at": 1005.0}).json()
         assert w["witness_reason"] == "uncalibrated" and w["before_source"] == "pin" and w["upload"] == "queued"
         assert c.get("/health").json()["pins"] == 0
+
+
+def test_pin_endpoint_passes_duration_ms_on_so_a_short_move_frees_its_pin_sooner():
+    # {action_id, at, kind, duration_ms}: a 200 ms move's pin lives 5.2 s, not the 6 s of a pin with no duration.
+    rig = Rig().run_to(1000.0)
+    sink = Sink()
+    with TestClient(create_app(rig.svc, upload=sink.upload, announce=sink.announce)) as c:
+        body = {"action_id": "orion-a", "at": 1000.0, "kind": "orion", "duration_ms": 200}
+        assert c.post("/witness/pin", json=body).json() == {"pinned": True}
+        assert c.post("/witness/pin", json=dict(body, action_id="orion-b", duration_ms=None)).json() == {"pinned": True}
+        rig.run_to(1005.0)
+        assert c.get("/health").json()["pins"] == 2
+        rig.run_to(1005.4)
+        assert [p.action_id for p in rig.svc.pins.live(rig.t)] == ["orion-b"]
+        w = c.post("/witness", json={"action_id": "orion-a", "applied_at": 1000.0, "ended_at": 1000.2}).json()
+        assert w == {"witness_reason": "late_pair", "motion_observed": None, "missing": "before_pin_expired"}
+        # A refused pin is a 200 with the reason, not an HTTP error: the runtime logs it and uses the ring.
+        r = c.post("/witness/pin", json={"action_id": "late", "at": 990.0, "kind": "rc", "duration_ms": None})
+        assert r.status_code == 200 and r.json() == {"pinned": False, "reason": "no_before_frame"}
 
 
 @pytest.mark.parametrize("body", [

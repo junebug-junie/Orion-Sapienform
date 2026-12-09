@@ -230,12 +230,17 @@ def test_a_held_out_moved_pair_that_reads_not_moved_is_noted_not_hidden():
     assert "- note: a held-out 'moved' pair reads not moved: hm-flat" in text
 
 
-def test_verdict_matches_the_witness_code():
+def _motion_witness():
     spec = importlib.util.spec_from_file_location(
         "motion_witness_for_test", ROOT / "services/orion-vision-retina/app/motion_witness.py")
     mw = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mw
     spec.loader.exec_module(mw)
+    return mw
+
+
+def test_verdict_matches_the_witness_code():
+    mw = _motion_witness()
     assert c.MIN_SHIFT_PX == mw.MIN_SHIFT_PX
     import numpy as np
 
@@ -374,3 +379,140 @@ def test_dsn_comes_from_the_argument_or_the_env(monkeypatch):
     monkeypatch.delenv(c.DSN_ENV)
     c.main([])
     assert got == ["postgresql://env-dsn/db", "postgresql://arg-dsn/db", None]
+
+
+# ------------------------------------------------- the numbers 30 / 10 / 10, to the pair
+def exact(n_moved, n_not, n_held_each, *, extra_new=()):
+    """n_moved + n_not fit pairs over the two earlier sessions, n_held_each of each label in the newest."""
+    rows = []
+    for i in range(n_moved):
+        rows.append(row(f"m-{i}", OLD1 if i % 2 == 0 else OLD2, "moved", 4.0, 0.30 + 0.01 * i, minute=i % 30))
+    for i in range(n_not):
+        rows.append(row(f"n-{i}", OLD1 if i % 2 == 0 else OLD2, "not_moved", 0.0, 0.85, minute=30 + i % 25))
+    for i in range(n_held_each):
+        rows.append(row(f"hm-{i}", NEW, "moved", 4.0, 0.40, minute=i))
+        rows.append(row(f"hn-{i}", NEW, "not_moved", 0.0, 0.90, minute=i + 20))
+    return rows + list(extra_new)
+
+
+def test_exactly_30_fit_pairs_with_10_of_a_label_and_10_held_out_is_enough():
+    text, code = c.report(exact(10, 20, 5))
+    assert code == 0 and "Proposed: ORION_BODY_WITNESS_MIN_STRENGTH=0.15\n" in text
+    assert "Fit set: 30 pairs (10 moved, 20 not_moved). Held-out: 10 pairs." in text
+    assert c.report(exact(20, 10, 5))[1] == 0
+
+
+def test_29_fit_pairs_is_one_too_few():
+    text, code = c.report(exact(10, 19, 5))
+    assert code == 1 and "Proposed:" not in text
+    assert "- fit set: 29 of 30 pairs from earlier sessions" in text
+
+
+@pytest.mark.parametrize("n_moved,n_not,short", [(9, 21, "moved"), (21, 9, "not_moved")])
+def test_9_pairs_of_one_label_is_one_too_few(n_moved, n_not, short):
+    text, code = c.report(exact(n_moved, n_not, 5))
+    assert code == 1 and "Proposed:" not in text
+    assert f"- fit set: 9 of 10 '{short}' pairs from earlier sessions" in text
+    assert "of 30 pairs" not in text                             # 30 pairs in all: only the label is short
+
+
+def test_a_newest_session_of_exactly_10_pairs_is_held_out_alone_and_9_is_not():
+    s = _split(exact(10, 20, 5))
+    assert s.heldout_sessions == [NEW] and len(s.of("held-out")) == 10
+    nine = [r for r in exact(10, 20, 5) if r["action_id"] != "hn-4"]
+    s = _split(nine)
+    assert s.heldout_sessions == [NEW, OLD2]                    # 9 pairs: the session before it is held out too
+
+
+def test_wheels_up_and_confounder_pairs_do_not_count_toward_the_10_held_out_pairs():
+    # The newest session has 4 moved / not_moved pairs and 8 wheels-up pairs. Only the 4 can grade the
+    # proposal as held-out pairs, so the session before it is held out too.
+    extra = [row(f"up-{i}", NEW, "wheels_up", 0.0, 0.99, minute=40 + i) for i in range(8)]
+    s = _split(exact(10, 20, 2, extra_new=extra))
+    assert s.heldout_sessions == [NEW, OLD2]
+    assert len(s.of("check-only")) == 8
+
+
+def test_fit_refuses_with_9_held_out_pairs_and_runs_with_10():
+    s = _split(exact(10, 20, 5))
+    fit, held = s.of("fit"), s.of("held-out")
+    assert c.fit_threshold(fit, held).threshold == 0.15
+    short = c.fit_threshold(fit, held[:9])
+    assert short.threshold is None
+    assert short.missing == ["held-out sessions: 9 of 10 moved / not_moved pairs"]
+
+
+# ------------------------------------------------- the edges of the rule
+def test_a_wrong_pair_exactly_as_strong_as_the_weakest_right_pair_is_an_overlap():
+    # At that one strength the witness would give the wrong pair a verdict too (strength >= threshold).
+    rows = corpus()
+    rows.append(row("tie", OLD1, "not_moved", 6.0, 0.30, minute=45))   # m-0, a right pair, is at 0.30 too
+    text, code = c.report(rows)
+    assert code == 1 and "Proposed:" not in text and "the pairs overlap: tie" in text
+
+
+def test_a_shift_of_exactly_2px_counts_as_moved():
+    assert c.verdict(2.0, 0.9, 0.5) == "moved" and c.verdict(1.999, 0.9, 0.5) == "not_moved"
+    # In the fit: a "moved" pair at exactly 2 px is a right pair. At strength 0.25 it is the weakest one.
+    rows = corpus()
+    rows.append(row("two-px", OLD1, "moved", 2.0, 0.25, minute=46))
+    text, code = c.report(rows)
+    assert code == 0 and "Proposed: ORION_BODY_WITNESS_MIN_STRENGTH=0.175\n" in text   # (0.10 + 0.25) / 2
+    assert "Weakest right fit pair: 0.25 (two-px)" in text
+
+
+def test_a_strength_exactly_at_the_threshold_gets_a_verdict_like_the_witness_code():
+    assert c.verdict(4.0, 0.2, 0.2) == "moved" and c.verdict(0.0, 0.2, 0.2) == "not_moved"
+    assert c.verdict(4.0, 0.199999, 0.2) == "weak_pair"
+    mw = _motion_witness()
+    import numpy as np
+
+    scene = np.random.default_rng(3).normal(size=(140, 200))
+    still = scene[10:130, 10:170]
+    for after, word, moved in ((scene[10:130, 15:175], "moved", True),      # 5 px
+                               (scene[10:130, 12:172], "moved", True),      # exactly 2 px
+                               (scene[10:130, 11:171], "not_moved", False),  # 1 px
+                               (still, "not_moved", False)):
+        # The witness compares the strength before it rounds it for the answer, so "exactly at the
+        # threshold" needs that unrounded number.
+        _, _, raw = mw.phase_correlation(mw.prepare(still), mw.prepare(after))
+        at = mw.witness_pair(still, after, strength_threshold=raw)
+        assert (at.reason, at.moved) == ("witnessed", moved)
+        assert c.verdict(at.peak_shift_px, raw, raw) == word
+        # With the stored (rounded) strength, two millionths to either side: both agree again.
+        stored = at.peak_strength
+        assert mw.witness_pair(still, after, strength_threshold=stored - 2e-6).reason == "witnessed"
+        assert c.verdict(at.peak_shift_px, stored, stored - 2e-6) == word
+        assert mw.witness_pair(still, after, strength_threshold=stored + 2e-6).reason == "weak_pair"
+        assert c.verdict(at.peak_shift_px, stored, stored + 2e-6) == "weak_pair"
+
+
+# ------------------------------------------------- the SELECT names real columns
+def _embodied_action_columns():
+    """Column names of embodied_action from the two migrations that build it (read only)."""
+    db = ROOT / "services/orion-sql-db"
+    v1 = (db / "manual_migration_embodied_body_v1.sql").read_text()
+    body = re.search(r"CREATE TABLE IF NOT EXISTS embodied_action \((.*?)\n\);", v1, re.S).group(1)
+    cols = {line.split()[0] for line in body.splitlines() if line.strip() and not line.strip().startswith("--")}
+    v2 = (db / "manual_migration_embodied_body_v2.sql").read_text()
+    cols |= set(re.findall(r"^ALTER TABLE embodied_action ADD COLUMN IF NOT EXISTS (\w+)", v2, re.M))
+    return cols
+
+
+def test_the_select_reads_only_columns_the_migrations_create():
+    cols = _embodied_action_columns()
+    assert {"action_id", "witness", "started_at", "stored_at"} <= cols          # v1 was parsed
+    assert {"human_label", "demo_kind", "orion_session_id", "why"} <= cols      # v2 was parsed
+    inner = re.search(r"FROM \(\s*SELECT (.*?) FROM embodied_action WHERE (.*?)\) t", c.ROWS_SQL, re.S)
+    select_list, where = inner.group(1), inner.group(2)
+    select_list = re.sub(r"'[^']*'", " ", select_list)           # jsonb keys are not columns
+    select_list = re.sub(r"\bAS \w+", " ", select_list)          # nor are the output names
+    used = set(re.findall(r"[a-z_]+", select_list)) - {"coalesce"}
+    used |= set(re.findall(r"[a-z_]+", where))
+    assert {"witness", "orion_session_id", "human_label", "demo_kind", "started_at"} <= used   # the parse saw them
+    assert used <= cols, sorted(used - cols)
+    # The sql-writer model maps the same names (services/orion-sql-writer/app/models/embodied_body.py).
+    model = (ROOT / "services/orion-sql-writer/app/models/embodied_body.py").read_text()
+    action_model = model.split("class EmbodiedBodyEventSQL")[0]
+    for col in sorted(used):
+        assert re.search(rf"^    {col} = Column\(", action_model, re.M), col

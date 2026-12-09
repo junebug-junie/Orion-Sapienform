@@ -131,6 +131,6 @@ No restart required.
 
 ## PR link
 
-(filled after opening)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4783
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

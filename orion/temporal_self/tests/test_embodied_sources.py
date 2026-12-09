@@ -47,15 +47,15 @@ def test_consequential_terminals_emit_with_a_witness_honest_label():
     stuck = S.embodied_action(_action(motion_observed=False, witness_reason="witnessed"))
     assert stuck is not None and "witness saw no motion" in stuck.label
     moved = S.embodied_action(_action(motion_observed=True, witness_reason="witnessed"))
-    assert moved.label == ("drove 0.2 s at 40/40 (attended nudge; operator claimed: hermes, not verified, issue #4511)"
-                           " — applied, motion witnessed")
+    assert moved.label == ("drove 0.2 s at 40/40 — applied, motion witnessed"
+                           " (attended nudge; operator claimed: hermes, not verified, issue #4511)")
     assert moved.event_id == "embodied_action:attended-1" and moved.related_refs == ["body:hermes-car"]
 
 
 def test_the_spec_label_shape_for_an_unwitnessed_drive():
     assert S.embodied_action_label(_action()) == (
-        "drive 0.2 s at 40/40 (attended nudge; operator claimed: hermes, not verified, issue #4511)"
-        " — applied, motion not observed")
+        "drive 0.2 s at 40/40 — applied, motion not observed"
+        " (attended nudge; operator claimed: hermes, not verified, issue #4511)")
 
 
 def test_label_never_says_drove_without_witnessed_motion():
@@ -72,7 +72,10 @@ def test_body_events_only_now_worthy_kinds_emit():
     assert S.embodied_body_event(_body("control_changed", to="RC_CONTROL", frm="SAFE_IDLE")) is not None
     assert S.embodied_body_event(_body("control_changed", to="E_STOP", frm="HUB_MANUAL")) is not None
     assert S.embodied_body_event(_body("control_changed", to="SAFE_IDLE", frm="RC_CONTROL")) is None
-    assert S.embodied_body_event(_body("link_restored")) is None
+    back = S.embodied_body_event(_body("link_restored", detail={"down_s": 12.34}))
+    assert back is not None and back.label == "car link to the motor board restored, down up to 12.3 s (serial back)"
+    plain = S.embodied_body_event(_body("link_restored"))
+    assert plain is not None and plain.label == "car link to the motor board restored (serial back)"
     assert S.embodied_body_event(_body("session_opened", detail={"session_open_fault": 0, "fw": "v2"})) is None
     assert S.embodied_body_event(_body("session_opened", detail={"session_open_fault": "0x00"})) is None
     faulted = S.embodied_body_event(_body("session_opened", detail={"session_open_fault": "0x02", "fw": "v2"}))
@@ -105,6 +108,8 @@ def test_magnitude_rules_rank_body_rows_against_each_other():
     assert _mag(b, S.embodied_body_event(_body("control_changed", to="E_STOP"))) == 3.0
     assert _mag(b, S.embodied_body_event(_body("control_changed", to="RC_CONTROL"))) == 2.0
     assert _mag(b, S.embodied_body_event(_body("link_lost"))) == 1.0
+    # A recovery ranks with the loss it answers, never NULLS LAST below it (PR #4797 review, question 7).
+    assert _mag(b, S.embodied_body_event(_body("link_restored", detail={"down_s": 3.0}))) == 1.0
 
 
 def test_now_label_and_template_never_claim_motion_without_a_witness():
@@ -156,3 +161,74 @@ def test_pi_clock_behind_keeps_the_pi_time_and_orders_by_stored_at():
     assert ev.occurred_at == T - behind and event_available_at(ev) == stored
     bev = S.embodied_body_event(dict(_body("link_lost"), observed_at=T - behind, stored_at=stored))
     assert bev.occurred_at == T - behind and event_available_at(bev) == stored
+
+
+def _timeline(*statuses):
+    return [{"status": s, "reason": None, "observed_at": f"2026-12-08T18:00:0{i}+00:00", "event_id": f"e{i}"}
+            for i, s in enumerate(statuses)]
+
+
+def test_a_late_ack_after_a_timeout_still_emits_and_says_so():
+    """PR #4797 review, question 2: sql-writer turns a stored timeout into completed when a late ack lands. The
+    unwitnessed completed row must still emit (same event id) so the store can replace the timeout words."""
+    first = S.embodied_action(_action(status="timeout", timeline=_timeline("accepted", "timeout")))
+    late = S.embodied_action(_action(status="completed", reason="applied_output_ttl_elapsed",
+                                     timeline=_timeline("accepted", "timeout", "completed")))
+    assert first is not None and late is not None and late.event_id == first.event_id
+    assert late.verdict == "completed" and "applied after timeout" in late.label
+    assert late.payload["earlier_outcomes"] == ["timeout"]
+    assert "drove" not in late.label  # still no witness
+    # A clean completed drive with no consequential past still emits nothing.
+    assert S.embodied_action(_action(timeline=_timeline("accepted", "applied", "completed"))) is None
+    # The timeline may arrive as JSON text from the driver.
+    import json
+    assert S.embodied_action(_action(timeline=json.dumps(_timeline("failed", "completed")))) is not None
+
+
+def test_now_label_marks_a_revised_row():
+    """PR #4797 review, question 3: a rewritten row is shown as a revision of the same drive."""
+    plain = now_label("embodied_action", "drive 0.2 s at 40/40 — timeout", "timeout", {})
+    revised = now_label("embodied_action", "drive 0.2 s at 40/40 — timeout, witness saw no motion", "timeout",
+                        {"supersedes": [{"label": "drive 0.2 s at 40/40 — timeout", "verdict": "timeout"}]})
+    assert not plain.startswith("revised:") and revised.startswith("revised: embodied action: ")
+
+
+def test_a_long_revised_label_keeps_the_witness_words_in_the_now():
+    """PR #4797 review, question 7: kind word + "revised: " + a ~190-character takeover-after-timeout label + the
+    "[interrupted_manual_takeover]" verdict now_label appends must not cut the witness words. The operator claim
+    sits last (before the verdict), so a cut at NOW_LABEL_MAX takes the claim and the verdict instead."""
+    from orion.schemas.temporal_self import NOW_LABEL_MAX
+
+    row = _action(status="interrupted_manual_takeover", reason="no_ack_from_uno", motion_observed=True,
+                  witness_reason="witnessed", who="hermes-attended-operator-console",
+                  timeline=_timeline("timeout", "interrupted_manual_takeover"))
+    ev = S.embodied_action(row)
+    assert 185 <= len(ev.label) <= 200, len(ev.label)
+    shown = now_label("embodied_action", ev.label, ev.verdict,
+                      {**ev.payload, "supersedes": [{"label": "old", "verdict": "timeout"}]})
+    assert len(shown) == NOW_LABEL_MAX and shown.endswith("…")  # the cut happened
+    assert shown.startswith("revised: embodied action: drive 0.2 s at 40/40 — interrupted manual takeover")
+    assert "after timeout, motion witnessed" in shown
+
+
+def test_fair_order_puts_a_revised_row_first_in_its_kind_whatever_its_salience():
+    """PR #4797 review, question 4, without Postgres: the revised drive is the oldest AND has a lower first-store
+    salience than the two newer drives; it still takes one of the NOW_MAX_PER_ORGAN seats, and the other goes to
+    the best of the rest."""
+    from datetime import datetime, timedelta, timezone
+
+    from orion.integration.organs import load_organs
+    from orion.temporal_self.now import build_now
+
+    t = datetime(2026, 12, 9, 1, 0, tzinfo=timezone.utc)
+
+    def row(aid, minutes, salience, ranked=None, sup=False):
+        return {"event_id": f"embodied_action:{aid}", "source_kind": "embodied_action",
+                "occurred_at": t + timedelta(minutes=minutes), "label": aid, "verdict": "failed",
+                "related_refs": [], "payload": {"supersedes": [{"label": "x"}]} if sup else {},
+                "salience": salience, "surprise_nats": None, "ranked_at": ranked}
+
+    rows = [row("old", 0, 0.1, ranked=t + timedelta(minutes=10), sup=True), row("mid", 1, 0.8), row("new", 2, 0.9)]
+    shown = build_now(rows, "prime", since=t, as_of=t + timedelta(minutes=11), shown_id="s", registry=load_organs())
+    ids = [i.event_id for i in shown.items if i.source_kind == "embodied_action"]
+    assert ids == ["embodied_action:old", "embodied_action:new"]

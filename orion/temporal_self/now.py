@@ -186,6 +186,11 @@ def _sum_present(*vals: Any) -> Optional[float]:
 _SEVERITY = {"degraded": 1.0, "critical": 2.0}
 
 
+# Body car magnitudes (action_outcome_magnitude, body_event_magnitude): HAND-SET ranks, UNVERIFIED against any
+# outcome. Inert until a kind has 20 past events (salience is NULL before that), and the car has far fewer today.
+# Revisit at body car Phase 6, when Cortex first acts on a physical goal and real outcomes exist (Orion round 3 on
+# PR #4763). link_restored has the same magnitude as link_lost (Orion's review of PR #4797, question 7): with none it
+# sorts NULLS LAST in NOW_CANDIDATES_SQL and a felt link_lost could be shown without its answer.
 def _action_outcome_magnitude(p: Mapping[str, Any]) -> Optional[float]:
     status = str(p.get("status") or "")
     if status in ("stopped_by_safety", "interrupted_manual_takeover"):
@@ -203,7 +208,7 @@ def _body_event_magnitude(p: Mapping[str, Any]) -> Optional[float]:
         return 3.0
     if kind == "control_changed" and p.get("to_value") == "RC_CONTROL":
         return 2.0
-    if kind == "link_lost":
+    if kind in ("link_lost", "link_restored"):
         return 1.0
     return None
 
@@ -233,9 +238,10 @@ MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     # (sources.experiment_result). A clear effect is more notable than a null; z does not drift with age.
     "effect_z": lambda r: (lambda z: abs(z) if z is not None else None)(_num((r.get("payload") or {}).get("effect_z"))),
     # body car (Phase 4 spec section 4.3): ranks body rows only against each other (salience is per kind).
+    # HAND-SET, UNVERIFIED, inert under 20 past events; revisit at Phase 6 (see _action_outcome_magnitude).
     # embodied_action: safety stop or takeover 3, failure / timeout / gate refusal of an Orion action 2, witnessed 1.
     "action_outcome_magnitude": lambda r: _action_outcome_magnitude(r.get("payload") or {}),
-    # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost 1.
+    # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost / link_restored 1.
     "body_event_magnitude": lambda r: _body_event_magnitude(r.get("payload") or {}),
 }
 
@@ -262,6 +268,8 @@ def salience_of(mag: Optional[float], at: datetime, history: Iterable[tuple[date
 
 
 # --------------------------------------------------------------------------- labels
+
+_WANT_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
 
 _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Never the experiment arm (#3458): the three-arm curiosity test (#3183) and the dream/control hypothesis
@@ -306,6 +314,10 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Swing A: used only when a stored finding bet carries no label of its own.
     "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
                               else "a finding bet"),
+    # Issue #4693: used only when a stored want event has an empty label, which the orion_want adapter never
+    # writes (it refuses a row with no words). Even then it carries Orion's words from the payload, never an id.
+    "orion_want": lambda p: (f"{_WANT_WORDS.get(str(p.get('action')), 'I want')}: {p['words']}" if p.get("words")
+                             else "a want whose words this row does not hold"),
 }
 
 
@@ -345,6 +357,11 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
             text = source_kind.replace("_", " ")
     if verdict and str(verdict) not in text:
         text = f"{text} [{verdict}]"
+    # The store rewrote this row (embodied_action only, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
+    # in payload.supersedes: say it is a revision of an experience already shown, not a second one.
+    sup = (payload or {}).get("supersedes")
+    if isinstance(sup, list) and sup:
+        text = f"revised: {text}"
     text = " ".join(text.split())
     return text if len(text) <= NOW_LABEL_MAX else text[: NOW_LABEL_MAX - 1] + "…"
 
@@ -436,11 +453,30 @@ def held_tier(c: Mapping[str, Any], lookup: Mapping[str, list[tuple[str, int]]])
     return min(hits.values()) if hits else None
 
 
+def _recency(c: Mapping[str, Any]) -> float:
+    """When the row became news: ``ranked_at`` (NOW_CANDIDATES_SQL; a revised row's revision time, issue #4788) when
+    the caller gave one, else occurred_at."""
+    t = c.get("ranked_at") or c["occurred_at"]
+    return t.timestamp()
+
+
+def _revised(c: Mapping[str, Any]) -> bool:
+    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action only, issue #4788).
+    A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
+    so a revised candidate's latest revision is inside the reader's window: for a reader whose cursor moves, one it
+    has not seen. A reader that re-reads an old window (no cursor move) sees it lead its kind again, like every row
+    in that window keeps its place. NOW_CANDIDATES_SQL tests the same non-empty list."""
+    sup = (c.get("payload") or {}).get("supersedes")
+    return isinstance(sup, list) and bool(sup)
+
+
 def _kind_key(c: Mapping[str, Any]) -> tuple:
-    """Order inside ONE source kind: salience high to low where the kind scores it, then newest. Salience is only
-    ever compared with the same kind's salience (it is a place in that kind's own history)."""
+    """Order inside ONE source kind: a revised row first (PR #4797 review, question 4: a late witness on an old drive
+    must not lose its place under NOW_MAX_PER_ORGAN to newer drives with a higher first-store salience), then salience
+    high to low where the kind scores it, then newest (``_recency``). Salience is only ever compared with the same
+    kind's salience (it is a place in that kind's own history). NOW_CANDIDATES_SQL uses the same order."""
     sal = c.get("salience")
-    return (0 if sal is not None else 1, -(sal or 0.0), -c["occurred_at"].timestamp(), str(c["event_id"]))
+    return (0 if _revised(c) else 1, 0 if sal is not None else 1, -(sal or 0.0), -_recency(c), str(c["event_id"]))
 
 
 UNSCORED_STANDING = 0.5  # an unscored row's expected place in its own kind's history (module docstring of _fair_order)
@@ -496,7 +532,7 @@ def _fair_order(pool: Sequence[Mapping[str, Any]], registry: OrganRegistry,
     def key(c: Mapping[str, Any]) -> tuple:
         eid = str(c["event_id"])
         return (0 if is_held[eid] else 1, kind_rank[eid], -_standing(c), kind_count[str(c["source_kind"])],
-                -c["occurred_at"].timestamp(), eid)
+                -_recency(c), eid)
 
     by_organ: dict[str, list[Mapping[str, Any]]] = {}
     for c in sorted(pool, key=key):

@@ -27,7 +27,7 @@ from typing import Any, Callable, Iterable, Mapping
 from orion.dream.correlation import cycle_correlation_id
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
-from orion.schemas.temporal_self import LABEL_MAX, TemporalSelfEventV1
+from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
 from orion.vision.motion_story_gate import gate_passed, tally_from_counts
 
@@ -1566,7 +1566,8 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
 # docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3. Rows come from the two tables
 # orion-sql-writer keeps (embodied_action, embodied_body_event). Only CONSEQUENTIAL rows become experience: a
 # completed drive with no witness is the Uno echoing a command, not something that happened to Orion, and a
-# link_restored or a clean power-on is not news. Those rows stay readable by SQL and `dig body`.
+# clean power-on is not news. Those rows stay readable by SQL and `dig body car`. link_restored IS now-worthy (Orion
+# round 3 on PR #4763): a felt link_lost needs its recovery entry, or the now says the link is down for good.
 
 EMBODIED_TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed", "timeout", "stopped_by_safety",
                                         "interrupted_manual_takeover", "unknown"})
@@ -1588,13 +1589,31 @@ def embodied_gate_refusal(row: Row) -> bool:
             and str(row.get("reason") or "").startswith(EMBODIED_GATE_REASON_PREFIX))
 
 
+def embodied_earlier_outcomes(row: Row) -> list[str]:
+    """Consequential terminal statuses in the row's timeline that are not its final status, oldest first.
+
+    sql-writer (physical_body_persist.merge_action_row) keeps every terminal outcome in the timeline column and
+    sets status to the newest. A late ack can turn a stored timeout into completed (Orion's review of PR #4797,
+    question 2): the timeout still happened, and the experience must be updated, not left saying timeout."""
+    tl = _json(row.get("timeline")) or []
+    final = str(row.get("status") or "")
+    out: list[str] = []
+    for e in tl if isinstance(tl, list) else []:
+        s = str(e.get("status") or "") if isinstance(e, dict) else ""
+        if s in EMBODIED_CONSEQUENTIAL_STATUSES and s != final and s not in out:
+            out.append(s)
+    return out
+
+
 def embodied_action_consequential(row: Row) -> bool:
     """Spec section 4.3: failed, timeout, stopped_by_safety, interrupted_manual_takeover, a gate refusal that
-    blocked an Orion-source action, or any terminal drive a witness judged (motion_observed true or false)."""
+    blocked an Orion-source action, or any terminal drive a witness judged (motion_observed true or false).
+    Also a drive whose final status is ordinary but that earlier reached one of those (a late ack after a
+    timeout): it was already an experience, so its update must reach the store."""
     status = str(row.get("status") or "")
     if status not in EMBODIED_TERMINAL_STATUSES:
         return False
-    if status in EMBODIED_CONSEQUENTIAL_STATUSES or embodied_witnessed(row):
+    if status in EMBODIED_CONSEQUENTIAL_STATUSES or embodied_witnessed(row) or embodied_earlier_outcomes(row):
         return True
     return embodied_gate_refusal(row) and str(row.get("source") or "") == "orion"
 
@@ -1628,8 +1647,8 @@ def _embodied_witness_words(row: Row) -> str:
 
 
 def embodied_action_label(row: Row) -> str:
-    """'drive 0.2 s at 40/40 (attended nudge; operator claimed: hermes, not verified, issue #4511) — applied, motion
-    not observed'. Code-written, no model prose.
+    """'drive 0.2 s at 40/40 — applied, motion not observed (attended nudge; operator claimed: hermes, not verified,
+    issue #4511)'. Code-written, no model prose.
 
     Says "drove" only when the camera witness saw motion (motion_observed True); the Uno ack is not motion."""
     req = _json(row.get("requested")) or {}
@@ -1640,12 +1659,16 @@ def embodied_action_label(row: Row) -> str:
     status = str(row.get("status") or "")
     who = _embodied_who(row)
     witness = _embodied_witness_words(row)
+    earlier = embodied_earlier_outcomes(row)
+    after = (" after " + ", ".join(s.replace("_", " ") for s in earlier)) if earlier else ""
     if status == "completed":
         verb = "drove" if (embodied_witnessed(row) and row.get("motion_observed") is True) else "drive"
-        return clip(f"{verb} {secs} at {speeds} ({who}) — applied, {witness}")
+        return clip(f"{verb} {secs} at {speeds} — applied{after}, {witness} ({who})")
     reason = str(row.get("reason") or "").strip()
-    what = status.replace("_", " ") + (f" ({reason})" if reason else "")
-    return clip(f"drive {secs} at {speeds} ({who}) — {what}, {witness}")
+    what = status.replace("_", " ") + (f" ({reason})" if reason else "") + after
+    # The who-clause goes last (PR #4797 review, question 7): the now cuts a label at NOW_LABEL_MAX after adding the
+    # kind word and a "revised: " marker, and a cut must take the unverified operator claim, not the witness words.
+    return clip(f"drive {secs} at {speeds} — {what}, {witness} ({who})")
 
 
 def _not_after_stored(t: Any, stored_at: Any) -> datetime | None:
@@ -1662,7 +1685,10 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     """One consequential terminal embodied_action row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS).
 
     The row is re-read whenever sql-writer changes it (stored_at moves), so a camera witness that lands after an
-    unwitnessed completed row makes the row consequential then, and it is emitted in that later window."""
+    unwitnessed completed row makes the row consequential then, and it is emitted in that later window. A drive that
+    was already consequential (failed, timeout, ...) re-emits the same event id with the witness words or a new
+    status (a late ack); the store updates that one row's label/verdict/payload and ingested_at and keeps the old
+    words in payload.supersedes (temporal_self_store.INSERT_EVENT_SQL, issue #4788, PR #4797 review)."""
     if not embodied_action_consequential(row):
         return None
     status = str(row.get("status") or "")
@@ -1674,6 +1700,7 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         "source": row.get("source"), "who": row.get("who"), "status": status, "reason": row.get("reason"),
         "requested": req if isinstance(req, dict) else {}, "applied": applied if isinstance(applied, dict) else {},
         "motion_observed": row.get("motion_observed"), "witness_reason": row.get("witness_reason"),
+        **({"earlier_outcomes": embodied_earlier_outcomes(row)} if embodied_earlier_outcomes(row) else {}),
         **_available_payload(row.get("stored_at")),
     }
     return _event(
@@ -1699,7 +1726,7 @@ def _fault_code(v: Any) -> int | None:
 
 def embodied_body_event_now_worthy(row: Row) -> bool:
     kind = str(row.get("kind") or "")
-    if kind in ("link_lost", "fault"):
+    if kind in ("link_lost", "link_restored", "fault"):
         return True
     if kind == "control_changed":
         return str(row.get("to_value") or "") in EMBODIED_NOW_CONTROL_MODES
@@ -1707,7 +1734,7 @@ def embodied_body_event_now_worthy(row: Row) -> bool:
         detail = _json(row.get("detail")) or {}
         code = _fault_code(detail.get("session_open_fault")) if isinstance(detail, dict) else None
         return bool(code)
-    return False  # link_restored, a clean session_opened, anything unknown
+    return False  # a clean session_opened, anything unknown
 
 
 def embodied_body_event_label(row: Row) -> str:
@@ -1717,6 +1744,12 @@ def embodied_body_event_label(row: Row) -> str:
     detail = detail if isinstance(detail, dict) else {}
     if kind == "link_lost":
         return "car lost its link to the motor board"
+    if kind == "link_restored":
+        # down_s runs from the last moment the link was seen open, so the true outage is at most this long
+        # (body_state.change_events; Orion's review of PR #4797, question 6).
+        down = _finite(detail.get("down_s"))
+        return clip(f"car link to the motor board restored, down up to {down:.1f} s (serial back)" if down is not None
+                    else "car link to the motor board restored (serial back)")
     if kind == "fault":
         return clip(f"car fault {to or 'set'}" + (f" (was {frm})" if frm else ""))
     if kind == "control_changed":
@@ -1744,6 +1777,52 @@ def embodied_body_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
         payload={"body_id": body, "node": row.get("node"), "kind": kind, "from_value": row.get("from_value"),
                  "to_value": row.get("to_value"), "detail": detail if isinstance(detail, dict) else {},
                  **_available_payload(row.get("stored_at"))},
+    )
+
+
+def clip_at_word_end(text: Any, limit: int) -> str:
+    """At most `limit` characters, cut at a sentence end in the last 40%, else at a word end, then "…"
+    (orion.dig.wants.clip_words has the same rule). Only a single word longer than half the limit is cut inside."""
+    s = " ".join(str(text or "").split())
+    if len(s) <= limit:
+        return s
+    cut = s[: max(1, limit - 1)]
+    end = max(cut.rfind(p) for p in (". ", "! ", "? "))
+    if end >= int(limit * 0.6):
+        return cut[: end + 1] + "…"
+    space = cut.rfind(" ")
+    if space >= limit // 2:
+        return cut[:space].rstrip(" ,;:-—") + "…"
+    return cut + "…"
+
+
+WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+
+
+def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One act on one of Orion's wants (issue #4693): an ``orion_want_event`` row Orion wrote with
+    ``dig want``. Time: ``at``, when the command ran. Verdict: the act (spoke | changed | dropped). Label:
+    Orion's own words after a code-written prefix, never extracted from chat. related_refs: the want and the turn
+    it was said in (correlation:<turn>, which is chat_history_log.correlation_id for a chat turn). No magnitude:
+    salience NULL."""
+    action = str(row.get("action") or "")
+    want_id = " ".join(str(row.get("want_id") or "").split())
+    words = " ".join(str(row.get("words") or "").split())
+    if action not in WANT_ACTION_WORDS or not want_id or not words:
+        return None
+    # The now prints "orion want: <label> [<act>]" in at most NOW_LABEL_MAX characters. Clip Orion's words here, at a
+    # sentence or word end, so the now never has to cut one mid-word.
+    prefix = f"{WANT_ACTION_WORDS[action]}: "
+    room = NOW_LABEL_MAX - len("orion want: ") - len(prefix) - len(f" [{action}]")
+    shown = clip_at_word_end(words, room)
+    turn = " ".join(str(row.get("turn_corr") or "").split())
+    refs = [f"want:{want_id}"] + ([f"correlation:{turn}"] if turn else [])
+    payload: dict[str, Any] = {"want_id": want_id, "action": action, "words": shown, "status": row.get("status"),
+                               "turn_corr": turn or None, "supersedes_event_id": row.get("supersedes_event_id")}
+    return _event(
+        kind="orion_want", table="orion_want_event", ref=row.get("event_id"), at=row.get("at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=turn or None, related_refs=refs,
+        label=prefix + shown, verdict=action, payload=payload,
     )
 
 
@@ -1789,6 +1868,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "finding_bet": finding_bet,
     "embodied_action": embodied_action,
     "embodied_body_event": embodied_body_event,
+    "orion_want": orion_want,
 }
 
 
@@ -1802,11 +1882,11 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
-                                   "hub_browse", "room_arrival", "finding_bet"})
+                                   "hub_browse", "room_arrival", "finding_bet", "orion_want"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
-                                    "hub", "prediction_turn_self_bet"})
+                                    "hub", "prediction_turn_self_bet", "orion_want_event"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

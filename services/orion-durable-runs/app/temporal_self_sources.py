@@ -230,7 +230,7 @@ WHERE event_type = 'room_arrival' AND created_at >= %(lo)s AND created_at < %(hi
     # Optional tables: until manual_migration_embodied_body_v1.sql is applied these kinds are skipped.
     SourceQuery("embodied_action", """
 SELECT action_id, body_id, node, source, who, correlation_id, requested, applied, status, reason,
-  motion_observed, witness_reason, started_at, ended_at, stored_at
+  motion_observed, witness_reason, timeline, started_at, ended_at, stored_at
 FROM embodied_action
 WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
   AND status IN ('failed', 'timeout', 'stopped_by_safety', 'interrupted_manual_takeover', 'rejected', 'completed',
@@ -240,7 +240,7 @@ WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
 SELECT event_id, body_id, node, kind, from_value, to_value, detail, observed_at, stored_at
 FROM embodied_body_event
 WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
-  AND kind IN ('link_lost', 'fault', 'control_changed', 'session_opened')
+  AND kind IN ('link_lost', 'link_restored', 'fault', 'control_changed', 'session_opened')
 """, optional_table="embodied_body_event"),
     SourceQuery("hub_browse", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
@@ -520,6 +520,14 @@ LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9)   --
 WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened')   -- void is not experience
   AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
 """, optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
+    # Orion's wants (issue #4693): one experience per act on a want (spoke / changed / dropped), available at
+    # `at`. Insert-only (sql-writer from orion:dig:want), so the window is exact. optional_table: a database
+    # without manual_migration_orion_want_v1.sql skips this kind and never fails the chronicle window.
+    SourceQuery("orion_want", """
+SELECT event_id, want_id, action, words, status, at, turn_corr, supersedes_event_id
+FROM orion_want_event
+WHERE at >= %(lo)s AND at < %(hi)s
+""", optional_table="orion_want_event"),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

@@ -23,6 +23,8 @@ def test_dream_day_and_distill_wire_supersede_in_durable_runs():
     assert "supersede_check" in distill_graph
     assert admission.count("_plan_supersede") >= 2
     assert "skipped_supersede_plan" in dream_graph and "skipped_supersede_plan" in distill_graph
+    # Live failure after PR #4553: persist lambda must forward supersede kwargs to persist_dream_day.
+    assert "persist=lambda fields, result, route, **kw:" in admission
 
 
 def test_missing_plan_records_skip_when_supersede_enabled(monkeypatch):

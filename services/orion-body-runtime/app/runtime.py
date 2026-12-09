@@ -53,6 +53,7 @@ REOPEN_BACKOFF_S = 2.0
 NETWORK_UP_WINDOW_S = 15.0
 CLIENT_IDLE_S = 5.0
 AUDIO_PROBE_EVERY_S = 5.0
+CAMERA_FLIP_LOG_EVERY_S = 60.0  # at most one camera-flip log line per minute; the next line counts the rest
 WITNESS_JOIN_S = 4.0     # shutdown waits this long for witness threads to enqueue their witness follow-up
 # Outbox id suffix of the witness follow-up outcome (same action_id and status, its own row and ack).
 WITNESS_EVENT_SUFFIX = "-witness"
@@ -122,6 +123,8 @@ class Runtime:
         self.retina = retina
         self.proc_asound_root = proc_asound_root
         self._audio_next = -1e9
+        self._camera_log_next = -1e9
+        self._camera_flips_unlogged = 0
         self._witness_threads: set[threading.Thread] = set()
         self._witness_lock = threading.Lock()
 
@@ -379,7 +382,21 @@ class Runtime:
         tr = self.tracker
         now = _ts(self.wall())
         if self.retina is not None:
-            tr.camera = senses.camera_leaf(self.retina.health(), self.retina.policy_enabled(), now=now)
+            leaf = senses.camera_leaf(self.retina.health(), self.retina.policy_enabled(), now=now)
+            was = tr.camera.availability if tr.camera is not None else None
+            if leaf.availability != was:
+                # A log line per flip (PR #4797 review round 2, question 9): until issue #4799 writes a durable row,
+                # this log is the only record of when the camera went dark and why. A camera flapping across the 2 s
+                # observed/stale line would log every poll, so at most one line per CAMERA_FLIP_LOG_EVERY_S; the next
+                # line says how many flips it did not log.
+                self._camera_flips_unlogged += 1
+                if self.mono() >= self._camera_log_next:
+                    more = self._camera_flips_unlogged - 1
+                    log(f"camera leaf {was or 'unset'} -> {leaf.availability}: {leaf.reason or '-'}"
+                        + (f" ({more} earlier flips not logged)" if more else ""))
+                    self._camera_flips_unlogged = 0
+                    self._camera_log_next = self.mono() + CAMERA_FLIP_LOG_EVERY_S
+            tr.camera = leaf
         if self.proc_asound_root is not None and self.mono() >= self._audio_next:
             self._audio_next = self.mono() + AUDIO_PROBE_EVERY_S
             tr.audio = senses.audio_leaf(self.proc_asound_root, now=now)

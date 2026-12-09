@@ -533,7 +533,8 @@ class Settings(BaseSettings):
     # just closed (one turn on DREAM_DAY_ROUTE that reads the day and writes up to 5 memories, channel 'dream').
     # The window end is the run's admission deadline: a missed night is a missed night. Needs admission
     # (DURABLE_RUNS_ADMISSION_ENABLED). false -> no tick, no runs (rollback: set false, restart; POST
-    # /dream-day/run refuses too).
+    # /dream-day/run refuses too). false also turns the boot-time persist wiring check from a refused boot into an
+    # error line plus refused dream.day runs (app/dream_day_graph.py check_persist_wiring).
     dream_day_enabled: bool = Field(True, alias="DREAM_DAY_ENABLED")
     dream_day_start_hour_local: int = Field(1, ge=0, le=22, alias="DREAM_DAY_START_HOUR_LOCAL")
     dream_day_end_hour_local: int = Field(3, ge=1, le=23, alias="DREAM_DAY_END_HOUR_LOCAL")

@@ -441,9 +441,43 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Every keyword the persist node may send to deps.persist. check_persist_wiring binds exactly these, so a wiring
+# that cannot take them fails when the service builds its graphs (boot, and every test that builds the graph),
+# not at night inside a run. A new keyword goes here first; tests/test_dream_day.py fails when the node sends another.
+PERSIST_KW = ("supersede_plan", "supersede_links")
+
+
+def check_persist_wiring(fn: Callable[..., Any], *, leading: int = 0, fatal: bool = True) -> bool:
+    """TypeError when ``fn`` cannot be called the way the persist node calls ``deps.persist``: three positional
+    arguments (after ``leading`` more that the wiring puts first, e.g. the pool) plus every PERSIST_KW name.
+    Reads signatures only; calls nothing. PR #4808: a 3-argument lambda cost the 2026-12-07 night its persist.
+
+    ``fatal=False`` is for a service whose day dream is switched off (DREAM_DAY_ENABLED=false, the documented
+    rollback): the same finding is logged as an error and returned as False, so the off switch still starts the
+    service and every other workflow (Orion PR #4808 r3 Q1). True: the wiring fits."""
+    import inspect
+
+    try:
+        # follow_wrapped=False: the node calls ``fn`` itself, so read its own signature, not one it wraps.
+        # ValueError: a callable with no readable signature. Refused too: the check cannot pass what it cannot read.
+        inspect.signature(fn, follow_wrapped=False).bind(*([None] * (leading + 3)), **dict.fromkeys(PERSIST_KW))
+    except (TypeError, ValueError) as exc:
+        message = (f"dream.day persist wiring cannot take the persist node's call "
+                   f"({getattr(fn, '__qualname__', fn)}): {exc}")
+        if fatal:
+            raise TypeError(message) from exc
+        logger.error("dream_day_persist_wiring_broken %s -- DREAM_DAY_ENABLED=false, so the service starts and "
+                     "dream.day runs are refused", message)
+        return False
+    return True
+
+
 def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpointer: Any,
-                          call_llm: CallLlmFn | None = None, link: LinkFn | None = None):
+                          call_llm: CallLlmFn | None = None, link: LinkFn | None = None, *,
+                          wiring_fatal: bool = True):
     from langgraph.graph import END, START, StateGraph
+
+    check_persist_wiring(deps.persist, fatal=wiring_fatal)
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
     retry_wait = retry_wait_node(admission)

@@ -127,7 +127,7 @@ reference_library_receipt
   created_at      timestamptz not null
 ```
 
-`orion_readonly` gets `SELECT` on all three. The grant file is applied by hand once Juniper says yes, same as the other dig grants. Search does not refuse when the grant is missing: the command output is the result Orion sees. A test fails if the migration has no grant line.
+`orion_readonly` gets `SELECT` on all three. The grant was applied live on 2026-12-08. Search does not refuse when the grant is missing: the command output is the result Orion sees. A test fails if the migration has no grant line.
 
 `used` is written only when the caller says so, in a later patch. Ingest, search, and open must not invent it.
 

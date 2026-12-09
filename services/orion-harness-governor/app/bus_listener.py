@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -33,8 +34,16 @@ from orion.harness.grammar_emit import (
     build_harness_grammar_finalize_events,
     publish_harness_lifecycle_grammar,
 )
+from orion.harness.lived_names import (
+    load_turn_aliases, name_check_trace, reply_aliases, rewrite_reply, rewrite_request,
+)
 from orion.harness.repair import map_repair_pressure_contract
-from orion.harness.runner import HarnessRunner, _record_recall_gate_from_debug
+from orion.harness.runner import (
+    HarnessRunner,
+    _record_recall_gate_from_debug,
+    self_report_artifact_fields,
+    stance_contract_artifact_fields,
+)
 from orion.harness.step_stream import publish_harness_run_draft_preview
 from orion.harness.substrate_client import HarnessSubstrateClient
 from orion.schemas.harness_finalize import HarnessRunRequestV1, HarnessRunV1
@@ -131,7 +140,13 @@ def _gate_claims(text: str | None, motor: Any, corr: str) -> str | None:
             "harness_unverified_focus_claim corr=%s ids=%s focus_results=%s",
             corr, ",".join(focus_gate.unverified_ids), len(focus_results),
         )
-    return focus_gate.text
+    # Epic 1b: a former name spoken as a living name becomes the current name the records hold
+    # (orion/harness/lived_names.py). The aliases ride on the motor result for this turn.
+    text, name_hits = rewrite_reply(focus_gate.text, list(getattr(motor, "name_aliases", None) or ()))
+    if name_hits:
+        logger.info("harness_lived_name_rewritten corr=%s names=%s", corr,
+                    ",".join(f"{h['former']}->{h['current']}x{h['count']}" for h in name_hits))
+    return text
 
 
 def interrupted_for_resume(request: HarnessRunRequestV1, motor: Any) -> bool:
@@ -369,6 +384,39 @@ def _recall_fields_from_thought(thought: Any) -> tuple[dict[str, Any] | None, st
         "belief_digest": capsule.belief_digest,
         "memory_digest": capsule.memory_digest,
     }
+    # Epic 4: continuity thread authorship + self-echo bound, measured where recall composed it.
+    authorship = provenance.get("continuity_authorship")
+    if isinstance(authorship, dict):
+        recall_debug["continuity_authorship"] = authorship
+        if "not_measured" in (authorship.get("block_holds") or []) and str(capsule.continuity_digest or "").strip():
+            # Recall stamped the block but nobody measured who wrote its text (Orion r1 q2 on
+            # PR #4810): the same alarm as a lost stamp, so it is counted on the same rail.
+            recall_debug["continuity_authorship_missing"] = True
+            logger.warning(
+                "continuity_authorship_missing corr_id=%s continuity_chars=%s reason=not_measured",
+                getattr(thought, "correlation_id", None),
+                len(str(capsule.continuity_digest or "")),
+            )
+    elif str(capsule.continuity_digest or "").strip() and not provenance.get("pcr_ran"):
+        # The bound and its stamp run only inside PCR recall (recall worker: RECALL_PCR_ENABLED
+        # and the continuity phase). A thread without pcr_ran came from a path with no bound at
+        # all: a different alarm from a lost stamp, so it gets its own flag (Orion r3 on PR #4741, q3).
+        recall_debug["continuity_without_pcr"] = True
+        logger.warning(
+            "continuity_without_pcr corr_id=%s continuity_chars=%s",
+            getattr(thought, "correlation_id", None),
+            len(str(capsule.continuity_digest or "")),
+        )
+    elif str(capsule.continuity_digest or "").strip():
+        # A continuity thread reached the prompt with no record of who wrote it. That is how the
+        # PR #4679 deploy went dark for hours (recall sent the stamp on diagnostic replies only).
+        # Loud on two rails: a warning log, and a flag in run_artifact a query can count.
+        recall_debug["continuity_authorship_missing"] = True
+        logger.warning(
+            "continuity_authorship_missing corr_id=%s continuity_chars=%s",
+            getattr(thought, "correlation_id", None),
+            len(str(capsule.continuity_digest or "")),
+        )
     return recall_debug, memory_digest
 
 
@@ -475,7 +523,7 @@ async def handle_harness_run_request(
             mode=str(getattr(request, "mode", None) or "orion").strip().lower(),
         )
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
 
     repair_overlay = map_repair_pressure_contract(request.repair_pressure_contract)
@@ -502,11 +550,28 @@ async def handle_harness_run_request(
         timeout_sec=settings.substrate_finalize_timeout_sec,
     )
 
+    # Epic 1b: the record-derived current names, applied to the memory the motor reads (here: digests,
+    # core pages, relationship/identity bullets, lived answers, the queued focus question) and to the
+    # reply that leaves through _gate_claims. Traced on run_artifact.lived_name_check.
+    name_aliases, name_status = await load_turn_aliases()
+    request, digest_name_hits = rewrite_request(request, name_aliases)
+    # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
+    await _write_turn_end_record(request)
     motor = await motor_runner.run(
         request,
         repair_overlay=repair_overlay,
         recall_debug=recall_debug,
     )
+    # The reply gate's pairs: none when Juniper's own message says a former name (a turn about the name).
+    reply_name_aliases = reply_aliases(name_aliases, getattr(request, "user_message", None))
+    user_named_former = bool(name_aliases) and not reply_name_aliases
+    with suppress(Exception):   # a fake motor without attributes: the rewrite just does not run
+        motor.name_aliases = reply_name_aliases
+    def _name_trace_for(failed_run: HarnessRunV1) -> dict[str, Any]:
+        # A path with no final reply still hands Hub the gated draft (draft_text): count its rewrites.
+        draft = motor.draft_text if failed_run.draft_text else None
+        return name_check_trace(name_status, name_aliases, digest=digest_name_hits, reply_before=draft,
+                                reply_aliases_used=reply_name_aliases, user_named_former=user_named_former)
     record_fcc_hop(bus, motor)
     if interrupted_for_resume(request, motor):
         logger.warning(
@@ -535,8 +600,10 @@ async def handle_harness_run_request(
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
         )
+        if run.lived_name_check is None:
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
     if not motor.draft_text or motor.draft_molecule is None:
         run = HarnessRunV1(
@@ -558,8 +625,10 @@ async def handle_harness_run_request(
             reading_receipts=motor.reading_receipts,
             source_fetches=motor.source_fetches,
         )
+        if run.lived_name_check is None:
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
 
     preview_text, preview_held = await _maybe_publish_draft_preview(
@@ -647,8 +716,10 @@ async def handle_harness_run_request(
             draft_preview_text=preview_text,
             draft_preview_held_reason=preview_held,
         )
+        if run.lived_name_check is None:
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
     except SubstrateAppraisalUnavailableError as exc:
         # Log the real exception (bus channel + correlation id) for operators only --
@@ -699,6 +770,10 @@ async def handle_harness_run_request(
             # When a grounded draft was already shown, deliver that same text:
             # swapping it for the raw draft would read as a revision no judge made.
             final_text=_gate_claims(preview_text if preview_text is not None else motor.draft_text, motor, corr),
+            lived_name_check=name_check_trace(
+                name_status, name_aliases, digest=digest_name_hits, user_named_former=user_named_former,
+                reply_before=preview_text if preview_text is not None else motor.draft_text,
+                reply_aliases_used=reply_name_aliases),
             draft_text=_gate_claims(motor.draft_text, motor, corr),
             finalize_ran=False,
             finalize_degraded_reason=_SUBSTRATE_UNAVAILABLE_USER_REASON,
@@ -722,8 +797,10 @@ async def handle_harness_run_request(
             draft_preview_text=preview_text,
             draft_preview_held_reason=preview_held,
         )
+        if run.lived_name_check is None:
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
     except Exception as exc:
         logger.error("harness finalize chain error corr=%s err=%s", corr, exc)
@@ -748,8 +825,10 @@ async def handle_harness_run_request(
             draft_preview_text=preview_text,
             draft_preview_held_reason=preview_held,
         )
+        if run.lived_name_check is None:
+            run.lived_name_check = _name_trace_for(run)
         await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                                  workflow=request.workflow)
+                                  workflow=request.workflow, request=request)
         return run
 
     final_text = chain.final_text
@@ -758,6 +837,7 @@ async def handle_harness_run_request(
         # (run_harness_finalize_chain(cut_short=True)) and passes the marked
         # findings through. This keeps the marker if that ever regresses.
         final_text = ensure_cut_short_marked(final_text)
+    reply_before_gate = final_text
     final_text = _gate_claims(final_text, motor, corr)
     run = HarnessRunV1(
         correlation_id=corr,
@@ -786,6 +866,9 @@ async def handle_harness_run_request(
         source_fetches=motor.source_fetches,
         draft_preview_text=preview_text,
         draft_preview_held_reason=preview_held,
+        lived_name_check=name_check_trace(name_status, name_aliases, digest=digest_name_hits,
+                                          reply_before=reply_before_gate, reply_aliases_used=reply_name_aliases,
+                                          user_named_former=user_named_former),
     )
     if preview_text is not None and (run.final_text or "").strip() != preview_text.strip():
         logger.info(
@@ -813,7 +896,7 @@ async def handle_harness_run_request(
             execution_step_count=motor.execution_step_count,
         )
     await _reply_and_artifact(bus, run, reply_to=reply_to, corr=corr, causality=causality,
-                              workflow=request.workflow)
+                              workflow=request.workflow, request=request)
 
     closure = await emit_post_turn_closure(
         correlation_id=corr,
@@ -836,6 +919,64 @@ async def handle_harness_run_request(
     return run
 
 
+async def _write_turn_end_record(request: Any) -> None:
+    """The turn-end review hook's per-turn record (orion/fcc/turn_end_review_hook.py). Never raises.
+
+    Keyed by the motor's correlation id, which the hook reads from its env (spawned turns) or from the
+    warm slot's per-turn env file. Juniper's text, the dirty-file set and the folder are recorded only
+    for reviewed kinds (Juniper chat, which always runs in the shared checkout).
+    """
+    from orion.fcc.turn_end_review_hook import (
+        REVIEWED_KINDS, build_turn_record, git_dirty_paths, review_mode, write_turn_record,
+    )
+    from orion.harness.runner import self_report_scope_applies
+
+    if review_mode() == "off":
+        return
+    corr = str(getattr(request, "correlation_id", "") or "")
+    if not corr:
+        return
+    try:
+        kind = getattr(request, "workflow", None)
+        reviewed = kind in REVIEWED_KINDS
+        cwd = os.environ.get("HARNESS_FCC_WORKSPACE") or "/mnt/orion-fcc/repo"
+        budget = float(getattr(request, "inference_timeout_sec", None) or settings.fcc_timeout_sec)
+        dirty = await asyncio.to_thread(git_dirty_paths, cwd) if reviewed else None
+        record = build_turn_record(
+            correlation_id=corr, turn_kind=kind,
+            juniper_text=str(getattr(request, "user_message", "") or "") if reviewed else "",
+            budget_sec=budget, cwd=cwd if reviewed else None, shared_checkout=reviewed, dirty=dirty,
+            # Self-report and reading-only turns cannot call Task (their tool scope refuses it).
+            agent_tool_available=not (bool(getattr(request, "reading_only", False))
+                                      or bool(self_report_scope_applies(request))),
+        )
+        await asyncio.to_thread(write_turn_record, record)
+        logger.info("turn_end_review_record corr=%s kind=%s dirty_at_start=%s", corr, kind,
+                    None if dirty is None else len(dirty))
+    except Exception:  # noqa: BLE001 - the hook skips a turn with no record; the turn itself runs on
+        logger.warning("turn_end_review_record_failed corr=%s", corr, exc_info=True)
+
+
+async def _collect_turn_end_review(run: HarnessRunV1, *, key: str) -> None:
+    """Join this turn's decision lines onto run.turn_end_review and delete the record. Never raises."""
+    if run.turn_end_review is not None:
+        return
+    try:
+        from orion.fcc.turn_end_review_hook import collect_turn_review
+
+        review = await asyncio.to_thread(collect_turn_review, key, stop_reason=run.stop_reason)
+    except Exception:  # noqa: BLE001
+        logger.warning("turn_end_review_collect_failed corr=%s", key, exc_info=True)
+        return
+    if review:
+        run.turn_end_review = review
+        logger.info(
+            "turn_end_review corr=%s kind=%s arm=%s action=%s outcome=%s kev=%s kev_error=%s skipped=%s",
+            key, review.get("turn_kind"), review.get("arm"), review.get("action"), review.get("outcome"),
+            review.get("kev_choice"), review.get("kev_error"), review.get("skipped"),
+        )
+
+
 async def _reply_and_artifact(
     bus: OrionBusAsync,
     run: HarnessRunV1,
@@ -844,11 +985,41 @@ async def _reply_and_artifact(
     corr: str,
     causality: list[str],
     workflow: str | None = None,
+    request: Any | None = None,
 ) -> None:
+    await _collect_turn_end_review(
+        run, key=str(getattr(request, "correlation_id", "") or corr) if request is not None else corr)
     # The caller's own label for what kind of turn this was (HarnessRunRequestV1.workflow),
     # copied onto the artifact so sql-writer can store it beside the stop reason (#3255).
     if workflow and run.workflow is None:
         run.workflow = workflow
+    # Epic 1: a scoped turn is visible later by correlation_id. Unscoped turns
+    # leave the keys null, which is also what an older governor stored.
+    if request is not None and run.self_report_tool_scope is None:
+        fields = self_report_artifact_fields(request)
+        if fields:
+            run.self_report_tool_scope = True
+            run.self_report_allowed_tool_count = int(fields["self_report_allowed_tool_count"])
+    # Epic 3: which stance contract the motor ran under, readable later by
+    # correlation_id. The log line is the deploy proof: it exists only on a
+    # governor with Epic 3, and invites_emergence=True in it means thought and
+    # hub carried the flag this far.
+    if request is not None and run.invites_emergence is None:
+        contract = stance_contract_artifact_fields(request)
+        if contract:
+            run.invites_emergence = bool(contract["invites_emergence"])
+            run.motor_discipline = str(contract["motor_discipline"])
+            supplied = contract["invites_emergence_supplied"]
+            run.invites_emergence_supplied = None if supplied is None else bool(supplied)
+            logger.info(
+                "harness_stance_contract corr=%s invites_emergence=%s supplied=%s needs_self_model_check=%s "
+                "motor_discipline=%s",
+                corr,
+                run.invites_emergence,
+                run.invites_emergence_supplied,
+                contract["needs_self_model_check"],
+                run.motor_discipline,
+            )
     payload = run.model_dump(mode="json")
     envelope = BaseEnvelope(
         kind="harness.run.v1",
@@ -1067,4 +1238,5 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> No
             corr=corr,
             causality=causality,
             workflow=request.workflow if request is not None else None,
+            request=request,
         )

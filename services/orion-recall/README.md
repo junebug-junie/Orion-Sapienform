@@ -1228,3 +1228,148 @@ measured: `make eval-memory-scoreboard` (weekly; `ARGS=--phases retrieval` for t
   results, and orion-durable-runs runs in a container without them; a new `DurableWorkflowV1`
   value is also a new producer under the integration gate (CLAUDE.md 0A). Run the make target
   weekly.
+
+## Continuity self-echo bound (Epic 4)
+
+`app/continuity_authorship.py`. The PCR continuity thread (`render_continuity_bundle`) now:
+
+- renders Juniper's turns user-only even when the stored pair is longer than 800 chars (the
+  cut used to drop the closing quote, so the user-only render failed and Orion's whole reply
+  went back into the prompt -- 78 of 78 leaked pairs in the week to 2026-12-07);
+- takes each line's author from the `chat_history_log` row (prompt / response /
+  `client_meta`), never from a label: Juniper (`user`), fenced paste (`quoted`), Orion's
+  reply, Orion's unprompted message, a peer AI in the room;
+- caps Orion's share of the thread at `RECALL_CONTINUITY_MAX_ORION_SHARE` (0.25), never below
+  `RECALL_CONTINUITY_ORION_FLOOR_CHARS` (280) in total, never cuts or drops Juniper's lines,
+  and renders the thread oldest first;
+- for every profile with `render_transcript_user_only` (also `assist.light.v1`,
+  `chat.story.kids.v1`) the item snippet is now the user line only, and dedupe compares the
+  user's words only. `author:*` tags ride on every sql_chat candidate, all profiles;
+- stamps the measurement as `recall_debug.pcr.continuity_authorship`, which reaches
+  `harness_turn_trace.run_artifact.recall_debug.continuity_authorship`. The bus reply carries
+  the stamp on every request (`debug.decision.recall_debug.pcr.continuity_authorship`); the
+  full decision payload stays diagnostic-only (`options.diagnostic`).
+
+`chat.continuity.v1` sets `enable_falkor_chat: false`: FalkorDB chat turns copy
+chat_history_log rows that sql_chat already fetches, and they rendered untagged with Orion's
+whole reply. Other profiles keep FalkorDB. FalkorDB candidates (recency feed and the entity
+injector) carry the same `author:` tags as sql_chat, from the row's columns. This is policy, not
+an outage trade: FalkorDB chat text is read from chat_history_log by
+`sql_chat.fetch_chat_turns_by_id`, so it never holds a turn sql_chat lacks. Fusion keys sql_chat
+and falkor_chat candidates by turn id (`fusion.CHAT_TURN_ID_SOURCES`), so one turn renders once
+whatever backends are on; the stamp's `duplicate_turn_ids` counts any id selected twice.
+
+`scripts/measure_continuity_self_echo.py` options: `--workflow` (default `chat`; a trailing `%`
+matches a prefix, e.g. `session_roundup%`). Set `ORION_READONLY_PG_DSN` (else `ORION_CURIOSITY_PG_DSN`; orion_readonly on conjourney only; holds a
+password, never commit it) to read over TCP where `docker exec` is refused. It prints an `alarm`
+when turns had a continuity block and none carried the stamp, `turns_flagged_stamp_missing` (the
+governor's `run_artifact.recall_debug.continuity_authorship_missing`), an upper-bound share that
+counts unknown chars as Orion's, and belief-digest chat lines apart (`belief_*`). Its `acceptance`
+block (`verdict`, `pass`, `reasons`) fails on missing stamps, a bound that ran off (measure_only),
+reply text removed from a user line, leaked pairs, over-allowance, unknown lines, duplicate turn ids
+and a continuity thread without PCR (governor flag `continuity_without_pcr`). It also prints
+`stamped_turns`, `turns_flagged_stamp_missing` and the governor's `continuity_authorship_missing`
+log lines for the window (`docker logs`; `unavailable` where docker cannot be read).
+`docker logs` holds only the running container's lines, so after a governor restart inside the
+window it prints `governor_log_covers_from` (the restart) and `turns_flagged_stamp_missing_in_log_span`,
+the flagged turns in that same span: compare that one with the log count. A turn still running is
+in the log before its harness_turn_trace row exists, so the log can read one or two ahead.
+
+Every continuity render carries the stamp (issue #4792), not only a chat thread. A block of
+lived memories alone (consult turns, PR round-ups, any turn with no chat rows in the window) gets
+a no-thread stamp: chat counts 0, `orion_share` null, `rendered_lines` 0. `block_holds` names
+what the block held: `["chat_thread"]`, `["lived_memories"]`, both, or `[]` (nothing rendered);
+`lived_lines_in_reply` counts the lived lines recall put in the block it returned (recall does not
+trim the lived block afterwards; a cut made later by cortex-exec or the harness is not counted).
+`lived_none_found` replaces `lived_memories` when the reader ran degraded and its block only says
+it found nothing. `chat_thread` is set by any chat-author chars, unknown included (unknown lines
+fail acceptance on their own); `other_lines` is left for rendered lines with no chars at all.
+`not_measured` is a guard that does not fire live today: fusion always stamps when it rendered
+lines, and the one path that renders without the bound, the memory-browse shortcut, is off
+(`RECALL_BROWSE_SHORTCUT_ENABLED=false`; when switched on in the continuity phase it is stamped
+`not_measured`). So a count of 0 proves nothing about unmeasured blocks. It means the block had text before the lived memories and fusion left no stamp:
+nobody measured who wrote it. The governor still logs `continuity_authorship_missing`
+(`reason=not_measured`) and the measure script counts the turn as unstamped. The measure script
+also fails a stamped turn whose digest shows "[Recent thread" while `block_holds` has no
+`chat_thread` (`stamped_turns_text_label_disagree`), and the other way: a digest that opens "[Lived memories" while
+`block_holds` claims `chat_thread` (`stamped_turns_lived_label_disagree`).
+
+`lived_chars` counts the chars of the lived lines recall returned (each line with its `(kind · id · date)` prefix), with no author class. **The author audit
+covers chat lines only.** Lived lines are mostly Orion's own remembered prose and some are about
+Juniper; no rule tells them apart yet, so no author field and no cap reads them (issue #4857). Recall's continuity phase is the only producer of the capsule's `continuity_digest`
+(cortex-exec `pcr_chat_memory.py` copies it into ctx; nothing else writes it).
+
+**Share cap not binding.** The allowance is the largest of the share term, the floor (280 chars)
+and the sum of opening sentences. With few or no Juniper words the floor decides, so a stamp can
+sit well above `max_share` and still be within its allowance. The measure script prints
+`share_cap_continuity` / `share_cap_belief` (stamps over `max_share`, which term decided, and
+continuity threads with `user_chars` 0; thread stamps only, since a no-thread stamp reads `floor` by arithmetic) and a `share cap not binding` line in
+`acceptance.notes`: a note, not a failure, because the floor is working as designed. Whether the
+floor should scale with the digest is a design question for Juniper (issue #4856). `recall_debug.selected_ids_source` reads `fusion_empty`
+on a no-thread turn (fusion picked no chat line; selected_ids are the lived ids). The measure script splits `stamped_turns` into
+`stamped_turns_chat_thread`, `stamped_turns_lived_only` and `stamped_turns_empty_block`; use
+`--workflow '%'` to read consult and round-up turns with chat.
+`--strict` exits 1 on a fail. A window with no continuity block is verdict `nothing_to_judge`:
+a NOTE on stderr and exit 0, never exit 1.
+Run it with `--since` after a deploy. Every line the bound cuts ends with an ellipsis and is listed
+in the stamp's `orion_cut_line_ids`; a floor below 40 chars is treated as 40.
+
+`RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED=false` keeps the measurement and turns the cap and
+relabel off. Gate write-up and live numbers:
+`docs/superpowers/evidence/2026-12-08-continuity-self-echo-gate/README.md`. Measure live with
+`python3 scripts/measure_continuity_self_echo.py --since <UTC time>`.
+
+## Belief-lane author labels and self-echo bound (issue #4743)
+
+`app/belief_authorship.py`. The belief digest ("Durable beliefs", purposeful recall) keeps Orion's
+past replies, because that is where Orion recalls "what did I tell you about X". It now:
+
+- keeps both author labels when an entity-injected turn is cut to a word window
+  (`fusion._window_with_labels`). The old cut often removed `ExactUserText:` and
+  `OrionResponse:`, so the line no longer said who wrote which half (7,525 unlabelled chars in
+  session_roundup digests on 2026-12-08). Each kept half is re-labelled and re-quoted, with an
+  ellipsis where it was cut; the label counts inside the word window;
+- renders each reply half as Orion's own earlier words with the row's date:
+  `ExactUserText: "..." Orion (earlier, 2026-11-30): "..."` (`Orion (reached out unprompted, ...)`,
+  `<name> (in the room, not Orion, ...)`, `Orion (in AI Town, ...)` for the other authors). The reply's author comes from
+  the row's `client_meta` (`reply_author:*` tags on FalkorDB and sql_chat pair candidates; rdf_chat lines carry none and
+  read as unknown). FalkorDB candidates also carry `meta.pair_user_chars`, so the window splits
+  prompt from reply exactly even when either quotes the word `OrionResponse:`;
+- caps Orion's share of the digest's chat text with the continuity allowance
+  (`continuity_authorship.orion_allowance`: the largest of 25% share, 280 chars, and the sum of
+  each reply's opening sentence), before the render budget cut. No reply is dropped;
+- stamps `belief_authorship.v1` on `bundle.stats.diagnostic`, `recall_debug.pcr.belief_authorship`,
+  and the recall read log `recall_telemetry.belief_authorship` (counts and ids only; migration
+  `services/orion-sql-db/manual_migration_recall_telemetry_belief_authorship_v1.sql`). The
+  `*_before_bound` numbers cover every selected chat line; the rest cover the lines that rendered.
+
+Settings (`.env`): `RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED` (default true; false keeps the labels
+and drops the cap), `RECALL_BELIEF_MAX_ORION_SHARE` (0.25), `RECALL_BELIEF_ORION_FLOOR_CHARS` (280);
+the worker copies them into the profile like the continuity settings. A reply with no row
+metadata (rdf_chat) renders as `Reply (author unknown, <date>)` and counts as unknown, never as
+Orion's. The exact prompt/reply boundary rides on the item as a `pair_user_chars:N` tag.
+Live replay on real text, read-only:
+`python3 services/orion-recall/evals/run_belief_self_echo_live_replay.py --day <UTC date>`.
+`scripts/measure_continuity_self_echo.py` reports `belief_unknown_chars` (should read ~0 for FalkorDB pair lines after
+the deploy; AI Town-shaped lines and role-labelled message lines still count as unknown), `belief_orion_earlier_labels`, and the stamp numbers `belief_stamped_turns`,
+`belief_turns_bound_fired`, `belief_turns_rendered_over_allowance` (the allowance re-checked on
+the lines that rendered; should be 0), `belief_turns_bound_fired_injected` / `_recency` (which
+path the cap landed on: chat lines carry a `belief_path:injected` or `belief_path:recency` tag, and
+the stamp has `orion_lines_clamped_injected` / `_recency` / `_unknown_path`; a line with no path tag
+is `unknown_path`, never recency (`belief_turns_bound_fired_unknown_path`, should be 0); a row that reached the bound by both routes is charged to injected), and `belief_turns_bound_added_orion_chars`
+(the stamp's `bound_added_orion_chars`: the capped digest rendered more Orion chars than the
+uncapped one, `orion_chars_rendered_if_bound_off`, at the same budget, because shorter replies let
+another Orion line fit; should be 0). Multi-recall turns only (none in the 7 days to
+2026-12-09): rows merge per corr_id and profile, so one allowance per turn and profile; a turn
+that ran two belief profiles is reported once per profile (`belief_turns_multi_profile`), never
+merged across them. A turn with more than one belief recall row of one profile gets one merged stamp, chars and line
+counts summed, flags OR-ed, `stamp_rows` the row count, counted as `belief_turns_multi_recall`. Replay eval:
+`python3 services/orion-recall/evals/run_belief_self_echo_replay_eval.py`. The live replay also prints an
+`author census`: the replayed chat rows by reply author and line author.
+
+**What these numbers do not prove.**
+- A chat_history_log reply is Orion's unless it is an AI Town row, an external_responder row, or
+  an unprompted one. That rests on how rows are written today, not on positive evidence (see
+  issue #4805).
+- `belief_unknown_chars` and `belief_stamp_unknown_chars` prove that every line has a label, not
+  that the label names the right author (see issue #4806).

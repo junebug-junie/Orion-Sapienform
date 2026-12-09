@@ -27,19 +27,18 @@ unreviewed_ceiling:
 superuser_dsn_ceiling:
   # git ls-files '*.env_example' | xargs grep -l 'postgresql://postgres:'  -> 24 on 2026-12-03
   # (23 under services/*/ plus the root .env_example). D1 (per-service Postgres roles) lowers it.
-  count: 24
+  # 23 on 2026-12-09: D1 patch 2 moved orion-exo-exploration to its own role, orion_exo_exploration
+  # (22 under services/*/ plus the root .env_example).
+  count: 23
   why: 'Seeded at today''s count so it cannot grow. A new service gets its own Postgres role (D1), not the superuser.'
   ref: '#4360'
   decided_by: Juniper
   decided_on: '2026-12-03'
 claude_with_socket:
-  # Governor lost its socket in A1, so its claude_with_socket entry is gone (turns still spawn
-  # claude in the governor, but not next to a runtime socket).
-  # Agent-claude mode and fcc_claude_bridge.py are gone in A1, but the Hub still imports
-  # orion/harness/fcc_motor.py (which starts claude) while holding the socket. Keep this
-  # exception until that import path is severed; then delete the entry.
-  services/orion-hub/docker-compose.yml:hub-app: {status: decided, why: Hub holds the socket for operator features and still imports harness code that starts claude (fcc_motor). Agent-claude mode itself
-      is removed in A1; this entry stays until the import path is gone., ref: '#4411', decided_by: Juniper, decided_on: '2026-12-04'}
+  # Empty on purpose. Governor lost its socket in A1 (its turns still spawn claude, but not next to a
+  # runtime socket). The Hub's entry is gone in Swing C (issue #4407): the Hub no longer imports
+  # fcc_motor.py; it imports the pure helpers in orion/harness/step_summary.py and prompt_build.py.
+  {}
 services:
   services/orion-analytics/docker-compose.yml:analytics-dbt:
     writable:/mnt/scripts/Orion-Sapienform/services/orion-analytics: {status: unreviewed, why: 'dbt project bind, writable because dbt writes target/ and logs/ into the project folder. Fix: point dbt''s
@@ -125,6 +124,18 @@ services:
     network_host: {status: unreviewed, why: Lane door publishes the model lane on the host's port (GPU-host lane gate).}
   services/orion-lane-door/docker-compose.yml:lane-door-agent-deep:
     network_host: {status: unreviewed, why: Lane door publishes the model lane on the host's port (GPU-host lane gate).}
+  services/orion-body-runtime/docker-compose.yml:orion-body-runtime:
+    devices:/dev/ttyUSB0: {status: decided, why: 'Hermes-only CH340 USB-serial to the ELEGOO Uno (orion-body-uno).
+        Docker needs devices: so the container can open ORION_BODY_SERIAL_PORT and run app.cli listen for real.
+        athena/circe stay excluded. Attended-only m until E_STOP (issue #4449); this entry is host reach, not
+        unattended drive authority.', ref: '#4485', decided_by: Juniper, decided_on: '2026-12-06'}
+    mount:/proc/asound: {status: decided, why: 'Read-only bind so the runtime can list sound cards and report the C920 mic leaf (Phase 3 D1).
+        Docker hides the container''s own /proc/asound. Nothing records audio; the runtime reads only /proc/asound/cards and
+        card*/stream0. Hermes only.', ref: '#4763', decided_by: Juniper, decided_on: '2026-12-08'}
+  services/orion-vision-retina/docker-compose.yml:orion-body-retina:
+    devices:/dev/video0: {status: decided, why: 'Hermes-only Logitech C920 for the body camera RAM ring (issue #4746 option A).
+        Frames stay in memory for 3 s; only the two drive-window frames upload to percept-store.
+        Other hosts are refused by the NODE_NAME guard.', ref: '#4746', decided_by: Juniper, decided_on: '2026-12-08'}
   services/orion-mesh-guardian/docker-compose.yml:mesh-guardian:
     socket:/var/run/docker.sock: {status: decided, why: 'Mesh guardian restarts unhealthy organs. Spec non-goal: it keeps the socket; listed so D3 can show it.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-office-env/docker-compose.yml:orion-office-env:
@@ -152,6 +163,11 @@ services:
   services/orion-curiosity-peer/docker-compose.yml:curiosity-peer:
     data:/home/athena/.claude/projects: {status: unreviewed, why: Read-only bind of Claude session files. Those sessions hold prompts and tool output.}
   services/orion-durable-runs/docker-compose.yml:durable-runs:
+    # Read-only checkout bind (ORION_DIG_NOW_ROOT, :ro, PR #4495, 2026-12-06): kept.
+    # .env files in that tree are readable. The door does not emit a reason for a
+    # read-only code checkout, so this file has no key for it. A key the door does
+    # not emit fails the gate as stale. Only Juniper marks an entry decided. The
+    # compose comment on that volume is the record.
     data:/mnt/orion-fcc/repo: {status: unreviewed, why: 'Read-only bind of the FCC sandbox repo. A memory folder, so the registry names it.'}
   services/orion-hardware-watch/docker-compose.yml:hardware-watch:
     docker_root:/mnt/docker: {status: decided, why: Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}

@@ -33,6 +33,12 @@ from orion.harness.fcc_motor import (
     summarize_harness_step,
     text_tool_call,
 )
+from orion.harness.operator_brief import (
+    applies_self_report_tool_scope,
+    invites_emergence_stance,
+    is_self_report_stance,
+    motor_discipline_name,
+)
 from orion.harness.grammar_emit import (
     HarnessGrammarCollector,
     build_harness_grammar_events,
@@ -49,27 +55,24 @@ from orion.gpu_pool.placement import (
 from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
-from orion.harness.attachment_staging import describe_for_prompt
 from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report
-from orion.harness.prefix import compile_harness_prefix, harness_motor_instruction
+from orion.harness.prompt_build import build_harness_prompt  # noqa: F401  (re-exported: governor, evals, tests)
 from orion.harness.reading_receipts import (
     ReadingReceiptTracker,
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
-from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
+from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW
 from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
 from orion.harness.task_anchor import build_focus_anchor, build_task_anchor, compose_task_anchor
 from orion.harness.tool_provenance_audit import detect_tool_provenance_mismatch, fetch_shaped_tool_names
-from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.harness_finalize import (
     GrammarReceiptV1,
     HarnessDraftMoleculeV1,
     HarnessRepairOverlayV1,
     HarnessRunRequestV1,
 )
-from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.reading import ReadingRecommendationOutcomeV1, SourceFetchEvidenceV1
 from orion.schemas.thought import CoalitionSnapshotV1, ThoughtEventV1
 
@@ -161,6 +164,9 @@ class HarnessMotorResult:
     # Fetch tool calls that returned usable source content (tool-trace evidence,
     # see SourceFetchEvidenceV1). Empty on every path that never ran the motor.
     source_fetches: list[SourceFetchEvidenceV1] = field(default_factory=list)
+    # Epic 1b: the record-derived former -> current name pairs for this turn. The governor sets
+    # them after the motor runs; its reply gate (bus_listener._gate_claims) rewrites with them.
+    name_aliases: list[Any] = field(default_factory=list)
 
 
 def _default_harness_node_name() -> str:
@@ -216,63 +222,114 @@ def is_chat_reply_request(request: Any) -> bool:
     return str(getattr(request, "utterance_origin", None) or "").strip().lower() == "juniper"
 
 
-def is_gh_read_only_request(request: Any) -> bool:
-    """True for a session round-up turn (workflow "session_roundup:<roundup_id>").
+# Hub chat replies are labeled "chat" (turn_workflow_label). None and "" are an
+# older Hub that did not send a label. Anything else is another workflow.
+_SELF_REPORT_CHAT_WORKFLOWS = frozenset({"", "chat"})
 
-    Those turns may not write to GitHub: durable-runs may re-send one (#4127), so a write could
-    land twice, and Hub posts the round-up answer itself (session_roundup_loop._apply).
+
+def is_gh_read_only_request(request: Any) -> bool:
+    """True for a session round-up turn.
+
+    The harness workflow is Hub's source tag ``session_roundup:<roundup_id>``
+    (``_session_roundup_step``). A durable re-send (#4127) uses that same tag.
+    A parallel round is ``session_roundup:session-roundup-<bucket>-rN``. The
+    durable workflow name ``session_roundup.orion_turn`` is the same turn if a
+    caller copies it onto the request. Those turns may not write to GitHub:
+    durable-runs may re-send one (#4127), so a write could land twice, and Hub
+    posts the round-up answer itself (session_roundup_loop._apply).
     """
     workflow = str(getattr(request, "workflow", None) or "").strip()
-    return workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":")
+    if not workflow:
+        return False
+    if workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":"):
+        return True
+    return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
+
+
+def self_report_chat_workflow(request: Any) -> bool:
+    """True when this request is a Hub chat reply, not another workflow.
+
+    ``None`` and ``""`` are an older Hub. ``chat`` is what ``turn_workflow_label``
+    stores for a Juniper turn. ``pr_field_note``, ``orion_day_letter``, consult,
+    and a round-up are not in this set.
+    """
+    raw = getattr(request, "workflow", None)
+    if raw is None:
+        return True
+    return str(raw).strip().lower() in _SELF_REPORT_CHAT_WORKFLOWS
+
+
+def self_report_scope_applies(request: Any) -> bool:
+    """True when this turn's tools should narrow to the self-report door.
+
+    Juniper chat reply, relational stance, the flag, not a round-up, and a
+    chat-shaped workflow. Curiosity, day letter, field notes, consult, retro
+    guests, and round-ups stay on today's tools.
+    """
+    thought = getattr(request, "thought_event", None)
+    if thought is None:
+        return False
+    return (
+        applies_self_report_tool_scope(thought)
+        and is_chat_reply_request(request)
+        and not is_gh_read_only_request(request)
+        and self_report_chat_workflow(request)
+    )
+
+
+def stance_contract_artifact_fields(request: Any) -> dict[str, Any]:
+    """Epic 3: the stance contract this turn's motor ran under. Empty without a thought.
+
+    Unlike the Epic 1 keys this is stamped on every turn that has a stance, true
+    or false, so a null key means a governor that predates Epic 3."""
+    thought = getattr(request, "thought_event", None)
+    if thought is None:
+        return {}
+    return {
+        "invites_emergence": invites_emergence_stance(thought),
+        "needs_self_model_check": is_self_report_stance(thought),
+        "motor_discipline": motor_discipline_name(thought),
+        # None passes through: an orion-thought older than this field is "unknown", not False.
+        "invites_emergence_supplied": getattr(
+            getattr(thought, "stance_harness_slice", None), "invites_emergence_supplied", None
+        ),
+    }
+
+
+def self_report_artifact_fields(request: Any) -> dict[str, Any]:
+    """Keys to stamp on the run artifact when this turn is scoped.
+
+    Empty when the turn is not scoped. The count is the allowlist length the
+    spawn pre-approves, so a later query can see the door by correlation_id.
+    """
+    if not self_report_scope_applies(request):
+        return {}
+    from orion.fcc.self_report_tool_hook import self_report_allowed_tools
+
+    return {
+        "self_report_tool_scope": True,
+        "self_report_allowed_tool_count": len(self_report_allowed_tools()),
+    }
 
 
 def _draft_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
 
 
-def build_harness_prompt(
-    *,
-    thought: ThoughtEventV1,
-    user_message: str,
-    repair_overlay: HarnessRepairOverlayV1,
-    answer_contract: AnswerContract | None = None,
-    workspace: str | None = None,
-    prior_tool_fetch_names: list[str] | None = None,
-    attachments: list[Any] | None = None,
-    serving_placement: ServingPlacement | None = None,
-    recent_turns: list[TurnWindowMessageV1] | None = None,
-    situation_prompt_fragment: str | None = None,
-    reading_binding: Any = None,
-    reading_only: bool = False,
-    working_notes_block: str | None = None,
-    prime_block: str | None = None,
-) -> str:
-    prefix = compile_harness_prefix(
-        thought,
-        repair_overlay=repair_overlay,
-        user_message=user_message,
-        answer_contract=answer_contract,
-        workspace=workspace or os.environ.get("HARNESS_FCC_WORKSPACE"),
-        prior_tool_fetch_names=prior_tool_fetch_names,
-        serving_placement=serving_placement,
-        recent_turns=recent_turns,
-        situation_prompt_fragment=situation_prompt_fragment,
-        reading_binding=reading_binding,
-        reading_only=reading_only,
-        working_notes_block=working_notes_block,
-        prime_block=prime_block,
-    )
-    instruction = harness_motor_instruction(
-        thought=thought,
-        answer_contract=answer_contract,
-    )
-    # Appended last so it sits closest to the instruction, and only when there
-    # is something to say -- a text-only turn's prompt is unchanged byte for
-    # byte, which is what keeps this safe for every existing turn.
-    attachment_block = describe_for_prompt(attachments or [])
-    if user_message.strip():
-        return f"{prefix}\n\n{instruction}{attachment_block}"
-    return f"{prefix}{attachment_block}"
+def resolve_fcc_workspace(override: str | None) -> str | None:
+    """FCC cwd when a turn names one. None keeps ``HARNESS_FCC_WORKSPACE``.
+
+    A set path must resolve under the projects root. Anything else raises
+    ``ProjectError`` (symlink escape and ``..`` included).
+    """
+    if not override:
+        return None
+    from pathlib import Path
+
+    from orion.dig.project import assert_workdir_under_root, projects_root
+
+    assert_workdir_under_root(Path(override), projects_root())
+    return override
 
 
 def build_draft_molecule(
@@ -312,11 +369,17 @@ async def default_fcc_runner(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    self_report_tool_scope: bool = False,
+    workspace: str | None = None,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
     env_path = expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env"))
     env = load_fcc_env(env_path)
     token = resolve_auth_token(env, override=os.environ.get("HARNESS_FCC_AUTH_TOKEN", ""))
+    # A project-step turn names its folder. Anything outside the projects root is refused
+    # before claude starts. Unset keeps today's HARNESS_FCC_WORKSPACE (or the process cwd).
+    chosen = resolve_fcc_workspace(workspace)
+    fcc_workspace = chosen if chosen is not None else os.environ.get("HARNESS_FCC_WORKSPACE", os.getcwd())
     async for event in run_fcc_turn(
         chat_reply=chat_reply,
         gpu_lease=gpu_lease,
@@ -324,12 +387,13 @@ async def default_fcc_runner(
         resume_key=resume_key,
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
+        self_report_tool_scope=self_report_tool_scope,
         reading_binding=reading_binding,
         reading_only=reading_only,
         prompt=prompt,
         correlation_id=correlation_id,
         fcc_model_label=fcc_model_label,
-        workspace=os.environ.get("HARNESS_FCC_WORKSPACE", os.getcwd()),
+        workspace=fcc_workspace,
         fcc_server_url=os.environ.get(
             "HARNESS_FCC_SERVER_URL",
             os.environ.get("ANTHROPIC_BASE_URL", "http://127.0.0.1:8080"),
@@ -534,12 +598,14 @@ class HarnessRunner:
         )
         outside_content = working_notes.OutsideContent()
 
+        # Refuse a project folder outside the projects root before the prompt or the motor.
+        fcc_workspace = resolve_fcc_workspace(getattr(request, "workspace", None))
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
             repair_overlay=overlay,
             answer_contract=request.answer_contract,
-            workspace=os.environ.get("HARNESS_FCC_WORKSPACE"),
+            workspace=fcc_workspace if fcc_workspace is not None else os.environ.get("HARNESS_FCC_WORKSPACE"),
             prior_tool_fetch_names=prior_tool_fetch_names,
             attachments=list(getattr(request, "attachments", None) or []),
             serving_placement=serving_placement,
@@ -665,6 +731,13 @@ class HarnessRunner:
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
+                # Self-report turns spawn with a narrowed tool list. Passed only
+                # when true, so older custom fcc_runner callables keep working.
+                # Scope is a Juniper chat reply, relational, the flag, not a
+                # round-up, and a chat-shaped workflow.
+                **({"self_report_tool_scope": True} if self_report_scope_applies(request) else {}),
+                # Project-step cwd. Passed only when set, so older custom runners keep working.
+                **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,
                 correlation_id=request.correlation_id,
                 fcc_model_label=request.fcc_model_label,

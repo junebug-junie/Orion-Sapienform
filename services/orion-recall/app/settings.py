@@ -239,6 +239,28 @@ class Settings(BaseSettings):
     RECALL_CONTINUITY_RENDER_BUDGET: int = Field(
         default=1200, validation_alias=AliasChoices("RECALL_CONTINUITY_RENDER_BUDGET")
     )
+    # Epic 4 self-echo bound on the continuity thread (app/continuity_authorship.py). Off =
+    # measure and stamp only, render unchanged. Share = Orion chars / (Orion + Juniper chars).
+    RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED: bool = Field(
+        default=True, validation_alias=AliasChoices("RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED")
+    )
+    RECALL_CONTINUITY_MAX_ORION_SHARE: float = Field(
+        default=0.25, ge=0.0, le=0.95, validation_alias=AliasChoices("RECALL_CONTINUITY_MAX_ORION_SHARE")
+    )
+    RECALL_CONTINUITY_ORION_FLOOR_CHARS: int = Field(
+        default=280, ge=0, validation_alias=AliasChoices("RECALL_CONTINUITY_ORION_FLOOR_CHARS")
+    )
+    # Same bound on the chat lines of the belief digest (app/belief_authorship.py, issue #4743).
+    # Off = the author labels stay, the cap is off (stamp: bound_enabled false).
+    RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED: bool = Field(
+        default=True, validation_alias=AliasChoices("RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED")
+    )
+    RECALL_BELIEF_MAX_ORION_SHARE: float = Field(
+        default=0.25, ge=0.0, le=0.95, validation_alias=AliasChoices("RECALL_BELIEF_MAX_ORION_SHARE")
+    )
+    RECALL_BELIEF_ORION_FLOOR_CHARS: int = Field(
+        default=280, ge=0, validation_alias=AliasChoices("RECALL_BELIEF_ORION_FLOOR_CHARS")
+    )
     # Turn-scoped concept-region collector (services/orion-recall/app/collectors/
     # concept_region.py) -- cheap, self-gating label-substring match against the
     # substrate concept graph (golden Orion/Juniper/Claude/relationship concepts +

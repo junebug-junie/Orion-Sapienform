@@ -67,8 +67,20 @@ def test_wrong_day_renders_nothing():
 def test_missing_or_invalid_frame_renders_nothing():
     assert project_stance_cue(None, TALKING_NOW).model_dump(include={"text", "skip_reason"}) == {
         "text": "", "skip_reason": "fetch_failed"}
-    bad = frame("talking") | {"unexpected_field": 1}
-    assert project_stance_cue(bad, TALKING_NOW).skip_reason == "invalid_frame"
+    assert project_stance_cue({"nope": 1}, TALKING_NOW).skip_reason == "invalid_frame"
+
+
+def test_one_bad_arc_or_event_ref_does_not_blank_the_cue():
+    raw = frame("talking")
+    raw["unexpected_field"] = {"source_kind": "rhythm_measure"}
+    raw["arcs_today"] = [*raw["arcs_today"], {"arc_id": "bad", "kind": "not_a_kind"}]
+    raw["expectations_pending"] = [
+        *raw.get("expectations_pending", []),
+        {"event_id": "rhythm_measure:x", "source_kind": "rhythm_measure", "committed_at": "not-a-time"},
+    ]
+    cue = project_stance_cue(raw, TALKING_NOW)
+    assert cue.skip_reason is None
+    assert cue.text == TALKING
 
 
 def test_silent_broadcast_drops_attention_clauses_keeps_the_rest():

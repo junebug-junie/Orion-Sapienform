@@ -1,7 +1,7 @@
 # Reveries that ask: daydreams start from real material and leave a question to dig
 
-Status: DESIGN, proposal mode. Nothing here is built.
-Date: 2026-11-18. Refs: #3434 (integration epic), #3442 (inquiry manager), #3183 (three-arm curiosity test).
+Status: Patch 0–3 shipped; Patch 2 (rehearse / body_change / contradiction) + waiting-backlog pause in flight 2026-12-06. Juniper acceptance sample #3984 open for lame/not verdict.
+Date: 2026-11-18 (updated 2026-12-06). Refs: #3434 (integration epic), #3442 (inquiry manager), #3183 (three-arm curiosity test), #3984 (acceptance read).
 
 ## Juniper's words (2026-11-18)
 
@@ -303,6 +303,11 @@ These are removed in the same patch that turns the new path on. Nothing is left 
 - `ORION_REVERIE_FOCUS_MAX_PER_DAY=3`
 - `ORION_REVERIE_FAR_MEMORY_BAND=5:25` (centered-cosine ranks: from : to; set by Patch 0)
 - `ORION_REVERIE_THREAD_LAPSE_DAYS=14`
+- `ORION_REVERIE_WAITING_BACKLOG_MAX=3` (Patch 2 close-out: pause minting while this many wait; 0 = off)
+- `ORION_REVERIE_SANDBOX_REPO=/mnt/orion-fcc/repo`
+- `ORION_REVERIE_REHEARSE_ENABLED=true`
+- `ORION_REVERIE_BODY_CHANGE_ENABLED=true`
+- `ORION_REVERIE_CONTRADICTION_ENABLED=true`
 
 Changed: `ORION_REVERIE_INTERVAL_SEC=60`. It is now the gate's poll interval, down from 90 s.
 
@@ -436,10 +441,11 @@ nothing. Re-run it with `python3 scripts/analysis/reverie_patch0_measure.py`. Th
 
 - **Patch 0, measure. DONE 2026-11-18.** See "Patch 0 results". Every seed is GO. The rehearse arrival timing is
   NO-GO and was dropped.
-- **Patch 1.**
-  - The quiet gate, three seeds (absence, lost bet, far memory), the question product, `reverie_question`, the
-    focus caller, and the experience event.
-  - In the same patch, retire the narration path and move its consumers.
-- **Patch 2.** The self seeds (body change, contradiction) into the self-question pool, and the rehearse seed.
-- **Patch 3.** Threads read back and continue. Once the inquiry ledger (#3442 path (b)) exists, a thread becomes
-  an inquiry.
+- **Patch 1. DONE** (#3814 + thinking fix #3839). Quiet gate, three seeds (absence, lost bet, far memory),
+  question product, focus caller, narration path retired. Live loop verified 2026-11-25.
+- **Patch 3. DONE** (#3997 + #4003). Threads, waiting queue, dig outcomes. Cite follow-up #4090.
+- **Patch 2. IN FLIGHT 2026-12-06.** Rehearse → focus slot; body_change + contradiction → self-question pool
+  (INSERT_HELD_SQL). Plus backlog pause: skip minting while ≥ `ORION_REVERIE_WAITING_BACKLOG_MAX` (default 3)
+  questions are already `waiting`. Fold into inquiry ledger (#3442 path (b)) when that epic lands — not this PR.
+- **Juniper acceptance (#3984).** Sample at `docs/superpowers/2026-12-06-reverie-ask-acceptance-sample.md`.
+  Leave open until she gives lame/not.

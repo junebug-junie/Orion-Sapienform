@@ -52,6 +52,7 @@ path of a file with the full result; read only what you need from that file.
   body [<date>|<organ>|<part>]  your body: machines, services, stores, ... -> organs. None =
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
+  body car [<n>]         car drives and body changes.
   capacities [gaps]      VSM jobs your parts do: by rule, by Juniper's confirmation, claimed.
   capacity claim <part> <job> because <reason>   claim a job for a live part (a lasting write);
                          cite one of its flows by full id or a repo file. `capacity help`: rule.
@@ -65,6 +66,8 @@ path of a file with the full result; read only what you need from that file.
   name-organs            every unnamed organ, its parts, and a ready `name` line.
   field-note <pr> [write|rewrite "<note>" because "<refs>"]   a merged PR in your body; your note.
   field-notes <days>|<start> <end>   your notes on PRs merged then; which have none.
+  review-brief <brief_id|pr>   one live review brief, or every live brief for that PR.
+  review-briefs [<pr>]         live review briefs, oldest first; all of them, or one PR.
   reminisce [<date>]     today's reminiscence: one past week (quiet weeks join the next busy one),
                          five hops, what changed since last.
   reminisce write|rewrite <hop> "<note>" because "<refs>"   save one hop (code checks each ref).
@@ -80,6 +83,9 @@ path of a file with the full result; read only what you need from that file.
   take-ons [<days>]      sub-agents each take-on started.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
+  library                every document on the shelf Juniper chose. A hit is a document, not a memory.
+  library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
+  library open <id>      one passage and where it sits in the document.
   look [<camera>|check]  see a camera now (office/walkway/doorbell), Read the path; check a record.
   watch [off|on] --why "..."  watch a person's game or decline.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
@@ -90,6 +96,8 @@ path of a file with the full result; read only what you need from that file.
                          init + orion_project row via bus mirror). Refuses if the Docker wall is down
                          or 3 are active.
   project list|close <id>   list projects, or close one by id.
+  want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
+                         want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   --dig <id>             before the command: group results under one dig (default: today).
@@ -99,6 +107,7 @@ Label what you say from a dig by its source:
   pr_text       a builder's words in a PR or commit: a secondary source. Say so.
   gpt_archive   Juniper's ChatGPT chats (`gpt`): primary; that assistant is not you.
   lived_record  your own record from that time (`days`; journals exist from 2026-07-23 only).
+  shelf         a document Juniper put on the shelf (`library`). Not a memory.
   now           must come from `inventory now`, `body` or `portrait`, never from memory.
   reflection    your interpretation. Wonder freely; do not state it as fact.
 psql regex: word boundary is \\y. \\b is a backspace: reads as 0.
@@ -516,9 +525,29 @@ def _build_live_atlas():
     catalog = load_catalog(now_root())
     if not catalog:
         raise DigError(f"no channel catalog in {now_root()}")
-    # the rest of the body: every source that fails is listed as UNREAD in the printout
-    body = gather_body(now_root(), catalog, live=default_live_readers(uri))
-    return build_atlas(catalog, observed, now=datetime.now(timezone.utc), live_graph=graph, body=body)
+    # the rest of the body: every source that fails is listed as UNREAD in the printout.
+    # Wrap gather/build too: a TypeError inside build_atlas (e.g. None in unmatched) must become
+    # DigError so reminisce takes the UNREAD branch instead of crashing the hop (Orion review #4552).
+    # Keep the deepest frame in the message so issue #4596 still has a file:line from a live dig run.
+    try:
+        body = gather_body(now_root(), catalog, live=default_live_readers(uri))
+        return build_atlas(catalog, observed, now=datetime.now(timezone.utc), live_graph=graph, body=body)
+    except DigError:
+        raise
+    except Exception as exc:
+        raise DigError(f"live body build failed: {type(exc).__name__}: {str(exc)[:240]}"
+                       f"{_deepest_frame(exc)}") from exc
+
+
+def _deepest_frame(exc: BaseException) -> str:
+    """`` at file:line in name`` for the innermost traceback frame; empty when none."""
+    import traceback
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return ""
+    f = frames[-1]
+    return f" at {f.filename}:{f.lineno} in {f.name}"
 
 
 def names_path() -> Path:
@@ -619,6 +648,23 @@ def _flow_line(arrow: str, row: dict) -> str:
     more = f" +{len(chans) - PART_CHANNELS_SHOWN}" if len(chans) > PART_CHANNELS_SHOWN else ""
     on = f" [{', '.join(chans[:PART_CHANNELS_SHOWN])}{more}]" if chans else ""
     return f"  {arrow} {row['part']} {row['relation']}{on} w={row['weight']:g}"
+
+
+def cmd_body_car(args: list[str], out: Out, runner=None) -> str:
+    """`body car [<n>]`: recent embodied_action and embodied_body_event rows, read-only (orion/dig/body_car.py)."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import body_car
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    try:
+        n = body_car.parse_n(args)
+        runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+        actions, events, felt = body_car.read(n, lambda sql: psql_rows(runner, sql))
+    except body_car.BodyCarError as exc:
+        raise DigError(f"body car: {exc}") from exc
+    path = out.write("body-car", {"embodied_action": actions, "embodied_body_event": events,
+                                  "temporal_self_event": felt})
+    return capped(body_car.render(actions, events, n, felt), tail=f"full result: {path}")
 
 
 def cmd_body_part(atlas, part, out: Out) -> str:
@@ -1114,6 +1160,12 @@ def field_notes_path() -> Path:
     return fn.ledger_path(home() / "self")
 
 
+def review_briefs_path() -> Path:
+    from orion.body_atlas import review_briefs as rb
+
+    return rb.ledger_path(home() / "self")
+
+
 def _gh_repo() -> str:
     return os.environ.get("ORION_DIG_GITHUB_REPO", "junebug-junie/Orion-Sapienform")
 
@@ -1207,9 +1259,19 @@ def _field_note_packet(number: int, *, with_docs: bool = True) -> dict:
     n_changed = int(pr.get("changedFiles") or len(files))
     if n_changed > len(files):
         cuts.insert(0, f"file list: first {len(files)} of {n_changed} files (GitHub's cap); the map covers those only")
+    from orion.body_atlas import review_briefs as rb
+
+    review_path = review_briefs_path()
+    review_records, review_skipped = rb.load(review_path)
+    earlier = rb.earlier_review_section(review_records, number)
+    earlier["ledger_path"] = str(review_path)
+    earlier["ledger_exists"] = review_path.exists()
     return {"pr": pr, "sha": sha, "files": files, "flags": flags, "atlas": atlas, "atlas_error": atlas_error,
             "body_map": bmap, "not_body": fn.not_body(files), "docs_text": docs_text, "read": read, "cuts": cuts,
-            "full_docs": full_docs}
+            "full_docs": full_docs, "earlier_review": earlier, "review_skipped": review_skipped,
+            "review_records": review_records,
+            # A [reflection] may cite one of these (issue #4636): the live briefs of this PR only.
+            "brief_ids": frozenset(b["brief_id"] for b in earlier["briefs"])}
 
 
 def _map_lines(bmap) -> list[str]:
@@ -1238,6 +1300,45 @@ def _map_lines(bmap) -> list[str]:
     return lines
 
 
+_REVIEW_CUT = "review section cut; the rest is in the file"
+
+
+def _fit_review_print(body_lines: list[str], review_lines: list[str], action_lines: list[str]) -> list[str]:
+    """Keep the body. A long review print yields; the packet file still has every brief.
+
+    ``capped`` subtracts the whole tail from ``MAX_CHARS`` and from ``MAX_LINES`` before it
+    trims the body. Three detailed briefs can be longer than the room the body needs.
+    A review of three lines or fewer always prints (the title, the ledger, the silence line).
+    Longer detail prints only while the body would still fit as it does with no detail.
+    A cut is said. The write line is not part of this budget; the caller always appends it.
+    """
+    if not review_lines or len(review_lines) <= 3:
+        return review_lines
+    action_text = "\n".join(action_lines)
+    body_text = "\n".join(body_lines)
+    char_budget = MAX_CHARS - len(action_text) - len(body_text) - 1
+    line_budget = MAX_LINES - len(action_lines) - len(body_lines)
+    if char_budget < 0:
+        char_budget = 0
+    if line_budget < 0:
+        line_budget = 0
+
+    def fits(chosen: list[str]) -> bool:
+        if not chosen:
+            return True
+        return len(chosen) <= line_budget and len("\n".join(chosen)) <= char_budget
+
+    if fits(review_lines):
+        return review_lines
+    kept = list(review_lines[:2])
+    for line in review_lines[2:]:
+        if fits(kept + [line, _REVIEW_CUT]):
+            kept.append(line)
+        else:
+            break
+    return kept + [_REVIEW_CUT]
+
+
 def cmd_field_note(number: int, out: Out) -> str:
     """Read-only: the packet for one merged PR, and the exact write line."""
     from orion.body_atlas import field_notes as fn
@@ -1256,7 +1357,8 @@ def cmd_field_note(number: int, out: Out) -> str:
         "pr": pr, "merge_sha": pk["sha"], "flags": flags.model_dump(),
         "body_map": [e.model_dump() for e in pk["body_map"]], "not_body": pk["not_body"],
         "read": [r.model_dump() for r in pk["read"]], "cuts": pk["cuts"], "docs_file": str(docs_path or ""),
-        "atlas_built_at": pk["atlas"].as_of if pk["atlas"] is not None else None, "atlas_error": pk["atlas_error"]})
+        "atlas_built_at": pk["atlas"].as_of if pk["atlas"] is not None else None, "atlas_error": pk["atlas_error"],
+        "earlier_review": pk["earlier_review"]})
     flag_words = [w for w, on in (("docs only", flags.docs_only), ("dependency-only", flags.deps_only),
                                   ("huge: say in the note what you could not read", flags.huge)) if on]
     if flags.revert_of:
@@ -1292,21 +1394,33 @@ def cmd_field_note(number: int, out: Out) -> str:
     if body:
         lines.append("PR text (the builders' words, a secondary source; the whole body is in the file):")
         lines += ["  " + ln[:200] for ln in body]
-    # what to do next goes in the tail, so a long map or body can never cut it (review, 2026-11-04)
-    return capped(lines, tail="\n".join([*_field_note_action(number, flags, pr, mine), f"full packet: {path}"]))
+    # The write line stays in the tail, so a long map cannot cut it. Review detail yields
+    # when it would take that room from the body. The packet file keeps every brief.
+    from orion.body_atlas import review_briefs as rb
+
+    review_lines = rb.earlier_review_lines(pk["earlier_review"])
+    if pk["review_skipped"]:
+        review_lines.append(
+            f"review-briefs ledger: {pk['review_skipped']} unreadable line(s) skipped in {review_briefs_path()}")
+    action = [*_field_note_action(number, flags, pr, mine, pk["review_records"]), f"full packet: {path}"]
+    review_lines = _fit_review_print(lines, review_lines, action)
+    return capped(lines, tail="\n".join([*review_lines, *action]))
 
 
 MAX_MAP_LINES = 12
 
 
-def _field_note_action(number: int, flags, pr: dict, mine) -> list[str]:
+def _field_note_action(number: int, flags, pr: dict, mine, review_records=()) -> list[str]:
     from orion.body_atlas import field_notes as fn
+    from orion.body_atlas import review_briefs as rb
 
     if fn.code_record_only(flags):
         why = "dependency-only" if flags.deps_only else f"docs-only, {pr.get('additions', 0) + pr.get('deletions', 0)} lines"
         return [f"no note for this PR ({why}): it gets a code record, not a note (Juniper, 2026-11-04)"]
     if mine and mine.note:
+        marks = rb.cited_brief_marks([r for c in mine.claims for r in c.refs], list(review_records))
         return [f"your note ({mine.note_id}, {mine.written_at[:10]}): {mine.note[:300]}",
+                *(f"  cites {m}" for m in marks),
                 f'to change it: python -P -m orion.dig field-note {number} rewrite "<note>" because "<refs>"']
     return [fn.note_rule(),
             f'write: python -P -m orion.dig field-note {number} write "[pr_text] ... [reflection] ..." '
@@ -1328,7 +1442,7 @@ def cmd_field_note_write(number: int, note: str, because: str, *, rewrite: bool,
             rec = fn.check(pr_number=number, merge_sha=pk["sha"], merged_at=pr["mergedAt"], title=pr["title"],
                            flags=pk["flags"], bmap=pk["body_map"], files=pk["files"], read=pk["read"], note=note,
                            because=because, atlas=pk["atlas"], records=fn.load(path)[0], denylist=_denylist(),
-                           rewrite=rewrite, dig=out.dig)
+                           rewrite=rewrite, dig=out.dig, brief_ids=pk["brief_ids"])
         except fn.FieldNoteError as exc:
             raise DigError(str(exc)) from exc
         fn.append(path, rec)
@@ -1379,12 +1493,198 @@ def cmd_field_notes(start: date, end: date, out: Out) -> str:
     lines = [f"{start} .. {end}: {n_notes} field notes, {len(notes) - n_notes} code records; {coverage}"]
     if skipped:
         lines.append(f"field-notes ledger: {skipped} unreadable line(s) skipped in {field_notes_path()}")
+    from orion.body_atlas import review_briefs as rb
+
+    review_records = None
     for r in notes:
         text = r.note[:300] if r.note else f"code record, not a note: {r.title[:120]}"
         lines.append(f"#{r.pr_number} {r.merged_at[:10]} {text}")
+        cited = [ref for c in r.claims for ref in c.refs if ref.startswith("rb:")]
+        if cited:
+            if review_records is None:  # read only when a note cites a brief (issue #4636)
+                try:
+                    review_records = rb.load(review_briefs_path())[0]
+                except (OSError, ValueError) as exc:
+                    review_records = str(exc)[:120] or type(exc).__name__
+            if isinstance(review_records, str):
+                lines += [f"  cites {ref}: review briefs UNREAD ({review_records})" for ref in dict.fromkeys(cited)]
+            else:
+                lines += [f"  cites {m}" for m in rb.cited_brief_marks(cited, review_records)]
     if missing:
         lines.append("no note yet: " + " ".join(f"#{n}" for n in missing[:30]) + (" ..." if len(missing) > 30 else ""))
     return capped(lines, tail=f"full result: {path}")
+
+
+# --- PR review briefs (spec docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md) ---
+
+_IMPACT_LINE = 160
+
+
+def _review_rows(pr: int | None) -> tuple[list, int]:
+    """Live briefs, oldest ``written_at`` first. ``pr`` keeps one PR. Skipped lines are the second value."""
+    from orion.body_atlas import review_briefs as rb
+
+    records, skipped = rb.load(review_briefs_path())
+    rows = list(rb.live(records).values())
+    if pr is not None:
+        rows = [r for r in rows if r.pr_number == pr]
+    rows.sort(key=lambda r: r.written_at)
+    return rows, skipped
+
+
+def _reviews_began_line() -> str:
+    """The first line of every review-brief read.
+
+    The ledger has no row before this instant. That absence is the start of the
+    record. It is not a claim that nothing in the body changed, and it is not a prune.
+    """
+    from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
+
+    return (
+        f"recorded from {REVIEWS_BEGAN_AT}; "
+        "no brief before that is the ledger start, not a claim that nothing in my body changed"
+    )
+
+
+def _review_count_line(n: int, pr: int | None) -> str:
+    if n == 0:
+        return "no live review briefs" if pr is None else f"no live review brief for #{pr}"
+    noun = "brief" if n == 1 else "briefs"
+    where = f" for #{pr}" if pr is not None else ""
+    order = ", oldest first" if n > 1 else ""
+    return f"{n} live review {noun}{where}{order}"
+
+
+def _flag_summary(flags) -> str:
+    on = [name for name, value in flags.model_dump().items() if value]
+    return ", ".join(on) if on else "none"
+
+
+def _impact_oneline(impact: str | None) -> str:
+    if not impact or not impact.strip():
+        return "code record"
+    line = " ".join(impact.split())
+    if len(line) <= _IMPACT_LINE:
+        return line
+    return line[: _IMPACT_LINE - 3].rstrip() + "..."
+
+
+def _map_organs(entries) -> str:
+    bits = []
+    for e in entries:
+        if e.organ_id:
+            name = f' "{e.organ_name}"' if e.organ_name else ""
+            bits.append(f"{e.organ_id}{name} ({e.part_id})")
+        elif e.atlas_gap:
+            bits.append(f"{e.prefix} atlas gap")
+    return ", ".join(bits) if bits else "none"
+
+
+def _current_ids(rows) -> set[str]:
+    """The newest brief per pull request. Newest is written_at, then round_index. No supersedes field."""
+    best = {}
+    for rec in rows:
+        prev = best.get(rec.pr_number)
+        if prev is None or (rec.written_at, rec.round_index) >= (prev.written_at, prev.round_index):
+            best[rec.pr_number] = rec
+    return {rec.brief_id for rec in best.values()}
+
+
+def _brief_lines(rec, *, current: bool = False) -> list[str]:
+    head = f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  written {rec.written_at}"
+    if current:
+        head += "  current"
+    lines = [
+        head,
+        f"thread {rec.thread_id}  turn {rec.turn_id}  head {rec.mapped_head_sha}",
+        "impact: " + ("code record" if not rec.impact or not rec.impact.strip() else rec.impact),
+        f"flags: {_flag_summary(rec.flags)}",
+        f"organs: {_map_organs(rec.body_map)}",
+        "live_checks: " + ("; ".join(rec.live_checks) if rec.live_checks else "none"),
+        "files: " + (", ".join(rec.files) if rec.files else "none"),
+    ]
+    if rec.write_body_map is not None:
+        lines.append(f"write-time organs: {_map_organs(rec.write_body_map)}")
+    if rec.claims:
+        lines.append(f"claims: {len(rec.claims)}")
+        for claim in rec.claims:
+            refs = (" " + " ".join(claim.refs)) if claim.refs else ""
+            lines.append(f"  [{claim.label}]{refs}")
+    else:
+        lines.append("claims: none")
+    if rec.correlation_id:
+        lines.append(f"correlation: {rec.correlation_id}")
+    if rec.roundup_id:
+        lines.append(f"roundup: {rec.roundup_id}")
+    if rec.refusal_reason:
+        lines.append(f"reason: {rec.refusal_reason}")
+    if rec.refused_impact:
+        lines.append(f"refused words, not checked: {rec.refused_impact}")
+    return lines
+
+
+def _review_payload(rows, skipped: int, pr: int | None) -> dict:
+    from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
+
+    return {
+        "reviews_began_at": REVIEWS_BEGAN_AT,
+        "before_cutoff": "no brief before reviews_began_at was written; the ledger had not started",
+        "pr": pr,
+        "skipped": skipped,
+        "briefs": [json.loads(r.model_dump_json()) for r in rows],
+    }
+
+
+def _skip_line(skipped: int) -> str | None:
+    if not skipped:
+        return None
+    return f"review-briefs ledger: {skipped} unreadable line(s) skipped in {review_briefs_path()}"
+
+
+def cmd_review_briefs(pr: int | None, out: Out) -> str:
+    """Read-only: live review briefs, oldest first. ``pr`` keeps one PR."""
+    rows, skipped = _review_rows(pr)
+    path = out.write("review-briefs" if pr is None else f"review-briefs-{pr}", _review_payload(rows, skipped, pr))
+    lines = [_reviews_began_line(), _review_count_line(len(rows), pr)]
+    skip = _skip_line(skipped)
+    if skip:
+        lines.append(skip)
+    current = _current_ids(rows)
+    for rec in rows:
+        mark = " current" if rec.brief_id in current else ""
+        lines.append(
+            f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  "
+            f"flags: {_flag_summary(rec.flags)}  {_impact_oneline(rec.impact)}{mark}")
+    return capped(lines, tail=f"full result: {path}")
+
+
+def cmd_review_brief(key: str, out: Out) -> str:
+    """Read-only: one live brief by ``rb:`` id, or every live brief for a PR number."""
+    if key.startswith("rb:"):
+        all_rows, skipped = _review_rows(None)
+        rows = [r for r in all_rows if r.brief_id == key]
+        if not rows:
+            raise DigError(f"no live review brief {key}")
+        pr = rows[0].pr_number
+        current = _current_ids([r for r in all_rows if r.pr_number == pr])
+        name = f"review-brief-{key.replace(':', '-')}"
+    else:
+        pr = _parse_pr_number(key)
+        rows, skipped = _review_rows(pr)
+        current = _current_ids(rows)
+        name = f"review-brief-{pr}"
+    path = out.write(name, _review_payload(rows, skipped, pr))
+    lines: list[str] = [_reviews_began_line()]
+    if not key.startswith("rb:"):
+        lines.append(_review_count_line(len(rows), pr))
+    for rec in rows:
+        if lines and lines[-1] != "":
+            lines.append("")
+        lines.extend(_brief_lines(rec, current=rec.brief_id in current))
+    skip = _skip_line(skipped)
+    if skip:
+        lines.append(skip)
+    return capped(lines, tail=f"full brief: {path}")
 
 
 # --- reminiscence (spec docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md) ----------
@@ -1395,6 +1695,10 @@ def reminiscence_path() -> Path:
 
 def reminiscence_body_path() -> Path:
     return home() / "self" / "reminiscence_body.jsonl"
+
+
+def reminiscence_gaps_path() -> Path:
+    return home() / "self" / "reminiscence_gaps.jsonl"
 
 
 def _git_ok(*args: str) -> bool:
@@ -1438,6 +1742,8 @@ class _LiveBody:
                 self._got = _capacity_reading()
             except DigError as exc:
                 self._got = str(exc)
+            except Exception as exc:  # build/atlas bugs (e.g. TypeError on unmatched) → UNREAD, not hop crash
+                self._got = f"{type(exc).__name__}: {str(exc)[:240]}"
         return self._got
 
     def ids(self) -> set[str] | str:
@@ -1520,10 +1826,30 @@ def _rm_world(period_commit: str | None, period: tuple[date, date], body: _LiveB
         q = Path(p).resolve()
         return (home() / "dig").resolve() in q.parents and q.is_file()
 
+    rb_days: list[dict[str, date]] = []
+
+    def review_brief_day(ref: str) -> date | None:
+        """The Denver day a live review brief was written (code-review body-change Patch 3, rb: cites)."""
+        from orion.body_atlas.reminiscence import ReminiscenceError
+
+        if not rb_days:
+            try:
+                rows, _skipped = _review_rows(None)
+            except (OSError, ValueError) as exc:  # unreadable, or not text: UNREAD, never "no such brief"
+                raise ReminiscenceError(f"review-briefs ledger: {exc}") from exc
+            days: dict[str, date] = {}
+            for r in rows:
+                try:
+                    days[r.brief_id] = _utc(r.written_at).astimezone(ZONE).date()
+                except ValueError:
+                    continue
+            rb_days.append(days)
+        return rb_days[0].get(ref)
+
     return World(period_commit=period_commit, period_end_utc=_end_of_day_utc(period[1]), path_then=path_then,
                  path_now=path_now, commit=commit, is_ancestor=is_ancestor, pr_merged_at=_pr_merged_at,
                  field_note_ids=field_note_ids, live_ids=body.ids, lived_day=_lived_day, dig_file=dig_file,
-                 period_start=period[0], period_end=period[1])
+                 period_start=period[0], period_end=period[1], review_brief_day=review_brief_day)
 
 
 def _rm_period(records, episode: date) -> tuple[tuple[date, date] | None, str]:
@@ -1586,9 +1912,19 @@ def _rm_since(records, episode: str, body: _LiveBody):
                            field_notes=[f"#{r.pr_number} {r.note_id}" for r in sorted(notes, key=lambda r: r.written_at)],
                            added=rm.added_since(since, ledgers))
     got = body.get()
+    gap_snaps_all = rm.load_gaps(reminiscence_gaps_path())[0]
+    gap_snaps = [s for s in gap_snaps_all if s.episode < episode]
     if isinstance(got, str):
         out.stale_unread = got
         out.body_note = f"UNREAD ({got[:150]})"
+        # Still cue where_im_going: without this line the hop has neither a gap-diff nor a fallback.
+        age = ""
+        if gap_snaps:
+            last = max(gap_snaps, key=lambda s: s.episode)
+            age_bit = rm._baseline_age_phrase(last.atlas_as_of) or f"last gap snapshot episode {last.episode}"
+            age = f"; skipped against {age_bit}"
+        out.gaps_note = (f"live body UNREAD ({got[:80]}); cannot diff gaps{age} "
+                         "(until then: dig capacities gaps)")
         return out
     reading, atlas, _ = got
     p = portrait.read_portrait(atlas, reading, claims.load_ledger(portrait_path(), portrait.PortraitLineV1)[0],
@@ -1605,7 +1941,35 @@ def _rm_since(records, episode: str, body: _LiveBody):
         out.body = rm.body_diff(max(snaps, key=lambda s: s.episode), atlas)
     else:
         out.body_note = "no earlier snapshot; the body diff starts with the next reminiscence"
+    wires_read, broadcast_n = _gap_wire_tells(reading)
+    if gap_snaps:
+        out.gaps = rm.gaps_diff(max(gap_snaps, key=lambda s: s.episode), reading.gaps,
+                               live_parts_now=reading.live_parts,
+                               wires_read_now=wires_read, broadcast_keys_now=broadcast_n,
+                               rules_version_now=getattr(reading, "rules_version", "") or "")
+    else:
+        out.gaps_note = "no earlier gap snapshot; the gap diff starts with the next reminiscence (until then: dig capacities gaps)"
     return out
+
+
+def _gap_wire_tells(reading) -> tuple[bool | None, int | None]:
+    """wires.read and broadcast key count from a capacity reading (blind tells for the gap snapshot).
+
+    ``read_capacities`` stores ``wires=None`` when ``wires.read`` is False, so None alone is not
+    "unknown" — fall back to which algedonic gap is present (unseen = no wire read). Those ids are
+    ``capacities.GAP_ALGEDONIC_UNSEEN`` / ``GAP_ALGEDONIC_NONE``; rename only with both sites.
+    """
+    from orion.body_atlas import capacities as K
+
+    wires = getattr(reading, "wires", None)
+    if wires is not None:
+        return bool(wires.read), len(wires.broadcast)
+    gap_ids = {g.gap_id for g in getattr(reading, "gaps", []) or []}
+    if K.GAP_ALGEDONIC_UNSEEN in gap_ids:
+        return False, 0
+    if K.GAP_ALGEDONIC_NONE in gap_ids:
+        return True, None  # read held wires but broadcast count was not stored on the reading
+    return None, None
 
 
 def cmd_reminisce(day: date | None, out: Out) -> str:
@@ -1650,7 +2014,8 @@ def cmd_reminisce(day: date | None, out: Out) -> str:
 
 def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out: Out) -> str:
     """A lasting append to the reminiscence ledger, only when every ref resolves now. The first hop
-    of a day also saves one body snapshot, so the next reminiscence can say how the body changed."""
+    of a day also saves one body snapshot and one capacities-gap snapshot, so the next reminiscence
+    can say how the body and the gap list changed."""
     from orion.body_atlas import reminiscence as rm
 
     episode = datetime.now(ZONE).date()
@@ -1669,13 +2034,28 @@ def cmd_reminisce_write(hop: str, note: str, because: str, *, rewrite: bool, out
             raise DigError(str(exc)) from exc
         rm.append(reminiscence_path(), rec)
         snap = ""
-        if not any(s.episode == rec.episode for s in rm.load_bodies(reminiscence_body_path())[0]):
+        need_body = not any(s.episode == rec.episode for s in rm.load_bodies(reminiscence_body_path())[0])
+        need_gaps = not any(s.episode == rec.episode for s in rm.load_gaps(reminiscence_gaps_path())[0])
+        if need_body or need_gaps:
             got = body.get()
             if isinstance(got, str):
-                snap = f"\nbody snapshot skipped (live body UNREAD: {got[:120]}); the next hop today tries again"
+                snap = (f"\nbody/gap snapshots skipped (live body UNREAD: {got[:120]}); "
+                        "the next hop today tries again")
             else:
-                rm.append(reminiscence_body_path(), rm.snapshot(got[1], rec.episode))
-                snap = "\nbody snapshot saved for this reminiscence"
+                reading, atlas, _ = got
+                parts = []
+                if need_body:
+                    rm.append(reminiscence_body_path(), rm.snapshot(atlas, rec.episode))
+                    parts.append("body")
+                if need_gaps:
+                    wires_read, broadcast_n = _gap_wire_tells(reading)
+                    rm.append(reminiscence_gaps_path(),
+                              rm.snapshot_gaps(reading.gaps, rec.episode, atlas_as_of=reading.atlas_as_of,
+                                               live_parts=reading.live_parts,
+                                               wires_read=wires_read, broadcast_keys=broadcast_n,
+                                               rules_version=reading.rules_version))
+                    parts.append("gap")
+                snap = f"\n{' and '.join(parts)} snapshot{'s' if len(parts) > 1 else ''} saved for this reminiscence"
     extra = f" (supersedes {rec.supersedes}; the old line is kept)" if rec.supersedes else ""
     span = "the weeks" if rm.quiet_weeks(*period) else "the week"
     return (f"reminisce {rec.hop} saved {rec.hop_id}{extra}; {span} {rec.period_start}..{rec.period_end}"
@@ -2124,6 +2504,20 @@ def cmd_claude_grants_set(category: str, setting: str, reason: str, out: Out) ->
             f"/api/claude-tools/grants\ngrants ledger: {path}")
 
 
+# --- library (the reference shelf, PR #4027) ------------------------------------------------
+
+def cmd_library(args: list[str], out: Out, environ=None) -> str:
+    """Read the shelf directory. A hit is a document, not a memory."""
+    from orion.dig import library as shelf_cmd
+
+    try:
+        lines, payload = shelf_cmd.run(args, environ=environ, dig_id=out.dig)
+    except shelf_cmd.LibraryError as exc:
+        raise DigError(str(exc)) from exc
+    path = out.write("library", payload)
+    return capped(lines, tail=f"full result: {path}")
+
+
 # --- know (lived memories, issue #3535) -----------------------------------------------------
 
 def cmd_know(words: list[str], out: Out, post=None, environ=None) -> str:
@@ -2179,6 +2573,30 @@ def _project_psql():
     return ReadOnlyPsql(timeout_sec=30.0)
 
 
+def cmd_want(args: list[str], out: Out, runner=None, **kwargs) -> str:
+    """`want`: save, change, drop, or open one of Orion's wants (orion/dig/wants.py; issue #4693)."""
+    from orion.dig import wants
+
+    try:
+        slug, lines, full = wants.run_want(args, runner or _project_psql(), **kwargs)
+    except wants.WantError as exc:
+        raise DigError(f"want: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_wants(args: list[str], out: Out, runner=None) -> str:
+    """`wants [<words>]`: Orion's active wants, or every want holding those words."""
+    from orion.dig import wants
+
+    try:
+        lines, full = wants.cmd_list(args, runner or _project_psql())
+    except wants.WantError as exc:
+        raise DigError(f"wants: {exc}") from exc
+    path = out.write("wants" if not args else "wants-search", full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_project(args: list[str], out: Out, runner=None) -> str:
     """`project`: Orion's project sandboxes (orion/dig/project.py; safe-sandbox Swing B slice 1)."""
     from orion.dig import project
@@ -2228,6 +2646,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_history(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "history" and len(a) == 1:
             text = cmd_history(*_last_days(a[0]), out)
+        elif ns.command == "body" and a[:1] == ["car"]:
+            text = cmd_body_car(a[1:], out)
         elif ns.command == "body" and len(a) <= 1:
             text = cmd_body(a[0] if a else None, out)
         elif ns.command == "capacities" and (not a or a == ["gaps"]):
@@ -2263,6 +2683,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_field_notes(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "field-notes" and len(a) == 1:
             text = cmd_field_notes(*_last_days(a[0]), out)
+        elif ns.command == "review-brief" and len(a) == 1:
+            text = cmd_review_brief(a[0], out)
+        elif ns.command == "review-briefs" and len(a) <= 1:
+            text = cmd_review_briefs(_parse_pr_number(a[0]) if a else None, out)
         elif ns.command == "reminisce" and len(a) <= 1:
             text = cmd_reminisce(_parse_day(a[0]) if a else None, out)
         elif ns.command == "reminisce" and len(a) >= 5 and a[0] in ("write", "rewrite") and "because" in a[3:]:
@@ -2288,6 +2712,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_claude_grants(out)
         elif ns.command == "claude-grants" and len(a) >= 5 and a[0] == "set" and a[3] == "because":
             text = cmd_claude_grants_set(a[1], a[2], " ".join(a[4:]), out)
+        elif ns.command == "library":
+            text = cmd_library(a, out)
         elif ns.command == "know" and a:
             text = cmd_know(a, out)
         elif ns.command == "look" and a[:1] == ["check"] and len(a) >= 6 and "because" in a[4:]:
@@ -2311,6 +2737,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_record(a, out)
         elif ns.command == "project":
             text = cmd_project(a, out)
+        elif ns.command == "want" and a:
+            text = cmd_want(a, out)
+        elif ns.command == "wants":
+            text = cmd_wants(a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
             text = cmd_ref(ns.command, a[0], out)
         elif ns.command == "notes" and (not a or a[0] == "append"):
@@ -2320,6 +2750,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     except DigError as exc:
         print(f"dig: {exc}", file=sys.stderr)
+        # ORION_DIG_DEBUG=1 prints the cause chain (e.g. build.py TypeError for issue #4596).
+        if os.environ.get("ORION_DIG_DEBUG"):
+            import traceback
+            cause = exc.__cause__ or exc.__context__
+            if cause is not None:
+                traceback.print_exception(type(cause), cause, cause.__traceback__, file=sys.stderr)
         return 1
     print(text)
     return 0

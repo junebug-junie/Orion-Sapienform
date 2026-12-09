@@ -12,11 +12,14 @@ from orion.core.contracts.recall import MemoryBundleStatsV1, MemoryBundleV1, Mem
 from orion.memory.low_info_social import is_low_info_social as _shared_is_low_info_social
 
 try:
+    from . import belief_authorship, continuity_authorship
     from .render import render_items
-    from .snippet_dedupe import duplicate_orion_reply_assistant
+    from .snippet_dedupe import duplicate_orion_reply_assistant, transcript_snippet_user_lean
 except ImportError:  # pragma: no cover - fallback when not in package context
+    import belief_authorship  # type: ignore
+    import continuity_authorship  # type: ignore
     from render import render_items  # type: ignore
-    from snippet_dedupe import duplicate_orion_reply_assistant  # type: ignore
+    from snippet_dedupe import duplicate_orion_reply_assistant, transcript_snippet_user_lean  # type: ignore
 
 DEFAULT_BACKEND_WEIGHTS = {
     "vector": 1.0,
@@ -52,6 +55,11 @@ OVERLAP_WEIGHT = 0.15
 EXACT_MATCH_WEIGHT = 0.45
 RECENCY_WEIGHT = 0.2
 TRANSCRIPT_SOURCES = {"sql_chat", "sql_timeline"}
+# Chat backends whose candidate id is the chat turn id (sql_chat: correlation_id; falkor_chat:
+# turn_id, whose text is read back from the same chat_history_log row by
+# sql_chat.fetch_chat_turns_by_id). Fusion keys these by that id, so a second backend cannot
+# put the same turn in the bundle twice (Orion r3 on PR #4741, q1).
+CHAT_TURN_ID_SOURCES = {"sql_chat", "falkor_chat"}
 _PLANNING_PREAMBLE_RE = re.compile(
     r"^\s*(okay,?\s+i\s+need\s+to|okay,?\s+so\s+the\s+user\s+wants|the\s+user\s+wants|i\s+should|need\s+to|let\s+me(?:\s+think)?|check\s+response\s+hazards|looking\s+at\s+the\s+memory\s+digest)\b",
     flags=re.IGNORECASE,
@@ -146,6 +154,9 @@ def _key_for(item: Dict[str, Any]) -> tuple[str, str]:
     uri = str(item.get("uri") or "").strip()
     src_id = str(item.get("id") or "").strip()
     snippet = str(item.get("text") or item.get("snippet") or "")
+    source = str(item.get("source") or "").strip().lower()
+    if source in CHAT_TURN_ID_SOURCES and src_id:
+        return f"turn:{_strong_turn_id(item) or src_id}", "transcript_turn_id"
     transcript_like = _is_transcript_like(item, snippet)
     if transcript_like:
         strong_id = _strong_turn_id(item)
@@ -425,6 +436,29 @@ def _is_low_info_social_candidate(snippet: str) -> bool:
     return _shared_is_low_info_social(candidate)
 
 
+def _render_kwargs(profile: Dict[str, Any], *, diagnostic: bool = False) -> Dict[str, Any]:
+    """render_items keyword arguments for a profile: one place, so fusion's render and the
+    continuity bound's re-render can never disagree on budgets or the user-only flag."""
+    strict_prompt_budget = bool(profile.get("strict_prompt_budget"))
+    render_char_budget = int(profile.get("render_char_budget") or 0) or None
+    snippet_cap = int(profile.get("max_render_snippet_chars") or 0) or None
+    try:
+        from .settings import settings as _recall_settings
+
+        budget_indicator = bool(getattr(_recall_settings, "RECALL_RENDER_BUDGET_INDICATOR", True))
+    except Exception:
+        budget_indicator = True
+    return {
+        "profile_name": profile.get("profile"),
+        "diagnostic": diagnostic,
+        "budget_indicator": budget_indicator,
+        "render_transcript_user_only": bool(profile.get("render_transcript_user_only")),
+        "strict_prompt_budget": strict_prompt_budget,
+        "render_char_budget": render_char_budget if strict_prompt_budget else None,
+        "max_snippet_chars": snippet_cap if strict_prompt_budget else None,
+    }
+
+
 def fuse_candidates(
     *,
     candidates: Iterable[Dict[str, Any]],
@@ -440,6 +474,7 @@ def fuse_candidates(
     max_per_source = int(profile.get("max_per_source", 3))
     max_total = int(profile.get("max_total_items", 12))
     render_budget = int(profile.get("render_budget_tokens", 256))
+    user_only_render = bool(profile.get("render_transcript_user_only"))
     half_life_hours = float(profile.get("time_decay_half_life_hours", 72) or 72)
     weights = _backend_weights(profile)
     rel_cfg = _relevance_cfg(profile)
@@ -596,9 +631,15 @@ def fuse_candidates(
         asst_norm = ""
         if selected and transcript_like:
             user, assistant = _extract_transcript_parts(snippet)
-            transcript_norm = _normalize_whitespace(
-                f"user:{user.lower()}|orion:{assistant.lower()}" if (user or assistant) else snippet.lower()
-            )
+            if user_only_render and user:
+                # Only the user's words render here, so two different prompts that drew the
+                # same Orion reply are two different lines: dedupe on the prompt alone.
+                transcript_norm = _normalize_whitespace(f"user:{user.lower()}")
+                assistant = ""
+            else:
+                transcript_norm = _normalize_whitespace(
+                    f"user:{user.lower()}|orion:{assistant.lower()}" if (user or assistant) else snippet.lower()
+                )
             asst_norm = _normalize_whitespace(assistant)
             duplicate_transcript = any(_materially_same_transcript(transcript_norm, prev) for prev in selected_transcripts)
             duplicate_orion = False
@@ -629,6 +670,13 @@ def fuse_candidates(
                     f"bs:{rel['base_score']:.2f}",
                 ]
             )
+            if user_only_render and transcript_like:
+                # Epic 4: lean BEFORE the 800-char cut. Cut first, a long reply lost its
+                # closing quote, the user-only regex no longer matched, and Orion's whole
+                # reply rendered back into continuity (78 of 78 leaked pairs, 2026-12-01..07).
+                lean = transcript_snippet_user_lean(snippet)
+                if lean:
+                    snippet = lean
             item = MemoryItemV1(
                 id=str(cand.get("id") or cand["_relevance"]["key"]),
                 source=source,
@@ -669,27 +717,7 @@ def fuse_candidates(
                 }
             )
 
-    profile_name = profile.get("profile")
-    strict_prompt_budget = bool(profile.get("strict_prompt_budget"))
-    render_char_budget = int(profile.get("render_char_budget") or 0) or None
-    snippet_cap = int(profile.get("max_render_snippet_chars") or 0) or None
-    try:
-        from .settings import settings as _recall_settings
-
-        _budget_ind = bool(getattr(_recall_settings, "RECALL_RENDER_BUDGET_INDICATOR", True))
-    except Exception:
-        _budget_ind = True
-    rendered, budget_dropped = render_items(
-        items,
-        render_budget,
-        profile_name=profile_name,
-        diagnostic=diagnostic,
-        budget_indicator=_budget_ind,
-        render_transcript_user_only=bool(profile.get("render_transcript_user_only")),
-        strict_prompt_budget=strict_prompt_budget,
-        render_char_budget=render_char_budget if strict_prompt_budget else None,
-        max_snippet_chars=snippet_cap if strict_prompt_budget else None,
-    )
+    rendered, budget_dropped = render_items(items, render_budget, **_render_kwargs(profile, diagnostic=diagnostic))
     diag_payload: Dict[str, Any] | None = None
     if diagnostic:
         diag_payload = {
@@ -711,6 +739,71 @@ def fuse_candidates(
         diagnostic=diag_payload,
     )
     return MemoryBundleV1(rendered=rendered, items=items, stats=stats), ranking_debug
+
+
+CONTINUITY_DEFAULT_MAX_ORION_SHARE = 0.25
+CONTINUITY_DEFAULT_ORION_FLOOR_CHARS = 280
+
+
+def _bound_continuity_self_echo(bundle: MemoryBundleV1, profile: Dict[str, Any]) -> Dict[str, Any] | None:
+    """Epic 4 self-echo bound (continuity_authorship.py). Puts the thread in time order, caps
+    Orion's share, re-renders, and stamps who wrote the lines that actually rendered on
+    bundle.stats.diagnostic. Returns the stamp, or None when fusion selected nothing. Lines
+    with no author tag are never capped; they are counted as `unknown_chars` / `unknown_lines`
+    so a source that bypasses the rule shows up in the stamp instead of hiding (Orion r1 q4).
+    With the bound off, or with no tagged line at all, the thread re-renders exactly as fusion
+    rendered it and only the stamp is added."""
+    selected = list(bundle.items)
+    if not selected:
+        return None
+    any_tagged = any(continuity_authorship.item_author(it)[0] != continuity_authorship.UNKNOWN for it in selected)
+    max_share = continuity_authorship.clamp_share(
+        profile.get("continuity_max_orion_share", CONTINUITY_DEFAULT_MAX_ORION_SHARE)
+    )
+    floor_chars = max(0, int(profile.get("continuity_orion_floor_chars", CONTINUITY_DEFAULT_ORION_FLOOR_CHARS)))
+    latest_user = continuity_authorship.latest_user_item_id(selected)
+    if any_tagged and bool(profile.get("continuity_self_echo_bound_enabled", True)):
+        # Oldest first, so the thread reads in the order it happened; lines without a time
+        # keep fusion's order ahead of the timed ones (stable sort).
+        ordered = sorted(selected, key=lambda it: (it.ts is not None, it.ts or 0.0))
+        items, stamp = continuity_authorship.apply_self_echo_bound(
+            ordered, max_share=max_share, floor_chars=floor_chars
+        )
+    else:
+        items = selected
+        stamp = continuity_authorship.measure_only(selected, max_share=max_share, floor_chars=floor_chars)
+    emitted: set[str] = set()
+    rendered, _ = render_items(
+        items,
+        int(profile.get("render_budget_tokens", 256)),
+        **_render_kwargs(profile),
+        emitted_out=emitted,
+    )
+    rendered_items = [it for it in items if it.id in emitted]
+    # The stamp describes what the motor sees: re-measure on the lines that rendered.
+    stamp.update(continuity_authorship.measure(rendered_items))
+    stamp["rendered_lines"] = len(rendered_items)
+    stamp["unknown_lines"] = sum(
+        1 for it in rendered_items if continuity_authorship.item_author(it)[0] == continuity_authorship.UNKNOWN
+    )
+    # selected_ids keeps its meaning (fusion's picks; the #3533 read log and the scoreboard read
+    # it as a series), so the worker reads fusion_selected_ids for it (Orion r2 q4). What reached
+    # the prompt is rendered_ids; not_rendered_ids is the difference (empty or past the budget).
+    stamp["fusion_selected_ids"] = [it.id for it in selected]
+    # Same turn id selected more than once (fusion dedupes chat backends by turn id, so any
+    # value above 0 means a path that bypasses that key). Acceptance fails on it (r3 q1).
+    chat_ids = [it.id for it in selected if str(it.source or "").strip().lower() in CHAT_TURN_ID_SOURCES]
+    stamp["duplicate_turn_ids"] = len(chat_ids) - len(set(chat_ids))
+    stamp["rendered_ids"] = [it.id for it in rendered_items]
+    stamp["not_rendered_ids"] = [it.id for it in selected if it.id not in emitted][:12]
+    stamp["latest_user_line_kept"] = latest_user is None or latest_user in emitted
+    bundle.items = rendered_items
+    bundle.rendered = rendered
+    diag = dict(bundle.stats.diagnostic or {}) if bundle.stats else {}
+    diag["continuity_authorship"] = stamp
+    if bundle.stats is not None:
+        bundle.stats.diagnostic = diag
+    return stamp
 
 
 def render_continuity_bundle(
@@ -736,6 +829,7 @@ def render_continuity_bundle(
         diagnostic=False,
     )
     header = "[Recent thread — continuity only]\n"
+    _bound_continuity_self_echo(bundle, narrowed)
     # No turns: no header (an empty shell in the chat prompt, #3461).
     body = (bundle.rendered or "").strip()
     rendered = header + body if bundle.items and body else ""
@@ -808,30 +902,179 @@ def _clamp_words(text: str, max_words: int) -> str:
 
 
 def _window_around_terms(text: str, terms: Iterable[str], max_words: int) -> str:
-    """max_words of text centred on the first mention of any term.
+    """max_words of text centred on the first mention of any term (see _window_with_labels)."""
+    return _window_with_labels(text, terms, max_words)[0]
+
+
+def _window_with_labels(
+    text: str, terms: Iterable[str], max_words: int, *, pair_user_chars: Optional[int] = None
+) -> Tuple[str, int]:
+    """(max_words of text centred on the first mention of any term, pair labels re-attached).
 
     An injected turn is in the digest BECAUSE it names someone in the query;
     clamping from its start (live corr 21c8a610) kept "Here are the photos of
     the sensor array..." and cut the mention it was injected for. The user's
     own words are searched first, then the whole turn. No term found: the
     opening, as before.
+
+    `pair_user_chars`: length of the 'ExactUserText: "<prompt>"' part, when the fetch knows it.
+    Then the prompt/reply boundary is exact even when the prompt or reply itself contains the
+    word "OrionResponse:" (issue #4743 review). Without it, the boundary is the first
+    "OrionResponse:" that follows a closing quote, as render_quoted_chat_text writes it.
     """
     words = (text or "").split()
     if len(words) <= max_words:
-        return text
+        return text, 0
     lowered = [w.lower() for w in words]
     wanted = [str(t).lower() for t in terms if str(t).strip()]
-    user_end = next((i for i, w in enumerate(words) if w.startswith("OrionResponse:")), len(words))
+    user_end = _pair_user_end(text, words, pair_user_chars)
     hit = None
     for lo, hi in ((0, user_end), (0, len(words))):
         hit = next((i for i in range(lo, hi) if any(t in lowered[i] for t in wanted)), None)
         if hit is not None:
             break
     if hit is None:
-        return _clamp_words(text, max_words)
-    start = max(0, min(hit - max_words // 3, len(words) - max_words))
+        start = 0
+    else:
+        start = max(0, min(hit - max_words // 3, len(words) - max_words))
+    if words[0] == "ExactUserText:":
+        return _window_pair(words, user_end, start, max_words, hit)[:2]
+    if hit is None:
+        return _clamp_words(text, max_words), 0
     end = start + max_words
-    return ("... " if start else "") + " ".join(words[start:end]) + (" ..." if end < len(words) else "")
+    return ("... " if start else "") + " ".join(words[start:end]) + (" ..." if end < len(words) else ""), 0
+
+
+def _window_with_boundary(
+    text: str, terms: Iterable[str], max_words: int, *, pair_user_chars: Optional[int] = None
+) -> Tuple[str, int, Optional[int]]:
+    """_window_with_labels plus the prompt/reply boundary in the returned text (chars of the
+    'ExactUserText: "..."' part; 0 when only the reply half was kept; None when not a pair).
+    The belief bound reads this boundary instead of searching for a label, so a prompt that
+    quotes 'OrionResponse:' cannot move the split (Orion r1 q5 on PR #4786)."""
+    words = (text or "").split()
+    if not words or words[0] != "ExactUserText:":
+        return (*_window_with_labels(text, terms, max_words, pair_user_chars=pair_user_chars), None)
+    if len(words) <= max_words:
+        return text, 0, pair_user_chars
+    lowered = [w.lower() for w in words]
+    wanted = [str(t).lower() for t in terms if str(t).strip()]
+    user_end = _pair_user_end(text, words, pair_user_chars)
+    hit = None
+    for lo, hi in ((0, user_end), (0, len(words))):
+        hit = next((i for i in range(lo, hi) if any(t in lowered[i] for t in wanted)), None)
+        if hit is not None:
+            break
+    start = 0 if hit is None else max(0, min(hit - max_words // 3, len(words) - max_words))
+    return _window_pair(words, user_end, start, max_words, hit)
+
+
+def _pair_user_end(text: str, words: List[str], pair_user_chars: Optional[int]) -> int:
+    """Word index of the reply label ("OrionResponse:") of a rendered pair, len(words) if none."""
+    n = len(words)
+    if pair_user_chars is not None and words and words[0] == "ExactUserText:":
+        try:
+            k = len(text[: max(0, int(pair_user_chars))].split())
+        except (TypeError, ValueError):
+            k = -1
+        if 0 < k < n and words[k].startswith("OrionResponse:"):
+            return k
+        if k >= n:
+            return n
+    for i, w in enumerate(words):
+        if w.startswith("OrionResponse:") and (i == 0 or words[i - 1].endswith('"')):
+            return i
+    return next((i for i, w in enumerate(words) if w.startswith("OrionResponse:")), n)
+
+
+def _window_pair(
+    words: List[str], user_end: int, start: int, max_words: int, hit: Optional[int] = None
+) -> Tuple[str, int, int]:
+    """A word window over an 'ExactUserText: "..." OrionResponse: "..."' row that keeps each half's
+    label (issue #4743). The plain window dropped a label whenever the cut fell past it, so the
+    belief digest showed Orion's old reply with no sign of who said it. Each kept half is
+    re-labelled and re-quoted, with an ellipsis where it was cut; a re-attached label counts
+    against max_words, so the window is never longer than before. The window shrinks from the
+    end, or from the start when that would cut the matched word (`hit`). Returns (text, labels
+    re-attached, chars of the user part in text)."""
+    n = len(words)
+
+    def halves(lo: int, hi: int) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+        return (max(lo, 1), min(hi, user_end)), (max(lo, user_end + 1), min(hi, n))
+
+    def extra_for(lo: int, hi: int) -> int:
+        (us, ue), (rs, re_) = halves(lo, hi)
+        return (1 if ue > us and lo > 0 else 0) + (1 if re_ > rs and not (lo <= user_end < hi) else 0)
+
+    lo, hi = start, min(n, start + max_words)
+    for _ in range(4):
+        width = max(1, max_words - extra_for(lo, hi))
+        new_lo, new_hi = lo, min(n, lo + width)
+        if hit is not None and hit >= new_hi:
+            new_hi = hit + 1
+            new_lo = max(0, new_hi - width)
+        if (new_lo, new_hi) == (lo, hi):
+            break
+        lo, hi = new_lo, new_hi
+    (us, ue), (rs, re_) = halves(lo, hi)
+
+    def part(label: str, a: int, b: int, first: int, last: int) -> str:
+        text = " ".join(words[a:b])
+        if a == first and text.startswith('"'):
+            text = text[1:]
+        if b == last and text.endswith('"'):
+            text = text[:-1]
+        head = "… " if a > first else ""
+        tail = " …" if b < last else ""
+        return f'{label} "{head}{text.strip()}{tail}"'
+
+    out = []
+    reattached = 0
+    user_chars = 0
+    if ue > us:
+        out.append(part("ExactUserText:", us, ue, 1, user_end))
+        reattached += 1 if lo > 0 else 0
+        user_chars = len(out[0])
+    if re_ > rs:
+        out.append(part("OrionResponse:", rs, re_, user_end + 1, n))
+        reattached += 0 if lo <= user_end < hi else 1
+    return " ".join(out), reattached, user_chars
+
+
+def _window_injected(cand: Dict[str, Any], word_cap: int) -> Dict[str, Any]:
+    """An injected turn cut to its window. A cut that lost a pair label had it re-attached
+    (_window_pair); the tag lets the belief stamp count those (issue #4743)."""
+    raw = str(cand.get("text") or cand.get("snippet") or "")
+    meta = cand.get("meta") or {}
+    text, reattached, boundary = _window_with_boundary(
+        raw, meta.get("entity_terms") or [], word_cap, pair_user_chars=meta.get("pair_user_chars")
+    )
+    tags = [t for t in (cand.get("tags") or []) if not str(t).startswith("belief_path:")]
+    tags.append(belief_authorship.BELIEF_PATH_INJECTED_TAG)
+    if reattached:
+        tags.append(belief_authorship.LABEL_REATTACHED_TAG)
+    return {**cand, "text": text, "meta": {**meta, "pair_user_chars": boundary}, "tags": tags}
+
+
+def _tag_recency(cand: Dict[str, Any]) -> Dict[str, Any]:
+    """A belief chat candidate that did not come by the entity injector came by recency (whole row).
+    Never overwrites a path tag already set: an injected tag stays injected (Orion r1 q6 on PR #4810)."""
+    if str(cand.get("source") or "") not in belief_authorship.CHAT_SOURCES:
+        return cand
+    tags = list(cand.get("tags") or [])
+    if any(str(t).startswith("belief_path:") for t in tags):
+        return cand
+    return {**cand, "tags": [*tags, belief_authorship.BELIEF_PATH_RECENCY_TAG]}
+
+
+def _tag_pair_boundary(cand: Dict[str, Any]) -> Dict[str, Any]:
+    """Carry meta.pair_user_chars into a tag: fusion keeps tags on the item, not meta, and the
+    belief bound needs the exact prompt/reply boundary of the item's text (Orion r1 q5)."""
+    n = (cand.get("meta") or {}).get("pair_user_chars")
+    if not isinstance(n, int) or str(cand.get("source") or "") not in belief_authorship.CHAT_SOURCES:
+        return cand
+    tags = [t for t in (cand.get("tags") or []) if not str(t).startswith(belief_authorship.PAIR_USER_CHARS_TAG)]
+    return {**cand, "tags": [*tags, f"{belief_authorship.PAIR_USER_CHARS_TAG}{n}"]}
 
 
 def _pcr_fuse_belief_with_entity_reserve(
@@ -856,17 +1099,8 @@ def _pcr_fuse_belief_with_entity_reserve(
     # default render estimator counts words. Each is cut to a window around
     # the name it was injected for, before fusion sees it.
     word_cap = max(_BELIEF_ENTITY_MIN_WORDS, budget // (2 * max(1, min(reserved, len(injected)))))
-    injected = [
-        {
-            **c,
-            "text": _window_around_terms(
-                str(c.get("text") or c.get("snippet") or ""),
-                (c.get("meta") or {}).get("entity_terms") or [],
-                word_cap,
-            ),
-        }
-        for c in injected
-    ]
+    injected = [_tag_pair_boundary(_window_injected(c, word_cap)) for c in injected]
+    rest = [_tag_pair_boundary(_tag_recency(c)) for c in rest]
     inj_profile = dict(narrowed)
     inj_profile["max_total_items"] = reserved
     inj_profile["max_per_source"] = reserved
@@ -902,18 +1136,25 @@ def _pcr_fuse_belief_with_entity_reserve(
             str(item.id or ""),
         ),
     )
-    items = inj_items + rest_items
-
-    from .render import render_items
+    uncapped = inj_items + rest_items
+    items, belief_stamp = _bound_belief_chat(uncapped, narrowed)
 
     header = f"[Durable beliefs — purposeful recall: {retrieval_intent}]\n"
-    rendered_body, _budget_dropped = render_items(
-        items,
-        budget,
-        profile_name=profile.get("profile"),
-        diagnostic=False,
-        budget_indicator=False,
-    )
+
+    def _render(its: List[MemoryItemV1], emitted_out: set) -> str:
+        body, _dropped = render_items(
+            its,
+            budget,
+            profile_name=profile.get("profile"),
+            diagnostic=False,
+            budget_indicator=False,
+            emitted_out=emitted_out,
+        )
+        return body
+
+    emitted: set[str] = set()
+    rendered_body = _render(items, emitted)
+    _stamp_rendered(belief_stamp, items, emitted, uncapped=uncapped, render=_render)
     backend_counts: Dict[str, int] = dict(rest_bundle.stats.backend_counts if rest_bundle.stats else {})
     for src, n in ((inj_bundle.stats.backend_counts if inj_bundle.stats else {}) or {}).items():
         backend_counts[src] = backend_counts.get(src, 0) + n
@@ -921,11 +1162,82 @@ def _pcr_fuse_belief_with_entity_reserve(
         backend_counts=backend_counts,
         latency_ms=latency_ms,
         profile=str(profile.get("profile") or f"chat.belief.{retrieval_intent}.v1"),
+        diagnostic={"belief_authorship": belief_stamp},
     )
     rendered_body = (rendered_body or "").strip()
     rendered = (header + rendered_body).strip() if rendered_body else ""
     bundle = MemoryBundleV1(rendered=rendered, items=items, stats=stats)
     return bundle, inj_ranking + rest_ranking
+
+
+BELIEF_DEFAULT_MAX_ORION_SHARE = CONTINUITY_DEFAULT_MAX_ORION_SHARE
+BELIEF_DEFAULT_ORION_FLOOR_CHARS = CONTINUITY_DEFAULT_ORION_FLOOR_CHARS
+
+
+def _bound_belief_chat(
+    items: List[MemoryItemV1], profile: Dict[str, Any]
+) -> Tuple[List[MemoryItemV1], Dict[str, Any] | None]:
+    """Issue #4743: label each belief chat line's reply as Orion's earlier words and cap Orion's
+    share with the continuity allowance (belief_authorship.apply_belief_bound). The stamp is None
+    when the digest has no chat line. Profile keys belief_max_orion_share,
+    belief_orion_floor_chars and belief_self_echo_bound_enabled (default on) tune it."""
+    if not any(str(it.source or "").strip().lower() in belief_authorship.CHAT_SOURCES for it in items):
+        return items, None
+    return belief_authorship.apply_belief_bound(
+        items,
+        max_share=profile.get("belief_max_orion_share", BELIEF_DEFAULT_MAX_ORION_SHARE),
+        floor_chars=max(0, int(profile.get("belief_orion_floor_chars", BELIEF_DEFAULT_ORION_FLOOR_CHARS))),
+        enabled=bool(profile.get("belief_self_echo_bound_enabled", True)),
+    )
+
+
+def _stamp_rendered(
+    stamp: Dict[str, Any] | None,
+    items: List[MemoryItemV1],
+    emitted: set,
+    *,
+    uncapped: List[MemoryItemV1] | None = None,
+    render: Any = None,
+) -> None:
+    """Re-measure the belief stamp on the lines that rendered: the stamp describes what the motor
+    sees, after render's budget cut (same rule as the continuity stamp).
+
+    With `uncapped` and `render`, it also renders the uncapped lines (labelled, cap off) once more
+    at the same budget and stamps orion_chars_rendered_if_bound_off. A shorter Orion reply can let
+    one more line fit the budget, so the cap could add Orion chars to the prompt instead of
+    removing them; bound_added_orion_chars says when it did (Orion r2 on PR #4786)."""
+    if stamp is None:
+        return
+    if uncapped is not None and render is not None:
+        labelled_off, _ = belief_authorship.apply_belief_bound(
+            list(uncapped), max_share=stamp["max_share"], floor_chars=stamp["floor_chars"], enabled=False
+        )
+        off_emitted: set[str] = set()
+        render(labelled_off, off_emitted)
+        off = belief_authorship.measure([it for it in labelled_off if it.id in off_emitted])
+        stamp["orion_chars_rendered_if_bound_off"] = off["orion_reply_chars"] + off["orion_unprompted_chars"]
+    rendered = [it for it in items if it.id in emitted]
+    stamp.update(belief_authorship.measure(rendered))
+    stamp["rendered_chat_lines"] = stamp.pop("chat_lines")
+    # The cap fits Orion's room on every selected line, so over_allowance is 0 by construction.
+    # Render's budget can then drop lines that were mostly Juniper's; re-check the allowance on
+    # what rendered, so a digest left Orion-heavy by the budget cut shows up (issue #4743 review).
+    room = belief_authorship.rendered_allowance(rendered, stamp["max_share"], stamp["floor_chars"])
+    stamp["rendered_allowance_chars"] = room
+    stamp["rendered_over_allowance"] = (
+        bool(stamp.get("bound_enabled"))
+        and stamp["orion_reply_chars"] + stamp["orion_unprompted_chars"] > room
+    )
+    stamp["chat_lines_selected"] = sum(
+        1 for it in items if str(it.source or "").strip().lower() in belief_authorship.CHAT_SOURCES
+    )
+    # Selected chat lines that did not render: empty rows (empty_chat_lines) plus lines past the
+    # render budget or dropped by render's duplicate-reply check (Orion r1 q6).
+    stamp["chat_lines_not_rendered"] = stamp["chat_lines_selected"] - stamp["rendered_chat_lines"]
+    if "orion_chars_rendered_if_bound_off" in stamp:
+        stamp["bound_added_orion_chars"] = (
+            stamp["orion_reply_chars"] + stamp["orion_unprompted_chars"] > stamp["orion_chars_rendered_if_bound_off"]
+        )
 
 
 def pcr_fuse_belief_candidates(
@@ -962,6 +1274,7 @@ def pcr_fuse_belief_candidates(
             latency_ms=latency_ms,
             entity_boost_map=entity_boost_map,
         )
+    filtered = [_tag_pair_boundary(_tag_recency(c)) for c in filtered]
     filtered.sort(
         key=lambda item: (
             _belief_source_rank(str(item.get("source") or "")),
@@ -982,8 +1295,26 @@ def pcr_fuse_belief_candidates(
         diagnostic=False,
     )
 
+    # Issue #4743: label and cap the chat lines, then re-render in fusion's order with fusion's
+    # own render settings, so the digest reads as before apart from the chat lines.
+    uncapped = list(bundle.items)
+    bounded, belief_stamp = _bound_belief_chat(uncapped, narrowed)
+    if bounded:
+
+        def _render(its: List[MemoryItemV1], emitted_out: set) -> str:
+            body, _dropped = render_items(
+                its,
+                int(narrowed.get("render_budget_tokens", 256)),
+                **_render_kwargs(narrowed),
+                emitted_out=emitted_out,
+            )
+            return body
+
+        emitted: set[str] = set()
+        bundle.rendered = _render(bounded, emitted)
+        _stamp_rendered(belief_stamp, bounded, emitted, uncapped=uncapped, render=_render)
     reranked_items = sorted(
-        bundle.items,
+        bounded,
         key=lambda item: (
             _belief_source_rank(str(item.source or "")),
             -float(item.score or 0.0),
@@ -991,14 +1322,14 @@ def pcr_fuse_belief_candidates(
         ),
     )
     bundle.items = reranked_items
+    if bundle.stats is not None and belief_stamp is not None:
+        bundle.stats.diagnostic = {**(bundle.stats.diagnostic or {}), "belief_authorship": belief_stamp}
 
     header = f"[Durable beliefs — purposeful recall: {retrieval_intent}]\n"
     rendered_body = bundle.rendered or ""
     if rendered_body and not rendered_body.startswith("["):
         bundle.rendered = header + rendered_body
     elif reranked_items:
-        from .render import render_items
-
         profile_name = profile.get("profile")
         rendered_body, _budget_dropped = render_items(
             reranked_items,

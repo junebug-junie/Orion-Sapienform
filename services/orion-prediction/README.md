@@ -328,6 +328,17 @@ base rate, for all hours and cold hours (no message in the prior 3 h), as a loss
 error and `prob_better` -- no alpha. Table `prediction_reachable_forecast`. Flag
 `PREDICTION_REACHABLE_ENABLED`. No consumer and no bus event yet.
 
+`GET /reachable` also returns `silent_tracker` (#3926): how many of the last 14 days' hour origins
+had a Juniper Hub `chat_message` in `[h-15m, h-5m)` but no `hub_attention_minute` in that window.
+The reachable loop (every 60s, `PREDICTION_REACHABLE_ENABLED`) refreshes that count once an hour and
+puts it on `/health` under `reachable.last_pass.silent_tracker`. `status=silent_tracker` only when
+`message_hours` is at least 20 and `silent_rate` is at least 0.15. Fewer message hours is
+`thin_sample` (counts, no alarm). One miss under that share stays `ok`, because the browser only
+beats while the page is visible, focused, and had input in the last 120s. The payload prints
+`message_hours`, `attention_minutes` across the checked windows, and `silent_origins` (each silent
+hour's message count and attention-minute count). It is not a forecast input. It does not see Hub
+write-error logs.
+
 Replay 07-31..11-10 (`evals/run_reachable_replay_eval.py`): 26 % lower loss than base overall
 (P 0.95), tied with the state model; cold hours about level with base (P 0.25); somewhat timid at the top.
 

@@ -37,19 +37,27 @@ def test_prompt_carries_an_operational_and_a_personal_example() -> None:
     from app.stance_handoff import _stance_system_prompt
 
     examples = _examples(_stance_system_prompt(None))
-    assert len(examples) == 2
+    assert len(examples) == 4
     modes = {ex["task_mode"] for ex in examples}
     assert "direct_response" in modes
     assert modes - {"direct_response"}, "a non-operational example must contrast the smoketest one"
+    flags = [ex["needs_self_model_check"] for ex in examples]
+    assert flags == [False, False, True, False]
+    # Epic 3: one example shows a want/form turn, and it is not a self-report.
+    emergence = [ex["invites_emergence"] for ex in examples]
+    assert emergence == [False, False, False, True]
 
 
 def test_examples_do_not_share_relevance_phrasing() -> None:
     from app.stance_handoff import _stance_system_prompt
 
-    operational, personal = _examples(_stance_system_prompt(None))
+    examples = _examples(_stance_system_prompt(None))
+    operational, personal, capability, want = examples
     for key in ("self_relevance", "juniper_relevance", "stance_summary"):
-        assert operational[key] != personal[key]
+        values = [operational[key], personal[key], capability[key], want[key]]
+        assert len(set(values)) == 4
     assert "operational" not in personal["juniper_relevance"].lower()
+    assert capability["needs_self_model_check"] is True
 
 
 @pytest.mark.parametrize("origin", [None, "orion"])

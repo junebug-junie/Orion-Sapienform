@@ -114,8 +114,16 @@ from .chat_stance import (
     strip_self_definition_lines,
 )
 from .admission_cue import admission_cue_for_settings
+from orion.thought.stance_quality import EMERGENCE_HAZARD, EMERGENCE_PRIORITY
 from orion.situational.context import build_situation_for_ctx
 from .world_context import fetch_latest_world_context_capsule
+
+_EMERGENCE_TAGS = frozenset({EMERGENCE_PRIORITY, EMERGENCE_HAZARD})
+
+
+def _prior_stance_tags(values: list[str]) -> list[str]:
+    """First four priority/hazard tags carried to the next turn, minus Epic 3's per-turn tags."""
+    return [v for v in values if v not in _EMERGENCE_TAGS][:4]
 from .world_context_capsule_cache import get_world_context_capsule_cache
 from .llm_lane import resolve_llm_lane_for_step
 
@@ -420,6 +428,14 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     requested = _safe_int(ctx.get("max_tokens"))
     if requested is not None and requested > 0:
         return requested, requested, "ctx.max_tokens"
+    # A verbatim caller (topic foundry, memory classify) names max_tokens inside
+    # options. Orch does not hoist that dict onto ctx. Other verbs keep the
+    # per-verb cap below: several of them already put a budget in options that
+    # this function has been ignoring on purpose.
+    if _caller_messages_verbatim(ctx):
+        requested = _safe_int(_verbatim_option(ctx, "max_tokens"))
+        if requested is not None and requested > 0:
+            return requested, requested, "options.max_tokens"
 
     if step.verb_name == "dream_cycle" and step.step_name == "dream_synthesis":
         return int(settings.llm_dream_max_tokens), requested, "settings.llm_dream_max_tokens"
@@ -1743,10 +1759,13 @@ JSON_TASK_TURN = "Respond now with the JSON object the system message asks for."
 
 def _wants_json_output(ctx: Dict[str, Any]) -> bool:
     """Does this hop ask the gateway for one JSON object? The same keys, read from the same places, that
-    call_step_services forwards into gateway_options: response_format / return_json from ctx, and
-    structured_output_schema / structured_output_method from ctx["options"] or ctx (the gateway turns
-    those into a response_format, structured_output.py apply_structured_output_to_payload)."""
-    if isinstance(ctx.get("response_format"), dict) or bool(ctx.get("return_json")):
+    call_step_services forwards into gateway_options: response_format / return_json from ctx, and for a
+    verbatim caller from ctx["options"] (orch nests them there). structured_output_schema /
+    structured_output_method are read from either place for every verb (the gateway turns those into a
+    response_format, structured_output.py apply_structured_output_to_payload)."""
+    response_format = _verbatim_option(ctx, "response_format")
+    return_json = _verbatim_option(ctx, "return_json")
+    if isinstance(response_format, dict) or bool(return_json):
         return True
     options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
     return any(options.get(key) or ctx.get(key) for key in ("structured_output_schema", "structured_output_method"))
@@ -1797,6 +1816,109 @@ def _build_hop_messages(
         normalized.append({"role": "user", "content": JSON_TASK_TURN if json_output else SYSTEM_TASK_TURN})
 
     return normalized
+
+
+def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
+    """Caller-named value. Top-level ctx wins. Options are read only for a verbatim hop.
+
+    CortexClientContext forbids extra fields, and orch stores the caller's
+    options under ctx["options"] (exec_ctx.build_exec_ctx). Temperature 0 is a
+    real value, so a missing key is None, not a falsy check.
+    """
+    if ctx.get(key) is not None:
+        return ctx.get(key)
+    if not _caller_messages_verbatim(ctx):
+        return None
+    options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+    return options.get(key)
+
+
+# Verbs whose prompt template is a stub: the caller's own messages are the only
+# real prompt. Without caller_messages_verbatim the hop would send the stub (no
+# turn, no topic text) to the GPU and the caller would score or store it as an
+# answer. Each verb here has a .j2 that starts with the "Unused when
+# options.caller_messages_verbatim" comment; a test keeps the two lists equal.
+VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract"})
+
+
+def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> None:
+    """Fail the hop before any gateway call when a verbatim-only verb lost its flag."""
+    if str(verb_name or "") in VERBATIM_ONLY_VERBS and not _caller_messages_verbatim(ctx):
+        raise ValueError(f"verbatim_flag_missing:{verb_name}")
+
+
+def _caller_messages_verbatim(ctx: Dict[str, Any]) -> bool:
+    """Caller already built the model messages. Do not wrap them in the verb template.
+
+    Background callers that moved onto cortex (topic foundry, memory classify) need
+    the same system/user turns they used to send the gateway. The hop template would
+    replace the system turn and append a guardrail.
+    """
+    if bool(ctx.get("caller_messages_verbatim")):
+        return True
+    options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+    return bool(options.get("caller_messages_verbatim"))
+
+
+def _verbatim_caller_messages(ctx_messages: Any) -> List[Dict[str, Any]]:
+    """Caller messages as the gateway will see them: no template, no guardrail."""
+    normalized: List[Dict[str, Any]] = []
+    raw_msgs = ctx_messages or []
+    if isinstance(raw_msgs, list):
+        for m in raw_msgs:
+            if isinstance(m, dict):
+                normalized.append(_json_sanitize(m))
+            elif isinstance(m, LLMMessage):
+                normalized.append(_json_sanitize(m.model_dump(mode="json")))
+            elif hasattr(m, "model_dump"):
+                try:
+                    normalized.append(_json_sanitize(m.model_dump(mode="json")))
+                except Exception:
+                    pass
+    has_user = any(
+        isinstance(msg, dict) and msg.get("role") == "user" and str(msg.get("content") or "").strip()
+        for msg in normalized
+    )
+    if not has_user:
+        raise ValueError("caller_messages_verbatim hop has no user message")
+    return normalized
+
+
+def _gateway_read_timeout_sec(ctx: Dict[str, Any], effective_timeout: float) -> float:
+    """How long the gateway may keep generating.
+
+    A caller that names ``gateway_read_timeout_sec`` (its own RPC wait) wins.
+    Otherwise the hop uses the step timeout, floored at 45s so a short step
+    cannot ask the gateway to stop before a normal completion. The floor is
+    what let a direct caller that gave up at 8s leave the gateway generating
+    for minutes; those callers now pass their own timeout.
+    """
+    raw = ctx.get("gateway_read_timeout_sec")
+    if raw is None:
+        options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+        raw = options.get("gateway_read_timeout_sec")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and float(raw) > 0:
+        return float(raw)
+    return max(45.0, min(float(effective_timeout) - 5.0, 900.0))
+
+
+# Gateway option keys a caller may set on the cortex request. Copied only when
+# present, so a verb that does not name them is unchanged.
+_CALLER_GATEWAY_OPTION_KEYS = (
+    "gpu_lease",
+    "structured_output_schema",
+    "structured_output_schema_name",
+    "structured_output_method",
+    "structured_output_thinking_policy",
+    "chat_template_kwargs",
+    "return_logprobs",
+    "logprobs_top_k",
+    "logprob_summary_only",
+    "skip_spark_candidate_publish",
+    "purpose",
+    # The caller's act id for the GPU lease (orion-llm-gateway pool_placement.LEASE_TURN_OPTION, issue #4740).
+    "gateway_lease_turn_id",
+)
 
 
 def _append_memory_digest(prompt: str, memory_digest: str) -> str:
@@ -2196,6 +2318,24 @@ def _should_request_chat_reply_logprobs(step: Any, gateway_options: Dict[str, An
     return bool(getattr(settings, "cortex_chat_return_logprobs", False))
 
 
+def gateway_call_verb(*, verb_name: Optional[str]) -> Optional[str]:
+    """Name written to ``options.verb``, or None when the hop has no verb.
+
+    The gateway copies that field into ``llm_call_usage.verb`` and stores a blank as null.
+    It also clips the name to 128 characters. The table column is ``text`` with no length
+    check, so this cut matches the gateway clip, not a database limit.
+
+    There is no step-name fallback. Step names repeat across verbs (``recall_context``,
+    ``collect_metacog_context``), and the gateway also reads ``options.verb`` as a control
+    key (``introspect_spark`` turns spark publishing off). A hop with no verb stays null in
+    the ledger, so a new anonymous hop stays visible instead of hiding under a borrowed name.
+    Plans from ``plan_loader.build_plan_for_verb`` copy the plan verb onto every step,
+    so the metacog draft is ``log_orion_metacognition``.
+    """
+    verb = str(verb_name or "").strip()
+    return verb[:128] or None
+
+
 def _default_llm_route_for_step(*, verb_name: Optional[str], step_name: Optional[str], mode: Optional[str]) -> Optional[str]:
     """The verb-based `llm_route` default, used only when no caller override
     (`_resolve_llm_route_override`) was supplied.
@@ -2262,6 +2402,8 @@ def _default_llm_route_for_step(*, verb_name: Optional[str], step_name: Optional
         return "quick"
     if verb_name == "chat_general" and step_name == "llm_chat_general":
         return "chat"
+    if verb_name in {"town_forecast", "town_add_event"}:
+        return "quick_background"
     if verb_name in FAST_SINGLE_PASS_CHAT_VERBS or verb_name == "introspect_spark":
         return "quick"
     if verb_name == "memory_graph_suggest":
@@ -2472,7 +2614,12 @@ async def _journal_pageindex_select_with_llm(
                 LLMMessage(role="user", content=_journal_pageindex_llm_prompt(kind, query_text, payload_items)),
             ],
             raw_user_text=query_text,
-            options={"temperature": 0.0, "max_tokens": 250, **_pj_lane},
+            options={
+                "temperature": 0.0,
+                "max_tokens": 250,
+                **_pj_lane,
+                "verb": "journal_pageindex",
+            },
         )
         resp = await llm.chat(
             source=source,
@@ -2626,16 +2773,27 @@ async def run_recall_step(
                     debug["backend_counts"] = decision_dbg["backend_counts"]
                 recall_dbg = decision_dbg.get("recall_debug")
                 if isinstance(recall_dbg, dict):
-                    debug["source_gating"] = recall_dbg.get("source_gating") or {}
-                    debug["drop_counts"] = (decision_dbg.get("dropped") or {})
-                    debug["selected_summary"] = recall_dbg.get("selected_summary") or []
-                    debug["latency_breakdown_ms"] = recall_dbg.get("latency_breakdown_ms") or {}
+                    # Hoist only what recall sent. The stamp-only reply (diagnostic off) carries no
+                    # drop counts or selection summary; an empty {} here would read as "measured,
+                    # nothing dropped" (Orion r2 on PR #4741, q5).
+                    if isinstance(recall_dbg.get("source_gating"), dict):
+                        debug["source_gating"] = recall_dbg["source_gating"]
+                    if isinstance(decision_dbg.get("dropped"), dict):
+                        debug["drop_counts"] = decision_dbg["dropped"]
+                    if isinstance(recall_dbg.get("selected_summary"), list):
+                        debug["selected_summary"] = recall_dbg["selected_summary"]
+                    if isinstance(recall_dbg.get("latency_breakdown_ms"), dict):
+                        debug["latency_breakdown_ms"] = recall_dbg["latency_breakdown_ms"]
                     pe = recall_dbg.get("pressure_events")
                     if isinstance(pe, list) and pe:
                         debug["pressure_events"] = pe
                     for hoist_key in ("compare_summary", "anchor_plan_summary", "selected_evidence_cards"):
                         if recall_dbg.get(hoist_key) is not None:
                             debug[hoist_key] = recall_dbg.get(hoist_key)
+                    # Epic 4: continuity thread authorship + self-echo bound, stamped by recall.
+                    pcr_dbg = recall_dbg.get("pcr")
+                    if isinstance(pcr_dbg, dict) and isinstance(pcr_dbg.get("continuity_authorship"), dict):
+                        debug["continuity_authorship"] = pcr_dbg["continuity_authorship"]
         from orion.cognition.recall_query import recall_ctx_merge_from_reply, recall_profile_prompt_flags
 
         memory_digest = bundle.rendered if hasattr(bundle, "rendered") else ""
@@ -2790,9 +2948,9 @@ async def run_recall_step(
             profile_source,
             override_source,
             len(recall_fragments),
-            debug.get("source_gating", {}),
-            debug.get("drop_counts", {}),
-            debug.get("latency_breakdown_ms", {}),
+            debug.get("source_gating"),
+            debug.get("drop_counts"),
+            debug.get("latency_breakdown_ms"),
             debug["items"],
         )
 
@@ -3465,6 +3623,8 @@ async def call_step_services(
                     "response_format": {"type": "json_object"},
                     "stream": False,
                     **_md_lane,
+                    # This hop is the verb's only model call. Lane metadata must not cover the name.
+                    "verb": gateway_call_verb(verb_name=step.verb_name),
                 }
 
                 llm_res: Any = None
@@ -4296,9 +4456,13 @@ async def call_step_services(
                         bool(memory_digest),
                         len(memory_digest),
                     )
-                messages_payload = _build_hop_messages(
-                    prompt=prompt, ctx_messages=ctx.get("messages"), json_output=_wants_json_output(ctx),
-                )
+                require_caller_messages_verbatim(step.verb_name, ctx)
+                if _caller_messages_verbatim(ctx):
+                    messages_payload = _verbatim_caller_messages(ctx.get("messages"))
+                else:
+                    messages_payload = _build_hop_messages(
+                        prompt=prompt, ctx_messages=ctx.get("messages"), json_output=_wants_json_output(ctx),
+                    )
                 memory_has_marker = bool(memory_digest) and memory_digest in prompt
                 raw_query = (ctx.get("raw_user_text") or _last_user_message(ctx) or "").strip()
                 query_terms = []
@@ -4464,30 +4628,22 @@ async def call_step_services(
                     len(prompt or ""),
                 )
 
-                gateway_read_timeout_sec = max(45.0, min(float(effective_timeout) - 5.0, 900.0))
+                gateway_read_timeout_sec = _gateway_read_timeout_sec(ctx, float(effective_timeout))
                 ctx_options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+                raw_temperature = _verbatim_option(ctx, "temperature")
+                raw_return_json = _verbatim_option(ctx, "return_json")
+                raw_response_format = _verbatim_option(ctx, "response_format")
                 gateway_options: Dict[str, Any] = {
-                    "temperature": float(ctx.get("temperature", 0.7)),
+                    "temperature": float(raw_temperature) if raw_temperature is not None else 0.7,
                     "max_tokens": effective_max_tokens,
                     "stream": False,
-                    "response_format": ctx.get("response_format")
-                    if isinstance(ctx.get("response_format"), dict)
-                    else None,
-                    "return_json": bool(ctx.get("return_json"))
-                    if ctx.get("return_json") is not None
-                    else None,
+                    "response_format": raw_response_format if isinstance(raw_response_format, dict) else None,
+                    "return_json": bool(raw_return_json) if raw_return_json is not None else None,
                     "gateway_read_timeout_sec": gateway_read_timeout_sec,
-                    "verb": step.verb_name,
                     **lane_opts,
+                    "verb": gateway_call_verb(verb_name=step.verb_name),
                 }
-                for _fwd_key in (
-                    "gpu_lease",
-                    "structured_output_schema",
-                    "structured_output_schema_name",
-                    "structured_output_method",
-                    "structured_output_thinking_policy",
-                    "chat_template_kwargs",
-                ):
+                for _fwd_key in _CALLER_GATEWAY_OPTION_KEYS:
                     if _fwd_key in ctx_options and ctx_options[_fwd_key] is not None:
                         gateway_options[_fwd_key] = ctx_options[_fwd_key]
                     elif _fwd_key in ctx and ctx.get(_fwd_key) is not None:
@@ -4610,11 +4766,12 @@ async def call_step_services(
                     if semantic_fallback:
                         logs.append("warn <- chat stance brief semantic guard enriched/replaced brief")
                     logger.info(
-                        "chat_stance_brief_quality_guard frame=%s identity_facets=%s relationship_facets=%s semantic_fallback=%s",
+                        "chat_stance_brief_quality_guard frame=%s identity_facets=%s relationship_facets=%s semantic_fallback=%s invites_emergence=%s",
                         parsed_brief.conversation_frame,
                         len(parsed_brief.active_identity_facets),
                         len(parsed_brief.active_relationship_facets),
                         semantic_fallback,
+                        parsed_brief.invites_emergence,
                     )
                     ctx["chat_stance_brief"] = parsed_brief.model_dump(mode="json")
                     # synthesized_brief is the classifier dump from before
@@ -4631,8 +4788,10 @@ async def call_step_services(
                         _prior_stance_cache_set(_session_id, {
                             "interaction_regime": parsed_brief.interaction_regime,
                             "task_mode": parsed_brief.task_mode,
-                            "response_priorities": list(parsed_brief.response_priorities[:4]),
-                            "response_hazards": list(parsed_brief.response_hazards[:4]),
+                            # Epic 3 tags are this turn's contract, not a carry-over:
+                            # kept out so they do not crowd the next turn's priorities.
+                            "response_priorities": _prior_stance_tags(parsed_brief.response_priorities),
+                            "response_hazards": _prior_stance_tags(parsed_brief.response_hazards),
                         })
                     _md = ctx.get("metadata") if isinstance(ctx.get("metadata"), dict) else {}
                     _repair_contract = None
@@ -4716,6 +4875,32 @@ async def call_step_services(
                 payload = decoded.envelope.payload if isinstance(decoded.envelope.payload, dict) else {}
                 merged_result[service] = payload
                 logs.append("ok <- CouncilService")
+
+
+            elif service == "TownEventService":
+                from orion.embodiment.town_event_tool import request_town_event
+                candidate = ctx.get("town_event")
+                if not isinstance(candidate, dict):
+                    from orion.cognition.cortex_payload_extract import extract_cortex_payload_text
+                    prior = ctx.get("prior_step_results") or []
+                    for prior_step in reversed(prior):
+                        result = prior_step.get("result") or {}
+                        if "LLMGatewayService" in result:
+                            import json as _json
+                            candidate = _json.loads(
+                                extract_cortex_payload_text(result["LLMGatewayService"], include_reasoning=False)
+                            )
+                            break
+                if not isinstance(candidate, dict):
+                    raise ValueError("town_add_event requires an event object")
+                if ctx.get("town_world_id"):
+                    candidate["world_id"] = ctx["town_world_id"]
+                if ctx.get("town_request_id"):
+                    candidate["correlation_id"] = ctx["town_request_id"]
+                merged_result[service] = await request_town_event(
+                    bus, candidate, producer="orion-cortex-exec", node=source.node or "unknown",
+                )
+                logs.append("ok <- TownEventService (simulation only)")
 
             elif service == "VerbRequestService":
                 candidate = None
@@ -4924,6 +5109,8 @@ async def prepare_brain_reply_context(ctx: Dict[str, Any], *, force_refresh: boo
 # step-time check so the two cannot drift (they did: the router skipped a verb the
 # step-time check then rebuilt anyway).
 #   introspect_spark / memory_graph_suggest: render only from context.metadata.
+#   graph_compression_summarize: a cache sentence about node names. The caller
+#     also sets skip_brain_reply_context; the set is the lock if that option drops.
 #   harness_finalize_reflect / orion_response_repair: the harness finalize chain
 #     (orion/harness/finalize.py) runs these right after a stance_react for the same
 #     turn and reads back text only; the rebuild was a full duplicate stance build
@@ -4932,8 +5119,14 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
     {
         "introspect_spark",
         "memory_graph_suggest",
+        "graph_compression_summarize",
         "harness_finalize_reflect",
         "orion_response_repair",
+        # Background callers that moved onto cortex. Their prompts are the
+        # caller's own messages (caller_messages_verbatim); identity injection
+        # would change the classify logprobs and the topic JSON.
+        "memory_turn_classify",
+        "topic_foundry_extract",
     }
 )
 

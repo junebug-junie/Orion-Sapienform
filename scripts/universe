@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# universe: the Claude universe control plane CLI (handoffs, tangents, Prime's digest).
+#
+#   scripts/universe handoff new
+#   scripts/universe handoff submit <page path>
+#   scripts/universe tangent resolve <id> --built <PR> | --filed <issue> | --killed "<reason>"
+#   scripts/universe blocked "<reason>" | scope "<new scope>" | digest | prime start
+#
+# It runs orion.dev_universe.control.cli from the checkout this script lives in, whatever
+# folder you call it from. The name is not "du": that is the disk-usage command.
+#
+# It does not cd. The CLI reads the folder you are in: "handoff new" writes that folder's
+# worktree into the page, and the successor starts there. PYTHONSAFEPATH keeps Python from
+# loading the orion package of the folder you are in, so this checkout's code runs.
+set -euo pipefail
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONSAFEPATH=1
+exec python3 -m orion.dev_universe.control.cli "$@"

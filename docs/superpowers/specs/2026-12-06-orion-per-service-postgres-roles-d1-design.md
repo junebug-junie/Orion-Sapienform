@@ -6,6 +6,10 @@ Parent: `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-pri
 Builds on: safe-autonomy issue #3680 (superuser through Docker/exec), issue #4201 (superuser reachable over TCP with env password), issue #3981 (superuser visible in `docker inspect` — harmless for DB after D1).  
 Related: D2 `config/integration/host_reach.yaml` (`superuser_dsn_ceiling`), `scripts/check_host_reach.py`; grant pattern in `scripts/sql/`; migration contract `orion/sql_migration_drift.py` and `scripts/apply_post_pull_migrations.py`.
 
+Patch 1 (registry + gate) built 2026-12-09: `config/integration/postgres_table_writers.yaml`, `scripts/check_postgres_table_writers.py`. Findings and pilot advice: `docs/superpowers/handoffs/2026-12-09-d1-inventory-findings.md`.
+
+Patch 2 (pilot) built 2026-12-09 on `orion-exo-exploration` (Juniper's choice over `orion-recall`): role SQL `scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql`, DSN swap, boot DDL skips satisfied statements (issue #4795), per-service read roles in the registry (issue #4794), live drift check `scripts/check_postgres_live_drift.py` (issue #4793), ceiling 24 -> 23. pg_hba `peer` stays out of patch 2 (follow-up). PR report: `docs/superpowers/pr-reports/2026-12-09-d1-patch2-exo-pilot.md`.
+
 ## Arsonist summary
 
 Thirty-five running containers still carry a Postgres superuser URL in env. The door now refuses `docker exec` into sql-db as `postgres`, but any allowed path that can read another container's env — or any service that still holds `postgresql://postgres:` — can run arbitrary SQL over TCP. That is issue #4201's remaining hole and the moral hazard behind issue #3680.
@@ -59,8 +63,9 @@ Defaults below are **locked** (Juniper 2026-12-05). Open items are called out ex
 | sql-writer | Stays shared bus writer; one `orion_sql_writer` role covering all bus-persisted tables | Splitting sql-writer by domain is out of scope |
 | Bus-only organs | No writer role | — |
 | Ceiling | Lower `superuser_dsn_ceiling.count` per migrated service in same PR | Root `.env_example` superuser (operator tooling) — last or exempt with decided entry |
-| Read-only services | Remove superuser; use `orion_readonly` or `SELECT`-only grants, not writer role | Per-service reader grants vs shared readonly |
-| pg_hba `peer` | Same phase as first role swap, not inventory PR | Exact `pg_hba` lines UNVERIFIED live |
+| Read-only services | Remove superuser; each gets its own read role `orion_<service_short>` with `SELECT` grants on the tables it reads (issue #4794, decided by Juniper 2026-12-09). Not `orion_readonly`: that would widen Orion's own read role and its blind-arm boundary. Only `orion-harness-governor`, Orion's own reader, stays on `orion_readonly`. Gate rule 5 enforces it | — |
+| Default privileges | No `ALTER DEFAULT PRIVILEGES` for `orion_readonly`: it would expose blind tables the moment they are created. Writer and reader grants come from the registry instead | — |
+| pg_hba `peer` | Follow-up after the pilot swap (kept out of patch 2 so the pilot changes one thing) | Exact `pg_hba` lines UNVERIFIED live |
 | Blind / readonly | Orthogonal; no change to D1 writer inventory rules | — |
 
 ## Proposed schema / API changes
@@ -98,7 +103,7 @@ services:
   orion-state-service:
     writer: false
     access: read_only
-    target_role: orion_readonly  # drop superuser DSN; no orion_state_service writer
+    target_role: orion_state_service  # own read role, SELECT only (issue #4794); no writer role
 
 bus_persist_only: []   # explicit list: organs that never open PG for writes (documentation)
 
@@ -110,7 +115,7 @@ operator_superuser_env:
 **Rules encoded in YAML**
 
 - **`writer: true`** ⇒ a Postgres role must exist in live DB (after swap patch) and env must use that role, not `postgres`.
-- **`writer: false`** ⇒ migration removes superuser from `.env_example`; connection uses `orion_readonly` or no DSN.
+- **`writer: false`** ⇒ migration removes superuser from `.env_example`; connection uses the service's own read role `orion_<short>` (issue #4794), or no DSN.
 - **Multi-DSN**: one role covers all app DSN keys for that service directory unless a key clearly targets a **different database name** (document exception per key).
 - **Co-writers on one table**: rare; migration header may list multiple services. Registry lists **one primary writer** per table for CI; shared tables get `shared_writers: [...]` with a `ref` to the migration — gate fails if ambiguous without a decided entry (same spirit as cortex `decided`).
 
@@ -208,12 +213,13 @@ Blind/`orion_readonly` grants unchanged.
 4. Fixture: duplicate primary writer for same table → gate fails.
 5. Seed audit: every `orion-sql-writer` model `__tablename__` appears in registry (report mode lists gaps).
 
-**Patch 2 (pilot service — recommend `orion-recall`)**
+**Patch 2 (pilot service — `orion-exo-exploration`, Juniper 2026-12-09)**
 
-1. Live: `has_table_privilege('orion_recall', 'recall_telemetry', 'INSERT')` true; `INSERT` on unrelated table (e.g. `orion_docker_call`) false — UNVERIFIED until applied.
-2. Service healthy; `recall_telemetry` rows still written after deploy.
-3. `services/orion-recall/.env_example` no longer matches `postgresql://postgres:`; `superuser_dsn_ceiling.count` is **23** in same PR.
-4. Optional paired: local `postgres` peer auth documented; break-glass `docker exec -u postgres` still applies grant scripts — UNVERIFIED live.
+1. Live: `has_table_privilege('orion_exo_exploration', 'exo_exploration_crawl_runs', 'INSERT')` true; any privilege on an unrelated table (e.g. `orion_docker_call`) false — UNVERIFIED until applied.
+2. Service healthy; a new `exo_exploration_crawl_runs` row written after deploy; `pg_stat_activity` shows `usename = orion_exo_exploration`.
+3. `services/orion-exo-exploration/.env_example` no longer matches `postgresql://postgres:`; `superuser_dsn_ceiling.count` is **23** in same PR.
+4. Boot DDL skips existing tables and indexes (issue #4795); `make check-postgres-live-drift` is clean after the role exists (issue #4793).
+5. pg_hba `peer` for local `postgres`: follow-up, not in patch 2.
 
 **Arc completion (parent spec)**
 

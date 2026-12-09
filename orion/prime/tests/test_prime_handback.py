@@ -427,3 +427,260 @@ def test_a_carry_prompt_without_a_leading_ref_settles_nothing():
                              _ingress("carry-3", "orion_intention", f"Carrying on. [prime_concern:{cid}]"),
                              _finalize("carry-3", "Done."))
     assert turn.settled_concern_ids == [] and state.concerns[0].graded is None
+
+
+# --- issue #3777: a promise that can never be carried does not hold back a chat promise ----------------------------
+
+
+def _dead_promise(cid, corr, *, who="curiosity", evidence_h=1.0):
+    at = T0 - timedelta(hours=evidence_h)
+    return PrimeConcernV1(concern_id=cid, text=f"a promise I made in a curiosity run ({corr})", event_ref=f"turn:{corr}",
+                          opened_at=at, last_evidence_at=at, turn_who=who)
+
+
+@pytest.mark.parametrize("who", [*hb.WHO_WORDS, "some_new_kind", None])
+@pytest.mark.parametrize("typed", [True, False])
+def test_never_carried_reads_who_exactly_like_the_take_on(who, typed):
+    # Orion's review, PR #4770 Q8: the slot rule and the take-on must agree for every kind of turn, an unknown kind,
+    # no kind, and a concern saved before turn_who (its kind is read from the text).
+    from orion.prime.intention_sources import turn_promise
+    from orion.prime.state import promise_never_carried
+    words = hb.WHO_WORDS.get(who or "", "")
+    text = f"{hb.PROMISE_CONCERN_LEAD}{words} (1 promise)" if words else "a promise (no kind in its text)"
+    c = PrimeConcernV1(concern_id="aaaaaaaaaaaaaaaa", text=text, event_ref="turn:x", opened_at=T0, last_evidence_at=T0,
+                       turn_who=who if typed else None)
+    assert promise_never_carried(c) == (turn_promise.take_on_refusal(c) is not None)
+    assert not promise_never_carried(c.model_copy(update={"event_ref": "project:p"}))
+
+
+def test_the_carried_kind_is_the_take_on_adapters_thread_kind():
+    from orion.prime.intention_sources import turn_promise
+    from orion.prime.state import CARRIED_PROMISE_WHO
+    assert CARRIED_PROMISE_WHO == turn_promise.THREAD_WHO
+
+
+def test_a_curiosity_promise_holding_the_turn_slot_does_not_hold_back_a_chat_promise():
+    state = PrimeStateV1(concerns=[_dead_promise("3859e80b792dd7af", "c1")])
+    turns = hb.PrimeTurnsStateV1()
+    assert hb.thread_refusal(state, turns, T0, room=False, for_who="chat_juniper") is None
+    # Every other kind still waits behind it (the loop guard is unchanged for them).
+    for who in (None, "curiosity", "consult", "letter", "play"):
+        assert hb.thread_refusal(state, turns, T0, room=False, for_who=who) == \
+            "already holding 1 concern opened by a turn"
+    # A chat promise still waits behind another chat promise.
+    chat = _dead_promise("aaaaaaaaaaaaaaaa", "c2", who="chat_juniper")
+    assert hb.thread_refusal(PrimeStateV1(concerns=[chat]), turns, T0, room=False, for_who="chat_juniper") == \
+        "already holding 1 concern opened by a turn"
+
+
+def test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back():
+    # Live 2026-12-08 15:37Z, turn 74e983da: Orion said "I'm going to build it." and it waited 9th of 9, behind
+    # two curiosity-run promises holding the slot and a project Prime took on.
+    # Live, nothing was taken on: the project is a plain concern, and it must not be the one pushed out.
+    held = [_dead_promise("3859e80b792dd7af", "79db52f3", evidence_h=7),
+            _dead_promise("56c63b5affb9fd6b", "68d9ce56", evidence_h=6),
+            _concern("4ae6ca29d94aff9c", event_ref="project:proj_cd9565849021")]
+    state, turns, folded = hb.fold_turn_signals(PrimeStateV1(concerns=held), hb.PrimeTurnsStateV1(),
+                                                _signals(*_promise_turn("74e983da")), T0 + timedelta(minutes=3))
+    cid = hb.turn_concern_id("74e983da")
+    assert folded[0].opened_concern_id == cid and folded[0].thread_refused is None
+    ids = {c.concern_id for c in state.concerns}
+    assert cid in ids and "4ae6ca29d94aff9c" in ids and len(ids) == MAX_CONCERNS
+    # The never-carried promise with the oldest evidence went back to waiting. It is not closed: Orion's next run
+    # may still keep it (Orion's review, PR #4770 Q1).
+    assert "3859e80b792dd7af" not in ids and [w.concern_id for w in state.waiting] == ["3859e80b792dd7af"]
+    assert not state.concern_record
+    assert any("took the slot of a promise Hub can never carry (3859e80b792dd7af" in c and "not closed" in c
+               for c in state.pending_changes)
+
+
+def test_a_dead_promise_never_pushes_out_a_promise_it_waits():
+    held = [_dead_promise(f"{i:016x}", f"old{i}", evidence_h=30) for i in range(MAX_CONCERNS)]
+    from orion.prime import slots
+    new = _dead_promise("bbbbbbbbbbbbbbbb", "new")
+    state, seated, why = slots.seat_promise(PrimeStateV1(concerns=held), new, T0)
+    assert not seated and why == "waiting: all 3 concerns I hold are promises or taken on"
+    assert not state.concern_record
+
+
+def test_the_waiting_list_opens_a_chat_promise_before_older_dead_promises():
+    from orion.prime import slots
+    chat = _dead_promise("308dee41f68ce2b6", "74e983da", who="chat_juniper", evidence_h=8)
+    waiting = [_dead_promise("ac8b14a6513c30a6", "d514cce7", evidence_h=20),
+               _dead_promise("360ddfc7a1440350", "18d2e2fd", who="consult", evidence_h=18), chat]
+    state = PrimeStateV1(concerns=[_concern("4ae6ca29d94aff9c", event_ref="project:proj_cd9565849021")],
+                         waiting=waiting)
+    turns = hb.PrimeTurnsStateV1()
+
+    def bound(st, p):
+        return hb.thread_refusal(st, turns, T0, room=False, for_who=p.turn_who)
+
+    state, rep = slots.run_contest(state, T0, promise_bound=bound)
+    # The chat promise opens first. Once seated it holds the one turn slot, so the dead promises keep waiting.
+    assert rep.seated == ["308dee41f68ce2b6"]
+    assert {w.concern_id for w in state.waiting} == {"ac8b14a6513c30a6", "360ddfc7a1440350"}
+
+
+def test_a_chat_promise_spares_a_dead_promise_with_a_question_in_flight():
+    from orion.prime import slots
+    from orion.prime.state import PrimeNominationV1
+    asked = _dead_promise("aaaaaaaaaaaaaaaa", "asked", evidence_h=9)  # the weaker one, but Prime asked about it
+    quiet = _dead_promise("bbbbbbbbbbbbbbbb", "quiet", evidence_h=2)
+    nom = PrimeNominationV1(act_id="act_1", thought_id="th_1", focus_id="f_1", question="what did it find?",
+                            why="test", arm="treated", opened_at=T0 - timedelta(hours=1),
+                            concern_id="aaaaaaaaaaaaaaaa")
+    state = PrimeStateV1(concerns=[asked, quiet, _concern("cccccccccccccccc")]).model_copy(
+        update={"open_nominations": [nom]})
+    chat = _dead_promise("dddddddddddddddd", "chat", who="chat_juniper", evidence_h=0)
+    state, seated, _ = slots.seat_promise(state, chat, T0)
+    # The promise with a question in flight is never moved (its answer would land on nothing).
+    assert seated and [w.concern_id for w in state.waiting] == ["bbbbbbbbbbbbbbbb"]
+    assert "aaaaaaaaaaaaaaaa" in {c.concern_id for c in state.concerns}
+
+
+@pytest.mark.parametrize("kind", ["promises", "mixed"])
+@pytest.mark.parametrize("chat_waits", [False, True])
+def test_a_chat_promise_never_moves_a_promise_onto_a_full_waiting_list(kind, chat_waits):
+    """Orion's review, PR #4770 rounds 2 and 3: a move must never push anything off a full waiting list, a promise or
+    a non-promise (queue drops a non-promise with only an outcome line, which does not wake Prime)."""
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
+            _concern("4ae6ca29d94aff9c", event_ref="project:proj_cd9565849021")]
+    full = [_dead_promise(f"{i:016x}", f"w{i}", evidence_h=1) for i in range(slots.WAITING_MAX)]
+    if kind == "mixed":
+        full[-1] = _concern("eeeeeeeeeeeeeeee", event_ref="orion_day_letter:2026-12-07#thread1")
+    chat = _dead_promise("dddddddddddddddd", "chat", who="chat_juniper", evidence_h=0)
+    waiting = [*full, chat] if chat_waits else full
+    state, seated, _ = slots.seat_promise(PrimeStateV1(concerns=held, waiting=waiting), chat, T0)
+    # No move: the old intake rule runs (the project is the weakest non-promise; closing it writes a record and a
+    # note that wakes Prime), and every waiter stays.
+    assert seated and {w.concern_id for w in state.waiting} == {w.concern_id for w in full}
+    assert state.concern_record[-1].concern_id == "4ae6ca29d94aff9c"
+    assert "3859e80b792dd7af" in {c.concern_id for c in state.concerns}
+
+
+def test_a_chat_promise_moves_when_the_waiting_list_has_one_free_place():
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
+            _concern("4ae6ca29d94aff9c", event_ref="project:proj_cd9565849021")]
+    nine = [_dead_promise(f"{i:016x}", f"w{i}", evidence_h=1) for i in range(slots.WAITING_MAX - 1)]
+    nine[-1] = _concern("eeeeeeeeeeeeeeee", event_ref="orion_day_letter:2026-12-07#thread1")
+    chat = _dead_promise("dddddddddddddddd", "chat", who="chat_juniper", evidence_h=0)
+    for waiting in (nine, [*nine, chat]):
+        state, seated, _ = slots.seat_promise(PrimeStateV1(concerns=held, waiting=waiting), chat, T0)
+        ids = [w.concern_id for w in state.waiting]
+        assert seated and "3859e80b792dd7af" in ids and len(ids) == slots.WAITING_MAX
+        assert {w.concern_id for w in nine} <= set(ids)  # nothing dropped
+        assert not state.concern_record  # nothing closed
+
+
+def test_a_chat_promise_saved_before_the_turn_who_field_still_moves_and_goes_first():
+    """Orion's review, PR #4770 round 3: the move and the waiting-list order read the kind of turn the same way the
+    take-on does (concern_turn_who: the field, else the text), not the raw field."""
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
+            _concern("4ae6ca29d94aff9c", event_ref="project:proj_cd9565849021")]
+    at = T0 - timedelta(hours=0.5)
+    old_chat = PrimeConcernV1(concern_id="dddddddddddddddd", text="a promise I made in a chat with Juniper (chat)",
+                              event_ref="turn:chat", opened_at=at, last_evidence_at=at)  # no turn_who: saved before it
+    assert old_chat.turn_who is None and hb.concern_turn_who(old_chat) == "chat_juniper"
+    older_dead = _dead_promise("cccccccccccccccc", "c3", evidence_h=2)
+    # The bound holds the curiosity promise back (as the 24 h turn-slot hold does live), so only the order is tested.
+    state, rep = slots.run_contest(PrimeStateV1(concerns=held, waiting=[older_dead, old_chat]), T0,
+                                   promise_bound=lambda st, p: None if p.concern_id == "dddddddddddddddd" else "held")
+    assert rep.seated == ["dddddddddddddddd"]
+    assert rep.moved == [("3859e80b792dd7af", "dddddddddddddddd")] and not rep.displaced
+
+
+# --- issue #4777: a promise Hub can never carry never pushes out Orion's live project ---------------------------------
+
+
+def _project(cid="4ae6ca29d94aff9c", *, evidence_h=10.0):
+    at = T0 - timedelta(hours=evidence_h)
+    return PrimeConcernV1(concern_id=cid, text="What Did Orion See?", event_ref="project:proj_cd9565849021",
+                          opened_at=at, last_evidence_at=at, act_opened_at=at)
+
+
+def test_the_project_prefix_has_one_home():
+    from orion.prime import project_concerns, slots, state
+    from orion.prime.intention_sources import project_step
+    assert slots.PROJECT_EVENT_PREFIX is state.PROJECT_EVENT_PREFIX
+    assert project_concerns.PREFIX is state.PROJECT_EVENT_PREFIX
+    assert project_step.PREFIX is state.PROJECT_EVENT_PREFIX
+
+
+def test_a_never_carried_promise_waits_rather_than_push_out_a_live_project():
+    # Issue #4777's check: 3 full slots, an active project concern, a curiosity-run promise. The project stays.
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
+            _project()]
+    new = _dead_promise("652567aaaaaaaaaa", "new", evidence_h=0)
+    state, seated, why = slots.seat_promise(PrimeStateV1(concerns=held), new, T0)
+    assert not seated and "my live project" in why
+    assert "4ae6ca29d94aff9c" in {c.concern_id for c in state.concerns} and not state.concern_record
+    assert [w.concern_id for w in state.waiting] == ["652567aaaaaaaaaa"]
+    lines = [o for o in state.recent_outcomes if "did not push my project out" in o]
+    assert len(lines) == 1 and "652567aaaaaaaaaa" in lines[0] and "it waits for a slot" in lines[0]
+    # The waiting list retries every tick; the line is written once, not every tick.
+    again, rep = slots.run_contest(state, T0 + timedelta(minutes=1))
+    assert not rep.seated and not rep.displaced
+    assert len([o for o in again.recent_outcomes if "did not push my project out" in o]) == 1
+
+
+@pytest.mark.parametrize("who", ["curiosity", "consult", "letter", "play"])
+def test_a_never_carried_promise_takes_the_next_weakest_slot_not_the_project(who):
+    from orion.prime import slots
+    plain = _concern("cccccccccccccccc").model_copy(update={"last_evidence_at": T0, "opened_at": T0})
+    held = [_project(evidence_h=10), plain, _dead_promise("3859e80b792dd7af", "c1", evidence_h=7)]
+    new = _dead_promise("652567aaaaaaaaaa", "new", who=who, evidence_h=0)
+    state, seated, why = slots.seat_promise(PrimeStateV1(concerns=held), new, T0)
+    ids = {c.concern_id for c in state.concerns}
+    assert seated and why is None and "4ae6ca29d94aff9c" in ids and "652567aaaaaaaaaa" in ids
+    assert [r.concern_id for r in state.concern_record] == ["cccccccccccccccc"]
+    assert any("did not push my project out" in o and "next weakest" in o for o in state.recent_outcomes)
+    # The close note (it reaches grammar_acts) also names the spared project (Orion's review, PR #4851 round 2).
+    assert "my live project (4ae6ca29d94aff9c) was spared" in (state.concern_record[-1].note or "")
+
+
+def test_a_graded_project_is_not_protected():
+    # Its act already closed: it is not live work, and it goes first as before.
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
+            _project().model_copy(update={"graded": "settled"})]
+    new = _dead_promise("652567aaaaaaaaaa", "new", evidence_h=0)
+    state, seated, _ = slots.seat_promise(PrimeStateV1(concerns=held), new, T0)
+    assert seated and "4ae6ca29d94aff9c" not in {c.concern_id for c in state.concerns}
+    assert not any("did not push my project out" in o for o in state.recent_outcomes)
+
+
+@pytest.mark.parametrize("who", ["chat_juniper", None])
+def test_a_chat_promise_still_pushes_out_the_project_as_before(who):
+    # The converse (Juniper 2026-12-09): a promise from a chat with Juniper keeps today's rule. With nothing it may
+    # move (the held promises are chat promises too), the project is the weakest non-promise and is displaced.
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", who="chat_juniper", evidence_h=7),
+            _dead_promise("56c63b5affb9fd6b", "c2", who="chat_juniper", evidence_h=6), _project()]
+    # who=None: an unreadable kind is not judged never-carried (as the take-on lets it through), so it keeps the rule.
+    chat = PrimeConcernV1(concern_id="dddddddddddddddd", text="a promise I made in a chat with Juniper (chat)" if who
+                          else "a promise (no kind in its text)", event_ref="turn:chat", opened_at=T0,
+                          last_evidence_at=T0, turn_who=who)
+    state, seated, why = slots.seat_promise(PrimeStateV1(concerns=held), chat, T0)
+    assert seated and why is None
+    assert [r.concern_id for r in state.concern_record] == ["4ae6ca29d94aff9c"]
+    assert state.concern_record[-1].end == "displaced"
+    assert not any("did not push my project out" in o for o in state.recent_outcomes)
+
+
+def test_a_never_carried_promise_the_loop_guard_queued_still_gets_its_line_once():
+    # Review finding: the hand-back queues a promise its loop guard holds back without seat_promise; the line comes on
+    # the first retry, and only once.
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
+            _project()]
+    new = _dead_promise("652567aaaaaaaaaa", "new", evidence_h=0)
+    state = slots.queue(PrimeStateV1(concerns=held), new)
+    for i in range(3):
+        state, rep = slots.run_contest(state, T0 + timedelta(minutes=i))
+        assert not rep.seated and not rep.displaced
+    assert len([o for o in state.recent_outcomes if "did not push my project out" in o]) == 1
+    assert "4ae6ca29d94aff9c" in {c.concern_id for c in state.concerns}

@@ -14,8 +14,11 @@
   }
   function unit(str) { return hash32(str) / 4294967296; }
 
-  const ORBIT = { worktree: 9, pr: 13, spec: 16, issue: 19 };
-  const KINDS = ['worktree', 'pr', 'spec', 'issue'];
+  const ORBIT = { worktree: 9, pr: 13, spec: 16, issue: 19, tangent: 23 };
+  const KINDS = ['worktree', 'pr', 'spec', 'issue', 'tangent'];
+  // A sub-idea orbits its parent tangent this close. Three or more sessions on one tangent draw it larger.
+  const SUB_ORBIT = 2.4;
+  const BIG_TANGENT_PARKED = 3;
 
   function ageFraction(iso, nowMs, windowDays) {
     const t = Date.parse(iso || '');
@@ -54,21 +57,52 @@
         sessionGalaxy.set(sid, g.id);
         const sess = (snap.sessions || []).find((s) => s.id === sid) || { id: sid };
         add({
-          id: 'session:' + sid, kind: 'session', galaxy: g.id, label: sess.title || sid.slice(0, 8), data: sess,
+          id: 'session:' + sid, kind: 'session', galaxy: g.id, label: sess.display_title || sess.title || sid.slice(0, 8), data: sess,
           center: c, orbit: n === 1 ? null : { radius: 3.5, angle0: (2 * Math.PI * i) / n, incl: 0, speed: 0.05 },
         });
         if (i > 0) edges.push({ a: 'session:' + g.sessions[i - 1], b: 'session:' + sid, kind: 'lineage' });
       });
     }
 
-    for (const b of snap.bodies || []) {
-      const home = homeGalaxy(b, sessionGalaxy, byId);
+    // Sub-ideas go last, so their parent tangent is already placed.
+    const bodies = snap.bodies || [];
+    // A sub-idea of a sub-idea waits until its own parent is placed. A sub-idea whose parent
+    // is not drawn orbits its own galaxy like any tangent.
+    const isSub = (b) => b.kind === 'tangent' && b.parent && bodies.some((p) => p.id === b.parent);
+    let subs = bodies.filter(isSub);
+    const order = bodies.filter((x) => !isSub(x));
+    const placed = new Set(order.map((x) => x.id));
+    while (subs.length) {
+      const ready = subs.filter((s) => placed.has(s.parent));
+      if (!ready.length) { order.push(...subs); break; }
+      for (const s of ready) { order.push(s); placed.add(s.id); }
+      subs = subs.filter((s) => !ready.includes(s));
+    }
+    for (const b of order) {
+      const parent = b.kind === 'tangent' && b.parent ? byId.get(b.parent) : null;
+      if (parent) {
+        // A sub-idea: a small body orbiting its parent tangent, wherever the parent is.
+        add({
+          id: b.id, kind: b.kind, galaxy: parent.galaxy, label: b.title || b.id, data: b, center: parent.center, anchor: parent.id, sub: true,
+          orbit: { radius: SUB_ORBIT, angle0: 2 * Math.PI * unit(b.id), incl: (unit(b.id + ':i') - 0.5) * 0.9, speed: 0.25 },
+        });
+        edges.push({ a: parent.id, b: b.id, kind: 'subidea' });
+        continue;
+      }
+      const threads = b.kind === 'tangent' ? tangentGalaxies(b, sessionGalaxy, byId) : null;
+      const home = homeGalaxy(b, sessionGalaxy, byId) || (threads && threads.length ? byId.get(threads[0]) : null);
       if (!home) continue;
       const h = unit(b.id);
-      add({
+      const node = add({
         id: b.id, kind: b.kind, galaxy: home.id, label: b.title || b.id, data: b, center: home.center,
         orbit: { radius: ORBIT[b.kind] || 20, angle0: 2 * Math.PI * h, incl: (unit(b.id + ':i') - 0.5) * 0.9, speed: 0.02 + 0.06 * unit(b.id + ':s') },
       });
+      if (b.kind === 'tangent') {
+        node.big = (b.parked_by || []).length >= BIG_TANGENT_PARKED;
+        // One amber thread to every galaxy that parked it (agreement shows as several threads).
+        for (const g of threads) edges.push({ a: g, b: b.id, kind: 'tangent' });
+        continue;
+      }
       for (const s of b.sessions || []) {
         const g = sessionGalaxy.get(s);
         edges.push({ a: 'session:' + s, b: b.id, kind: g === home.id ? 'orbit' : 'shared' });
@@ -101,6 +135,40 @@
     return byId.get(ranked[0][0]);
   }
 
+  // The galaxies whose sessions parked a tangent, each once, in parked_by order. body.galaxies
+  // (from the snapshot) adds the galaxy of a parker outside the window whose lineage is still
+  // on the map, such as a predecessor whose successor took over.
+  function tangentGalaxies(body, sessionGalaxy, byId) {
+    const out = [];
+    for (const s of body.parked_by || body.sessions || []) {
+      const g = sessionGalaxy.get(s);
+      if (g && !out.includes(g)) out.push(g);
+    }
+    for (const g of body.galaxies || []) {
+      if ((!byId || byId.has(g)) && !out.includes(g)) out.push(g);
+    }
+    return out;
+  }
+
+  // What the tangent panel shows: who parked it (and in which galaxy), its sub-ideas, and the
+  // one command that takes it off the map.
+  function tangentInfo(model, id) {
+    const n = model.byId.get(id);
+    if (!n || n.kind !== 'tangent') return null;
+    const d = n.data || {};
+    const parkedBy = (d.parked_by || []).map((s) => {
+      const sn = model.byId.get('session:' + s);
+      return { session: s, label: sn ? sn.label : null, galaxy: sn ? sn.galaxy : null };
+    });
+    const subs = (d.children || []).filter((c) => model.byId.has(c));
+    const tid = d.tangent_id || String(id).replace(/^tangent:/, '');
+    return {
+      id: tid, title: d.title || '', parkedBy, subs, parent: d.parent && model.byId.has(d.parent) ? d.parent : null,
+      sources: d.sources || [], big: !!n.big,
+      resolve: d.resolve || ('scripts/universe tangent resolve ' + tid + ' --built <PR> | --filed <issue> | --killed "<reason>"'),
+    };
+  }
+
   // Docked ids that no longer exist after a refresh are dropped, not crashed on.
   function pruneDocked(model, ids) {
     return (ids || []).filter((id) => model.byId.has(id));
@@ -118,16 +186,25 @@
   // from snapshot.overlap_baseline (files dealt out again at random between sessions).
   // A level counts as "more than chance" when at most 5% of shuffled deals reach it.
   function baselineText(b) {
-    if (!b) return 'Chance baseline: not in this snapshot (an older server built it).';
-    if (b.status !== 'ok') return 'Chance baseline skipped: ' + (b.reason || b.status) + '.';
+    if (!b) return 'No chance floor computed: not in this snapshot (an older server built it). Treat these overlaps as unchecked.';
+    if (b.status !== 'ok') return 'No chance floor computed (' + (b.reason || b.status) + '; issue #4675), so these overlaps are not checked against chance: one shared file can be a coincidence.';
+    // Only "more than chance" is a verdict. Pair counts can miss overlap that clusters on a few
+    // pairs (issue #4811), so a count at or under the shuffled mean is shown as numbers with
+    // that caveat, never as "no more than chance".
+    let hidden = false;
     const parts = [1, 2].map((m) => {
       const x = b['shared_ge_' + m];
       if (!x) return null;
-      const verdict = x.p_shuffled_ge_seen <= 0.05 ? 'more than chance' : 'no more than chance';
-      return 'pairs sharing ' + m + (m === 1 ? '+ file: ' : '+ files: ') + x.seen + ' seen, ' + x.shuffled_mean +
-        ' by chance, ' + verdict + ' (' + (x.p_shuffled_ge_seen === 0 ? 'p < ' + (1 / b.trials) : 'p ' + x.p_shuffled_ge_seen) + ')';
+      const p = '(' + (x.p_shuffled_ge_seen === 0 ? 'p < ' + (1 / b.trials) : 'p ' + x.p_shuffled_ge_seen) + ')';
+      const head = 'pairs sharing ' + m + (m === 1 ? '+ file: ' : '+ files: ') + x.seen + ' seen, ' + x.shuffled_mean + ' by chance';
+      if (x.p_shuffled_ge_seen <= 0.05) return head + ', more than chance ' + p;
+      if (x.seen <= x.shuffled_mean) { hidden = true; return head + ' ' + p; }
+      return head + ', not clearly more than chance ' + p;
     }).filter(Boolean);
-    return 'In this snapshot, ' + parts.join('; ') + '. Shuffled ' + b.trials + ' times.';
+    const how = b.method === 'deal' ? 'files dealt out again' : b.method === 'hypergeometric' ? 'every trial drawn per pair (hypergeometric), which reads chance as lower'
+      : b.method ? b.method + ', ' + (b.trials_hypergeometric || 0) + ' of them drawn per pair' : null;
+    const caveat = hidden ? ' Pair counts can hide overlap that clusters on a few pairs (issue #4811), so this does not show the threads are chance.' : '';
+    return 'In this snapshot, ' + parts.join('; ') + '. Shuffled ' + b.trials + ' times' + (how ? ' (method: ' + how + ')' : '') + '.' + caveat;
   }
 
   function safeUrl(url) {
@@ -147,9 +224,15 @@
   }
 
   // Position at time t (seconds) for a blend m between sky (0) and board (1).
-  function positionAt(node, t, m) {
-    const c0 = node.center.sky, c1 = node.center.board;
-    const c = [c0[0] + (c1[0] - c0[0]) * m, c0[1] + (c1[1] - c0[1]) * m, c0[2] + (c1[2] - c0[2]) * m];
+  // byId (optional): a sub-idea (node.anchor) orbits its parent's current position.
+  function positionAt(node, t, m, byId) {
+    const parent = node.anchor && byId ? byId.get(node.anchor) : null;
+    let c;
+    if (parent) c = positionAt(parent, t, m, byId);
+    else {
+      const c0 = node.center.sky, c1 = node.center.board;
+      c = [c0[0] + (c1[0] - c0[0]) * m, c0[1] + (c1[1] - c0[1]) * m, c0[2] + (c1[2] - c0[2]) * m];
+    }
     if (!node.orbit) return c;
     const o = node.orbit;
     const a = o.angle0 + o.speed * t;
@@ -162,7 +245,7 @@
   function nodeText(node) {
     const d = node.data || {};
     const parts = [node.label, d.title, d.last_prompt, d.workstream, d.branch, d.path, d.name, d.state,
-      d.number != null ? '#' + d.number : '', ...(d.labels || []), ...(d.files || []), d.id];
+      d.number != null ? '#' + d.number : '', ...(d.labels || []), ...(d.files || []), d.id, d.tangent_id];
     return parts.filter(Boolean).join(' ').toLowerCase();
   }
 
@@ -219,6 +302,10 @@
         lines.push('- Spec ' + d.path);
       } else if (n.kind === 'worktree') {
         lines.push('- Worktree ' + (d.path || '../Orion-Sapienform-' + d.name) + (d.branch ? ' on ' + d.branch : ' (removed or unknown branch)'));
+      } else if (n.kind === 'tangent') {
+        lines.push('- Tangent ' + (d.tangent_id || n.id) + (d.parent ? ' (sub-idea of ' + String(d.parent).replace(/^tangent:/, '') + ')' : '') + ': ' + (d.title || '') +
+          ' (parked by ' + ((d.parked_by || []).join(', ') || 'unknown') + ')');
+        for (const s of d.sources || []) lines.push('  - transcript: ' + s);
       } else if (n.kind === 'prime') {
         const r = d.repo || {};
         lines.push('- Repo (GitHub, fetched ' + (r.fetched_at || 'time unknown') + '; not Prime\'s work): ' + (r.open_issues ?? '?') + ' open issues, ' + (r.needs_juniper ?? '?') + ' need Juniper, ' + (r.open_prs ?? '?') + ' open PRs');
@@ -236,7 +323,7 @@
     return Math.round(m / 1440) + ' d ago';
   }
 
-  const api = { mergeLive, hash32, ageFraction, galaxyCenter, layout, homeGalaxy, pruneDocked, safeUrl, overlapLabel, baselineText, positionAt, search, contextBundle, ago, KINDS, ORBIT };
+  const api = { mergeLive, hash32, ageFraction, galaxyCenter, layout, homeGalaxy, tangentGalaxies, tangentInfo, pruneDocked, safeUrl, overlapLabel, baselineText, positionAt, search, contextBundle, ago, KINDS, ORBIT, SUB_ORBIT, BIG_TANGENT_PARKED };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.UniverseCore = api;
 })(typeof self !== 'undefined' ? self : this);

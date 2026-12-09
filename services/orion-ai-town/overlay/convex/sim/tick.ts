@@ -8,6 +8,7 @@
 import { internalMutation } from '../_generated/server';
 import { v } from 'convex/values';
 import { type State, advanceClock, tick, townNeedsGpu } from './core';
+import { scoreSubmittedPrediction } from './predict';
 import { defaultWorldId, ensureState, logEvent, saveState } from './store';
 
 export const run = internalMutation({
@@ -35,6 +36,26 @@ export const run = internalMutation({
     const out = tick(doc.state as State, minutes);
     await saveState(ctx, doc._id, out.state);
     for (const e of out.events) await logEvent(ctx, worldId, e);
-    return { ticked: true, busy, minute: out.state.minute, version: out.state.version, events: out.events.length };
+    // Score quest forecasts opened by the bridge with targetId = event/quest id.
+    let questScored = 0;
+    for (const resolution of out.questResolutions) {
+      const scored = await scoreSubmittedPrediction(ctx, {
+        worldId,
+        targetId: resolution.id,
+        // legal = ["success"]; empty chosen means "none" (failed/abandoned).
+        chosen: resolution.outcome === 'succeeded' ? ['success'] : [],
+        samples: [],
+      });
+      if (scored?.scored) questScored += 1;
+    }
+    return {
+      ticked: true,
+      busy,
+      minute: out.state.minute,
+      version: out.state.version,
+      events: out.events.length,
+      questResolutions: out.questResolutions.length,
+      questScored,
+    };
   },
 });

@@ -263,8 +263,8 @@ class Settings(BaseSettings):
     # (HUB_CURIOSITY_INVESTIGATION_ENABLED + HUB_CURIOSITY_KICKOFF_VIA_CORTEX), like consults.
     # Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
     HUB_SESSION_ROUNDUP_ENABLED: bool = Field(default=True)
-    # One round-up per bucket of this many seconds (900: every 15 minutes, aligned to UTC).
-    HUB_SESSION_ROUNDUP_INTERVAL_SEC: float = Field(default=900.0)
+    # One round-up per bucket of this many seconds (300: every 5 minutes, aligned to UTC; was 900 until 2026-12-08).
+    HUB_SESSION_ROUNDUP_INTERVAL_SEC: float = Field(default=300.0)
     HUB_SESSION_ROUNDUP_TICK_SEC: float = Field(default=120.0)
     # The most round-ups in flight at once. Each holds one agent-class GPU lease (seats: circe gpu1 agent,
     # gpu2 agent-gpu2, hecate agent-deep when lent, circe gpu0 chat when lent; never gpu3). 3 = one per agent seat;
@@ -286,6 +286,11 @@ class Settings(BaseSettings):
     HUB_SESSION_ROUNDUP_DURABLE_URL: str = Field(default="http://127.0.0.1:8124")
     # The receipt names the next round-up in UTC and in this zone.
     HUB_SESSION_ROUNDUP_TZ: str = Field(default="America/Denver")
+    # After a parsed review of a code diff, Hub peels the body_change fence, stores a pending
+    # body_change_review_event row, and submits pr.review_brief. false: reviews continue, no brief.
+    # Default false until the migration is applied and one live round shows the preview log,
+    # one written brief, and one dig line. On would write that table before it exists.
+    BODY_CHANGE_REVIEW_BRIEF_ENABLED: bool = Field(default=True)
     # Backfill (scripts/session_pr_backfill.py, issue #4062): a pull request whose hook never reached Hub
     # still gets a thread. Each round-up tick, at most once per INTERVAL, Hub lists the repo's open PRs
     # (opened within OPEN_MAX_AGE_DAYS) and PRs merged within MERGED_HOURS on GitHub (ORION_GITHUB_TOKEN)
@@ -321,6 +326,14 @@ class Settings(BaseSettings):
         default="",
         alias="HUB_AITOWN_WORLD_ID",
         description="Optional AI Town world id (status display only; not a secret).",
+    )
+    HUB_DEV_UNIVERSE_URL: str = Field(
+        default="http://100.92.216.81:8790",
+        alias="HUB_DEV_UNIVERSE_URL",
+        description=(
+            "Claude universe map server (orion/dev_universe/serve.py on athena). The Sessions tab "
+            "reads its /sessions.json server-side and opens its pages in a new tab. Empty hides the data."
+        ),
     )
 
     # --- Self-observability (hub presence) ---
@@ -425,7 +438,8 @@ class Settings(BaseSettings):
     # more traffic than this panel has any use for.
     VISION_FRAME_CACHE_ENABLED: bool = Field(default=True, alias="VISION_FRAME_CACHE_ENABLED")
     VISION_FRAME_CACHE_STREAM_IDS: str = Field(
-        default="carbon,walkway,doorbell,cam0",
+        # orion-body: the Hermes car C920 (body car Phase 3 spec §3.1).
+        default="carbon,walkway,doorbell,cam0,orion-body",
         alias="VISION_FRAME_CACHE_STREAM_IDS",
         description="Comma-separated stream_ids to cache the latest frame pointer for.",
     )

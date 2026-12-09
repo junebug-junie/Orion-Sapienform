@@ -1,12 +1,12 @@
 # Swing B: projects are the sandbox (thin first slice)
 
-Status: DESIGN for implementation in the same PR. Builds on `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md` Swing B (~lines 109–119). Prefer those choices over older Part C CLI shape in `2026-11-15-orion-integration-and-a-life-design.md` when they conflict.
-Date: 2026-12-06.
-Related: issue #3428 (parked until guardrails), issue #4230 (wall gate), issue #4441 (`/mnt/orion-fcc` write-prefix hole), issue #4440 (who may stamp `decided`).
+Status: Slice 1 LIVE (PR #4461 merged + deployed 2026-12-06; live open `proj_e71465730fc3`, issue #4478 closed). Slice 2 LIVE (PR #4520 + PR #4526 merged and deployed; first real Prime step 2026-12-08: `step_6bd466ca3bbf4c0e`, corr `50eefd8f-f98a-5166-8096-19ff4580f78c`, commit `93b4195` in `proj_ff75fc8a0158`, issue #4579). Builds on `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md` Swing B (~lines 109–119). Prefer those choices over older Part C CLI shape in `2026-11-15-orion-integration-and-a-life-design.md` when they conflict.
+Date: 2026-12-06 (status refresh 2026-12-06 handoff).
+Related: issue #3428 (parked until guardrails), issue #4230 (wall gate), issue #4441 (`/mnt/orion-fcc` write-prefix hole), issue #4440 (who may stamp `decided`), issue #4462 (slice 2), issue #4475 (backup, needs-juniper), issue #4476 (prune closed folders), issue #4477 (wall attest outside governor).
 
 ## Arsonist summary
 
-Orion can open a project only when the Docker wall is up. A project is a folder under `/mnt/orion-fcc/projects/<id>`, a row in `orion_project`, and (later) normal governor turns. This thin slice ships `dig project open|list|close`, the table, the wall gate, and organ registration stubs. Issue #4441 (`HOST_WRITE_PREFIXES` += `/mnt/orion-fcc`) waits on issue #4440 — shipping it unreviewed fails CI. Live open after deploy is UNVERIFIED until Orion actually opens one.
+Orion can open a project only when the Docker wall is up. A project is a folder under `/mnt/orion-fcc/projects/<id>`, a row in `orion_project`, and (slice 2) normal governor turns. Slice 1 shipped `dig project open|list|close`, the table, the wall gate, and organ registration stubs. Live proof after deploy: open wrote `proj_e71465730fc3`, bad `DOCKER_HOST` refused, close flipped status. Issue #4441 (`HOST_WRITE_PREFIXES` += `/mnt/orion-fcc`) still waits on issue #4440.
 
 ## Current architecture
 
@@ -110,4 +110,13 @@ Adding `/mnt/orion-fcc` to `HOST_WRITE_PREFIXES` would newly flag governor `writ
 
 ## Recommended next patch
 
-Ship this thin slice. After merge + migrate + governor env sync: Orion opens one project (live proof). Then wire project steps as governor turns (emit `project_step`, read the now, intention adapter for real).
+~~Ship this thin slice. After merge + migrate + governor env sync: Orion opens one project (live proof).~~ Done (PR #4461 + live `proj_e71465730fc3`).
+
+**Slice 2 (issue #4462) — next.** Wire project steps as governor turns. Parent Swing B already names the experience kind and intention adapter; the gaps below need a thin design (or Juniper answers) before code:
+
+1. **Per-turn folder.** `HARNESS_FCC_WORKSPACE` is process-wide today. Add optional `workdir` on `IntentionSourceV1` → carry brief → curiosity turn → `workspace` on `HarnessRunRequestV1`, accepted only under `/mnt/orion-fcc/projects/`. Deploy governor before Hub sends the field.
+2. **Reuse `intention.carry`.** Do not add `DurableWorkflowV1.project_step` (parent's "if" clause). Experience kind `project_step` stays on organ `projects`.
+3. **Step log table.** `last_step_corr` alone cannot feed a time-window chronicle reader. Additive `orion_project_step` (project_id, correlation_id, produced, artifact, closed_at) for `TemporalSourceKind.project_step`.
+4. **Store max-3.** `active_slot` 1..3 + unique partial index (auto-apply-safe), plus advisory lock in `PsqlStore.insert`.
+5. **Drop organ exemptions** once emit + `reads_now` with real `record_use` land.
+6. **Open questions (confusion protocol):** who opens the `project:<id>` Prime concern; how `produced` closes when Hub only delivers `chat_thread` today (recommend step-log closer + `notes_only` = no chat ping).

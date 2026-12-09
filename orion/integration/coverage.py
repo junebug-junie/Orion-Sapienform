@@ -14,7 +14,7 @@ from orion.schemas.temporal_self import ARC_CITE_MARK, SEED_CITE_MARK, sql_model
 
 # Headline integration rate excludes code-expanded |arc:| cites (issue #4186, PR #4456). Days before this use the
 # old headline (arc counted in the rate); dig/report footnote this from the roundup day forward.
-INTEGRATION_HEADLINE_MODEL_ONLY_SINCE = date(2026, 12, 7)
+INTEGRATION_HEADLINE_MODEL_ONLY_SINCE = date(2026, 12, 6)
 
 
 def integration_rate_footnote(*, as_of: date) -> str | None:
@@ -87,7 +87,8 @@ GROUP BY s.reader_organ
 # The report maps each label to its organ with the same rule the route uses (stance_reader_organ), so it shows per
 # organ decisions vs stored reads, and the decisions the route would refuse: no label, or a label no organ claims.
 # That last list is the live re-check of the label map after merge. thought_decision.created_at is UTC without a
-# zone. A decision shown only arcs with no experience stores nothing by design. Needs read access to thought_decision.
+# zone. A decision shown only arcs with no experience stores nothing by design. orion_readonly reads the narrow
+# view orion_scope.thought_decision (issue #4318 grant); postgres/sql-writer keep public.thought_decision.
 STANCE_DECISIONS_BY_TURN_SQL = """
 SELECT t.workflow,
   (jsonb_typeof(d.day_citations->'cited_valid') = 'array'

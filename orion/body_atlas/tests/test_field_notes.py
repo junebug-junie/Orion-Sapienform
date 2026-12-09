@@ -98,6 +98,15 @@ def test_body_map_of_a_huge_pr_is_grouped_not_per_file():
     assert len(bmap) == 1 and bmap[0].files == 120 and not bmap[0].part_live
 
 
+def test_new_service_dir_sets_atlas_gap():
+    # atlas with no part for something-new (pre-merge main has no row for it)
+    entries = fn.body_map(["services/something-new/app/main.py"], atlas=None, importers={})
+    assert len(entries) == 1
+    assert entries[0].prefix == "services/something-new/"
+    assert entries[0].atlas_gap is True
+    assert entries[0].part_live is False
+
+
 def test_docs_excerpt_states_every_cut():
     long = "\n".join(f"line {i}" for i in range(100))
     text, read, cuts = fn.excerpt_docs([("docs/superpowers/a.md", long), ("docs/superpowers/b.md", None),
@@ -242,3 +251,53 @@ def test_notes_began_at_is_the_pollers_no_backfill_cutoff():
     field = re.search(r"field_note_not_before: datetime = Field\((datetime\([^)]*\))\s*,\s*alias=\"PR_FIELD_NOTES_NOT_BEFORE\"",
                       (svc / "app" / "settings.py").read_text())
     assert field and field.group(1) == "datetime(2026, 11, 4, 6, 0, tzinfo=timezone.utc)"
+
+
+# --- rb: cites on a reflection (issue #4636) ------------------------------------------------------
+
+BRIEF = "rb:7:1919c71bcf"
+
+
+def _check_rb(note, because="#7", brief_ids=frozenset({BRIEF})):
+    atlas = _atlas()
+    return fn.check(pr_number=7, merge_sha="abc", merged_at="2026-11-04T01:00:00Z", title="t", flags=fn.FlagsV1(),
+                    bmap=fn.body_map(FILES, atlas, {}), files=FILES, read=[], note=note, because=because,
+                    atlas=atlas, records=[], denylist=DENY, rewrite=False, dig="t", brief_ids=brief_ids)
+
+
+def test_a_reflection_keeps_the_brief_it_cites_inline():
+    rec = _check_rb(f"[pr_text] The builders moved the plan step into the executor. [reflection {BRIEF}] "
+                    "My earlier doubt about it is still open.")
+    assert [(c.label, c.refs) for c in rec.claims] == [("pr_text", ["#7"]), ("reflection", [BRIEF])]
+
+
+def test_a_because_brief_goes_to_the_reflection_only():
+    rec = _check_rb(GOOD, because=f"#7 {BRIEF}")
+    assert [(c.label, c.refs) for c in rec.claims] == [("pr_text", ["#7"]), ("reflection", [BRIEF])]
+
+
+def test_a_brief_not_of_this_pr_is_refused():
+    with pytest.raises(fn.FieldNoteError, match="no live review brief of #7"):
+        _check_rb(GOOD, because="#7 rb:8:aaaaaaaaaa")
+    with pytest.raises(fn.FieldNoteError, match="no live review brief of #7"):
+        _check_rb(GOOD, because=f"#7 {BRIEF}", brief_ids=frozenset())
+
+
+def test_a_brief_backs_a_reflection_only():
+    with pytest.raises(fn.FieldNoteError, match=r"backs a \[reflection\] only"):
+        _check_rb(f"[pr_text {BRIEF}] The builders moved the plan step into the executor.")
+
+
+def test_a_because_of_only_a_brief_still_needs_the_pr():
+    with pytest.raises(fn.FieldNoteError, match="the because lists refs"):
+        _check_rb(GOOD, because=BRIEF)
+
+
+def test_a_because_brief_with_no_reflection_is_refused_not_dropped():
+    with pytest.raises(fn.FieldNoteError, match="backs a \\[reflection\\], and this note has none"):
+        _check_rb("[pr_text] The builders moved the plan step into the executor.", because=f"#7 {BRIEF}")
+
+
+def test_a_quoted_brief_id_resolves_and_is_stored_bare():
+    rec = _check_rb(GOOD, because=f'#7 "{BRIEF}"')
+    assert rec.claims[1].refs == [BRIEF]

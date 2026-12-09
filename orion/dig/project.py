@@ -1,21 +1,38 @@
-"""`dig project`: Orion opens project sandboxes behind the Docker wall (Swing B slice 1)."""
+"""`dig project`: Orion opens project sandboxes behind the Docker wall (Swing B slice 1).
+
+Slice 2 records whether a step lasted: active slots, ``orion_project_step``, and
+``close_project_step``. Open, list, and close still publish ``OrionProjectV1``.
+"""
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
+import secrets
 import subprocess
-from datetime import datetime, timezone
+import zlib
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Protocol
+from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 from orion.dig.record import SOCKET_PATHS, _is_socket
 from orion.schemas.orion_project import ORION_PROJECT_CHANNEL, ORION_PROJECT_KIND, OrionProjectV1
 
 DOCKER_DOOR_HOST = "tcp://orion-athena-docker-door:2375"
 MAX_ACTIVE = 3
+# Slots 1..3. The unique partial index uq_orion_project_active_slot is the database backstop.
+ACTIVE_SLOTS = (1, 2, 3)
+# pg_advisory_xact_lock key so two opens cannot take the same slot (issue #4462 slice 2).
+ACTIVE_SLOT_LOCK = 4462002
+NO_TRACE_NOTE = "no lasting trace"
+PROJECTS_ROOT_ENV = "ORION_PROJECTS_ROOT"
+DEFAULT_PROJECTS_ROOT = "/mnt/orion-fcc/projects"
 ENABLED_ENV = "ORION_DIG_PROJECT_ENABLED"
 PROJECT_ID_RE = re.compile(r"proj_[0-9a-f]{12}")
 GRANT_HINT = "scripts/sql/2026-12-05_grant_orion_readonly_orion_project.sql"
@@ -113,7 +130,9 @@ def _psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, str]]:
     """Newline-safe project reads: row_to_json lines, not CSV (psql_rows drops blank lines)."""
     from orion.body_atlas.sources import _PSQL_STDERR
 
-    out, code = runner.run(sql, ["-q"])
+    # -A -t: one bare row_to_json line per row. Without them real psql pads each line with a
+    # leading space and a header, and every row was skipped below (dig project list showed 0 rows).
+    out, code = runner.run(sql, ["-q", "-At"])
     if code != 0:
         msg = " ".join(out.split())[:240] or f"psql exit {code}"
         denied = re.search(r"permission denied for (?:table|relation) (\w+)", out)
@@ -229,8 +248,26 @@ def _publish(project: OrionProjectV1, publish: Optional[PublishFn]) -> None:
     fn(project)
 
 
-def projects_root(dig_home: Path) -> Path:
-    return dig_home / "projects"
+def projects_root(dig_home: Optional[Path] = None) -> Path:
+    """Project folder root.
+
+    Slice 1 passes ``dig_home`` and gets ``<dig_home>/projects``.
+    No argument (the project-step adapter and the harness) uses
+    ``ORION_PROJECTS_ROOT`` or ``/mnt/orion-fcc/projects``.
+    """
+    if dig_home is not None:
+        return Path(dig_home) / "projects"
+    return Path(os.environ.get(PROJECTS_ROOT_ENV) or DEFAULT_PROJECTS_ROOT).resolve()
+
+
+def assert_workdir_under_root(workdir: Path, root: Path) -> None:
+    """Refuse a workdir that resolves outside the projects root (symlink / env escape)."""
+    try:
+        workdir.resolve().relative_to(root.resolve())
+    except ValueError as exc:
+        raise ProjectError(
+            f"refused: workdir {workdir} is not under projects root {root}"
+        ) from exc
 
 
 def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
@@ -249,6 +286,13 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
         )
     opened_at = now or datetime.now(timezone.utc)
     root = projects_root(dig_home)
+    if publish is None and root.resolve() != projects_root().resolve():
+        # The live bus mirror writes the live orion_project table. A temp dig home (smoke runs on
+        # 2026-12-06) passed the folder check but left /tmp workdirs in the live table (issue #4706).
+        raise ProjectError(
+            f"refused: projects root {root} is not the live root {projects_root()} "
+            f"({PROJECTS_ROOT_ENV}); a live open must use the live folder"
+        )
     root.mkdir(parents=True, exist_ok=True)
     opened_corr = turn_correlation_id()
     project = OrionProjectV1(
@@ -381,3 +425,978 @@ def run(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs:
     if cmd == "close":
         return cmd_close(tail[0], runner, **kwargs)
     raise ProjectError(USAGE)
+
+
+# --- Slice 2: active slots and project steps -------------------------------------
+
+@dataclass(frozen=True)
+class ProjectRow:
+    project_id: str
+    title: str
+    why: str
+    status: str
+    workdir: str
+    opened_at: str
+    closed_at: Optional[str] = None
+    last_step_corr: Optional[str] = None
+    active_slot: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class StepRow:
+    step_id: str
+    project_id: str
+    correlation_id: str
+    produced: int
+    artifact: Optional[str] = None
+    note: Optional[str] = None
+    # Aware UTC. asyncpg (and every future writer) binds this as timestamptz — keep datetime here
+    # so call sites cannot reintroduce ISO-string binds.
+    closed_at: Optional[datetime] = None
+    workdir: Optional[str] = None
+
+
+class ProjectStore(Protocol):
+    def count_active(self) -> int: ...
+    def insert(self, row: ProjectRow) -> None: ...
+    def list_rows(self) -> list[ProjectRow]: ...
+    def close(self, project_id: str, closed_at: str) -> bool: ...
+    def set_last_step_corr(self, project_id: str, correlation_id: str) -> None: ...
+    def record_step(self, project_id: str, correlation_id: str, produced: int,
+                    artifact: Optional[str] = None, note: Optional[str] = None,
+                    workdir: Optional[str] = None) -> StepRow: ...
+    def step_by_correlation(self, correlation_id: str) -> Optional[StepRow]: ...
+    def last_artifact(self, project_id: str) -> Optional[str]: ...
+
+
+class MemoryStore:
+    """In-memory store for unit tests (no Postgres)."""
+
+    def __init__(self, rows: Optional[list[ProjectRow]] = None) -> None:
+        self.rows: list[ProjectRow] = list(rows or [])
+        self.steps: list[StepRow] = []
+
+    def count_active(self) -> int:
+        return sum(1 for r in self.rows if r.status == "active")
+
+    def insert(self, row: ProjectRow) -> None:
+        if any(r.project_id == row.project_id for r in self.rows):
+            raise ProjectError(f"project {row.project_id} already exists")
+        if row.status == "active":
+            used = {r.active_slot for r in self.rows if r.status == "active" and r.active_slot is not None}
+            slot = _assign_slot(self.count_active(), used)
+            row = replace(row, active_slot=slot)
+        self.rows.append(row)
+
+    def list_rows(self) -> list[ProjectRow]:
+        return list(self.rows)
+
+    def close(self, project_id: str, closed_at: str) -> bool:
+        for i, r in enumerate(self.rows):
+            if r.project_id == project_id:
+                if r.status == "closed":
+                    return True
+                self.rows[i] = replace(r, status="closed", closed_at=closed_at, active_slot=None)
+                return True
+        return False
+
+    def set_last_step_corr(self, project_id: str, correlation_id: str) -> None:
+        for i, r in enumerate(self.rows):
+            if r.project_id == project_id:
+                self.rows[i] = replace(r, last_step_corr=correlation_id)
+                return
+        raise ProjectError(f"no project {project_id}")
+
+    def record_step(self, project_id: str, correlation_id: str, produced: int,
+                    artifact: Optional[str] = None, note: Optional[str] = None,
+                    workdir: Optional[str] = None) -> StepRow:
+        if not any(r.project_id == project_id for r in self.rows):
+            raise ProjectError(f"no project {project_id}")
+        prior = self.step_by_correlation(correlation_id)
+        if prior is not None:
+            return prior
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+        self.steps.append(step)
+        self.set_last_step_corr(project_id, correlation_id)
+        return step
+
+    def step_by_correlation(self, correlation_id: str) -> Optional[StepRow]:
+        matches = [s for s in self.steps if s.correlation_id == correlation_id]
+        return matches[-1] if matches else None
+
+    def last_artifact(self, project_id: str) -> Optional[str]:
+        arts = [s.artifact for s in self.steps
+                if s.project_id == project_id and s.produced == 1 and s.artifact]
+        return arts[-1] if arts else None
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _now_dt() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _require_aware(value: Any, *, field: str = "closed_at") -> datetime:
+    """Refuse naive datetimes — guessing UTC hides a 7h off-by-tz (Orion PR #4526 Q4)."""
+    if not isinstance(value, datetime):
+        raise ProjectError(f"{field} must be datetime, got {type(value).__name__}")
+    if value.tzinfo is None:
+        raise ProjectError(f"{field} must be timezone-aware (refusing naive)")
+    return value
+
+
+def _closed_at_from_db(value: Any) -> Optional[datetime]:
+    """Read path: keep the row usable. Naive values get UTC with a warning (exports strip offsets).
+
+    The write path still uses ``_require_aware`` and refuses naive — that is where a wrong hour
+    would be persisted as confident truth.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            logger.warning(
+                "project_step_closed_at_naive_coerced_utc value=%r", value.isoformat())
+            return value.replace(tzinfo=timezone.utc)
+        return value
+    text = str(value).strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        logger.warning("project_step_closed_at_naive_coerced_utc value=%r", text)
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _assign_slot(active_n: int, used: set[Optional[int]]) -> int:
+    """Lowest free slot in 1..3, or refuse when the cap or the slots are full."""
+    free = [s for s in ACTIVE_SLOTS if s not in used]
+    if active_n >= MAX_ACTIVE or not free:
+        raise ProjectError(
+            f"refused: no free active_slot (slots 1..{MAX_ACTIVE}; "
+            f"already {active_n} active, max {MAX_ACTIVE})"
+        )
+    return free[0]
+
+
+def _new_step_row(project_id: str, correlation_id: str, produced: int,
+                  artifact: Optional[str], note: Optional[str],
+                  workdir: Optional[str] = None) -> StepRow:
+    if produced not in (0, 1):
+        raise ProjectError(f"produced must be 0 or 1, got {produced!r}")
+    artifact_s = (artifact or "").strip() or None
+    note_s = (note or "").strip() or None
+    if produced == 1 and not artifact_s:
+        raise ProjectError("produced 1 needs an artifact commit hash")
+    if produced == 0 and artifact_s:
+        raise ProjectError("produced 0 does not carry an artifact")
+    if produced == 0 and not note_s:
+        note_s = NO_TRACE_NOTE
+    folder = (workdir or "").strip() or None
+    return StepRow(
+        step_id=f"step_{secrets.token_hex(8)}",
+        project_id=project_id,
+        correlation_id=correlation_id,
+        produced=produced,
+        artifact=artifact_s if produced == 1 else None,
+        note=note_s,
+        closed_at=_now_dt(),
+        workdir=folder,
+    )
+
+
+HEAD_UNREAD_NOTE = "before head unread"
+
+
+def step_close_from_heads(before_head: Optional[str], after_head: Optional[str],
+                          *, before_known: bool = True,
+                          ) -> tuple[int, Optional[str], Optional[str]]:
+    """(produced, artifact, note) from git HEAD before the step and after it.
+
+    A different non-empty after-HEAD is a commit: produced 1, artifact is that hash.
+    ``before_known=False`` means the before read failed: never treat a later HEAD as this
+    step's commit (produced 0, note ``before head unread``). An empty repo is
+    ``before_known=True`` with an empty before string.
+    Anything else left no lasting trace: produced 0, note is ``no lasting trace``.
+    """
+    if not before_known:
+        return 0, None, HEAD_UNREAD_NOTE
+    before = (before_head or "").strip()
+    after = (after_head or "").strip()
+    if after and after != before:
+        return 1, after, None
+    return 0, None, NO_TRACE_NOTE
+
+
+_HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
+# A project folder is one Orion can rewrite. Reading HEAD from files never loads
+# repo-local core.hooksPath, core.fsmonitor, include.path, or protocol helpers.
+# Git runs only when the folder has no .git metadata (not a repo). Command-line
+# -c still overrides those keys, and GIT_CONFIG_COUNT=0 drops injected config.
+_GIT_HARDEN = (
+    "-c", "core.fsmonitor=",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "protocol.ext.allow=never",
+    "-c", "core.sshCommand=",
+    "-c", "core.askPass=",
+    "-c", "credential.helper=",
+)
+_PACKED_REFS_MAX = 2_000_000
+
+
+def _git_hardened_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_COUNT"] = "0"
+    env.pop("GIT_CONFIG_PARAMETERS", None)
+    return env
+
+
+def _read_text_capped(path: Path, limit: int) -> Optional[str]:
+    try:
+        if path.stat().st_size > limit:
+            return None
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(limit)
+    except OSError:
+        return None
+
+
+def _git_dir_of(workdir: Path) -> Optional[Path]:
+    """The git directory for ``workdir``, or None when this folder is not a checkout.
+
+    ``.git`` may be a directory or a ``gitdir:`` file (a linked worktree).
+    """
+    pointer = workdir / ".git"
+    try:
+        is_dir = pointer.is_dir()
+        is_file = pointer.is_file()
+    except OSError:
+        return None
+    if is_dir:
+        return pointer
+    if not is_file:
+        return None
+    text = _read_text_capped(pointer, 4096)
+    if not text:
+        return None
+    line = text.strip()
+    if not line.lower().startswith("gitdir:"):
+        return None
+    raw = line.split(":", 1)[1].strip()
+    if not raw:
+        return None
+    target = Path(raw)
+    if not target.is_absolute():
+        target = pointer.parent / target
+    try:
+        target = target.resolve()
+    except OSError:
+        return None
+    try:
+        return target if target.is_dir() else None
+    except OSError:
+        return None
+
+
+def _ref_is_safe(ref: str) -> bool:
+    if not ref.startswith("refs/") or "//" in ref:
+        return False
+    return ".." not in Path(ref).parts
+
+
+class _HeadUnread(Exception):
+    """HEAD files exist but cannot be trusted. Do not treat that as an empty repo."""
+
+
+def _resolve_git_ref(git_dir: Path, ref: str, depth: int = 0) -> Optional[str]:
+    """The commit hash a ref names.
+
+    None means the ref is absent (an unborn branch). ``_HeadUnread`` means the
+    files are present but unreadable, too large, or not a hash — not an empty repo.
+    """
+    if depth > 4 or not _ref_is_safe(ref):
+        raise _HeadUnread()
+    loose = git_dir / ref
+    try:
+        loose_exists = loose.is_file()
+    except OSError as exc:
+        raise _HeadUnread() from exc
+    if loose_exists:
+        text = _read_text_capped(loose, 256)
+        if not text:
+            raise _HeadUnread()
+        body = text.strip()
+        if body.lower().startswith("ref:"):
+            return _resolve_git_ref(git_dir, body.split(":", 1)[1].strip(), depth + 1)
+        token = body.split()[0] if body else ""
+        if _HEAD_RE.fullmatch(token):
+            return token
+        raise _HeadUnread()
+    packed = git_dir / "packed-refs"
+    try:
+        if not packed.is_file():
+            return None
+        if packed.stat().st_size > _PACKED_REFS_MAX:
+            raise _HeadUnread()
+    except _HeadUnread:
+        raise
+    except OSError as exc:
+        raise _HeadUnread() from exc
+    text = _read_text_capped(packed, _PACKED_REFS_MAX)
+    if text is None:
+        raise _HeadUnread()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line.startswith("^"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == ref and _HEAD_RE.fullmatch(parts[0]):
+            return parts[0]
+    return None
+
+
+def _head_from_files(folder: str) -> tuple[str, Optional[str]]:
+    """HEAD from ``.git`` files. ``defer`` means there is no checkout to read."""
+    try:
+        workdir = Path(folder)
+        git_dir = _git_dir_of(workdir)
+    except OSError:
+        return "error", None
+    if git_dir is None:
+        return "defer", None
+    head_path = git_dir / "HEAD"
+    try:
+        if not head_path.is_file():
+            return "error", None
+    except OSError:
+        return "error", None
+    text = _read_text_capped(head_path, 256)
+    if text is None:
+        return "error", None
+    body = text.strip()
+    if _HEAD_RE.fullmatch(body.split()[0] if body else ""):
+        return "ok", body.split()[0]
+    if body.lower().startswith("ref:"):
+        ref = body.split(":", 1)[1].strip()
+        if not _ref_is_safe(ref):
+            return "error", None
+        try:
+            resolved = _resolve_git_ref(git_dir, ref)
+        except _HeadUnread:
+            return "error", None
+        if resolved:
+            return "ok", resolved
+        # Named branch, no loose ref and no packed-refs line: the repo has no commit yet.
+        return "empty", None
+    return "error", None
+
+
+def _head_from_git(folder: str, run: Callable[..., Any]) -> tuple[str, Optional[str]]:
+    try:
+        proc = run(
+            ["git", *_GIT_HARDEN, "-C", folder, "rev-parse", "--verify", "--quiet", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False,
+            env=_git_hardened_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "error", None
+    code = int(getattr(proc, "returncode", 1) or 0)
+    if code == 0:
+        head = str(getattr(proc, "stdout", "") or "").strip()
+        if _HEAD_RE.fullmatch(head):
+            return "ok", head
+        return "error", None
+    # Exit 1 with --quiet --verify: the repo exists and HEAD does not (no commit yet).
+    # Exit 128: fatal — the folder is missing, not a repo, or git cannot read it.
+    # Those are not the same: 128 must stay unread so a later hash is not credited.
+    if code == 1:
+        return "empty", None
+    return "error", None
+
+
+def git_head_status(workdir: str, *, run: Callable[..., Any] = subprocess.run,
+                    ) -> tuple[str, Optional[str]]:
+    """(status, head). status is ``ok`` (hash), ``empty`` (no commit yet), or ``error`` (unread).
+
+    A checkout is read from ``.git/HEAD`` and ``.git/refs`` (or ``packed-refs``) so repo-local
+    hooks and fsmonitor never run. Git is invoked only when the folder has no ``.git``, and
+    then with hooks, fsmonitor, and external protocol helpers turned off.
+    """
+    folder = (workdir or "").strip()
+    if not folder:
+        return "error", None
+    status, head = _head_from_files(folder)
+    if status != "defer":
+        return status, head
+    return _head_from_git(folder, run)
+
+
+def git_head(workdir: str, *, run: Callable[..., Any] = subprocess.run) -> Optional[str]:
+    """The commit at HEAD in ``workdir``, or None when empty or unread. Prefer ``git_head_status``."""
+    status, head = git_head_status(workdir, run=run)
+    return head if status == "ok" else None
+
+
+def resolve_before_head(captured: Optional[str], last_artifact: Optional[str],
+                        *, captured_ok: bool = True) -> tuple[Optional[str], bool]:
+    """(before_head, before_known).
+
+    A successful capture (hash or empty repo) is known. A failed capture falls back to the
+    last produced artifact when one exists (still known). A failed capture with no artifact
+    is unknown: the closer must not credit a later HEAD to this step.
+    """
+    if captured_ok:
+        cap = (captured or "").strip()
+        if cap:
+            return cap, True
+        # Empty-repo capture: still known. Prefer last artifact when one exists.
+        art = (last_artifact or "").strip()
+        return (art or None), True
+    art = (last_artifact or "").strip()
+    if art:
+        return art, True
+    return None, False
+
+
+# --- commit info from objects (#4707) ---------------------------------------------------------
+
+_COMMIT_OBJ_MAX = 2_000_000
+_COMMIT_SUBJECT_MAX = 500
+# A commit object is a loose zlib object; reading it never runs git, so repo-local hooks,
+# fsmonitor, and protocol helpers stay off, same rule as the HEAD readers above.
+# Three different reasons a credited step's note is not a commit subject, kept apart (Orion r1
+# on PR #4776, q6): the object was not read (packed after gc, missing, or git failed), the
+# commit was read but its message has no subject line, or the clock/window could not be checked.
+_UNTRUSTED_NOTE = "commit unread (packed, missing, or git failed): credited on head change alone"
+NO_SUBJECT_NOTE = "commit read, no subject line"
+WINDOW_UNCHECKED_SUFFIX = " (window unchecked: credited on head change alone)"
+# The subject is typed by whoever made the commit (a coding session, Juniper), not by Orion.
+# The note quotes it and says where it came from, so it never reads as Orion's own account.
+COMMIT_NOTE_PREFIX = "commit: "
+
+
+def commit_subject_note(subject: str) -> str:
+    """The note for a credited commit: its subject, quoted and labeled as the commit's words."""
+    return f"{COMMIT_NOTE_PREFIX}{json.dumps(subject, ensure_ascii=False)}"
+
+
+def _objects_dir(git_dir: Path) -> Path:
+    """Where this checkout keeps its objects.
+
+    A linked worktree's gitdir (``.git/worktrees/<name>``) has no objects of its own; its
+    ``commondir`` file names the shared git dir, relative to the gitdir. Read it capped.
+    """
+    common = _read_text_capped(git_dir / "commondir", 4096)
+    if common and common.strip():
+        target = Path(common.strip())
+        if not target.is_absolute():
+            target = git_dir / target
+        try:
+            target = target.resolve()
+            if target.is_dir():
+                return target / "objects"
+        except OSError:
+            pass
+    return git_dir / "objects"
+
+
+def _loose_obj_path(git_dir: Path, sha: str) -> Path:
+    return _objects_dir(git_dir) / sha[:2] / sha[2:]
+
+
+def read_commit_info(folder: str, sha: str, *,
+                     run: Callable[..., Any] = subprocess.run) -> Optional[dict[str, Any]]:
+    """``{"subject": str, "committer_at": datetime | None}`` for one commit, or None when unread.
+
+    Loose object first (zlib, no git process). Only when the folder has no ``.git`` metadata
+    does this call git — hardened, like ``git_head_status``. Never raises: an unread commit
+    is None, and the caller decides what to do with that.
+    """
+    sha = (sha or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+        return None
+    try:
+        workdir = Path(folder)
+        git_dir = _git_dir_of(workdir)
+        exists = workdir.is_dir()
+    except OSError:
+        return None
+    if git_dir is not None:
+        raw = None
+        try:
+            path = _loose_obj_path(git_dir, sha)
+            if path.is_file() and path.stat().st_size <= _COMMIT_OBJ_MAX:
+                with path.open("rb") as fh:
+                    data = fh.read(_COMMIT_OBJ_MAX + 1)
+                # max_length bounds the inflate; a small compressed object that blows past the
+                # ceiling is not parsed in pieces — it is unread (same rule as _PACKED_REFS_MAX).
+                deco = zlib.decompressobj()
+                raw = deco.decompress(data, _COMMIT_OBJ_MAX)
+                if not deco.eof:
+                    raw = None
+        except (OSError, zlib.error, MemoryError):
+            raw = None
+        if raw is not None:
+            return _parse_commit_object(raw)
+        # No loose object: it may live in a pack. Reading packs by hand is out of scope;
+        # the folder has .git, so hardened git stays off (a pack read needs git cat-file,
+        # and a rewritten folder could point that anywhere). Unread is the honest answer.
+        return None
+    if not exists:
+        return None
+    # Not a checkout readable from files: hardened git, same posture as _head_from_git.
+    try:
+        proc = run(
+            ["git", *_GIT_HARDEN, "-C", str(folder), "show", "-s", "--format=%s%n%x00%ct", sha],
+            capture_output=True, text=True, timeout=5, check=False, env=_git_hardened_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if int(getattr(proc, "returncode", 1) or 0) != 0:
+        return None
+    out = str(getattr(proc, "stdout", "") or "").strip()
+    subject, _, epoch = out.partition("\x00")
+    info: dict[str, Any] = {"subject": _clean_subject(subject), "committer_at": _epoch_to_dt(epoch)}
+    return info
+
+
+def _parse_commit_object(raw: bytes) -> Optional[dict[str, Any]]:
+    """The subject and committer time from a decompressed loose commit object."""
+    text = raw.decode("utf-8", errors="replace")
+    nul = text.find("\x00")
+    if nul < 0:
+        return None
+    header_fields = text[:nul].split()
+    if len(header_fields) != 2 or header_fields[0] != "commit" or not header_fields[1].isdigit():
+        return None
+    body = text[nul + 1:]
+    header, _, message = body.partition("\n\n")
+    committer_at = None
+    for line in header.splitlines():
+        if line.startswith("committer "):
+            parts = line.split()
+            if len(parts) >= 4:
+                committer_at = _epoch_to_dt(parts[-2])
+            break
+    subject = ""
+    for line in message.splitlines():
+        if line.strip():
+            subject = line
+            break
+    return {"subject": _clean_subject(subject), "committer_at": committer_at}
+
+
+def _clean_subject(subject: Any) -> str:
+    return " ".join(str(subject or "").split())[:_COMMIT_SUBJECT_MAX]
+
+
+def _epoch_to_dt(value: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromtimestamp(int(str(value).strip()), timezone.utc)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+# --- run-window credit (#4714) -----------------------------------------------------------------
+
+OUT_OF_WINDOW_NOTE = "commit outside this step's window"
+# A commit clocked at most this far before the run was created is still this step's: the
+# carry facts can lag object writes by seconds, and a few minutes of skew between the
+# committer clock and the run store is normal. Farther back is another turn's work.
+WINDOW_SLACK_SEC = 900.0
+# The end is the run's terminal event, written by durable-runs (Postgres clock_timestamp())
+# only after the turn finished — after its last commit. Its only error is clock skew between
+# the committer's host and Postgres, so the end gets a small slack, not the start's 15 min:
+# a commit minutes after the run completed is a later turn's work (Orion r1 on PR #4776, q2).
+WINDOW_END_SLACK_SEC = 120.0
+
+
+def credit_commit_in_window(committer_at: Optional[datetime], *, window_start: Optional[datetime],
+                            window_end: Optional[datetime], slack_sec: float = WINDOW_SLACK_SEC,
+                            end_slack_sec: float = WINDOW_END_SLACK_SEC,
+                            ) -> str:
+    """``"credit"`` | ``"outside"`` | ``"unknown"`` for one commit against the step's run window.
+
+    A missing clock or a missing window boundary is ``unknown`` — never assume inside.
+    """
+    if committer_at is None or window_start is None or window_end is None:
+        return "unknown"
+    if (window_start - timedelta(seconds=slack_sec) <= committer_at
+            <= window_end + timedelta(seconds=end_slack_sec)):
+        return "credit"
+    return "outside"
+
+
+def step_close_from_commit(before_head: Optional[str], after_head: Optional[str],
+                           commit_info: Optional[dict[str, Any]], *,
+                           before_known: bool = True,
+                           window_start: Optional[datetime] = None,
+                           window_end: Optional[datetime] = None,
+                           ) -> tuple[int, Optional[str], Optional[str]]:
+    """(produced, artifact, note) with the commit read and the run window checked.
+
+    Same produced/artifact verdict as ``step_close_from_heads``, plus:
+    - a credited commit's note is its subject, quoted and labeled ``commit: "..."`` so another
+      author's words never read as Orion's own account (the label stops being only a hash);
+    - a commit clocked outside the step's run window is not this step's work — produced 0,
+      note ``commit outside this step's window`` (#4714; the Done-when test pins exactly this);
+    - an unread commit or window still credits the head change but says so in the note.
+    """
+    produced, artifact, base_note = step_close_from_heads(
+        before_head, after_head, before_known=before_known)
+    if produced != 1:
+        return produced, artifact, base_note
+    verdict = credit_commit_in_window(
+        (commit_info or {}).get("committer_at"), window_start=window_start, window_end=window_end)
+    if verdict == "outside":
+        return 0, None, OUT_OF_WINDOW_NOTE
+    if commit_info is None:
+        return produced, artifact, _UNTRUSTED_NOTE
+    subject = _clean_subject(commit_info.get("subject"))
+    note = commit_subject_note(subject) if subject else NO_SUBJECT_NOTE
+    if verdict == "unknown":
+        note += WINDOW_UNCHECKED_SUFFIX
+    return produced, artifact, note
+
+
+def close_project_step(store: ProjectStore, project_id: str, correlation_id: str,
+                       before_head: Optional[str], after_head: Optional[str],
+                       *, before_known: bool = True, workdir: Optional[str] = None,
+                       commit_info: Optional[dict[str, Any]] = None,
+                       window_start: Optional[datetime] = None,
+                       window_end: Optional[datetime] = None) -> StepRow:
+    """Write one ``orion_project_step`` from HEAD before the turn and HEAD after.
+
+    Hub's deliver path calls this when an ``intention.carry`` whose source is ``project_step``
+    finishes (``notes_only``: no chat ping). The row is the close. ``workdir`` is the folder
+    whose HEAD was judged, so the experience row can say which folder the step ran in.
+
+    When ``commit_info`` and the run window are given, the commit is read and credited only
+    inside that window (#4707 subject-as-note, #4714 window credit). Without them the close
+    keeps its old head-compare verdict — the caller says why they were unavailable.
+    """
+    if commit_info is not None or (window_start is not None and window_end is not None):
+        produced, artifact, note = step_close_from_commit(
+            before_head, after_head, commit_info, before_known=before_known,
+            window_start=window_start, window_end=window_end)
+    else:
+        produced, artifact, note = step_close_from_heads(
+            before_head, after_head, before_known=before_known)
+    return store.record_step(project_id, correlation_id, produced, artifact, note, workdir=workdir)
+
+
+# --- Postgres store (live) -------------------------------------------------------------------
+
+_INSERT_SQL = (
+    "INSERT INTO orion_project "
+    "(project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr, active_slot) "
+    "VALUES (%s, %s, %s, %s, %s, %s::timestamptz, NULL, NULL, %s)"
+)
+_COUNT_SQL = "SELECT count(*) FROM orion_project WHERE status = 'active'"
+_USED_SLOTS_SQL = (
+    "SELECT active_slot FROM orion_project "
+    "WHERE status = 'active' AND active_slot IS NOT NULL"
+)
+_LOCK_SQL = "SELECT pg_advisory_xact_lock(%s)"
+_LIST_SQL = (
+    "SELECT project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr, active_slot "
+    "FROM orion_project ORDER BY opened_at DESC"
+)
+_CLOSE_SQL = (
+    "UPDATE orion_project SET status = 'closed', closed_at = %s::timestamptz, active_slot = NULL "
+    "WHERE project_id = %s AND status <> 'closed'"
+)
+_LAST_STEP_SQL = "UPDATE orion_project SET last_step_corr = %s WHERE project_id = %s"
+_INSERT_STEP_SQL = (
+    "INSERT INTO orion_project_step "
+    "(step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s::timestamptz, %s)"
+)
+_STEP_BY_CORR_SQL = (
+    "SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir "
+    "FROM orion_project_step WHERE correlation_id = %s ORDER BY closed_at DESC LIMIT 1"
+)
+_LAST_ARTIFACT_SQL = (
+    "SELECT artifact FROM orion_project_step "
+    "WHERE project_id = %s AND produced = 1 AND artifact IS NOT NULL "
+    "ORDER BY closed_at DESC LIMIT 1"
+)
+_PROJECT_EXISTS_SQL = "SELECT 1 FROM orion_project WHERE project_id = %s"
+
+
+def _step_from_tuple(r: Any) -> StepRow:
+    workdir = None
+    if len(r) > 7 and r[7] is not None:
+        workdir = str(r[7])
+    return StepRow(
+        step_id=str(r[0]), project_id=str(r[1]), correlation_id=str(r[2]), produced=int(r[3]),
+        artifact=str(r[4]) if r[4] is not None else None,
+        note=str(r[5]) if r[5] is not None else None,
+        closed_at=_closed_at_from_db(r[6]),
+        workdir=workdir,
+    )
+
+
+def is_unique_violation(exc: BaseException) -> bool:
+    """Postgres 23505 (unique_violation), including asyncpg and psycopg2."""
+    code = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    if str(code or "") == "23505":
+        return True
+    name = type(exc).__name__.lower()
+    if "uniqueviolation" in name:
+        return True
+    return "duplicate key" in str(exc).lower()
+
+
+class PsqlStore:
+    """Sync writer for dig's own DSN (ORION_MESH_EDGE_PG_DSN).
+
+    Hub's step close does not use this class. Hub writes through the asyncpg pool
+    it already holds for the intention adapter (``AsyncpgProjectStore``).
+    """
+
+    def __init__(self, dsn: Optional[str] = None, runner: Optional[Callable[..., Any]] = None) -> None:
+        from orion.evals.model_replay.sandbox import READ_ONLY_DSN_ENV
+
+        self.dsn = (dsn if dsn is not None else os.environ.get(READ_ONLY_DSN_ENV, "")).strip()
+        self._runner = runner
+
+    def _connect(self):
+        if self._runner is not None:
+            return self._runner()
+        if not self.dsn:
+            raise ProjectError(
+                "no Postgres DSN (set ORION_MESH_EDGE_PG_DSN); cannot write orion_project"
+            )
+        try:
+            import psycopg2  # type: ignore
+        except ImportError as exc:
+            raise ProjectError("psycopg2 is not available in this environment") from exc
+        return psycopg2.connect(self.dsn)
+
+    def _run(self, fn: Callable[[Any], Any]) -> Any:
+        """Open a connection, run ``fn(conn)``, commit on success, always close.
+
+        psycopg2's ``with conn`` only ends the transaction; it does not close the socket.
+        """
+        conn = self._connect()
+        try:
+            out = fn(conn)
+            conn.commit()
+            return out
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def count_active(self) -> int:
+        def _do(conn: Any) -> int:
+            with conn.cursor() as cur:
+                cur.execute(_COUNT_SQL)
+                row = cur.fetchone()
+                return int(row[0] if row else 0)
+        return self._run(_do)
+
+    def insert(self, row: ProjectRow) -> None:
+        def _do(conn: Any) -> None:
+            with conn.cursor() as cur:
+                slot = None
+                if row.status == "active":
+                    cur.execute(_LOCK_SQL, (ACTIVE_SLOT_LOCK,))
+                    cur.fetchone()
+                    cur.execute(_COUNT_SQL)
+                    counted = cur.fetchone()
+                    active_n = int(counted[0]) if counted else 0
+                    cur.execute(_USED_SLOTS_SQL)
+                    used = {int(r[0]) for r in cur.fetchall()}
+                    slot = _assign_slot(active_n, used)
+                cur.execute(
+                    _INSERT_SQL,
+                    (row.project_id, row.title, row.why, row.status, row.workdir, row.opened_at, slot),
+                )
+        self._run(_do)
+
+    def list_rows(self) -> list[ProjectRow]:
+        def _do(conn: Any) -> list[ProjectRow]:
+            with conn.cursor() as cur:
+                cur.execute(_LIST_SQL)
+                out: list[ProjectRow] = []
+                for r in cur.fetchall():
+                    out.append(ProjectRow(
+                        project_id=str(r[0]), title=str(r[1]), why=str(r[2]), status=str(r[3]),
+                        workdir=str(r[4]),
+                        opened_at=r[5].isoformat() if hasattr(r[5], "isoformat") else str(r[5]),
+                        closed_at=(r[6].isoformat() if r[6] is not None and hasattr(r[6], "isoformat")
+                                   else (str(r[6]) if r[6] is not None else None)),
+                        last_step_corr=str(r[7]) if r[7] is not None else None,
+                        active_slot=int(r[8]) if len(r) > 8 and r[8] is not None else None,
+                    ))
+                return out
+        return self._run(_do)
+
+    def close(self, project_id: str, closed_at: str) -> bool:
+        def _do(conn: Any) -> bool:
+            with conn.cursor() as cur:
+                cur.execute(_CLOSE_SQL, (closed_at, project_id))
+                n = cur.rowcount
+                if n == 0:
+                    cur.execute(_PROJECT_EXISTS_SQL, (project_id,))
+                    return cur.fetchone() is not None
+            return True
+        return self._run(_do)
+
+    def set_last_step_corr(self, project_id: str, correlation_id: str) -> None:
+        def _do(conn: Any) -> None:
+            with conn.cursor() as cur:
+                cur.execute(_LAST_STEP_SQL, (correlation_id, project_id))
+                if cur.rowcount == 0:
+                    raise ProjectError(f"no project {project_id}")
+        self._run(_do)
+
+    def record_step(self, project_id: str, correlation_id: str, produced: int,
+                    artifact: Optional[str] = None, note: Optional[str] = None,
+                    workdir: Optional[str] = None) -> StepRow:
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+
+        def _do(conn: Any) -> StepRow:
+            with conn.cursor() as cur:
+                cur.execute(_PROJECT_EXISTS_SQL, (project_id,))
+                if cur.fetchone() is None:
+                    raise ProjectError(f"no project {project_id}")
+                cur.execute(
+                    _INSERT_STEP_SQL,
+                    (step.step_id, step.project_id, step.correlation_id, step.produced,
+                     step.artifact, step.note, step.closed_at, step.workdir),
+                )
+                cur.execute(_LAST_STEP_SQL, (correlation_id, project_id))
+            return step
+        try:
+            return self._run(_do)
+        except Exception as exc:
+            if not is_unique_violation(exc):
+                raise
+            # A unique index on correlation_id (migration v4) means this carry already closed.
+            existing = self.step_by_correlation(correlation_id)
+            if existing is None:
+                raise
+            return existing
+
+    def step_by_correlation(self, correlation_id: str) -> Optional[StepRow]:
+        def _do(conn: Any) -> Optional[StepRow]:
+            with conn.cursor() as cur:
+                cur.execute(_STEP_BY_CORR_SQL, (correlation_id,))
+                row = cur.fetchone()
+                return _step_from_tuple(row) if row else None
+        return self._run(_do)
+
+    def last_artifact(self, project_id: str) -> Optional[str]:
+        def _do(conn: Any) -> Optional[str]:
+            with conn.cursor() as cur:
+                cur.execute(_LAST_ARTIFACT_SQL, (project_id,))
+                row = cur.fetchone()
+                return str(row[0]) if row and row[0] is not None else None
+        return self._run(_do)
+
+
+def _step_from_row(row: Any) -> StepRow:
+    if isinstance(row, Mapping):
+        workdir = row.get("workdir")
+        artifact = row.get("artifact")
+        note = row.get("note")
+        return StepRow(
+            step_id=str(row.get("step_id")),
+            project_id=str(row.get("project_id")),
+            correlation_id=str(row.get("correlation_id")),
+            produced=int(row.get("produced") or 0),
+            artifact=str(artifact) if artifact is not None else None,
+            note=str(note) if note is not None else None,
+            closed_at=_closed_at_from_db(row.get("closed_at")),
+            workdir=str(workdir) if workdir is not None else None,
+        )
+    return _step_from_tuple(row)
+
+
+_INSERT_STEP_ASYNC = (
+    "INSERT INTO orion_project_step "
+    "(step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8)"
+)
+_STEP_BY_CORR_ASYNC = (
+    "SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir "
+    "FROM orion_project_step WHERE correlation_id = $1 ORDER BY closed_at DESC LIMIT 1"
+)
+_LAST_ARTIFACT_ASYNC = (
+    "SELECT artifact FROM orion_project_step "
+    "WHERE project_id = $1 AND produced = 1 AND artifact IS NOT NULL "
+    "ORDER BY closed_at DESC LIMIT 1"
+)
+_PROJECT_EXISTS_ASYNC = "SELECT 1 FROM orion_project WHERE project_id = $1"
+_LAST_STEP_ASYNC = "UPDATE orion_project SET last_step_corr = $1 WHERE project_id = $2"
+
+
+class AsyncpgProjectStore:
+    """Step reads and the step close on Hub's existing asyncpg pool.
+
+    That pool is ``app.state.memory_pg_pool`` (``RECALL_PG_DSN``), the same pool
+    the project-step adapter uses to fetch ``orion_project``. Hub does not open a
+    second DSN for the close. The example DSN user is ``postgres``
+    (``services/orion-hub/.env_example``), who already owns these tables.
+    ``orion_readonly`` is select-only and does not authorize this write.
+    """
+
+    def __init__(self, pool: Any) -> None:
+        self._pool = pool
+
+    async def step_by_correlation(self, correlation_id: str) -> Optional[StepRow]:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(_STEP_BY_CORR_ASYNC, correlation_id)
+            return _step_from_row(row) if row else None
+
+    async def last_artifact(self, project_id: str) -> Optional[str]:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(_LAST_ARTIFACT_ASYNC, project_id)
+            if not row:
+                return None
+            value = row.get("artifact") if isinstance(row, Mapping) else row[0]
+            return str(value) if value is not None else None
+
+    async def record_step(self, project_id: str, correlation_id: str, produced: int,
+                          artifact: Optional[str] = None, note: Optional[str] = None,
+                          workdir: Optional[str] = None) -> StepRow:
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+        try:
+            async with self._pool.acquire() as conn:
+                async with conn.transaction():
+                    found = await conn.fetchval(_PROJECT_EXISTS_ASYNC, project_id)
+                    if not found:
+                        raise ProjectError(f"no project {project_id}")
+                    await conn.execute(
+                        _INSERT_STEP_ASYNC,
+                        step.step_id, step.project_id, step.correlation_id, step.produced,
+                        step.artifact, step.note,
+                        _require_aware(step.closed_at), step.workdir,
+                    )
+                    await conn.execute(_LAST_STEP_ASYNC, correlation_id, project_id)
+            return step
+        except ProjectError:
+            raise
+        except Exception as exc:
+            if not is_unique_violation(exc):
+                raise
+            existing = await self.step_by_correlation(correlation_id)
+            if existing is None:
+                raise
+            return existing
+
+
+def default_store() -> ProjectStore:
+    return PsqlStore()

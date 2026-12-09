@@ -15,7 +15,7 @@ the cognitive walls; this doc turns that read into an epic series.
 
 **Related designs (do not reinvent):**
 
-- [`2026-09-10-self-report-tool-discipline-design.md`](./2026-09-10-self-report-tool-discipline-design.md) — Patch B still unshipped
+- [`2026-09-10-self-report-tool-discipline-design.md`](./2026-09-10-self-report-tool-discipline-design.md) — Patch A shipped; Patch B's build contract is [`2026-12-06-epic-1-self-report-tool-allowlist-design.md`](./2026-12-06-epic-1-self-report-tool-allowlist-design.md)
 - [`2026-12-02-authored-self-claims-design.md`](./2026-12-02-authored-self-claims-design.md) — authored self-claims as facts
 - [`2026-06-26-orion-relational-stance-design.md`](./2026-06-26-orion-relational-stance-design.md) — stance pipeline
 - Memory supersession lineage (#3617, #3709, #4101) — corrections must disagree with and retire what they correct
@@ -45,7 +45,9 @@ This is not one bug. It is five walls that share a night:
 Build as **epics**, not one cathedral. Epic **0a** makes classification
 publish fire on the hub `stance_react` path; **0b** makes tool use
 queryable. Epic 1 ships Patch B **plus** a deterministic tool allowlist
-(depends on 0b). Epic 2 fixes rename supersession (Arturo class) and can
+(depends on 0b). Build contract:
+[`2026-12-06-epic-1-self-report-tool-allowlist-design.md`](./2026-12-06-epic-1-self-report-tool-allowlist-design.md).
+Household digs stay Epic 1b. Epic 2 fixes rename supersession (Arturo class) and can
 run in parallel with 0a. Epic 3 splits warrant from emergence. Epic 4
 attacks continuity self-echo (needs an authorship rule). Epic 5 is
 optional model/lane pressure — last, not first.
@@ -184,6 +186,9 @@ Also:
 
 ### Epic 1 — Self-report + lived-fact tool discipline
 
+Build contract for the self-report half (household digs stay Epic 1b):
+[`2026-12-06-epic-1-self-report-tool-allowlist-design.md`](./2026-12-06-epic-1-self-report-tool-allowlist-design.md).
+
 - Today’s “gate” is **prose**, not tool removal:
   `is_relational_motor_stance()` only chooses which instruction string enters
   the prefix (`operator_brief.py:132-136`); the FCC toolset stays attached.
@@ -275,8 +280,21 @@ live fill-rate; raw vs effective (or mutation flag); Postgres round-trip.
 `source_fetches` / `reading_receipts` (or named sibling). Baseline today:
 0 dig receipts in those keys (WebFetch/firecrawl only). Emission gated by
 `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` (default off) until prediction’s
-`outside_web_fetch.v1` settle is live. Volume unit: **one Bash tool_use
-containing ≥1 dig** → one `kind=dig` row (not per-invocation). `kind=self_model`
+`outside_web_fetch.v1` settle is live. Volume unit: **one row per
+static command site** (issue #4506), read from the command text, not counted
+at run time: a Bash tool_use running two digs, or a dig and a self-model
+`psql`, yields two rows sharing `tool_use_id` and keyed by
+`invocation_index`. Known asymmetries: a loop body counts once however many
+times it runs; one `psql` with several `-c` counts once; a dig inside
+`bash -c` counts, a `psql` inside `bash -c` does not. A row says the site
+ran inside a Bash call that returned output without `is_error`; it does not
+say that command succeeded (a failed `psql` piped through `head` exits 0).
+Internal rows carry `content_chars=0`. Acceptance wording counts **command
+sites**, not reads. Shipped first as one row per Bash tool_use, so a
+per-turn count jumps at the #4506 deploy (static replay of 30 days of Hub
+chat turns: 291 Bash calls hold 399 sites, about 1.37x): compare only rows
+that carry `invocation_index` (new-style), or only rows after that deploy.
+`kind=self_model`
 means the Patch A door (`psql` argv carrying `$ORION_CURIOSITY_PG_DSN`) or an
 allowlisted self-facing introspect tool — **not** “Orion read his memory” and
 **not** world-facing `reading_results`. Command text in `url` (≤500 chars,
@@ -400,9 +418,10 @@ correlation_id. Blocks measurement of Epics 1–5.
 
 ### Epic 1 — Self-report Patch B
 
-Finish `2026-09-10-self-report-tool-discipline-design.md` Patch B. Orthogonal
-signal + third harness discipline. Warm tone, self-model check allowed.
-Control: pure greeting still no tools.
+Build contract: `2026-12-06-epic-1-self-report-tool-allowlist-design.md`.
+Orthogonal `needs_self_model_check` on the stance slice, a third discipline
+string, and a deterministic allowlist. Household digs stay Epic 1b.
+Control: pure greeting still uses today's relational toolset.
 
 ### Epic 1b — Lived-fact dig on relational turns
 

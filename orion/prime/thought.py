@@ -30,7 +30,7 @@ open with its resolver. A curiosity run opens each ref with ``python -P -m orion
 
 Orion's now (integration design Part A, patch 3; docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md):
 the frame's WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT section lists what other organs recorded (orion-durable-runs
-GET /temporal-self/now, at most 12 items). Prime cites the ones it used with a third ref kind, ``experience``, in the
+GET /temporal-self/now, at most NOW_MAX_ITEMS items). Prime cites the ones it used with a third ref kind, ``experience``, in the
 answer's top-level ``refs`` (``[{"kind": "experience", "id": "<event_id>"}]``). ``parse_refs`` here splits those
 from the openable kinds of orion/refs.py; ``apply_answer`` keeps only cites of items this frame showed, at most 3
 (``Applied.experience_cites``); the runtime stores them with POST /temporal-self/now/use. An experience ref inside a

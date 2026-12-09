@@ -7,12 +7,7 @@ from uuid import UUID, uuid4
 
 from psycopg2.extras import Json, RealDictCursor
 
-from app.storage.ddl import (
-    CRAWL_RUNS_DDL,
-    INTEREST_RULES_DDL,
-    LISTINGS_CURRENT_DDL,
-    LISTINGS_OBSERVED_DDL,
-)
+from app.storage.ddl import missing_ddl
 from app.storage.pg import pg_conn
 
 
@@ -47,13 +42,22 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _regclass_exists(cur, qualified_name: str) -> bool:
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (qualified_name,))
+    (found,) = cur.fetchone()
+    return bool(found)
+
+
 def ensure_tables() -> None:
     with pg_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(LISTINGS_OBSERVED_DDL)
-            cur.execute(LISTINGS_CURRENT_DDL)
-            cur.execute(CRAWL_RUNS_DDL)
-            cur.execute(INTEREST_RULES_DDL)
+            # Skip DDL that is already satisfied (issue #4795): the limited role
+            # orion_exo_exploration cannot run even a no-op CREATE ... IF NOT EXISTS.
+            needed = missing_ddl(lambda name: _regclass_exists(cur, name))
+            for statement in needed:
+                cur.execute(statement)
+            if needed:
+                logger.info("exo_exploration_boot_ddl_applied statements=%d", len(needed))
             cur.execute("SELECT COUNT(*) FROM exo_exploration_interest_rules")
             (existing_count,) = cur.fetchone()
             if existing_count == 0:

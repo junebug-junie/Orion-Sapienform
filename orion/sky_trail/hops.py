@@ -529,6 +529,10 @@ GENERIC_OK: dict[str, str] = {
     "retro_play": _GENERIC,
     "retro_look": _GENERIC,
     "street_event": _GENERIC,
+    "room_arrival": _GENERIC,
+    "embodied_action": "source row is embodied_action by action_id (requested/applied/timeline/witness); same-correlation and arc hops cover it",
+    "embodied_body_event": "source row is embodied_body_event by event_id (kind, from/to, detail); same-correlation and arc hops cover it",
+    "hub_browse": "Hub browse ping (temporal_self_event); same-correlation and arc hops cover it",
     "body_binding": _SNAPSHOT,
     "faculty_status_changed": _SNAPSHOT,
     "office_session": _GENERIC,
@@ -542,6 +546,11 @@ GENERIC_OK: dict[str, str] = {
     "day_letter": _GENERIC,
     "personality_choice": _GENERIC,
     "goal_episode": _GENERIC,
+    "project_step": _GENERIC,
+    "rhythm_measure": _GENERIC,
+    "finding_bet": _GENERIC,
+    "body_change_review": "review brief (temporal_self_event); the rb: id reopens it with dig review-brief",
+    "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

@@ -82,9 +82,13 @@ organs:
     # Stance arc cites (patch 7d): curiosity runs (investigation, self-inquiry, self-fit) and a run's own outreach step. When their stance cites a day arc, the experiences behind it
     # count as curiosity's use (shown rows reader_organ=curiosity, run ref thought_decision:<corr>).
     stance_workflows: [curiosity, curiosity_outreach]
-    temporal_sources: [curiosity_run]
+    # finding_bet (swing A, PR #4603): one settled bet a curiosity run stated on a measurement it did not write,
+    # graded by orion-prediction at its deadline (prediction_turn_self_bet, faculty curiosity.finding). Magnitude
+    # surprise_nats = outcome_surprisal(stated_p, hit): a stated chance's own -ln q, which does not drift with age.
+    temporal_sources: [curiosity_run, finding_bet]
     salience_magnitude:
       curiosity_run: curiosity_moved_formed
+      finding_bet: surprise_nats
     families: [durable.curiosity_investigate, curiosity.replica, curiosity.compaction, curiosity.supervisor,
                durable.self_inquiry, hub.curiosity_finding]
     workflows: [curiosity.investigate, curiosity.compaction]
@@ -102,12 +106,13 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   camera:
-    temporal_sources: [vision_percept, presence_transition, street_event, office_session]
+    temporal_sources: [vision_percept, presence_transition, street_event, room_arrival, office_session]
     # vision_percept has no magnitude: entity count stepped from 1 to 4-5 per percept on 2026-11-09 (a
     # producer change), so against its 30-day history every ordinary scene read >= 0.9 (88% live, 11-15).
     salience_magnitude:
       office_session: visit_seconds
     families: [vision.council, perception, perception.office, orion.look, orion.look_check, vision.ask, autonomic]
+    channels: ["orion:vision:room:events", "orion:vision:room:look:request"]
     reads_now: null
     # Integration patch 7b looked and kept this exempt: no camera model step should cite other organs' experiences.
     exempt_read: "no model step of its own that could cite: a look (orion.look, orion.look_check) is a dig command inside a chat or curiosity turn that copies a frame or files a check, so its read of the now is that turn's organ's; vision.council and perception describe frames, and mixing other organs' experiences into perception would corrupt it; camera asks (vision.ask) are opened by rules in sql-writer. A cite here would be another organ's cite under the camera's name (#3429)"
@@ -166,10 +171,17 @@ organs:
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
-    temporal_sources: [memory_episode, consolidation_window_close]
+    temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
     families: [memory.consolidation, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
-    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note]
+    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
+    # pr.review_brief (code-review body-change Patch 1, 2026-12-05): memory owns the workflow. Durable-runs
+    # writes the dig ledger and the SQL mirror (body_change_review_event). Patch 3 (2026-12-09): the chronicle reads
+    # written mirror rows as temporal source body_change_review. Brief-specific read-back (decisions 17/29/31): a
+    # reminiscence hop or a field-note [reflection] cites the brief as rb:<pr>:<hex>, checked against the
+    # review-brief ledger (orion/body_atlas/reminiscence.py, field_notes.py). Not an exempt_workflows
+    # entry: the seam forbids a workflow that is both owned and exempt. Memory already emits other kinds, so
+    # exempt_emit is not available either (an organ cannot both emit and be exempt).
     # Integration patch 7b (#3429): reminiscence.episode's where_i_am_now hop (the one hop about the present) is
     # shown GET /temporal-self/now?organ=memory and posts the reply's [experience:<id>] tags to
     # /temporal-self/now/use. Episode distill, journal compose and field notes do not read: their evidence is a
@@ -179,9 +191,11 @@ organs:
     # Stance arc cites (patch 7d): Juniper's chat, consult turns, session roundups and outreach (hub.outreach is a chat family). When their stance cites a day arc, the experiences behind it
     # count as chat's use (shown rows reader_organ=chat, run ref thought_decision:<corr>).
     stance_workflows: [chat, consult_orion_turn, session_roundup, endogenous_outreach]
-    temporal_sources: [chat_turn]
+    temporal_sources: [chat_turn, hub_browse]
     families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, turn]
     workflows: [consult.orion_turn, session_roundup.orion_turn]
+    # Chat-driven PR review claim (PR #4729): cortex-orch publishes; Hub session round-up claims a PR thread.
+    channels: ["orion:session_threads:review_claim:request"]
     reads_now: null
     exempt_read: "the chat turn does not read the now: its stance reads the day frame's arcs, and those arc cites are stored as experience_use under each turn's own organ through POST /temporal-self/arcs/use (patch 7d). OPEN GAP: the Prime block shows the chat turn the now's top lines and nothing stores whether the reply used them (orion/hub/turn_orchestrator.py _log_prime_citations logs only; #4121)."
   play:
@@ -208,6 +222,16 @@ organs:
     # (at most two per sitting), not scores.
     families: [hub.retro_coplay, hub.retro_leisure, aitown.session, hub.retro_watch, orion.watch_choice,
                hub.retro_commentary, hub.retro_sitting]
+    # Living-world town sim bus (PR #4560 / design 2026-10-14): embodiment bridge + sql-writer wall.
+    # Not temporal-self kinds yet — town content stays behind the aitown memory wall; prediction scores
+    # may later feed calibration. Naming the channels here satisfies the integration gate until a
+    # TemporalSourceKind exists.
+    channels:
+      - "orion:town:sim:event:request"
+      - "orion:town:sim:event:result"
+      - "orion:town:sim:scene:resolved"
+      - "orion:town:sim:prediction:scored"
+      - "orion:town:sim:stored"
     # The line turn reads GET /temporal-self/now?organ=play, puts up to 3 items in its game block and records its
     # cites with POST /temporal-self/now/use (closes the play part of #3457).
     reads_now: services/orion-hub/scripts/retro_commentary.py
@@ -271,16 +295,53 @@ organs:
     temporal_sources: [goal_episode]
     reads_now: services/orion-attention-runtime/app/goal_now.py
   projects:
-    # Swing B thin slice (2026-12-06): dig project open|list|close, orion_project table, wall gate.
-    # Intention adapter stub registers the seam; project_step TemporalSourceKind + experience emit wait
-    # until steps run as governor turns (safe-sandbox Swing B). Exemptions end with issue #4462 slice 2.
+    # Swing B slice 2 (2026-12-06): one closed orion_project_step is one experience. Verdict produced when
+    # the step left a commit (produced column 1), not_produced when HEAD did not move. No magnitude: salience
+    # NULL. Before a step, Hub reads GET /temporal-self/now?organ=projects and closes that read with
+    # POST /temporal-self/now/use (orion/dig/project_now.py). The now hides this organ's own events, and
+    # only project_step emits project:<id>, so that cite list is often empty. When it is, Hub appends the
+    # last 1–3 orion_project_step rows for this project as "Already lived (project ledger):" (title, why,
+    # produced, artifact, note). The now read does not choose the step and it does not set produced.
+    # Produced still comes from git HEAD.
     intention_sources: [project_step]
-    exempt_emit: "thin Swing B slice: dig project + orion_project + wall gate only; TemporalSourceKind project_step and experience emit land when project steps run as governor turns (issue #4462 slice 2; design 2026-12-06)"
+    temporal_sources: [project_step]
+    reads_now: orion/dig/project_now.py
+  wants:
+    # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). Orion writes a want
+    # in their own words with `dig want` (spoke / changed / dropped), from inside the turn that said it. Each act
+    # is one orion_want experience (orion_want_event, insert-only via orion:dig:want). No magnitude: salience
+    # NULL. Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see its wants.
+    temporal_sources: [orion_want]
+    channels: ["orion:dig:want"]
     reads_now: null
-    exempt_read: "thin Swing B slice: no project step turn yet that could read the now; ends with issue #4462 slice 2 (governor project turns)"
+    exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown): wants is its own organ, and the now seats every emitting organ once before any second seat (24 seats, #4752), so an act inside a read's window is seated. It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
+  rhythm:
+    # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
+    # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience
+    # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
+    temporal_sources: [rhythm_measure]
+    reads_now: null
+    exempt_read: "the daily pass counts clock rows; it does not choose from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
+  physical_body:
+    # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
+    # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).
+    # Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3): orion-sql-writer
+    # stores embodied_action / embodied_body_event rows; orion-durable-runs adapts the consequential ones
+    # (orion/temporal_self/sources.py embodied_action / embodied_body_event). Rollback: drop the two kinds here
+    # (rows stay in their tables).
+    temporal_sources: [embodied_action, embodied_body_event]
+    # Both magnitudes are hand-set and UNVERIFIED; inert until a kind has 20 past events. Revisit at Phase 6.
+    salience_magnitude:
+      embodied_action: action_outcome_magnitude
+      embodied_body_event: body_event_magnitude
+    families: [embodiment.active]
+    reads_now: null
+    exempt_read: "Phase 4 emits only. The Cortex-side reader orion/embodiment/physical_now.py ships in Phase 6, when Cortex first opens a physical goal. The Pi never reads the now: its control loop must never wait on Temporal Self (architecture v2 §16)"
+    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
+  graph.compression: "region summaries are cache rows (Postgres compression_artifacts, Fuseki orion:compressions), not a temporal experience. orion-recall can load that text later as a fragment; that read is not an organ cite. The worker does not choose from other organs' now. Whether a summary write should emit one is issue #4642. Issue #4139."
   execution_dispatch.maintain: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.inspect: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.substrate: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
@@ -293,4 +354,5 @@ exempt_channels:
   "orion:record:docker_call": "audit, not experience: Docker door call mirror for Postgres queries (safe-sandbox A2); host JSONL is the copy of record; dig record and tripwires read the files"
   "orion:record:door_fault": "audit, not experience: door write-fault counter signal while record appends fail (issue #4328 / safe-sandbox A2)"
   "orion:record:host_reach_census": "audit, not experience: hourly live host_reach census from the door (safe-sandbox D3); Hub panel + orion_host_reach_census; host census-*.jsonl is the copy of record"
-  "orion:dig:project": "temporary until Swing B slice 2 (issue #4462): open/close lifecycle rows for dig project folders; experience-shaped (title/why) but TemporalSourceKind.project_step + organ projects are not wired yet. Expires when that organ lands — do not treat as permanent telemetry"
+  "orion:causal_geometry:structure": "measurement, not experience: an hourly Layer 2 reading of how tied Orion's channels are (causal geometry Patch 4, issue #3291), computed from rows other organs already wrote; Hub display only, no organ reads it to decide until a feature passes the metric gate for wiring (spec non-goal). Review by 2027-03-09: an organ reading it as evidence (as field_topology_plasticity reads Layer 1 snapshots) ends this exemption (Orion's review of PR #4846)"
+  "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."

@@ -498,6 +498,30 @@ def test_gateway_chat_sends_the_turn_id_on_a_fresh_reply_channel(monkeypatch, pl
     assert corr2 == alone and reply2.endswith(':' + alone)                  # no act: the call's own id
 
 
+def test_gateway_chat_puts_a_non_uuid_act_id_on_the_lease_option_not_the_envelope(monkeypatch, planner):
+    # Issue #4740: 43 leisure play acts in 30 days, none charged any GPU time or energy. The leisure act's
+    # correlation id is retro_self_start:<uuid> (not a UUID, so it cannot be the envelope id), and every
+    # planner call leased the GPU under a fresh envelope id. The act id now rides the gateway's lease option.
+    import sys, types
+    seen = []
+    class Bus:
+        codec = SimpleNamespace(decode=lambda data: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload={'content': 'x'})))
+        def __init__(self, url): pass
+        async def connect(self): pass
+        async def close(self): pass
+        async def rpc_request(self, channel, envelope, *, reply_channel, timeout_sec):
+            seen.append(envelope); return {'data': b''}
+    monkeypatch.setitem(sys.modules, 'orion.core.bus.async_service', types.SimpleNamespace(OrionBusAsync=Bus))
+    cfg = SimpleNamespace(ORION_BUS_URL='redis://x', LLM_GATEWAY_SERVICE_NAME='gw', NODE_NAME='n', CHANNEL_LLM_INTAKE='in')
+    act = 'retro_self_start:0f8fad5b-d9cb-469f-a165-70867728950e'
+    asyncio.run(planner._gateway_chat(cfg, 'p', max_tokens=8, lease_turn_id=act))
+    asyncio.run(planner._gateway_chat(cfg, 'p', max_tokens=8))
+    leased, alone = seen
+    assert leased.payload['options'][planner.LEASE_TURN_OPTION] == act
+    assert str(leased.correlation_id) != act                       # the envelope id stays fresh per call
+    assert planner.LEASE_TURN_OPTION not in alone.payload['options']
+
+
 def test_coplay_handoff_gone_before_first_poll_opens_no_act(tmp_path, monkeypatch):
     # Review finding: the policy already gone on the first poll still exports the row, but the
     # start sink never fired, so the export must not close an act (see retro_memory_export).

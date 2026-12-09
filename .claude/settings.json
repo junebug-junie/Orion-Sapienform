@@ -46,6 +46,15 @@
             "timeout": 8
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/dev_universe_poke.py\"",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -55,6 +64,11 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/session_pending_orion_questions.py\"",
             "timeout": 8
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/dev_universe_budget.py\"",
+            "timeout": 5
           }
         ]
       }
@@ -73,6 +87,16 @@
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/wait_for_orion_answer.py\"",
             "asyncRewake": true,
             "timeout": 14700
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/dev_universe_edit_log.py\"",
+            "timeout": 5
           }
         ]
       }
@@ -119,6 +143,11 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pr_draft_gate.py\"",
             "timeout": 45
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pull_request_brief_gate.py\"",
+            "timeout": 15
           }
         ]
       },
@@ -129,6 +158,11 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pr_draft_gate.py\"",
             "timeout": 45
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pull_request_brief_gate.py\"",
+            "timeout": 15
           }
         ]
       },
@@ -151,6 +185,17 @@
           {
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/metric_lineage_nudge.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/dev_universe_poke.py\"",
             "timeout": 5
           }
         ]

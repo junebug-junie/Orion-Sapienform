@@ -470,6 +470,12 @@ class HarnessRunRequestV1(BaseModel):
     # Offers Orion made in the previous reply of this session (quotes), so the judge can say
     # whether this message accepts one. An offer opens no promise until it is accepted.
     pending_offers: list[str] = Field(default_factory=list, max_length=PROMISE_ITEMS_MAX)
+    # Project-step carry (Swing B slice 2): FCC cwd for this turn. None keeps HARNESS_FCC_WORKSPACE.
+    # ADDITIVE: this model ignores unknown keys, so an older governor drops the field and stays on
+    # the env workspace. Deploy the governor before Hub sends a path, or the step runs in the shared
+    # sandbox instead of the project folder. Only paths under /mnt/orion-fcc/projects/ are accepted
+    # (orion.dig.project.assert_workdir_under_root in default_fcc_runner); anything else raises.
+    workspace: str | None = Field(default=None, max_length=500)
 
 
 class HarnessRunCancelV1(BaseModel):
@@ -534,6 +540,11 @@ class HarnessRunV1(BaseModel):
     # None on records from a Hub or governor that predates the field: absent means unknown.
     # No consumer validates this model with extra="forbid", so old readers drop the key.
     workflow: str | None = None
+    # Turn-end review Stop hook (orion/fcc/turn_end_review_hook.py, issue #4769): this turn's decision
+    # lines joined by correlation id (arm, Kev verdict, block, outcome). None when the hook did not run
+    # for the turn (mode off, a refused request, or a governor that predates the hook). Free JSON:
+    # sql-writer stores the payload as-is, and no consumer validates this model with extra="forbid".
+    turn_end_review: dict[str, Any] | None = None
     compliance_verdict: Literal["completed", "partial", "failed", "refused"]
     grounding_status: str
     grammar_event_ids: list[str] = Field(default_factory=list)
@@ -575,3 +586,25 @@ class HarnessRunV1(BaseModel):
     # Why a requested draft preview was held back (sensitive turn, structured
     # output, cut short). None when not requested or when it was published.
     draft_preview_held_reason: str | None = None
+    # Epic 1. True when this turn's tools were narrowed to the self-report
+    # allowlist. None when the turn was not scoped, and on a governor that
+    # predates the field. Query run_artifact->>'self_report_tool_scope'.
+    self_report_tool_scope: bool | None = None
+    # How many tool names that allowlist pre-approved. None when not scoped.
+    self_report_allowed_tool_count: int | None = None
+    # Epic 1b (cognition walls): the record-derived current-name check (orion/harness/lived_names.py).
+    # Shape: orion.harness.lived_names.name_check_trace (status ran|empty|unavailable|user_named_former,
+    # aliases, digest/reply rewrites with before/after spans, left, kept_name_subject, two_name_sentences,
+    # fired). None on a refused request and on a governor that predates the field.
+    # Query run_artifact->'lived_name_check'->>'fired'.
+    lived_name_check: dict[str, Any] | None = None
+    # Epic 3 (Orion r1 on PR #4680, q1/q9). The stance flag the motor ran under,
+    # stamped on every chat turn the governor answers: True / False on a governor
+    # with Epic 3, None (key null) on one that predates it. Readable by
+    # orion_readonly via harness_turn_trace.run_artifact->>'invites_emergence'.
+    invites_emergence: bool | None = None
+    # Which motor instruction was composed (operator_brief.MOTOR_DISCIPLINES).
+    motor_discipline: str | None = None
+    # Orion r3 on PR #4680, q5: True when the stance JSON carried the flag key,
+    # False when invites_emergence above is only the default.
+    invites_emergence_supplied: bool | None = None

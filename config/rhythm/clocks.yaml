@@ -1,0 +1,899 @@
+# Layer A1 clock registry. A clock id is <service>.<loop> (R12).
+# Band is a reviewed value, not a number recomputed from a window (R23).
+# organ is a name in config/integration/organs.yaml (R17).
+# Prefer temporal_self_event plus temporal_source_kind when that kind exists.
+# A temporal_self_event source names tick_key correlation_id or source_ref (#4501).
+# Rows that share that id are one tick. Live rows stamp correlation_id only for
+# prime_thought. The other 18 clocks keep the key and say
+# tick_key_status: pending_producer in notes. Collapse waits until those
+# producers stamp correlation_id. The registry side of #4501 is this file.
+# The producer stamps are a follow-up.
+# The 19 temporal_self_event clocks filter on source_kind only. None read
+# payload_json->>'arm'. orion_readonly audits those rows through
+# orion_scope.temporal_self_event (the arm is stripped). The measure pass
+# still reads public.temporal_self_event as the postgres writer.
+# A source whose table or time column is UNVERIFIED is not a confirmed measure yet.
+# Spec: docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md
+
+clocks:
+  # --- band 0: reflex, 0.03 s to 15 s ---
+
+  orion-heartbeat.organ_emission:
+    organ: body
+    band: 0
+    configured_sec: null
+    configured_from: const:organ_emission_UNVERIFIED
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census organ emissions, measured median 0.03 s. Which loop wrote that
+      median, and which table, is UNVERIFIED. No period env key is 0.03 s.
+
+  orion-field-digester.receipt_poll:
+    organ: body
+    band: 0
+    configured_sec: 2.0
+    configured_from: RECEIPT_POLL_INTERVAL_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Configured 2 s (RECEIPT_POLL_INTERVAL_SEC). Live census median for the
+      field digester is 2 s. This tick runs field decay (BIOMETRICS_FIELD_DECAY_RATE
+      0.92) every 2 s while biometrics arrive every 15 s
+      (EQUILIBRIUM_PUBLISH_INTERVAL_SEC) to 30 s (OFFICE_PUBLISH_INTERVAL_SEC):
+      44% of a reading is gone between two real publishes. The tick mutates
+      field state in place, so a tick-row table is UNVERIFIED. No organs.yaml
+      organ owns the digester; filed under body because the mismatch is the
+      body field decaying faster than biometrics arrive.
+
+  orion-equilibrium-service.publish:
+    organ: body
+    band: 0
+    configured_sec: 15
+    configured_from: EQUILIBRIUM_PUBLISH_INTERVAL_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Biometrics publish configured 15 s. The digester decay note cites this
+      interval. The publish is a bus write; a row table is UNVERIFIED.
+
+  orion-office-env.publish:
+    organ: body
+    band: 0
+    configured_sec: 30
+    configured_from: OFFICE_PUBLISH_INTERVAL_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Office publish configured 30 s, the cabinet biometrics cadence the
+      digester decay note cites. A row table is UNVERIFIED. Configured 30 s
+      sits in the hole between 15 s and 90 s. Reviewed placement is band 0.
+
+  orion-attention-runtime.attention_frames:
+    organ: metacognition
+    band: 0
+    configured_sec: 2.0
+    configured_from: ATTENTION_POLL_INTERVAL_SEC
+    source:
+      table: substrate_attention_frames
+      time_column: generated_at
+    notes: >
+      Census attention frames, configured and measured at 2 s.
+      substrate_attention_frames.generated_at is the frame write.
+
+  orion-vision-window.scene_inventory:
+    organ: camera
+    band: 0
+    configured_sec: 5.0
+    configured_from: const:FLUSH_INTERVAL_MS
+    source:
+      table: vision_scene_inventory
+      time_column: observed_at
+    notes: >
+      Census vision inventory, measured median 4 s. Configured flush is
+      FLUSH_INTERVAL_MS=5000 (5 s). Whether the 4 s median was this table
+      is UNVERIFIED.
+
+  orion-heartbeat.tick:
+    organ: body
+    band: 0
+    configured_sec: 10
+    configured_from: HEARTBEAT_INTERVAL_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census heartbeat, configured 10 s. orion-heartbeat/app writes no SQL
+      row, so the measure table is UNVERIFIED. The same env key is a liveness
+      probe on other services; this clock is the orion-heartbeat loop only.
+
+  orion-equilibrium-service.metacog_tick:
+    organ: metacognition
+    band: 0
+    configured_sec: 30
+    configured_from: EQUILIBRIUM_METACOG_GENERATIVE_POLL_INTERVAL_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census metacog tick, measured median 10 s. The generative poll is
+      configured at 30 s. Which loop the 10 s median came from is UNVERIFIED.
+      orion_metacog.timestamp is text, not timestamptz, and that table has no
+      timestamptz column. Measure table UNVERIFIED until a tick row has one.
+      Configured 30 s sits in the hole between 15 s and 90 s. Reviewed
+      placement is band 0.
+
+  orion-hub.outreach_decision:
+    organ: chat
+    band: 0
+    configured_sec: 10
+    configured_from: HUB_ENDOGENOUS_OUTREACH_TICK_SEC
+    source:
+      table: endogenous_outreach_decisions
+      time_column: decided_at
+    notes: >
+      Census outreach decision, configured 10 s. decided_at defaults to now()
+      on insert. A spoken outreach is a chat_turn, not this row.
+
+  orion-mind.prime_tick:
+    organ: prime
+    band: 0
+    configured_sec: 15
+    configured_from: PRIME_TICK_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census Prime tick, configured 15 s. The mind loop does not insert a row
+      per tick, so the measure table is UNVERIFIED. Prime thoughts are
+      orion-mind.prime_thought.
+
+  orion-mind.curiosity_replica_tick:
+    organ: curiosity
+    band: 0
+    configured_sec: 15
+    configured_from: CURIOSITY_REPLICA_TICK_SEC
+    source:
+      table: grammar_acts
+      time_column: closed_at
+      filter_sql: "actor IN ('curiosity.replica', 'curiosity.replica.answer')"
+    notes: >
+      Census replica tick, configured 15 s. Replica thoughts land in
+      grammar_acts and do not reach temporal_self_event. A row is not written
+      every tick, so the 15 s tick measure is UNVERIFIED; this table is the
+      thought record.
+
+  # --- band 1: percept, 90 s to 5 min ---
+  # A 30 s scheduler target is band 1 when the notes say the band is the live
+  # census band. Other 30 s clocks stay band 0. A 60 s clock stays here, and
+  # its notes name the 15 s–90 s hole.
+
+  orion-substrate-runtime.attention_self_model:
+    organ: metacognition
+    band: 1
+    configured_sec: 30
+    configured_from: ORION_ATTENTION_BROADCAST_INTERVAL_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: attention_row
+      filter_sql: "source_kind = 'attention_row'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census attention rows, measured median 105 s. The self-model tick runs
+      inside the attention broadcast loop. Configured 30 s is the scheduler
+      target. The band is the live census band: the row median is 105 s, not
+      the 30 s poll. Live row median is not the broadcast log's median.
+
+  orion-sql-writer.action_outcome:
+    organ: prediction
+    band: 1
+    configured_sec: 60
+    configured_from: SQL_WRITER_ACT_RESOLVER_INTERVAL_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: action_outcome
+      filter_sql: "source_kind = 'action_outcome'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census action outcomes, measured median 132 s. The act resolver poll is
+      configured at 60 s. An outcome is written when an act closes. Configured
+      60 s sits in the hole between band 0 (15 s) and band 1 (90 s). Band 1
+      is the reviewed placement.
+
+  orion-sql-writer.field_goal_verdict:
+    organ: field_goals
+    band: 1
+    configured_sec: 60
+    configured_from: FIELD_GOAL_VERDICT_INTERVAL_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: goal_episode
+      filter_sql: "source_kind = 'goal_episode'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Field-goal verdict loop, configured 60 s. A row is one closed goal
+      episode, not one poll. Configured 60 s sits in the hole between band 0
+      and band 1. Band 1 matches the act-resolver poll, which has the same
+      shape. Live median is UNVERIFIED.
+
+  orion-durable-runs.physiology:
+    organ: body
+    band: 1
+    configured_sec: 100
+    configured_from: ORION_PHYSIOLOGY_MIN_INTERVAL_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: body_binding
+      filter_sql: "source_kind = 'body_binding'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census physiology, measured median 140 s. Minimum interval configured
+      at 100 s. Source is body_binding on temporal_self_event.
+
+  orion-vision-window.vision_percept:
+    organ: camera
+    band: 1
+    configured_sec: null
+    configured_from: const:vision_events
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: vision_percept
+      filter_sql: "source_kind = 'vision_percept'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census vision percepts, measured median 179 s. A percept is written on
+      a label-set change, so there is no period env key.
+
+  orion-substrate-runtime.attention_broadcast:
+    organ: metacognition
+    band: 1
+    configured_sec: 30
+    configured_from: ORION_ATTENTION_BROADCAST_INTERVAL_SEC
+    source:
+      table: substrate_attention_broadcast_log
+      time_column: generated_at
+    notes: >
+      Configured 30 s (ORION_ATTENTION_BROADCAST_INTERVAL_SEC) is the
+      scheduler target. Live median 199 s. The band is the live census band.
+      The design says this median is not a temporal_self_event kind and the
+      original table was not recorded. This names
+      substrate_attention_broadcast_log, the table the broadcast tick writes.
+      Whether the 199 s figure was read from this table is UNVERIFIED.
+
+  orion-equilibrium-service.metacog_observation:
+    organ: metacognition
+    band: 1
+    configured_sec: 30
+    configured_from: EQUILIBRIUM_METACOG_GENERATIVE_EXPECTED_TICK_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: metacog_observation
+      filter_sql: "source_kind = 'metacog_observation'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census metacog observations, measured median 210 s. Configured 30 s is
+      the scheduler target. The band is the live census band. The experience
+      keeps degraded and critical rows only. Live median is 210 s, not the
+      30 s poll.
+
+  orion-prediction.prediction_tick:
+    organ: prediction
+    band: 1
+    configured_sec: 30
+    configured_from: PREDICTION_TICK_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: prediction_surprise
+      filter_sql: "source_kind = 'prediction_surprise'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Configured 30 s (PREDICTION_TICK_SEC) is the scheduler target. Live
+      median 255 s. The band is the live census band. prediction_surprise
+      writes several rows per tick, so a raw median gap can read 0 (R10).
+      Collapse those rows to one tick before measuring.
+
+  orion-thought.reverie:
+    organ: reverie
+    band: 1
+    configured_sec: 60
+    configured_from: ORION_REVERIE_INTERVAL_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Configured 60 s (ORION_REVERIE_INTERVAL_SEC), live median 256 s. The
+      design says reverie decision is not a temporal_self_event kind and the
+      service table was not recorded. UNVERIFIED. reverie_question is a
+      separate clock (band 3, measured 1.7 h). Configured 60 s sits in the
+      hole between band 0 (15 s) and band 1 (90 s). Band 1 is the reviewed
+      placement.
+
+  orion-substrate-runtime.endogenous_curiosity:
+    organ: curiosity
+    band: 1
+    configured_sec: 60
+    configured_from: ORION_ENDOGENOUS_CURIOSITY_TICK_INTERVAL_SEC
+    source:
+      table: substrate_endogenous_curiosity_candidates
+      time_column: generated_at
+    notes: >
+      Configured 60 s (ORION_ENDOGENOUS_CURIOSITY_TICK_INTERVAL_SEC), live
+      median 206 s. The design called the finding median's table unrecorded.
+      This names the tick's write table. Whether the 206 s figure was read
+      from it is UNVERIFIED. Configured 60 s sits in the hole between band 0
+      (15 s) and band 1 (90 s). Band 1 is the reviewed placement.
+
+  orion-substrate-runtime.substrate_dynamics:
+    organ: memory
+    band: 0
+    configured_sec: 30
+    configured_from: SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Configured 30 s (SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC), live 6 to 11
+      min. The tick updates the graph store and writes no tick row, so the
+      measure table is UNVERIFIED. Filed under memory because the tick is
+      the concept-activation decay writer. Configured 30 s sits in the hole
+      between 15 s and 90 s. Reviewed placement is band 0 (reflex).
+
+  # --- band 2: thought, 8 min to 1 h ---
+
+  orion-hub.chat_turn:
+    organ: chat
+    band: 2
+    configured_sec: null
+    configured_from: const:event_driven
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: chat_turn
+      filter_sql: "source_kind = 'chat_turn'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census chat turn inside a conversation, measured median 8 min.
+      Juniper's turn sets the time. No period env key.
+
+  orion-hub.world_pulse_read:
+    organ: reading
+    band: 2
+    configured_sec: 300
+    configured_from: HUB_WORLD_PULSE_READ_TICK_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: reading_turn
+      filter_sql: "source_kind = 'reading_turn'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census reading turn, measured median 12 min. The read tick is
+      configured at 300 s. The once-a-day pulse is orion-actions.daily_pulse.
+
+  orion-mind.prime_thought:
+    organ: prime
+    band: 2
+    configured_sec: null
+    configured_from: const:prime_thought
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: prime_thought
+      filter_sql: "source_kind = 'prime_thought'"
+    notes: >
+      tick_key_status: stamped. Live correlation_id is set, so rows that share it collapse to one tick.
+      Census Prime thought, measured median 34 min. The 15 s prime tick is a
+      separate clock. A thought is not every tick.
+
+  orion-durable-runs.arousal:
+    organ: body
+    band: 2
+    configured_sec: null
+    configured_from: const:arousal_transition
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: arousal_transition
+      filter_sql: "source_kind = 'arousal_transition'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census arousal change, measured median 38 min. Regulation writes a row
+      on a change. No period env key was found for this stream.
+
+  orion-hub.curiosity_investigation:
+    organ: curiosity
+    band: 2
+    configured_sec: 300
+    configured_from: HUB_CURIOSITY_INVESTIGATION_TICK_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: curiosity_run
+      filter_sql: "source_kind = 'curiosity_run'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census curiosity run, measured median 41 to 59 min. The investigation
+      tick is configured at 300 s.
+
+  orion-durable-runs.personality_tick:
+    organ: personality
+    band: 2
+    configured_sec: 600
+    configured_from: PERSONALITY_TICK_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: personality_choice
+      filter_sql: "source_kind = 'personality_choice'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Personality fold loop, configured 600 s. The 14-day half-life constant
+      is orion-durable-runs.personality_half_life. That clock is not measured
+      from these rows. A tick with no new choice still fades and
+      writes no experience row, so the measured gap is the choice rate.
+
+  orion-durable-runs.situation:
+    organ: metacognition
+    band: 2
+    configured_sec: 900
+    configured_from: SITUATION_TICK_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Situation graph tick, configured 900 s, so end dates come due when
+      nobody is talking. A quiet step writes no row. A step that changes
+      the situation publishes workflow situation.update. The row table is
+      UNVERIFIED.
+
+  orion-durable-runs.self_monitor:
+    organ: metacognition
+    band: 2
+    configured_sec: 3600
+    configured_from: SELF_MONITOR_INTERVAL_SEC
+    source:
+      table: substrate_self_monitor_history
+      time_column: computed_at
+    notes: >
+      Self-monitor evaluation, configured once an hour. One history row per
+      evaluation. A faculty status change is a separate event and is not
+      written on every tick.
+
+  # --- band 3: episode, 1.5 to 12 h ---
+
+  orion-thought.reverie_question:
+    organ: reverie
+    band: 3
+    configured_sec: null
+    configured_from: const:reverie_question
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: reverie_question
+      filter_sql: "source_kind = 'reverie_question'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census reverie question, measured median 1.7 h. The 60 s decision loop
+      is orion-thought.reverie. A question row is a question, a none_reason,
+      or a code refusal.
+
+  orion-thought.visual_chain:
+    organ: painting
+    band: 3
+    configured_sec: 600
+    configured_from: ORION_VISUAL_CHAIN_INTERVAL_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: visual_run
+      filter_sql: "source_kind = 'visual_run'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census painting, measured median 1.6 to 1.9 h. The visual chain
+      interval is configured at 600 s.
+
+  orion-memory-consolidation.window_close:
+    organ: memory
+    band: 3
+    configured_sec: null
+    configured_from: const:memory_consolidation_windows
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: consolidation_window_close
+      filter_sql: "source_kind = 'consolidation_window_close'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census consolidation window, measured median 2.5 h. A window closes
+      with the conversation. No fixed period env key.
+
+  orion-memory-crystallizer.crystallize:
+    organ: memory
+    band: 3
+    configured_sec: null
+    configured_from: const:crystallizer_event
+    source:
+      table: memory_crystallizations
+      time_column: created_at
+    notes: >
+      Census crystallization, measured median 6.1 h. The crystallizer service
+      has no period env key besides its liveness heartbeat.
+
+  orion-dream.cycle:
+    organ: dream
+    band: 3
+    configured_sec: 600
+    configured_from: DREAM_CYCLE_CHECK_INTERVAL_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: dream_cycle
+      filter_sql: "source_kind = 'dream_cycle'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census dream cycle, measured median 10.7 to 12 h. The check interval
+      is configured at 600 s.
+
+  # --- band 4: day, 24 h ---
+
+  orion-actions.daily_pulse:
+    organ: reading
+    band: 4
+    configured_sec: 86400
+    configured_from: const:daily_pulse_v1
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census world pulse, once a day (spec names 06:00). The 5 min read tick
+      is orion-hub.world_pulse_read. The daily job's own row table is
+      UNVERIFIED.
+
+  orion-durable-runs.day_close:
+    organ: day_letter
+    band: 4
+    configured_sec: 86400
+    configured_from: const:temporal_self_day_close
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census day close, spec 07:00 UTC. The chronicle logs
+      temporal_self_day_closed and no row table was found. UNVERIFIED.
+      Filed under day_letter as the day-scale organ. The letter itself is
+      orion-durable-runs.day_letter.
+
+  orion-durable-runs.day_letter:
+    organ: day_letter
+    band: 4
+    configured_sec: 86400
+    configured_from: const:orion_day.letter
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: day_letter
+      filter_sql: "source_kind = 'day_letter'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census day letter, one letter a day. The hour of the run was not found
+      as an env key. Schedule hour is UNVERIFIED.
+
+  orion-durable-runs.dream_day:
+    organ: dream
+    band: 4
+    configured_sec: 86400
+    configured_from: const:DREAM_DAY_START_HOUR_LOCAL
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: correlation_id
+      temporal_source_kind: dream_day
+      filter_sql: "source_kind = 'dream_day'"
+    notes: >
+      tick_key_status: pending_producer. Live correlation_id is null, so this key does not collapse ticks until the producer stamps it.
+      Census day dream. One dream.day run inside the Denver window that
+      starts at DREAM_DAY_START_HOUR_LOCAL=1.
+
+  orion-durable-runs.core_page_fold:
+    organ: memory
+    band: 4
+    configured_sec: 86400
+    configured_from: const:CORE_PAGE_FOLD_HOUR_LOCAL
+    source:
+      table: memory_page_fold_guard
+      time_column: computed_at
+    notes: >
+      Census core page fold. CORE_PAGE_FOLD_POLL_SEC=600 inside Denver hours
+      1 to 3, so the clock is daily. memory_page_fold_guard.computed_at is
+      the timestamptz the fold writes, one row per page version
+      (manual_migration_memory_page_guard_v1.sql).
+
+  orion-durable-runs.reminiscence:
+    organ: memory
+    band: 4
+    configured_sec: 86400
+    configured_from: const:REMINISCENCE_HOUR_LOCAL
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census reminiscence. REMINISCENCE_POLL_SEC=600 inside Denver hours 3
+      to 9, so the clock is daily. No temporal_self_event kind is dedicated
+      to a reminiscence hop. Measure table UNVERIFIED.
+
+  # --- band 5: character, 7 to 30 days ---
+
+  orion-field-digester.plasticity_half_life:
+    organ: body
+    band: 5
+    configured_sec: 604800
+    configured_from: FIELD_PLASTICITY_DECAY_HALF_LIFE_HOURS
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census field plasticity half-life, 7 days.
+      FIELD_PLASTICITY_DECAY_HALF_LIFE_HOURS=168 (604800 s). The learned
+      weights store has no confirmed tick table. Measure table UNVERIFIED.
+      Same organ filing as the digester receipt poll.
+
+  orion-durable-runs.personality_half_life:
+    organ: personality
+    band: 5
+    configured_sec: 1209600
+    configured_from: const:half_life_days
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census personality half-life, 14 days. The constant is
+      PersonalityParams.half_life_days in orion/personality/graph.py. The
+      fold loop is orion-durable-runs.personality_tick. This clock has no
+      tick rows of its own. Measure table UNVERIFIED.
+
+  orion-thought.thread_lapse:
+    organ: reverie
+    band: 5
+    configured_sec: 1209600
+    configured_from: ORION_REVERIE_THREAD_LAPSE_DAYS
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census reverie thread lapse, 14 days
+      (ORION_REVERIE_THREAD_LAPSE_DAYS). Two reveries on one thread inside
+      this lapse share a thread. reverie_thread.last_activity_at is activity,
+      not a lapse tick. Measure table UNVERIFIED until the lapse has its own
+      tick rows.
+
+  orion-substrate-runtime.concept_activation_half_life:
+    organ: memory
+    band: 5
+    configured_sec: 2592000
+    configured_from: const:DEFAULT_CONCEPT_ACTIVATION_HALF_LIFE_SECONDS
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census concept activation half-life, 30 days
+      (DEFAULT_CONCEPT_ACTIVATION_HALF_LIFE_SECONDS in
+      orion/core/schemas/cognitive_substrate.py, 2592000 s). The dynamics
+      tick decays it. A row table for the half-life is UNVERIFIED.
+
+  orion-mind.appetite_window:
+    organ: prime
+    band: 5
+    configured_sec: 2592000
+    configured_from: const:WINDOW
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Census appetite window, 30 days. WINDOW in orion/physiology/appetite.py
+      is timedelta(days=30). Appetite reads act closes. It is not its own tick.
+      Measure table UNVERIFIED until it has tick rows.
+
+# Period keys and TemporalSourceKinds that are not mind clocks.
+# scripts/check_rhythm_registry.py fails when one of these is missing from
+# both the clocks above and this map, and when a key here names a period or
+# a kind that is gone.
+exemptions:
+  ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC: "daily SHADOW batch learner (needs-not-cost Patch 3): relearns need relief over 30 days into physiology_need_relief; not a mind loop, writes no temporal_self_event"
+  ORION_HEARTBEAT_INTERVAL_SEC: "sql-writer process liveness, not the orion-heartbeat mind tick"
+  CIRCE_QWEN_HEARTBEAT_INTERVAL_SEC: "vision-host model process liveness"
+  HEALTH_INTERVAL_SECONDS: "vision frame-router and retina process health, not a mind loop"
+  RPC_HEALTH_PUBLISH_INTERVAL_SEC: "RPC health publish on the bus, not a mind loop"
+  EQUILIBRIUM_SPARK_HEARTBEAT_INTERVAL_SEC: "spark process liveness"
+  ATTENTION_RUNTIME_HEALTH_CHECK_INTERVAL_SEC: "attention-runtime process health check"
+  FIELD_DIGESTER_HEALTH_CHECK_INTERVAL_SEC: "field-digester process health check"
+  SUBSTRATE_RUNTIME_HEALTH_CHECK_INTERVAL_SEC: "substrate-runtime process health check"
+  VECTOR_DB_POLL_INTERVAL_SEC: "biometrics vector-db poll, not a mind loop"
+  ILO_POLL_INTERVAL_SEC: "hardware iLO poll"
+  PDU_POLL_INTERVAL_SEC: "hardware PDU poll"
+  POWER_GUARD_POLL_INTERVAL_SEC: "hardware power-guard poll"
+  POWER_INTENT_SAMPLE_INTERVAL_SEC: "hardware power-intent sample"
+  COOLING_POLL_INTERVAL_SEC: "zwave cooling hardware poll"
+  ENERGY_SCAN_INTERVAL_SEC: "cabinet energy scan, not a mind loop"
+  ENERGY_STATUS_INTERVAL_SEC: "cabinet energy status, not a mind loop"
+  BUS_OBSERVER_POLL_INTERVAL_SEC: "bus transport observer"
+  MIRROR_SQLITE_PRUNE_INTERVAL_SEC: "bus-mirror retention prune"
+  MIRROR_GRAPH_INFLIGHT_LOG_INTERVAL_SEC: "bus-mirror inflight log, not a mind loop"
+  DURABLE_RUNS_CHECKPOINT_PRUNE_INTERVAL_SEC: "checkpoint retention prune"
+  FIELD_STATE_PRUNE_INTERVAL_SEC: "field-state retention prune"
+  ATTENTION_FRAME_PRUNE_INTERVAL_SEC: "attention-frame retention prune"
+  ORION_RECEIPT_PRUNE_INTERVAL_SEC: "receipt retention prune"
+  GRAMMAR_RETENTION_INTERVAL_SEC: "grammar table retention"
+  EXO_EXPLORATION_RETENTION_SWEEP_INTERVAL_SECONDS: "exo retention sweep"
+  PERCEPT_SWEEP_INTERVAL_SECONDS: "percept-store retention sweep"
+  GPU_LANE_CONTAINER_CENSUS_INTERVAL_SEC: "container census, not a mind loop"
+  DOCKER_DOOR_CENSUS_INTERVAL_SEC: "docker-door census, not a mind loop"
+  MESH_GUARDIAN_PROBE_INTERVAL_SEC: "mesh reachability probe"
+  MESH_GUARDIAN_STABILITY_INTERVAL_SEC: "mesh stability probe"
+  MESH_GUARDIAN_GPU_PROBE_INTERVAL_SEC: "mesh GPU probe"
+  HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC: "harness sandbox file sync"
+  SQL_WRITER_FALLBACK_WATCH_INTERVAL_SEC: "sql-writer fallback watch, not a mind loop"
+  SELF_MONITOR_PROBE_INTERVAL_SEC: "self-monitor probe of other processes, not the metacog tick"
+  COCREATION_SIGNALS_GIT_DELTA_POLL_INTERVAL_SEC: "dev-telemetry git poll, not a mind loop"
+  COCREATION_SIGNALS_PR_LIFECYCLE_POLL_INTERVAL_SEC: "dev-telemetry PR poll, not a mind loop"
+  COCREATION_SIGNALS_GRAPH_DELTA_POLL_INTERVAL_SEC: "dev-telemetry graph poll, not a mind loop"
+  COCREATION_SIGNALS_AFFECTIVE_STATE_POLL_INTERVAL_SEC: "dev-telemetry affective poll, not a mind loop"
+  COCREATION_SIGNALS_DEV_ECONOMICS_POLL_INTERVAL_SEC: "dev-telemetry economics poll, not a mind loop"
+  COCREATION_SIGNALS_DOC_SEMANTIC_DRIFT_POLL_INTERVAL_SEC: "dev-telemetry doc-drift poll, not a mind loop"
+
+  # Heartbeat internals. The mind tick is orion-heartbeat.tick.
+  HEARTBEAT_H1_INTERVAL_SEC: "heartbeat debug surface freshness, not the mind tick"
+  HEARTBEAT_DECAY_INTERVAL_SEC: "heartbeat decay refresh, not the mind tick"
+  HEARTBEAT_VERDICT_SUMMARY_INTERVAL_SEC: "heartbeat verdict summary, not the mind tick"
+
+  # Hardware, pools, drains, rollups, and operator loops.
+  GPU_POOL_TICK_SEC: "gpu pool scheduler tick, not a mind loop"
+  GPU_POOL_PROBE_INTERVAL_SEC: "gpu pool probe, not a mind loop"
+  HARDWARE_WATCH_TICK_SEC: "hardware watch poll"
+  COMPRESSION_POLL_INTERVAL_SEC: "graph compression worker poll, not a mind loop"
+  SQL_WRITER_GRAMMAR_DRAIN_INTERVAL_SEC: "grammar queue drain retry, not a mind loop"
+  SQL_WRITER_WORLD_SETTLEMENT_INTERVAL_SEC: "world-action settlement scorer, not a census mind clock"
+  ORION_ENERGY_ROLLUP_INTERVAL_SEC: "energy hourly rollup, not a mind loop"
+  ORION_ENERGY_ATTRIBUTION_INTERVAL_SEC: "energy attribution rollup, not a mind loop"
+  ORION_COOLING_ACT_TICK_SEC: "cooling act tick, hardware loop"
+  LANE_DOOR_SUMMARY_INTERVAL_SEC: "lane door summary poll, not a mind loop"
+  SOCIAL_BRIDGE_CALLSYNE_POLL_INTERVAL_SEC: "social bridge poll, not a mind loop"
+  DURABLE_RUNS_ADMISSION_TICK_SEC: "durable-runs admission chassis tick, not a mind loop"
+  EQUILIBRIUM_COLLAPSE_MIRROR_INTERVAL_SEC: "collapse mirror copy, not a mind loop"
+  EXO_EXPLORATION_CRAWL_INTERVAL_SECONDS: "daily exo crawl, not a mind clock"
+  TOPIC_FOUNDRY_CHAT_CORPUS_INTERVAL_SECONDS: "topic foundry corpus rebuild, not a mind loop"
+  ACTIONS_SKILLS_INTERVAL_SECONDS: "actions skills refresh, not a mind loop"
+  GRAMMAR_POLL_INTERVAL_SEC: "substrate grammar poll, transport not a census mind clock"
+  BRAIN_FRAME_INTERVAL_SEC: "substrate brain-frame cadence, not a census mind clock"
+  SUBSTRATE_CABINET_HEAT_TICK_INTERVAL_SEC: "cabinet heat substrate tick, not a mind loop"
+  SUBSTRATE_RPC_DELIVERY_TICK_INTERVAL_SEC: "substrate RPC delivery tick, not a mind loop"
+  SUBSTRATE_WORLD_MODEL_PUBLISH_TICK_INTERVAL_SEC: "world model publish tick, not a census mind clock"
+  SUBSTRATE_AUTONOMY_INTERVAL_SEC: "hub substrate-mutation scheduler, not a census mind clock"
+  SUBSTRATE_REVIEW_SCHEDULER_INTERVAL_SEC: "substrate review scheduler, not a census mind clock"
+  SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_INTERVAL_SEC: "topic foundry scheduler, not a census mind clock"
+  HUB_SESSION_ROUNDUP_INTERVAL_SEC: "hub session roundup schedule, operator loop"
+  HUB_SESSION_ROUNDUP_TICK_SEC: "hub session roundup tick, operator loop"
+  HUB_SESSION_PR_BACKFILL_INTERVAL_SEC: "hub session PR backfill, operator loop"
+  TEMPORAL_SELF_TICK_SEC: "temporal-self thread cadence; experience clocks are the kinds it writes"
+  TEMPORAL_SELF_IMMUNE_INTERVAL_SEC: "temporal-self immune sweep, not a mind loop"
+  ACT_DOWNSTREAM_USE_INTERVAL_SEC: "downstream-use scorer, not a census mind clock"
+
+  # Indexes, retries, and retention-shaped sweeps.
+  RECALL_LIVED_MEMORY_INDEX_INTERVAL_SEC: "recall search index rebuild, not a mind loop"
+  DREAM_SEARCH_INDEX_INTERVAL_SEC: "dream search index rebuild, not the dream cycle"
+  HUB_READING_SEARCH_INDEX_INTERVAL_SEC: "reading search index rebuild, not the read tick"
+  HUB_CURIOSITY_SEARCH_INDEX_INTERVAL_SEC: "curiosity search index rebuild, not the investigation tick"
+  MEMORY_CLASSIFY_RETRY_INTERVAL_SEC: "memory classify retry, not a mind loop"
+  MEMORY_FAILED_RETRY_INTERVAL_SEC: "memory failed-run retry, not a mind loop"
+  MEMORY_EPISODE_RECONCILE_INTERVAL_SEC: "lost-close reconciler, not the consolidation clock"
+  VISION_PERMANENCE_SWEEP_INTERVAL_SEC: "vision permanence retention sweep"
+
+  # Rate limits, not clocks.
+  VISION_CROP_THUMB_MIN_INTERVAL_SEC: "vision crop thumb rate limit, not a mind loop"
+  VISION_FACE_FRAMES_MIN_INTERVAL_SEC: "vision face-frame rate limit, not a mind loop"
+  RETINA_CLIP_MIN_INTERVAL_SEC: "retina clip rate limit, not a mind loop"
+  WINDOW_PRESENCE_WRITE_MIN_INTERVAL_SEC: "window presence write rate limit, not a mind loop"
+  WINDOW_SIGHTING_MIN_INTERVAL_SEC: "window sighting rate limit, not the percept clock"
+  COUNCIL_UNRESOLVED_MIN_INTERVAL_SEC: "vision council unresolved floor, not a mind loop"
+
+  # Side polls of a clock already registered.
+  PRIME_SETTLE_INTERVAL_SEC: "settle wait after the prime tick, not its own clock"
+  CURIOSITY_REPLICA_SETTLE_INTERVAL_SEC: "settle wait after the replica tick, not its own clock"
+  ORION_PAINTING_SELF_START_TICK_SEC: "visual-chain self-start, not the painting interval"
+  ORION_VISUAL_CHAIN_WATCHDOG_CHECK_INTERVAL_SEC: "visual-chain watchdog, not the painting interval"
+  ORION_VISUAL_PAINTING_GAP_CHECK_INTERVAL_SEC: "painting gap check beside the visual chain"
+  HUB_WORLD_PULSE_READ_STAGE2_TICK_SEC: "world-pulse read stage 2, same read loop"
+  RETRO_LEISURE_SELF_START_TICK_SEC: "retro leisure self-start, not a census mind clock"
+  EMBODIMENT_TOWN_SELF_START_TICK_SEC: "town self-start, not a census mind clock"
+  EMBODIMENT_BACKGROUND_INTERVAL_SEC: "embodiment background maintenance, not a census mind clock"
+  EMBODIMENT_PERCEPTION_INTERVAL_SEC: "embodiment perception poll, not a census mind clock"
+  EMBODIMENT_TOWN_TICK_SEC: "town sim tick, not a census mind clock"
+  EQUILIBRIUM_METACOG_SELF_SIGNAL_EPISODES_POLL_INTERVAL_SEC: "metacog self-signal side poll, not the metacog tick"
+  PREDICTION_SELECT_INTERVAL_SEC: "prediction model reselect, not the prediction tick"
+  PREDICTION_BILL_FORECAST_TICK_SEC: "bill forecast side tick, not the prediction clock"
+  PREDICTION_STREET_RHYTHM_TICK_SEC: "street rhythm side tick, not the prediction clock"
+  PREDICTION_EXPERIMENT_TICK_SEC: "experiment check poll; a run starts only when an operator starts it"
+  HUB_READING_FINDING_OUTREACH_TICK_SEC: "reading finding outreach side tick, not the read clock"
+  HUB_READING_EVENT_WANTS_TICK_SEC: "reading event-wants side tick, not the read clock"
+  HUB_CURIOSITY_EVENT_WANTS_TICK_SEC: "curiosity event-wants side tick, not the investigation clock"
+  CURIOSITY_SELF_QUESTION_DOOR_TICK_SEC: "self-question door beside curiosity, not the investigation clock"
+  SELF_MONITOR_QUESTIONS_TICK_SEC: "self-monitor question door, not the hourly evaluation"
+  HUB_OFFICE_REACH_OUT_TICK_SEC: "office reach-out side tick, not a census mind clock"
+  HUB_CONSULT_TICK_SEC: "consult scheduler; a consult that speaks is a chat_turn"
+  FIELD_SIGNIFICANCE_CHECK_INTERVAL_SEC: "field significance side check, not the digester clock"
+  MEMORY_REFERENT_PROJECTOR_TICK_SEC: "referent projector side tick, not the consolidation clock"
+  MEMORY_CONFIRMATION_TICK_SEC: "memory confirmation side tick, not the consolidation clock"
+  PERSON_GRAPH_INTERVAL_SEC: "person graph refresh, not a census mind clock"
+  WALKWAY_SEEN_INTERVAL_SEC: "walkway seen refresh, not a census mind clock"
+  SUBSTRATE_STREET_ATTENTION_TICK_INTERVAL_SEC: "street attention substrate tick, not a census mind clock"
+  SUBSTRATE_ROOM_ATTENTION_TICK_INTERVAL_SEC: "room arrival attention substrate tick, not a census mind clock"
+  SUBSTRATE_STRAIN_ATTENTION_TICK_INTERVAL_SEC: "strain attention substrate tick, not a census mind clock"
+  SUBSTRATE_PERCEPTION_PREDICTION_ERROR_TICK_INTERVAL_SEC: "perception error substrate tick, not the prediction clock"
+  SUBSTRATE_EPISODIC_TICK_INTERVAL_SEC: "episodic tick, off unless enabled, not a census mind clock"
+  AFFECT_AMBIENT_INTERVAL_SEC: "ambient affect capture, not a census mind clock"
+  ASK_EVENT_WANTS_INTERVAL_SEC: "camera ask wants shadow poll, not a census mind clock"
+  VISION_INDIVIDUALS_INTERVAL_SEC: "vision individuals writer poll, not the percept clock"
+  VISION_PERSON_MODEL_INTERVAL_SEC: "vision person-model poll, not the percept clock"
+  VISION_OFFICE_SESSIONS_INTERVAL_SEC: "office session writer poll, not a census mind clock"
+  VISION_MOTION_STORY_INTERVAL_SEC: "motion story writer poll, not the percept clock"
+  VISION_ROLLUP_INTERVAL_SEC: "vision rollup poll, not the percept clock"
+  VISION_HOURLY_FRAMES_INTERVAL_SEC: "hourly frames writer poll, not the percept clock"
+  VISION_RHYTHM_INTERVAL_SEC: "vision expect-window writer, not a census mind clock"
+  VISION_HANDOFF_INTERVAL_SEC: "vision handoff writer poll, not the percept clock"
+  VISION_EXPECT_REFRESH_INTERVAL_SEC: "vision expect refresh, not the percept clock"
+
+  # Experience kinds that are events, not their own period loop.
+  temporal_kind:reverie_chain: "retired 2026-11-24; no producer; kept so history rows parse"
+  temporal_kind:expectation_verdict: "retired with room-camera expectations; no producer; kept so history rows parse"
+  temporal_kind:field_dominance_run: "metacognition dominance run; event, not its own period loop"
+  temporal_kind:attention_loop_raised: "attention loop open event; the clocks are the frame and broadcast ticks"
+  temporal_kind:attention_loop_verdict: "attention loop close event; the clocks are the frame and broadcast ticks"
+  temporal_kind:dream_hypothesis: "dream arm claim row inside the dream cycle, not its own clock"
+  temporal_kind:visual_deferral: "camera deferral event, not a period loop"
+  temporal_kind:gpu_wait: "body constraint event when a seat waits, not a period loop"
+  temporal_kind:memory_episode: "memory episode row; the consolidation clock is the window close"
+  temporal_kind:presence_transition: "room presence change, event-driven, not a period loop"
+  temporal_kind:retro_play: "finished play session, event-driven, not a period loop"
+  temporal_kind:retro_look: "play note that held, event-driven, not a period loop"
+  temporal_kind:street_event: "outside walkway or doorbell event, event-driven, not a period loop"
+  temporal_kind:room_arrival: "someone entered the room (cam0); event-driven, not a period loop"
+  temporal_kind:hub_browse: "Hub page browse ping; event-driven, not a period loop"
+  temporal_kind:faculty_status_changed: "status change inside the hourly self-monitor; the clock is the history row"
+  temporal_kind:office_session: "office visit close, event-driven, not a period loop"
+  temporal_kind:experiment_result: "one finished experiment run; the check poll is not a standing mind clock"
+  temporal_kind:intention_close: "intention close event when a make act ends, not a period loop"
+  temporal_kind:rhythm_measure: "the daily measure pass is the census of the other clocks, not a loop of its own; one experience per Denver day is written from rhythm_clock_measure"
+  temporal_kind:project_step: "one closed project step; not a period loop. The experience is the step row, not a scheduler tick"
+  temporal_kind:finding_bet: "one graded curiosity finding bet; the grader pass is the poll, the experience is the settled bet row"
+  temporal_kind:body_change_review: "one written review brief per round-up answer on a PR; event-driven, the round-up is the clock"
+  temporal_kind:embodied_action: "one finished body car drive action (terminal outcome row); event-driven, not a period loop. The runtime heartbeat is body state, not a mind clock"
+  temporal_kind:embodied_body_event: "one body car state change (mode/owner/fault/leaf); event-driven, not a period loop"
+  temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"

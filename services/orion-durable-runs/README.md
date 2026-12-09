@@ -513,6 +513,26 @@ runs the automatic half.
   orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
 - **Off:** `PR_FIELD_NOTES_ENABLED=false` and restart: no poll, no runs, no code records.
 
+### Review briefs become experiences: `body_change_review` (2026-12-09, body-change Patch 3)
+
+`pr.review_brief` (Patch 1) writes Orion's pre-merge review brief to the dig ledger and marks the SQL mirror
+`body_change_review_event` row `written`. There is no separate emit: the chronicle (`app/temporal_self_sources.py`,
+kind `body_change_review`) reads written rows by `written_at`, like every other SQL-backed source. One experience per
+brief, id `body_change_review:rb:<pr>:<hex>`, label `Reviewed body change on PR #N: <impact, first 120 chars>`, or
+`... : code record` when the brief kept no impact words. Related refs: `pr:<n>`, `session_thread:<id>`, `rb:<id>`.
+Experience only (no arc). Organ: memory (`config/integration/organs.yaml`). The read selects the impact field and the
+flags only, never the whole payload.
+
+Read-back: reminiscence hops may cite a brief as `rb:<pr>:<hex>` (`orion/body_atlas/reminiscence.py`, checked
+against the live review-brief ledger), and a field-note `[reflection]` may cite this PR's brief the same way.
+
+Kill switch: `BODY_CHANGE_REVIEW_TEMPORAL_ENABLED=false` (briefs and the mirror still write; no new experience rows).
+
+Deploy order: `TemporalNowItemV1` refuses unknown fields and kinds, so deploy the now's readers (orion-thought,
+orion-hub, orion-mind, orion-prediction) before this service writes the first `body_change_review` event.
+Available time is when the mirror row turned written (`updated_at`), because a retried run passes the ledger's first
+`written_at` back.
+
 ### The day dream: night tick + `dream.day` (2026-11-18, Patch 2a)
 
 Spec: `docs/superpowers/specs/2026-11-17-nightly-day-dream-design.md`, Patch 2 (2a: the plan is stored, not handed to
@@ -539,6 +559,11 @@ run), `app/dream_day_store.py` (reads + the one write), `orion/memory/dream_day.
   `episode_memory` rows with `channel='dream'`; `experience_use` rows citing `dream_day:<day>`.
   Eval: `python3 services/orion-durable-runs/evals/run_dream_day_eval.py [--day D]` (each dream memory beside its refs).
 - **Off.** `DREAM_DAY_ENABLED=false`, restart. Memories are listable/retirable by `run_id` (`channel='dream'`).
+- **Boot check.** When the service builds its graphs it checks that the persist wiring can take every keyword the
+  persist node sends (`check_persist_wiring`, `PERSIST_KW`). On: a failed check stops the boot with
+  `dream.day persist wiring cannot take the persist node's call`. Off: the same finding is the error line
+  `dream_day_persist_wiring_broken`, the service starts, and a new `dream.day` run is refused at submit. A run
+  already queued before the restart still runs and fails at its persist step.
 
 ### Daily reminiscence: overnight tick + `reminiscence.episode` (2026-11-07, design Patch 2)
 
@@ -1229,8 +1254,8 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
-- `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most 12
-  experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
+- `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most 24
+  (`NOW_MAX_ITEMS`; 12 before #4752, raised so every organ that emits has a seat) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
   at most 2 per organ, highest salience first (NULL last, newest first on ties). Every call writes one
   `experience_shown` row. The read cuts 120 s below the clock (`ingested_at` is a commit's start time, so a
@@ -1366,6 +1391,31 @@ Known limits (review, 10-27):
   kept for a day for a constraint missing from a tick. Warnings `heat_sensitivity_stale_in_days:<host>:<d>`
   (7 days ahead) and `heat_sensitivity_stale:<host>` say when to refit.
 - `attention:juniper` paces the day only after 6 h of it; before that the use is the count itself.
+
+### Needs, energy charge and relief (2026-12-09, needs-not-cost Patches 1-3)
+
+Design: `docs/superpowers/specs/2026-12-08-needs-not-cost-drive-design.md`.
+
+- **Needs (Patch 1, SHADOW).** Every physiology tick also reads six needs (`orion/physiology/needs.py`,
+  fetched by `app/needs_reader.py`): horizon, surprise, connection, learning, heat, energy. Each is a deficit in
+  0..1, or a code word saying why it was not read. Connection rests at 0.5 of the gap distribution (a usual gap
+  is not a need). Drive D = (sum d^3)^(1/3). Held Prime concerns are counted by origin from `turn_who` and
+  `event_ref` only. Lands on `PhysiologyStateV1.needs`, the `physiology_state.needs` column and
+  `GET /physiology/state`. Nothing decides from it. Off: `ORION_PHYSIOLOGY_NEEDS_ENABLED=false`.
+- **Energy priced against the activity allowance.** With `ORION_PHYSIOLOGY_ENERGY_ACTIVITY_ALLOWANCE_USD` (30)
+  the energy price reads Orion's activity forecast (the bill above the always-on floor) against that allowance.
+- **Energy charge (Patch 2).** `POST /physiology/bid` charges a family (p90 of summed `wh_by_host` per act)
+  x tariff / (allowance share over the price horizon) at the posted energy price. NULL and 0.0 on a
+  slot-holding act are unmeasured. A family with no measured act gets `unpriced:energy:wh_by_host_unmeasured`
+  on that decision. Heat stays unpriced (`heat_c_by_host` is never filled). Off:
+  `ORION_PHYSIOLOGY_ENERGY_CHARGE=off`.
+- **Relief (Patch 3, SHADOW).** Once a day (`ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC`) `app/relief_store.py`
+  learns, per act family and need, how much more the need drops after an act than in matched windows with
+  no act (`orion/physiology/relief.py`: same lane bind state, 4-hour block, need tercile; shrinkage kappa 30;
+  Benjamini-Hochberg at 10%). Series come from stored needs, or are rebuilt from stored inputs
+  (`orion/physiology/need_history.py`); horizon and learning cannot be rebuilt. Writes `physiology_need_relief`.
+  Debug: `GET /physiology/relief`. Replay: `services/orion-durable-runs/evals/need_relief_replay.py`.
+  Off: `ORION_PHYSIOLOGY_RELIEF_ENABLED=false`.
 
 ### Appetite + Choice: `POST /physiology/bid` (2026-10-27, body economy Patch C1, SHADOW)
 
@@ -2085,3 +2135,16 @@ See the dream README and the 2026-10-14 PR report for activation and migration o
 `reading.resonance` accepts `ReadingResonanceRunBriefV1` with frozen evidence and a background resource requirement. The checkpointed graph waits for a GPU hold, makes a tool-free gateway judgment, checks quotes/citations, stores `ReadingResonanceResultV1`, releases the hold and finishes. Invalid output is a terminal rejected receipt. Persistence retries reuse the saved answer; transport attempts are bounded. Hub must have bound the request in `reading_resonance` first; the first completed result wins.
 
 The existing `reading.lifecycle.v1` rail carries resonance start/completion/failure. Apply `manual_migration_reading_resonance.sql` before deployment. Tests in `test_reading_resonance_pg.py` need `TEST_POSTGRES_DSN` pointing to an isolated test database; the runtime image gains no dependency. [Implementation and rollout report](../../docs/superpowers/pr-reports/2026-11-11-reading-resonance-runtime-pr.md).
+
+## Postgres connection pools
+
+The service opens two psycopg pools on `POSTGRES_URI`.
+
+1. The shared pool (`DURABLE_RUNS_CHECKPOINT_POOL_MAX`, default 16) carries checkpoint reads and writes and every store (situation, regulation, self-monitor, physiology, temporal-self, personality). `/health` `checkpoint_pool` shows it.
+2. The claim pool (`DURABLE_RUNS_CLAIM_LOCK_POOL_MAX`, default 32) carries only run claims. A claim takes a session advisory lock and keeps its connection for the whole drive, which includes the run's model turn. Drives are already capped at about 7-9 (4 normal, 3 system, plus urgent drivers), so 32 is spare room. `/health` `claim_lock_pool`: `pool_size - pool_available` is the number of runs being driven now.
+
+Why two: until 2026-12-09 claims used the shared pool of 8. On 2026-12-08 13:00-18:00Z, 7-9 runs were driven at once, every shared connection sat under a claim, and 150 runs failed with `PoolTimeout: couldn't get a connection after 30.00 sec`.
+
+When the claim pool is full, a claim waits `DURABLE_RUNS_CLAIM_LOCK_WAIT_SEC` (default 5), then skips the run for this tick (log `durable_claim_lock_pool_exhausted`). The next reconcile tick drives it. Nothing fails.
+
+A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_error`, case `pool_timeout` on `run.listener_wait`), but only in a workflow that declares its step duplicate-safe (`in_flight_resends`, today `reading.turn` and `session_roundup`), under that same cap. Other workflows spend an attempt as before.

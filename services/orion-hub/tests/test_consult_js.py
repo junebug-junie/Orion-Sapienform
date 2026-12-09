@@ -15,7 +15,18 @@ JS = Path(__file__).resolve().parents[1] / "static" / "js" / "consult.js"
 FAKE_DOM = r"""
 function el(tag) {
   const node = {tag, children: [], dataset: {}, style: {}, handlers: {}, _text: "", className: "", value: "",
-    appendChild(c) { c.parent = node; node.children.push(c); return c; },
+    appendChild(c) {
+      if (c.parent) c.parent.children = c.parent.children.filter(x => x !== c);
+      c.parent = node; node.children.push(c); return c;
+    },
+    insertBefore(c, ref) {
+      if (c.parent) c.parent.children = c.parent.children.filter(x => x !== c);
+      c.parent = node; node.children.splice(node.children.indexOf(ref), 0, c); return c;
+    },
+    contains(other) {
+      if (other === node) return true;
+      return node.children.some(c => (c.contains ? c.contains(other) : c === other));
+    },
     get childNodes() { return node.children; },
     addEventListener(k, f) { node.handlers[k] = f; },
     remove() { if (node.parent) node.parent.children = node.parent.children.filter(x => x !== node); },
@@ -99,6 +110,76 @@ def test_show_the_conversation_lists_the_turns():
       return all(conv).map(n => n.textContent).filter(t => t === "hi" || t === "why?");
     """)
     assert got == ["hi", "why?"]
+
+
+def test_live_turns_of_one_consult_fold_into_one_line_and_a_click_opens_the_chain():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion",
+        llm_response: "Consult open. I re-ran everything today.\\n\\n## What I want"});
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Claude",
+        llm_response: "The lease is fine. More text."});
+      api.onFrame({kind: "consult_turn", consult_id: "c2", speaker: "Orion", llm_response: "Other consult."});
+      const chains = conv.children.filter(c => c.dataset.role === "consult-chain");
+      const chain = chains.find(c => c.dataset.consultId === "c1");
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      const closed = detail.style.display;
+      const bodies = all(detail).map(n => n.textContent);
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      const opened = detail.style.display;
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      return [chains.map(c => c.dataset.consultId), preview.textContent, closed, opened, detail.style.display,
+        bodies.indexOf("Consult open. I re-ran everything today.\\n\\n## What I want") >= 0,
+        bodies.indexOf("The lease is fine. More text.") >= 0,
+        all(chain).some(n => "turnId" in n.dataset || "messageBody" in n.dataset)];
+    """)
+    assert got[0] == ["c1", "c2"]
+    assert got[1] == "Consult · Claude · 2 · The lease is fine."
+    assert got[2] == "none" and got[3] == "" and got[4] == "none"
+    assert got[5] is True and got[6] is True and got[7] is False
+
+
+def test_a_double_click_keeps_the_consult_open_so_a_word_can_be_copied():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click({detail: 1, target: preview});
+      const opened = detail.style.display;
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      chain.handlers.click({detail: 1, target: body});
+      chain.handlers.click({detail: 2, target: body});
+      const afterBodyDouble = detail.style.display;
+      chain.handlers.click({detail: 1, target: preview});
+      return [opened, afterBodyDouble, detail.style.display];
+    """)
+    assert got == ["", "", "none"]
+
+
+def test_selecting_text_in_an_open_consult_does_not_fold_it():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      globalThis.getSelection = () => ({isCollapsed: false, anchorNode: body});
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      const stayedOpen = detail.style.display;
+      globalThis.getSelection = () => ({isCollapsed: true, anchorNode: body});
+      chain.handlers.click();
+      await new Promise(r => setTimeout(r, 450));
+      return [stayedOpen, detail.style.display];
+    """)
+    assert got == ["", "none"]
 
 
 def test_waiting_briefs_load_on_page_open_and_turn_frames_render():
@@ -190,3 +271,103 @@ def test_brief_shows_its_ref_id_so_juniper_can_name_it_in_chat():
     """)
     assert got[0] == "f1842fa5ab10"
     assert got[1] == 'ref consult f1842fa5ab10 · in chat: "open consult f1842fa5ab10"'
+
+
+def test_a_live_turn_replaces_the_consults_summary_line_and_a_reload_pass_does_not_repaint_it():
+    got = _node("""
+      globalThis.document = doc;
+      api.renderSummary({consult_id: "c7", status: "open", question: "q7"}, doc, fetchFn);
+      api.onFrame({kind: "consult_turn", consult_id: "c7", speaker: "Claude", llm_response: "Live now."});
+      const again = api.renderSummary({consult_id: "c7", status: "open", question: "q7"}, doc, fetchFn);
+      return [conv.children.map(c => c.dataset.role), again === null];
+    """)
+    assert got == [["consult-chain"], True]
+
+
+def test_a_new_turn_moves_its_chain_to_the_bottom_of_the_thread():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "One."});
+      api.onFrame({kind: "consult_turn", consult_id: "c2", speaker: "Orion", llm_response: "Two."});
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Claude", llm_response: "Three."});
+      return conv.children.map(c => c.dataset.consultId);
+    """)
+    assert got == ["c2", "c1"]
+
+
+def test_a_turn_without_a_consult_id_is_dropped():
+    got = _node("""
+      globalThis.document = doc;
+      const r = api.onFrame({kind: "consult_turn", speaker: "Orion", llm_response: "No id."});
+      return conv.children.length;
+    """)
+    assert got == 0
+
+
+def test_a_slow_double_click_never_folds_the_open_chain():
+    """The second click of a double-click carries event.detail 2 (the OS counts it), even after the 400 ms window."""
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click({detail: 1});
+      await new Promise(r => setTimeout(r, 450));
+      const opened = detail.style.display;
+      chain.handlers.click({detail: 2});
+      await new Promise(r => setTimeout(r, 450));
+      chain.handlers.click({detail: 3});
+      await new Promise(r => setTimeout(r, 450));
+      return [opened, detail.style.display];
+    """)
+    assert got == ["", ""]
+
+
+def test_a_drag_that_ends_inside_the_chain_does_not_fold_it():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click({detail: 1});
+      await new Promise(r => setTimeout(r, 450));
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      globalThis.getSelection = () => ({isCollapsed: false, anchorNode: el("p"), focusNode: body});
+      chain.handlers.click({detail: 1});
+      await new Promise(r => setTimeout(r, 450));
+      return detail.style.display;
+    """)
+    assert got == ""
+
+
+def test_a_chain_that_starts_mid_consult_backfills_the_earlier_turns_in_order():
+    """The page loaded at turn 2 and the summary line was replaced: turns 1-2 must still be on the page."""
+    got = _node("""
+      globalThis.document = doc;
+      const f = async () => ({ok: true, status: 200, json: async () => ({turns: [
+        {turn_no: 1, speaker: "Orion", text: "Turn one."}, {turn_no: 2, speaker: "Claude", text: "Turn two."},
+        {turn_no: 3, speaker: "Orion", text: "Turn three."}]})});
+      api.renderSummary({consult_id: "c7", status: "open", question: "q7"}, doc, f);
+      const chain = api.renderTurn({kind: "consult_turn", consult_id: "c7", turn_no: 3, speaker: "Orion",
+        llm_response: "Turn three."}, doc, f);
+      await chain.backfill;
+      const detail = chain.children[1];
+      return [conv.children.map(c => c.dataset.role),
+        detail.children.map(r => r.dataset.turnNo + ":" + r.children[1].textContent),
+        chain.children[0].textContent];
+    """)
+    assert got[0] == ["consult-chain"]
+    assert got[1] == ["1:Turn one.", "2:Turn two.", "3:Turn three."]
+    assert got[2] == "Consult · Orion · 3 · Turn three."
+
+
+def test_a_chain_from_turn_one_does_not_fetch():
+    got = _node("""
+      globalThis.document = doc;
+      let calls = 0;
+      const f = async () => { calls++; return {ok: false}; };
+      const chain = api.renderTurn({kind: "consult_turn", consult_id: "c1", turn_no: 1, speaker: "Orion", llm_response: "Hi."}, doc, f);
+      api.renderTurn({kind: "consult_turn", consult_id: "c1", turn_no: 2, speaker: "Claude", llm_response: "Yo."}, doc, f);
+      return [calls, chain.backfill === undefined, chain.children[1].children.length];
+    """)
+    assert got == [0, True, 2]

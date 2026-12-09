@@ -47,6 +47,10 @@ ActVerb = Literal[
     "maintain",
     "regulate",
     "play",
+    # Physical movement of the body car (body car Phase 4, docs/superpowers/specs/2026-12-08-body-car-phase4-
+    # experience-spec.md section 4.4). Its own posterior cell act:traverse, so motion never pools with make/maintain.
+    # Producer: orion-body-runtime, Orion-source actions only (Phase 6); orion/grammar/body_acts.py builds it.
+    "traverse",
 ]
 
 ActLevel = Literal["metabolic", "organ", "faculty", "deliberate"]
@@ -79,7 +83,21 @@ ActLevel = Literal["metabolic", "organ", "faculty", "deliberate"]
 #                        learner reads these acts (promise_acts.SHADOW_ACT_SIGNALS).
 # output_used (act consequence bets, docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md):
 # another organ used this act's output by the horizon; graded by orion/grammar/output_used.py.
-ActSignal = Literal["juniper_replied", "artifact_produced", "juniper_answered", "promise_kept", "output_used"]
+# motor_applied / motion_witnessed (body car Phase 4 section 4.4): resolver-graded by orion-sql-writer from the
+# embodied_action row of the act's action id (orion/grammar/body_acts.py). motor_applied is the Uno acknowledging the
+# setpoint it latched: NOT evidence of motion. motion_witnessed is graded only from a witness independent of the
+# motor path (embodied_action.motion_observed with witness_reason='witnessed'); otherwise not graded (censored).
+# CONSUMER-FIRST: ActExpectV1 forbids unknown values, so sql-writer and substrate-runtime deploy before a producer.
+ActSignal = Literal[
+    "juniper_replied",
+    "artifact_produced",
+    "juniper_answered",
+    "promise_kept",
+    "output_used",
+    "look_face_verdict_possible",
+    "motor_applied",
+    "motion_witnessed",
+]
 
 # Who supplied an act's outcome.
 ActOutcomeSource = Literal["producer", "resolver", "expired"]

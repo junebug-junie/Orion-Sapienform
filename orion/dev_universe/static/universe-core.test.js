@@ -135,12 +135,103 @@ test('baselineText reports this snapshot, not a remembered one', () => {
   const b = { status: 'ok', trials: 200, seed: 0,
     shared_ge_1: { seen: 17, shuffled_mean: 26.7, p_shuffled_ge_seen: 0.99 },
     shared_ge_2: { seen: 5, shuffled_mean: 1.3, p_shuffled_ge_seen: 0.01 } };
+  // Seen at or under the shuffled mean: numbers and the issue #4811 caveat, never "no more than chance".
   assert.equal(U.baselineText(b),
-    'In this snapshot, pairs sharing 1+ file: 17 seen, 26.7 by chance, no more than chance (p 0.99); ' +
-    'pairs sharing 2+ files: 5 seen, 1.3 by chance, more than chance (p 0.01). Shuffled 200 times.');
+    'In this snapshot, pairs sharing 1+ file: 17 seen, 26.7 by chance (p 0.99); ' +
+    'pairs sharing 2+ files: 5 seen, 1.3 by chance, more than chance (p 0.01). Shuffled 200 times. ' +
+    'Pair counts can hide overlap that clusters on a few pairs (issue #4811), so this does not show the threads are chance.');
+  assert.doesNotMatch(U.baselineText(b), /no more than chance/);
+  // The method the snapshot used is named, so a per-pair fallback is never hidden (issue #4675).
+  assert.match(U.baselineText({ ...b, method: 'deal' }), /Shuffled 200 times \(method: files dealt out again\)\. Pair counts/);
+  assert.match(U.baselineText({ ...b, method: 'deal+hypergeometric', trials_hypergeometric: 7 }), /\(method: deal\+hypergeometric, 7 of them drawn per pair\)/);
+  assert.match(U.baselineText({ ...b, method: 'hypergeometric' }), /reads chance as lower/);
   const none = { ...b, shared_ge_2: { ...b.shared_ge_2, p_shuffled_ge_seen: 0 } };
   assert.match(U.baselineText(none), /more than chance \(p < 0\.005\)/); // no deal reached it: a bound, not certainty
-  assert.equal(U.baselineText({ status: 'skipped', reason: 'could not deal files without repeats' }),
-    'Chance baseline skipped: could not deal files without repeats.');
+  assert.match(U.baselineText({ status: 'skipped', reason: 'could not deal files without repeats' }),
+    /^No chance floor computed \(could not deal files without repeats; issue #4675\)/);
   assert.match(U.baselineText(undefined), /not in this snapshot/);
+});
+
+test('baselineText never says "no more than chance" while issue #4811 is open', () => {
+  const both = (x1, x2) => U.baselineText({ status: 'ok', trials: 200, shared_ge_1: x1, shared_ge_2: x2 });
+  // Equal to the shuffled mean still gets the caveat.
+  const eq = both({ seen: 4, shuffled_mean: 4, p_shuffled_ge_seen: 0.6 }, { seen: 3, shuffled_mean: 0.4, p_shuffled_ge_seen: 0.02 });
+  assert.match(eq, /4 seen, 4 by chance \(p 0\.6\)/);
+  assert.match(eq, /issue #4811\), so this does not show the threads are chance\.$/);
+  // Above the mean but not significant: no confident verdict either way, and no #4811 caveat.
+  const above = both({ seen: 30, shuffled_mean: 26.7, p_shuffled_ge_seen: 0.2 }, { seen: 3, shuffled_mean: 0.4, p_shuffled_ge_seen: 0.02 });
+  assert.match(above, /30 seen, 26\.7 by chance, not clearly more than chance \(p 0\.2\)/);
+  assert.doesNotMatch(above, /#4811/);
+  for (const t of [eq, above]) assert.doesNotMatch(t, /no more than chance/);
+});
+
+
+// ----- tangents (Patch 2 + 3) -----
+function withTangents() {
+  const s2 = JSON.parse(JSON.stringify(snap));
+  s2.galaxies.push({ id: 'galaxy:d', label: 'third', sessions: ['d'], last_at: '2026-12-01T00:00:00Z' });
+  s2.sessions.push({ id: 'd', title: 'third work', files: [] });
+  s2.bodies.push(
+    { id: 'tangent:t-aaaaaa', kind: 'tangent', tangent_id: 't-aaaaaa', title: 'Retry the Hub tab on 502', parked_by: ['a', 'c', 'b'], sessions: ['a', 'c', 'b'],
+      parent: null, children: ['tangent:t-cccccc'], sources: ['a#u1'], resolve: 'scripts/universe tangent resolve t-aaaaaa --built <PR> | --filed <issue> | --killed "<reason>"' },
+    // Listed before its parent on purpose: a sub-of-sub must still find its parent.
+    { id: 'tangent:t-000000', kind: 'tangent', tangent_id: 't-000000', title: 'smaller still', parked_by: ['d'], sessions: ['d'], parent: 'tangent:t-cccccc', children: [], sources: [] },
+    { id: 'tangent:t-cccccc', kind: 'tangent', tangent_id: 't-cccccc', title: 'Show warming up', parked_by: ['a'], sessions: ['a'], parent: 'tangent:t-aaaaaa', children: ['tangent:t-000000'], sources: [] },
+    { id: 'tangent:t-dddddd', kind: 'tangent', tangent_id: 't-dddddd', title: 'one session only', parked_by: ['d'], sessions: ['d'], parent: null, children: [], sources: [] },
+  );
+  return s2;
+}
+
+test('a tangent gets one thread per galaxy that parked it, and is drawn larger at 3+ sessions', () => {
+  const m = U.layout(withTangents(), NOW);
+  const t = m.byId.get('tangent:t-aaaaaa');
+  assert.equal(t.kind, 'tangent');
+  assert.equal(t.galaxy, 'galaxy:a'); // two of its three sessions are in galaxy a
+  const threads = m.edges.filter((e) => e.kind === 'tangent' && e.b === 'tangent:t-aaaaaa').map((e) => e.a);
+  assert.deepEqual(threads, ['galaxy:a', 'galaxy:b']); // one per galaxy, not per session
+  assert.equal(t.big, true);
+  assert.equal(m.byId.get('tangent:t-dddddd').big, false);
+  assert.equal(m.edges.some((e) => e.b === 'tangent:t-aaaaaa' && (e.kind === 'orbit' || e.kind === 'shared')), false);
+});
+
+test('sub-ideas orbit their parent tangent, close, even when listed before it', () => {
+  const m = U.layout(withTangents(), NOW);
+  const sub = m.byId.get('tangent:t-cccccc'), subsub = m.byId.get('tangent:t-000000');
+  assert.equal(sub.anchor, 'tangent:t-aaaaaa');
+  assert.equal(subsub.anchor, 'tangent:t-cccccc');
+  assert.ok(m.edges.some((e) => e.kind === 'subidea' && e.a === 'tangent:t-aaaaaa' && e.b === 'tangent:t-cccccc'));
+  for (const t of [0, 7.5, 40]) {
+    const p = U.positionAt(m.byId.get('tangent:t-aaaaaa'), t, 0, m.byId), q = U.positionAt(sub, t, 0, m.byId);
+    const dist = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    assert.ok(Math.abs(dist - U.SUB_ORBIT) < 1e-9, 'sub-idea stays on its small orbit at t=' + t);
+  }
+  for (const n of m.nodes) assert.ok(Math.abs(U.positionAt(n, 5, 1, m.byId)[1]) < 1e-9, n.id); // board flattens sub-ideas too
+});
+
+test('tangentInfo names who parked it, its sub-ideas, and the command that takes it off the map', () => {
+  const m = U.layout(withTangents(), NOW);
+  const info = U.tangentInfo(m, 'tangent:t-aaaaaa');
+  assert.deepEqual(info.parkedBy.map((p) => [p.session, p.galaxy]), [['a', 'galaxy:a'], ['c', 'galaxy:a'], ['b', 'galaxy:b']]);
+  assert.deepEqual(info.subs, ['tangent:t-cccccc']);
+  assert.match(info.resolve, /^scripts\/universe tangent resolve t-aaaaaa --built <PR> \| --filed <issue> \| --killed "<reason>"$/);
+  assert.equal(U.tangentInfo(m, 'pr:7'), null);
+  // An older body without a resolve line still gets the command.
+  assert.match(U.tangentInfo(m, 'tangent:t-dddddd').resolve, /resolve t-dddddd --built/);
+});
+
+test('a tangent whose sessions are all outside the window is not drawn; search and the bundle see tangents', () => {
+  const s2 = withTangents();
+  s2.bodies.push({ id: 'tangent:t-eeeeee', kind: 'tangent', tangent_id: 't-eeeeee', title: 'orphan', parked_by: ['gone'], sessions: ['gone'], children: [] });
+  // Parked by a predecessor outside the window whose successor sits in galaxy b: drawn there.
+  s2.bodies.push({ id: 'tangent:t-ffffff', kind: 'tangent', tangent_id: 't-ffffff', title: 'from the page', parked_by: ['pred'], sessions: ['pred'], galaxies: ['galaxy:b', 'galaxy:gone'], children: [] });
+  const m = U.layout(s2, NOW);
+  assert.equal(m.byId.has('tangent:t-eeeeee'), false);
+  assert.equal(m.byId.get('tangent:t-ffffff').galaxy, 'galaxy:b');
+  assert.deepEqual(m.edges.filter((e) => e.b === 'tangent:t-ffffff').map((e) => e.a), ['galaxy:b']);
+  assert.ok(U.search(m, 't-aaaaaa').matched.has('tangent:t-aaaaaa'));
+  assert.ok(U.search(m, 'warming').matched.has('tangent:t-cccccc'));
+  const text = U.contextBundle(m, ['tangent:t-aaaaaa', 'tangent:t-cccccc']);
+  assert.match(text, /- Tangent t-aaaaaa: Retry the Hub tab on 502 \(parked by a, c, b\)/);
+  assert.match(text, /transcript: a#u1/);
+  assert.match(text, /- Tangent t-cccccc \(sub-idea of t-aaaaaa\): Show warming up/);
 });

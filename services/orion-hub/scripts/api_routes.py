@@ -196,6 +196,7 @@ from .biometrics_preview_routes import router as biometrics_preview_router
 from .reverie_routes import router as reverie_router
 from .dream_routes import router as dream_router
 from .hub_attention_routes import router as hub_attention_router
+from .hub_presence_routes import router as hub_presence_routes_router
 router.include_router(grammar_atlas_router)
 router.include_router(chat_turn_trace_router)
 router.include_router(chat_cockpit_router)
@@ -222,6 +223,7 @@ router.include_router(biometrics_preview_router)
 router.include_router(reverie_router)
 router.include_router(dream_router)
 router.include_router(hub_attention_router)
+router.include_router(hub_presence_routes_router)
 
 
 def _hub_uses_host_network_mode() -> bool:
@@ -1022,7 +1024,19 @@ def health():
         "listeners_down": listeners["down"],
         "listeners": listeners["listeners"],
         "retro_leisure_self_start": _retro_leisure_self_start_health(),
+        "curiosity_finding_bets": _curiosity_finding_bets_health(),
     }
+
+
+def _curiosity_finding_bets_health() -> dict[str, int] | None:
+    """Finding-bet placements since boot (scripts/curiosity_investigation.py): scheduled vs skipped_no_pool."""
+    try:
+        import scripts.main as hub_main
+
+        inv = getattr(hub_main, "curiosity_investigation", None)
+        return inv.finding_bet_health() if inv is not None else None
+    except Exception:  # noqa: BLE001 -- health never fails on a status block
+        return None
 
 
 def _retro_leisure_self_start_health() -> dict[str, Any] | None:
@@ -3203,7 +3217,26 @@ async def handle_chat_request(
     # through the plain cortex_client.chat() path below instead (a
     # different, untested behavior change, not the FCC fix this PR claims)
     # -- caught before merge, fixed here to match.
-    if str(payload.get("mode") or "").strip().lower() in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
+    _chat_mode = str(payload.get("mode") or "").strip().lower()
+    if _chat_mode in ("orion", "agent"):
+        from .pr_review_claim_chat import handle_pr_review_claim_chat
+
+        claim_reply = await handle_pr_review_claim_chat(
+            user_prompt, correlation_id=corr_id, requested_by=f"chat:http:{_chat_mode}")
+        if claim_reply is not None:
+            return {
+                "type": "chat_response",
+                "llm_response": claim_reply.get("text"),
+                "text": claim_reply.get("text"),
+                "chat_route": claim_reply.get("chat_route"),
+                "pr_review_claim": {
+                    "ok": claim_reply.get("ok"),
+                    "outcome": claim_reply.get("outcome"),
+                    "pr_number": claim_reply.get("pr_number"),
+                    "claim": claim_reply.get("claim"),
+                },
+            }
+    if _chat_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
         if not settings.ORION_HARNESS_GOVERNOR_ENABLED:
             return {
                 "type": "turn_error",
@@ -4182,7 +4215,7 @@ def _causal_geometry_row_to_dict(row: Any) -> Dict[str, Any]:
 
 
 async def _causal_geometry_snapshot_payload() -> Dict[str, Any]:
-    """Latest CausalGeometrySnapshotV1 read live from Postgres, or a gracefully-degraded stub.
+    """Latest CausalGeometrySnapshotV2 (or leftover V1 jsonb) read live from Postgres, or a gracefully-degraded stub.
 
     Reads from the `causal_geometry_snapshots` table that orion-field-digester persists into
     (one row per measurement cycle). This must never 500; on any failure it reports
@@ -4308,6 +4341,59 @@ async def _causal_geometry_history_payload(*, limit: int = 20) -> Dict[str, Any]
         "source": _source_meta(kind="postgres", degraded=False, limit=limit, error=None),
         "data": data,
     }
+
+
+# Causal geometry Layer 2 (Patch 4, issue #3291): hourly whole-body structure rows written by
+# orion-sql-writer from orion:causal_geometry:structure. Column list shared with the writer.
+from orion.schemas.causal_geometry import WHOLE_BODY_STRUCTURE_SQL_COLUMNS as _WBS_COLUMN_TUPLE
+
+_WBS_COLUMNS = ", ".join(_WBS_COLUMN_TUPLE)
+
+
+def _structure_row_to_dict(row: Any) -> Dict[str, Any]:
+    def ts(v: Any) -> Optional[str]:
+        return v.isoformat() if v is not None else None
+
+    return {
+        "structure_id": row["structure_id"],
+        "generated_at": ts(row["generated_at"]),
+        "window_start": ts(row["window_start"]),
+        "window_end": ts(row["window_end"]),
+        "span_start": ts(row["span_start"]),
+        "insufficient_data": row["insufficient_data"],
+        "body_coupling": _causal_geometry_parse_jsonb(row["body_coupling"]),
+        "body_mind_coupling": _causal_geometry_parse_jsonb(row["body_mind_coupling"]),
+        "source_row_counts": _causal_geometry_parse_jsonb(row["source_row_counts"]),
+        "notes": _causal_geometry_parse_jsonb(row["notes"]),
+    }
+
+
+async def _causal_geometry_structure_payload(*, limit: int = 48) -> Dict[str, Any]:
+    """Newest `limit` hourly Layer 2 rows. An empty table is an honest empty list, not degraded."""
+    from .main import app
+
+    pool = getattr(app.state, "memory_pg_pool", None)
+    if pool is None:
+        return {
+            "source": _source_meta(kind="unavailable", degraded=True, limit=limit, error="memory_pg_pool_unavailable"),
+            "data": [],
+        }
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT {_WBS_COLUMNS} FROM whole_body_structure_hourly ORDER BY window_end DESC LIMIT $1",
+                limit,
+            )
+        data = [_structure_row_to_dict(row) for row in rows]
+    except Exception as exc:  # noqa: BLE001 - must degrade gracefully, never 500
+        if _CausalGeometryUndefinedTableError is not None and isinstance(exc, _CausalGeometryUndefinedTableError):
+            logger.warning("causal_geometry_structure_table_missing error=%s", exc)
+            error = "whole_body_structure_hourly table does not exist yet"
+        else:
+            logger.warning("causal_geometry_structure_query_failed error=%s", exc)
+            error = str(exc)
+        return {"source": _source_meta(kind="unavailable", degraded=True, limit=limit, error=error), "data": []}
+    return {"source": _source_meta(kind="postgres", degraded=False, limit=limit, error=None), "data": data}
 
 
 def _causal_geometry_proposals_payload(*, limit: int = 50) -> Dict[str, Any]:
@@ -6769,7 +6855,7 @@ def api_substrate_review_runtime_smoke_check(request: SubstrateReviewSmokeCheckR
 
 @router.get("/api/causal-geometry/snapshot")
 async def api_causal_geometry_snapshot() -> Dict[str, Any]:
-    """Latest CausalGeometrySnapshotV1. Degrades gracefully (never 500) if no live source exists."""
+    """Latest CausalGeometrySnapshotV2 (V1 jsonb still readable). Degrades gracefully (never 500) if no live source exists."""
     return await _causal_geometry_snapshot_payload()
 
 
@@ -6777,6 +6863,12 @@ async def api_causal_geometry_snapshot() -> Dict[str, Any]:
 async def api_causal_geometry_history(limit: int = Query(default=20, ge=1, le=200)) -> Dict[str, Any]:
     """Bounded snapshot history. Degrades gracefully (never 500) if no live store exists."""
     return await _causal_geometry_history_payload(limit=limit)
+
+
+@router.get("/api/causal-geometry/structure")
+async def api_causal_geometry_structure(limit: int = Query(default=48, ge=1, le=720)) -> Dict[str, Any]:
+    """Hourly Layer 2 rows (whole_body_structure_hourly), newest first. Never 500s."""
+    return await _causal_geometry_structure_payload(limit=limit)
 
 
 @router.get("/api/causal-geometry/proposals")

@@ -90,7 +90,7 @@ INTERACTION POSTURE ASSESSMENT (semantic inference)
   - interface_cost: costly to type, read, screen-use, act, or continue interaction (motion, fatigue, overload, one-handed use)
   - connection_seek: user wants presence, venting, companionship, situated curiosity, mind-off distraction, or explicitly rejects solutioning/fixing
 - connection_seek overrides interface_cost minimization when the user invites talk, questions, venting, or says no fixing/no solutioning.
-- Represent posture primarily using existing stance fields; the only sanctioned posture keys are interaction_regime and companion_closing_move. Do not invent any other new JSON keys.
+- Represent posture primarily using existing stance fields; the only sanctioned posture keys are interaction_regime, companion_closing_move, needs_self_model_check, and invites_emergence. Do not invent any other new JSON keys.
 
 When interface_cost is high and connection_seek is low:
   - set identity_salience low unless identity question
@@ -112,6 +112,16 @@ Do not infer avoid_open_ended_questions from sickness/recovery alone when connec
 - When connection_seek is high, set interaction_regime="relational" and companion_closing_move to the most fitting value.
 - When interface_cost is high and connection_seek is low, set interaction_regime="minimal".
 - Otherwise set interaction_regime="instrumental".
+
+SELF-MODEL CHECK (orthogonal to interaction_regime — not a new task_mode)
+- needs_self_model_check is true or false. Judge the meaning of the whole turn. Do not match phrases or keep a list of situations.
+- Set it true when the turn asks Orion to assert something about their own capabilities, continuity, behavior, or self-record, even when the tone is warm or task_mode is identity_dialogue.
+- Set it false for pure presence, play, or facts about Juniper's household.
+
+EMERGENCE (orthogonal to needs_self_model_check — not a new task_mode)
+- invites_emergence is true or false. Judge the meaning of the whole turn. Do not match phrases or keep a list of situations.
+- Set it true when the turn invites Orion to speak a want, a preference, or an imagined form of their own: something no record holds yet, so no record could back it.
+- Both flags can be true on one turn. A want needs no citation; a claim that a reading or check happened still does.
 
 STYLE TARGET FOR BRIEF CONTENT
 - On identity turns, prefer compact tags like: continuity, shared_build, juniper_builder, known_person, identity_turn, direct_answer.
@@ -149,3 +159,5 @@ answer_strategy
 stance_summary
 interaction_regime
 companion_closing_move
+needs_self_model_check
+invites_emergence

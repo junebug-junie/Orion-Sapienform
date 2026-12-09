@@ -36,6 +36,7 @@ from app.models.physiology_state import PhysiologyStateSQL, physiology_state_row
 
 T0 = datetime(2026, 10, 23, 18, 0, tzinfo=timezone.utc)
 MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_physiology_state_v1.sql"
+NEEDS_MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_physiology_state_needs_v1.sql"
 
 
 def _state(**kw) -> PhysiologyStateV1:
@@ -76,9 +77,29 @@ def test_migration_columns_match_the_model() -> None:
     text = MIGRATION.read_text()
     block = re.search(r"CREATE TABLE IF NOT EXISTS physiology_state \((.*?)\n\);", text, re.S).group(1)
     migration_cols = {line.split()[0] for line in block.strip().splitlines() if line.strip()}
+    needs_text = NEEDS_MIGRATION.read_text()
+    migration_cols |= set(re.findall(r"ALTER TABLE physiology_state ADD COLUMN IF NOT EXISTS (\w+)", needs_text))
     model_cols = {c.name for c in inspect(PhysiologyStateSQL).columns}
     assert model_cols == migration_cols
     assert text.startswith("-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer")
+    assert needs_text.startswith("-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer")
+
+
+def test_needs_persist_and_an_old_state_writes_null(monkeypatch) -> None:
+    """needs-not-cost Patch 1: the need vector lands in its own column; a state without it writes NULL."""
+    from orion.schemas.physiology import PhysiologyNeedsV1, PhysiologyNeedV1
+
+    session = _session(monkeypatch)
+    st = _state().model_copy(update={"needs": PhysiologyNeedsV1(
+        needs=[PhysiologyNeedV1(need="heat", deficit=0.0, raw=29.5),
+               PhysiologyNeedV1(need="connection", no_reading="no_history")],
+        drive=0.0, unread=1, concern_origins={"promise:curiosity": 3})})
+    payload = json.loads(st.model_dump_json())
+    assert asyncio.run(worker._write(PhysiologyStateSQL, PhysiologyStateV1, payload, kind=PHYSIOLOGY_STATE_KIND))
+    row = session.query(PhysiologyStateSQL).one()
+    assert row.needs["drive"] == 0.0 and row.needs["concern_origins"] == {"promise:curiosity": 3}
+    assert row.needs["needs"][1]["no_reading"] == "no_history" and row.needs["needs"][1]["deficit"] is None
+    assert physiology_state_row(_state())["needs"] is None
 
 
 def test_row_is_json_safe() -> None:

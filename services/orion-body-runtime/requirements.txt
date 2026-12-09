@@ -1,2 +1,5 @@
-# stdlib-only for the serial protocol slice; pytest for CI.
+# Runtime: pydantic for the shared physical body contracts, redis for bus publish.
+pydantic==2.11.5
+redis==5.0.7
+# CI
 pytest==8.3.4

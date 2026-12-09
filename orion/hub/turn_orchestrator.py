@@ -33,7 +33,7 @@ from orion.gpu_pool.placement import discovered_role, placement_from_lease
 from orion.situational.context import build_situation_for_ctx, hub_settings_to_runtime_namespace
 from orion.harness.attachment_staging import prune_staging, stage_attachments
 from orion.harness.repair import map_repair_pressure_contract
-from orion.harness.runner import build_harness_prompt
+from orion.harness.prompt_build import build_harness_prompt
 from orion.harness.prefix import format_recent_turns
 from orion.schemas.harness_finalize import (
     HARNESS_RECENT_TURNS_MAX,
@@ -1191,6 +1191,7 @@ async def _execute_unified_turn_body(
     client_meta: dict[str, Any] | None = None,
     urgent: bool = False,
     retrieval_query: str | None = None,
+    workspace: str | None = None,
     draft_preview: bool = False,
     stance_view_message: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -1838,6 +1839,8 @@ async def _execute_unified_turn_body(
         draft_preview=bool(draft_preview),
         open_promises=list(promise_view.open_promises) if promise_view is not None else [],
         pending_offers=promise_view.offer_quotes if promise_view is not None else [],
+        # Only the curiosity path sets this (a project-step workdir). A chat payload cannot.
+        workspace=workspace,
     )
     harness_bus = harness_rpc_bus or bus
     if harness_step_relay is not None and harness_step_queue is not None:

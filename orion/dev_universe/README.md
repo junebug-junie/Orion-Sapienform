@@ -1,26 +1,52 @@
 # Claude universe (sketch)
 
-A 3D map of recent Claude Code sessions, the work they touched, and where that work overlaps.
+A 3D map of recent Claude Code and Cursor sessions, the work they touched, and where that work overlaps. A sessions table lists the same sessions as rows, with a button that gets you back into each one.
 Design: `docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`.
 
 ## Run it
 
-On athena, from the repo root:
+It runs as a systemd user unit on athena, from the primary main checkout. Install or update it after a merge:
+
+```bash
+orion/dev_universe/systemd/install.sh            # --replace also stops a hand-started server on the port; --check changes nothing
+```
+
+The unit restarts the server when it fails, waiting longer each time (5 s up to 5 min). Without linger, a user unit stops when athena's last login ends; the installer prints the one `sudo loginctl enable-linger athena` command when linger is off. Logs: `journalctl --user -u orion-dev-universe`.
+
+By hand, from the repo root:
 
 ```bash
 PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790 --allow-host athena
 ```
 
-Then open `http://100.92.216.81:8790/` from any machine on the tailnet. Use `--host 127.0.0.1` to keep it on the host only.
+Then open `http://100.92.216.81:8790/` (map) or `http://100.92.216.81:8790/sessions` (table) from any machine on the tailnet. Use `--host 127.0.0.1` to keep it on the host only.
 
-It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl`, which no container can see.
+It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl` and `~/.cursor/projects/*Orion-Sapienform*/agent-transcripts/`, which no container can see.
+
+## Sessions table
+
+`/sessions` lists the newest 100 sessions (filter by words, by Claude or Cursor, by running or ended; up to 1000). Each row has the title, source, state, last active (relative, and in Mountain time), start time, worktree and branch, model, prompt count, PRs (with state) and issues, Claude Code's cost estimate (not a bill, never summed), and the last prompt. The data is `/sessions.json`, open like `/snapshot.json`.
+
+The last column gets you back in:
+
+- **Open**: the session runs in a cc-* tmux server. Opens the browser terminal, as on the map.
+- **Resume**: the session has ended. Starts `claude --resume <id>` (or `cursor-agent --resume <id>`) in the folder it ran in, inside a new cc-* tmux server with the same tmux config as the shell wrapper, then opens the terminal on it. The tmux server runs in its own systemd scope, so restarting the map server does not kill it. Resume is refused, with the reason on the row, when the session is already running, when its folder is gone (a removed worktree), or when a Cursor chat was made in the Cursor app (cursor-agent can only resume its own chats). Resume needs a paired browser, the exact Origin, an allowed Host, and a page token from `/sessions/token`; it is a POST, so a link or an image cannot start a session. Every launch is written to `attach.jsonl` as `resume_launch`.
+- **Headless runs** (`claude -p`, entrypoint `sdk-cli`; most are Orion's PR keep-up runs) are hidden by default; the "show headless runs" filter brings them back with an amber "headless" badge. They have no Resume button: their tool denies (`--disallowedTools`) sit on the original command line, not in the transcript, so a resume would start a new interactive session with wider tool rights. Copy command still works if you mean it.
+- **Linger**: the server reads athena's linger setting at start. While it is off, every Resume row says that a resumed session stops when athena's last login ends.
+- **Copy command**: always there. The plain shell line, for example `cd /mnt/scripts/Orion-Sapienform-sky && claude --resume <id>`.
+
+**Titles.** Claude: the `/rename` title, then Claude Code's own generated title (`ai-title` records), then the first typed prompt. A headless run (`claude -p`, such as a PR keep-up run) is named by the PR it worked on. Cursor: the cursor-agent chat name, unless it is the default "New Agent", then the first prompt. Each row says where its title came from.
+
+**Freshness.** A new or ended session shows up within about 10 seconds. The Claude Code `SessionStart` and `SessionEnd` hooks (`scripts/hooks/dev_universe_poke.py`) touch `~/.orion/dev-universe/poke`, and the server also watches the transcript folders' mtimes (Cursor has no hooks). It checks every second and rebuilds the snapshot, reusing GitHub titles from the last fetch (`github.json`, one TTL). Measured on athena 12-08: 3 to 8 s from poke to a new snapshot; a new interactive session was listed 7.8 s after it started. A warm rebuild takes about 1.8 s of one core; rebuilds are at least 4 s apart (`WATCH_MIN_REBUILD_SECONDS`), and GitHub is asked at most once per TTL (120 s by default) because titles come from `github.json`. In 5 minutes of normal use the watched folders moved once.
+
+**Hub.** Hub's **Sessions** tab shows the same table. Hub reads `/sessions.json` on its own server (`HUB_DEV_UNIVERSE_URL`), because Hub is https and this server is plain http, and a browser blocks that mix. Open and Resume in Hub open this server's `/sessions?focus=<id>` page in a new tab, where you click again: Hub never proxies `/term`, `/pair`, `/sessions/token` or `/resume`, and a cross-site link does not carry the pairing cookie. The 3D map frames in Hub only when Hub is opened over http. Hub listens on every interface, so its sessions route answers only loopback clients (`tailscale serve` forwards Hub's https address to 127.0.0.1) and Tailscale addresses, the same rule the map server keeps; a LAN address gets 403.
 
 ## What you see
 
 - **Claude Prime**: the gold node in the centre. It does not run yet. Its panel shows repo-wide counts fetched from GitHub (open issues, issues waiting on Juniper, open PRs), labelled as repo state, not Prime's work.
-- **Galaxy**: one session, or a chain of sessions joined by compaction or a fork. The galaxy's distance from Prime grows with how long ago it was last active.
+- **Galaxy**: one session, or a chain of sessions joined by compaction or a fork. Blue galaxies are Claude Code sessions; teal ones, labelled "Cursor ·", are Cursor agent sessions. Cursor sessions are not in Claude Code's live list, so they do not pulse; the sessions table shows them running when they were resumed into tmux. The galaxy's distance from Prime grows with how long ago it was last active.
 - **Bodies orbiting a galaxy**: worktrees it worked in (green), PRs it linked (violet), specs it edited (blue), and issues it filed (orange). The issues are its parked findings.
-- **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files. The panel shows how many files they share and the Jaccard value behind the brightness. The panel also says, for the snapshot on screen, whether pairs sharing one file and pairs sharing two or more are more common than chance. Each snapshot computes that by dealing the same files out again at random between sessions 200 times (`overlap_baseline` in `snapshot.py`).
+- **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files. The panel shows how many files they share and the Jaccard value behind the brightness. The panel also says, for the snapshot on screen, whether pairs sharing one file and pairs sharing two or more are more common than chance. Each snapshot computes that by dealing the same files out again at random between sessions 200 times (`overlap_baseline` in `snapshot.py`). Every session keeps its number of files. Sessions take their turn biggest first, and each draws its files one at a time from what is left. If a draw gives a file the session already has, only that draw is retried. So one file edited by many sessions no longer blocks the deal (issue #4675). If a session still cannot get enough distinct files, that one trial is drawn per pair from the hypergeometric chance instead (two sessions picking files at random from the same distinct files). That fallback ignores how popular a file is, so it reads chance as lower. The result names how it was made in `method` (`deal`, `deal+hypergeometric` or `hypergeometric`) and counts fallback trials in `trials_hypergeometric`. When there is no baseline at all, the panel says "No chance floor computed" and that one shared file can be a coincidence; it never shows overlaps as checked when they are not.
 
 Controls: drag to orbit, scroll to zoom, and W/A/S/D/Q/E to fly (Shift for speed). Click a node to fly to it and open its panel. **Dock** adds the node to the tray. **Copy context for Claude** copies pointers you can paste into any session: transcript paths, PR and issue numbers, spec paths. **Board** flattens the map into a top-down view.
 
@@ -43,9 +69,11 @@ Live state comes from `claude agents --json`, joined to tmux panes by process id
 
 ## Data and privacy
 
-The page is read-only. The only writes are `~/.orion/dev-universe/snapshot.json`, a parse cache, and the attach log. None is committed.
+The map and table are read-only. The only writes are `~/.orion/dev-universe/snapshot.json`, a parse cache, a GitHub title cache (`github.json`), the poke file, and the attach log. None is committed. Resume is the one action that starts something: a `claude` or `cursor-agent` process in tmux.
 
-Anyone who can reach the server can read `/snapshot.json` and `/live.json`. No pairing is needed for those two; pairing guards only the terminal. Today that means every device on the tailnet, and every one of them is under Juniper's own login (checked 2026-12-02: 10 nodes, one login), plus Orion, which reads it on purpose. If a device that belongs to anyone else joins the tailnet, these two routes must move behind pairing first (#4199). The server enforces this at start: before it binds a non-loopback address it reads `tailscale status --json` and refuses to start when any peer belongs to another login, is shared in, or the list cannot be read. `--allow-foreign-peers` overrides. It checks once, at start; a device that joins later is caught at the next restart.
+Anyone who can reach the server can read three routes without pairing: `/snapshot.json`, `/sessions.json` and `/live.json`. They carry prompts (cut to 200 characters), folders, branches, transcript paths, cost estimates and the resume shell command. Hub's Sessions tab re-serves `/sessions.json` to loopback and tailnet clients. For headless runs (`claude -p`, such as Orion's PR keep-up, whose prompt is a long brief), an unpaired reader and Hub get the prompt and title cut to 80 characters. Pairing guards the terminal and Resume.
+
+The pairing key's reach grew with Resume: it used to mean "attach to a session that is already running"; now it also means "start an agent (`claude --resume` or `cursor-agent --resume`) in any folder the snapshot names". The folder always comes from the snapshot, never from the request, and headless runs are never resumed with one click. Issue #4199 tracks per-browser revocation of the key. Today that means every device on the tailnet, and every one of them is under Juniper's own login (checked 2026-12-02: 10 nodes, one login), plus Orion, which reads it on purpose. If a device that belongs to anyone else joins the tailnet, these three routes must move behind pairing first (issue #4199). The server enforces this at start: before it binds a non-loopback address it reads `tailscale status --json` and refuses to start when any peer belongs to another login, is shared in, or the list cannot be read. `--allow-foreign-peers` overrides. It checks once, at start; a device that joins later is caught at the next restart.
 
 `cost_estimate_usd` is Claude Code's own list-price estimate. It is not a bill, and it has not been checked against real billing. A resumed, forked or compacted session starts from its parent's running total, so summing it across sessions counts the parent again: on 2026-12-02 at least $475.67 of a $4,723.90 sum was such double counting, in 5 sessions. Never sum it. The map says "includes the session it continues" on those sessions.
 
@@ -58,16 +86,87 @@ Per session, the snapshot holds:
 
 It holds no tool output and no assistant text. Repo-wide counts (open issues, issues waiting on Juniper, open PRs) sit in `repo`, with the time they were fetched from GitHub. They are not Claude Prime's work; `prime` holds only Prime's status.
 
+Cursor sessions come from `~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>.jsonl`: the text inside `<user_query>` is the prompt (Cursor's injected "Briefly inform the user…" follow-ups are skipped), the first `<timestamp>` is the start, the file mtime is the last activity, edits come from `StrReplace`/`Write`-like tool calls, and PRs from PR links and `gh pr <verb> N` commands. Cursor writes no model name, so the model reads "unknown". Chat names come from `~/.cursor/chats/*/<id>/store.db`.
+
 The transcript format is Claude Code's internal format, not a published contract. The parser counts lines it cannot read and shows that count in the page header.
+
+## Handoffs, tangents and the Prime seat (Patch 2 + 3)
+
+Long sessions fill their context and drop ideas on the way. This part makes a session hand its work to a fresh session before that happens, and keeps the ideas it did not build on the map until someone deals with them. Design: the "Patch 2 + 3" section of the spec.
+
+**The control plane.** A second small server, `orion/dev_universe/control/server.py`, on 127.0.0.1:8791 only. It starts successor sessions, types messages into cc-* tmux panes, records handoffs and tangents, raises flags, and serves Prime's digest. Everything it does is one line in the coordination log, `~/.orion/dev-universe/log.jsonl` (mode 600, append-only). Edits go to their own file, `edits.jsonl`, which moves to `edits.jsonl.1` past 5 MB (one old file kept). Each 15 s check reads only the new lines of both files. Every write needs a token from `~/.orion/dev-universe/control.token` (Juniper and her sessions) or `prime.token` (the Prime seat, which cannot use `execute`). Every request must carry a loopback Host for port 8791. It starts sessions only in the main checkout or an Orion-Sapienform worktree. Nothing in it merges, pushes or closes a PR.
+
+**Install.** `orion/dev_universe/systemd/install.sh` installs and restarts both user units: `orion-dev-universe` (the map, :8790) and `orion-dev-universe-control` (the control plane, :8791). Run it from the primary main checkout after merge. `--check` says what runs and changes nothing. Both end by asking the control plane `GET /health`; if it does not answer, they say so and exit 1. Logs: `journalctl --user -u orion-dev-universe-control`.
+
+**The command.** A session talks to the control plane with `scripts/universe`. It is not called `du`, because `du` is the disk-usage command. Run it from your worktree root; it does not change folder, because `handoff new` writes the folder you are in into the page, and the successor starts there.
+
+```bash
+scripts/universe handoff new                       # prints the path of a prefilled page
+scripts/universe handoff submit <page path>        # checks the page, starts the successor
+scripts/universe tangent resolve <id> --built <PR> | --filed <issue> | --killed "<reason>"
+scripts/universe blocked "<reason>"                # tells Prime this session is stuck
+scripts/universe scope "<new scope>"               # tells Prime this session changed what it is doing
+scripts/universe log message --to <session> "<text>"   # records a SendMessage you sent
+scripts/universe digest [--since N] [--mark-read]  # what changed since Prime last read
+scripts/universe prime start                       # starts the one Prime seat
+```
+
+If the control plane is not running, every command prints one line and exits 2: `control plane not running: install with orion/dev_universe/systemd/install.sh` (a submit adds where your page is saved).
+
+Who is acting: inside Claude Code the command reads `CLAUDE_CODE_SESSION_ID` and acts as that session. In a plain shell, Juniper adds `--actor juniper`. In the Prime seat it acts as Prime.
+
+**The handoff, in order.**
+
+1. The budget hook (`scripts/hooks/dev_universe_budget.py`) counts your typed prompts and context use. Text the control plane typed (a `[from ...]` message, a `[flag ...]` ping, a first prompt) does not count. Past the budget it adds a note to your turn: finish the step you are on, then hand off. It never blocks a prompt. After the first note it repeats at most every second prompt.
+2. The budget depends on the work, read from the files the session edited: mostly `docs/*.md` is design (4 prompts), code or config is build (7), no edits yet is unknown (5), the Prime seat is 10. Context past 60% also triggers it. Context is the last turn's input tokens divided by the window: 1,000,000 once the session has gone past 200,000 tokens (Claude Code never writes "[1m]" in the transcript), else 200,000. Once the context trigger fires it stays fired for that session, even when the window guess later grows to 1,000,000.
+3. The session runs `scripts/universe handoff new` and fills the page: Doing, Done (with evidence), Open, Suggested but not done, Read first. The page lists the lineage's open tangents, so the session can agree with one instead of writing a copy.
+4. `scripts/universe handoff submit <path>` sends it. A page missing a section, or with a tangent line that does not parse, is refused with the reason, and nothing starts.
+5. The control plane writes the new tangent ids into the page and starts the successor: a plain `claude` in a new cc-* tmux server in the same worktree. Its first prompt is short and points to the page on disk. About 2 s later the control plane checks the successor still runs. If it already exited, the submit fails with the reason, nothing is parked, and the page is put back as written. A page hands off only once.
+6. The successor's SessionStart hook logs `session_bound`. The map then draws the successor in its predecessor's galaxy, and the session panel's data carries `handoff_from`.
+7. The old session is not killed. Its pane says the handoff happened. Juniper closes it.
+
+**Tangent lines.** Under "Suggested but not done", one idea per line:
+
+```markdown
+- new: Retry the Hub tab on 502 — transcript:<session>#<message uuid>
+- t-3f9a1c: Retry the Hub tab on 502      (agrees with an open tangent, by id only)
+  - sub: Show "warming up" instead of an error   (a smaller idea under the line above)
+```
+
+On the map a tangent is an amber body. It has an amber thread to every galaxy that parked it. Its sub-ideas are small amber bodies orbiting it. A tangent three or more sessions parked is drawn larger. Its panel shows the idea, who parked it, its sub-ideas, where it came up, and the one command that takes it off the map.
+
+**How a tangent leaves.** Only by a resolve: `--built <PR>` (a PR built it), `--filed <issue>` (an issue now holds it), or `--killed "<reason>"` (dropped, with a reason; an empty reason is refused). Prime can use `--built` and `--filed`. `--killed` needs Juniper or a session. When a parent is resolved, its open sub-ideas stay on the map.
+
+**The Prime seat.** One supervising Claude session, started with `scripts/universe prime start` in the main checkout, in a cc-prime-* tmux. Its role is to observe, propose and coordinate. It never merges. It reads `scripts/universe digest`: handoffs, new and resolved tangents, open flags, live sessions and blocked sessions since its last read. No model makes the digest; it is counted from the log. Only Prime's own read moves its place in the log (`--mark-read` moves it for anyone else). The control plane checks every 15 s and raises a flag once per cause: two live sessions edited the same file within 60 s (`same_file`), a session said it is blocked, a session changed scope, a handoff parked a new tangent, a spawned session ran no turn within 60 s (`spawn_unbound`, often a trust prompt), or the edit log rotated twice between checks and lost lines (`edit_gap`). A predecessor and its successor are one line of work, so they never raise `same_file`; the same file and pair is flagged again after 10 minutes. It types one line into Prime's pane, at most once a minute: `[flag same_file] run: scripts/universe digest`.
+
+**Flags and switches.**
+
+- Turn the whole handoff nudge off: create the file `~/.orion/dev-universe/handoff.off`. Delete it to turn the nudge back on. This is the kill switch.
+- Turn it off for one session: start it with `ORION_DEV_UNIVERSE_HANDOFF=0`.
+- `DEV_UNIVERSE_CONTEXT_WINDOW=<tokens>` overrides the context window guess.
+- Headless runs (`claude -p`) are never nudged.
+- Only a session in a managed cc-* tmux is nudged: `TMUX` is set and its socket's file name matches `^cc-[A-Za-z0-9_-]+$`. Juniper's wrapped sessions, Resume, successors and the Prime seat all run that way.
+- No nudge when the control plane does not answer `GET /health` within 0.3 s.
+- Before install there is no `~/.orion/dev-universe/control.token`, so both hooks (budget and edit log) do nothing. The kill switches above turn off the edit log too.
+
+**What the map reads.** The snapshot reads the coordination log from its own state folder. It stays schema `orion.dev_universe.snapshot.v1`; it only adds keys: `handoff_from` on a session, bodies of kind `tangent`, and `sources.coordination_log` (events read, lines that did not parse). The header shows that count. The map server also passes on three reads of the control plane: `/control/tangents`, `/control/digest` and `/control/events`. They are GETs only; nothing on the map can start a session, type into one, or resolve a tangent. They need the pairing cookie, like `/term`, because the digest and events carry session ids, blocked reasons and logged message text. An unpaired request gets 401 JSON. When the control plane is down they answer 503 with the reason. Every handoff records its kind, prompts and context share, and where those came from (`facts_source`: the hook's state file, else the predecessor's transcript). `orion/dev_universe/evals/run_handoff_eval.py` prints them with how many prompts each successor needed before its first edit. Hub has no route to the control plane at all (a test in `services/orion-hub/tests/test_dev_sessions_hub_tab.py` keeps it that way).
+
+**UNVERIFIED.** None of this has run live yet. Not proven: a real successor binding through its SessionStart hook, the successor showing up in its predecessor's galaxy within 10 s, Prime pings landing in a real pane, and whether a fresh worktree makes `claude` ask to trust the folder before its hooks run. The live smoke below checks the first two.
 
 ## Checks
 
 ```bash
 PYTHONPATH=. python -m pytest -q orion/dev_universe/tests
 node --test orion/dev_universe/static/universe-core.test.js
+node --test orion/dev_universe/static/*.test.js   # both page helpers at once
+node --test orion/dev_universe/static/sessions-core.test.js
+PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
+  node orion/dev_universe/evals/sessions_browser_smoke.cjs http://127.0.0.1:8790 "$(cat ~/.orion/dev-universe/key)" /tmp   # needs serve.py running; never clicks Resume
 PYTHONPATH=. python orion/dev_universe/evals/run_snapshot_eval.py            # live, host only
+PYTHONPATH=. python orion/dev_universe/evals/run_handoff_eval.py             # read-only: rework after each handoff
 PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
   node orion/dev_universe/evals/universe_browser_smoke.cjs http://127.0.0.1:8790 /tmp   # needs serve.py running
 node orion/dev_universe/evals/terminal_browser_smoke.cjs http://<host>:8790 "$(cat ~/.orion/dev-universe/key)" <live-session-id> /tmp   # a live cc-* session
 PYTHONPATH=. python orion/dev_universe/evals/terminal_loopback_smoke.py   # own server + throwaway tmux on loopback: attach, input, key rotation, attach log
+PYTHONPATH=. python orion/dev_universe/evals/handoff_live_smoke.py --yes   # real claude in a scratch worktree: handoff, session_bound, galaxy join, tangent shows then leaves
 ```

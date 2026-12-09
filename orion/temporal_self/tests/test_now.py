@@ -65,7 +65,9 @@ def test_registry_refuses_a_kind_claimed_twice_an_unknown_kind_and_an_unknown_ru
 def test_new_kinds_never_fold_into_an_arc():
     assert S.EXPERIENCE_ONLY_KINDS == {"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                        "dream_day", "reverie_question", "intention_close", "day_letter",
-                                       "personality_choice", "goal_episode"}
+                                       "personality_choice", "goal_episode", "project_step", "rhythm_measure",
+                                       "hub_browse", "room_arrival", "finding_bet", "orion_want",
+                                       "body_change_review"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -76,9 +78,23 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "exceedance_id": 1, "scored_at": T, "hit_raw": False, "probability": 0.1, "n_paths": 40,
             "estimate_id": "e1", "created_at": T, "details": {"estimator": "family_c_pooled_run", "effect_z": 2.0},
             "day": "2026-11-17", "question_id": "q1",
-            "episode_id": "episode-artifact-1", "verdict": "failed", "verdict_at": T}
+            "episode_id": "episode-artifact-1", "verdict": "failed", "verdict_at": T,
+            "step_id": "step_1", "project_id": "proj_aaaaaaaaaaaa", "produced": 1,
+            "window_end": T, "measured_count": 1,
+            # hub_browse / room_arrival (PR #4627): adapters filter on these fields.
+            "event_id": "hub_browse:20261208T0100:/", "occurred_at": T,
+            "event_type": "room_arrival", "stream_id": "cam0", "narrative": "someone came in",
+            "bet_id": "curiosity.finding:ab12cd34", "run_id": "ab12cd34", "status": "happened", "stated_p": 0.9, "settled_at": T,
+            # body_change_review (Patch 3): a written brief needs a brief id, a PR number and written_at.
+            "brief_id": "rb:4781:1919c71bcf", "pr_number": 4781, "written_at": T,
+            # orion_want (issue #4693)
+            "action": "spoke", "want_id": "want_aaaaaaaaaaaa", "words": "a quiet hour", "at": T}
+
     tables = {S.ADAPTERS[k](base).source_table for k in S.EXPERIENCE_ONLY_KINDS}
-    assert tables == S.EXPERIENCE_ONLY_TABLES
+    # room_arrival reuses vision_events (also street/office arc rows), so that table stays
+    # arc-eligible and is not listed in EXPERIENCE_ONLY_TABLES.
+    assert S.EXPERIENCE_ONLY_TABLES <= tables
+    assert tables - S.EXPERIENCE_ONLY_TABLES <= {"vision_events"}
 
 
 def test_now_models_are_registered():
@@ -135,7 +151,8 @@ def test_build_now_caps_two_per_organ_and_twelve_in_all_every_organ_seated_befor
                        "vision_percept", "gpu_wait", "metacog_observation", "memory_episode", "chat_turn"):
         for j in range(3):
             rows.append(row(f"{organ_kind}:{j}", organ_kind, sal=round(0.1 * j + 0.01 * len(rows), 3)))
-    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG)
+    # A total cap below the default (24 seats since #4752) so it binds here: build_now takes any max_items up to it.
+    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG, max_items=12)
     assert len(now.items) == 12
     organs = [i.organ for i in now.items]
     assert max(organs.count(o) for o in set(organs)) == 2
@@ -508,7 +525,8 @@ def test_pinned_rows_come_first_outside_the_organ_cap_and_inside_the_total():
     own = row("prime_thought:mine", "prime_thought", sal=1.0)
     pins = [old_chat, row("chat_turn:2", "chat_turn"), own, row("reading_turn:x", "reading_turn"),
             row("reading_turn:y", "reading_turn")]
-    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG, pinned=pins)
+    # max_items=12: a total cap that binds here (the default is 24 since #4752).
+    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG, pinned=pins, max_items=12)
     ids = [i.event_id for i in now.items]
     # The reader's own organ is never pinned; at most NOW_MAX_PINNED; pins first, in order; no duplicates.
     assert ids[:NOW_MAX_PINNED] == ["chat_turn:old", "chat_turn:2", "reading_turn:x"]
@@ -625,6 +643,10 @@ def test_patch7a_labels_fall_back_to_plain_words_without_a_stored_label():
     assert now_label("intention_close", "", None, {}) == "an intention closed"  # never "None"
     assert now_label("personality_choice", "", "chose", {}) == "Prime made a choice [chose]"
     assert now_label("personality_choice", "", "chose", {"alternatives": 4}) == "Prime chose one of 4 options"  # verdict word already in it
+    assert now_label("project_step", "", None, {"project_id": "proj_aaaaaaaaaaaa"}) == "project proj_aaaaaaaaaaaa step"
+    assert now_label("project_step", "", "not_produced", {}) == "a project step [not_produced]"
+    assert now_label("project_step", "no lasting trace", "not_produced", {"project_id": "proj_aaaaaaaaaaaa"}) == (
+        "project step: no lasting trace [not_produced]")
 
 
 
@@ -637,8 +659,29 @@ def test_a_first_of_kind_patch7a_row_takes_a_seat_against_twelve_busy_organs():
     rows = [dict(row(f"{k}:{j}", k, at=T - timedelta(minutes=j)), kind_total=200) for k in busy for j in range(3)]
     lone = [dict(row(f"{k}:first", k, at=T - timedelta(hours=5)), kind_total=1)
             for k in ("day_letter", "intention_close", "personality_choice")]
-    now = build_now([*rows, *lone], "prime", since=T - timedelta(hours=6), as_of=T, shown_id="s", registry=REG)
+    # max_items=12: the old total cap, so the lone rows still compete for seats (the default is 24 since #4752).
+    now = build_now([*rows, *lone], "prime", since=T - timedelta(hours=6), as_of=T, shown_id="s", registry=REG,
+                    max_items=12)
     ids = [i.event_id for i in now.items]
     assert len(ids) == 12
     assert {"day_letter:first", "intention_close:first", "personality_choice:first"} <= set(ids)
     assert all(i.salience is None for i in now.items if i.event_id.endswith(":first"))
+
+
+def test_a_busy_review_brief_kind_does_not_take_memorys_seats_from_episodes():
+    """Orion's review of PR #4812: about 65 briefs a day land in the memory organ beside memory_episode and
+    consolidation_window_close (all unscored). Each kind's best row comes before any kind's second, and at equal
+    standing the kind with fewer rows goes first, so the busy brief kind sits last in memory's two seats."""
+    briefs = [row(f"b{i}", "body_change_review", at=T - timedelta(minutes=i)) for i in range(60)]
+    for r in briefs:
+        r["kind_total"] = 60
+    episode = {**row("ep", "memory_episode", at=T - timedelta(hours=5)), "kind_total": 20}
+    window = {**row("cw", "consolidation_window_close", at=T - timedelta(hours=6)), "kind_total": 4}
+    now = build_now([*briefs, episode, window], "prime", since=T - timedelta(days=1), as_of=T, shown_id="s",
+                    registry=REG)
+    memory = [i.source_kind for i in now.items if i.organ == "memory"]
+    assert sorted(memory) == ["consolidation_window_close", "memory_episode"]
+    # With no episode in the window, one brief takes the free seat; never a second while another kind waits.
+    now = build_now([*briefs, window], "prime", since=T - timedelta(days=1), as_of=T, shown_id="s", registry=REG)
+    assert sorted(i.source_kind for i in now.items if i.organ == "memory") == ["body_change_review",
+                                                                               "consolidation_window_close"]

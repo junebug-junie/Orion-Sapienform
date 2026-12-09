@@ -365,6 +365,80 @@ services:
     networks:
       - app-net
 
+  # The body car's camera (body car Phase 3 spec §3.1; issue #4746 option A,
+  # decided by Juniper 2026-12-08): the Logitech C920 on Hermes, the Pi on the
+  # car. HERMES ONLY (same host rule as orion-body-runtime, issue #4485):
+  #   - behind the `hermes-body` profile, so a plain `up` of this file on
+  #     athena, circe or carbon never starts it;
+  #   - app/body_ring.py refuses to start unless RETINA_BODY_RING=1 and the
+  #     node name (ORION_NODE_NAME, else root .env NODE_NAME) is
+  #     ORION_BODY_RETINA_HOST (hermes).
+  # It keeps the camera open into an in-memory ring of the last 3 s at 5 fps.
+  # Ring frames stay in RAM: never on disk, never uploaded, never announced.
+  # Only frames a drive (POST /witness) or a look (POST /look) selects go to
+  # orion-percept-store on athena (over Tailscale) and onto orion:vision:frames,
+  # tagged selection=drive_window|inspect_look. Its HTTP (/health, /witness,
+  # /look) publishes no port: it is reachable only on the orion-body-net
+  # bridge network, which orion-body-runtime's compose creates. So deploy (or
+  # redeploy) orion-body-runtime first on Hermes; this service then joins it.
+  # No code bind mounts: Hermes runs the built image.
+  # On Hermes:
+  #   scripts/safe_docker_build.sh orion-vision-retina --profile hermes-body up -d --build orion-body-retina
+  orion-body-retina:
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+    profiles: ["hermes-body"]
+    build:
+      context: ../..
+      dockerfile: services/orion-vision-retina/Dockerfile
+    container_name: orion-body-retina
+    restart: unless-stopped
+    networks:
+      - orion-body-net
+    environment:
+      - PYTHONDONTWRITEBYTECODE=1
+      - SERVICE_NAME=vision-retina-body
+      - ORION_BUS_URL=${ORION_BUS_URL:-redis://100.92.216.81:6379/0}
+      - ORION_BUS_ENFORCE_CATALOG=${ORION_BUS_ENFORCE_CATALOG:-false}
+      - ORION_BUS_VELOCITY_TRACKING_ENABLED=${ORION_BUS_VELOCITY_TRACKING_ENABLED:-false}
+      - CHANNEL_RETINA_PUB=${CHANNEL_RETINA_PUB:-orion:vision:frames}
+      - RETINA_BODY_RING=1
+      - RETINA_SOURCE_TYPE=webcam
+      - RETINA_SOURCE=/dev/video0
+      - RETINA_STREAM_ID=orion-body
+      # Matches the Atlas part id.
+      - RETINA_CAMERA_ID=hermes-c920
+      - RETINA_FPS=${ORION_BODY_RETINA_FPS:-5.0}
+      - RETINA_WIDTH=640
+      - RETINA_HEIGHT=480
+      - RETINA_BODY_RING_SECONDS=${RETINA_BODY_RING_SECONDS:-3.0}
+      - RETINA_FRAME_MODE=percept_store
+      # orion-percept-store on athena, over Tailscale (like the bus).
+      - RETINA_PERCEPT_STORE_URL=${ORION_BODY_PERCEPT_STORE_URL:-http://100.92.216.81:8021/percepts}
+      - RETINA_PERCEPT_STORE_TOKEN=${RETINA_PERCEPT_STORE_TOKEN:-}
+      - RETINA_PERCEPT_TIMEOUT_SEC=${RETINA_PERCEPT_TIMEOUT_SEC:-10.0}
+      - JPEG_QUALITY=${ORION_BODY_RETINA_JPEG_QUALITY:-85}
+      - SOURCE_RECONNECT_SECONDS=${SOURCE_RECONNECT_SECONDS:-5.0}
+      - ORION_BODY_RETINA_HOST=${ORION_BODY_RETINA_HOST:-hermes}
+      # Host guard input (the container's own host name is random). Same key as
+      # orion-body-runtime; falls back to the root .env NODE_NAME (athena on athena,
+      # so it refuses there). No default: unset refuses.
+      - ORION_NODE_NAME=${ORION_NODE_NAME:-${NODE_NAME:-}}
+      # 0 = camera closed; orion-body-runtime reads the same key (leaf expected_offline).
+      - ORION_BODY_CAMERA_ENABLED=${ORION_BODY_CAMERA_ENABLED:-1}
+      # Empty = uncalibrated: peak numbers reported, motion_observed null (issue #4744).
+      - ORION_BODY_WITNESS_MIN_STRENGTH=${ORION_BODY_WITNESS_MIN_STRENGTH:-}
+      - RETINA_CLIP_ENABLED=false
+    devices:
+      - /dev/video0:/dev/video0
+    command: ["uvicorn", "app.body_ring:app", "--host", "0.0.0.0", "--port", "8000"]
+
 networks:
   app-net:
     external: true
+  # Created by services/orion-body-runtime/docker-compose.yml (Hermes only).
+  orion-body-net:
+    external: true
+    name: orion-body-net

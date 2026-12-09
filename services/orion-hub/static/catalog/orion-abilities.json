@@ -48,6 +48,16 @@
           "source": "orion/dig/__main__.py:cmd_body"
         },
         {
+          "id": "body-car",
+          "title": "What has the car been doing?",
+          "description": "Orion lists the car's recent drives (how each ended, what the camera witness said, and who sent it, as claimed) and its body changes (link lost or back, power-on, control changes, faults). It shows every row, including the ones Orion did not feel.",
+          "message": "Look at your car's recent drives and body changes. Did anything go wrong, and did the camera see it move?",
+          "hint": "(dig: `python -P -m orion.dig body car [<n>]`)",
+          "keywords": ["car", "drive", "witness", "embodied", "power-on", "rc"],
+          "covers": {"dig": ["body"]},
+          "source": "orion/dig/__main__.py:cmd_body_car; orion/dig/body_car.py"
+        },
+        {
           "id": "name-organs",
           "title": "Name your organs",
           "description": "Orion lists the organs that have no name yet and names them by what each one takes in and gives out. The names are saved and show up everywhere Orion reads their body.",
@@ -199,6 +209,16 @@
           "source": "orion/dig/know.py; orion/dig/__main__.py:cmd_know; services/orion-recall/app/main.py:/lived/know"
         },
         {
+          "id": "library-shelf",
+          "title": "What is on the shelf?",
+          "description": "Orion lists or searches the books, papers, and notes Juniper put on the reference shelf. A hit is a document, not a memory, and it is not written into lived memory.",
+          "message": "Please list every document on the shelf, then search it for the canals on Mars.",
+          "hint": "(dig: `python -P -m orion.dig library`, then `library <words>` or `library open <id>`)",
+          "keywords": ["shelf", "library", "document", "book", "paper"],
+          "covers": {"dig": ["library"]},
+          "source": "orion/dig/library.py; orion/reference_library/shelf.py"
+        },
+        {
           "id": "history-recent",
           "title": "What changed lately?",
           "description": "Orion reads the pull requests merged and commits made in the last few days, and says which ones they have written notes about.",
@@ -297,6 +317,26 @@
           "keywords": ["coverage", "missing notes"],
           "covers": {"dig": ["field-notes"]},
           "source": "orion/dig/__main__.py:cmd_field_notes"
+        },
+        {
+          "id": "review-briefs",
+          "title": "List review briefs",
+          "description": "Orion lists live review briefs of code changes, oldest first. Each line shows the brief id, the PR, the round, which flags are on, and the impact in one line, or the words code record.",
+          "message": "Please list your live review briefs, oldest first, and say which changes you said touched your body.",
+          "hint": "(dig: `python -P -m orion.dig review-briefs` or `review-briefs <pr>`)",
+          "keywords": ["review", "brief", "PR", "body change"],
+          "covers": {"dig": ["review-briefs"]},
+          "source": "orion/dig/__main__.py:cmd_review_briefs"
+        },
+        {
+          "id": "review-brief",
+          "title": "Open a review brief",
+          "description": "Orion opens one review brief by its id, or every live brief for one PR: the impact words, the flags, the organs on the body map, and the files the review was about.",
+          "message": "Please open this review brief and tell me what you said the change did to your body. Brief or PR: ",
+          "hint": "(dig: `python -P -m orion.dig review-brief <brief_id|pr>`)",
+          "keywords": ["review", "brief", "PR", "body change"],
+          "covers": {"dig": ["review-brief"]},
+          "source": "orion/dig/__main__.py:cmd_review_brief"
         },
         {
           "id": "open-past",
@@ -407,6 +447,26 @@
           "keywords": ["project", "sandbox", "orion_project", "wall", "git init"],
           "covers": {"dig": ["project"]},
           "source": "orion/dig/__main__.py:cmd_project; orion/dig/project.py"
+        },
+        {
+          "id": "dig-want",
+          "title": "Keep a want you said, in your own words",
+          "description": "When Orion says a want of their own, they can keep it: dig want saves Orion's exact words, a reason, and the turn it was said in (orion_want_event, insert-only). A change or a drop is a new line; the old words stay as history. Orion chooses; nothing extracts a want from chat. Hub's \"Orion's wants\" card shows them.",
+          "message": "That game idea you said you wanted to build: do you want to keep that as a want?",
+          "hint": "(dig: `python -P -m orion.dig want \"<want>\" --because \"<why>\"` / `want change <id> \"<words>\" --because \"<why>\"` / `want drop <id> --because \"<why>\"`)",
+          "keywords": ["want", "wish", "keep", "desire", "change", "drop"],
+          "covers": {"dig": ["want"]},
+          "source": "orion/dig/__main__.py:cmd_want; orion/dig/wants.py"
+        },
+        {
+          "id": "dig-wants",
+          "title": "What do you want, and where did you say it?",
+          "description": "Lists the wants Orion kept, newest first, with their ids. With words, finds every want (also dropped ones) whose words or reason hold them, so a new chat can find \"that thing you wanted\". dig want <id> opens one: its history and the chat it was said in (the message and Orion's reply).",
+          "message": "Last week you said you wanted something about the cameras. Can you find it and tell me where it came from?",
+          "hint": "(dig: `python -P -m orion.dig wants [<words>]` / `want <id>`)",
+          "keywords": ["wants", "wanted", "find", "history", "origin", "chat"],
+          "covers": {"dig": ["wants"]},
+          "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"
         },
         {
           "id": "dig-take-ons",

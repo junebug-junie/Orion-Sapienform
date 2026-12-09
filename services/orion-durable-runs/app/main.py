@@ -31,6 +31,7 @@ from orion.schemas.resource_admission import RESOURCE_EVENT_CHANNEL, RESOURCE_EV
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 
+from app.rhythm_routes import router as rhythm_router
 from app.settings import get_settings
 
 _settings = get_settings()
@@ -44,6 +45,8 @@ heartbeat: HeartbeatOnly | None = None
 _stop = asyncio.Event()
 _sweep_task: asyncio.Task[None] | None = None
 _checkpointer_cm: Any = None
+# Run claims' own pool (session advisory locks held for a whole drive): see _open_claim_lock_pool.
+_claim_lock_pool: Any = None
 checkpoint_prune: Any = None
 _checkpoint_prune_task: Optional[asyncio.Task] = None
 admission: Any = None
@@ -57,13 +60,18 @@ reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REM
 _reminiscence_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
+rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
+_rhythm_measure_task: asyncio.Task | None = None
 situation: Any = None
 temporal_self: Any = None
 claude_limits: Any = None   # app.physiology_store.ClaudeLimitCache while the physiology node runs
 market: Any = None          # app.physiology_market.Market while ORION_PHYSIOLOGY_BID_ENABLED (Patch C1)
+needs_reader: Any = None    # app.needs_reader.NeedsReader while ORION_PHYSIOLOGY_NEEDS_ENABLED (needs-not-cost Patch 1)
+relief_loop: Any = None     # app.relief_store.ReliefLoop while ORION_PHYSIOLOGY_RELIEF_ENABLED (needs-not-cost Patch 3)
 HTTP_EMBED_WAIT_SEC = 0.25  # personality care: the most an HTTP bid waits for its object text's embedding
 cooling_act: Any = None     # app.cooling_act.CoolingAct while ORION_COOLING_ACT_ENABLED (ladder retirement PR 5)
 _cooling_act_task: asyncio.Task | None = None
+_relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
 personality: Any = None
@@ -225,7 +233,7 @@ async def _open_checkpointer():
     _checkpointer_cm = AsyncConnectionPool(
         conninfo=_settings.postgres_uri,
         min_size=1,
-        max_size=8,
+        max_size=_settings.checkpoint_pool_max,
         open=False,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
     )
@@ -233,6 +241,29 @@ async def _open_checkpointer():
     saver = AsyncPostgresSaver(_checkpointer_cm)
     await saver.setup()
     return saver
+
+
+async def _open_claim_lock_pool():
+    """A separate pool for AdmissionRuntime.claim only.
+
+    A claim takes a session advisory lock and keeps its connection for the whole drive, which
+    includes the run's model turn (minutes). Live 2026-12-08 13:00-18:00Z: 7-9 admitted runs were
+    active at once and each pinned one of the shared pool's 8 connections, so checkpoint writes and
+    store reads waited 30 s and 150 runs failed with PoolTimeout. Sized well above the most runs
+    ever active at once; Postgres allows 300 connections."""
+    global _claim_lock_pool
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    _claim_lock_pool = AsyncConnectionPool(
+        conninfo=_settings.postgres_uri,
+        min_size=1,
+        max_size=_settings.claim_lock_pool_max,
+        open=False,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    )
+    await _claim_lock_pool.open()
+    return _claim_lock_pool
 
 
 def _sweep_saver(saver: Any) -> Any:
@@ -374,8 +405,8 @@ def _build_temporal_self(saver: Any):
         return await regulation_store.record_immune_findings(
             _checkpointer_cm, [regulation_store.immune_finding_row(f, day_id, now) for f in findings])
 
-    read_body, project_physiology, body_config, price_body = (_build_physiology() if s.physiology_enabled
-                                                              else (None, None, None, None))
+    read_body, project_physiology, body_config, price_body, read_needs = (
+        _build_physiology() if s.physiology_enabled else (None, None, None, None, None))
 
     global chronicle
     chronicle = _build_chronicle() if s.temporal_self_chronicle_enabled else None
@@ -396,7 +427,7 @@ def _build_temporal_self(saver: Any):
         max_prev_gap_sec=3.0 * s.temporal_self_tick_sec,
         read_body=read_body, project_physiology=project_physiology,
         physiology_min_interval_sec=s.physiology_min_interval_sec,
-        price_body=price_body,
+        price_body=price_body, read_needs=read_needs,
         record_binding=record_binding if s.temporal_self_binding_arcs_enabled else None,
         binding_max_gap_sec=3.0 * s.temporal_self_tick_sec,
         self_monitor_interval_sec=s.self_monitor_interval_sec,
@@ -438,6 +469,23 @@ def _build_self_monitor() -> dict:
 
     return {"collect_self_monitor": collect, "publish_self_monitor": publish,
             "record_self_monitor_history": record_history, "record_faculty_events": record_events}
+
+
+def _build_relief_loop():
+    """needs-not-cost Patch 3: the relief learner on the checkpointer's pool (app.relief_store)."""
+    from app.relief_store import ReliefLoop
+    from orion.integration.organs import load_organs
+    from orion.physiology.families import load_families
+
+    s = _settings
+    fams, err = load_families(s.physiology_families_path)
+    if err:
+        logger.warning("physiology_relief_families_unavailable reason=%s", err)
+    registry = load_organs()
+    return ReliefLoop(pool_getter=lambda: _checkpointer_cm, families_getter=lambda: fams,
+                      tz=s.orion_situation_timezone, allowance=s.physiology_energy_activity_allowance_usd,
+                      interval_sec=s.physiology_relief_interval_sec, own_kinds=list(registry.kinds_of("prime")),
+                      registered_kinds=sorted(registry.organ_of))
 
 
 def _build_physiology():
@@ -507,12 +555,32 @@ def _build_physiology():
                                   juniper_pacing=("on" if str(s.physiology_attention_pacing).strip().lower() == "on"
                                                   else "shadow"),
                                   juniper_waking_start_hour=s.hub_endogenous_outreach_quiet_end_hour,
-                                  juniper_waking_end_hour=s.hub_endogenous_outreach_quiet_start_hour)
+                                  juniper_waking_end_hour=s.hub_endogenous_outreach_quiet_start_hour,
+                                  energy_activity_allowance_usd=s.physiology_energy_activity_allowance_usd)
 
         def price_body(model, body, carry, now):
             return price_state(model, body, carry, now, budget_cfg)
 
-    return read_body, project_physiology, cfg, price_body
+    read_needs = None
+    if s.physiology_needs_enabled:
+        # needs-not-cost Patch 1 (SHADOW): the need vector + drive on every tick (app.needs_reader).
+        from app.event_wants_menu import menu_payload, read_menu
+        from app.needs_reader import NeedsReader
+
+        async def event_wants() -> dict:
+            if _checkpointer_cm is None:
+                raise RuntimeError("no database pool yet")
+            menu = await read_menu(_checkpointer_cm, market.families if market is not None else None,
+                                   now=datetime.now(timezone.utc), hours=24.0, limit=8)
+            return menu_payload(menu, include_care=True)
+
+        global needs_reader
+        needs_reader = NeedsReader(redis_getter=lambda: rpc_bus.redis if rpc_bus is not None else None,
+                                   hunger_inputs=lambda: hunger_inputs_body("prime", reader="physiology_needs"), event_wants=event_wants,
+                                   prediction_url=s.physiology_prediction_url)
+        read_needs = needs_reader
+
+    return read_body, project_physiology, cfg, price_body, read_needs
 
 
 def _build_market():
@@ -573,7 +641,8 @@ def _build_market():
                   prime_regulation=bool(getattr(s, "physiology_prime_regulation", False)),
                   consent_rules=consent_rules, consent_error=consent_err, personality=personality,
                   # Issue #3382: the 30-day weights replay runs in one worker process, off the bid loop's GIL.
-                  weights_executor=process_executor)
+                  weights_executor=process_executor,
+                  energy_charge=str(s.physiology_energy_charge).strip().lower() == "on")
 
 
 def _build_chronicle():
@@ -604,7 +673,10 @@ def _build_chronicle():
                                             ("retro_look", s.temporal_self_retro_look_enabled),
                                             ("street_event", s.temporal_self_street_episodes_enabled),
                                             ("office_session", s.temporal_self_office_sessions_enabled),
-                                            ("faculty_status_changed", s.self_monitor_enabled)) if not on)),
+                                            ("faculty_status_changed", s.self_monitor_enabled),
+                                            ("rhythm_measure", s.rhythm_census_emit_enabled),
+                                            ("body_change_review", s.body_change_review_temporal_enabled))
+                                    if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book())
 
 
@@ -645,8 +717,10 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
+    global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
+    global rhythm_measure, _rhythm_measure_task
     from app.runner import DurableRunner
 
     try:
@@ -668,7 +742,8 @@ async def lifespan(app: FastAPI):
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.
-            admission = AdmissionRuntime(_settings, runner, _checkpointer_cm, market_getter=lambda: market)
+            admission = AdmissionRuntime(_settings, runner, _checkpointer_cm, market_getter=lambda: market,
+                                         lock_pool=await _open_claim_lock_pool())
             # Admission migration is operator-managed, unlike saver migrations.
             # Fail startup if it has not been applied; never accept into memory.
             await admission.store.list_pending(limit=1)
@@ -681,6 +756,19 @@ async def lifespan(app: FastAPI):
                 logger.exception("durable_runs_resume_on_boot_failed")
         _stop.clear()
         _sweep_task = asyncio.create_task(runner.sweep_forever(_stop))
+        # Layer A1: one trailing-14-day measure per clock, at boot and then every 24 hours.
+        # Off by default (RHYTHM_MEASURE_ENABLED). GET /rhythm/clocks does not use this loop.
+        if _settings.rhythm_measure_enabled:
+            from app.rhythm_measure_loop import RhythmMeasureLoop
+
+            rhythm_measure = RhythmMeasureLoop(
+                pool=_checkpointer_cm,
+                retention_days=_settings.rhythm_measure_retention_days,
+            )
+            _rhythm_measure_task = asyncio.create_task(
+                rhythm_measure.run_forever(_stop), name="rhythm-measure")
+        else:
+            logger.info("rhythm_measure_not_started reason=RHYTHM_MEASURE_ENABLED=false")
         if _settings.checkpoint_prune_mode != "off":
             from app.checkpoint_prune import PrunePoller
 
@@ -701,6 +789,10 @@ async def lifespan(app: FastAPI):
             # Warm the history + weights at boot and keep them warm, so no bid waits on a database read
             # (issue #3382: the inline refresh made 0.5 s HTTP callers time out).
             _market_refresh_task = asyncio.create_task(market.run_refresher(_stop))
+        if _settings.physiology_relief_enabled:
+            # needs-not-cost Patch 3 (SHADOW): learn relief per family x need once per interval.
+            relief_loop = _build_relief_loop()
+            _relief_task = asyncio.create_task(relief_loop.run_forever(_stop), name="physiology-relief")
         if _settings.cooling_act_enabled:
             if market is None or rpc_bus is None:
                 # Its bid binds: no market (or no bus for the shed RPC) means it could never act.
@@ -809,10 +901,15 @@ async def lifespan(app: FastAPI):
             _reminiscence_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
+        if _rhythm_measure_task is not None:
+            _rhythm_measure_task.cancel()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
             _cooling_act_task.cancel()
+        if _relief_task is not None:
+            _relief_task.cancel()
+            await asyncio.gather(_relief_task, return_exceptions=True)
         if _market_refresh_task is not None:
             _market_refresh_task.cancel()
             await asyncio.gather(_market_refresh_task, return_exceptions=True)
@@ -845,6 +942,11 @@ async def lifespan(app: FastAPI):
                 await rpc_bus.close()
             except Exception:  # noqa: BLE001
                 pass
+        if _claim_lock_pool is not None:
+            try:
+                await _claim_lock_pool.close()
+            except Exception:  # noqa: BLE001
+                pass
         if _checkpointer_cm is not None:
             try:
                 await _checkpointer_cm.close()
@@ -853,6 +955,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="orion-durable-runs", lifespan=lifespan)
+app.include_router(rhythm_router)
 
 
 @app.get("/health")
@@ -880,6 +983,8 @@ async def health() -> dict[str, Any]:
         "reminiscence_tick": reminiscence.health() if reminiscence is not None else None,
         # The day dream Patch 2: the last night tick's decision (day, run submitted or why not).
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
+        # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
+        "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as
         # its own key so existing readers of /health see the same shape.
         "core_page_fold": core_pages["juniper"].health() if "juniper" in core_pages else None,
@@ -888,9 +993,12 @@ async def health() -> dict[str, Any]:
         # LangGraph checkpoint pruning: mode (dry_run ships), last pass's totals / deletions.
         "checkpoint_prune": (checkpoint_prune.health() if checkpoint_prune is not None
                              else {"mode": _settings.checkpoint_prune_mode}),
-        # The checkpointer's connection pool (max 8): the resume sweep's listing keeps one connection for minutes
-        # on its own saver, so a read waiting for a connection shows here (requests_waiting, requests_wait_ms).
+        # The checkpointer's connection pool (DURABLE_RUNS_CHECKPOINT_POOL_MAX): the resume sweep's listing keeps
+        # one connection for minutes on its own saver, so a read waiting for a connection shows here
+        # (requests_waiting, requests_wait_ms).
         "checkpoint_pool": _checkpoint_pool_stats(),
+        # Run claims' own pool: pool_size - pool_available is the number of runs being driven right now.
+        "claim_lock_pool": _pool_stats(_claim_lock_pool),
     }
 
 
@@ -903,7 +1011,11 @@ _POOL_STAT_KEYS = ("pool_min", "pool_max", "pool_size", "pool_available", "reque
 
 def _checkpoint_pool_stats() -> dict[str, Any] | None:
     """psycopg_pool's counters for the checkpointer pool (None before it opens). get_stats() counts since start."""
-    pool = _checkpointer_cm
+    return _pool_stats(_checkpointer_cm)
+
+
+def _pool_stats(pool: Any) -> dict[str, Any] | None:
+    """psycopg_pool's counters for one pool (None before it opens)."""
     get_stats = getattr(pool, "get_stats", None)
     if get_stats is None:
         return None
@@ -1054,6 +1166,10 @@ async def physiology_state() -> dict:
     age = (datetime.now(timezone.utc) - state.generated_at).total_seconds()
     return {"ok": True, "shadow": True, "age_sec": round(age, 1), "strain": state.strain.model_dump(mode="json") if state.strain else None,
             "prices": {c.constraint: (c.price.model_dump(mode="json") if c.price else None) for c in state.constraints},
+            # needs-not-cost Patch 1 (SHADOW): the need vector, its drive and held concerns by origin. None: off,
+            # or a state from before the field.
+            "needs": state.needs.model_dump(mode="json") if state.needs is not None else None,
+            "needs_reader": needs_reader.counts if needs_reader is not None else None,
             "state": state.model_dump(mode="json")}
 
 
@@ -1137,6 +1253,29 @@ async def physiology_bid(want: dict, object_text: Optional[str] = Query(default=
     # HTTP_EMBED_WAIT_SEC here; past it, care 0 for this bid (the embed is cached once it lands).
     decision = await market.bid(parsed, object_text=object_text, embed_wait_sec=HTTP_EMBED_WAIT_SEC)
     return decision.model_dump(mode="json")
+
+
+@app.get("/physiology/relief")
+async def physiology_relief() -> dict:
+    """Read-only debug (needs-not-cost Patch 3, SHADOW): the newest learned relief batch from physiology_need_relief,
+    survivors first, and the learner's last run (where each need's series came from, sample counts, error).
+    r > 0: acts of the family are followed by a larger drop in the need than matched no-act windows. Nothing decides
+    from it yet (Patch 4)."""
+    from app.relief_store import read_latest
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        rows = await read_latest(_checkpointer_cm)
+    except Exception as exc:  # noqa: BLE001 - a debug route reports, never raises
+        return {"ok": False, "reason": f"read_failed:{type(exc).__name__}", "rows": [],
+                "learner": relief_loop.last if relief_loop is not None else None}
+    from orion.physiology.relief import summarize
+
+    # One definition of in_bh / tested, shared with the replay eval (orion.physiology.relief.summarize).
+    return {"ok": True, "shadow": True, "summary": summarize(rows),
+            "rows": [{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in r.items()} for r in rows],
+            "learner": relief_loop.last if relief_loop is not None else {"enabled": False}}
 
 
 @app.get("/physiology/event-wants")
@@ -1307,7 +1446,7 @@ async def _now_read(coro):
 
 # The cursor (#3498) is the cut-off of the organ's newest CLOSED read (POST /temporal-self/now/use). The bound on
 # re-offer: an organ that never closed a read sees a rolling last day; one that stopped closing sees everything
-# since its last close, at most NOW_MAX_LOOKBACK_DAYS. Either way the now still shows at most 12 rows.
+# since its last close, at most NOW_MAX_LOOKBACK_DAYS. Either way the now still shows at most NOW_MAX_ITEMS rows.
 NOW_DEFAULT_LOOKBACK_HOURS = 24.0  # a reader that never closed a read sees the last day
 NOW_MAX_LOOKBACK_DAYS = 30  # temporal_self_event retention
 # The read's cut-off sits this far before the clock: ingested_at is the chronicle commit's START time, so a
@@ -1322,7 +1461,7 @@ NOW_HELD_LOOKBACK_HOURS = 24.0  # held-concern rows (#3783) are read from the la
 async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Optional[str] = None,
                             include: Optional[str] = None,
                             held: Annotated[Optional[list[str]], Query()] = None):
-    """Orion's now for one reading organ: at most 12 experiences of OTHER organs recorded since ``since``
+    """Orion's now for one reading organ: at most NOW_MAX_ITEMS (24) experiences of OTHER organs recorded since ``since``
     (default: the organ's cursor, the cut-off of its last CLOSED read, else 24 h), at most 2 per organ, every organ a seat before any gets a
     second (orion.temporal_self.now.build_now). Every call stores one ``experience_shown`` row; its ``shown_id`` is
     what cites are checked against, and closing it (``POST /temporal-self/now/use``, zero or more cites) is what
@@ -1398,11 +1537,21 @@ async def temporal_self_hunger(organ: str):
     other organs' uncited experiences of the last 24 h whose outcome surprisal is at least ln 10, at most
     HUNGER_SURPRISES_CAP picked by orion.prime.hunger.pick_surprises (shared bet primitives B0), and Juniper's
     messages to Orion of the last 30 days (``TemporalHungerInputsV1``). Read-only: no
-    ``experience_shown`` row, so polling it never counts as a shown now."""
+    ``experience_shown`` row, so polling it never counts as a shown now. The physiology tick's need vector
+    (needs-not-cost Patch 1, app.needs_reader) reads the same body through ``hunger_inputs_body``."""
+    from orion.integration.organs import load_organs
+
+    if organ not in load_organs().organs:
+        raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(load_organs().organs)}")
+    return await hunger_inputs_body(organ)
+
+
+async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
+    """The body of GET /temporal-self/hunger for a registered ``organ`` (raises on a failed read)."""
     from datetime import datetime, timedelta, timezone
 
     from orion.integration.organs import load_organs
-    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_NATS, pick_surprises
+    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR, pick_surprises
     from orion.schemas.temporal_self import (HUNGER_JUNIPER_TIMES_CAP, HUNGER_PROMPT_CAP, HUNGER_SURPRISES_CAP,
                                              TemporalHungerInputsV1)
     from orion.temporal_self.now import now_label
@@ -1411,18 +1560,17 @@ async def temporal_self_hunger(organ: str):
 
     store = _now_store()
     registry = load_organs()
-    if organ not in registry.organs:
-        raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(registry.organs)}")
     as_of = datetime.now(timezone.utc)
     rows, skipped, msgs, last_event = await _now_read(store.hunger_inputs(
         lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), as_of=as_of,
-        own_kinds=registry.kinds_of(organ), bar=SURPRISE_BAR_NATS, outcome_kinds=OUTCOME_SURPRISAL_KINDS,
+        own_kinds=registry.kinds_of(organ), bar=SURPRISE_BAR_FLOOR, outcome_kinds=OUTCOME_SURPRISAL_KINDS,
         juniper_lo=as_of - timedelta(days=HUNGER_JUNIPER_LOOKBACK_DAYS)))
     scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
-    logger.info("temporal_self_hunger organ=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
-                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d", organ, len(rows), len(surprises),
+    logger.info("temporal_self_hunger organ=%s reader=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
+                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d", organ, reader, len(rows),
+                len(surprises),
                 len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"],
                 skipped.get("output_used", 0))
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
@@ -1799,6 +1947,25 @@ def _admission():
     if admission is None:
         raise HTTPException(503, "durable resource admission is disabled")
     return admission
+
+
+@app.get("/body-map-preview/{pr_number}")
+async def body_map_preview(pr_number: int):
+    """Hub's sync preview: full file list, head SHA, body map, organ ids. Empty organ ids on failure.
+
+    ``BODY_CHANGE_REVIEW_BRIEF_ENABLED=false`` answers empty and does not call GitHub.
+    """
+    if pr_number < 1:
+        raise HTTPException(400, "pr_number must be >= 1")
+    from app.pr_review_brief_preview import preview_pr, publish_atlas_env
+
+    publish_atlas_env(_settings.falkordb_uri, _settings.falkordb_bus_graph)
+    result = await asyncio.to_thread(
+        preview_pr, pr_number, repo=_settings.field_note_github_repo, root=_settings.review_brief_now_root,
+        enabled=_settings.review_brief_enabled)
+    if result.get("error"):
+        logger.warning("body_map_preview_failed pr=%s error=%s", pr_number, result["error"])
+    return result
 
 
 @app.post("/runs", status_code=202)

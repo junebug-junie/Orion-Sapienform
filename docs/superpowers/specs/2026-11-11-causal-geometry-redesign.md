@@ -1,6 +1,10 @@
 # Causal geometry redesign: structure Orion can see, then test
 
 Status: APPROVED 2026-11-13 (Juniper: "hit it with your recs" -- every default below accepted).
+Patch 4 as built (2026-12-09): Layer 2 publishes only the Patch 2 keep set -- `body_coupling` and
+`body_mind_coupling` (provisional, display only). The panel is on the Hub causal geometry page,
+not the sentience program or attention organ tabs: the features meant for those tabs
+(`leading_mode`, whole-body coupling) were dropped or held by the Patch 2 gate.
 Date: 2026-11-11. Follows the prediction-error suite rebuild (PR #3168) and the p-value floor fix (#3173).
 
 ## Arsonist summary

@@ -1,4 +1,4 @@
-"""Reveries that ask, Patch 1: the quiet gate, the three world seeds, and the seed picker.
+"""Reveries that ask: the quiet gate, the six seed builders, and the seed picker.
 
 Spec: docs/superpowers/specs/2026-11-18-reverie-questions-design.md ("The quiet gate", "Seeds").
 
@@ -10,10 +10,14 @@ tested form of Patch 0's measurement (``scripts/analysis/reverie_patch0_measure.
   no winner for ``min_calm_sec``. A stretch is the time since the last broadcast tick with a winner; its
   allowance is spent only when a ``reverie_question`` row is written for it (a question or a
   none_reason). A lane refusal writes no row, so the next poll tries again; after ``max_lane_refusals``
-  refusals the stretch is given up (``lane_refused_stretch``).
-* **Seeds.** absence (named people only; clean vs unrecognised), lost bet (calibration gaps, never one
-  bad roll), far memory (centered cosine over the lived-memory index, a middle band of ranks, live
-  records only). A ref a reverie used in the last ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent.
+  refusals the stretch is given up (``lane_refused_stretch``). Focus-bound backlog pause lives in the
+  worker (not this pure gate): when focus-kind ``waiting_count`` is at or above ``max_waiting``, only
+  focus-bound seeds pause (``backlog_waiting``); pool-bound kinds (body_change, contradiction) still
+  mint. The waiting re-offer path still runs first and does not call the model.
+* **Seeds.** absence, lost bet, far memory (Patch 1); rehearse (open thread with Juniper), body change
+  (sandbox commits touching orion/ or services/, SHA + paths only), contradiction (self-definition
+  beside the track record) (Patch 2). A ref a reverie used in the last
+  ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent.
 * **Picker.** Least recently used kind first; the first kind with material wins; none -> no reverie.
 """
 
@@ -28,6 +32,7 @@ from zoneinfo import ZoneInfo
 
 from orion.schemas.reverie import (
     MAX_REVERIE_SEED_MATERIAL_CHARS,
+    MAX_REVERIE_SEED_REFS,
     REVERIE_SEED_KINDS,
     ReverieSeedV1,
 )
@@ -56,6 +61,9 @@ class QuietGateInputs:
     # starts here: a STABLE key (review of #3814: "now - 24 h" moved every poll, so the 3-refusal limit and
     # the no-material memo never matched). Moves only when the log's retention prunes its tail.
     oldest_tick_at: datetime | None = None
+    # Accepted questions still waiting for the focus slot (offer_status=waiting). Minting pauses when
+    # this is at or above max_waiting so curiosity can catch up (no model call).
+    waiting_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -86,8 +94,15 @@ def quiet_gate(
     max_per_day: int,
     max_tick_age_sec: float = MAX_TICK_AGE_SEC,
     max_lane_refusals: int = MAX_LANE_REFUSALS,
+    max_waiting: int = 3,
 ) -> QuietGateDecision:
-    """Whether a reverie may start now, and why not. Pure; the order of checks is the order of cost."""
+    """Whether a reverie may start now, and why not. Pure; the order of checks is the order of cost.
+
+    ``max_waiting`` is accepted for call-site compatibility but is **not** checked here. Focus-bound
+    backlog pause runs in the worker after the seed is known (pool kinds must not be blocked by a
+    jammed focus slot). Pass ``max_waiting=0`` at the worker if you want the pause fully off.
+    """
+    del max_waiting  # focus-scoped in the worker; kept on the signature so call sites stay stable
     start = stretch_start_for(i.now, i.last_winner_at, i.oldest_tick_at)
     calm = max(0.0, (i.now - start).total_seconds())
 
@@ -240,6 +255,8 @@ SELECT faculty, least(9, floor(stated_p * 10))::int AS bin, count(*) AS n, avg(s
 FROM prediction_turn_self_bet
 WHERE status IN ('happened', 'not_happened') AND stated_p IS NOT NULL
   AND settled_at > now() - interval '{LOST_BET_WINDOW_DAYS} days'
+  -- A curiosity finding bet (swing A) is a bet on the world, not "a turn will show X": its own seed words later.
+  AND faculty <> 'curiosity.finding'
 GROUP BY 1, 2
 """
 
@@ -404,6 +421,224 @@ def far_memory_seed(
     return _seed("far_memory", material, [anchor.doc_id, partner_id], f"far_memory:{anchor.doc_id}:{partner_id}")
 
 
+# --- rehearse (Patch 2) ----------------------------------------------------------------------------
+# Open thread with Juniper in a quiet stretch (she has already been away for the idle gate). NOT arrival
+# timing: Patch 0 found hour-of-week prediction is chance. Material = open promises + last Juniper turn.
+
+from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE  # noqa: E402 -- after stdlib imports above
+
+REHEARSE_LAST_TURN_SQL = f"""
+SELECT correlation_id, created_at, left(btrim(prompt), 500) AS prompt
+FROM chat_history_log
+WHERE {JUNIPER_TURN_PREDICATE}
+ORDER BY created_at DESC
+LIMIT 1
+"""
+
+
+def rehearse_seeds(
+    promises: Iterable[Mapping[str, Any]],
+    last_turn: Mapping[str, Any] | None,
+    *,
+    spent_refs: set[str],
+) -> list[ReverieSeedV1]:
+    """One seed for the open thread with Juniper: open promises and/or her last turn's topic.
+
+    ``promises`` rows are already resolved (``act_id``, ``quote``) by the live reader via
+    ``fetch_promise_view`` — this builder does not join the ledger. Skips when both sides are empty
+    or every ref is spent. Quiet stretch already means she has been away; this is rehearsal for the
+    next talk, not a prediction of when she arrives.
+    """
+    refs: list[str] = []
+    lines: list[str] = []
+    for p in promises:
+        act_id = str(p.get("act_id") or p.get("id") or "").strip()
+        quote = " ".join(str(p.get("quote") or "").split())
+        if not act_id or not quote:
+            continue
+        ref = f"promise:{act_id}"
+        if ref in spent_refs:
+            continue
+        refs.append(ref)
+        lines.append(f'Open promise I have not kept yet ([act:{act_id}]): "{_clip(quote, 240)}"')
+    turn = last_turn or {}
+    corr = str(turn.get("correlation_id") or "").strip()
+    prompt = " ".join(str(turn.get("prompt") or "").split())
+    if corr and prompt:
+        ref = f"chat_turn:{corr}"
+        if ref not in spent_refs:
+            refs.append(ref)
+            when = turn.get("created_at")
+            when_s = when.isoformat() if isinstance(when, datetime) else "recently"
+            lines.append(f"Juniper's last turn ({when_s}): {_clip(prompt, 400)}")
+    if not refs or not lines:
+        return []
+    material = (
+        "We left a thread open. Quiet stretch: she has been away. What should I find out before we talk "
+        "again?\n" + "\n".join(lines)
+    )
+    thread_key = f"rehearse:{refs[0]}"
+    return [_seed("rehearse", material, refs[:MAX_REVERIE_SEED_REFS], thread_key)]
+
+
+# --- body change (Patch 2) -------------------------------------------------------------------------
+# Commits in Orion's own sandbox that touch orion/ or services/. Refs = commit SHA + changed paths.
+# Reverie uses commit SHA + paths only; it never opens the body self-ledgers.
+
+BODY_CHANGE_PATH_PREFIXES = ("orion/", "services/")
+BODY_CHANGE_LOOKBACK_DAYS = 3
+
+
+@dataclass(frozen=True)
+class BodyCommit:
+    sha: str
+    author_date: str  # YYYY-MM-DD (author date; sandbox reset rewrites committer dates)
+    subject: str
+    paths: tuple[str, ...]
+
+
+_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def parse_body_change_git_log(text: str) -> list[BodyCommit]:
+    """Parse ``git log --format=COMMIT %H%nDATE %ad%nSUBJ %s --name-only`` output into BodyCommit rows.
+
+    Paths that do not start with ``orion/`` or ``services/`` are dropped. Empty after filter -> skip.
+    """
+    commits: list[BodyCommit] = []
+    sha = author_date = subject = ""
+    paths: list[str] = []
+
+    def flush() -> None:
+        nonlocal sha, author_date, subject, paths
+        if not sha:
+            return
+        kept = tuple(p for p in paths if any(p.startswith(pref) for pref in BODY_CHANGE_PATH_PREFIXES))
+        if kept:
+            commits.append(BodyCommit(sha=sha, author_date=author_date, subject=subject, paths=kept))
+        sha, author_date, subject, paths = "", "", "", []
+
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("COMMIT "):
+            flush()
+            sha = line[7:].strip()
+            continue
+        if line.startswith("DATE "):
+            author_date = line[5:].strip()
+            continue
+        if line.startswith("SUBJ "):
+            subject = line[5:].strip()
+            continue
+        if sha and not _SHA_RE.fullmatch(line):
+            paths.append(line)
+    flush()
+    return commits
+
+
+def today_iso_in_tz(tz_name: str) -> str:
+    """Calendar date in ``tz_name`` (e.g. America/Denver). Falls back to UTC on a bad zone name."""
+    try:
+        return datetime.now(ZoneInfo(tz_name)).date().isoformat()
+    except Exception:  # noqa: BLE001 -- bad tz must not kill the seed reader
+        return datetime.now(timezone.utc).date().isoformat()
+
+
+def filter_body_commits_by_author_lookback(
+    commits: Iterable[BodyCommit], *, days: int, today: str | None = None,
+) -> list[BodyCommit]:
+    """Keep commits whose author_date (YYYY-MM-DD) is within ``days`` of ``today``.
+
+    Pure. Used instead of ``git --since`` because sandbox reset rewrites committer dates (Patch 0).
+    ``today`` is an ISO date string. Callers should pass ``today_iso_in_tz(ORION_REVERIE_TIMEZONE)`` so
+    the cutoff matches author-local dates; bare ``date.today()`` follows the host/UTC clock and can
+    slide ±1 day near midnight Denver.
+    """
+    from datetime import date, timedelta
+
+    try:
+        end = date.fromisoformat(today or date.today().isoformat())
+    except ValueError:
+        return []
+    cutoff = (end - timedelta(days=max(int(days), 0))).isoformat()
+    return [c for c in commits if c.author_date >= cutoff]
+
+
+def body_change_seeds(commits: Iterable[BodyCommit], *, spent_refs: set[str]) -> list[ReverieSeedV1]:
+    """One seed per recent sandbox commit whose SHA ref is not spent, newest first.
+
+    Paths are truncated to fit ``MAX_REVERIE_SEED_REFS`` (1 for the commit + up to 7 paths).
+    """
+    out: list[ReverieSeedV1] = []
+    for c in commits:
+        sha = str(c.sha or "").strip()
+        if not sha or len(sha) < 7:
+            continue
+        commit_ref = f"commit:{sha}"
+        if commit_ref in spent_refs:
+            continue
+        paths = [p for p in c.paths if any(p.startswith(pref) for pref in BODY_CHANGE_PATH_PREFIXES)]
+        if not paths:
+            continue
+        path_refs = [f"path:{p}" for p in paths[: MAX_REVERIE_SEED_REFS - 1]]
+        refs = [commit_ref, *path_refs]
+        shown = ", ".join(paths[:12]) + ("…" if len(paths) > 12 else "")
+        material = (
+            f"A change landed in my own sandbox on {c.author_date} "
+            f"(commit {sha[:12]}: {_clip(c.subject, 160)}). "
+            f"It touched: {shown}. Did it change what I do?"
+        )
+        out.append(_seed("body_change", material, refs, f"body_change:{sha}"))
+    return out
+
+
+# --- contradiction (Patch 2) -----------------------------------------------------------------------
+# Latest self-definition beside the track-record cue. Both required; empty track record -> no seed.
+
+CONTRADICTION_DEFINITION_SQL = """
+SELECT entry_id, version, content, created_at
+FROM self_concept_history
+WHERE concept_id = 'self:definition'
+ORDER BY created_at DESC
+LIMIT 1
+"""
+
+
+def contradiction_seeds(
+    definition: Mapping[str, Any] | None,
+    track_record_text: str | None,
+    *,
+    spent_refs: set[str],
+) -> list[ReverieSeedV1]:
+    """One seed when Orion's latest self-definition and the track-record cue both have text.
+
+    Ref is ``self_definition:<entry_id>``. Spent after one use in the lapse window.
+    """
+    if not definition:
+        return []
+    entry_id = str(definition.get("entry_id") or "").strip()
+    content = " ".join(str(definition.get("content") or "").split())
+    track = " ".join(str(track_record_text or "").split())
+    if not entry_id or not content or not track:
+        return []
+    # Two voices that say the same thing are a restatement, not a contradiction.
+    if is_near_duplicate(content, track):
+        return []
+    ref = f"self_definition:{entry_id}"
+    if ref in spent_refs:
+        return []
+    version = definition.get("version")
+    ver = f"v{version}" if version is not None else "latest"
+    material = (
+        f"I describe myself as ({ver}): {_clip(content, 1200)}\n"
+        f"My track record right now says: {_clip(track, 1200)}\n"
+        f"Which is true?"
+    )
+    return [_seed("contradiction", material, [ref], f"contradiction:{entry_id}")]
+
+
 # --- spent refs and threads ------------------------------------------------------------------------
 
 _WORD = re.compile(r"[a-z0-9']+")
@@ -411,6 +646,9 @@ _WORD = re.compile(r"[a-z0-9']+")
 # with the chain; calibrated live 2026-10-16 on 2,963 consecutive reverie pairs: word-set Jaccard p50
 # 0.36, p90 0.53). 0.6 only catches near-restatements. No word lists.
 NEAR_DUPLICATE_JACCARD = 0.6
+# When one voice is much shorter, Jaccard against a long definition almost never hits 0.6 (a 30-word
+# cue wholly inside a 171-word definition scores ~0.18). Containment catches that restatement shape.
+NEAR_DUPLICATE_CONTAINMENT = 0.85
 
 
 def is_near_duplicate(text: str, other: str, *, threshold: float = NEAR_DUPLICATE_JACCARD) -> bool:
@@ -418,7 +656,11 @@ def is_near_duplicate(text: str, other: str, *, threshold: float = NEAR_DUPLICAT
     b = set(_WORD.findall((other or "").lower()))
     if not a or not b:
         return False
-    return len(a & b) / len(a | b) >= threshold
+    inter = len(a & b)
+    if inter / len(a | b) >= threshold:
+        return True
+    smaller = a if len(a) <= len(b) else b
+    return inter / len(smaller) >= NEAR_DUPLICATE_CONTAINMENT
 
 
 def thread_id_for(thread_key: str, recent: Mapping[str, str]) -> str | None:

@@ -1,0 +1,296 @@
+"""Local durable store on the Pi: event outbox + action dedupe.
+
+One SQLite file (default /data/body.sqlite, a named Docker volume) so it
+survives container restarts and Hermes reboots.
+
+Outbox: every body event is written here first, then a pump publishes it to
+the bus. Bus or network down -> rows wait. Heartbeat rows are marked
+droppable: when they are older than HEARTBEAT_MAX_AGE_S at send time they are
+discarded instead of replayed, so a reconnect does not flood readers with old
+idle beats. Change events and drive outcomes are never droppable.
+
+Durable acknowledgement (Phase 4 §4.2): a row that needs an ack (an outcome, or
+a state row the runtime marked with change_kind) is done only when sql-writer's
+PhysicalBodyStoredV1 ack names it (acked_at set). Until then it is republished
+with backoff (60 s, doubling, capped at 1 h), never pruned by age, and counts
+against OUTBOX_MAX_UNSENT. Rows that need no ack (heartbeats, publish-only
+change states, or every row with ORION_BODY_REQUIRE_DURABLE_ACK=0) are done the
+moment PUBLISH returns. Postgres is the real durability: sql-writer inserts are
+idempotent, so a republish is always safe.
+
+Actions: every motion request's action_id is recorded with its terminal
+status for at least DEDUPE_WINDOW_S. A repeated action_id is refused.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+DEDUPE_WINDOW_S = 24 * 3600
+HEARTBEAT_MAX_AGE_S = 10.0
+OUTBOX_MAX_UNSENT = 20000
+SENT_RETENTION_S = 24 * 3600  # done rows are pruned this long after acked_at
+RETRY_BASE_S = 60.0
+RETRY_MAX_S = 3600.0
+# 60 * 2**6 = 3840 > RETRY_MAX_S, so the shift never needs to go past 6.
+_RETRY_SHIFT_CAP = 6
+OUTCOME_CHANNEL_NAME = "orion:physical_body:outcome"
+
+
+def retry_delay_s(attempts: int) -> float:
+    """Wait after the attempts-th send before the next republish: 60, 120, 240 ... capped at 3600."""
+    n = max(1, int(attempts))
+    return min(RETRY_MAX_S, RETRY_BASE_S * (1 << min(n - 1, _RETRY_SHIFT_CAP)))
+
+
+@dataclass(frozen=True)
+class OutboxRow:
+    rowid: int
+    event_id: str
+    channel: str
+    body: str
+    created_at: float
+    droppable: bool
+    needs_ack: bool = False
+    attempts: int = 0
+
+
+class BodyStore:
+    def __init__(self, path: str | Path) -> None:
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=NORMAL")
+        self._db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS outbox (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              event_id TEXT NOT NULL UNIQUE,
+              channel TEXT NOT NULL,
+              body TEXT NOT NULL,
+              created_at REAL NOT NULL,
+              droppable INTEGER NOT NULL DEFAULT 0,
+              sent_at REAL
+            );
+            CREATE INDEX IF NOT EXISTS outbox_unsent ON outbox(sent_at, id);
+            CREATE TABLE IF NOT EXISTS actions (
+              action_id TEXT PRIMARY KEY,
+              source TEXT NOT NULL,
+              status TEXT NOT NULL,
+              created_at REAL NOT NULL,
+              updated_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+            """
+        )
+        self._migrate_ack_columns()
+
+    def _migrate_ack_columns(self) -> None:
+        """Phase 4: add ack columns to an existing outbox file in place (idempotent)."""
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(outbox)").fetchall()}
+        added = False
+        for name, ddl in (
+            ("acked_at", "ALTER TABLE outbox ADD COLUMN acked_at REAL"),
+            ("attempts", "ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"),
+            ("needs_ack", "ALTER TABLE outbox ADD COLUMN needs_ack INTEGER NOT NULL DEFAULT 0"),
+        ):
+            if name not in cols:
+                self._db.execute(ddl)
+                added = True
+        if added:
+            # Rows already sent before acks existed are history: done, never republished.
+            # Outcomes still waiting to send are the record of a drive: they wait for an ack.
+            self._db.execute("UPDATE outbox SET acked_at = sent_at, attempts = 1 "
+                             "WHERE sent_at IS NOT NULL AND acked_at IS NULL")
+            self._db.execute("UPDATE outbox SET needs_ack = 1 WHERE sent_at IS NULL AND channel = ?",
+                             (OUTCOME_CHANNEL_NAME,))
+        self._db.execute("CREATE INDEX IF NOT EXISTS outbox_unacked ON outbox(acked_at, needs_ack, sent_at)")
+    # --- meta -----------------------------------------------------------
+    def _meta_get(self, k: str) -> Optional[str]:
+        row = self._db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+        return row[0] if row else None
+
+    def _meta_add(self, k: str, n: int) -> None:
+        cur = int(self._meta_get(k) or 0)
+        self._db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)", (k, str(cur + n)))
+
+    def dropped_total(self) -> int:
+        with self._lock:
+            return int(self._meta_get("outbox_dropped") or 0)
+
+    # --- outbox ---------------------------------------------------------
+    def enqueue(self, event_id: str, channel: str, body: str, *, droppable: bool = False,
+                needs_ack: bool = False, now: Optional[float] = None) -> bool:
+        """Insert once. A repeated event_id is ignored (idempotent).
+
+        needs_ack: the row is done only when a durable ack names it (mark_acked).
+        A droppable row never needs an ack."""
+        ts = time.time() if now is None else now
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO outbox(event_id, channel, body, created_at, droppable, needs_ack) "
+                "VALUES(?, ?, ?, ?, ?, ?)",
+                (event_id, channel, body, ts, 1 if droppable else 0, 1 if (needs_ack and not droppable) else 0),
+            )
+            inserted = cur.rowcount == 1
+            # Not done = never sent, or sent and still waiting for its ack. Both count.
+            waiting = self._db.execute("SELECT COUNT(*) FROM outbox WHERE acked_at IS NULL").fetchone()[0]
+            over = waiting - OUTBOX_MAX_UNSENT
+            if over > 0:
+                # Drop heartbeats first, then the oldest state changes. Drive
+                # outcomes (the record of what the body did) go last.
+                self._db.execute(
+                    "DELETE FROM outbox WHERE id IN (SELECT id FROM outbox WHERE acked_at IS NULL "
+                    "ORDER BY droppable DESC, (channel = ?) ASC, id ASC LIMIT ?)",
+                    (OUTCOME_CHANNEL_NAME, over),
+                )
+                self._meta_add("outbox_dropped", over)
+            return inserted
+
+    _COLS = "id, event_id, channel, body, created_at, droppable, needs_ack, attempts"
+
+    @staticmethod
+    def _rows(rows) -> list[OutboxRow]:
+        return [OutboxRow(r[0], r[1], r[2], r[3], r[4], bool(r[5]), bool(r[6]), int(r[7] or 0)) for r in rows]
+
+    def pending(self, limit: int = 50) -> list[OutboxRow]:
+        """Rows never sent, oldest first."""
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT {self._COLS} FROM outbox WHERE sent_at IS NULL ORDER BY id ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return self._rows(rows)
+
+    def due_republish(self, now: Optional[float] = None, limit: int = 50) -> list[OutboxRow]:
+        """Sent rows still waiting for an ack whose backoff has run out, oldest first."""
+        ts = time.time() if now is None else now
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT {self._COLS} FROM outbox WHERE acked_at IS NULL AND needs_ack = 1 "
+                "AND sent_at IS NOT NULL "
+                "AND sent_at + MIN(?, ? * (1 << MIN(MAX(attempts, 1) - 1, ?))) <= ? "
+                "ORDER BY id ASC LIMIT ?",
+                (RETRY_MAX_S, RETRY_BASE_S, _RETRY_SHIFT_CAP, ts, limit),
+            ).fetchall()
+        return self._rows(rows)
+
+    def unacked_sent(self, after_id: int = 0, limit: int = 200,
+                     sent_before: Optional[float] = None) -> list[OutboxRow]:
+        """Every sent row still waiting for an ack (reconnect reconciliation), by id.
+        sent_before skips rows sent at or after that time (just sent: no need to resend)."""
+        cutoff = float("inf") if sent_before is None else sent_before
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT {self._COLS} FROM outbox WHERE acked_at IS NULL AND needs_ack = 1 "
+                "AND sent_at IS NOT NULL AND sent_at < ? AND id > ? ORDER BY id ASC LIMIT ?",
+                (cutoff, after_id, limit),
+            ).fetchall()
+        return self._rows(rows)
+
+    def unsent_count(self) -> int:
+        with self._lock:
+            return int(self._db.execute("SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL").fetchone()[0])
+
+    def unacked_count(self) -> int:
+        """Rows that need a durable ack and have none yet (sent or not)."""
+        with self._lock:
+            return int(self._db.execute(
+                "SELECT COUNT(*) FROM outbox WHERE needs_ack = 1 AND acked_at IS NULL").fetchone()[0])
+
+    def oldest_unacked_created_at(self) -> Optional[float]:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT MIN(created_at) FROM outbox WHERE needs_ack = 1 AND acked_at IS NULL").fetchone()
+        return None if row is None or row[0] is None else float(row[0])
+
+    def mark_sent(self, rowid: int, now: Optional[float] = None) -> None:
+        """Record one send. A row that needs no ack is done now."""
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._db.execute(
+                "UPDATE outbox SET sent_at = ?, attempts = attempts + 1, "
+                "acked_at = CASE WHEN needs_ack = 1 THEN acked_at ELSE ? END WHERE id = ?",
+                (ts, ts, rowid),
+            )
+
+    def mark_acked(self, event_ids, now: Optional[float] = None) -> int:
+        """A durable ack names these outbox ids: they are done. Returns rows newly acked."""
+        ids = [str(e) for e in event_ids if e]
+        if not ids:
+            return 0
+        ts = time.time() if now is None else now
+        n = 0
+        with self._lock:
+            for i in range(0, len(ids), 500):
+                chunk = ids[i:i + 500]
+                marks = ",".join("?" * len(chunk))
+                cur = self._db.execute(
+                    f"UPDATE outbox SET acked_at = ? WHERE acked_at IS NULL AND event_id IN ({marks})",
+                    (ts, *chunk),
+                )
+                n += max(0, cur.rowcount)
+        return n
+
+    def is_acked(self, event_id: str) -> Optional[bool]:
+        with self._lock:
+            row = self._db.execute("SELECT acked_at FROM outbox WHERE event_id = ?", (event_id,)).fetchone()
+        return None if row is None else row[0] is not None
+
+    def drop_stale_heartbeat(self, rowid: int) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM outbox WHERE id=? AND droppable=1", (rowid,))
+
+    def prune(self, now: Optional[float] = None) -> None:
+        """Delete done rows 24 h after they were acked. A row waiting for an ack is never pruned by age."""
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._db.execute("DELETE FROM outbox WHERE acked_at IS NOT NULL AND acked_at < ?", (ts - SENT_RETENTION_S,))
+            self._db.execute("DELETE FROM actions WHERE updated_at < ?", (ts - DEDUPE_WINDOW_S,))
+
+    # --- actions (dedupe) -----------------------------------------------
+    def action_status(self, action_id: str) -> Optional[str]:
+        with self._lock:
+            row = self._db.execute("SELECT status FROM actions WHERE action_id=?", (action_id,)).fetchone()
+        return row[0] if row else None
+
+    def record_action(self, action_id: str, source: str, status: str, now: Optional[float] = None) -> None:
+        ts = time.time() if now is None else now
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO actions(action_id, source, status, created_at, updated_at) VALUES(?, ?, ?, ?, ?) "
+                "ON CONFLICT(action_id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at",
+                (action_id, source, status, ts, ts),
+            )
+
+    def action_count(self) -> int:
+        with self._lock:
+            return int(self._db.execute("SELECT COUNT(*) FROM actions").fetchone()[0])
+
+    def mark_dedupe_synced(self, now: Optional[float] = None) -> None:
+        """Called when an authority sync completes (Phase 4: PostgreSQL)."""
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO meta(k, v) VALUES('dedupe_synced_at', ?)",
+                (str(time.time() if now is None else now),),
+            )
+
+    def dedupe_known(self) -> bool:
+        """False when the local dedupe store is blank and was never synced
+        (fresh SD card / reflash). Orion motion must not trust a blank store."""
+        with self._lock:
+            synced = self._meta_get("dedupe_synced_at") is not None
+            n = int(self._db.execute("SELECT COUNT(*) FROM actions").fetchone()[0])
+        return synced or n > 0
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()

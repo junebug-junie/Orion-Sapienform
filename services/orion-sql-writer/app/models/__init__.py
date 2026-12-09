@@ -33,6 +33,7 @@ from .biometrics_summary import BiometricsSummarySQL
 from .biometrics_induction import BiometricsInductionSQL
 from .causal_geometry_snapshot import CausalGeometrySnapshotSQL
 from .bus_traffic_rollup import BusTrafficRollupSQL
+from .whole_body_structure import WholeBodyStructureSQL
 from .heartbeat_seat_rollup import HeartbeatSeatRollupSQL
 from .field_goal_episode import FieldGoalEpisodeArtifactSQL, FieldGoalEpisodeSQL
 from .spark_introspection_log import SparkIntrospectionLogSQL
@@ -64,6 +65,7 @@ from .physiology_state import PhysiologyStateSQL
 from .want_ledger import WantLedgerSQL
 from .orion_record import OrionDockerCallSQL, OrionHostReachCensusSQL, OrionTurnStepSQL
 from .orion_project import OrionProjectSQL
+from .orion_want import OrionWantEventSQL
 from .claude_tool_call_log import ClaudeToolCallLogSQL
 from .llm_call_usage import LlmCallUsageSQL
 from .transport_baseline_hourly import TransportBaselineHourlySQL
@@ -78,6 +80,8 @@ from .self_sense_eval_log import SelfSenseEvalLogSQL
 from .evidence_unit import EvidenceUnitSQL
 from .social_room_turn import SocialRoomTurnSQL
 from .external_room_message import ExternalRoomMessageSQL
+from .town_sim import TownSimPredictionSQL, TownSimSceneSQL
+from .embodied_body import EmbodiedActionSQL, EmbodiedBodyEventSQL
 from .external_room_participant import ExternalRoomParticipantSQL
 from .endogenous_runtime_record import EndogenousRuntimeRecordSQL
 from .endogenous_runtime_audit import EndogenousRuntimeAuditSQL
@@ -157,6 +161,7 @@ __all__ = [
     "BiometricsInductionSQL",
     "CausalGeometrySnapshotSQL",
     "BusTrafficRollupSQL",
+    "WholeBodyStructureSQL",
     "HeartbeatSeatRollupSQL",
     "FieldGoalEpisodeSQL",
     "FieldGoalEpisodeArtifactSQL",
@@ -183,6 +188,7 @@ __all__ = [
     "OrionTurnStepSQL",
     "OrionHostReachCensusSQL",
     "OrionProjectSQL",
+    "OrionWantEventSQL",
     "ClaudeToolCallLogSQL",
     "LlmCallUsageSQL",
     "TransportBaselineHourlySQL",

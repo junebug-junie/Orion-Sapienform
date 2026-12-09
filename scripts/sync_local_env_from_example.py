@@ -30,8 +30,14 @@ What a run does:
 - `--check` writes nothing and prints no values. It exits 1 when a key this
   branch added or changed in any .env_example (since the merge-base with
   origin/main) is missing from or differs in the live .env, or when an in-scope
-  key is missing. Other divergence is a count, not a failure. Exit 2 means the
-  check could not run fully.
+  key is missing, or when an in-scope JSON object entry (e.g. a route-map kind)
+  differs from the template (issue #3979). Whole-key divergence on keys this
+  branch did not touch is a count, not a failure. Exit 2 means the check could
+  not run fully.
+- For JSON object values (route maps and other `*_JSON` dicts), comparison is
+  per entry: a template kind that is missing from or differs in the live value
+  is reported on its own line naming that kind. Host-only live entries are not
+  a diverge.
 
 NEVER_SYNC_KEYS keys are excluded from sync entirely, including --force-keys.
 """
@@ -643,6 +649,10 @@ SYNC_EXACT = frozenset(
         "WORLD_PULSE_MAX_ITEM_AGE_DAYS",
         "WORLD_PULSE_STUCK_SOURCE_DIGESTS",
         "WORLD_PULSE_SOURCE_HEALTH_DB_URL",
+        # sql-writer bus kind -> SQL model map (issue #3979). No SQL_WRITER_ prefix
+        # is synced; without this exact key the default run never compared routes and
+        # a stale FieldGoalProvenanceLogSQL entry survived after #3940.
+        "SQL_WRITER_ROUTE_MAP_JSON",
     }
 )
 
@@ -766,6 +776,18 @@ class SyncResult:
         force=True is passed).
     diverged: keys that exist locally with a value different from
         .env_example and were left untouched. Informational, not an error.
+        For JSON objects, each mismatched template entry is its own line
+        (``svc: KEY[kind] local=... example=...``); host-only live entries
+        do not count as diverge.
+    entry_diverged: short ``svc: KEY[kind]`` labels for JSON object entry
+        mismatches. ``--check`` fails on these even when the branch did not
+        touch the key (issue #3979). A live value that is not a JSON object
+        while the template is one is ``KEY[not-a-json-object]`` here, so it
+        fails by name instead of as an unnamed count.
+    live_only: template JSON object entries the live value has and the
+        template does not. Not a failure. ``--check`` prints them anyway.
+    dropped_on_force: live-only JSON entries ``--force-keys`` will drop,
+        because that flag replaces the whole value.
     skipped: "skip <service>: no .env" style notes (not writes).
     refused: --force-keys requests that were refused (never-sync key, key not
         in the template, empty/placeholder over a live value). Any refusal
@@ -778,6 +800,9 @@ class SyncResult:
 
     updated: list[str] = field(default_factory=list)
     diverged: list[str] = field(default_factory=list)
+    entry_diverged: list[str] = field(default_factory=list)
+    live_only: list[str] = field(default_factory=list)
+    dropped_on_force: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
     overwritten: list[str] = field(default_factory=list)
@@ -820,6 +845,25 @@ def is_placeholder_value(value: str) -> bool:
     return not v or bool(_PLACEHOLDER_RE.search(v))
 
 
+_URL_EMPTY_PASSWORD_RE = re.compile(r"^(?P<head>[a-zA-Z][\w+.-]*://[^:/@\s]+:)@(?P<tail>\S+)$")
+
+
+def fills_template_url_password(example: str, live: str) -> bool:
+    """The template is a URL with a user and an EMPTY password (postgresql://orion_x:@host/db, the D1
+    per-service role form) and the live value is the same URL with a password filled in. That is the
+    intended state: the password lives only in the gitignored .env. Same rule as a CHANGE_ME stand-in."""
+    m = _URL_EMPTY_PASSWORD_RE.match(example.strip().strip("'\"").strip())
+    if not m:
+        return False
+    v = live.strip().strip("'\"").strip()
+    head, tail = m.group("head"), "@" + m.group("tail")
+    if not (v.startswith(head) and v.endswith(tail)):
+        return False
+    password = v[len(head):len(v) - len(tail)]
+    return (bool(password) and "@" not in password and not any(c.isspace() for c in password)
+            and not is_placeholder_value(password))
+
+
 def structured_value(raw: str) -> list | dict | None:
     """The value as a JSON list/object (outer shell quotes allowed), else None."""
     s = raw.strip()
@@ -834,14 +878,103 @@ def structured_value(raw: str) -> list | dict | None:
     return val if isinstance(val, (list, dict)) else None
 
 
+def _json_entry_display(value: object) -> str:
+    """Compact JSON for one map entry value (for diverge report lines)."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def json_object_entry_diffs(
+    example_raw: str, live_raw: str
+) -> list[tuple[str, object, object | None]] | None:
+    """Per-entry diffs for JSON object env values (issue #3979).
+
+    Returns None when either side is not a JSON object. Otherwise returns
+    ``(entry_key, example_value, live_value_or_None)`` for every template entry
+    that is missing from live or whose value differs. An empty list means every
+    template entry matches; live may still hold host-only extras.
+
+    A template object whose live value is not an object is not None-as-success.
+    ``json_template_live_not_object`` names that case so ``--check`` fails it
+    instead of counting the whole key with no label.
+    """
+    example = structured_value(example_raw)
+    live = structured_value(live_raw)
+    if not isinstance(example, dict) or not isinstance(live, dict):
+        return None
+    diffs: list[tuple[str, object, object | None]] = []
+    for key, want in example.items():
+        if key not in live:
+            diffs.append((str(key), want, None))
+        elif live[key] != want:
+            diffs.append((str(key), want, live[key]))
+    return diffs
+
+
+def json_template_live_not_object(example_raw: str, live_raw: str) -> bool:
+    """True when the template is a JSON object and the live value is not.
+
+    Lists and plain strings return False here only when the template is not
+    an object. Callers then keep the whole-value compare.
+    """
+    example = structured_value(example_raw)
+    if not isinstance(example, dict):
+        return False
+    return not isinstance(structured_value(live_raw), dict)
+
+
+def json_object_only_on_right(
+    left_raw: str, right_raw: str
+) -> list[tuple[str, object]] | None:
+    """Keys present on the right JSON object and absent on the left.
+
+    None when either side is not a JSON object.
+    """
+    left = structured_value(left_raw)
+    right = structured_value(right_raw)
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return None
+    return [(str(key), right[key]) for key in right if key not in left]
+
+
+def _json_extra_lines(service: str, key: str, extras: list[tuple[str, object]] | None) -> list[str]:
+    if not extras:
+        return []
+    return [
+        f"{service}: {key}[{kind}]={display_value(key, _json_entry_display(value))}"
+        for kind, value in extras
+    ]
+
+
+SHAPE_HELD = "the whole value (its shape changes)"
+
+
+def _dump_like(value: list | dict, like_raw: str) -> str:
+    """Compact JSON with the same outer shell quotes as like_raw."""
+    quote = like_raw.strip()[:1] if like_raw.strip()[:1] in ("'", '"') else ""
+    return f"{quote}{json.dumps(value, separators=(',', ':'), ensure_ascii=False)}{quote}"
+
+
 def hold_main_entries(new_raw: str, live_raw: str | None, main_raw: str) -> tuple[str, list[str]]:
     """(value to write, entries held). An entry is held when origin/main's template lists it and the new
     value does not, whether or not the live value has it (a missing or unreadable live value must not be
-    written short either). Returns live_raw itself when the live value already holds exactly the new
-    entries plus the held ones, so nothing is rewritten just to reorder (list order is ignored here)."""
+    written short either). Returns live_raw itself when the live value already covers the new entries
+    and the held ones, so nothing is rewritten and host-only entries survive (list order is ignored).
+    A change of shape (list or object to anything else) holds the whole value until it is on main."""
     new, main = structured_value(new_raw), structured_value(main_raw)
-    if new is None or main is None or type(new) is not type(main):
+    if main is None:
         return new_raw, []
+    if type(new) is not type(main):
+        live = structured_value(live_raw) if live_raw is not None else None
+        # Already moved to the new value or new shape (applied earlier): never put main's old value back.
+        if live_raw == new_raw or (new is not None and type(live) is type(new)):
+            return new_raw, []
+        if type(live) is not type(main):
+            return main_raw, [SHAPE_HELD]
+        if isinstance(main, list):
+            full: list | dict = live + [m for m in main if m not in live]
+        else:
+            full = {**main, **live}
+        return (live_raw if full == live else _dump_like(full, live_raw)), [SHAPE_HELD]
     held = [m for m in main if m not in new]
     if not held:
         return new_raw, []
@@ -850,15 +983,13 @@ def hold_main_entries(new_raw: str, live_raw: str | None, main_raw: str) -> tupl
         live = None
     if isinstance(new, list):
         merged: list | dict = new + held
-        satisfied = live is not None and all(m in live for m in merged) and all(m in merged for m in live)
+        satisfied = live is not None and all(m in live for m in merged)
     else:
         merged = {**new, **{k: (live if live is not None and k in live else main)[k] for k in held}}
-        satisfied = merged == live
+        satisfied = live is not None and all(k in live and live[k] == v for k, v in merged.items())
     if satisfied:
         return live_raw, [str(m) for m in held]
-    quote = new_raw.strip()[:1] if new_raw.strip()[:1] in ("'", '"') else ""
-    body = json.dumps(merged, separators=(",", ":"), ensure_ascii=False)
-    return f"{quote}{body}{quote}", [str(m) for m in held]
+    return _dump_like(merged, new_raw), [str(m) for m in held]
 
 
 def plan_file(
@@ -909,7 +1040,7 @@ def plan_file(
         elif (
             key in live
             and not is_placeholder_value(live[key])
-            and is_placeholder_value(example[key])
+            and (is_placeholder_value(example[key]) or fills_template_url_password(example[key], live[key]))
             and live[key] != example[key]
         ):
             res.refused.append(
@@ -946,15 +1077,50 @@ def plan_file(
         if want is None or want == old:
             out_lines.append(keep)
         elif key in forced or force:
+            res.dropped_on_force.extend(
+                _json_extra_lines(name, key, json_object_only_on_right(want, old))
+            )
             res.updated.append(f"{name}: {key} {display_value(key, old)} -> {display_value(key, want)}")
             if key not in res.overwritten:
                 res.overwritten.append(key)
             out_lines.append(f"{key}={want}\n")
-        else:
-            res.diverged.append(
-                f"{name}: {key} local={display_value(key, old)} example={display_value(key, want)}"
-            )
+        elif json_template_live_not_object(want, old):
+            # Template is an object; live is not. Name it. A bare count hides
+            # a map compose interpolation stripped the quotes from.
+            label = f"{name}: {key}[not-a-json-object]"
+            res.entry_diverged.append(label)
+            res.diverged.append(f"{label} local value is not a JSON object")
             out_lines.append(keep)
+        else:
+            entry_diffs = json_object_entry_diffs(want, old)
+            if entry_diffs is not None:
+                res.live_only.extend(
+                    _json_extra_lines(name, key, json_object_only_on_right(want, old))
+                )
+                if not entry_diffs:
+                    # Template object entries match; live may only differ by
+                    # host-only extras or JSON formatting — leave it alone.
+                    out_lines.append(keep)
+                else:
+                    for kind, want_v, live_v in entry_diffs:
+                        label = f"{name}: {key}[{kind}]"
+                        res.entry_diverged.append(label)
+                        if live_v is None:
+                            res.diverged.append(
+                                f"{label} missing locally; "
+                                f"example={display_value(key, _json_entry_display(want_v))}"
+                            )
+                        else:
+                            res.diverged.append(
+                                f"{label} local={display_value(key, _json_entry_display(live_v))} "
+                                f"example={display_value(key, _json_entry_display(want_v))}"
+                            )
+                    out_lines.append(keep)
+            else:
+                res.diverged.append(
+                    f"{name}: {key} local={display_value(key, old)} example={display_value(key, want)}"
+                )
+                out_lines.append(keep)
 
     missing = [k for k in {**desired, **forced} if k not in seen]
     if missing:
@@ -1272,6 +1438,8 @@ class CheckReport:
     branch_not_compared: list[str] = field(default_factory=list)
     branch_held: list[str] = field(default_factory=list)
     scope_missing: list[str] = field(default_factory=list)
+    entry_differs: list[str] = field(default_factory=list)
+    live_only: list[str] = field(default_factory=list)
     untouched_diverged: int = 0
     cannot_check: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -1279,7 +1447,9 @@ class CheckReport:
 
     @property
     def failed(self) -> bool:
-        return bool(self.branch_missing or self.branch_differs or self.scope_missing)
+        return bool(
+            self.branch_missing or self.branch_differs or self.scope_missing or self.entry_differs
+        )
 
 
 def check_branch_keys(
@@ -1306,8 +1476,9 @@ def check_branch_keys(
             if key in NEVER_SYNC_KEYS or example_value_is_host_placeholder(key, example.get(key, "")):
                 report.branch_not_compared.append(f"{svc}: {key}")
                 continue
-            if (key in live and is_placeholder_value(example.get(key, ""))
-                    and not is_placeholder_value(live[key])):
+            if key in live and ((is_placeholder_value(example.get(key, ""))
+                                 and not is_placeholder_value(live[key]))
+                                or fills_template_url_password(example.get(key, ""), live[key])):
                 # The template ships an empty/CHANGE_ME stand-in and the host holds a real value (a
                 # credential pasted in). That is the intended state, and --force-keys refuses to flatten it.
                 report.checked.add((svc, key))
@@ -1316,6 +1487,37 @@ def check_branch_keys(
             if key not in live:
                 report.branch_missing.append(f"{svc}: {key}")
             elif live[key] != example.get(key):
+                if json_template_live_not_object(example.get(key, ""), live[key]):
+                    report.branch_differs.append(f"{svc}: {key}[not-a-json-object]")
+                    continue
+                entry_diffs = json_object_entry_diffs(example.get(key, ""), live[key])
+                if entry_diffs is not None:
+                    if not entry_diffs:
+                        # Template entries match; string differs from host extras /
+                        # formatting / an unmerged removal still listed on main.
+                        value, held = hold_main_entries(
+                            example.get(key, ""), live[key], on_main.get(key, "")
+                        )
+                        if held and value == live[key]:
+                            report.branch_held.append(held_line(svc, key, held))
+                        continue
+                    # Per-entry hold: live still matches origin/main for a kind
+                    # this branch retargeted. Same stacked-branch protection the
+                    # whole-value path had before entry diffs short-circuited it.
+                    main_obj = structured_value(on_main.get(key, ""))
+                    if not isinstance(main_obj, dict):
+                        main_obj = {}
+                    held_kinds: list[str] = []
+                    for kind, _want, live_v in entry_diffs:
+                        if live_v is not None and main_obj.get(kind) == live_v:
+                            held_kinds.append(kind)
+                        elif live_v is None:
+                            report.branch_differs.append(f"{svc}: {key}[{kind}] missing")
+                        else:
+                            report.branch_differs.append(f"{svc}: {key}[{kind}]")
+                    if held_kinds:
+                        report.branch_held.append(held_line(svc, key, held_kinds))
+                    continue
                 value, held = hold_main_entries(example.get(key, ""), live[key], on_main.get(key, ""))
                 if held and value == live[key]:
                     report.branch_held.append(held_line(svc, key, held))
@@ -1329,7 +1531,8 @@ def held_line(service: str, key: str, held: list[str]) -> str:
         shown = f"{len(held)} entr(ies)"
     else:
         shown = ", ".join(held[:8]) + (f" (+{len(held) - 8} more)" if len(held) > 8 else "")
-    return (f"{service}: {key} keeps {shown} (origin/main still lists them). After the merge, from main: "
+    return (f"{service}: {key} keeps {shown}, (origin/main still needs them; live values are kept where they fit). "
+            "After the merge, from main: "
             f"{SCRIPT} --force-keys {key} --allow-untouched {service} (replaces the whole value; "
             "keep any host-only entries by hand)")
 
@@ -1341,20 +1544,36 @@ def check_scope(
     touch is only counted."""
     touched = {(s, k) for s, ks in report.branch_keys.items() for k in ks}
     for name in names:
-        res = plan_file(
-            env_root / "services" / name / ".env",
-            template_root / "services" / name / ".env_example",
-            all_keys=all_keys,
-        )
+        env_path = env_root / "services" / name / ".env"
+        example_path = template_root / "services" / name / ".env_example"
+        res = plan_file(env_path, example_path, all_keys=all_keys)
         if res.skipped:
+            # A missing live .env is not a silent pass: draft gates treat the
+            # ok line as proof. Branch-touched services already land in
+            # cannot_check via check_branch_keys; in-scope services with a
+            # template but no live file must too (Orion PR #4548 r2 Q2).
+            if example_path.is_file() and not env_path.is_file():
+                report.cannot_check.append(f"{name}: no live .env at {env_path}")
             continue
         report.checked.update((name, k) for k in res.checked)
         for line in res.updated:
             m = re.match(rf"^{re.escape(name)}: \+([A-Za-z_][A-Za-z0-9_]*)=", line)
             if m and (name, m.group(1)) not in touched:
                 report.scope_missing.append(f"{name}: {m.group(1)}")
+        # JSON object entry mismatches fail even when the branch did not touch
+        # the key (route-map silent drift, issue #3979). Whole-key diverge on
+        # untouched keys stays a count. Branch-touched keys already name the
+        # kind under branch_differs — do not double-list them here.
+        report.live_only.extend(res.live_only)
+        for label in res.entry_diverged:
+            m = re.match(rf"^{re.escape(name)}: ([A-Za-z_][A-Za-z0-9_]*)\[", label)
+            if m and (name, m.group(1)) in touched:
+                continue
+            report.entry_differs.append(label)
         for line in res.diverged:
             key = line.split(" ", 2)[1]
+            if "[" in key:
+                continue  # already counted via entry_diverged / branch_differs
             if (name, key) not in touched:
                 report.untouched_diverged += 1
 
@@ -1540,6 +1759,7 @@ def _run_check(names: list[str], template_root: Path, env_root: Path, *, all_key
     _print_lines("FAIL branch key missing from the live .env:", report.branch_missing)
     _print_lines("FAIL branch key differs in the live .env:", report.branch_differs)
     _print_lines("FAIL in-scope key missing from the live .env:", report.scope_missing)
+    _print_lines("FAIL JSON object entry differs from .env_example:", report.entry_differs)
     _print_lines("Held until merge (not a failure):", report.branch_held)
     _print_lines("Not compared (never-sync or host placeholder):", report.branch_not_compared)
     _print_lines("Could not check:", report.cannot_check + report.errors)
@@ -1548,11 +1768,27 @@ def _run_check(names: list[str], template_root: Path, env_root: Path, *, all_key
             f"Diverged on keys this branch did not touch: {report.untouched_diverged} "
             "(not a failure; run without --check to list them)."
         )
+    if report.live_only:
+        print(f"Live-only JSON entries: {len(report.live_only)} (not a failure).")
+        _print_lines(
+            "Warning: the template does not list these live JSON entries. "
+            "--force-keys replaces the whole value and would drop them:",
+            report.live_only,
+        )
     if report.failed:
-        svcs = sorted({x.split(":", 1)[0] for x in report.branch_missing + report.branch_differs + report.scope_missing})
+        fail_lines = (
+            report.branch_missing + report.branch_differs + report.scope_missing + report.entry_differs
+        )
+        svcs = sorted({x.split(":", 1)[0] for x in fail_lines})
+        extra = ""
+        if report.live_only:
+            extra = (
+                " On a JSON object, --force-keys replaces the whole value and drops "
+                "the live-only entries named above."
+            )
         print(
             f"Fix: {SCRIPT} --force-keys <KEY,...> <service> (adds a missing key, replaces a differing one),"
-            f" for: {', '.join(svcs)}"
+            f" for: {', '.join(svcs)}.{extra}"
         )
     print(unchecked_summary(template_root, env_root, report.checked, default_scope=default_scope))
     if report.failed:
@@ -1651,13 +1887,12 @@ def main(argv: list[str] | None = None) -> int:
         return run_check(names, template_root, env_root, all_keys=args.all_keys,
                          default_scope=not args.services and not args.all_keys, backup_dir=backup_dir)
 
-    if force_keys:
-        # Fetch before planning: held entries come from origin/main, and the stale-branch guard's own
-        # fetch runs only after the plan is built. A failed fetch leaves the cached ref.
-        try:
-            _git(template_root, "fetch", "--quiet", "origin", "main", timeout=FETCH_TIMEOUT_S)
-        except (subprocess.SubprocessError, OSError):
-            pass
+    # Fetch before planning: held entries come from origin/main (also for keys a plain sync adds), and
+    # the stale-branch guard's own fetch runs only after the plan. A failed fetch leaves the cached ref.
+    try:
+        _git(template_root, "fetch", "--quiet", "origin", "main", timeout=FETCH_TIMEOUT_S)
+    except (subprocess.SubprocessError, OSError):
+        pass
 
     def plan_one(name: str) -> SyncResult:
         try:
@@ -1687,6 +1922,10 @@ def main(argv: list[str] | None = None) -> int:
             all_diverged,
         )
         _print_lines("Skipped:", all_skipped)
+        _print_lines(
+            "Warning: --force-keys drops live-only JSON entries (whole value replaced):",
+            [line for _, r in plans for line in r.dropped_on_force],
+        )
         _print_lines(
             "Held until merge (NOT removed from the live .env):",
             [held_line(n, k, m) for n, r in plans for k, m in sorted(r.held.items())],

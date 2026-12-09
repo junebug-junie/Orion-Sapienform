@@ -222,6 +222,23 @@ class Settings(BaseSettings):
     street_camera_up_max_age_sec: float = Field(
         600.0, gt=0.0, alias="SUBSTRATE_STREET_CAMERA_UP_MAX_AGE_SEC"
     )
+    # Room arrival events -> node:substrate.room_arrival (issue #4537).
+    room_attention_enabled: bool = Field(True, alias="SUBSTRATE_ROOM_ATTENTION_ENABLED")
+    room_events_channel: str = Field(
+        "orion:vision:room:events", alias="SUBSTRATE_ROOM_EVENTS_CHANNEL"
+    )
+    room_attention_tick_interval_sec: float = Field(
+        30.0, gt=0.0, alias="SUBSTRATE_ROOM_ATTENTION_TICK_INTERVAL_SEC"
+    )
+    room_camera_up_max_age_sec: float = Field(
+        180.0, gt=0.0, alias="SUBSTRATE_ROOM_CAMERA_UP_MAX_AGE_SEC"
+    )
+    room_attention_stream_ids: str = Field("cam0", alias="SUBSTRATE_ROOM_ATTENTION_STREAMS")
+    room_arrival_look_enabled: bool = Field(True, alias="SUBSTRATE_ROOM_ARRIVAL_LOOK_ENABLED")
+    room_look_request_channel: str = Field(
+        "orion:vision:room:look:request", alias="SUBSTRATE_ROOM_LOOK_REQUEST_CHANNEL"
+    )
+    attention_world_hub_enabled: bool = Field(True, alias="SUBSTRATE_ATTENTION_WORLD_HUB_ENABLED")
     # Strain news -> the workspace competition (docs/superpowers/specs/2026-10-20-strain-loop-design.md
     # Part 2; orion/regulation/strain_news.py). Reads orion:regulation:latest every tick and writes
     # node:substrate.strain's prediction_error = 1.0 on a strain news event (onset / escalation /
@@ -708,20 +725,6 @@ class Settings(BaseSettings):
     perception_log_only_stream_ids: str = Field(
         "doorbell", alias="SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS"
     )
-    # Camera scene change scorer (PE retire Patch 3, 2026-11-24; design
-    # docs/superpowers/specs/2026-11-24-pe-retire-perception-and-alarms-design.md rev 4).
-    # rank_v2 (default): two-stage rank (orion/substrate/scene_change.py) -- each frame's raw
-    # 1 - cos ranked against the same stream's last 2 h, the trailing 5 min's smallest p ranked
-    # against the node's own 5-min minima over 24 h; value = max(0, -ln p2 - 1) nats, rows
-    # scale v2 / v2_partial. legacy_z: the old clipped EWMA z (clip(z, 0, 3) / 3), written as
-    # scale v1 -- a rollback only: v1 rows are not read by the contests or curiosity's bar, so
-    # under legacy_z both cameras read insufficient_history and never seed curiosity.
-    # Any other value reads as rank_v2 (logged). Deleted with the legacy z path by cleanup step
-    # 5b after the 7-day eval and #3806.
-    perception_scene_change_scorer: str = Field(
-        "rank_v2", alias="SUBSTRATE_PERCEPTION_SCENE_CHANGE_SCORER"
-    )
-
     # Health monitor -> orion-notify attention alerts. Edge-triggered (fires only
     # on healthy->unhealthy transitions), not polled-and-spammed.
     health_check_interval_sec: float = Field(

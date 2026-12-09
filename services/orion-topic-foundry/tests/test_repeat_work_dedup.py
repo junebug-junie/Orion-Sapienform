@@ -107,7 +107,12 @@ def _stub_train(monkeypatch, existing):
         return existing
 
     monkeypatch.setattr(runs_module, "fetch_run_by_spec_hash", _lookup)
-    monkeypatch.setattr(runs_module, "create_run", lambda run: calls["created"].append(run))
+
+    def _create_if_free(run):
+        calls["created"].append(run)
+        return None
+
+    monkeypatch.setattr(runs_module, "create_run_if_mill_free", _create_if_free)
     monkeypatch.setattr(runs_module, "enqueue_training", lambda *a, **k: None)
     return calls
 

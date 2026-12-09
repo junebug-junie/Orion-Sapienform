@@ -31,7 +31,16 @@ class _Conn:
         self.calls.append((sql, args))
         if self.fail:
             raise self.fail
+        # Ask-overlay queries join eval_label_review_state; default: no asks.
+        if "eval_label_review_state" in sql:
+            return []
         return self.rows
+
+    async def fetchrow(self, sql, *args):
+        self.calls.append((sql, args))
+        if self.fail:
+            raise self.fail
+        return None
 
     async def fetchval(self, sql, *args):
         self.calls.append((sql, args))
@@ -81,7 +90,10 @@ def test_readout_counts_rows_from_the_window() -> None:
     assert r.rates["n"] == 2 and r.rates["counts"] == {"contrast_not": 1}
     assert r.left_out["other_models"] == 1 and r.choices == {"contrast_not": "stop"}
     sql, (start, end) = conn.calls[0]
-    assert sql == READOUT_SQL and (end - start).days == 28 and end == NOW
+    # Binds are naive UTC (chat_history_log.created_at has no tz); wall time matches NOW.
+    assert sql == READOUT_SQL and (end - start).days == 28
+    assert end == NOW.astimezone(timezone.utc).replace(tzinfo=None)
+    assert start.tzinfo is None and end.tzinfo is None
     assert conn.executed == ["SET LOCAL statement_timeout = 45000"]
 
 
@@ -205,13 +217,14 @@ def test_investigation_runs_never_mirror_the_voice_note() -> None:
 def test_build_voice_readout_uses_cleared_habits_and_previous_choices(monkeypatch) -> None:
     from orion.curiosity.self_inquiry_prompt import PreviousLivedAnswer
 
-    monkeypatch.setattr(ci, "cleared_habit_names", lambda: ("contrast_not",))
+    # Overlay path calls cleared_habit_names(quality); keep the stub arity-compatible.
+    monkeypatch.setattr(ci, "cleared_habit_names", lambda *_a, **_k: ("contrast_not",))
     conn = _Conn(rows=[_row("a", LONG_CONTRAST, "flash")])
     loop = _loop(_pool_provider=lambda: _Pool(conn))
     prev = PreviousLivedAnswer(content="c", evidence=[], run_id="r0", habits={"contrast_not": "ease"})
     r = asyncio.run(loop._build_voice_readout(now=NOW, previous=prev))
     assert r.shown_habits == ("contrast_not",) and r.choices == {"contrast_not": "ease"}
-    monkeypatch.setattr(ci, "cleared_habit_names", lambda: ())
+    monkeypatch.setattr(ci, "cleared_habit_names", lambda *_a, **_k: ())
     r = asyncio.run(loop._build_voice_readout(now=NOW, previous=None))
     assert r.shown_habits == () and r.rates is None and r.choices == {"contrast_not": "no_choice"}
 

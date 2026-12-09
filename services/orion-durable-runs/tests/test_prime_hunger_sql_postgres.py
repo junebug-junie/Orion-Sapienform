@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_D
 
 EXPERIENCE_NOW = REPO_ROOT / "services/orion-sql-db/manual_migration_experience_now_v1.sql"
 AS_OF = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
-BAR = math.log(10.0)
+from orion.prime.hunger import SURPRISE_BAR_FLOOR as BAR  # noqa: E402 -- the bar hunger's SQL is given
 
 
 def with_db(fn):
@@ -126,6 +126,8 @@ def test_act_sources_read_surprise_kind_as_null_when_the_column_is_missing():
         async with pool.connection() as conn:
             await conn.execute("ALTER TABLE substrate_action_outcomes DROP COLUMN IF EXISTS surprise_kind")
             # grammar_acts as it was before the migration (only the columns the reads use).
+            # Drop the fixture copy first: fdb.create_schema now includes grammar_acts (issue #4514 stamp).
+            await conn.execute("DROP TABLE IF EXISTS grammar_acts")
             await conn.execute(
                 "CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, trace_id varchar, actor varchar NOT NULL,"
                 " verb varchar NOT NULL, object_ref text, correlation_id varchar, opened_at timestamptz,"
@@ -161,5 +163,108 @@ def test_act_sources_read_surprise_kind_as_null_when_the_column_is_missing():
             await conn.execute("UPDATE substrate_action_outcomes SET surprise_kind = 'surprisal'")
         _, events = await reader.read(AS_OF - timedelta(hours=1), AS_OF, ticks=False, kinds={"action_outcome"})
         assert events[0].payload["surprise_kind"] == "surprisal"
+
+    with_db(run)
+
+
+def test_a_stored_finding_bet_miss_is_read_by_hunger_and_a_weak_one_is_not():
+    """PR #4603 item A.4 on real Postgres: a finding_bet event written through the chronicle's own INSERT (its
+    surprise_nats column comes from the payload, stored_payload_surprise) is an outcome surprisal by its payload flag
+    alone, with no change to OUTCOME_SURPRISAL_KINDS. A 95% miss is read; a 70% miss and a held bet are not."""
+    from app.temporal_self_store import INSERT_EVENT_SQL, event_row
+    from orion.curiosity.finding_bet import settle_row
+    from orion.temporal_self import sources as S
+
+    def event(run_id: str, p: float, value: float):
+        bet = {"run_id": run_id, "placed_at": AS_OF - timedelta(days=3), "stated_p": p, "expected_op": ">",
+               "expected_a": 0.4, "expected_b": None}
+        graded = settle_row(bet, AS_OF - timedelta(minutes=30), value=value)
+        return S.finding_bet({**graded, "run_id": run_id, "why": "named misses run high", "deadline": AS_OF,
+                              "expected_text": "> 0.4"})
+
+    async def run(pool):
+        miss, weak, held = event("r95", 0.95, 0.2), event("r70", 0.7, 0.2), event("rhit", 0.95, 0.6)
+        async with pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.executemany(INSERT_EVENT_SQL, [event_row(e) for e in (miss, weak, held)])
+        rows, skipped, _, _ = await hunger(pool)
+        assert [r["event_id"] for r in rows] == [miss.event_id]
+        assert rows[0]["surprise_nats"] == pytest.approx(math.log(20))
+        assert rows[0]["source_kind"] == "finding_bet"
+        assert skipped == {"not_surprisal": 0, "own_thought": 0, "output_used": 0}
+
+    with_db(run)
+
+
+def test_the_sql_bar_is_the_floor_constant_not_one_lucky_float():
+    """Orion's review of PR #4819, round 2, q1: pin the SQL bar to SURPRISE_BAR_FLOOR. A stored surprise 5e-11 nats
+    under ln 10 (between the floor and the bar: another float path to a 90% miss) is read; 1e-9 under (a real chance
+    just over 10%) is not. surprise_nats is double precision, so both survive the round trip."""
+    from app.temporal_self_store import INSERT_EVENT_SQL, event_row
+    from orion.curiosity.finding_bet import settle_row
+    from orion.temporal_self import sources as S
+
+    def event(run_id: str, nats: float):
+        bet = {"run_id": run_id, "placed_at": AS_OF - timedelta(days=3), "stated_p": 0.9, "expected_op": ">",
+               "expected_a": 0.4, "expected_b": None}
+        graded = settle_row(bet, AS_OF - timedelta(minutes=30), value=0.2)
+        e = S.finding_bet({**graded, "run_id": run_id, "why": "w", "deadline": AS_OF, "expected_text": "> 0.4"})
+        return e.model_copy(update={"payload": {**e.payload, "surprise_nats": nats}})
+
+    async def run(pool):
+        inside, outside = event("rin", math.log(10) - 5e-11), event("rout", math.log(10) - 1e-9)
+        async with pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.executemany(INSERT_EVENT_SQL, [event_row(e) for e in (inside, outside)])
+        rows, _, _, _ = await hunger(pool)
+        assert [r["event_id"] for r in rows] == [inside.event_id]
+        assert rows[0]["surprise_nats"] == math.log(10) - 5e-11
+
+    with_db(run)
+
+
+def test_a_ninety_percent_miss_survives_the_real_column_end_to_end():
+    """Review of this PR: prediction_turn_self_bet.stated_p is real, so 0.9 is stored as 0.89999998. The whole live
+    chain on Postgres: Hub's clause row + orion-prediction's graded row -> the chronicle's finding_bet query ->
+    S.finding_bet -> INSERT_EVENT_SQL -> hunger_inputs. A 90% miss must be read. Measured: psycopg reads a real
+    column through its shortest text form (0.9), so this chain passes even without the reader's round(p, 6); that
+    guard (pinned by orion/prime/tests/test_finding_bet_wakes_prime.py) covers a binary or float8-cast read."""
+    from app.temporal_self_sources import SourceReader
+    from app.temporal_self_store import INSERT_EVENT_SQL, event_row
+    from orion.curiosity.finding_bet import settle_row
+
+    import temporal_self_fixture_db as fdb
+
+    async def run(pool):
+        placed_at, settled = AS_OF - timedelta(days=3), AS_OF - timedelta(minutes=30)
+        bet = {"run_id": "r90", "placed_at": placed_at, "stated_p": 0.9, "expected_op": ">", "expected_a": 0.4,
+               "expected_b": None}
+        graded = settle_row(bet, settled, value=0.2)
+        async with pool.connection() as conn:
+            for name in ("prediction_turn_self_bet", "prediction_turn_self_bet_reference",
+                         "prediction_turn_self_bet_finding_idx", "curiosity_finding_bet"):
+                sql = (REPO_ROOT / f"services/orion-sql-db/manual_migration_{name}_v1.sql").read_text()
+                for stmt in fdb.statements(sql):
+                    await conn.execute(stmt, prepare=False)
+            await conn.execute(
+                "INSERT INTO curiosity_finding_bet (run_id, line, placed_at, status, observable, expected_op,"
+                " expected_a, deadline, stated_p, why) VALUES ('r90', 'bet: ...', %s, 'placed', 'SELECT 1', '>', 0.4,"
+                " %s, 0.9, 'named misses run high')", (placed_at, AS_OF))
+            graded = {**graded, "stated_p": 0.5}   # which column is read: the clause's float8, not the real
+            cols = list(graded)
+            await conn.execute(f"INSERT INTO prediction_turn_self_bet ({', '.join(cols)})"
+                               f" VALUES ({', '.join(['%s'] * len(cols))})", [graded[c] for c in cols])
+            stored = await (await conn.execute("SELECT stated_p::float8 AS p FROM prediction_turn_self_bet")).fetchone()
+            assert stored["p"] != 0.9   # the 4-byte column holds 0.89999998; only its shortest text form reads 0.9
+        _, events = await SourceReader(pool, "America/Denver").read(
+            AS_OF - timedelta(hours=1), AS_OF, ticks=False, kinds={"finding_bet"})
+        [e] = events
+        assert e.payload["stated_p"] == 0.9 and "stated_p_clamped" not in e.payload   # b.clamped read, '{}'
+        async with pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.executemany(INSERT_EVENT_SQL, [event_row(e)])
+        rows, _, _, _ = await hunger(pool)
+        assert [r["event_id"] for r in rows] == [e.event_id]
+        assert rows[0]["surprise_nats"] >= BAR
 
     with_db(run)

@@ -29,6 +29,7 @@ from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
 from scripts.memory_page_routes import router as memory_page_router
+from scripts.wants_routes import router as wants_router
 from scripts.walkway_rollup_routes import router as walkway_rollup_router
 from scripts.memory_graph_routes import router as memory_graph_router
 from scripts.memory_consolidation_draft_routes import router as memory_consolidation_draft_router
@@ -41,6 +42,7 @@ from scripts.world_pulse_read_routes import page_router as reading_page_router, 
 from scripts.exo_exploration_routes import router as exo_exploration_router
 from scripts.self_brain_routes import router as self_brain_router
 from scripts.inner_sky_routes import router as inner_sky_router
+from scripts.dev_universe_routes import router as dev_universe_router
 from scripts.chat_attachments import router as chat_attachments_router
 from scripts.hub_surface_routes import router as hub_surface_router, page_router as hub_surface_page_router
 from scripts.hub_surface_routes import _engine as hub_surface_engine
@@ -70,6 +72,7 @@ from orion.core.bus.bus_schemas import ServiceRef
 from scripts.curiosity_investigation import CuriosityInvestigation
 from scripts.curiosity_urgent import urgent_request_loop
 from scripts.curiosity_self_inquiry_request import self_inquiry_request_loop
+from scripts.session_review_claim_request import review_claim_request_loop
 from scripts.urgent_report import UrgentReporter, read_urgent_run_progress
 from orion.notify.client import NotifyClient
 from scripts.energy_stakes_gate import read_latest_energy_stakes
@@ -115,6 +118,10 @@ from scripts.harness_step_relay import HarnessStepRelay
 from scripts.signals_inspect_cache import SignalsInspectCache
 from scripts.cognition_trace_cache import CognitionTraceCache
 from scripts.embodiment_outcome_cache import EmbodimentOutcomeCache
+from scripts.physical_body_presence import (
+    physical_body_presence,
+    router as physical_body_router,
+)
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
@@ -261,6 +268,7 @@ def render_hub_index_html(*, memory_pool_ok: bool | None = None) -> str:
         "wsBaseOverride": settings.HUB_WS_BASE_OVERRIDE or "",
         "autoDefaultEnabled": bool(settings.HUB_AUTO_DEFAULT_ENABLED),
         "aitownEnabled": bool(getattr(settings, "HUB_AITOWN_ENABLED", False)),
+        "devUniverseUrl": str(getattr(settings, "HUB_DEV_UNIVERSE_URL", "") or "").rstrip("/"),
         "worldPulseFixtureRunEnabled": bool(settings.WORLD_PULSE_UI_FIXTURE_RUN_ENABLED),
         "memoryGraphSuggestFetchTimeoutMs": hub_client_fetch_timeout_ms(
             settings, escalation_enabled=mg_escalation
@@ -1244,6 +1252,7 @@ async def startup_event():
                     run_deadline_sec=settings.HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC,
                     prompt_max_chars=settings.HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS,
                     tz_name=settings.HUB_SESSION_ROUNDUP_TZ,
+                    review_brief_enabled=settings.BODY_CHANGE_REVIEW_BRIEF_ENABLED,
                     # A PR thread's diff is refreshed to the PR's head at round time (issue #4021).
                     diff_reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
                     # Only for the prompt's "about N minutes of working time" line.
@@ -1259,6 +1268,9 @@ async def startup_event():
                     ),
                 )
                 await session_roundup_loop.start()
+                session_roundup_loop.review_claim_listener_task = asyncio.create_task(
+                    review_claim_request_loop(bus, session_roundup_loop)
+                )
             except Exception:  # noqa: BLE001 -- never blocks Hub boot
                 logger.exception("session_roundup_loop_start_failed")
 
@@ -1358,6 +1370,13 @@ async def startup_event():
                     except Exception:
                         pass
                 embodiment_outcome_cache = None
+
+            # Physical body (Hermes car) state + drive outcomes; feeds
+            # GET /api/physical-body/state (issues #4569, #4606). Fail-open.
+            try:
+                await physical_body_presence.start(bus)
+            except Exception as exc:
+                logger.warning("physical_body_presence_start_failed error=%s", exc)
 
             if settings.HUB_GPU_POOL_ENABLED:
                 try:
@@ -2266,6 +2285,15 @@ async def shutdown_event() -> None:
             logger.warning("consult_loop_stop_failed", exc_info=True)
         consult_loop = None
     if session_roundup_loop is not None:
+        review_claim_task = getattr(session_roundup_loop, "review_claim_listener_task", None)
+        if review_claim_task is not None:
+            review_claim_task.cancel()
+            try:
+                await review_claim_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                logger.warning("review_claim_listener_stop_failed", exc_info=True)
         try:
             await session_roundup_loop.stop()
         except Exception:  # noqa: BLE001
@@ -2297,6 +2325,10 @@ async def shutdown_event() -> None:
             await embodiment_outcome_cache.stop()
         except Exception:
             pass
+    try:
+        await physical_body_presence.stop()
+    except Exception:
+        pass
     try:
         await gpu_pool_feed.stop()
     except Exception:
@@ -2349,11 +2381,13 @@ intention_desk = IntentionDesk(
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
     durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
     outreach_provider=lambda: endogenous_outreach,
+    durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
 )
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)
 app.include_router(people_router)
 app.include_router(memory_page_router)
+app.include_router(wants_router)
 app.include_router(walkway_rollup_router)
 app.include_router(memory_graph_router)
 app.include_router(memory_consolidation_draft_router)
@@ -2365,6 +2399,7 @@ app.include_router(reading_page_router)
 app.include_router(exo_exploration_router)
 app.include_router(self_brain_router)
 app.include_router(inner_sky_router)
+app.include_router(dev_universe_router)
 app.include_router(chat_attachments_router)
 app.include_router(hub_surface_router)
 app.include_router(hub_surface_page_router)
@@ -2376,6 +2411,7 @@ app.include_router(temporal_self_page_router)
 app.include_router(host_reach_router)
 app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
+app.include_router(physical_body_router)
 app.include_router(personality_router)
 app.include_router(personality_page_router)
 

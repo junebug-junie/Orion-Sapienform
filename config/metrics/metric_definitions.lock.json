@@ -1,11 +1,11 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 745,
+  "metric_count": 759,
   "_last_change": {
     "change_count": 1,
     "high_severity_count": 0,
     "changes": [
-      "medium added metric://bus_channel/orion-harness-governor/orion:dig:project"
+      "medium added metric://bus_channel/orion-field-digester/orion:causal_geometry:structure"
     ]
   },
   "definitions": {
@@ -315,6 +315,7 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
+        "orion-graph-compression",
         "orion-hub",
         "orion-memory-consolidation"
       ],
@@ -329,6 +330,7 @@
       "all_producers": [
         "orion-actions",
         "orion-biometrics",
+        "orion-body-runtime",
         "orion-bus",
         "orion-cortex-exec",
         "orion-cortex-orch",
@@ -345,6 +347,7 @@
         "orion-substrate-runtime",
         "orion-thought",
         "orion-topic-foundry",
+        "orion-vision-council",
         "orion-vision-frame-router"
       ],
       "declared_consumers": [
@@ -545,6 +548,30 @@
         "orion-sql-writer"
       ],
       "notes": "kind=telemetry stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:outcome": {
+      "schema_id": "PhysicalBodyOutcomeV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-hub",
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:state": {
+      "schema_id": "PhysicalBodyStateV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-hub",
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-bus-mirror/orion:bus:traffic:rollup": {
@@ -990,6 +1017,19 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-cortex-exec/orion:town:sim:event:request": {
+      "schema_id": "TownSimEventRequestV1",
+      "all_producers": [
+        "orion-cortex-exec",
+        "orion-embodiment",
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-embodiment"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-cortex-exec/orion:verb:result": {
       "schema_id": "VerbResultV1",
       "all_producers": [
@@ -1102,6 +1142,7 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
+        "orion-graph-compression",
         "orion-hub"
       ],
       "notes": "kind=result stability=experimental",
@@ -1139,6 +1180,17 @@
         "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-cortex-orch/orion:session_threads:review_claim:request": {
+      "schema_id": "PrReviewClaimRequestV1",
+      "all_producers": [
+        "orion-cortex-orch"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-cortex-orch/orion:verb:request": {
@@ -1494,6 +1546,40 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:event:result": {
+      "schema_id": "TownSimEventResultV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:prediction:scored": {
+      "schema_id": "TownSimPredictionScoreV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-embodiment/orion:town:sim:scene:resolved": {
+      "schema_id": "TownSimSceneResolvedV1",
+      "all_producers": [
+        "orion-embodiment"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-energy/orion:energy:bill:actual": {
       "schema_id": "EnergyBillActualV1",
       "all_producers": [
@@ -1673,7 +1759,18 @@
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot": {
-      "schema_id": "CausalGeometrySnapshotV1",
+      "schema_id": "CausalGeometrySnapshotV2",
+      "all_producers": [
+        "orion-field-digester"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-field-digester/orion:causal_geometry:structure": {
+      "schema_id": "WholeBodyStructureV1",
       "all_producers": [
         "orion-field-digester"
       ],
@@ -1808,17 +1905,6 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
-    "metric://bus_channel/orion-graph-compression/orion:graph:compression:stale": {
-      "schema_id": "CompressionStalenessMarkV1",
-      "all_producers": [
-        "orion-graph-compression"
-      ],
-      "declared_consumers": [
-        "orion-graph-compression"
-      ],
-      "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
     "metric://bus_channel/orion-graph-compression/orion:substrate:mutation:pressure": {
       "schema_id": "MutationPressureEvidenceV1",
       "all_producers": [
@@ -1885,6 +1971,17 @@
     },
     "metric://bus_channel/orion-harness-governor/orion:dig:project": {
       "schema_id": "OrionProjectV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:want": {
+      "schema_id": "OrionWantEventV1",
       "all_producers": [
         "orion-harness-governor"
       ],
@@ -3449,12 +3546,34 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-sql-writer/orion:physical_body:stored": {
+      "schema_id": "PhysicalBodyStoredV1",
+      "all_producers": [
+        "orion-sql-writer"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-sql-writer/orion:stream:gpu_pool:event:dlq": {
       "schema_id": "GpuPoolEventV1",
       "all_producers": [
         "orion-sql-writer"
       ],
       "notes": "kind=stream stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-sql-writer/orion:town:sim:stored": {
+      "schema_id": "TownSimStoredV1",
+      "all_producers": [
+        "orion-sql-writer"
+      ],
+      "declared_consumers": [
+        "orion-embodiment"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-sql-writer/orion:vision:street:events": {
@@ -3541,6 +3660,17 @@
       "declared_consumers": [
         "*",
         "orion-substrate-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-substrate-runtime/orion:vision:room:look:request": {
+      "schema_id": "RoomArrivalLookRequestV1",
+      "all_producers": [
+        "orion-substrate-runtime"
+      ],
+      "declared_consumers": [
+        "orion-vision-council"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -3957,6 +4087,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-vision-window/orion:vision:room:events": {
+      "schema_id": "RoomArrivalEventV1",
+      "all_producers": [
+        "orion-vision-window"
+      ],
+      "declared_consumers": [
+        "orion-substrate-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-vision-window/orion:vision:test:*": {
       "schema_id": "VisionWindowResultPayload",
       "all_producers": [
@@ -4117,6 +4258,7 @@
       ],
       "declared_consumers": [
         "*",
+        "orion-embodiment",
         "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
@@ -4273,6 +4415,17 @@
       ],
       "declared_consumers": [
         "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/unknown/orion:graph:compression:stale": {
+      "schema_id": "CompressionStalenessMarkV1",
+      "all_producers": [
+        "unknown"
+      ],
+      "declared_consumers": [
+        "orion-graph-compression"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -4855,6 +5008,22 @@
       "declared_consumers": [
         "orion.attention.world_first:judge_candidate",
         "orion.substrate.endogenous_curiosity:_prediction_error_candidates"
+      ],
+      "notes": "category=self_monitoring level=node",
+      "registry_source": "config/field/field_channel_glossary.v1.yaml"
+    },
+    "metric://field_channel/orion-substrate-runtime/node:substrate.room_arrival.alarm": {
+      "meaning": "ALARM (room arrival; issue #4537): someone walked into the room and stayed long enough (debounced in orion-vision-window). Value is event_fade while held (~300 s), else 0.0. Room camera world, not the walkway street.",
+      "value_kind": "trigger",
+      "rest": "0.0 = the room listener is up, cam0 delivered a frame recently, and no debounced arrival is held.",
+      "rest_range": [
+        0.0,
+        0.0
+      ],
+      "sparsity": "designed_sparse",
+      "absent_means": "written every tick while measurable; the tick writes nothing when the room listener is not subscribed or cam0 delivered no frame within SUBSTRATE_ROOM_CAMERA_UP_MAX_AGE_SEC, so attention reads the node absent.",
+      "declared_consumers": [
+        "orion.substrate.attention_broadcast:world_first_signals"
       ],
       "notes": "category=self_monitoring level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"

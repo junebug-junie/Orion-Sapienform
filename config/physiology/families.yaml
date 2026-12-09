@@ -271,14 +271,16 @@ families:
     lanes: [agent, agent-gpu2, agent-deep]
     placement: one_of
   durable.session_roundup:
-    # 2026-11-15, session threads (docs/superpowers/specs/2026-11-15-session-threads-design.md): Orion's hourly
+    # 2026-11-15, session threads (docs/superpowers/specs/2026-11-15-session-threads-design.md): Orion's periodic
     # read of the messages coding sessions sent (session_roundup.orion_turn durable run, act
     # ask:durable.session_roundup, services/orion-durable-runs/app/run_acts.py). Its own family so a round-up
-    # never spends durable.consult_orion_turn's hunger. Tier 2 was the design's default (see the 2026-11-30 note below); at most one run an hour, and none when no thread is
-    # held. 3600 s: the next hour's round-up replaces a turn that waited that long. Bids are shadow (not a
-    # binding family in app/run_bids.py): the hourly cadence is Juniper's rule, so the market does not hold it.
+    # never spends durable.consult_orion_turn's hunger. Tier 2 was the design's default (see the 2026-11-30 note below); at most one round-up a bucket (HUB_SESSION_ROUNDUP_INTERVAL_SEC, 300 s since 2026-12-08), and none when no thread is
+    # held. deferrable_window_s 3600 s only ends the shadow bid's window (app/run_bids.py hold_end); it drops
+    # no round-up. A round-up turn that waits stays in the pool queue, and Hub starts no new round while
+    # HUB_SESSION_ROUNDUP_MAX_CONCURRENT (3) are in flight (session_roundup_loop.py at_capacity). Bids are shadow (not a
+    # binding family in app/run_bids.py): the round-up cadence is Juniper's rule, so the market does not hold it.
     # Agent lanes: the run asks for llm.route.agent with agent preferred. No receptors.
-    # 2026-11-30: TIER 1 (Juniper). Every PR is now reviewed by Orion at a 15-minute round-up, so this run
+    # 2026-11-30: TIER 1 (Juniper). Every PR is now reviewed by Orion at a round-up (every 15 min then; every 5 min since 2026-12-08), so this run
     # gates PR flow and is no longer discretionary. The lease also asks for system priority (Hub
     # session_roundup_loop.py): the pool queue orders by priority, then age, and ignores tier.
     tier: 1
@@ -322,6 +324,7 @@ families:
     tier: 2
     priority: background
     deferrable_window_s: 86400
+    # verbs: topic_foundry_extract
     lanes: [fast]
     placement: one_of
   hub.world_pulse_read:
@@ -464,6 +467,19 @@ families:
     deferrable_window_s: 7200
     lanes: [fast]
     placement: fixed
+  embodiment.active:
+    # 2026-12-08, body car Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.5;
+    # parent docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md section 18 lock): the
+    # cognitive support of a committed physical mission, act actor orion-body-runtime (verb traverse). The parent
+    # lock asked for tier 1 plus an explicit priority, because the pool queue orders by priority, then age, and
+    # ignores tier. priority interactive is Juniper decision D2 (2026-12-08): every Phase 4-6 drive is attended;
+    # revisit at Phase 8. Since the one-scale gate (scripts/check_priority_one_scale.py, issue #4414) the tier is
+    # derived from the priority: interactive -> bids never -> tier 0. The queue protection the lock wanted comes from
+    # the priority, which outranks system work. No lanes: no Phase 4 act holds a GPU slot, and the lock forbids a
+    # presumed lane.
+    tier: 0
+    priority: interactive
+    lanes: []
   prediction.experiment:
     # 2026-11-16 (Juniper, #3482 comment): Family C's own experiments are a tier-2 act. One want per decision
     # of a randomised switchback (Experiment 1: hold an AI Town session start for 40 min or not). The bid
@@ -529,7 +545,7 @@ families:
     tier: 1
     priority: system
     deferrable_window_s: 3600
-    # verbs: memory_graph_suggest
+    # verbs: memory_graph_suggest, memory_turn_classify
     lanes: [fast]
     placement: one_of
   metacog.log:
@@ -552,6 +568,13 @@ families:
     deferrable_window_s: 86400
     # verbs: concept_induction, concept_induction_journal_synthesize
     lanes: [fast, agent]
+    placement: one_of
+  graph.compression:
+    tier: 2
+    priority: background
+    deferrable_window_s: 86400
+    # verbs: graph_compression_summarize
+    lanes: [fast]
     placement: one_of
   execution_dispatch.inspect:
     tier: 2

@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { marqueeItems, formatDuration, renderModalBody, laneSummary, escapeHtml } = require('./runtime-activity.js');
+const { marqueeItems, formatDuration, renderModalBody, laneSummary, escapeHtml, turnSeat } = require('./runtime-activity.js');
 
 const NOW = Date.parse('2026-09-09T05:10:00Z');
 
@@ -153,4 +153,48 @@ test('laneSummary counts per lane', () => {
 
 test('escapeHtml covers the five characters that matter', () => {
   assert.strictEqual(escapeHtml('<a href="x">&\'</a>'), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;');
+});
+
+// 2026-12-08 06:40Z: a round-up turn asked for agent but its pool lease was granted the chat seat.
+// The snapshot lists it under chat (group = pool_role); the marquee says chat and keeps "asked agent".
+test('a turn on another seat than it asked for shows the seat, with the asked lane kept', () => {
+  const t = { correlation_id: 'r1', lane: 'agent', pool_role: 'chat', group: 'chat', phase: 'running', elapsed_sec: 60, source: 'session_roundup:session-roundup-20261208T0630' };
+  const s = snapshot({ lanes: { chat: { running: [t], queued: [], recent: [] }, agent: { running: [], queued: [], recent: [] } } });
+  const items = marqueeItems(s, NOW, NOW);
+  assert.strictEqual(items.length, 1);
+  assert.strictEqual(items[0].key, 'lane:chat');
+  assert.strictEqual(items[0].text, 'chat lane · session_roundup:session-roundup-20261208T0630 running 1m 00s (asked agent)');
+  const html = renderModalBody(s, NOW, NOW);
+  assert.ok(html.includes('asked agent'));
+  assert.ok(html.includes('GPU seat it holds'));
+});
+
+test('a labelled round-up shows its PRs, not its round id', () => {
+  const t = { correlation_id: 'r1', lane: 'agent', pool_role: 'chat', group: 'chat', phase: 'running', elapsed_sec: 60, source: 'session_roundup:session-roundup-20261208T0630', label: 'Orion reviewing PR #4797 (Juniper asked)' };
+  const s = snapshot({ lanes: { chat: { running: [t], queued: [], recent: [] }, agent: { running: [], queued: [], recent: [] } } });
+  const items = marqueeItems(s, NOW, NOW);
+  assert.strictEqual(items.length, 1);
+  assert.strictEqual(items[0].key, 'lane:chat');
+  assert.strictEqual(items[0].text, 'chat lane · Orion reviewing PR #4797 (Juniper asked) running 1m 00s (asked agent)');
+  const html = renderModalBody(s, NOW, NOW);
+  assert.ok(html.includes('asked agent'));
+  assert.ok(html.includes('GPU seat it holds'));
+});
+
+test('turnSeat: seat wins, asked shown only when it differs, no seat falls back to the asked lane', () => {
+  assert.deepStrictEqual(turnSeat({ lane: 'agent', pool_role: 'chat' }), { lane: 'chat', asked: 'agent' });
+  assert.deepStrictEqual(turnSeat({ lane: 'agent', pool_role: 'agent' }), { lane: 'agent', asked: null });
+  assert.deepStrictEqual(turnSeat({ lane: 'agent', pool_role: null }), { lane: 'agent', asked: null });
+  assert.deepStrictEqual(turnSeat({ lane: 'unknown', pool_role: 'agent-gpu2' }), { lane: 'agent-gpu2', asked: null });
+  assert.deepStrictEqual(turnSeat({ lane: 'unknown' }), { lane: null, asked: null });
+});
+
+test('a curiosity run chip names the seat its turn holds', () => {
+  const s = snapshot({
+    curiosity_runs: [{
+      run_id: 'abc', correlation_id: 'c1', line: 'investigate', status: 'running', active: true, node: 'harness_turn', duration_sec: 10,
+      turn: { correlation_id: 'c1', lane: 'agent', pool_role: 'agent-gpu2', phase: 'running', elapsed_sec: 10 },
+    }],
+  });
+  assert.strictEqual(marqueeItems(s, NOW, NOW)[0].text, 'curiosity · thinking (harness turn) · 10s · agent-gpu2 lane (asked agent)');
 });

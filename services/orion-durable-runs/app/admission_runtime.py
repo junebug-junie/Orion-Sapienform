@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -41,7 +41,8 @@ from app.reading_resonance_store import persist_resonance
 from app.journal_compose_graph import build_journal_compose_graph, finish_detail as journal_compose_finish_detail
 from app.harness_smoke_graph import (
     build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph, consult_turn_finish_detail,
-    intention_carry_finish_detail, build_session_roundup_graph, session_roundup_finish_detail,
+    intention_carry_finish_detail, intention_carry_view, build_session_roundup_graph,
+    session_roundup_finish_detail,
     finish_detail as harness_smoke_finish_detail,
 )
 from app.harness_step import harness_step_correlation_id
@@ -52,11 +53,17 @@ from orion.schemas.harness_step_run import HARNESS_ECHO_SMOKE_STEP_KEY, HARNESS_
 from app.pr_field_note_graph import build_pr_field_note_graph, finish_detail as pr_field_note_finish_detail
 from app.pr_field_note_ledger import FieldNoteLedger
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_STEP_KEY, PR_FIELD_NOTE_WORKFLOW
+from app.pr_review_brief_graph import (
+    build_pr_review_brief_graph, finish_detail as pr_review_brief_finish_detail, runtime_deps as pr_review_brief_deps,
+)
+from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW
 from app.reminiscence_graph import build_reminiscence_graph, finish_detail as reminiscence_finish_detail, pending_step
 from app.reminiscence_ledger import ReminiscenceLedger
 from app.reminiscence_now import ReminiscenceNow
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW
-from app.dream_day_graph import DreamDayDeps, build_dream_day_graph, finish_detail as dream_day_finish_detail
+from app.dream_day_graph import (
+    DreamDayDeps, build_dream_day_graph, check_persist_wiring, finish_detail as dream_day_finish_detail,
+)
 from orion.schemas.dream_day import DREAM_DAY_STEP_KEY, DREAM_DAY_WORKFLOW
 from app.dream_carry_graph import (
     DEFAULT_CHILD_MAX_ATTEMPTS as DREAM_CARRY_DEFAULT_CHILD_MAX_ATTEMPTS,
@@ -76,8 +83,8 @@ from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
 from app.graph import failed_turn_meta, finish_detail, recorded_turn_correlation_id, turn_correlation_id, urgent_detail
 from app.pool_hold import (
-    HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute, is_hold_ref, is_pool_trouble,
-    hold_placement, ref_dict, refusal_is_terminal,
+    BACKGROUND_MAX_HOLD, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
+    is_hold_ref, is_pool_trouble, hold_placement, ref_dict, refusal_is_terminal,
 )
 from app.run_acts import RunActEmitter
 from app.run_bids import HOLD_EVENT, RELEASE_EVENT, RunBidder
@@ -234,8 +241,12 @@ TAKEBACK_RELEASE_REASONS = frozenset({HoldLost.release_reason, URGENT_PREEMPT})
 
 
 class AdmissionRuntime:
-    def __init__(self, settings, runner, pool, *, store=None, clock=None, holds=None, market_getter=None):
+    def __init__(self, settings, runner, pool, *, store=None, clock=None, holds=None, market_getter=None,
+                 lock_pool=None):
         self.settings, self.runner, self.pool = settings, runner, pool
+        # claim()'s own pool: a claim keeps its connection for the whole drive (a model turn), so it
+        # must never draw from the shared pool. None (tests): claims fall back to the shared pool.
+        self.lock_pool = lock_pool
         self.store = store or DurableRunRegistryStore(pool)
         self.now = clock or (lambda: datetime.now(timezone.utc))
         self.holds = holds or PoolHolds(runner._bus, source=settings.service_name)
@@ -310,6 +321,10 @@ class AdmissionRuntime:
             PR_FIELD_NOTE_WORKFLOW: build_pr_field_note_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
                 ledger=FieldNoteLedger(getattr(settings, "field_note_ledger_dir", "/mnt/orion-fcc/self"))),
+            # Code-review briefs: no harness turn and no pool hold. The node writes the dig line
+            # and the SQL mirror. Admission is stored because POST /runs requires it.
+            PR_REVIEW_BRIEF_WORKFLOW: build_pr_review_brief_graph(
+                admission_deps, runner._checkpointer, deps=pr_review_brief_deps(settings, self.pool)),
             # Daily reminiscence Patch 2: six steps on the same seam, each checked against Orion's ledger.
             REMINISCENCE_WORKFLOW: build_reminiscence_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
@@ -317,8 +332,12 @@ class AdmissionRuntime:
                 # Integration patch 7b: the memory organ reads Orion's now in the where_i_am_now hop.
                 now=ReminiscenceNow(enabled=bool(getattr(settings, "reminiscence_now_enabled", True)))),
             # The day dream Patch 2: one turn that reads the closed Denver day; code keeps what it remembers.
-            DREAM_DAY_WORKFLOW: build_dream_day_graph(self._dream_day_deps(runner), admission_deps,
-                                                      runner._checkpointer),
+            DREAM_DAY_WORKFLOW: build_dream_day_graph(
+                self._dream_day_deps(runner), admission_deps, runner._checkpointer,
+                call_llm=lambda prompt, **kw: runner._call_memory_distill_llm(prompt, **kw),
+                link=(lambda result, ask, **kw: self._plan_supersede(result, ask, **kw))
+                if getattr(settings, "memory_supersede_enabled", False) else None,
+                wiring_fatal=bool(getattr(settings, "dream_day_enabled", True))),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
@@ -350,6 +369,8 @@ class AdmissionRuntime:
         self._urgent_drivers: set[str] = set()   # the runs in ``active`` driven as urgent
         self._system_drivers: set[str] = set()   # the runs in ``active`` driven as system priority
         self._wake = asyncio.Event()
+        # Checkpoints whose uncommitted step this replica already resumed once (issue #4816).
+        self._step_recovery_tried: dict[str, set[str]] = {}
         self._hints: set[str] = set()           # runs a pool event said something changed for
         self._checked: dict[str, float] = {}    # run -> monotonic time of its last waiting-hold read
         # Door-A: run -> {"lease": ref, "since": datetime, "beat": monotonic of last heartbeat}
@@ -423,6 +444,8 @@ class AdmissionRuntime:
             return session_roundup_finish_detail(state)
         if workflow == PR_FIELD_NOTE_WORKFLOW:
             return pr_field_note_finish_detail(state)
+        if workflow == PR_REVIEW_BRIEF_WORKFLOW:
+            return pr_review_brief_finish_detail(state)
         if workflow == REMINISCENCE_WORKFLOW:
             return reminiscence_finish_detail(state)
         if workflow == DREAM_DAY_WORKFLOW:
@@ -435,7 +458,13 @@ class AdmissionRuntime:
         from app import dream_day_store as store
 
         self_dir = getattr(self.settings, "field_note_ledger_dir", "/mnt/orion-fcc/self")
-        return DreamDayDeps(
+        # The lambda below forwards **kw, so its own signature proves nothing about the store behind it. Check the
+        # store here, when the service builds its graphs: drift fails the boot, not a night's run (PR #4808).
+        # With the day dream switched off (DREAM_DAY_ENABLED=false, the documented rollback) the same drift is an
+        # error line and a refused workflow, not a dead service: ``submit`` reads dream_day_wiring_ok.
+        fatal = bool(getattr(self.settings, "dream_day_enabled", True))
+        store_ok = check_persist_wiring(store.persist_dream_day, leading=1, fatal=fatal)
+        deps = DreamDayDeps(
             run_turn=lambda request: runner._run_turn(request),
             gather=lambda brief, run_id: store.gather_material(
                 self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now()),
@@ -447,11 +476,15 @@ class AdmissionRuntime:
                 self.pool, refs, full=True,
                 self_dir=getattr(self.settings, "reminiscence_ledger_dir", "/mnt/orion-fcc/self")),
             known_referents=lambda: store.known_referents(self.pool),
-            persist=lambda fields, result, route: store.persist_dream_day(self.pool, fields, result, route),
+            # Forward supersede_plan / supersede_links (dream_day_graph persist_kw); live TypeError without **kw.
+            persist=lambda fields, result, route, **kw: store.persist_dream_day(
+                self.pool, fields, result, route, **kw),
             record_cites=lambda shown_id, cites, ref: store.record_cites(shown_id, cites, ref),
             judge=self._dream_day_judge(runner)
             if getattr(self.settings, "dream_day_grounding_gate_enabled", True) else None,
         )
+        self.dream_day_wiring_ok = store_ok and check_persist_wiring(deps.persist, fatal=fatal)
+        return deps
 
     def _carry_now_deps(self) -> dict:
         """dream.carry reads Orion's now (#3972): the same read/close the day dream uses (app/dream_day_store.py),
@@ -510,11 +543,12 @@ class AdmissionRuntime:
 
         return await persist_episode(self.pool, **kwargs, referent_policy=self._referent_policy())
 
-    async def _plan_supersede(self, result, ask, *, episode_id=None) -> dict:
+    async def _plan_supersede(self, result, ask, *, episode_id=None, deadline_mono=None) -> dict:
         """Issue #3587: which older live memories this episode's memories correct (checked, not applied).
         Issue #3659: never acts degraded. No meaning index, an index failure, a failed model answer,
         or no passing precision eval for this check version: the plan proposes, holds its links, and
-        logs why; the persist step applies nothing."""
+        logs why; the persist step applies nothing. ``deadline_mono`` (PR #4553 r2) stops new asks
+        when the node's wall-clock budget is spent and keeps already-decided links."""
         from datetime import datetime, timezone
 
         from orion.introspect.semantic_index import SearchConfig
@@ -541,11 +575,12 @@ class AdmissionRuntime:
                                        apply_gate=gate,
                                        # Apply-only switch (#4101/#4147): off = propose and hold, never apply.
                                        apply_switch=(bool(getattr(s, "memory_supersede_apply", False)),
-                                                     "MEMORY_SUPERSEDE_APPLY"))
+                                                     "MEMORY_SUPERSEDE_APPLY"),
+                                       deadline_mono=deadline_mono)
         logger.info("episode_supersede_planned episode_id=%s links=%s held=%s asked=%s check_errors=%s dense=%s "
-                    "apply=%s refused_because=%s", episode_id, len(plan["links"]), len(plan["held_links"]),
-                    plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
-                    ",".join(plan["refused_because"]) or "-")
+                    "apply=%s refused_because=%s ask_ms=%s", episode_id, len(plan["links"]),
+                    len(plan["held_links"]), plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
+                    ",".join(plan["refused_because"]) or "-", plan.get("ask_ms"))
         return plan
 
     def _referent_policy(self):
@@ -612,6 +647,10 @@ class AdmissionRuntime:
         if request.workflow == DREAM_CARRY_WORKFLOW and request.admission.deadline_at is None:
             # Text/finish retries never spend attempts: the deadline is the carry's only bound.
             raise ValueError("dream.carry runs require admission.deadline_at")
+        if request.workflow == DREAM_DAY_WORKFLOW and not getattr(self, "dream_day_wiring_ok", True):
+            # Only reachable with DREAM_DAY_ENABLED=false (with it on, the same finding stops the boot).
+            raise ValueError("dream.day is refused: its persist wiring is broken (boot log: "
+                             "dream_day_persist_wiring_broken)")
         payload = request.model_dump(mode="json")
         row = await self.store.submit(payload)
         self._wake.set()
@@ -907,6 +946,9 @@ class AdmissionRuntime:
         # an operator control or a worker shutdown stops the turn from outside; the attempt's own time
         # budget running out is the turn being too slow, so it gets its own reason and stays a failure.
         stop_reason = "durable_attempt_stopped"
+        # H6 (#4491): a mid-node ``background_max_hold`` recall must release inside clawback, not
+        # burn the full grace until ``recall_grace_exceeded`` (live 2026-12-06 sitting abort).
+        recalled_max_hold = False
         try:
             # Timeout starts only after the hold is confirmed. Each heartbeat re-reads the operator
             # control row and asks the pool whether the hold is still ours at this generation.
@@ -928,6 +970,10 @@ class AdmissionRuntime:
                         raise RuntimeError(f"run_control:{row['control']}")
                     beat = await self._beat(lease, state.get("admission"))
                     if beat is not None:
+                        if beat.status == "recall" and beat.reason == BACKGROUND_MAX_HOLD:
+                            stop_reason = "durable_hold_recalled_max_hold"
+                            recalled_max_hold = True
+                            break
                         wait = min(PREEMPT_POLL_SEC, steady) \
                             if beat.status == "recall" and beat.reason == URGENT_PREEMPT \
                             else steady
@@ -944,6 +990,18 @@ class AdmissionRuntime:
                 await self._cancel_harness(state, stop_reason)
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
+        if recalled_max_hold:
+            # Always release inside clawback. If the turn finished in the same wait window as the
+            # recall beat (urgent preempt keeps working for this race), keep that result.
+            await self._end_hold(state, lease["lease_id"], lease, "recalled")
+            if work.done() and not work.cancelled():
+                try:
+                    return await self._settled(work, lease, state.get("admission"))
+                except TimeoutError as exc:
+                    if deadline and self.now() >= datetime.fromisoformat(deadline):
+                        raise WorkflowDeadline("workflow_deadline") from exc
+                    raise
+            raise HoldRecalled("gpu_hold_recalled_max_hold")
         # Outside the turn's time budget: a slow preempt check must not replace the work's own error.
         try:
             return await self._settled(work, lease, state.get("admission"))
@@ -1321,7 +1379,24 @@ class AdmissionRuntime:
     async def claim(self, run_id):
         # Session advisory locks serialize graph writers across service replicas.
         # Released immediately at an interrupt; no connection waits in a queue.
-        async with self.pool.connection() as conn:
+        # The lock's connection stays checked out for the whole drive (often a model turn), so it
+        # comes from the claim-only pool: held claims never starve checkpoint and store reads.
+        # No lock connection within claim_lock_wait_sec: not acquired, the next tick drives the run.
+        from psycopg_pool import PoolTimeout
+
+        pool = self.lock_pool if self.lock_pool is not None else self.pool
+        wait = float(getattr(self.settings, "claim_lock_wait_sec", 5.0))
+        async with AsyncExitStack() as stack:
+            try:
+                conn = await stack.enter_async_context(pool.connection(timeout=wait))
+            except PoolTimeout:
+                logger.warning("durable_claim_lock_pool_exhausted run=%s wait_sec=%.1f", run_id, wait)
+                conn = None
+            if conn is None:
+                # Outside the except: an error later in the caller's body must not chain to this
+                # PoolTimeout (listener_absence follows __context__ and would call it POOL_TIMEOUT).
+                yield False
+                return
             cursor = await conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired", ("orion:durable:"+run_id,))
             acquired = (await cursor.fetchone())["acquired"]
             try:
@@ -1410,9 +1485,44 @@ class AdmissionRuntime:
                                           as_node="failed")
                 await self._terminal(run_id, "failed", {**state, "last_error": error}, workflow=workflow)
                 return
+            uncommitted = False
             if not snap.next:
-                await self._terminal(run_id, state.get("status", "failed"), state, workflow=workflow)
-                return
+                status = state.get("status", "failed")
+                if status not in TERMINAL:
+                    # No node left, but no end status (live 2026-12-09, issue #4816: status "retrying").
+                    # The record of what the checkpoint held goes in the run's history first, so the
+                    # cause stays readable after this tick rewrites it (Orion, PR #4855 r3 Q1).
+                    checkpoint_id = snap.config["configurable"].get("checkpoint_id", "")
+                    detail = {"status": status, "checkpoint_id": checkpoint_id,
+                              "step_tasks": [t.name for t in snap.tasks],
+                              "attempt": state.get("attempt"), "retry_at": state.get("retry_at"),
+                              "last_error": str(state.get("last_error") or "")[:400]}
+                    if snap.tasks and checkpoint_id not in self._step_recovery_tried.get(run_id, set()):
+                        # The step's node ran and its writes were saved, but the checkpoint after the step
+                        # was not (a PoolTimeout at commit). LangGraph shows such a task in tasks, not in
+                        # next. Resuming applies the saved writes without re-running the node and moves on
+                        # (to retry_wait, live). Tried once per checkpoint: no progress means it is failed.
+                        self._step_recovery_tried.setdefault(run_id, set()).add(checkpoint_id)
+                        logger.warning("durable_graph_step_uncommitted run=%s status=%s tasks=%s", run_id, status,
+                                       detail["step_tasks"])
+                        await self.event(state, "run.step_uncommitted_resumed", detail)
+                        uncommitted = True
+                    else:
+                        error = f"graph_ended_nonterminal:{status}"
+                        logger.error("durable_graph_ended_nonterminal run=%s status=%s", run_id, status)
+                        await self.event(state, "run.graph_ended_nonterminal", detail)
+                        released = await self.release(state, "graph_ended_nonterminal")
+                        try:
+                            await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": error},
+                                                      as_node="failed")
+                        except Exception:  # noqa: BLE001 -- the durable row must still go terminal
+                            logger.exception("durable_graph_ended_nonterminal_update_failed run=%s", run_id)
+                        await self._terminal(run_id, "failed", {**state, **released, "last_error": error},
+                                             workflow=workflow)
+                        return
+                if not uncommitted:
+                    await self._terminal(run_id, status, state, workflow=workflow)
+                    return
             try:
                 resume = None
                 if any(t.interrupts for t in snap.tasks):
@@ -1780,6 +1890,13 @@ class AdmissionRuntime:
         history = await self.store.history(run_id)
         first_grant = await self.store.first_event_at(run_id, "run.resource_granted")
         wait_end = first_grant or (row["updated_at"] if row.get("terminal") else self.now())
+        carry_view = None
+        if workflow == INTENTION_CARRY_WORKFLOW:
+            brief = values.get("brief") if isinstance(values.get("brief"), dict) else None
+            if not brief:
+                req = row.get("request") if isinstance(row.get("request"), dict) else {}
+                brief = req.get("brief") if isinstance(req.get("brief"), dict) else {}
+            carry_view = intention_carry_view(brief)
         return {"run_id": run_id, "thread_id": run_id, "workflow_kind": workflow,
                 "status": row.get("terminal") or row.get("control") or values.get("status", "waiting_resource"),
                 "requested_resource": row["request"]["admission"]["resource"], "lease": lease, "hold": hold,
@@ -1805,9 +1922,14 @@ class AdmissionRuntime:
                     "attempt": int(values.get("attempt") or 0), "retry_at": values.get("retry_at"),
                     "harness_turn_meta": values.get("harness_turn_meta")}
                    if workflow in HARNESS_STEP_WORKFLOWS or workflow in HARNESS_MULTI_STEP_WORKFLOWS else {}),
+                **({"carry": carry_view} if carry_view is not None else {}),
                 **({"pr_field_note": {"pr_number": (values.get("brief") or {}).get("pr_number"),
                                       "outcome": values.get("outcome"), "note_id": values.get("note_id")}}
                    if workflow == PR_FIELD_NOTE_WORKFLOW else {}),
+                **({"pr_review_brief": {"pr_number": (values.get("brief") or {}).get("pr_number"),
+                                        "turn_id": (values.get("brief") or {}).get("turn_id"),
+                                        "outcome": values.get("outcome"), "brief_id": values.get("brief_id")}}
+                   if workflow == PR_REVIEW_BRIEF_WORKFLOW else {}),
                 **({"reminiscence": {k: (values.get("brief") or {}).get(k) for k in ("episode", "period_start", "period_end")}
                     | {"outcome": values.get("outcome"), "hop_ids": values.get("hop_ids"),
                        "next_step": pending_step(values)}}

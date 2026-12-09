@@ -78,6 +78,14 @@ class Defaults(BaseModel):
     # own clock, default same 9000 s. Independent of background_max_hold_sec so a bad system deploy
     # can be rolled back without reopening the 25,126 s background hole. None = no system cap.
     system_max_hold_sec: float | None = Field(9000, gt=0)
+    # H7 (2026-12-08, Juniper): on a role a durable-run hold BORROWS, the role's owner may run its
+    # one-off calls in that hold's gap whatever their priority, and such calls do not recall the
+    # hold -- until one of them has waited this long for a slot; then the hold is recalled
+    # (owner_waiting) as before. Live 12-07..12-08: 22 session-roundup holds on the lent chat card
+    # were recalled within seconds of their grant by ~10 s orion-mind calls the gap could have
+    # served. Owner holds, card_unlent and urgent rules are unchanged. 0 or None = rollback: the
+    # old rule exactly (any owner demand recalls the borrowing hold; H3 strict priority only).
+    owner_gap_wait_sec: float | None = Field(30, ge=0)
     swap_min_residency_sec: float = Field(600, ge=0)    # after a seat unloads, evicted residents stay this long
     actuate_ack_sec: float = Field(10, gt=0)            # no "accepted" within this -> actuator_unreachable
     # Urgent (docs/superpowers/specs/2026-09-28-urgent-curiosity-and-hardware-watch-design.md).

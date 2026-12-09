@@ -938,6 +938,8 @@ Exit: diagrams, minimal schemas, state machine, and tests describe one command o
 
 Exit: disconnected network/LLM/Redis does not prevent local stop or physical RC control; stale/replayed commands cannot cause motion; serial reconnect does not replay old motion; firmware/runtime paths are visible to CI.
 
+**Status 2026-12-08 (after PR #4683 merged):** firmware v2 flashed on Hermes; the runtime publishes live and the Hub reads it. Proven live: session open, an attended nudge end to end (accepted -> applied -> completed on the Hub), unplug detection with a new session on replug, and stale/unreachable after the runtime stops (issue #4682). Still open: replay refusal live, unplug mid-drive, and the E_STOP circuit (issue #4449), so Phase 0 is not exited. Phase 3 and Phase 4 build specs: `2026-12-08-body-car-phase3-perception-spec.md`, `2026-12-08-body-car-phase4-experience-spec.md`.
+
 ### Phase 3 — Perception and live self-state
 
 - Add Orion Retina stream orion-body and Hub dropdown/cache support.

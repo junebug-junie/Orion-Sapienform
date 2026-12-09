@@ -109,6 +109,19 @@ def test_every_act_source_reads_surprise_kind_as_null_without_the_column():
             assert "a.surprise_kind" not in sql
 
 
+def test_project_step_reads_workdir_as_null_when_the_column_is_missing():
+    """v3 adds workdir. A step table without that column must not fail the chronicle window."""
+    from app.temporal_self_sources import QUERIES, without_optional_column
+
+    q = next(item for item in QUERIES if item.kind == "project_step")
+    assert q.optional_column == ("orion_project_step", "workdir")
+    assert "s.workdir" in q.sql
+    sql = without_optional_column(q.sql, "workdir")
+    assert "s.workdir" not in sql
+    assert "NULL::text AS workdir" in sql
+    assert "s.closed_at" in sql and "s.project_id" in sql
+
+
 def test_hunger_refuses_an_unknown_organ_and_obeys_the_now_flag(routes, monkeypatch):
     main, client, _ = routes
     assert client.get("/temporal-self/hunger", params={"organ": "nobody"}).status_code == 422

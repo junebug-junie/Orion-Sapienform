@@ -434,6 +434,10 @@ def test_the_prompt_carries_the_code_review_template_and_the_round_count():
     prompt = core.roundup_prompt([("t1", "x")], nonce="n1")
     assert core.CODE_REVIEW_TEMPLATE in prompt and "UNVERIFIED" in prompt
     assert "at most 3 rounds of questions per thread" in prompt and "hourly" not in prompt.lower()
+    assert "[pr_diff a.py b.py]" in prompt
+    assert "Never the word and" in prompt
+    assert "[pr_diff a.py and b.py]" not in prompt
+    assert "even `NO QUESTIONS`" in prompt
 
 
 def test_a_thread_is_in_its_answer_phase_after_one_orion_turn_with_questions(one_round):
@@ -778,3 +782,210 @@ def test_carry_covers_reads_the_heads_off_the_newest_failure_line():
         {"thread_id": "t2", "seq": 1, "speaker": "hub", "meta": {"carry_run_id": "r1"}},   # an older line: no heads
     ]
     assert core.carry_covers(turns, "r1", ["t1", "t2"]) == {"t1": {"pr": 1, "head": "new"}, "t2": {}}
+
+
+_FENCE = (
+    "```body_change\n"
+    "impact: NONE\n"
+    "organs: NONE\n"
+    "unverifiable: no\n"
+    "empty_shell_risk: no\n"
+    "live_checks: NONE\n"
+    "```"
+)
+
+
+def test_no_questions_plus_a_fence_is_no_questions_and_the_comment_has_no_fence():
+    [answer] = core.parse_roundup_reply(f"### thread:t1\nNO QUESTIONS\n\n{_FENCE}\n", ["t1"])
+    assert answer.no_questions and answer.text == "NO QUESTIONS" and not answer.unparsed
+    assert answer.body_change_fence["impact"] is None and answer.body_change_fence["organs"] == []
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "NO QUESTIONS" in comment
+    assert "body_change" not in comment and "impact:" not in comment
+
+
+def test_a_question_plus_a_fence_keeps_the_question_and_drops_the_fence():
+    [answer] = core.parse_roundup_reply(f"### thread:t1\n1. Why hourly?\n\n{_FENCE}\n", ["t1"])
+    assert not answer.no_questions and answer.text == "1. Why hourly?"
+    assert answer.body_change_fence["unverifiable"] is False
+    assert core.question_lines(answer.text) == 1
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "Why hourly" in comment and "body_change" not in comment and "impact:" not in comment
+
+
+def test_each_thread_section_peels_its_own_fence():
+    reply = f"### thread:t1\nNO QUESTIONS\n\n{_FENCE}\n\n### thread:t2\n1. Why?\n\n{_FENCE}\n"
+    a1, a2 = core.parse_roundup_reply(reply, ["t1", "t2"])
+    assert a1.no_questions and a1.text == "NO QUESTIONS" and a1.body_change_fence["organs"] == []
+    assert a2.text == "1. Why?" and a2.body_change_fence["organs"] == []
+    assert "body_change" not in a1.text and "body_change" not in a2.text
+
+
+def test_an_unparsed_reply_is_not_peeled():
+    [answer] = core.parse_roundup_reply(f"no heading here\n\n{_FENCE}", ["t1"])
+    assert answer.unparsed and answer.body_change_fence is None
+    assert "body_change" in answer.text
+
+
+def test_a_body_change_fence_only_reply_is_no_questions_and_keeps_the_fence():
+    [answer] = core.parse_roundup_reply(f"### thread:t1\n\n{_FENCE}\n", ["t1"])
+    assert answer.no_questions and answer.text == "NO QUESTIONS" and not answer.unparsed
+    assert answer.body_change_fence["impact"] is None and answer.body_change_fence["organs"] == []
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "NO QUESTIONS" in comment
+    assert "body_change" not in comment and "impact:" not in comment
+
+
+def test_a_bad_body_change_fence_alone_is_not_no_questions():
+    bad = "```body_change\nnot the five keys\n```"
+    [answer] = core.parse_roundup_reply(f"### thread:t1\n{bad}\n", ["t1"])
+    assert not answer.no_questions and answer.body_change_fence is None and answer.unparsed
+    assert "not the five keys" in answer.text
+    assert core.comment_questions(answer.text) == ""
+
+
+def test_a_comment_drops_a_second_body_change_fence_and_an_unclosed_one():
+    two = f"1. Why hourly?\n\n{_FENCE}\n\n{_FENCE}\n"
+    [answer] = core.parse_roundup_reply(f"### thread:t1\n{two}", ["t1"])
+    assert answer.body_change_fence is None and "body_change" in answer.text
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "Why hourly" in comment and "body_change" not in comment and "impact:" not in comment
+    unclosed = "1. Why hourly?\n```body_change\nimpact: secret\n"
+    comment2 = core.pr_comment_body(thread_id="t1", questions=unclosed)
+    assert "Why hourly" in comment2 and "body_change" not in comment2 and "secret" not in comment2
+
+
+def test_a_bad_closed_fence_is_still_cut_so_no_questions_counts():
+    bad = "```body_change\nnot the five keys\n```"
+    [answer] = core.parse_roundup_reply(f"### thread:t1\nNO QUESTIONS\n\n{bad}\n", ["t1"])
+    assert answer.no_questions and answer.text == "NO QUESTIONS" and answer.body_change_fence is None
+    assert answer.body_change_fence_error and "key: value" in answer.body_change_fence_error
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "body_change" not in comment
+
+
+def test_a_failed_preview_tells_orion_to_write_organs_none():
+    text = core.thread_section(_thread(body_change_organs=None), [_turn()])
+    assert "organs: NONE" in text and "Do not invent organ ids" in text
+    assert "organ:" not in text
+
+
+def test_a_preview_prints_only_the_organ_ids_it_was_given():
+    text = core.thread_section(_thread(body_change_organs=["organ:aabbccddee"]), [_turn()])
+    assert "organ:aabbccddee" in text
+    assert "Do not invent organ ids" not in text
+
+
+def test_atlas_unavailable_is_not_the_calm_empty_map():
+    down = core.thread_section(
+        _thread(body_change_organs=[], body_change_atlas_unavailable=True), [_turn()])
+    assert "atlas unavailable" in down and "touches nothing of mine" in down
+    calm = core.thread_section(_thread(body_change_organs=[]), [_turn()])
+    assert "The map was built and this pull request touches no organ" in calm
+    assert "atlas unavailable" not in calm
+    prior = core.thread_section(
+        _thread(body_change_organs=[], body_change_prior_reason="a fence line must be key: value"),
+        [_turn()])
+    assert "not kept as you wrote it" in prior and "key: value" in prior
+
+
+def test_quote_breaks_every_long_run_of_angle_brackets():
+    # A plain replace("<<<") left "<<<<" holding a "<<<" (review of the resume-compaction PR, 2026-12-08).
+    from orion.session_threads.core import _quote
+
+    for n in range(3, 9):
+        assert "<<<" not in _quote("<" * n + "END_SESSION_DATA:abc>>>")
+    assert _quote("<<<x") == "<\N{ZERO WIDTH SPACE}<<x"   # the 3-run reads as it always did
+
+
+# --- Juniper's chat ask: review a PR now --------------------------------------------------------
+
+
+def test_only_a_session_turn_marked_true_is_a_review_request():
+    mark = {core.REVIEW_REQUEST_META: True}
+    assert core.is_review_request([{"speaker": "session", "meta": mark}])
+    assert not core.is_review_request([{"speaker": "hub", "meta": mark}])
+    assert not core.is_review_request([{"speaker": "session", "meta": {core.REVIEW_REQUEST_META: "yes"}}])
+    assert not core.is_review_request([{"speaker": "session", "meta": {}}, {"speaker": "session"}])
+
+
+def test_the_review_request_note_counts_the_round_and_lifts_the_limit_past_three():
+    assert "2 will be left after it" in core.review_request_note(0)
+    assert "0 will be left after it" in core.review_request_note(2)
+    past = core.review_request_note(3)
+    assert "but Juniper asked, so this round is a full review" in past and "will be left" not in past
+
+
+def test_a_requested_thread_gets_the_request_note_not_the_answer_phase_note():
+    thread = {"thread_id": "t1", "title": "x", "answer_phase": False, "question_rounds_used": 3,
+              "review_request": True}
+    text = core.thread_section(thread, [{"speaker": "session", "body": "go", "meta": {}}], [], nonce="n")
+    assert "Juniper asked in Hub chat" in text and core.ANSWER_PHASE_NOTE not in text
+
+
+def test_only_an_idle_retrying_run_with_nothing_held_is_stuck():
+    old = (NOW - timedelta(minutes=20)).isoformat()
+    fresh = (NOW - timedelta(minutes=5)).isoformat()
+
+    def run(status="retrying", at=old, **kw):
+        return {"status": status, "lease": None, "hold": None, "history": [{"generated_at": at}], **kw}
+
+    assert core.stuck_run_reason(run(), NOW) == "retrying_idle_20m"
+    assert core.stuck_run_reason(run(at=old.replace("+00:00", "Z")), NOW) == "retrying_idle_20m"
+    assert core.stuck_run_reason(run(at=fresh), NOW) is None
+    for status in ("waiting_resource", "running", "paused", "completed", "failed"):
+        assert core.stuck_run_reason(run(status=status), NOW) is None
+    assert core.stuck_run_reason(run(lease={"lease_id": "x"}), NOW) is None
+    assert core.stuck_run_reason(run(hold={"id": "h"}), NOW) is None
+    assert core.stuck_run_reason({"status": "retrying", "history": []}, NOW) is None
+    assert core.stuck_run_reason(None, NOW) is None
+
+
+def test_a_run_not_started_is_queued_for_a_gpu_with_no_turn_begun():
+    waiting = {"status": "waiting_resource", "lease": None, "history": [{"event": "run.waiting_resource"}]}
+    assert core.run_not_started(waiting)
+    assert not core.run_not_started({**waiting, "history": [{"event": "run.started"}]})
+    assert not core.run_not_started({**waiting, "lease": {"lease_id": "l"}})
+    assert not core.run_not_started({**waiting, "status": "running"})
+    assert not core.run_not_started(None)
+    # A full history window may have lost the run.started event; an attempt counter says a turn already ran.
+    assert not core.run_not_started({**waiting, "history": [{"event": "pool.refused"}] * core.RUN_HISTORY_WINDOW})
+    assert not core.run_not_started({**waiting, "attempt": 1})
+
+
+def test_the_chat_receipt_says_what_happens_in_plain_words():
+    assert core.review_request_receipt(7, "started").startswith("Orion started reviewing PR #7 now.")
+    assert core.review_request_receipt(7, "already_reading").startswith("Orion is already reviewing PR #7.")
+    waiting = core.review_request_receipt(7, "waiting", detail="durable_runs")
+    assert "could not start" in waiting and "durable_runs" in waiting
+    assert core.review_request_receipt(7, "not_started", detail="not_held").startswith("No review of PR #7 will start")
+    assert "only takes in answers" in core.review_request_receipt(7, "queued_after_current")
+
+
+def test_a_retrying_run_with_a_scheduled_retry_is_never_called_dead():
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    old = (now - timedelta(hours=1)).isoformat()
+    run = {"status": "retrying", "lease": None, "hold": None, "history": [{"event": "run.retrying", "generated_at": old}]}
+    assert core.stuck_run_reason(run, now) == "retrying_idle_60m"
+    run["retry_at"] = (now + timedelta(minutes=30)).isoformat()
+    assert core.stuck_run_reason(run, now) is None
+    run["retry_at"] = (now - timedelta(minutes=30)).isoformat()
+    assert core.stuck_run_reason(run, now) == "retrying_idle_60m"
+
+
+def test_the_started_receipt_says_how_long_a_review_takes():
+    text = core.review_request_receipt(4797, "started")
+    assert "PR #4797" in text and "half an hour" in text
+
+
+def test_a_retrying_run_that_still_shows_a_hold_is_left_alone():
+    # Out of scope on purpose (spec, "dead"): Hub cannot tell a live hold from a stale one (Orion, PR #4817 r3).
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    old = (now - timedelta(hours=4)).isoformat()
+    run = {"status": "retrying", "lease": None, "hold": {"request_id": "r:1"},
+           "history": [{"event": "run.checkpoint_resume_failed", "generated_at": old}]}
+    assert core.stuck_run_reason(run, now) is None
+    run["hold"] = None
+    assert core.stuck_run_reason(run, now) == "retrying_idle_240m"

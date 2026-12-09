@@ -285,8 +285,10 @@ FROM energy_run_cost
 WHERE window_start >= %(since)s AND window_start < %(until)s AND energy_kwh IS NOT NULL
 GROUP BY 1, 2 ORDER BY 1, 2
 """
-#: Plain words for a run kind (the reverie diffusion run is one painting).
-RUN_KIND_WORDS = {"reverie_diffusion": "painting"}
+#: Plain words for a run kind (the reverie diffusion run is one painting). Since issue #4740 a thought.painting
+#: act carries its own whole-machine cost, so this GPU-above-baseline run row says it is not that figure
+#: (Orion's review of PR #4757, round 3): the per-act cost is on the act (grammar_acts.cost_json).
+RUN_KIND_WORDS = {"reverie_diffusion": "painting render run, not the per-act cost"}
 ACT_COST_SQL = """
 SELECT actor, cost_json->'wh_by_host' AS wh_by_host, cost_json->'usd' AS usd,
        cost_json->'heat_c_by_host' AS heat_c_by_host
@@ -822,7 +824,12 @@ def shape_money(latest: Optional[Mapping], daily: Sequence[Mapping]) -> tuple[di
         detail = energy.get("detail") if isinstance(energy.get("detail"), dict) else {}
         money["mtd_usd"] = _r(_f(energy.get("level")), 2)
         money["envelope_usd"] = _f(energy.get("budget"))
-        money["forecast_usd"] = _r(_f(price.get("use")), 2)
+        # needs-not-cost M5: with an activity allowance the price's use is the ACTIVITY forecast; the whole bill's
+        # forecast rides in the detail (budget.energy_ask). Older ticks: the price's use is the whole bill.
+        bill = detail.get("bill_forecast_usd")
+        money["forecast_usd"] = _r(_f(bill if bill is not None else price.get("use")), 2)
+        money["activity_forecast_usd"] = _r(_f(detail.get("activity_forecast_usd")), 2)
+        money["activity_allowance_usd"] = _f(detail.get("activity_allowance_usd"))
         money["rate_usd_per_kwh"] = _r(_f(detail.get("latest_rate_usd_per_kwh")), 4)
         m = _FLOOR_RE.search(str(price.get("why") or ""))
         money["floor_usd"] = float(m.group(1)) if m else None
@@ -893,9 +900,10 @@ def shape_unit_costs(rate: Optional[float], heat_hosts: Sequence[HeatHost], heat
     A run-cost row (energy_run_cost: GPU energy above the card's baseline only) is put on the same
     footing as the per-act rows, whole machine at the wall above rest: ``wh`` and ``usd`` are the GPU
     figure x the node's overhead factor (an ESTIMATE, status ``derived``); the measured GPU figure stays
-    in ``wh_component``. Painting acts (thought.painting) carry no whole-machine cost yet: their act
-    does not share a correlation id with its diffusion lease (PR #2977), so this row is the painting
-    cost until they do."""
+    in ``wh_component``. Painting acts (thought.painting) carried no whole-machine cost before issue #4740:
+    their diffusion lease carried the attempt id, not the act's correlation id. Since that fix the lease
+    carries the act's id, so acts closed after its deploy carry their own cost; this row stays a separate
+    run-level figure (a row of its own, never summed with the acts)."""
     rows: list[dict] = []
     missing: list[dict] = []
     if rate is not None:
@@ -1303,7 +1311,10 @@ def fold_holder(holder: Optional[str], workflow: Optional[str] = None) -> str:
 
 
 #: Plain words for the two gateway HTTP holders (same map as orion/physiology/heat_archaeology.py
-#: HOLDER_LABELS; orion-llm-gateway pool_placement.py names them).
+#: HOLDER_LABELS; orion-llm-gateway pool_placement.py names them). Exact keys only.
+#: ``http:openai/ai-town`` misses this map and the report prints the raw holder, so
+#: near-duplicate names become separate top-N rows. Widen before a client sends
+#: X-Orion-Caller. Issue #4616.
 HOLDER_WORDS = {"http:anthropic": "harness turns", "http:openai": "AI Town"}
 
 

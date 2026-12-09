@@ -87,6 +87,7 @@ from orion.grammar.promise_acts import (
 )
 from orion.grammar.output_used import (
     ANY_OPEN_OUTPUT_USED_SQL,
+    CHAT_QUIET_VOID_NOTE,
     DUE_OUTPUT_USED_SQL,
     OUTPUT_USED_SIGNAL,
     UNOBSERVABLE_NOTE,
@@ -97,8 +98,17 @@ from orion.grammar.output_used import (
     producer_close_note,
 )
 from orion.grammar.line_engagement import LINE_ACTOR, LINE_REPLY_WINDOW_SEC, line_grade, line_id_of
+from orion.grammar.body_acts import (
+    BODY_SIGNALS,
+    EMBODIED_ACTION_FOR_ACT_SQL,
+    EMBODIED_ACTION_PRESENT_SQL,
+    TRAVERSE_VERB,
+    action_id_of,
+    body_act_outcome,
+)
 from orion.grammar.reply_base_rate import ReplyBaseRate, juniper_reply_base_rate
 from orion.grammar.reply_base_rate import applies as reply_base_rate_applies
+from orion.regulation.juniper_turns import JUNIPER_INGRESS_PREDICATE
 
 logger = logging.getLogger("orion.grammar.act_ledger")
 
@@ -167,6 +177,8 @@ EXPIRY_GRACE_SEC = 120.0
 ACT_ANSWERS_WORKSPACE_REFS: dict[str, tuple[str, ...]] = {
     "hub.chat_reply": ("world:chat",),
     "hub.retro_commentary": ("world:play",),
+    # Body car (parent spec section 11.2 lock; the id is open decision #9, provisional world:body).
+    "orion-body-runtime": ("world:body",),
 }
 
 _WORKSPACE_BINDING_ENABLED = True
@@ -180,6 +192,24 @@ def configure_act_workspace_binding(enabled: bool) -> None:
 
 def act_workspace_binding_enabled() -> bool:
     return _WORKSPACE_BINDING_ENABLED
+
+
+# Body car SHADOW (Phase 4 spec section 4.4, the parent spec's lock): ORION_BODY_TRAVERSE_POSTERIOR in sql-writer.
+# Off (the shipped default): a traverse act still opens and closes with its value, but its close is not graded -- no
+# substrate_action_outcomes row, no act:traverse posterior update, no surprise -- the same way a SHADOW_ACT_SIGNALS
+# act is kept on the ledger and learned from by nothing. On only after (a) a measured horizon basis (median
+# open -> resolver close over >= 20 Orion-issued drives) and (b) a live motion_witnessed witness.
+_BODY_TRAVERSE_POSTERIOR_ENABLED = False
+
+
+def configure_body_traverse_posterior(enabled: bool) -> None:
+    """ORION_BODY_TRAVERSE_POSTERIOR. On: graded traverse closes update act:traverse."""
+    global _BODY_TRAVERSE_POSTERIOR_ENABLED
+    _BODY_TRAVERSE_POSTERIOR_ENABLED = bool(enabled)
+
+
+def body_traverse_posterior_enabled() -> bool:
+    return _BODY_TRAVERSE_POSTERIOR_ENABLED
 
 
 _ENERGY_COST_ENABLED = True
@@ -669,7 +699,8 @@ def close_act(
     # shadow signal (orion/grammar/promise_acts.py SHADOW_ACT_SIGNALS: on the ledger, learned from by
     # nothing until #3531).
     not_graded = (exp is not None and ((exp.signal_id == "juniper_answered" and outcome.source == "expired")
-                                       or is_shadow_signal(exp.signal_id) or is_void_note(outcome.note)))
+                                       or is_shadow_signal(exp.signal_id) or is_void_note(outcome.note)
+                                       or (act.verb == TRAVERSE_VERB and not _BODY_TRAVERSE_POSTERIOR_ENABLED)))
     # Outreach (#3392): the outcome row's baseline is Juniper's base rate for the act's time of day,
     # recomputed from days strictly before the open (the same number the open stamped as predicted).
     base = _reply_base_rate(conn, act, opened_at_row) if (exp is not None and not not_graded) else None
@@ -977,11 +1008,12 @@ def _condition_met(conn: Any, act_id: str, *, opened_at: datetime, horizon_at: d
 _DUE_SQL = text(
     """
     SELECT act_id, level, actor, verb, signal_id, direction, horizon_sec, expect_basis,
-           opened_at, horizon_at, correlation_id, test_before
+           opened_at, horizon_at, correlation_id, test_before, object_ref
       FROM grammar_acts
      WHERE closed_at IS NULL AND opened_at IS NOT NULL AND signal_id IS NOT NULL
        AND signal_id <> 'output_used'
-       AND (signal_id IN ('juniper_replied', 'juniper_answered') OR horizon_at < :expired_before)
+       AND (signal_id IN ('juniper_replied', 'juniper_answered', 'motor_applied', 'motion_witnessed')
+            OR horizon_at < :expired_before)
      ORDER BY opened_at
      LIMIT :limit
     """
@@ -1011,12 +1043,26 @@ class ResolveSummary:
     promise_item_unread: int = 0
     promise_condition_unread: int = 0
     # output_used (act consequence bets, orion/grammar/output_used.py): used by another organ / observable
-    # but unused at the horizon / unobservable (void, not graded).
+    # but unused at the horizon / unobservable (void, not graded) / chat-quiet void (issue #4295).
     closed_output_used: int = 0
     closed_output_unused: int = 0
     closed_output_unobservable: int = 0
+    closed_output_chat_quiet: int = 0
     closed_output_no_output: int = 0
     output_used_registry_unread: int = 0
+    # Body car traverse acts (orion/grammar/body_acts.py): graded from embodied_action / censored (void, not graded).
+    closed_body_graded: int = 0
+    closed_body_void: int = 0
+
+
+def _body_outcome(conn: Any, row: Any, now: datetime, opened_at: datetime, horizon_at: datetime) -> ActOutcomeV1 | None:
+    """A traverse act's close from its action's embodied_action row (None: wait). No table (migration not applied)
+    or no action id reads as "no row": the act waits to its horizon, then closes censored, never a false 0."""
+    action_id = action_id_of(row.get("object_ref"))
+    found = None
+    if action_id and conn.execute(EMBODIED_ACTION_PRESENT_SQL).scalar():
+        found = conn.execute(EMBODIED_ACTION_FOR_ACT_SQL, {"action_id": action_id}).mappings().first()
+    return body_act_outcome(row["signal_id"], found, horizon_at=horizon_at, now=now)
 
 
 # A camera ask's act is graded from its orion_ask row (orion/grammar/camera_ask_acts.py ask_grade):
@@ -1165,9 +1211,50 @@ def _one_close(conn: Any, commit: Any, event: GrammarEventV1 | None, act: ActV1,
         return False
 
 
+# issue #4295: did Juniper start a chat turn in (opened_at, horizon_at]? Ingress hop clock, not
+# chat_history_log.created_at (that row lands after the reply). False → quiet void instead of unused.
+# Returns (in_window, ever_had_ingress). ever_had_ingress=False → treat as unread (empty catalog /
+# test fixture), never void-by-accident. Bound casts stay timestamptz; resolver sessions use UTC
+# (sql-writer). Probe runs in a SAVEPOINT via _isolated so a missing table cannot abort the close.
+_JUNIPER_CHAT_IN_WINDOW_SQL = text(
+    f"""
+    SELECT
+      EXISTS (
+        SELECT 1 FROM cockpit_turn_sighting
+         WHERE {JUNIPER_INGRESS_PREDICATE}
+           AND ts > CAST(:opened AS timestamptz)
+           AND ts <= CAST(:horizon AS timestamptz)
+      ) AS in_window,
+      EXISTS (
+        SELECT 1 FROM cockpit_turn_sighting
+         WHERE {JUNIPER_INGRESS_PREDICATE}
+      ) AS ever_had
+    """
+)
+
+
+def _juniper_chat_in_window(conn: Any, *, opened_at: datetime | None, horizon_at: datetime,
+                            act_id: str) -> bool | None:
+    """True/False when the ingress table has history; None when unread / empty / error (keep unused)."""
+    if opened_at is None:
+        return None
+
+    def _probe() -> bool | None:
+        row = conn.execute(
+            _JUNIPER_CHAT_IN_WINDOW_SQL,
+            {"opened": _aware(opened_at), "horizon": _aware(horizon_at)},
+        ).mappings().first()
+        if row is None or not row["ever_had"]:
+            return None
+        return bool(row["in_window"])
+
+    return _isolated(conn, "chat_window", act_id, _probe, log_prefix="output_used")
+
+
 def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -> dict[str, int]:
     """Close open ``output_used`` acts that another organ used, or whose horizon (+ grace) passed."""
-    counts = {"examined": 0, "used": 0, "unused": 0, "unobservable": 0, "no_output": 0, "registry_unread": 0}
+    counts = {"examined": 0, "used": 0, "unused": 0, "unobservable": 0, "chat_quiet": 0,
+              "no_output": 0, "registry_unread": 0}
     # Cheap gate on grammar_acts alone: no open output_used act (every sweep until a family switches in
     # Patch 1b) means the experience joins never run.
     if conn.execute(ANY_OPEN_OUTPUT_USED_SQL).first() is None:
@@ -1198,8 +1285,16 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
         evidence = UseEvidence(first_use_at=_aware(first) if first is not None else None,
                                use_site=row["use_site"], observable=bool(row["observable"]),
                                use_path=row.get("use_path"))
-        outcome = output_used_grade(evidence, horizon_at=_aware(row["due_at"]), now=now,
-                                    grace_sec=EXPIRY_GRACE_SEC)
+        due = _aware(row["due_at"])
+        start = row.get("start_at") if row.get("start_at") is not None else row.get("opened_at")
+        opened = _aware(start) if start is not None else None
+        # Only probe chat when a quiet void could change the close (observable + no use yet).
+        chat_in = None
+        if evidence.first_use_at is None and evidence.observable:
+            chat_in = _juniper_chat_in_window(conn, opened_at=opened, horizon_at=due,
+                                              act_id=str(row["act_id"]))
+        outcome = output_used_grade(evidence, horizon_at=due, now=now, grace_sec=EXPIRY_GRACE_SEC,
+                                    juniper_chat_in_window=chat_in)
         if outcome is None:
             continue
         if _one_close(conn, commit, None, _act_from_row(row), outcome, f"resolver:{row['act_id']}"):
@@ -1207,6 +1302,8 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
                 counts["used"] += 1
             elif outcome.note == UNOBSERVABLE_NOTE:
                 counts["unobservable"] += 1
+            elif outcome.note == CHAT_QUIET_VOID_NOTE:
+                counts["chat_quiet"] += 1
             else:
                 counts["unused"] += 1
     return counts
@@ -1231,12 +1328,24 @@ def resolve_due_acts(
     ).mappings().all()
     replied = not_replied = expired = recovered = asks_graded = asks_withdrawn = 0
     promises_expired = promises_void = 0
+    body_graded = body_void = 0
     void_kinds: dict[str, int] = {}
     unread: dict[str, int] = {}
     for row in rows:
         act = _act_from_row(row)
         opened_at = _aware(row["opened_at"])
         horizon_at = _aware(row["horizon_at"])
+        if row["signal_id"] in BODY_SIGNALS:
+            # Body car traverse acts (Phase 4 section 4.4): graded from the embodied_action row of the act's action.
+            outcome = _body_outcome(conn, row, now, opened_at, horizon_at)
+            if outcome is None:
+                continue
+            if _one_close(conn, commit, None, act, outcome, f"resolver:{act.act_id}"):
+                if is_void_note(outcome.note):
+                    body_void += 1
+                else:
+                    body_graded += 1
+            continue
         if row["signal_id"] == "juniper_answered":
             outcome = _ask_outcome(conn, row, now)
             if outcome is None:
@@ -1332,8 +1441,10 @@ def resolve_due_acts(
                           closed_output_used=used_counts["used"],
                           closed_output_unused=used_counts["unused"],
                           closed_output_unobservable=used_counts["unobservable"],
+                          closed_output_chat_quiet=used_counts["chat_quiet"],
                           closed_output_no_output=used_counts["no_output"],
-                          output_used_registry_unread=used_counts["registry_unread"])
+                          output_used_registry_unread=used_counts["registry_unread"],
+                          closed_body_graded=body_graded, closed_body_void=body_void)
 
 
 # --- late cost fill (attention patch 3a, "reading's real cost") ------------------------------------

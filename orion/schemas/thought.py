@@ -31,6 +31,45 @@ class StanceHarnessSliceV1(BaseModel):
     response_hazards: list[str] = Field(default_factory=list)
     answer_strategy: str
     companion_closing_move: str | None = None
+    # Orthogonal to task_mode. True when this turn asks Orion to check their
+    # own capabilities, continuity, behavior, or self-record. False keeps
+    # today's toolset (presence, play, household facts).
+    # Design: docs/superpowers/specs/2026-12-06-epic-1-self-report-tool-allowlist-design.md
+    needs_self_model_check: bool = False
+    # Epic 3 (cognition walls): orthogonal to needs_self_model_check. True when
+    # this turn invites Orion to speak a want, a preference, or an imagined form
+    # of their own -- something no record holds, so no record can warrant it.
+    # Consumers: operator_brief (motor discipline), stance_quality (enforce
+    # tags), finalize reflect (judge contract). Instrument honesty does not
+    # change: a claimed reading or check still needs a tool result this turn.
+    # Design: docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md
+    invites_emergence: bool = False
+    # Set by normalize_stance_react_raw, never by the model: True when the stance
+    # JSON carried the invites_emergence key, False when the flag above is only
+    # the default. Lets a reader tell "the stance said no" from "the stance said
+    # nothing" (Orion r3 on PR #4680, q5). Stamped into run_artifact.
+    # None: the producer predates this field (unknown), never read as "not supplied".
+    invites_emergence_supplied: bool | None = None
+
+
+def coerce_needs_self_model_check(value: object) -> bool:
+    """JSON true/false for ``needs_self_model_check``. Anything else is false.
+
+    Stance models sometimes emit the string ``"true"`` or ``1``. This is the
+    one coerce both producers share. It does not look at the user message.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(value, (int, float)):
+        return value == 1
+    return False
+
+
+# Same JSON-bool contract for every orthogonal stance flag. One coerce, so the
+# slice, the brief, and the Mind handoff cannot drift apart.
+coerce_stance_flag = coerce_needs_self_model_check
 
 
 SELF_PREDICTION_COVERAGE = 0.8

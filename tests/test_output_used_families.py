@@ -252,10 +252,26 @@ def _experience_kinds_read_from_act_closes() -> dict[str, bool]:
     return out
 
 
-def test_listed_actor_with_correlation_id_kinds_waits_on_4490_before_new_yaml_entries():
-    """Orion PR #4456 r3 Q1: a chat/metacog actor listed in this file would grade arc cites on path (a) immediately
-    (its kinds already carry correlation_id), before issue #4490 names arc-spread in USED_NOTE. Day-one actors only
-    use kinds whose adapters omit correlation_id (#4317), so arc path (a) stays UNVERIFIED live anyway."""
+def test_arc_spread_provenance_ships_before_trusting_path_a_grades():
+    """issue #4490: USED_ARC_NOTE / experience_arc must exist before path (a) arc grades are trusted.
+    Day-one actors may stamp correlation_id (#4317) once this provenance is present."""
+    from orion.grammar import output_used as ou
+
+    assert ou.USED_ARC_NOTE != ou.USED_NOTE
+    assert "via arc-spread" in ou.USED_ARC_NOTE
+    assert ou.USE_PATH_EXPERIENCE_ARC == "experience_arc"
+    assert "experience_arc" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "arc:" in ou.DUE_OUTPUT_USED_SQL.text  # site carries arc id for arc-spread credits
+
+
+# Actors whose listed path-(a) stamp was reviewed with #4490 provenance in the same slice.
+# Expanding this set (chat/metacog, hub.retro_watch, …) is a deliberate listing decision — not silent.
+PATH_A_REVIEWED_ACTORS = frozenset(DAY_ONE)
+
+
+def test_listed_actor_with_correlation_id_kinds_must_be_path_a_reviewed():
+    """Orion PR #4516 r1 Q2: restore the listing guard. Day-one may stamp after #4490; anyone else with
+    corr-id-ready join kinds stays blocked until explicitly added to PATH_A_REVIEWED_ACTORS."""
     from orion.grammar.output_used import act_output_kinds
     from orion.integration.organs import load_organs
 
@@ -266,8 +282,59 @@ def test_listed_actor_with_correlation_id_kinds_waits_on_4490_before_new_yaml_en
         by_actor.setdefault(actor, []).append(kind)
     for actor in fam.load_output_used_actors():
         arc_ready = [k for k in by_actor.get(actor, []) if _kind_adapter_sets_correlation_id(k)]
-        assert not arc_ready, (f"{actor} output_used join kinds {arc_ready} already stamp correlation_id; "
-                                "wait for issue #4490 before adding this actor to output_used_families.yaml")
+        if not arc_ready:
+            continue
+        assert actor in PATH_A_REVIEWED_ACTORS, (
+            f"{actor} output_used join kinds {arc_ready} stamp correlation_id; "
+            "add to PATH_A_REVIEWED_ACTORS only after reviewing arc-spread grade impact "
+            "(do not list chat/metacog here by accident)"
+        )
+
+
+# Kinds whose adapters must pass correlation_id into _event (issue #4508 / #4317 / #4514).
+# memory_episode stamps only when SourceQuery joins a dream.cycle act (channel='dream'); chat
+# distill stays NULL — that is honest, not a missing kwarg.
+# retro_look is included so hub.retro_watch re-list cannot land with a silent NULL stamp.
+_CORR_STAMP_KINDS = (
+    "visual_run",
+    "dream_cycle",
+    "dream_day",
+    "dream_hypothesis",
+    "retro_look",
+    "memory_episode",
+)
+
+
+def test_painting_dream_retro_adapters_stamp_correlation_id():
+    """issue #4508: deleting correlation_id= from these adapters must turn this red."""
+    missing = [k for k in _CORR_STAMP_KINDS if not _kind_adapter_sets_correlation_id(k)]
+    assert not missing, f"adapters omit correlation_id kwarg (issue #4317/#4508): {missing}"
+
+
+def test_visual_run_and_dream_day_source_queries_supply_act_correlation_id():
+    """Orion PR #4516 r2 Q1: the adapter keyword gate is not enough — the SQL must keep selecting the
+    supply. Renaming stage_json.act_correlation_id or dropping the dream_day LATERAL must turn red."""
+    text = (REPO / "services/orion-durable-runs/app/temporal_self_sources.py").read_text(encoding="utf-8")
+    # Pull each SourceQuery("kind", """...""") body without importing the service module.
+    import re
+    bodies = {m.group(1): m.group(2) for m in re.finditer(
+        r'SourceQuery\(\s*"([^"]+)"\s*,\s*"""(.*?)"""', text, flags=re.S)}
+    visual = bodies["visual_run"]
+    assert "act_correlation_id" in visual
+    assert "stage_json->>'act_correlation_id'" in visual.replace(" ", "").replace("\n", "") or \
+        "stage_json->>'act_correlation_id'" in visual
+    assert "->>'act_correlation_id'" in visual
+    day = bodies["dream_day"]
+    assert "act_correlation_id" in day
+    assert "grammar_acts" in day
+    assert "durable_run:" in day
+    assert "LATERAL" in day.upper()
+    mem = bodies["memory_episode"]
+    assert "act_correlation_id" in mem
+    assert "grammar_acts" in mem
+    assert "durable_run:" in mem
+    assert "LATERAL" in mem.upper()
+    assert "channel = 'dream'" in mem or "channel='dream'" in mem.replace(" ", "")
 
 
 def test_every_listed_actor_has_an_experience_that_exists_before_its_act_closes():

@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
-from orion.schemas.reading import SourceFetchEvidenceV1
+from orion.schemas.reading import SourceFetchEvidenceV1, is_outside_source_fetch
 from orion.world_pulse_read.documents import SNAPSHOT_TOOL, is_document_ref
 from orion.world_pulse_read.fetch_provenance import fetch_http_error_status
 from orion.world_pulse_read.url_filters import url_looks_like_section_index
@@ -66,11 +66,14 @@ def source_page_candidates(
     homepage or a listing page (a fetch of ``/`` or ``/news`` after the article
     404s is not a read of the article). Exact-path matching is deliberately not
     required -- live reads legitimately reach the content through a sibling
-    endpoint (YouTube oembed, the arXiv export API)."""
+    endpoint (YouTube oembed, the arXiv export API). Internal dig /
+    self_model rows (issue #4506) are never a read of an outside source."""
     return [
         f
         for f in fetches
-        if same_site(seed_url, f.url) and not url_looks_like_section_index(f.url)
+        if is_outside_source_fetch(f)
+        and same_site(seed_url, f.url)
+        and not url_looks_like_section_index(f.url)
     ]
 
 

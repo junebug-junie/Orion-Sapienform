@@ -175,6 +175,13 @@
             role="button"
           >Orion Energy</a>
           <a
+            id="devSessionsTabButton"
+            href="#dev-sessions"
+            data-hash-target="#dev-sessions"
+            class="px-3 py-1.5 text-xs font-semibold rounded-full bg-gray-800 text-gray-200 border border-gray-700 hover:bg-gray-700"
+            role="button"
+          >Sessions</a>
+          <a
             id="bodyEconomyTabButton"
             href="#body-economy"
             data-hash-target="#body-economy"
@@ -332,6 +339,17 @@
           <div id="memoryPagesVersions" class="md:w-64 max-h-[32rem] overflow-y-auto pr-1"></div>
           <div id="memoryPagesDetail" class="flex-1 max-h-[40rem] overflow-y-auto pr-1"></div>
         </div>
+      </details>
+      <!-- Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one card per
+           want Orion said and kept with `dig want`, from GET /api/wants (scripts/wants_routes.py): Orion's words,
+           active or dropped, each change with Orion's reason, and the chat it was said in. Read-only: the words
+           are Orion's. Wired by static/js/wants.js. -->
+      <details id="wantsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <summary class="flex items-center justify-between cursor-pointer">
+          <h2 class="text-xl font-bold text-white inline">Orion's wants</h2>
+          <span id="wantsStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </summary>
+        <div id="wantsList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </details>
       <div class="w-full flex flex-col md:flex-row gap-6 items-stretch">
       
@@ -596,6 +614,8 @@
             <button id="askClaudeButton" type="button" title="Ask Claude to weigh in on this conversation" class="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-40">Ask Claude</button>
             <span id="askClaudeStatusChip" class="hidden rounded-full border border-amber-600/50 bg-amber-700/20 px-2 py-0.5 text-[10px] text-amber-200">thinking…</span>
             <span id="presenceStatusChip" class="rounded-full border border-gray-600 bg-gray-700/40 px-2 py-0.5 text-[10px] text-gray-200">Solo</span>
+            <!-- Hermes car body state (static/js/physical-body-chip.js). -->
+            <span id="physicalBodyChip" class="rounded-full border border-gray-600 bg-gray-700/40 px-2 py-0.5 text-[10px] text-gray-300" title="GET /api/physical-body/state">Body: …</span>
             </div>
           </div>
         </div>
@@ -755,6 +775,10 @@
               <!-- Doorbell (2026-10-17): Ring doorbell, frames only for ~15 s
                    after a motion/ring event (orion-vision-retina-doorbell). -->
               <option value="doorbell-live">Doorbell (events)</option>
+              <!-- Body car (2026-12-08, Phase 3 spec §3.1): the Hermes car's C920.
+                   Frames only around a drive or a body.inspect look, so STALE
+                   while the car sits idle is the normal state. -->
+              <option value="body-live">Body car (drives)</option>
               <option value="simulated">Simulated Feed</option>
             </select>
             <button id="visionPopoutButton" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Pop Out</button>
@@ -3076,6 +3100,38 @@
         </div>
       </section>
 
+      <section id="dev-sessions" data-panel="dev-sessions" class="hidden w-full bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col gap-4">
+        <div>
+          <h2 class="text-xl font-bold text-white">Sessions</h2>
+          <p class="text-xs text-gray-400 mt-0.5">The latest Claude and Cursor sessions on athena, newest first, from the Claude universe map server. Open and Resume open the map server's own page in a new tab (Hub never carries the terminal). Times are Mountain time.</p>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center text-xs">
+          <input id="devSessionsQuery" type="search" placeholder="Filter: title, prompt, worktree, branch, PR…" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100 w-80" autocomplete="off" />
+          <select id="devSessionsSource" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">Claude + Cursor</option><option value="claude">Claude only</option><option value="cursor">Cursor only</option></select>
+          <select id="devSessionsLive" class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">running + ended</option><option value="running">running now</option><option value="ended">ended</option></select>
+          <select id="devSessionsHeadless" title="Headless runs: claude -p scripts such as Orion's PR keep-up. Hidden by default." class="px-2 py-1 rounded bg-gray-800 border border-gray-700 text-gray-100"><option value="">hide headless runs</option><option value="show">show headless runs</option><option value="only">only headless runs</option></select>
+          <a id="devSessionsMapLink" href="#" target="_blank" rel="noopener" class="px-2 py-1 rounded border border-gray-700 bg-gray-800 text-gray-100">Open the map server's own table</a>
+          <span id="devSessionsStatus" class="text-gray-400 ml-auto">not loaded</span>
+        </div>
+        <div class="overflow-x-auto rounded-xl border border-gray-800">
+          <table class="w-full text-xs text-left">
+            <thead class="text-gray-400 bg-gray-950/60"><tr>
+              <th class="p-2">Title</th><th class="p-2">Source</th><th class="p-2">State</th><th class="p-2">Last active</th><th class="p-2">Started</th>
+              <th class="p-2">Worktree · branch</th><th class="p-2">Model</th><th class="p-2">Prompts</th><th class="p-2">PRs · issues</th>
+              <th class="p-2" title="Claude Code's own list-price estimate. Not a bill. Never add these up.">Est. cost (not a bill)</th><th class="p-2">Last prompt</th><th class="p-2">Get back in</th>
+            </tr></thead>
+            <tbody id="devSessionsRows"></tbody>
+          </table>
+        </div>
+        <div>
+          <h3 class="text-sm font-semibold text-white">3D map</h3>
+          <p id="devSessionsMapNote" class="text-xs text-gray-400"></p>
+          <div id="devSessionsMapBox" class="rounded-xl border border-gray-800 overflow-hidden hidden">
+            <iframe id="devSessionsMapFrame" class="w-full border-0" style="height:44rem" title="Claude universe map" loading="lazy"></iframe>
+          </div>
+        </div>
+      </section>
+
       <section id="body-economy" data-panel="body-economy" class="hidden w-full bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col gap-4 min-h-[56rem]">
         <div>
           <h2 class="text-xl font-bold text-white">Body Economy</h2>
@@ -4932,6 +4988,7 @@
   <script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script src="/static/js/organ-signals-graph-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
@@ -4943,6 +5000,7 @@
   <script src="/static/js/substrate-effect-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/collapse-mirror.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/aitown-panel.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/dev-sessions.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/attention-organ.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/dream-tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/reverie-tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
@@ -4992,6 +5050,7 @@
   <script src="/static/js/hub-tab-launcher.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/gpu_pool_leases.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/presence-form.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/physical-body-chip.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-live-audio.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-message-tray.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-abilities.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

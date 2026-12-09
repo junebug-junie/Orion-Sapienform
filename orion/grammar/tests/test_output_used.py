@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orion.grammar.output_used import (
+    CHAT_QUIET_VOID_NOTE,
     UNOBSERVABLE_NOTE,
     UNUSED_NOTE,
     UseEvidence,
@@ -36,6 +37,27 @@ def test_the_used_note_names_the_path_that_credited_the_use():
     assert by_organ.note.split(":")[0] == later.note.split(":")[0] == "used"
 
 
+def test_arc_spread_experience_use_names_arc_in_the_note():
+    """issue #4490: path (a) via |arc: must not look like a model-named organ cite.
+    Orion PR #4516 r1 Q6: site carries the arc id so the note is inspectable."""
+    import orion.grammar.output_used as ou
+
+    at = H - timedelta(hours=1)
+    out = output_used_grade(
+        _ev(first=at, site="stance; arc:abcd1234", path=ou.USE_PATH_EXPERIENCE_ARC),
+        horizon_at=H, now=H, grace_sec=GRACE,
+    )
+    assert out is not None
+    assert out.note == f"{ou.USED_ARC_NOTE} (stance; arc:abcd1234)"
+    assert "via arc-spread" in out.note
+    assert "arc:abcd1234" in out.note
+    assert out.note.startswith("used:")
+    assert ou.USED_ARC_NOTE != ou.USED_NOTE
+    assert "experience_arc" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "|arc:" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "split_part" in ou.DUE_OUTPUT_USED_SQL.text
+
+
 def test_use_before_horizon_closes_used_at_first_use_even_before_horizon():
     used_at = H - timedelta(hours=20)
     out = output_used_grade(_ev(first=used_at), horizon_at=H, now=H - timedelta(hours=19), grace_sec=GRACE)
@@ -53,6 +75,28 @@ def test_observable_and_unused_at_horizon_is_a_real_zero():
     assert out is not None and out.value == 0.0 and out.source == "expired" and out.note == UNUSED_NOTE
     assert not is_void_note(out.note)
     assert act_outcome({"outcome_source": "expired", "outcome_note": out.note, "outcome_value": 0.0}) == "refuted"
+
+
+def test_observable_unused_with_no_juniper_chat_in_window_is_void():
+    """issue #4295: overnight unused must not teach 'nobody used it' when she never chatted."""
+    out = output_used_grade(
+        _ev(observable=True), horizon_at=H, now=H + timedelta(seconds=GRACE), grace_sec=GRACE,
+        juniper_chat_in_window=False,
+    )
+    assert out is not None and out.note == CHAT_QUIET_VOID_NOTE and is_void_note(out.note)
+    assert act_outcome({"outcome_source": "expired", "outcome_note": out.note, "outcome_value": 0.0}) is None
+    # Chat happened: real unused still grades.
+    used_path = output_used_grade(
+        _ev(observable=True), horizon_at=H, now=H + timedelta(seconds=GRACE), grace_sec=GRACE,
+        juniper_chat_in_window=True,
+    )
+    assert used_path is not None and used_path.note == UNUSED_NOTE and not is_void_note(used_path.note)
+    # Probe unread (None): keep the old unused close — empty fixtures must not void.
+    unread = output_used_grade(
+        _ev(observable=True), horizon_at=H, now=H + timedelta(seconds=GRACE), grace_sec=GRACE,
+        juniper_chat_in_window=None,
+    )
+    assert unread is not None and unread.note == UNUSED_NOTE
 
 
 def test_unobservable_at_horizon_is_void_and_never_graded():

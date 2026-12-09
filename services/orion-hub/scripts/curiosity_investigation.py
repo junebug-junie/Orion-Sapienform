@@ -132,6 +132,7 @@ from .curiosity_finding_register import (
     per_prior_list,
     score_and_record,
 )
+from .curiosity_finding_bets import place_finding_bet, read_prior_bets, read_readable_tables
 from .self_question_door import demote_after_finding
 from .curiosity_offer_decisions import (
     load_prior_test_history,
@@ -1665,6 +1666,50 @@ class CuriosityInvestigation:
         task.add_done_callback(self._register_tasks.discard)
         task.add_done_callback(lambda _t: self._register_inflight.discard(run_id))
 
+    def finding_bet_health(self) -> dict[str, int]:
+        """Placement counts since boot, for the hub /health block ``curiosity_finding_bets``."""
+        return dict(self.__dict__.get("_finding_bet_counts") or {"scheduled": 0, "skipped_no_pool": 0})
+
+    def _schedule_finding_bet(self, run_id: str, source_tag: str) -> None:
+        """Place the bet the run stated on its :TurnOutcome, or record no_bet, in the background (swing A,
+        scripts/curiosity_finding_bets.py). Both curiosity lines; never blocks or fails the turn."""
+        if not run_id or source_tag not in (SELF_INQUIRY_TAG, INVESTIGATION_TAG):
+            return
+        counts = self.__dict__.setdefault("_finding_bet_counts", {"scheduled": 0, "skipped_no_pool": 0})
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        if pool is None:
+            # The run's bet clause stays on its :TurnOutcome but is never placed: say so (Orion review pt 8).
+            counts["skipped_no_pool"] += 1
+            logger.warning("finding_bet_skipped_no_pool run_id=%s source=%s", run_id, source_tag)
+            return
+        counts["scheduled"] += 1
+        line = LINE_SELF_INQUIRY if source_tag == SELF_INQUIRY_TAG else LINE_INVESTIGATE
+        task = asyncio.create_task(place_finding_bet(pool, getattr(self, "_reader", None), run_id, line))
+        tasks = self.__dict__.setdefault("_finding_bet_tasks", set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _read_readable_tables(self) -> tuple[str, ...]:
+        """Tables a finding bet may read (cached an hour in curiosity_finding_bets). Never raises."""
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        try:
+            return await asyncio.wait_for(read_readable_tables(pool), timeout=5.0)
+        except Exception:  # noqa: BLE001
+            return ()
+
+    async def _read_prior_finding_bets(self, view: Any) -> list:
+        """Settled finding bets for this kickoff: the continued thread's, else the most recent. Never raises."""
+        provider = getattr(self, "_pool_provider", None)
+        pool = provider() if callable(provider) else None
+        continuation = getattr(view, "continuation", None)
+        continued = getattr(continuation, "run_id", None) if continuation is not None else None
+        try:
+            return await asyncio.wait_for(read_prior_bets(pool, continued), timeout=5.0)
+        except Exception:  # noqa: BLE001
+            return []
+
     # Orion's now (scripts/curiosity_now.py). Class-level so a loop built without __init__ (tests) reads
     # no now and records no cites, instead of failing.
     _now_reader: Optional[CuriosityNow] = None
@@ -2977,6 +3022,8 @@ class CuriosityInvestigation:
             focus=focus,
             consult_outcomes=consult_outcomes,
             now=now_read,
+            prior_finding_bets=await self._read_prior_finding_bets(view),
+            readable_tables=await self._read_readable_tables(),
         )
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
         if today_fact:
@@ -3090,6 +3137,7 @@ class CuriosityInvestigation:
                 )
                 await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, INVESTIGATION_TAG, text, turn_started_at)
+                self._schedule_finding_bet(run_id, INVESTIGATION_TAG)
                 self._schedule_now_cites(run_id, INVESTIGATION_TAG, text)
                 await self._stamp_corrections(run_id)
                 await self._stamp_consult_beliefs(run_id)
@@ -3959,14 +4007,105 @@ class CuriosityInvestigation:
         """The readout for a lived.voice run. Only habits that cleared the blind label check are
         computed (orion/personality/voice_habits_quality.json). Never raises."""
         choices = dict(previous.habits) if previous is not None else {}
+        shown = await self._cleared_habits_with_ask_overlay()
         readout = await read_voice_readout(
             self._pool_provider(),
             now=now,
-            shown_habits=cleared_habit_names(),
+            shown_habits=shown,
             choices=choices,
             arm=ARM_SELF_INQUIRY,
         )
         return replace(readout, has_note=previous is not None)
+
+    async def _cleared_habits_with_ask_overlay(self) -> tuple:
+        """Committed quality plus a matching answered eval_label_review ask (live clear).
+
+        Current freeze is the open ask's list_sha when one is open for that sample; otherwise
+        the answered row's own list. An answered L1 never overlays when an open L2 exists.
+        """
+        from orion.personality.voice_habits import apply_spot_overlay, load_quality
+        from scripts.eval_label_review import (
+            EVAL_LABEL_REVIEW_KIND,
+            overlay_from_answer_detail,
+            resolve_overlay_freeze,
+        )
+
+        quality = load_quality()
+        try:
+            pool = self._pool_provider()
+            async with pool.acquire() as conn:
+                open_rows = await conn.fetch(
+                    """
+                    SELECT DISTINCT ON (s.habit)
+                        s.habit, s.sample_sha256, s.list_sha256
+                    FROM orion_ask a
+                    JOIN eval_label_review_state s ON s.ask_id = a.ask_id
+                    WHERE a.source_kind = $1 AND a.status = 'open'
+                      AND (a.expires_at IS NULL OR a.expires_at > now())
+                    ORDER BY s.habit, a.created_at DESC
+                    """,
+                    EVAL_LABEL_REVIEW_KIND,
+                )
+                # Newest answered row per habit — including definition_rejected — so a
+                # later rejection cannot be hidden behind an older agreed clear.
+                answered_rows = await conn.fetch(
+                    """
+                    SELECT DISTINCT ON (s.habit)
+                        a.ask_id, a.answer, a.answer_detail,
+                        s.list_sha256, s.sample_sha256, s.habit
+                    FROM orion_ask a
+                    JOIN eval_label_review_state s ON s.ask_id = a.ask_id
+                    WHERE a.source_kind = $1
+                      AND a.status = 'answered'
+                      AND a.answer = ANY($2::text[])
+                    ORDER BY s.habit, a.answered_at DESC NULLS LAST
+                    """,
+                    EVAL_LABEL_REVIEW_KIND,
+                    ["agreed", "corrected", "definition_rejected"],
+                )
+        except Exception as exc:  # noqa: BLE001 -- fail open to committed quality only
+            logger.warning("voice_ask_overlay_unavailable error=%s", exc)
+            return cleared_habit_names(quality)
+        open_by_habit = {str(r["habit"]): r for r in (open_rows or [])}
+        merged = quality
+        for row in answered_rows or []:
+            detail = row["answer_detail"]
+            if isinstance(detail, str):
+                import json as _json
+                try:
+                    detail = _json.loads(detail)
+                except Exception:
+                    detail = None
+            overlay = overlay_from_answer_detail(detail)
+            if not overlay:
+                continue
+            habit = str(overlay.get("habit") or row["habit"] or "")
+            open_freeze = open_by_habit.get(habit)
+            current_list = resolve_overlay_freeze(
+                quality=merged if isinstance(merged, dict) else quality,
+                habit=habit,
+                answered_sample=str(row["sample_sha256"] or ""),
+                answered_list=str(overlay.get("list_sha256") or ""),
+                open_sample=str(open_freeze["sample_sha256"]) if open_freeze else None,
+                open_list=str(open_freeze["list_sha256"]) if open_freeze else None,
+                answered_verdict=str(overlay.get("verdict") or ""),
+            )
+            if current_list is None:
+                continue
+            before = cleared_habit_names(merged if isinstance(merged, dict) else quality)
+            merged = apply_spot_overlay(merged, overlay, current_list_sha256=current_list)
+            after = cleared_habit_names(merged)
+            logger.info(
+                "voice_ask_overlay_applied ask_id=%s habit=%s verdict=%s list_sha=%s "
+                "cleared_before=%s cleared_after=%s",
+                row.get("ask_id"),
+                habit,
+                overlay.get("verdict"),
+                (overlay.get("list_sha256") or "")[:16],
+                before,
+                after,
+            )
+        return cleared_habit_names(merged)
 
     async def _self_inquire(
         self, *, now: datetime, run_id: str, correlation_id: str, done_today: int
@@ -4225,6 +4364,7 @@ class CuriosityInvestigation:
                 if measured:
                     await self._spend_turn_ended(run_id, turn_ok=bool(text))
                 self._schedule_finding_register(run_id, SELF_INQUIRY_TAG, text, turn_started_at)
+                self._schedule_finding_bet(run_id, SELF_INQUIRY_TAG)
                 self._schedule_now_cites(run_id, SELF_INQUIRY_TAG, text)
         except asyncio.CancelledError:
             await self._refund_investigation(previous_stamp, LINE_SELF_INQUIRY)
@@ -5830,6 +5970,7 @@ class CuriosityInvestigation:
         retrieval_query: str | None = None,
         resume_key: str | None = None,
         curiosity_focus: CuriosityFocusAnchorV1 | None = None,
+        workdir: str | None = None,
     ) -> Tuple[str, dict]:
         """Real unified-turn generation. Returns ("", debug) on any failure,
         defer, or degraded run -- same "never fabricate, silence over a false
@@ -5963,6 +6104,8 @@ class CuriosityInvestigation:
                     ),
                     harness_step_queue=None,
                     urgent=urgent,
+                    # Project-step carry: the governor uses this as the FCC cwd. None keeps the env workspace.
+                    **({"workspace": workdir} if workdir else {}),
                 ),
                 timeout=turn_timeout,
             )
@@ -6751,6 +6894,7 @@ class CuriosityInvestigation:
                     **({"curiosity_focus": request.focus} if request.focus is not None else {}),
                     # A writing-only durable step (consult.orion_turn) says so; None keeps the gate.
                     **({"require_lookup": request.require_lookup} if request.require_lookup is not None else {}),
+                    **({"workdir": request.workdir} if request.workdir else {}),
                     # Stable across attempts, leases and restarts; the purpose keeps two
                     # different turns of one run from sharing a session.
                     resume_key=f"{request.run_id}:{request.source_tag}",
@@ -6774,6 +6918,7 @@ class CuriosityInvestigation:
                     )
                 # After the fit hop, in the background: the turn result never waits on the judge.
                 self._schedule_finding_register(request.run_id, request.source_tag, text, turn_started_at)
+                self._schedule_finding_bet(request.run_id, request.source_tag)
                 self._schedule_now_cites(request.run_id, request.source_tag, text)
                 return CuriosityTurnResultV1(
                     run_id=request.run_id,

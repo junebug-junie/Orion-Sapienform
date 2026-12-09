@@ -353,9 +353,13 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   it is told to continue from them. The last attempt keeps the honest cut-short text. Each turn is a tier-2
   want in Orion's body economy (`durable.consult_orion_turn`, act `ask`, 30-minute window): its
   bid binds, so a busy, expensive agent lane can hold a turn for up to half an hour.
-- **In Hub chat**, turns show live. On page load, every brief still waiting for Juniper comes back
-  in full, and every other consult touched in the last 48 h is one collapsed line with its status
-  (failures say why); a click opens the status and the turns. None of it enters Orion's context.
+- **In Hub chat**, live turns of one consult fold into a single line (who spoke last, how many
+  turns, the first sentence). A click on that line opens the chain; another click on it folds it.
+  Clicks in the open text, double-clicks and drags select text and never fold it. Each new turn
+  moves the line to the bottom of the thread, and replaces that consult's page-load summary line. A brief waiting for her answer stays open. On page load, every brief
+  still waiting comes back in full, and every other consult touched in the last 48 h is one
+  collapsed line with its status (failures say why); a click opens the status and the turns.
+  None of it enters Orion's context.
 - **Claude's turns** go to `orion-room-companion` on the room channels (room id `consult:<id>`).
   Claude reads a read-only `git archive` export of the deployed code (Read/Grep/Glob, no `.git`;
   `scripts/export_consult_source.py`, refreshed by the post-pull rebuild) and is the skeptic.
@@ -416,7 +420,7 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   40,000 characters is cut, and the stored text and the receipt both say so. The same message sent
   twice is stored once (`duplicate: true`). The route has no login, so it is bounded: at most 50 threads
   waiting and 20 unread messages on one thread (HTTP 429 past that).
-- **The round-up.** Each bucket (`HUB_SESSION_ROUNDUP_INTERVAL_SEC`, 15 min) Hub takes every `held`
+- **The round-up.** Each bucket (`HUB_SESSION_ROUNDUP_INTERVAL_SEC`, 5 min) Hub takes every `held`
   thread whose message arrived before the bucket started. Up to `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` rounds
   (default 3) run at once. Each round is one durable run (`session_roundup.orion_turn`, agent lane, system
   priority, act family `durable.session_roundup`) holding the threads that fit its prompt
@@ -447,7 +451,7 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   round `unparsed`: text may sit under the wrong heading, so none of it goes to a PR. An `unparsed`
   reply is sent nowhere (no PR, no session; kept on the thread only in a round of one thread, since in
   a larger round it holds other threads' sections — it stays on the round's durable run), does NOT use one of the thread's
-  rounds of questions, and the thread is read again next hour; it counts as one failure. A cut-short round
+  rounds of questions, and the thread is read again at the next round-up; it counts as one failure. A cut-short round
   (Orion ran out of time) is never posted and is NOT a strike: durable-runs already retried it with its findings,
   and Hub's line on each thread carries `carry_run_id`, so the threads' next round starts from that run's text
   (Orion's answer then records `resumed_from`). Empty text or a failed run fails the round: Hub writes a line on each thread, the threads go
@@ -530,7 +534,7 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | Env key | Default | What changes when it moves |
 |---|---|---|
 | `HUB_SESSION_ROUNDUP_ENABLED` | `true` | `false`: messages are still stored, the receipt says Orion will not read them, no run is submitted |
-| `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `900` | how long a message is held; a thread is read at most once per bucket |
+| `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `300` | how long a message is held; a thread is read at most once per bucket |
 | `HUB_SESSION_ROUNDUP_TICK_SEC` | `120` | how often Hub checks for a due round or a finished run |
 | `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` | `3` | most rounds in flight at once (one agent GPU seat each); `1` = one at a time |
 | `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `4320` | Orion's turn budget per attempt: up to an hour of tool-loop time (attempt - 30 s grace - 6 min warm-up - 330 s finalize reserve); the prompt tells Orion the rough minutes. Max 7200 |
@@ -542,7 +546,7 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | `HUB_SESSION_ROUNDUP_TZ` | `America/Denver` | the second clock in the receipt |
 | `HUB_SESSION_PR_BACKFILL_ENABLED` | `true` | `false`: only the hook sends PRs to Orion; a PR opened while Hub is down is never reviewed |
 | `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` | `900` | how often Hub reads GitHub for PRs with no thread |
-| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `1` | how many missed PRs one run sends; the rest wait for the next run. 1 = one late PR per 15-minute round-up, so a backlog never crowds hook-sent PRs out of a round |
+| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `1` | how many missed PRs one run sends; the rest wait for the next run. 1 = one late PR per 15-minute backfill run, so a backlog never crowds hook-sent PRs out of a round |
 | `HUB_SESSION_PR_BACKFILL_MERGED_HOURS` | `48` | how far back a merged PR still gets a late review |
 | `HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS` | `14` | an open PR older than this is not backfilled |
 
@@ -2675,7 +2679,7 @@ The Hub's old **Agent Claude** chat mode is gone (issue #4407). It spawned `clau
 
 To talk to Claude from the Hub, start a chat message with **@claude** (or press **Ask Claude**). The browser posts it to `POST /api/room/claude/invite`; `scripts/room_claude_relay.py` puts it on `orion:room:claude:request`; `orion-room-companion` answers. That container holds the Claude credential, not the Hub (see `services/orion-room-companion/README.md`).
 
-Orion's own Claude Code turns (Orion and Agent modes) run in `orion-harness-governor`, not here.
+Orion's own Claude Code turns (Orion and Agent modes) run in `orion-harness-governor`, not here: a Mode=Agent turn goes on `orion:harness:run:request:agent`. The Hub no longer even imports the code that starts `claude`; it uses the pure helpers in `orion/harness/step_summary.py` and `orion/harness/prompt_build.py`, and `tests/test_hub_has_no_claude_spawn.py` checks it two ways: the host-reach gate's import walker (literal `import orion...` lines; its spawn detector is textual), and a fresh interpreter that imports the Hub app and lists the loaded modules. Neither sees a helper that starts claude from a binary name kept in config.
 
 ### AI Town panel
 
@@ -4920,7 +4924,7 @@ snapshots feed only the per-hop EWMA baseline gate
 
 The Vision panel's camera dropdown has polled "live" views: **Carbon (live)** (every 5s) and **Walkway (live)** (every 1.5s, added 2026-10-15). Each view asks `GET /api/vision/frames/latest?stream_id=<id>` for metadata and fetches `GET /api/vision/frames/latest/image?stream_id=<id>` only when the frame changed. A badge reads `LIVE · Ns ago` or, once Hub has seen no new frame for `HUB_VISION_LIVE_STALE_SEC` (default 10), `STALE · last frame Ns ago` with the picture dimmed -- a frozen frame is never shown as live. Logic: `static/js/vision-live-frame.js` (tests: `vision-live-frame.test.js`).
 
-- Source: `scripts/vision_frame_cache.py` remembers the latest `orion:vision:frames` pointer for each stream in `VISION_FRAME_CACHE_STREAM_IDS` (default `carbon,walkway`). Other streams return `stream_not_cached`.
+- Source: `scripts/vision_frame_cache.py` remembers the latest `orion:vision:frames` pointer for each stream in `VISION_FRAME_CACHE_STREAM_IDS` (default `carbon,walkway,doorbell,cam0,orion-body`; `orion-body` is the Hermes car camera, frames only around a drive or a `body.inspect` look). Other streams return `stream_not_cached`.
 - Bytes: a local `image_path` (walkway, on athena) is read from the read-only `HUB_VISION_FRAMES_DIR` mount -- only files directly in that dir, JPEG names, regular files, no symlinks (`O_NOFOLLOW`), 16MB cap; otherwise percept-store by sha256 (carbon), re-hashed before use. Either way the frame is downscaled to `HUB_VISION_LIVE_MAX_WIDTH` (default 1280; 0 = full size) in a worker thread and memoised per stream. The browser never sees host paths.
 - `/api/vision/carbon/latest-frame{,/image}` remain as aliases.
 - Walkway frames are pruned by the retina after about a minute; a pruned frame returns 404 and the panel keeps the last picture until the next poll.

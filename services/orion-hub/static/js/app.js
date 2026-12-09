@@ -816,6 +816,8 @@ let chatTurnTimer = null;
   const orionEnergyTabButton = document.getElementById("orionEnergyTabButton");
   const orionEnergyPanelEl = document.getElementById("orion-energy");
   const orionEnergyFrame = document.getElementById("orionEnergyFrame");
+  const devSessionsTabButton = document.getElementById("devSessionsTabButton");
+  const devSessionsPanelEl = document.getElementById("dev-sessions");
   const bodyEconomyTabButton = document.getElementById("bodyEconomyTabButton");
   const bodyEconomyPanelEl = document.getElementById("body-economy");
   const bodyEconomyFrame = document.getElementById("bodyEconomyFrame");
@@ -1112,6 +1114,9 @@ let chatTurnTimer = null;
     if (tabKey === "orion-energy" && !orionEnergyPanelEl) {
       effectiveTab = "hub";
     }
+    if (tabKey === "dev-sessions" && !devSessionsPanelEl) {
+      effectiveTab = "hub";
+    }
     if (tabKey === "body-economy" && !bodyEconomyPanelEl) {
       effectiveTab = "hub";
     }
@@ -1151,6 +1156,7 @@ let chatTurnTimer = null;
     const isSubstrateLattice = effectiveTab === "substrate-lattice";
     const isFieldChannelGlossary = effectiveTab === "field-channel-glossary";
     const isOrionEnergy = effectiveTab === "orion-energy";
+    const isDevSessions = effectiveTab === "dev-sessions";
     const isBodyEconomy = effectiveTab === "body-economy";
     const isMind = effectiveTab === "mind";
     const isSignals = effectiveTab === "signals";
@@ -1314,6 +1320,10 @@ let chatTurnTimer = null;
     if (orionEnergyPanelEl) {
       orionEnergyPanelEl.classList.toggle("hidden", !isOrionEnergy);
     }
+    if (devSessionsPanelEl) {
+      devSessionsPanelEl.classList.toggle("hidden", !isDevSessions);
+      window.dispatchEvent(new CustomEvent("hub:dev-sessions-visible", { detail: { visible: isDevSessions } }));
+    }
     if (orionEnergyFrame && isOrionEnergy) {
       const currentSrc = orionEnergyFrame.getAttribute("src");
       orionEnergyFrame.setAttribute("src", currentSrc);
@@ -1448,6 +1458,9 @@ let chatTurnTimer = null;
     }
     if (orionEnergyTabButton) {
       styleTabButton(orionEnergyTabButton, isOrionEnergy);
+    }
+    if (devSessionsTabButton) {
+      styleTabButton(devSessionsTabButton, isDevSessions);
     }
     if (bodyEconomyTabButton) {
       styleTabButton(bodyEconomyTabButton, isBodyEconomy);
@@ -2053,6 +2066,8 @@ let chatTurnTimer = null;
       setActiveTab("field-channel-glossary");
     } else if (h === "#orion-energy" && orionEnergyPanelEl && orionEnergyTabButton) {
       setActiveTab("orion-energy");
+    } else if (h === "#dev-sessions" && devSessionsPanelEl && devSessionsTabButton) {
+      setActiveTab("dev-sessions");
     } else if (h === "#body-economy" && bodyEconomyPanelEl && bodyEconomyTabButton) {
       setActiveTab("body-economy");
     } else if (h === "#memory" && memoryPanel && memoryTabButton) {
@@ -2084,6 +2099,7 @@ let chatTurnTimer = null;
         || h === "#substrate-lattice"
         || h === "#field-channel-glossary"
         || h === "#orion-energy"
+        || h === "#dev-sessions"
         || h === "#body-economy"
         || h === "#memory"
         || h === "#mind"
@@ -13856,6 +13872,13 @@ let chatTurnTimer = null;
         event.preventDefault();
         setActiveTab("orion-energy");
         history.replaceState(null, "", "#orion-energy");
+      });
+    }
+    if (devSessionsTabButton && devSessionsPanelEl) {
+      devSessionsTabButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        setActiveTab("dev-sessions");
+        history.replaceState(null, "", "#dev-sessions");
       });
     }
     if (bodyEconomyTabButton && bodyEconomyPanelEl) {

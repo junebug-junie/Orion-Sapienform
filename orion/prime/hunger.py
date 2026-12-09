@@ -113,11 +113,18 @@ EVENT_DAMP_PREFIX = "horizon:event:"  # guard 1's key for an unheld event want's
 EVENT_DRIVE_CAP = 0.5  # an unheld funded event want is offered once, at three quarters of its window
 EVENT_WAKE_SALIENCE = 0.9  # only the top tenth of an event's own source may wake Prime (curiosity wants' band)
 SURPRISE_BAR_NATS = math.log(10.0)  # the outcome had a stated chance of 10% or less (B0, Juniper 11-26)
+# What the bar is compared against: a stated chance of exactly 10% scores ln 10 to the last bit only by luck of the
+# float path (Orion's review of PR #4819, q1), so "10% or less" is read with a tolerance far under any real chance
+# step (1e-10 nats is a chance change of about 1e-11). Hunger's SQL (durable-runs) passes this same floor.
+SURPRISE_BAR_FLOOR = SURPRISE_BAR_NATS - 1e-10
 # Kinds whose surprise_nats is an outcome surprisal by construction: -ln P(observed) under the forecast
 # (orion/temporal_self/sources.py prediction_surprise). Any other kind qualifies only row by row, when its payload
 # says surprise_kind = 'surprisal' (an act close after the act-surprise switch); a missing value reads as 'kl'.
 OUTCOME_SURPRISAL_KINDS: frozenset[str] = frozenset({"prediction_surprise"})
 SURPRISAL_KIND = "surprisal"
+# Kinds whose chance is one Orion stated for this one claim: a curiosity finding bet (orion/curiosity/finding_bet.py,
+# graded by orion-prediction). Only chance_words reads it; it changes what the content line says, never what is read.
+STATED_BET_KINDS: frozenset[str] = frozenset({"finding_bet"})
 SURPRISE_RECOVERY = timedelta(hours=24)  # the now's use window: an experience counts as used within 24 h
 CONVERSATION_PAUSE = timedelta(hours=2)
 LEARNING_RECOVERY = timedelta(days=7)  # learning progress compares 7-day windows
@@ -327,7 +334,7 @@ def pick_surprises(rows: Iterable[dict[str, Any]], cap: int) -> list[dict[str, A
 
 def surprise_drive(nats: float) -> float:
     """1 - stated chance of what happened (1 - e^-s), only for an outcome surprisal of at least ln 10; else 0."""
-    if not math.isfinite(nats) or nats < SURPRISE_BAR_NATS:
+    if not math.isfinite(nats) or nats < SURPRISE_BAR_FLOOR:
         return 0.0
     return _clamp(1.0 - math.exp(-nats))
 
@@ -335,9 +342,16 @@ def surprise_drive(nats: float) -> float:
 def chance_words(source_kind: Any, chance: float) -> str:
     """Where the chance came from, said truthfully (Orion's review of #4086, question 3). A forecast states its own p.
     An act's p is the act ledger's running estimate for that kind of act (verb, actor, signal), stamped at open: a
-    base rate for the family, not a chance Orion stated for this one act."""
+    base rate for the family, not a chance Orion stated for this one act. A finding bet's p is the one Orion stated in
+    the run's bet clause, so it is said as Orion's own bet."""
     if str(source_kind or "") in OUTCOME_SURPRISAL_KINDS:
         return f"the forecast gave what happened a {chance:.1%} chance"
+    if str(source_kind or "") in STATED_BET_KINDS:
+        from orion.curiosity.finding_bet import P_MIN
+        # At the bound the stated chance may have been clamped (you wrote 99.9%, it was scored at 98%), so the true
+        # chance you gave what happened is at most the bound (Orion's review of PR #4819, round 3, q2).
+        at = f"{P_MIN:.1%} or smaller" if chance <= P_MIN + 1e-9 else f"{chance:.1%}"
+        return f"your own bet in a curiosity run gave what happened a {at} chance"
     return f"the act ledger's estimate for this kind of act gave what happened a {chance:.1%} chance"
 
 
@@ -347,10 +361,21 @@ def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, flo
         drive = surprise_drive(float(s.get("surprise_nats") or 0.0))
         if drive <= 0.0:
             continue
-        label = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:160]
-        content = (f"{s.get('organ') or '?'}: {label} -- {float(s['surprise_nats']):.2f} nats: "
-                   f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}; nobody has used it "
-                   f"yet [experience:{s['event_id']}]")
+        head = f"{s.get('organ') or '?'}: "
+        tail = (f" -- {float(s['surprise_nats']):.2f} nats: "
+                f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}")
+        extra = "; nobody has used it yet"
+        cite = f" [experience:{s['event_id']}]"
+        # What gives way when the line is too long (compute_needs cuts content at CONTENT_CAP): first the stock
+        # "nobody has used it yet", then the label, then the explanation; never the cite. The cite is bookkeeping
+        # (record_use; Prime cannot open an experience by id), so the label is the need's only subject and outlives
+        # the boilerplate (Orion's review of PR #4819, round 2, q5).
+        full = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:160]
+        budget = max(0, CONTENT_CAP - len(cite))
+        if len(head) + len(full) + len(tail) + len(extra) > budget:
+            extra = ""
+        label = full[:max(0, budget - len(head) - len(tail) - len(extra))]
+        content = f"{head}{label}{tail}{extra}"[:budget] + cite
         out.append(("surprise", drive, content, f"experience:{s['event_id']}", SURPRISE_RECOVERY.total_seconds()))
     return out
 
@@ -626,8 +651,9 @@ __all__ = [
     "PRIME_NEED_EVENT_PREFIX", "event_damp_key", "event_horizon_needs", "DAILY_BUDGET", "DAMPING", "MIN_HISTORY",
     "LEARNING_RECOVERY", "learning_drive", "learning_needs",
     "MIN_RISE", "NEED_NAMES", "NeedDampV1",
-    "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "SURPRISAL_KIND",
-    "PRIME_THOUGHT_ACT", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
+    "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "STATED_BET_KINDS",
+    "SURPRISAL_KIND",
+    "PRIME_THOUGHT_ACT", "SURPRISE_BAR_FLOOR", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
     "is_own_thought_act", "pick_surprises", "chance_words",
     "after_answer", "answered_refs", "budget_spent", "compute_needs", "connection_drive", "conversation_gaps", "damp_factor",
     "frame_lines", "horizon_drive", "horizon_needs", "may_fire", "note_thought", "parse_woke_need", "pick_wake",

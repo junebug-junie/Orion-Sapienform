@@ -26,7 +26,8 @@ Stage 4.3 (docs/superpowers/specs/2026-09-25-gpu-pool-stage4-durable-runs-and-ac
   H2 a child (hold_lease_id set) runs in its hold's slot: only on the hold's role, ahead of the
      role's queue, never behind its own run, never taking a second slot for the pair
   H3 interleave: while a hold has no child in flight, a lease of STRICTLY higher priority may use
-     that slot (gaps are shared, Juniper 2026-09-25); equal/lower priority and other holds may not.
+     that slot (gaps are shared, Juniper 2026-09-25); equal/lower priority and other holds may not
+     (except the borrowed role's owner, H7).
      Stage 7.3 gap pinning: a call using a gap is charged to ONE idle hold (rebuilt every tick from
      the active leases, ``_Ctx.charged``): the lowest-priority idle hold, then one whose run has no
      call waiting, then the most recently granted. Only the charged run waits for it; another idle
@@ -45,6 +46,16 @@ Stage 4.3 (docs/superpowers/specs/2026-09-25-gpu-pool-stage4-durable-runs-and-ac
      A retryable hold is re-queued in its old place, as in H4, so it may be granted again at once
      when nothing of higher priority waits; a hold nobody retries is released. If another recall
      reason fires in the same tick (a drain), that reason and its grace win: the hold still leaves
+  H7 owner shares a borrowed gap (2026-12-08, Juniper; defaults.owner_gap_wait_sec): on a role a hold
+     BORROWS, an owner ONE-OFF call (kind "request", no hold_lease_id, its class owns the role) may
+     use that hold's gap whatever its priority. Owner demand made only of such non-urgent one-off calls
+     -- running, or waiting less than owner_gap_wait_sec on a role with a borrowing hold and no
+     borrowing one-off -- does not recall the hold (rule 5 / owner_waiting). Once one has waited
+     owner_gap_wait_sec it recalls as before. Owner holds, urgent owners, card_unlent and drains
+     recall as before. Live 12-07..12-08: 22 round-up holds on the lent chat card recalled within
+     seconds by ~10 s orion-mind calls. A waiting owner one-off also goes before the hold's next call
+     (H2 exception), so it waits at most the call in flight, not a chain of them. owner_gap_wait_sec
+     0/None is the rollback (old rule exactly)
   S1 a seat load is blocked -- reported as SwapBlocked, never silent -- by min residency after an
      unload, cooldown after a failed load, or a failing guard (thermal)
   S2 a card in "fault" grants nothing on any of its roles; a card mid-swap grants nothing on the
@@ -111,6 +122,7 @@ from typing import Collection, Iterable, Mapping, Union
 from orion.gpu_pool.config import PoolConfig, RoleSpec
 from orion.gpu_pool.value_order import VALUE_PRIORITY, ValueOrderConfig, is_operator_class, sequence
 from orion.physiology.scale import H6_HOLD_CAP_PRIORITIES, SHEDDABLE as PREEMPTIBLE
+from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD as BACKGROUND_MAX_HOLD
 from orion.schemas.gpu_pool import URGENT_PREEMPT as PREEMPT
 
 ACTIVE = ("granted", "recalling")
@@ -119,8 +131,7 @@ URGENT = "urgent"
 BACKGROUND_DRAIN = "draining_background"
 # H5 abort reason: that long grace cut back because the seat now drains for something else.
 BACKGROUND_DRAIN_CUT = "background_drain_cut"
-# H6: recall reason of a background hold that reached defaults.background_max_hold_sec (#3391).
-BACKGROUND_MAX_HOLD = "background_max_hold"
+# H6 reason: BACKGROUND_MAX_HOLD imported from orion.schemas.gpu_pool (re-exported above).
 
 
 @dataclass(frozen=True)
@@ -359,7 +370,12 @@ class _Ctx:
         # Lowest-priority hold first: any call allowed into some hold's gap (strictly higher priority
         # than that hold) is allowed into the lowest one's, so an urgent run is never charged for a
         # one-off it outranks. Then a run with no call waiting, then the most recently granted.
-        idle.sort(key=lambda h: (-rank(h.priority), h.lease_id in self.wanting,
+        # H7: at equal priority a borrowing hold whose gap the owner shares lends it first, so an owner
+        # call in a gap never stalls the owner's own run (off: every hold ranks 1, the old order).
+        on = bool(self.cfg.defaults.owner_gap_wait_sec)
+        idle.sort(key=lambda h: (-rank(h.priority),
+                                 0 if on and _gap_sharing(h) and not self.cfg.owns(h.work_class, role) else 1,
+                                 h.lease_id in self.wanting,
                                  -(h.granted_at or h.created_at).timestamp(), h.lease_id))
         return {h.lease_id for h in idle[:lent]}
 
@@ -421,9 +437,12 @@ class _Ctx:
             if lease.kind != "hold" and lease.hold_lease_id is None:
                 if rank(lease.priority) < rank(hold.priority):
                     continue  # strictly higher priority may use the gap between the run's calls
-                if hold.priority == URGENT and owns(lease.work_class, role) \
-                        and not owns(hold.work_class, role):
-                    continue  # rule 5: an urgent borrower never outranks the role's owners
+                borrowed = owns(lease.work_class, role) and not owns(hold.work_class, role)
+                if borrowed and (hold.priority == URGENT
+                                 or (self.cfg.defaults.owner_gap_wait_sec and _gap_sharing(hold))):
+                    # rule 5: an urgent borrower never outranks the role's owners; H7: with
+                    # owner_gap_wait_sec on, no borrower does in its gap
+                    continue
             n -= 1
         return n
 
@@ -748,9 +767,28 @@ def schedule(
     # draining hold still finishes its current node inside the grace, and that needs its calls.
     # One slot per hold: while one of its calls is in flight the next waits for it, and never takes
     # a second slot ahead of the role's queue.
+    # H7: a waiting owner one-off goes before the next call of a hold borrowing its role, so it waits
+    # at most the call already in flight, not a chain of them. One run's call per waiting owner call
+    # steps back, and a call that has itself waited owner_gap_wait_sec goes (no unbounded run stall).
+    owner_queue: dict[str, int] = {}
+    if d.owner_gap_wait_sec:
+        for q in queued:
+            if q.kind == "request" and q.hold_lease_id is None and not capped(q):
+                role = next((r for r in cfg.classes[q.work_class].roles if cfg.owns(q.work_class, r)
+                             and ctx.placeable(q, r) and ctx.free_for(q, r) > 0), None)
+                if role is not None:
+                    owner_queue[role] = owner_queue.get(role, 0) + 1
+
+    def owner_first(child: LeaseView, hold: LeaseView) -> bool:
+        if not owner_queue.get(hold.role) or not _gap_sharing(hold) or cfg.owns(hold.work_class, hold.role) \
+                or (now - (child.queued_since or child.created_at)).total_seconds() >= d.owner_gap_wait_sec:
+            return False
+        owner_queue[hold.role] -= 1
+        return True
+
     for lease in sorted(children, key=lambda l: (l.created_at, l.lease_id)):
         hold = hold_by_id.get(lease.hold_lease_id)
-        if hold is None or lease.hold_lease_id in busy:
+        if hold is None or lease.hold_lease_id in busy or owner_first(lease, hold):
             continue
         if ctx.usable(hold.role) and ctx.free_for(lease, hold.role) > 0:
             grant(lease, hold.role)
@@ -939,8 +977,28 @@ def schedule(
             owed.remove(u)
             recall(lease, PREEMPT)
 
+    # H7: owner one-off calls the borrowing holds' gaps serve (or will within owner_gap_wait_sec)
+    # are not demand that recalls those holds. 0/None: off, the old rule exactly.
+    gap_wait = d.owner_gap_wait_sec or 0
+
+    def gap_served(role: str) -> bool:
+        """Something borrows the role, and every borrower is a gap-sharing hold (H7). A borrowing
+        one-off, an urgent or an operator hold there: the old rule, exactly."""
+        borrowers = [l for l in active_now if l.role == role and l.hold_lease_id is None
+                     and l.lease_id not in expiring and not cfg.owns(l.work_class, role)]
+        return bool(borrowers) and all(_gap_sharing(l) for l in borrowers)
+
+    def gap_call(q: LeaseView) -> bool:
+        # kind is "request" or "hold" (LeaseView); free_for's "not a hold" is the same set
+        return gap_wait > 0 and q.kind == "request" and q.hold_lease_id is None and q.priority != URGENT
+
+    def patient(q: LeaseView, role: str) -> bool:
+        """A waiting owner one-off a borrowing hold's gap can serve, not yet waiting gap_wait."""
+        return gap_call(q) and gap_served(role) \
+            and (now - (q.queued_since or q.created_at)).total_seconds() < gap_wait
+
     for role in cfg.roles:
-        starving = owners_waiting(role)
+        starving = [q for q in owners_waiting(role) if not patient(q, role)]
         if not starving:
             continue
         # Borrowers already giving the slot back count toward the owners waiting for it; without
@@ -965,10 +1023,10 @@ def schedule(
         if l.hold_lease_id is not None:
             continue
         role = granted_role.get(l.lease_id) or (l.role if l.status in ACTIVE else None)
-        if role and cfg.owns(l.work_class, role):
-            owner_demand.add(role)
+        if role and cfg.owns(l.work_class, role) and not (gap_call(l) and gap_served(role)):
+            owner_demand.add(role)   # H7: an owner one-off already running is served, not demand
     for role in cfg.roles:
-        if owners_waiting(role):
+        if any(not patient(q, role) for q in owners_waiting(role)):
             owner_demand.add(role)
     for lease in active:
         if lease.kind == "hold" and lease.role in owner_demand and not cfg.owns(lease.work_class, lease.role):
@@ -1096,6 +1154,14 @@ def schedule(
         blocked = _load_blocked(spec.swap.guards if spec.swap else [], seat_cards, now, guards)
         out.append(SwapBlocked(seat, *blocked) if blocked else SwapLoad(seat, "demand"))
     return out
+
+
+def _gap_sharing(hold: LeaseView) -> bool:
+    """H7: a borrowing hold whose gaps the role's owner shares instead of recalling it. Urgent holds
+    keep U3 (their gap was already open, an owner using it still recalls them) and operator holds
+    keep the leased-evals promise (an owner that waits recalls them, 2026-11-12)."""
+    return hold.kind == "hold" and hold.priority != URGENT and not hold.operator \
+        and not is_operator_class(hold.work_class)
 
 
 # Outcomes of a load that did not leave the seat serving (runtime._finish).

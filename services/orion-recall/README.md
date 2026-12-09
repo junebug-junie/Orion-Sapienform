@@ -1294,7 +1294,7 @@ past replies, because that is where Orion recalls "what did I tell you about X".
   `ExactUserText: "..." Orion (earlier, 2026-11-30): "..."` (`Orion (reached out unprompted, ...)`,
   `<name> (in the room, not Orion, ...)`, `Orion (in AI Town, ...)` for the other authors). The reply's author comes from
   the row's `client_meta` (`reply_author:*` tags on FalkorDB and sql_chat pair candidates; rdf_chat lines carry none and
-  read as Orion's). FalkorDB candidates also carry `meta.pair_user_chars`, so the window splits
+  read as unknown). FalkorDB candidates also carry `meta.pair_user_chars`, so the window splits
   prompt from reply exactly even when either quotes the word `OrionResponse:`;
 - caps Orion's share of the digest's chat text with the continuity allowance
   (`continuity_authorship.orion_allowance`: the largest of 25% share, 280 chars, and the sum of
@@ -1304,8 +1304,13 @@ past replies, because that is where Orion recalls "what did I tell you about X".
   `services/orion-sql-db/manual_migration_recall_telemetry_belief_authorship_v1.sql`). The
   `*_before_bound` numbers cover every selected chat line; the rest cover the lines that rendered.
 
-Profile keys `belief_max_orion_share`, `belief_orion_floor_chars` and
-`belief_self_echo_bound_enabled` (default on; off keeps the labels, drops the cap) tune it.
+Settings (`.env`): `RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED` (default true; false keeps the labels
+and drops the cap), `RECALL_BELIEF_MAX_ORION_SHARE` (0.25), `RECALL_BELIEF_ORION_FLOOR_CHARS` (280);
+the worker copies them into the profile like the continuity settings. A reply with no row
+metadata (rdf_chat) renders as `Reply (author unknown, <date>)` and counts as unknown, never as
+Orion's. The exact prompt/reply boundary rides on the item as a `pair_user_chars:N` tag.
+Live replay on real text, read-only:
+`python3 services/orion-recall/evals/run_belief_self_echo_live_replay.py --day <UTC date>`.
 `scripts/measure_continuity_self_echo.py` reports `belief_unknown_chars` (should read ~0 for FalkorDB pair lines after
 the deploy; AI Town-shaped lines and role-labelled message lines still count as unknown), `belief_orion_earlier_labels`, and the stamp numbers `belief_stamped_turns`,
 `belief_turns_bound_fired`, `belief_turns_rendered_over_allowance` (the allowance re-checked on

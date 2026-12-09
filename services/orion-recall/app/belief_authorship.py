@@ -40,6 +40,10 @@ SCHEMA = "belief_authorship.v1"
 CHAT_SOURCES = frozenset({"falkor_chat", "sql_chat", "rdf_chat"})
 # Tag fusion._window_around_terms puts on a window cut that had to re-attach a lost label.
 LABEL_REATTACHED_TAG = "belief_label_reattached"
+# Exact prompt/reply boundary in the item's snippet: chars of its 'ExactUserText: "..."' part (0 =
+# no user half). Set by fusion from the fetch's meta.pair_user_chars and kept current here, so the
+# split never depends on searching for a label the prompt itself may quote (Orion r1 q5).
+PAIR_USER_CHARS_TAG = "pair_user_chars:"
 
 USER_LABEL = "ExactUserText"
 _USER_RE = re.compile(r"ExactUserText:\s*", re.IGNORECASE)
@@ -51,7 +55,7 @@ _ORION_RE = re.compile(r'(?:^|(?<=" ))OrionResponse:\s*', re.IGNORECASE)
 _BARE_ORION_RE = re.compile(r"^Orion:\s*")
 # What this module renders, so a second pass (or the measure script) can read it back.
 ORION_EARLIER_RE = re.compile(
-    r'(?:^|(?<=" ))(?:Orion \((?:earlier|reached out unprompted|in AI Town)[^)]*\)'
+    r'(?:^|(?<=" ))(?:Orion \((?:earlier|reached out unprompted|in AI Town)[^)]*\)|Reply \(author unknown[^)]*\)'
     r'|[^":]{1,48} \(in the room, not Orion[^)]*\)):\s*'
 )
 
@@ -65,11 +69,47 @@ def _unquote(text: str) -> str:
     return s.strip()
 
 
-def split_chat_line(snippet: str) -> Optional[Tuple[str, str]]:
+def item_pair_user_chars(item: MemoryItemV1) -> Optional[int]:
+    for tag in item.tags or []:
+        t = str(tag)
+        if t.startswith(PAIR_USER_CHARS_TAG):
+            try:
+                return int(t[len(PAIR_USER_CHARS_TAG):])
+            except ValueError:
+                return None
+    return None
+
+
+def _split_at(snippet: str, user_chars: int) -> Optional[Tuple[str, str]]:
+    """Split at a known boundary. None when the snippet does not have the expected shape there."""
+    raw = snippet or ""
+    if user_chars > 0:
+        head = raw[:user_chars]
+        m = _USER_RE.match(head)
+        if not m:
+            return None
+        user = _unquote(head[m.end():])
+    else:
+        user = ""
+    rest = raw[user_chars:].strip() if user_chars < len(raw) else ""
+    if not rest:
+        return user, ""
+    m = re.match(r"OrionResponse:\s*", rest) or ORION_EARLIER_RE.match(rest)
+    if not m:
+        return None
+    return user, _unquote(rest[m.end():])
+
+
+def split_chat_line(snippet: str, user_chars: Optional[int] = None) -> Optional[Tuple[str, str]]:
     """(user half, reply half) of a rendered chat row, or None when the line carries no label.
 
-    Tolerant of fusion's 800-char cut (a reply without its closing quote) and of a window that kept
-    only one half. Reads the raw pair labels and this module's own Orion labels."""
+    With `user_chars` (the item's pair_user_chars tag) the split is exact. Without it: the first
+    reply label at the line start or after a closing quote. Tolerant of fusion's 800-char cut (a
+    reply without its closing quote) and of a window that kept only one half."""
+    if user_chars is not None:
+        exact = _split_at(snippet, int(user_chars))
+        if exact is not None:
+            return exact
     s = " ".join((snippet or "").split())
     if not s:
         return None
@@ -117,6 +157,9 @@ def reply_label(author: str, name: Optional[str], ts: Any) -> str:
         return f"Orion (reached out unprompted{when})"
     if author == ca.PEER:
         return f"{name or 'Another AI'} (in the room, not Orion{when})"
+    if author == ca.UNKNOWN:
+        # No row metadata says who wrote it (rdf_chat): never put Orion's name on it.
+        return f"Reply (author unknown{when})"
     if author == ca.NPC:
         # An AI Town row: Orion's line in the game, counted as npc (not Orion's share), as the
         # continuity rule counts AI Town rows.
@@ -145,7 +188,7 @@ def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
         if not _is_chat(item):
             continue
         lines += 1
-        parts = split_chat_line(str(item.snippet or ""))
+        parts = split_chat_line(str(item.snippet or ""), item_pair_user_chars(item))
         if parts is None:
             c["unknown"] += len(str(item.snippet or "").strip())
             unknown_lines += 1
@@ -177,13 +220,24 @@ def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
     }
 
 
+_WORD = re.compile(r"\w")
+
+
+def _never_bare(body: str, cut_text: str, opening: int) -> str:
+    """A cut reply always keeps words: never Orion's name over a bare cut mark (Orion r1 q6)."""
+    if _WORD.search(cut_text):
+        return cut_text
+    head = body[: max(1, opening)].rstrip()
+    return head if head == body else head + ca._MARK
+
+
 def rendered_allowance(items: List[MemoryItemV1], max_share: float, floor_chars: int) -> int:
     """Orion's allowance recomputed on a set of lines (the ones that rendered)."""
     bodies: Dict[int, str] = {}
     for i, item in enumerate(items):
         if not _is_chat(item):
             continue
-        parts = split_chat_line(str(item.snippet or ""))
+        parts = split_chat_line(str(item.snippet or ""), item_pair_user_chars(item))
         if parts and parts[1] and ca.item_reply_author(item)[0] in ca.ORION_AUTHORS:
             bodies[i] = parts[1]
     user_chars = measure(items)["user_chars"]
@@ -210,7 +264,7 @@ def apply_belief_bound(
     for i, item in enumerate(out):
         if not _is_chat(item):
             continue
-        parts = split_chat_line(str(item.snippet or ""))
+        parts = split_chat_line(str(item.snippet or ""), item_pair_user_chars(item))
         if parts is None:
             continue
         user, reply = parts
@@ -228,11 +282,19 @@ def apply_belief_bound(
     fired = bool(enabled) and bool(orion_idx) and orion_total > room["allowed"]
     cut: Dict[int, str] = {}
     if fired:
-        cut = ca.cut_bodies(bodies, room, ca._newest_first(out, orion_idx))
+        cut = {i: _never_bare(bodies[i], t, room["openings"][i]) for i, t in
+               ca.cut_bodies(bodies, room, ca._newest_first(out, orion_idx)).items()}
+    empty = 0
     for i, (user, reply, label) in parsed.items():
         text = _render(user, label, cut.get(i, reply))
+        if not text:
+            # A row with no words in either half: nothing to show. render_items skips an empty
+            # snippet; counted here so the gap between selected and rendered lines has a reason.
+            empty += 1
         if text != str(out[i].snippet or ""):
-            out[i] = out[i].model_copy(update={"snippet": text})
+            tags = [t for t in (out[i].tags or []) if not str(t).startswith(PAIR_USER_CHARS_TAG)]
+            tags.append(f"{PAIR_USER_CHARS_TAG}{len(_render(user, '', '')) if user else 0}")
+            out[i] = out[i].model_copy(update={"snippet": text, "tags": tags})
 
     after = measure(out)
     return out, {
@@ -251,5 +313,6 @@ def apply_belief_bound(
         "bound_fired": fired,
         "bound_enabled": bool(enabled),
         "orion_lines_clamped": len(cut),
+        "empty_chat_lines": empty,
         "orion_cut_line_ids": [str(out[i].id) for i in cut],
     }

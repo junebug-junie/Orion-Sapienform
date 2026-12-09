@@ -162,9 +162,9 @@ def reply_author_tags(client_meta: Any) -> List[str]:
 
 def item_reply_author(item: MemoryItemV1) -> Tuple[str, Optional[str]]:
     """(author, name) of the response half of a chat item. A row whose prompt is empty carries its
-    reply author in the author tag; a row with a prompt carries it in reply_author. No tag at all
-    (an older fetch path) reads as orion_reply: the response column of chat_history_log is
-    Orion's unless client_meta says otherwise."""
+    reply author in the author tag; a row with a prompt carries it in reply_author. No tag that
+    names the reply's author (rdf_chat, any fetch path without client_meta) reads as `unknown`:
+    the author comes from the row or not at all, never from a default (Orion r1 q3 on PR #4786)."""
     author, name = None, None
     for tag in item.tags or []:
         t = str(tag)
@@ -177,7 +177,7 @@ def item_reply_author(item: MemoryItemV1) -> Tuple[str, Optional[str]]:
     row_author, row_name = item_author(item)
     if row_author in (*ORION_AUTHORS, PEER, NPC):
         return row_author, row_name
-    return ORION_REPLY, None
+    return UNKNOWN, None
 
 
 def item_author(item: MemoryItemV1) -> Tuple[str, Optional[str]]:

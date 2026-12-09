@@ -79,11 +79,11 @@ orion-recall only: `app/fusion.py`, `app/belief_authorship.py` (new), `app/conti
 
 ## Env/config changes
 
-- Added keys: none. (Profile keys `belief_max_orion_share`, `belief_orion_floor_chars`, `belief_self_echo_bound_enabled` are optional, default 0.25 / 280 / on.)
+- Added keys: `RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED=true`, `RECALL_BELIEF_MAX_ORION_SHARE=0.25`, `RECALL_BELIEF_ORION_FLOOR_CHARS=280` (orion-recall; settings.py, .env_example, docker-compose.yml; Orion r1 q7).
 - Removed keys: none
 - Renamed keys: none
-- `.env_example` updated: no
-- local `.env` synced: not needed
+- `.env_example` updated: yes (orion-recall)
+- local `.env` synced: yes, `sync_local_env_from_example.py --all-keys orion-recall`, then `--check`
 - skipped keys requiring operator action: none
 
 ## Metric quality gate (belief_authorship.v1 stamp)
@@ -93,7 +93,7 @@ orion-recall only: `app/fusion.py`, `app/belief_authorship.py` (new), `app/conti
 3. Theory anchor: self-echo (Epic 4 of the cognition-walls design): a model re-reading its own unattributed prose in context repeats it; attribution plus a share cap is the same intervention PR #4679 measured on continuity.
 4. Live data: before numbers above come from real `harness_turn_trace` rows. The stamp's rest state is `bound_fired: false` with `unknown_chars: 0` (a digest whose Orion text is within its room), which the replay eval reaches on the injected pass. Post-deploy values are UNVERIFIED.
 5. Existing mechanism: reuses `continuity_authorship` (no duplicate rule) and recall's existing read log.
-6. Reversibility: profile key `belief_self_echo_bound_enabled: false` turns the cap off (labels stay); the column is nullable and can be dropped.
+6. Reversibility: `RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED=false` turns the cap off (labels stay). The column is nullable; drop it only after recall runs code without it (order in the migration file).
 
 ## Tests run
 
@@ -145,6 +145,17 @@ Not run: no Dockerfile, requirements or compose change. The service image needs 
   - Evidence: `test_stamp_rechecks_allowance_on_rendered_lines`.
 - Finding: README promised ~0 unknown chars for every line shape; metric gate not recorded.
   - Fix: README scoped to FalkorDB pair lines; gate written above.
+
+## Orion review round 1 (fixed)
+
+- q1, numbers covered only two workflows: the measure script now accepts `--workflow '%'` and prints `belief_by_workflow` (per workflow family). 2026-12-08 UTC, all workflows: 12,561 unlabelled body chars over 52 turns in 9 families (session_roundup 8,703, endogenous_outreach 985, world_pulse_read 790, chat 613, reminiscence 607, curiosity_* 863).
+- q2, cost of the cap on real text: new read-only `evals/run_belief_self_echo_live_replay.py` replays 163 real belief recalls of 2026-12-08. Window path: Orion chars 32,242 -> 30,916, cap fired in 23 calls. Whole-row path: the cap fired in 151 calls and cut 436 replies to their opening; the rendered digest went from 24 chat lines to 374, Orion chars from 8,876 to 36,907, Juniper chars from 2,806 to 20,191 (without the cap, long rows overflow the 128-word budget and the rest of the block is dropped). Cut sentences do include decisions ("Buy the Cursor.", "I'll take that.").
+- q3, rdf_chat reply defaulted to Orion: an untagged reply now reads `Reply (author unknown, <date>)` and counts as unknown. rdf_chat appeared in 0 of 1,079 belief recalls in 3 days (RECALL_FALKOR_IN_CHAT=true).
+- q4, two measurements on different line sets: the script's belief lines now use the same sources as the stamp. Acceptance number: the stamp's `unknown_chars` (exact boundary); the text count is a cross-check.
+- q5, exact boundary lost after the window: the boundary now rides on the item as a `pair_user_chars:N` tag, recomputed by the window and by the relabel, and the split uses it. Multi-line prompt that pastes `x" OrionResponse: "y` tested end to end; the replay eval now sets `pair_user_chars`, adds peer replies (every 5th row) and pasted-label prompts (every 4th row).
+- q6, empty shells: a cut reply always keeps words (`_never_bare`); a row with no words in either half is counted (`empty_chat_lines`) and `chat_lines_not_rendered` is stamped.
+- q7, knob existed nowhere: RECALL_BELIEF_* settings, wired like the continuity bound.
+- q8, insert before migration / rollback: the insert writes the column only after the boot check confirms it (boot DDL adds it). Dropping the column under running code fails every recall_telemetry insert until restart, and a restart re-adds it; the migration file now states the rollback order.
 
 ## Restart required
 

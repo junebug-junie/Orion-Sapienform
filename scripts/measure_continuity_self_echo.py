@@ -61,6 +61,10 @@ USER_ONLY = re.compile(r'^(?:Older_user_turn|ExactUserText): "(.*?)"?$', re.DOTA
 # Chat sources whose lines carry author tags from the row's columns (worker._sql_chat,
 # storage/falkor_chat_adapter.py, the entity injector). Every other source's line is unknown.
 TAGGED_SOURCES = {"sql_chat", "falkor_chat"}
+# Belief-digest chat sources: the same set recall's belief stamp counts
+# (services/orion-recall/app/belief_authorship.CHAT_SOURCES), so belief_unknown_chars here and the
+# stamp's unknown_chars cover the same lines (Orion r1 q4 on PR #4786).
+BELIEF_CHAT_SOURCES = {"sql_chat", "falkor_chat", "rdf_chat"}
 # Optional TCP path (Orion r1 on PR #4741, q3): Orion's container cannot docker exec, so a DSN for the
 # orion_readonly role runs the same checked query over TCP. Never a wider role: refused unless
 # current_user is orion_readonly. The DSN holds a password: set it in the environment, never commit it.
@@ -140,6 +144,8 @@ def _q(sql: str) -> Any:
 # before the label is the pre-#4743 window cut, which opened right at the label.
 BELIEF_ORION_LABEL = re.compile(r'(?:^|(?<=" )|(?<=\.\.\. ))(?:OrionResponse:|Orion \((?:earlier|reached out unprompted)[^)]*\):)\s*')
 BELIEF_PEER_LABEL = re.compile(r'(?:^|(?<=" ))(?:[^":]{1,48} \(in the room, not Orion[^)]*\)|Orion \(in AI Town[^)]*\)):\s*')
+# A reply no row metadata attributes (rdf_chat): counted as unknown, never as Orion's.
+BELIEF_UNKNOWN_LABEL = re.compile(r'(?:^|(?<=" ))Reply \(author unknown[^)]*\):\s*')
 
 
 def _belief(digest: str) -> dict:
@@ -154,16 +160,16 @@ def _belief(digest: str) -> dict:
         if not line.startswith("- [") or "] " not in line:
             continue
         source = line[3:].split(":", 1)[0].split("]", 1)[0]
-        if source not in TAGGED_SOURCES:
+        if source not in BELIEF_CHAT_SOURCES:
             continue
         body = line.split("] ", 1)[1]
         c["belief_chat_lines"] += 1
         reply = BELIEF_ORION_LABEL.search(body)
-        peer = BELIEF_PEER_LABEL.search(body)
-        if peer and (not reply or peer.start() < reply.start()):
-            reply, reply_key = peer, "belief_peer_chars"
-        else:
-            reply_key = "belief_orion_reply_chars"
+        reply_key = "belief_orion_reply_chars"
+        for other, key in ((BELIEF_PEER_LABEL.search(body), "belief_peer_chars"),
+                           (BELIEF_UNKNOWN_LABEL.search(body), "belief_unknown_chars")):
+            if other and (not reply or other.start() < reply.start()):
+                reply, reply_key = other, key
         before, after = (body[: reply.start()], body[reply.end():]) if reply else (body, "")
         if reply:
             c[reply_key] += len(after.strip().strip('"'))
@@ -178,6 +184,25 @@ def _belief(digest: str) -> dict:
             # "... tail of the user's words" OrionResponse: ...: the head was cut by the window.
             c["belief_user_chars"] += len(before.strip().strip('"').lstrip(".").strip())
     return c
+
+
+def _belief_by_workflow(per_turn: list[dict]) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for p in per_turn:
+        if not p.get("belief_chat_lines"):
+            continue
+        fam = str(p.get("w") or "unknown").split(":", 1)[0]
+        f = out.setdefault(fam, {"turns": 0, "chat_lines": 0, "user_chars": 0, "orion_reply_chars": 0,
+                                 "peer_chars": 0, "unknown_chars": 0, "stamped": 0, "bound_fired": 0})
+        f["turns"] += 1
+        f["chat_lines"] += p.get("belief_chat_lines", 0)
+        f["user_chars"] += p.get("belief_user_chars", 0)
+        f["orion_reply_chars"] += p.get("belief_orion_reply_chars", 0)
+        f["peer_chars"] += p.get("belief_peer_chars", 0)
+        f["unknown_chars"] += p.get("belief_unknown_chars", 0)
+        f["stamped"] += 1 if p.get("belief_stamp") else 0
+        f["bound_fired"] += 1 if (p.get("belief_stamp") or {}).get("bound_fired") else 0
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]["unknown_chars"]))
 
 
 def _belief_stamps(since: str, until: str | None) -> dict[str, dict] | None:
@@ -310,9 +335,9 @@ def main() -> int:
                     help="harness-governor container whose log is counted for missing-stamp warnings")
     ap.add_argument("--workflow", default="chat",
                     help="harness_turn_trace.workflow to read (default chat, Juniper's Hub turns); "
-                         "a prefix ending in % matches many, e.g. 'session_roundup%%'")
+                         "a prefix ending in % matches many, e.g. 'session_roundup%%'; '%%' reads every workflow")
     args = ap.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9_:\-]+%?", args.workflow):
+    if not args.workflow or not re.fullmatch(r"[A-Za-z0-9_:\-]*%?", args.workflow):
         raise SystemExit("refused: --workflow takes letters, digits, _ : - and an optional trailing %")
     for value in (args.since, args.until):
         if value is not None:
@@ -320,7 +345,7 @@ def main() -> int:
     until = f"and created_at <= '{args.until}'" if args.until else ""
     traces = _q(
         "select json_agg(json_build_object('c',correlation_id,'t',created_at,"
-        "'cd',run_artifact->'recall_debug'->>'continuity_digest',"
+        "'w',workflow,'cd',run_artifact->'recall_debug'->>'continuity_digest',"
         "'bd',run_artifact->'recall_debug'->>'belief_digest',"
         "'missing',run_artifact->'recall_debug'->'continuity_authorship_missing',"
         "'nopcr',run_artifact->'recall_debug'->'continuity_without_pcr',"
@@ -342,9 +367,9 @@ def main() -> int:
         if isinstance(bs, dict):
             belief["belief_stamp"] = bs
         if isinstance(stamp, dict):
-            per_turn.append({"corr": t["c"], "at": t["t"], "from": "stamp", **stamp, **belief})
+            per_turn.append({"corr": t["c"], "at": t["t"], "w": t.get("w"), "from": "stamp", **stamp, **belief})
         else:
-            per_turn.append({"corr": t["c"], "at": t["t"], "from": "rebuilt", **_rebuild(t.get("cd") or "", rows),
+            per_turn.append({"corr": t["c"], "at": t["t"], "w": t.get("w"), "from": "rebuilt", **_rebuild(t.get("cd") or "", rows),
                              **belief, "missing": bool(t.get("missing")), "nopcr": bool(t.get("nopcr"))})
     keys = ("user", "quoted", "orion_reply", "orion_unprompted", "peer", "unknown")
     tot = {k: sum(int(p.get(k, p.get(f"{k}_chars", 0)) or 0) for p in per_turn) for k in keys}
@@ -428,9 +453,19 @@ def main() -> int:
             + int((p.get("belief_stamp") or {}).get("orion_unprompted_chars") or 0)
             for p in per_turn
         ),
+        "belief_stamp_chat_lines_not_rendered": sum(
+            int((p.get("belief_stamp") or {}).get("chat_lines_not_rendered") or 0) for p in per_turn
+        ),
+        "belief_stamp_empty_chat_lines": sum(
+            int((p.get("belief_stamp") or {}).get("empty_chat_lines") or 0) for p in per_turn
+        ),
         "belief_stamp_unknown_chars": sum(
             int((p.get("belief_stamp") or {}).get("unknown_chars") or 0) for p in per_turn
         ),
+        # Per workflow family (the part before ":"), so a loop where Orion writes unprompted
+        # (endogenous_outreach, curiosity_*, reminiscence_*) is read on its own (Orion r1 q1).
+        # Run with --workflow '%' to read every workflow.
+        "belief_by_workflow": _belief_by_workflow(per_turn),
         "belief_stamp_labels_reattached": sum(
             int((p.get("belief_stamp") or {}).get("labels_reattached") or 0) for p in per_turn
         ),

@@ -9,5 +9,10 @@
 --
 -- Apply BEFORE deploying orion-recall:
 --   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < services/orion-sql-db/manual_migration_recall_telemetry_belief_authorship_v1.sql
--- Additive, nullable, idempotent. Rollback: ALTER TABLE recall_telemetry DROP COLUMN belief_authorship;
+-- Additive, nullable, idempotent. Recall also adds it at boot (worker._ensure_telemetry_schema) and
+-- inserts it only once the column is confirmed present, so deploying before this file is safe.
+-- Rollback ORDER: deploy recall code without the column FIRST, then
+--   ALTER TABLE recall_telemetry DROP COLUMN belief_authorship;
+-- Dropping it under running code that writes it fails every recall_telemetry insert (the whole
+-- read-log row, not just the stamp) until recall restarts, and a restart re-adds the column.
 ALTER TABLE recall_telemetry ADD COLUMN IF NOT EXISTS belief_authorship jsonb;

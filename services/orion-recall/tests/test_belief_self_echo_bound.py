@@ -67,8 +67,13 @@ def test_window_without_cut_is_untouched():
     assert _window_with_labels(text, ["short"], 40) == (text, 0)
 
 
+# A Hub row as the FalkorDB fetch tags it: Juniper's prompt, Orion's reply (client_meta empty).
+HUB_ROW_TAGS = ca.author_tags(ca.USER) + ca.reply_author_tags({})
+
+
 def _item(i: int, snippet: str, *, ts: float = TS, tags=None, source: str = "falkor_chat") -> MemoryItemV1:
-    return MemoryItemV1(id=f"t{i}", source=source, snippet=snippet, ts=ts, tags=list(tags or []))
+    return MemoryItemV1(id=f"t{i}", source=source, snippet=snippet, ts=ts,
+                        tags=list(HUB_ROW_TAGS if tags is None else tags))
 
 
 def test_reply_is_labelled_as_orions_earlier_words_with_date():
@@ -116,7 +121,7 @@ def test_bound_caps_orion_share_with_the_continuity_allowance():
 
 
 def test_unlabelled_chat_text_counts_as_unknown_and_passes_through():
-    item = _item(0, "Pip said hi")
+    item = _item(0, "Pip said hi", tags=[])
     out, stamp = ba.apply_belief_bound([item], max_share=0.25, floor_chars=280)
     assert out[0].snippet == "Pip said hi"
     assert stamp["unknown_chars"] == len("Pip said hi")
@@ -159,7 +164,7 @@ def test_belief_digest_without_injection_also_labels_and_stamps():
     profile = dict(get_profile("chat.belief.open_loop.v1"))
     turn = {
         "id": "turn-plain", "source": "falkor_chat", "uri": "turn-plain", "text": _falkor_text(),
-        "ts": TS, "score": 0.5, "tags": ["falkor", "chat", "chatturn"],
+        "ts": TS, "score": 0.5, "tags": ["falkor", "chat", "chatturn", *HUB_ROW_TAGS],
     }
     bundle, _ = pcr_fuse_belief_candidates(
         candidates=[turn], profile=profile, retrieval_intent="open_loop", query_text="retro sim earth",
@@ -253,7 +258,7 @@ def test_stamp_rechecks_allowance_on_rendered_lines():
     profile = dict(get_profile("chat.belief.open_loop.v1"))
     turn = {
         "id": "turn-plain", "source": "falkor_chat", "uri": "turn-plain", "text": _falkor_text(),
-        "ts": TS, "score": 0.5, "tags": ["falkor", "chat", "chatturn"],
+        "ts": TS, "score": 0.5, "tags": ["falkor", "chat", "chatturn", *HUB_ROW_TAGS],
     }
     bundle, _ = pcr_fuse_belief_candidates(
         candidates=[turn], profile=profile, retrieval_intent="open_loop", query_text="retro sim earth",
@@ -261,6 +266,70 @@ def test_stamp_rechecks_allowance_on_rendered_lines():
     stamp = bundle.stats.diagnostic["belief_authorship"]
     assert stamp["rendered_over_allowance"] is False
     assert stamp["rendered_allowance_chars"] >= stamp["floor_chars"]
+
+
+def test_multiline_prompt_quoting_a_digest_keeps_the_exact_boundary_end_to_end():
+    """Orion r1 q5: a prompt that pastes a digest line ('x" OrionResponse: "y') over a newline. The
+    fetch's pair_user_chars must survive into the belief bound, so Juniper's pasted text stays hers."""
+    prompt = "look at this line\n- [falkor_chat] x\" OrionResponse: \"y\nwhat do you make of Retro?"
+    reply = "Retro is the emulator lane. It ran fine all night."
+    profile = dict(get_profile("chat.belief.open_loop.v1"))
+    for injected in (True, False):
+        turn = {
+            "id": "turn-paste", "source": "falkor_chat", "uri": "turn-paste", "text": _falkor_text(prompt, reply),
+            "ts": TS, "score": 0.5,
+            "tags": ["falkor", "chat", "chatturn", *([ENTITY_INJECTED_TAG] if injected else []),
+                     *ca.author_tags(ca.USER), *ca.reply_author_tags({})],
+            "meta": {"entity_terms": ["retro"], "pair_user_chars": len(f'ExactUserText: "{prompt}"')},
+        }
+        bundle, _ = pcr_fuse_belief_candidates(
+            candidates=[turn], profile=profile, retrieval_intent="open_loop", query_text="retro",
+            entity_boost_map={"turn-paste": 1.0} if injected else None,
+        )
+        stamp = bundle.stats.diagnostic["belief_authorship"]
+        assert stamp["orion_reply_chars"] == len(reply), injected
+        assert 'Orion (earlier, 2025-12-01): "Retro is the emulator lane.' in bundle.rendered
+        assert 'x" OrionResponse: "y' in bundle.rendered  # Juniper's paste, inside her half
+
+
+def test_untagged_rdf_chat_pair_is_unknown_not_orions():
+    """Orion r1 q3: rdf_chat lines carry no row metadata, so the reply is not given Orion's name."""
+    item = _item(0, 'ExactUserText: "hi" OrionResponse: "hello there"', source="rdf_chat", tags=["rdf", "chat", "chatturn"])
+    out, stamp = ba.apply_belief_bound([item], max_share=0.25, floor_chars=280)
+    assert 'Reply (author unknown, 2025-12-01): "hello there"' in out[0].snippet
+    assert stamp["orion_reply_chars"] == 0 and stamp["unknown_chars"] == len("hello there")
+
+
+def test_empty_row_is_counted_and_cut_never_leaves_a_bare_mark():
+    """Orion r1 q6."""
+    empty = _item(0, 'ExactUserText: "" OrionResponse: ""', tags=ca.author_tags(ca.USER) + ca.reply_author_tags({}))
+    out, stamp = ba.apply_belief_bound([empty], max_share=0.25, floor_chars=280)
+    assert out[0].snippet == "" and stamp["empty_chat_lines"] == 1
+    assert ba._never_bare("Okay. More words here.", " …", 5) == "Okay. …"
+    assert ba._never_bare("Okay.", "…", 5) == "Okay."
+    assert ba._never_bare("Okay. More.", "Okay. …", 5) == "Okay. …"
+
+
+def test_settings_wire_the_belief_bound(monkeypatch):
+    """Orion r1 q7: the switch lives in settings / .env (RECALL_BELIEF_*), like the continuity bound."""
+    import asyncio
+
+    from app import worker
+    from orion.core.contracts.recall import RecallQueryV1
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_pcr_purposeful_entity_injection import FRAGMENT, _patch_common
+
+    _patch_common(monkeypatch, "chat.belief.open_loop.v1")
+    monkeypatch.setattr(worker.settings, "RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED", False)
+    q = RecallQueryV1(fragment=FRAGMENT, profile="chat.belief.open_loop.v1", recall_phase="purposeful",
+                      retrieval_intent="open_loop", session_id="sess-pip")
+    bundle, decision = asyncio.run(worker.process_recall(q, corr_id="corr-belief-off", diagnostic=True))
+    stamp = decision.recall_debug["pcr"]["belief_authorship"]
+    assert stamp["bound_enabled"] is False
+    assert worker._belief_authorship_column(decision, lambda v: v) == stamp
 
 
 def test_bound_off_keeps_labels_and_says_so():

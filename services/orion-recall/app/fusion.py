@@ -938,11 +938,35 @@ def _window_with_labels(
     else:
         start = max(0, min(hit - max_words // 3, len(words) - max_words))
     if words[0] == "ExactUserText:":
-        return _window_pair(words, user_end, start, max_words, hit)
+        return _window_pair(words, user_end, start, max_words, hit)[:2]
     if hit is None:
         return _clamp_words(text, max_words), 0
     end = start + max_words
     return ("... " if start else "") + " ".join(words[start:end]) + (" ..." if end < len(words) else ""), 0
+
+
+def _window_with_boundary(
+    text: str, terms: Iterable[str], max_words: int, *, pair_user_chars: Optional[int] = None
+) -> Tuple[str, int, Optional[int]]:
+    """_window_with_labels plus the prompt/reply boundary in the returned text (chars of the
+    'ExactUserText: "..."' part; 0 when only the reply half was kept; None when not a pair).
+    The belief bound reads this boundary instead of searching for a label, so a prompt that
+    quotes 'OrionResponse:' cannot move the split (Orion r1 q5 on PR #4786)."""
+    words = (text or "").split()
+    if not words or words[0] != "ExactUserText:":
+        return (*_window_with_labels(text, terms, max_words, pair_user_chars=pair_user_chars), None)
+    if len(words) <= max_words:
+        return text, 0, pair_user_chars
+    lowered = [w.lower() for w in words]
+    wanted = [str(t).lower() for t in terms if str(t).strip()]
+    user_end = _pair_user_end(text, words, pair_user_chars)
+    hit = None
+    for lo, hi in ((0, user_end), (0, len(words))):
+        hit = next((i for i in range(lo, hi) if any(t in lowered[i] for t in wanted)), None)
+        if hit is not None:
+            break
+    start = 0 if hit is None else max(0, min(hit - max_words // 3, len(words) - max_words))
+    return _window_pair(words, user_end, start, max_words, hit)
 
 
 def _pair_user_end(text: str, words: List[str], pair_user_chars: Optional[int]) -> int:
@@ -965,14 +989,14 @@ def _pair_user_end(text: str, words: List[str], pair_user_chars: Optional[int]) 
 
 def _window_pair(
     words: List[str], user_end: int, start: int, max_words: int, hit: Optional[int] = None
-) -> Tuple[str, int]:
+) -> Tuple[str, int, int]:
     """A word window over an 'ExactUserText: "..." OrionResponse: "..."' row that keeps each half's
     label (issue #4743). The plain window dropped a label whenever the cut fell past it, so the
     belief digest showed Orion's old reply with no sign of who said it. Each kept half is
     re-labelled and re-quoted, with an ellipsis where it was cut; a re-attached label counts
     against max_words, so the window is never longer than before. The window shrinks from the
     end, or from the start when that would cut the matched word (`hit`). Returns (text, labels
-    re-attached)."""
+    re-attached, chars of the user part in text)."""
     n = len(words)
 
     def halves(lo: int, hi: int) -> Tuple[Tuple[int, int], Tuple[int, int]]:
@@ -1006,13 +1030,15 @@ def _window_pair(
 
     out = []
     reattached = 0
+    user_chars = 0
     if ue > us:
         out.append(part("ExactUserText:", us, ue, 1, user_end))
         reattached += 1 if lo > 0 else 0
+        user_chars = len(out[0])
     if re_ > rs:
         out.append(part("OrionResponse:", rs, re_, user_end + 1, n))
         reattached += 0 if lo <= user_end < hi else 1
-    return " ".join(out), reattached
+    return " ".join(out), reattached, user_chars
 
 
 def _window_injected(cand: Dict[str, Any], word_cap: int) -> Dict[str, Any]:
@@ -1020,13 +1046,23 @@ def _window_injected(cand: Dict[str, Any], word_cap: int) -> Dict[str, Any]:
     (_window_pair); the tag lets the belief stamp count those (issue #4743)."""
     raw = str(cand.get("text") or cand.get("snippet") or "")
     meta = cand.get("meta") or {}
-    text, reattached = _window_with_labels(
+    text, reattached, boundary = _window_with_boundary(
         raw, meta.get("entity_terms") or [], word_cap, pair_user_chars=meta.get("pair_user_chars")
     )
-    out = {**cand, "text": text}
+    out = {**cand, "text": text, "meta": {**meta, "pair_user_chars": boundary}}
     if reattached:
         out["tags"] = [*(cand.get("tags") or []), belief_authorship.LABEL_REATTACHED_TAG]
     return out
+
+
+def _tag_pair_boundary(cand: Dict[str, Any]) -> Dict[str, Any]:
+    """Carry meta.pair_user_chars into a tag: fusion keeps tags on the item, not meta, and the
+    belief bound needs the exact prompt/reply boundary of the item's text (Orion r1 q5)."""
+    n = (cand.get("meta") or {}).get("pair_user_chars")
+    if not isinstance(n, int) or str(cand.get("source") or "") not in belief_authorship.CHAT_SOURCES:
+        return cand
+    tags = [t for t in (cand.get("tags") or []) if not str(t).startswith(belief_authorship.PAIR_USER_CHARS_TAG)]
+    return {**cand, "tags": [*tags, f"{belief_authorship.PAIR_USER_CHARS_TAG}{n}"]}
 
 
 def _pcr_fuse_belief_with_entity_reserve(
@@ -1051,7 +1087,8 @@ def _pcr_fuse_belief_with_entity_reserve(
     # default render estimator counts words. Each is cut to a window around
     # the name it was injected for, before fusion sees it.
     word_cap = max(_BELIEF_ENTITY_MIN_WORDS, budget // (2 * max(1, min(reserved, len(injected)))))
-    injected = [_window_injected(c, word_cap) for c in injected]
+    injected = [_tag_pair_boundary(_window_injected(c, word_cap)) for c in injected]
+    rest = [_tag_pair_boundary(c) for c in rest]
     inj_profile = dict(narrowed)
     inj_profile["max_total_items"] = reserved
     inj_profile["max_per_source"] = reserved
@@ -1156,6 +1193,9 @@ def _stamp_rendered(stamp: Dict[str, Any] | None, items: List[MemoryItemV1], emi
     stamp["chat_lines_selected"] = sum(
         1 for it in items if str(it.source or "").strip().lower() in belief_authorship.CHAT_SOURCES
     )
+    # Selected chat lines that did not render: empty rows (empty_chat_lines) plus lines past the
+    # render budget or dropped by render's duplicate-reply check (Orion r1 q6).
+    stamp["chat_lines_not_rendered"] = stamp["chat_lines_selected"] - stamp["rendered_chat_lines"]
 
 
 def pcr_fuse_belief_candidates(
@@ -1192,6 +1232,7 @@ def pcr_fuse_belief_candidates(
             latency_ms=latency_ms,
             entity_boost_map=entity_boost_map,
         )
+    filtered = [_tag_pair_boundary(c) for c in filtered]
     filtered.sort(
         key=lambda item: (
             _belief_source_rank(str(item.get("source") or "")),

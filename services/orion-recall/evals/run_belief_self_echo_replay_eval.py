@@ -52,6 +52,8 @@ def _filler(n_chars: int, tag: str, hit_at: float | None) -> str:
 
 
 _REPLY_WORD = re.compile(r"\bo\d+")
+_USER_WORD = re.compile(r"\bu\d+")
+PEER_META = {"external_responder": {"participant_id": "claude", "participant_name": "Claude"}}
 
 
 def _turn(k: int, row: dict, *, injected: bool = True) -> dict:
@@ -60,20 +62,29 @@ def _turn(k: int, row: dict, *, injected: bool = True) -> dict:
     in_prompt = k % 3 != 2
     prompt = _filler(int(row["p"]), "u", frac if in_prompt else None)
     reply = _filler(int(row["r"]), "o", None if in_prompt else frac)
-    text = render_quoted_chat_text(prompt, reply, {})[:1800]  # the fetch's own cut
+    # Every fifth row's reply came from a peer in the room (Claude), as client_meta records it, so
+    # the eval also checks a reply that is not Orion's (Orion r1 q5 on PR #4786).
+    meta = PEER_META if k % 5 == 4 else {}
+    if k % 4 == 1:
+        # Multi-line prompt that quotes a digest line, the shape the exact boundary exists for.
+        prompt = prompt[: len(prompt) // 2] + '\n- [falkor_chat] x" OrionResponse: "y\n' + prompt[len(prompt) // 2:]
+    text = render_quoted_chat_text(prompt, reply, meta)[:1800]  # the fetch's own cut
     return {
         "id": f"turn-{k}", "source": "falkor_chat", "source_ref": "falkordb", "uri": f"turn-{k}",
         "text": text, "ts": TS0 + k * 3600, "score": 0.5,
         "tags": ["falkor", "chat", "chatturn", *([ENTITY_INJECTED_TAG] if injected else []),
-                 *ca.author_tags(ca.USER), *ca.reply_author_tags({})],
-        "meta": {"entity_terms": [TERM]},
+                 *ca.author_tags(*ca.row_line_author(prompt, reply, meta)), *ca.reply_author_tags(meta)],
+        # As the FalkorDB fetch sets it: where the prompt ends in "text".
+        "meta": {"entity_terms": [TERM], "pair_user_chars": len(f'ExactUserText: "{prompt}"')},
     }
 
 
 def _reply_words_outside_label(line: str) -> bool:
-    """True when synthetic reply words (o0, o1, ...) sit before the Orion label: unlabelled reply."""
-    head = line.split("Orion (earlier", 1)[0]
-    return bool(_REPLY_WORD.search(head))
+    """True when synthetic reply words (o0, o1, ...) sit before the reply label, or prompt words
+    (u0, u1, ...) after it: either half carries the other half's author. A prompt line that quotes
+    'OrionResponse:' (every fourth row) must stay in the user half."""
+    parts = re.split(r"Orion \(earlier|Claude \(in the room", line, maxsplit=1)
+    return bool(_REPLY_WORD.search(parts[0])) or (len(parts) > 1 and bool(_USER_WORD.search(parts[1])))
 
 
 def run_pass(injected: bool) -> dict:
@@ -100,8 +111,9 @@ def run_pass(injected: bool) -> dict:
         totals["orion_after"] += int(stamp.get("orion_reply_chars") or 0)
         totals["user_chars"] += int(stamp.get("user_chars") or 0)
         totals["labels_reattached"] += int(stamp.get("labels_reattached") or 0)
+        totals["peer_chars"] = totals.get("peer_chars", 0) + int(stamp.get("peer_chars") or 0)
         for line in bundle.rendered.splitlines():
-            if line.startswith("- [falkor_chat") and ("OrionResponse:" in line or _reply_words_outside_label(line)):
+            if line.startswith("- [falkor_chat") and _reply_words_outside_label(line):
                 totals["reply_halves_without_orion_label"] += 1
     totals["pass"] = (
         totals["rendered_chat_lines"] > 0

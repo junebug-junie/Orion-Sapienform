@@ -2897,6 +2897,10 @@ async def process_recall(
     elif settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         belief_budget = q.belief_digest_max_tokens or settings.RECALL_BELIEF_RENDER_BUDGET
         profile["render_budget_tokens"] = belief_budget
+        # Belief self-echo bound (issue #4743), wired from settings like the continuity bound.
+        profile["belief_self_echo_bound_enabled"] = settings.RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED
+        profile["belief_max_orion_share"] = settings.RECALL_BELIEF_MAX_ORION_SHARE
+        profile["belief_orion_floor_chars"] = settings.RECALL_BELIEF_ORION_FLOOR_CHARS
         # 2026-10-14 (corr 21c8a610): "Tell Pip and I a story..." got only
         # unrelated active_packet lines because this branch never ran the
         # entity injection the default branch below runs -- falkor_chat's

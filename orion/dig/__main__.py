@@ -1786,10 +1786,30 @@ def _rm_world(period_commit: str | None, period: tuple[date, date], body: _LiveB
         q = Path(p).resolve()
         return (home() / "dig").resolve() in q.parents and q.is_file()
 
+    rb_days: list[dict[str, date]] = []
+
+    def review_brief_day(ref: str) -> date | None:
+        """The Denver day a live review brief was written (code-review body-change Patch 3, rb: cites)."""
+        from orion.body_atlas.reminiscence import ReminiscenceError
+
+        if not rb_days:
+            try:
+                rows, _skipped = _review_rows(None)
+            except OSError as exc:
+                raise ReminiscenceError(f"review-briefs ledger: {exc}") from exc
+            days: dict[str, date] = {}
+            for r in rows:
+                try:
+                    days[r.brief_id] = _utc(r.written_at).astimezone(ZONE).date()
+                except ValueError:
+                    continue
+            rb_days.append(days)
+        return rb_days[0].get(ref)
+
     return World(period_commit=period_commit, period_end_utc=_end_of_day_utc(period[1]), path_then=path_then,
                  path_now=path_now, commit=commit, is_ancestor=is_ancestor, pr_merged_at=_pr_merged_at,
                  field_note_ids=field_note_ids, live_ids=body.ids, lived_day=_lived_day, dig_file=dig_file,
-                 period_start=period[0], period_end=period[1])
+                 period_start=period[0], period_end=period[1], review_brief_day=review_brief_day)
 
 
 def _rm_period(records, episode: date) -> tuple[tuple[date, date] | None, str]:

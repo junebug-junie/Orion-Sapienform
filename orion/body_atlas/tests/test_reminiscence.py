@@ -32,7 +32,8 @@ def world(**over) -> rm.World:
               pr_merged_at=lambda n: {5: "2025-06-28T10:00:00Z", 3000: "2026-11-01T10:00:00Z"}.get(n),
               field_note_ids=lambda: {"fn:3148:5cc1e8bef3"}, live_ids=lambda: {"part:orion-hub", "cap:s1"},
               lived_day=lambda k, i: LIVED.get((k, i)), dig_file=lambda p: p == "/h/dig/t/portrait-1.json",
-              period_start=WEEK1[0], period_end=WEEK1[1])
+              period_start=WEEK1[0], period_end=WEEK1[1],
+              review_brief_day=lambda r: {"rb:4781:1919c71bcf": date(2026, 10, 16)}.get(r))
     kw.update(over)
     return rm.World(**kw)
 
@@ -561,3 +562,48 @@ def test_a_two_part_organ_that_falls_apart_says_its_parts_are_single_not_gone():
     pair = next(g for g in d.organs_gone if g.organ.startswith("pair"))
     assert pair.related == [] and pair.gained == ["part:host:athena", "part:host:circe"]
     assert any("pair (organ:dddddddddd), its parts are now single parts" in ln for ln in rm.body_lines(d))
+
+
+# --- rb: cites (code-review body-change Patch 3, decisions 17/29/31) ---------------------------------
+
+RB = "rb:4781:1919c71bcf"
+
+
+def test_an_rb_ref_is_its_own_kind_and_keeps_its_hex_tail():
+    assert rm.ref_kind(RB) == "rb"
+    assert rm.clean_ref(RB + ".") == RB
+
+
+def test_a_live_review_brief_backs_a_now_sentence_and_is_stored_on_the_claim():
+    rec = write("where_i_am_now", f"[now {RB}] Before that change merged I said it was design only and ran nothing.")
+    assert rec.claims[0].refs == [RB]
+
+
+def test_an_unknown_review_brief_is_refused():
+    with pytest.raises(rm.ReminiscenceError, match="no such review brief"):
+        write("where_i_am_now", "[now rb:4781:0000000000] Before that change merged I said it was design only.")
+
+
+def test_an_rb_ref_cannot_back_code_then():
+    with pytest.raises(rm.ReminiscenceError, match="cannot back a \\[code_then\\]"):
+        write("what_it_was", f"[code_then {RB}] The code of that week held the change I reviewed before merge.")
+
+
+def test_an_rb_lived_record_must_be_inside_the_period_in_a_then_hop():
+    inside = (date(2026, 10, 12), date(2026, 10, 18))
+    rec = write("what_it_was_like", f"[lived_record {RB}] That week I reviewed a change to my body before it merged.",
+                period=inside)
+    assert rec.claims[0].refs == [RB]
+    with pytest.raises(rm.ReminiscenceError, match="outside this period"):
+        write("what_it_was_like", f"[lived_record {RB}] That week I reviewed a change to my body before it merged.",
+              period=WEEK57)
+
+
+def test_an_unreadable_review_brief_ledger_says_unread_never_no_such_brief():
+    def boom(_ref):
+        raise rm.ReminiscenceError("disk gone")
+
+    w = world(review_brief_day=boom)
+    with pytest.raises(rm.ReminiscenceError, match="review briefs UNREAD"):
+        write("where_i_am_now", f"[now {RB}] Before that change merged I said it was design only and ran nothing.",
+              w=w)

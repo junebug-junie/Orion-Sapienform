@@ -1564,9 +1564,9 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
 # --------------------------------------------------------------------------- code-review body-change briefs
 #
 # docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md section 3 (Patch 3, issue #4463).
-# The dig ledger (pr_review_briefs.jsonl) holds Orion's words; the SQL mirror body_change_review_event is the index
-# this reads. The read selects the checked impact field and the flags only, never the whole payload: words a
-# claim check refused are never an impact (orion/body_atlas/tests/test_review_briefs.py).
+# The dig ledger holds Orion's words; the SQL mirror body_change_review_event is the index this reads (this module
+# never opens the ledger). The read selects the checked impact field and the flags only, never the whole payload:
+# words a claim check refused are never an impact (the body atlas's review-brief tests guard that).
 
 BODY_CHANGE_REVIEW_IMPACT_CHARS = 120
 BODY_CHANGE_CODE_RECORD = "code record"

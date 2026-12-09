@@ -316,3 +316,28 @@ def test_belief_stamps_never_merge_across_profiles(monkeypatch):
     census = mod._belief_stamp_census(got, [{"c": "t1"}, {"c": "t2"}])
     assert census["belief_turns_multi_profile"] == 1 and census["belief_stamps_total"] == 3
     assert census["belief_stamps_in_workflow"] == 3 and census["belief_stamps_without_trace_row"] == 0
+
+
+
+def test_two_profile_turn_is_named_in_the_notes_not_silently_dropped(monkeypatch):
+    import contextlib
+    import io
+    import json
+    import sys
+
+    mod = _measure()
+    stamps = {"t1#chat.belief.open_loop.v1": {"bound_fired": True}, "t1#chat.belief.other.v1": {"bound_fired": False}}
+    traces = [{"c": "t1", "t": "2026-12-09T01:00:00", "cd": "", "bd": "", "stamp": None}]
+    monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-09T00:00", "--json"])
+    monkeypatch.setattr(mod, "_q", lambda sql: traces if "harness_turn_trace" in sql else [])
+    monkeypatch.setattr(mod, "_belief_stamps", lambda *a: stamps)
+    monkeypatch.setattr(mod, "_corr_ids_with_trace", lambda ids: set())
+    monkeypatch.setattr(mod, "_governor_warning_lines", lambda *a: {k: 0 for k in mod.GOVERNOR_WARNINGS})
+    monkeypatch.setattr(mod, "_governor_started_at", lambda *a: None)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        mod.main()
+    s = json.loads(buf.getvalue())["summary"]
+    assert s["belief_turns_multi_profile_excluded_from_per_turn"] == 1
+    assert s["belief_stamped_turns"] == 0 and s["belief_stamps_total"] == 2
+    assert any("two belief profiles" in n for n in s["acceptance"]["notes"])

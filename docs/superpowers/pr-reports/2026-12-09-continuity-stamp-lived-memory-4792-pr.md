@@ -156,6 +156,16 @@ Not run: no Docker build from this worktree. Recall code only; no dependency, co
 
 Second code review (on the round-1 commit) found: the governor-agreement counters missed `not_measured` turns (fixed: stamped turns carry the governor flag); the "[Recent thread" check matched anywhere in the digest (fixed: start of digest only, test with a lived line quoting it); the no-stamp alarm ignored `not_measured` (fixed); the unknown-path fields were not merged or reported (fixed).
 
+## Orion review round 2 (fixed)
+
+- q1, share cap not binding: the measure script prints `share_cap_continuity` / `share_cap_belief` (stamps over max_share, which term decided, continuity threads with user_chars 0; thread stamps only) and a "share cap not binding" note beside the verdict, not a fail. Live since 2026-12-08 22:01Z: continuity 17 of 86 over max_share, floor decided 82, share 0, openings 4, 57 threads with user_chars 0; belief 26 of 34 over, floor 34 of 34. Defaults unchanged. Design question filed: issue #4856 (needs Juniper).
+- q2: the stamp carries `lived_chars` (lived line chars, no author class); the README says the author audit covers chat lines only. Follow-up for author classes on lived lines: issue #4857.
+- q3: recall's continuity phase is the only producer of the capsule `continuity_digest` (cortex-exec `pcr_chat_memory.py:88` copies it into ctx; `chat_stance.py` passes it through). `RECALL_BROWSE_SHORTCUT_ENABLED` is false live (container env) and defaults false; it can be switched on, so the browse branch in the continuity phase now stamps `not_measured`.
+- q4: README says `not_measured` is a guard that does not fire live today, so 0 proves nothing. The label check runs both ways (`stamped_turns_lived_label_disagree`).
+- q5: belief stamps merge per corr_id and profile (one allowance per turn and profile); a two-profile turn is reported per profile and named in the notes.
+
+Third code review (on the round-2 commit) found: empty-block stamps counted as threads with user_chars 0, and no-thread stamps inflating the floor count (fixed: thread stamps only); two-profile turns dropped from per-turn belief counts without a sign (fixed: `belief_turns_multi_profile_excluded_from_per_turn` and a note); `belief_stamps_other_workflow` counted turns not keys (fixed); `lived_chars` sliced the combined text (fixed: summed from the lived lines in `_add_lived_memories`).
+
 ## Restart required
 
 Deploy waits on Juniper's merge. After merge, from the clean primary main checkout:
@@ -170,8 +180,9 @@ The harness-governor rebuild is needed for the `not_measured` warning (`bus_list
 ## Risks / concerns
 
 - Severity: low. Concern: every continuity reply now carries a stamp, so readers that took "a stamp exists" as "a chat thread existed" would misread. Mitigation: the review checked cortex-exec, the governor and recall's own readers; none do. `block_holds` says what the block held.
+- Severity: medium. Concern: the share cap rarely binds (the 280-char floor decides). Mitigation: printed as a note; design decision in issue #4856.
 - Severity: low. Concern: one extra render and measure per belief recall for `orion_chars_rendered_if_bound_off`. Mitigation: small in-memory lists; no I/O.
-- Issues opened: none. Issues closed: issue #4792 (on merge). Issues referenced: issue #4805 (text corrected in round 3), issue #4806, issue #3569.
+- Issues opened: issue #4856 (floor makes the cap inert, needs Juniper), issue #4857 (author classes for lived lines). Issues closed: issue #4792 (on merge). Issues referenced: issue #4805 (text corrected in round 3), issue #4806, issue #3569.
 - Severity: low. Concern: the belief floor (280 chars) decides every fired cap today, so Orion's share sits near 0.47, not 0.25. This is the floor working as designed on short digests (see the round-3 section). The default is unchanged.
 
 ## PR link

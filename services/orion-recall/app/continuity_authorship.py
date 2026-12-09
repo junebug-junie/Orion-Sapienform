@@ -356,11 +356,6 @@ HOLDS_OTHER_LINES = "other_lines"
 HOLDS_NOT_MEASURED = "not_measured"
 
 
-def lived_block_chars(lived_text: str) -> int:
-    """Chars of the lived-memory lines (header left out) in the block recall returned."""
-    return sum(len(line) for line in str(lived_text or "").splitlines() if line.startswith("- "))
-
-
 def stamp_block_holds(
     stamp: Dict[str, Any], *, lived_rendered: bool, lived_lines: int, not_measured: bool = False,
     lived_chars: int = 0,
@@ -378,7 +373,7 @@ def stamp_block_holds(
     trim the lived block after it renders it). A cut made later by cortex-exec or the harness is
     not counted here.
 
-    lived_chars: chars of those lived lines, with no author class (Orion r2 q2 on PR #4810). Most
+    lived_chars: chars of those lived lines (each incl. its "(kind · id · date)" prefix), with no author class (Orion r2 q2 on PR #4810). Most
     lived lines are Orion's own remembered prose, some are about Juniper; no rule tells them apart
     yet, so they are counted apart from every chat author field and no cap reads them."""
     holds: List[str] = []

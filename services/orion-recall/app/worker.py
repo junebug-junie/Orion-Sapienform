@@ -50,7 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
-    from .continuity_authorship import author_tags, lived_block_chars, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds
+    from .continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -84,7 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
-        from app.continuity_authorship import author_tags, lived_block_chars, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds  # type: ignore
+        from app.continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -131,7 +131,7 @@ def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
 
 
 def _stamp_continuity_block(
-    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = ""
+    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = "", lived_chars: int = 0
 ) -> Dict[str, Any] | None:
     """Make sure the continuity render carries the continuity_authorship stamp and name what the
     block holds (issue #4792). Fusion's bound stamps the chat thread; with no chat line selected
@@ -151,10 +151,8 @@ def _stamp_continuity_block(
             floor_chars=settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS,
             bound_enabled=settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED,
         )
-    rendered = str(getattr(bundle, "rendered", "") or "")
-    lived_text = rendered[len(thread_text or ""):] if lived_rendered and rendered.startswith(thread_text or "") else ""
     stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines, not_measured=not_measured,
-                      lived_chars=lived_block_chars(lived_text))
+                      lived_chars=lived_chars)
     diag["continuity_authorship"] = stamp
     stats.diagnostic = diag
     return stamp
@@ -258,6 +256,9 @@ async def _add_lived_memories(
     debug = dict(lived.debug)
     if outer:
         debug["outer"] = outer  # the full recall failed; what follows is its fallback
+    # Chars of the lived lines recall put in the block (each line incl. its "(kind · id · date)"
+    # prefix; counts only, never text). The continuity stamp's lived_chars (issue #4792).
+    debug["line_chars"] = sum(len(str(line)) for line in (lived.lines or []))
     debug["injected"] = [
         {"id": c.rec.doc_id, "fit": round(c.fit, 4), "score": round(c.score, 4), "link": c.link}
         for c in lived.chosen
@@ -2948,6 +2949,7 @@ async def process_recall(
             lived_rendered=(bundle.rendered or "") != rendered_before_lived,
             lived_lines=lived_count,
             thread_text=rendered_before_lived,
+            lived_chars=int(lived_debug.get("line_chars") or 0) if lived_task is not None else 0,
         )
     elif settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         belief_budget = q.belief_digest_max_tokens or settings.RECALL_BELIEF_RENDER_BUDGET

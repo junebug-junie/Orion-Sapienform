@@ -80,6 +80,10 @@ def test_chat_thread_plus_lived_memories_names_both(monkeypatch):
     stamp = _executor_read(reply.payload)
     assert stamp["block_holds"] == [ca.HOLDS_CHAT_THREAD, ca.HOLDS_LIVED_MEMORIES]
     assert stamp["rendered_lines"] >= 1 and stamp["user_chars"] > 0
+    # lived_chars covers the lived lines only, never the thread before them.
+    rendered = reply.payload["bundle"]["rendered"]
+    lived_part = rendered[rendered.index("[Lived memories"):]
+    assert stamp["lived_chars"] == sum(len(ln) for ln in lived_part.splitlines() if ln.startswith("- ")) > 0
 
 
 def test_empty_render_is_stamped_with_an_empty_block(monkeypatch):
@@ -293,12 +297,13 @@ def test_browse_shortcut_in_the_continuity_phase_is_stamped_not_measured(monkeyp
                                 tags=[])]
 
     monkeypatch.setattr(worker, "fetch_recent_fragments", _recent)
-    env = _request(worker, diagnostic=False)
-    env.payload["fragment"] = "show recent memories"
-    reply = asyncio.run(worker.handle_recall(env, bus=_Bus()))
-    stamp = _executor_read(reply.payload)
-    assert "a memory from earlier today" in reply.payload["bundle"]["rendered"]
-    assert stamp["block_holds"] == [ca.HOLDS_NOT_MEASURED]
+    for diagnostic in (False, True):
+        env = _request(worker, diagnostic=diagnostic)
+        env.payload["fragment"] = "show recent memories"
+        reply = asyncio.run(worker.handle_recall(env, bus=_Bus()))
+        stamp = _executor_read(reply.payload)
+        assert "a memory from earlier today" in reply.payload["bundle"]["rendered"]
+        assert stamp["block_holds"] == [ca.HOLDS_NOT_MEASURED]
 
 
 def test_lived_digest_whose_stamp_claims_a_thread_fails(monkeypatch):
@@ -323,6 +328,10 @@ def test_share_cap_not_binding_is_a_note_not_a_failure(monkeypatch):
     acc = _main_with(monkeypatch, mod, [
         {"c": "a", "t": "2026-12-09T01:00:00", "cd": "[Recent thread]\n- x", "stamp": floor_decided},
         {"c": "b", "t": "2026-12-09T01:01:00", "cd": "[Recent thread]\n- y", "stamp": over},
+        # No-thread stamps read allowance_from "floor" by arithmetic: never counted here.
+        {"c": "c", "t": "2026-12-09T01:02:00", "cd": "", "stamp": {**EMPTY_STAMP, "allowance_from": "floor"}},
+        {"c": "d", "t": "2026-12-09T01:03:00", "cd": "[Lived memories]\n- z",
+         "stamp": {**LIVED_STAMP, "allowance_from": "floor"}},
     ], full=True)
     assert acc["verdict"] == "pass"
     assert acc["notes"] == ["share cap not binding (continuity): 1 of 2 stamps over max_share; allowance decided "

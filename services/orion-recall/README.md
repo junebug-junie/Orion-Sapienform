@@ -1294,19 +1294,18 @@ also fails a stamped turn whose digest shows "[Recent thread" while `block_holds
 `chat_thread` (`stamped_turns_text_label_disagree`), and the other way: a digest that opens "[Lived memories" while
 `block_holds` claims `chat_thread` (`stamped_turns_lived_label_disagree`).
 
-`lived_chars` counts the chars of the lived lines, with no author class. **The author audit
+`lived_chars` counts the chars of the lived lines recall returned (each line with its `(kind · id · date)` prefix), with no author class. **The author audit
 covers chat lines only.** Lived lines are mostly Orion's own remembered prose and some are about
-Juniper; no rule tells them apart yet, so no author field and no cap reads them (follow-up
-issue). Recall's continuity phase is the only producer of the capsule's `continuity_digest`
+Juniper; no rule tells them apart yet, so no author field and no cap reads them (issue #4857). Recall's continuity phase is the only producer of the capsule's `continuity_digest`
 (cortex-exec `pcr_chat_memory.py` copies it into ctx; nothing else writes it).
 
 **Share cap not binding.** The allowance is the largest of the share term, the floor (280 chars)
 and the sum of opening sentences. With few or no Juniper words the floor decides, so a stamp can
 sit well above `max_share` and still be within its allowance. The measure script prints
 `share_cap_continuity` / `share_cap_belief` (stamps over `max_share`, which term decided, and
-continuity threads with `user_chars` 0) and a `share cap not binding` line in
+continuity threads with `user_chars` 0; thread stamps only, since a no-thread stamp reads `floor` by arithmetic) and a `share cap not binding` line in
 `acceptance.notes`: a note, not a failure, because the floor is working as designed. Whether the
-floor should scale with the digest is a design question for Juniper (issue filed with the live numbers). `recall_debug.selected_ids_source` reads `fusion_empty`
+floor should scale with the digest is a design question for Juniper (issue #4856). `recall_debug.selected_ids_source` reads `fusion_empty`
 on a no-thread turn (fusion picked no chat line; selected_ids are the lived ids). The measure script splits `stamped_turns` into
 `stamped_turns_chat_thread`, `stamped_turns_lived_only` and `stamped_turns_empty_block`; use
 `--workflow '%'` to read consult and round-up turns with chat.

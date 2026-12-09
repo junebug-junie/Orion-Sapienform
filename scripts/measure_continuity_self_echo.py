@@ -314,7 +314,7 @@ def _belief_stamp_census(belief_stamps: dict[str, dict] | None, traces: list[dic
         "belief_stamps_in_workflow": sum(1 for k in keys if _stamp_corr(k) in in_workflow),
         # Turns that ran more than one belief profile: one stamp per profile, never merged.
         "belief_turns_multi_profile": len({_stamp_corr(k) for k in keys if PROFILE_SEP in k}),
-        "belief_stamps_other_workflow": len(traced),
+        "belief_stamps_other_workflow": sum(1 for k in keys if _stamp_corr(k) in traced),
         "belief_stamps_without_trace_row": len(gaps),
         "belief_stamps_rendered_no_chat_line": sum(1 for s in stamps if not s.get("rendered_chat_lines")),
         "belief_orion_share": _dist([s.get("orion_share") for s in stamps]),
@@ -803,10 +803,12 @@ def main() -> int:
     # term, the floor and the openings, so a thread with few or no Juniper words is decided by the
     # floor and can sit far above max_share. That is the design today (issue for the floor rule),
     # so it is a note beside the verdict, not a failure.
-    cont_cap = _share_cap(stamped)
-    cont_cap["threads_user_chars_zero"] = sum(
-        1 for p in stamped if "chat_thread" in (p.get("block_holds") or ["chat_thread"]) and not p.get("user_chars")
-    )
+    # Thread stamps only: a no-thread stamp (lived-only, empty, not_measured) reads allowance_from
+    # "floor" by arithmetic and would inflate the floor count. Old stamps (no block_holds) came only
+    # with a thread.
+    thread_stamps = [p for p in stamped if "block_holds" not in p or "chat_thread" in (p["block_holds"] or [])]
+    cont_cap = _share_cap(thread_stamps)
+    cont_cap["threads_user_chars_zero"] = sum(1 for p in thread_stamps if not p.get("user_chars"))
     belief_cap = _share_cap(list((belief_stamps or {}).values()))
     summary["share_cap_continuity"] = cont_cap
     summary["share_cap_belief"] = belief_cap
@@ -819,6 +821,11 @@ def main() -> int:
                 f"openings {cap['decided_by']['openings']}"
                 + (f"; {cap['threads_user_chars_zero']} threads with user_chars 0" if lane == "continuity" else "")
             )
+    multi = sum(1 for p in per_turn if p.get("belief_stamps_by_profile"))
+    summary["belief_turns_multi_profile_excluded_from_per_turn"] = multi
+    if multi:
+        notes.append(f"{multi} turns ran two belief profiles: counted per profile in belief_stamps_total, "
+                     "left out of the per-turn belief counts (belief_stamped_turns and the rest)")
     summary["acceptance"]["notes"] = notes
     if summary["acceptance"]["verdict"] == "nothing_to_judge":
         print("NOTE: no turn had a continuity block in this window: nothing to judge (not a pass, not a failure)",

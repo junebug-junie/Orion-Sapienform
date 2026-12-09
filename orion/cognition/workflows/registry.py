@@ -177,7 +177,7 @@ _WORKFLOWS: tuple[WorkflowDefinition, ...] = (
         workflow_id="pr_review_claim",
         display_name="PR Review Claim",
         description=(
-            "Asks Hub to claim a PR session thread and prioritize Orion's code review for that pull request."
+            "Asks Hub to start Orion's code review of that pull request now: its round-up, with no queue wait."
         ),
         aliases=[
             "review this pr",
@@ -191,7 +191,7 @@ _WORKFLOWS: tuple[WorkflowDefinition, ...] = (
         execution_mode="sync",
         may_call_actions=False,
         persistence_policy=(
-            "Writes nothing itself. Hub's session round-up loop owns thread claim and review scheduling."
+            "Writes nothing itself. Hub's session round-up loop stores the ask and starts the review."
         ),
         result_surface="Return whether the PR review claim request was published.",
         steps=[

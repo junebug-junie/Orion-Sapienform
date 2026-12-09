@@ -43,7 +43,7 @@ One failure path closed: a waiting non-promise can no longer close Orion's live 
 Forward simulation of live Prime state (read-only Redis `orion:prime:state` and `orion:prime:turns`, 2026-12-09 18:49Z, 24 h, the hand-back's loop guard applied, no new events or renewals modeled):
 
 - As live today: main and branch give the same result. The waiting list holds only promises, so the contest change has nothing to act on. The project `3f0f7a59a32ff0cf` fades at +14 h on both.
-- With one letter thread injected at +11 h (the 08:15Z shape): on main the letter thread displaces the project at +11 h, then curiosity promise `18909d7a38c8f907` displaces the letter thread at +12 h, the same chain seen live this morning. On the branch the project keeps its slot until it fades at +14 h, the letter thread waits, and Orion gets the line "my project kept its slot against a waiting concern (3f0f7a59a32ff0cf, ...): 4ca6...would have taken it (quiet 21.6 h, past half its life (12.0 h); both unscored, newer evidence) ...".
+- With one letter thread injected at +11 h (the 08:15Z shape): on main the letter thread displaces the project at +11 h, then curiosity promise `18909d7a38c8f907` displaces the letter thread at +12 h, the same chain seen live this morning. On the branch the project keeps its slot until it fades at +14 h, the letter thread waits, and Orion gets the line "my project kept its slot against a waiting concern (3f0f7a59a32ff0cf, ...): letterthread0001 would have taken it (quiet 21.6 h, past half its life (12.0 h); both unscored, newer evidence) ...".
 
 ## Current architecture
 

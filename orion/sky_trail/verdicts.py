@@ -43,6 +43,9 @@ VERDICT_NORMAL = frozenset({
     # outcome of wanting, not breakage. "failed" is neutral only while the row says its discount is in shadow; see
     # VERDICT_SEVERITY_WHEN_LIVE.
     "completed", "failed", "void",
+    # replica_thought (issue #4257): the curiosity replica's answer to Prime. Supporting, challenging and refusing are
+    # all its normal work, not breakage.
+    "support", "challenge", "refuse",
 })
 # Verdicts whose colour depends on the row (Orion r4 on #4106): a goal_episode "failed" is amber once the payload says
 # discount_shadow is False (the failure is cutting attention), and neutral while it is in shadow or unrecorded.

@@ -14,7 +14,7 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
    "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
-4. Every relation the two 2026-12-02 grant files name is readable (forward).
+4. Every relation the GRANT_FILES name is readable (forward): the two 2026-12-02 files and the 2026-12-09 graph tables.
 5. Every relation orion_readonly can read is named by some grant (reverse, #4280): a grant nobody wrote down is
    residue, and the next re-create of that table silently cuts Orion off.
 
@@ -34,8 +34,11 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
+# The 2026-12-09 graph-table grant is checked forward too (Orion's review of PR #4859, round 2): a later revoke or a
+# table re-create that takes those three tables back fails this gate instead of moving in silence.
 GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql",
-               ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql")
+               ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql",
+               ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql")
 APPLY = " ; ".join(f"docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
                    f"< {p.relative_to(ROOT)}" for p in GRANT_FILES)
 PSQL = ["docker", "exec", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]

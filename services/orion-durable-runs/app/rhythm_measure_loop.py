@@ -69,7 +69,7 @@ from typing import Any, Mapping
 import yaml
 from psycopg.errors import QueryCanceled, UndefinedTable
 
-from orion.rhythm.bands import BAND_MAX_SEC, BAND_MIN_SEC
+from orion.rhythm.bands import BAND_MAX_SEC, BAND_MIN_SEC, SOURCE_MISMATCH_FACTOR, band_verdict
 from orion.rhythm.measure import (
     DENVER,
     PHASE_CARRY_MAX_DAYS,
@@ -87,7 +87,6 @@ WINDOW_DAYS = 14
 MEASURE_INTERVAL_SEC = 86400.0
 LOAD_WAIT_SEC = 600
 # A median more than ten times the configured poll is not this loop's ticks.
-SOURCE_MISMATCH_FACTOR = 10
 AGENT_CARD_ROLES = ("agent", "agent-gpu2")
 # Per checkout, not for the whole pass. Reset before the connection returns
 # to the checkpointer pool. One cancelled scan cannot burn the clocks after it.
@@ -523,12 +522,11 @@ def _band_alarm(entry: ClockEntry, measure: RhythmClockMeasureV1) -> str | None:
     the rows are not this loop's ticks. That log replaces the band alarm.
     Returns ``band_alarm`` or ``source_mismatch`` when it logs, else None.
     """
-    if entry.configured_sec is None:
-        return None
-    if measure.burst or measure.median_tick_gap_sec is None:
+    verdict = band_verdict(entry.band, entry.configured_sec, measure.median_tick_gap_sec, bool(measure.burst))
+    if verdict is None:
         return None
     gap = measure.median_tick_gap_sec
-    if gap > SOURCE_MISMATCH_FACTOR * entry.configured_sec:
+    if verdict == "source_mismatch":
         logger.warning(
             "rhythm_source_mismatch clock_id=%s band=%s median_tick_gap_sec=%s configured_sec=%s",
             entry.id,
@@ -539,8 +537,6 @@ def _band_alarm(entry: ClockEntry, measure: RhythmClockMeasureV1) -> str | None:
         return "source_mismatch"
     floor = BAND_MIN_SEC.get(entry.band)
     ceiling = BAND_MAX_SEC.get(entry.band)
-    if floor is None or ceiling is None or floor <= gap <= ceiling:
-        return None
     logger.warning(
         "rhythm_band_alarm clock_id=%s band=%s median_tick_gap_sec=%s band_min_sec=%s band_max_sec=%s",
         entry.id,

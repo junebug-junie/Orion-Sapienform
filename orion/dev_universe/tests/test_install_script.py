@@ -59,22 +59,28 @@ def test_check_passes_when_health_answers(tmp_path):
             pass
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    repo = tmp_path / "repo"  # a main checkout whose HEAD the running build must match
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(git[:3] + ["init", "-q"], check=True)
+    subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    head = subprocess.run(git[:3] + ["rev-parse", "--short=10", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
     try:
         url = f"http://127.0.0.1:{srv.server_address[1]}"
-        p = _run_check(tmp_path, url + "/")  # answering, but the flagger has not finished a pass
+        commit[0] = head
+        (tmp_path / "one").mkdir()
+        p = _run_check(tmp_path / "one", url + "/", repo)  # answering, but the flagger has not finished a pass
         assert p.returncode == 1 and "has not finished its first pass" in p.stdout, p.stdout + p.stderr
         ticks[0] = 1
         (tmp_path / "two").mkdir()
-        p = _run_check(tmp_path / "two", url + "/")
+        p = _run_check(tmp_path / "two", url + "/", repo)
         assert p.returncode == 0, p.stdout + p.stderr
         assert f"control plane {url}/health: ok" in p.stdout
-        repo = tmp_path / "repo"  # a main checkout whose HEAD the running build must match
-        repo.mkdir()
-        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run(git[:3] + ["init", "-q"], check=True)
-        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
-        head = subprocess.run(git[:3] + ["rev-parse", "--short=10", "HEAD"], capture_output=True, text=True,
-                              check=True).stdout.strip()
+        (tmp_path / "nohead").mkdir()  # no readable main HEAD: unproven, never "ok"
+        p = _run_check(tmp_path / "nohead", url + "/")
+        assert p.returncode == 1 and "cannot read the main checkout's HEAD" in p.stdout, p.stdout
+        commit[0] = "abcdef1234"
         (tmp_path / "three").mkdir()
         p = _run_check(tmp_path / "three", url + "/", repo)
         assert p.returncode == 1 and f"stale: it runs commit abcdef1234, main is at {head}" in p.stdout

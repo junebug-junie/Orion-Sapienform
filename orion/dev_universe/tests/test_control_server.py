@@ -126,7 +126,8 @@ TOKEN = "t" * 40
 
 
 REAL_CAN_BIND = {"test_can_bind_reads_the_checkouts_own_poke_hook",
-                 "test_a_handoff_into_a_checkout_that_cannot_bind_is_refused"}
+                 "test_a_handoff_into_a_checkout_that_cannot_bind_is_refused",
+                 "test_a_folder_that_cannot_bind_is_refused_before_the_live_successor_check"}
 
 
 @pytest.fixture(autouse=True)
@@ -1197,6 +1198,28 @@ def test_a_handoff_into_a_checkout_that_cannot_bind_is_refused(tmp_path):
     d = S.flags_mod.digest(since=0, cursor=1, new_events=refused, tangents={}, sessions=[])
     assert d["handoffs_refused"][0]["from_session"] == A
     assert "handoff refused: " + A in S.flags_mod.render_digest(d)
+    # A session that retries every turn makes one digest line with a count, not one line per retry.
+    d = S.flags_mod.digest(since=0, cursor=3, new_events=refused * 3, tangents={}, sessions=[])
+    assert len(d["handoffs_refused"]) == 1 and d["handoffs_refused"][0]["count"] == 3
+    assert "handoff refused x3: " + A in S.flags_mod.render_digest(d)
+
+
+def test_a_folder_that_cannot_bind_is_refused_before_the_live_successor_check(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    real = S.can_bind
+    S.can_bind = lambda folder: True
+    try:
+        control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                               command_id="cmd-ord-00001")
+    finally:
+        S.can_bind = real  # the real predicate: these tmp folders have no binding hook
+    try:
+        control.submit_handoff(str(_page(tmp_path, "- new: y", num=2)), actor=f"session:{A}", cls="coordinate",
+                               command_id="cmd-ord-00002")
+        raise AssertionError("accepted")
+    except S.Refused as exc:  # a live successor exists too, but the cause to fix first is the old branch
+        assert exc.status == 409 and "merge main" in exc.reason and "capture-pane" not in exc.reason
 
 
 def test_one_live_successor_per_session_and_the_nudge_stops(tmp_path):
@@ -1212,6 +1235,7 @@ def test_one_live_successor_per_session_and_the_nudge_stops(tmp_path):
     except S.Refused as exc:
         assert exc.status == 409 and got["tmux"] in exc.reason
         assert f"tmux -L {got['tmux']} kill-server" in exc.reason  # how to clear a wedged successor
+        assert f"tmux -L {got['tmux']} capture-pane -p -t {got['tmux']}" in exc.reason  # check before killing
     assert [e["kind"] for e in EventLog(tmp_path).all()].count("handoff_refused") == 1
     fakes.tmux.discard(got["tmux"])  # the first successor ended: a new handoff is allowed
     assert control.submit_handoff(str(second), actor=f"session:{A}", cls="coordinate",

@@ -50,11 +50,13 @@ try:
         else:
             body = json.loads(r.read() or b"{}")
             want = sys.argv[2] if len(sys.argv) > 2 else ""
-            if int(body.get("flag_ticks") or 0) < 1:
+            if not want:
+                print("cannot read the main checkout's HEAD, so the running build is unproven")
+            elif int(body.get("flag_ticks") or 0) < 1:
                 print("answering, but the flagger has not finished its first pass")
             elif not body.get("commit"):
                 print("stale: it does not report its commit (started before PR #4896, or git failed); rerun install.sh")
-            elif want and body["commit"] != want:
+            elif body["commit"] != want:
                 print(f"stale: it runs commit {body['commit']}, main is at {want}; rerun install.sh")
             else:
                 print("ok")

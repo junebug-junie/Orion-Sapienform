@@ -51,6 +51,7 @@ This is commit 2e0f325fad, which landed on the PR #4807 branch after it merged. 
 - Orion round 2: `can_bind` ignored user and local settings scope. Fix: it also reads `.claude/settings.local.json` and `~/.claude/settings.json`. On athena neither registers the hook today (checked). Evidence: the can_bind test.
 - Orion round 2: `/health.commit` had no reader. Fix: `install.sh --check` reports "stale" when the running commit differs from main or is missing. Evidence: `test_check_passes_when_health_answers`. The health test now pins the start-time value.
 - Orion round 2: a stuck successor blocks every later handoff with no stop path. Fix here: the 409 names the exact `tmux -L <name> kill-server` command. A stop verb and map view are issue #4923.
+- Orion round 3: an unreadable main HEAD let `--check` print "ok". Fix: it is now its own failure line and exit 1. Repeated refusals now collapse to one digest line with a count. The refusal says how to check stuck-vs-working (`capture-pane`) before the kill command. A new test checks that the bind refusal comes before the live-successor refusal.
 - Not fixed here: services are not restarted after a merge (issue #4915); the map does not show refusals (issue #4923).
 
 Fixes #4880

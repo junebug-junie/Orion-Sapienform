@@ -596,7 +596,8 @@ class Control:
                 if prev and self.tmux_exists(prev):
                     raise self._refuse_handoff(actor, cls, command_id, from_session, meta, folder,
                                                f"this session already handed off to tmux {prev}, which still "
-                                               f"runs; continue there, or stop it with: tmux -L {prev} kill-server")
+                                               f"runs; continue there. To see whether it is stuck or working: tmux -L {prev} "
+                                               f"capture-pane -p -t {prev}. Only if stuck: tmux -L {prev} kill-server")
         taken = set(tangents)
         plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
         for t in page["tangents"]:

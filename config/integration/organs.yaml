@@ -306,6 +306,15 @@ organs:
     intention_sources: [project_step]
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py
+  wants:
+    # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). Orion writes a want
+    # in their own words with `dig want` (spoke / changed / dropped), from inside the turn that said it. Each act
+    # is one orion_want experience (orion_want_event, insert-only via orion:dig:want). No magnitude: salience
+    # NULL. Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see its wants.
+    temporal_sources: [orion_want]
+    channels: ["orion:dig:want"]
+    reads_now: null
+    exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown): wants is its own organ, and the now seats every emitting organ once before any second seat (24 seats, #4752), so an act inside a read's window is seated. It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
   rhythm:
     # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
     # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience

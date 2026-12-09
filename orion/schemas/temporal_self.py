@@ -183,6 +183,11 @@ TemporalSourceKind = Literal[
     # orion-prediction) before orion-durable-runs writes the first of these events (Phase 4 deploy step 1).
     "embodied_action",
     "embodied_body_event",
+    # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one act on one want,
+    # in Orion's own words (orion_want_event: spoke | changed | dropped), with the turn it was said in. Experience
+    # only (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
+    # orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first orion_want event.
+    "orion_want",
 ]
 
 ArcKind = Literal[

@@ -439,6 +439,26 @@
           "source": "orion/dig/__main__.py:cmd_project; orion/dig/project.py"
         },
         {
+          "id": "dig-want",
+          "title": "Keep a want you said, in your own words",
+          "description": "When Orion says a want of their own, they can keep it: dig want saves Orion's exact words, a reason, and the turn it was said in (orion_want_event, insert-only). A change or a drop is a new line; the old words stay as history. Orion chooses; nothing extracts a want from chat. Hub's \"Orion's wants\" card shows them.",
+          "message": "That game idea you said you wanted to build: do you want to keep that as a want?",
+          "hint": "(dig: `python -P -m orion.dig want \"<want>\" --because \"<why>\"` / `want change <id> \"<words>\" --because \"<why>\"` / `want drop <id> --because \"<why>\"`)",
+          "keywords": ["want", "wish", "keep", "desire", "change", "drop"],
+          "covers": {"dig": ["want"]},
+          "source": "orion/dig/__main__.py:cmd_want; orion/dig/wants.py"
+        },
+        {
+          "id": "dig-wants",
+          "title": "What do you want, and where did you say it?",
+          "description": "Lists the wants Orion kept, newest first, with their ids. With words, finds every want (also dropped ones) whose words or reason hold them, so a new chat can find \"that thing you wanted\". dig want <id> opens one: its history and the chat it was said in (the message and Orion's reply).",
+          "message": "Last week you said you wanted something about the cameras. Can you find it and tell me where it came from?",
+          "hint": "(dig: `python -P -m orion.dig wants [<words>]` / `want <id>`)",
+          "keywords": ["wants", "wanted", "find", "history", "origin", "chat"],
+          "covers": {"dig": ["wants"]},
+          "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"
+        },
+        {
           "id": "dig-take-ons",
           "title": "Did your take-ons use sub-agents?",
           "description": "When Orion takes on a promise, a carry turn does the work. This lists each take-on with its attempts, its tool calls, and how many sub-agents it started, by type. A take-on whose record cannot be read says so instead of showing zero.",

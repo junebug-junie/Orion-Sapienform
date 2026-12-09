@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS grammar_acts (
   outcome_note text,
   surprise_nats double precision,
   surprise_kind text,
+  test_before text,
   closed_at timestamp with time zone,
   created_at timestamp with time zone,
   updated_at timestamp with time zone

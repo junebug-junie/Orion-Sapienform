@@ -430,7 +430,9 @@ WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer') AND opened_at >
   AND closed_at >= %(lo)s::timestamptz + interval '2 days' AND closed_at < %(hi)s
   AND object_ref NOT LIKE 'curiosity_replica_plan:%%'
   AND coalesce(test_before, '') <> 'holdback:control'
-""", slack=timedelta(days=2), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
+""", slack=timedelta(days=2), optional_table="grammar_acts", surprise_kind_from="grammar_acts",
+        # test_before is live on grammar_acts (holdback answers write it); a test fixture without it reads NULL.
+        optional_columns=(("grammar_acts", "test_before"),)),
     # One reverie (reveries that ask, Patch 1): one reverie_question row, available at created_at. The question
     # text is the label (orion-thought checked it before writing); seed_material is never read here.
     SourceQuery("reverie_question", """

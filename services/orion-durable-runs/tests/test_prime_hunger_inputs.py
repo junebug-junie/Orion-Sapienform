@@ -100,7 +100,8 @@ def test_every_act_source_reads_surprise_kind_as_null_without_the_column():
 
     tagged = {q.kind: q.surprise_kind_from for q in QUERIES if q.surprise_kind_from}
     assert tagged == {"action_outcome": "substrate_action_outcomes", "reading_turn": "grammar_acts",
-                      "prime_thought": "grammar_acts", "intention_close": "grammar_acts"}
+                      "prime_thought": "grammar_acts", "intention_close": "grammar_acts",
+                      "replica_thought": "grammar_acts"}
     for q in QUERIES:
         assert ("surprise_kind" in q.sql) == (q.surprise_kind_from is not None), q.kind
         if q.surprise_kind_from:

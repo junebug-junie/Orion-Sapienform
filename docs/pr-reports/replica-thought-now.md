@@ -20,7 +20,7 @@ The rhythm-topology design, `docs/superpowers/specs/2026-12-02-mind-rhythm-topol
 - The census needed its own switch, off until every reader of the now could parse it. Every running reader could, so the switch is on live: issue #4564.
 - Orion's read role could not read four graph tables. Three are granted here; `dream_hypothesis` and `curiosity_offer_plans` stay blind: issue #4256.
 - Orion's read role can already read raw replica plan acts, which name the curiosity experiment arm. Found in review and filed, not fixed here: issue #4858.
-- The blind three-arm curiosity test that plans would give away: issue #3183.
+- The blind three-arm curiosity test that plans would give away: PR #3183.
 
 ## What this changes
 
@@ -31,7 +31,7 @@ The rhythm-topology design, `docs/superpowers/specs/2026-12-02-mind-rhythm-topol
 
 ## What this does not do
 
-- It does not show replica plans. A plan exists only for replica-arm runs, so it would break the blind curiosity test (issue #3183). Plans are about 70% of the replica's acts. So the design's "at least 10 replica acts a week, every one in the now" gate needs restating as "every shown kind": live this week that is 6, not 14.
+- It does not show replica plans. A plan exists only for replica-arm runs, so it would break the blind curiosity test (PR #3183). Plans are about 70% of the replica's acts. So the design's "at least 10 replica acts a week, every one in the now" gate needs restating as "every shown kind": live this week that is 6, not 14.
 - It does not show held-back (control) answers, or the reply thoughts about them.
 - It does not fix the raw-table leak in issue #4858.
 - It is not verified on the running system. The census has 0 rows in the now as of 2026-12-09 11:15 UTC.
@@ -122,7 +122,7 @@ No image built for this branch.
 
 ## Review findings fixed
 
-- Finding: plan experiences name the replica arm of the blind curiosity test (issue #3183).
+- Finding: plan experiences name the replica arm of the blind curiosity test (PR #3183).
   - Fix: plans are excluded in SQL and in the adapter.
   - Evidence: `test_a_plan_never_becomes_an_experience`, query assertion in `test_registered_on_the_curiosity_organ_and_read_by_the_chronicle`.
 - Finding: held-back answers would reach Prime, and reply notes name the arm.
@@ -157,7 +157,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ## Risks / concerns
 
 - Severity: medium. Concern: a reader of the now that is not rebuilt rejects `replica_thought`. Mitigation: the deploy order above; durable-runs goes last.
-- Severity: medium. Concern: the design's replica gate counted plans. Without them it sees about 6 acts a week, under its 10-act floor. Mitigation: Juniper decides whether the gate counts shown kinds only, or waits until issue #3183 ends.
+- Severity: medium. Concern: the design's replica gate counted plans. Without them it sees about 6 acts a week, under its 10-act floor. Mitigation: Juniper decides whether the gate counts shown kinds only, or waits until PR #3183 ends.
 - Severity: low. Concern: a new registry clock added mid-day makes that day's census wait for the next pass. Mitigation: deploying the service reruns the pass at boot.
 - Issues opened: issue #4858. Issues closed: issue #4564 (`Fixes` below). Issue #4257 stays open for its one-week live check.
 

@@ -1027,8 +1027,16 @@ def repeat_failure_breaker_argv(
         from orion.fcc.self_report_tool_hook import hook_entry as self_report_hook_entry
 
         pre_tool_use.append(self_report_hook_entry(sys.executable))
+    hooks: Dict[str, Any] = {"PreToolUse": pre_tool_use}
+    # Turn-end review (issue #4769): one push back when a Juniper chat turn tries to end. The hook skips
+    # every other kind itself (from the governor's per-turn record), so it is the same on every turn and
+    # a warm slot can carry it from spawn. ORION_TURN_END_REVIEW=off removes it.
+    from orion.fcc.turn_end_review_hook import hook_entry as turn_end_review_entry, review_mode
+
+    if review_mode() != "off":
+        hooks["Stop"] = [turn_end_review_entry(sys.executable)]
     # One --settings flag only: also blanks Claude Code's "Generated with Claude Code" signature.
-    return ["--settings", json.dumps({"hooks": {"PreToolUse": pre_tool_use}, **ATTRIBUTION_BLANK})]
+    return ["--settings", json.dumps({"hooks": hooks, **ATTRIBUTION_BLANK})]
 
 
 _MESH_EDGE_RULE = re.compile(r"Rule: (.+?)(?::|\.\s*$|\. |$)")

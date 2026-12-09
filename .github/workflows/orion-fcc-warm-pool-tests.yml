@@ -68,6 +68,7 @@ jobs:
             orion/harness/tests/test_call_usage_harness.py \
             orion/llm/tests/test_call_usage.py \
             orion/fcc/tests/test_turn_end_review_kev.py \
+            orion/fcc/tests/test_turn_end_review_hook.py \
             -q -p no:cacheprovider
       - name: Governor wiring
-        run: cd services/orion-harness-governor && python -m pytest tests/test_fcc_warm_pool_wiring.py -q -p no:cacheprovider
+        run: cd services/orion-harness-governor && python -m pytest tests/test_fcc_warm_pool_wiring.py tests/test_turn_end_review_record.py -q -p no:cacheprovider

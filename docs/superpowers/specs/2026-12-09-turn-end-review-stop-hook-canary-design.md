@@ -59,6 +59,13 @@ Kev also runs silently on every Arm B turn. That gives a paired comparison on th
    - These counts are read from the transcript and the folder, not from any agent's account of the turn (Orion r1 Q6).
    - The governor reads the line after the run, keyed by `correlation_id`. A session that carries two turns gives two lines, one per correlation id, so the join is never ambiguous. The trace row is written from the governor's own correlation id, so a turn with no step-log rows is still joined.
 
+## Implementation notes (2026-12-09, Patch 1 PR #4823, Patch 2)
+
+- **Kev failed the replay gate** (28% of pairs flipped, floor 80%; 1 of 2 real failures). The hook ships in `agent` mode; `docs/reports/2026-12-09-turn-end-review-kev-replay.md`.
+- **The record is keyed by correlation id, not session id.** The governor cannot know Claude's session id before a chat turn: warm slots `/clear` before every turn (a new id), and spawned chat turns get a random one. The hook finds the correlation id in `ORION_TURN_CORRELATION_ID` (spawned turns) or reads it from the slot's per-turn env file named by `CLAUDE_ENV_FILE` (warm slots). It reads that file from disk itself, so it does not depend on Claude Code sourcing it for hooks. The intent of item 2 holds: one record per turn, rewritten before each turn, missing or stale means skip.
+- **Reviewed kinds: `chat` only.** No "carry" workflow label exists in `harness_turn_trace.workflow` today.
+- **A block is remembered in the record**, so a stop after a resume (a new process, `stop_hook_active` false) still counts as the second stop.
+
 ## Missing questions
 
 - **Kev's input size.** Can kev-0.8b read about 3,000 characters of chat text and still answer well? The replay eval (Patch 1) answers this. Kev's input limit on the server side is UNVERIFIED.

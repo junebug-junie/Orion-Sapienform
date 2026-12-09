@@ -30,3 +30,13 @@ _ensure_governor_paths()
 def _governor_service_isolation() -> None:
     _ensure_governor_paths()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _turn_end_review_state_in_tmp(tmp_path, monkeypatch):
+    """The listener writes turn-end review records; never into the live /mnt/orion-fcc/state."""
+    from orion.fcc import turn_end_review_hook
+
+    monkeypatch.setattr(turn_end_review_hook, "DEFAULT_STATE_DIR", tmp_path / "turn_end_review_state")
+    monkeypatch.setattr(turn_end_review_hook, "git_dirty_paths", lambda cwd: ["already-dirty.py"])
+    yield

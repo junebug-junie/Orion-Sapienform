@@ -698,6 +698,33 @@ def test_record_run_counts_apply_outcomes_from_per_pair_decisions():
     assert counts["outcomes"] == {"applied": 2, "undone_never_reapplied": 1} and "abstained" not in counts
 
 
+def test_record_run_counts_the_memories_a_dream_day_check_was_given():
+    """Orion PR #4808 r2 Q4: a dream.day audit row says how many new memories the check was given. A skipped
+    check (no plan from the check) has ``error`` and no ``checked``, so the two rows never look the same."""
+    class Conn:
+        params = None
+
+        async def execute(self, sql, params):
+            Conn.params = params
+
+    ran = {"apply": "refused", "refused_because": ["MEMORY_SUPERSEDE_APPLY"], "asked": 3, "check_errors": 0,
+           "links": [], "held_links": [], "decisions": [{"old_id": "a", "new_id": "m1", "abstain": "vote:unrelated"}],
+           "checked_memory_ids": ["m1", "m2"]}
+    asyncio.run(s.record_run(Conn(), run_id="dream-day-x", source="dream_day", plan=ran))
+    counts = Conn.params[9].obj
+    assert counts["checked"] == 2 and counts["asked"] == 3 and "error" not in counts
+
+    asyncio.run(s.record_run(Conn(), run_id="dream-day-y", source="dream_day",
+                             plan=s.skipped_supersede_plan("TimeoutError")))
+    counts = Conn.params[9].obj
+    assert "checked" not in counts and counts["asked"] == 0 and counts["error"] == "TimeoutError"
+    assert Conn.params[8] == ["node_error:TimeoutError"]
+
+    # The distill path sends no checked ids: its rows are unchanged.
+    asyncio.run(s.record_run(Conn(), run_id="distill:z", source="distill", plan={"apply": "refused", "asked": 1}))
+    assert "checked" not in Conn.params[9].obj
+
+
 # --- issue #3833: B must disagree with A's own claim ----------------------------------------
 
 def test_a_correction_that_agrees_with_a_never_acts():

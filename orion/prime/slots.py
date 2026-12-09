@@ -231,7 +231,10 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
             # Once per promise: the waiting list retries every tick, and the line must not fill my recent outcomes. Keyed
             # on the lines already there, not on "not yet waiting": a promise the hand-back's loop guard queued first
             # reaches this rule only on a retry, and it must still get its line.
-            if not any(f"({promise.concern_id}) did not push my project out" in o for o in state.recent_outcomes):
+            # Keyed on the project, not the promise (Orion's review of PR #4904): 8 waiting never-carried promises
+            # would otherwise write 8 of my 10 recent-outcome lines.
+            if not any(f"did not push my project out of its slot ({spared.concern_id}" in o
+                       for o in state.recent_outcomes):
                 state = _outcome_line(state, f"a promise Hub can never carry ({promise.concern_id}) did not push my "
                                              f"project out of its slot ({spared.concern_id}, {spared.text[:100]!r}); "
                                              f"it waits for a slot")
@@ -275,6 +278,8 @@ class ContestReport:
     # (held id, by id): a promise Hub can never carry, moved back to waiting by a chat promise (issue #3777); not closed.
     moved: list[tuple[str, str]] = field(default_factory=list)
     expired: list[str] = field(default_factory=list)
+    # (project id, waiting id): the contest's only victim was a live project, so the waiting concern waits (#4864).
+    kept: list[tuple[str, str]] = field(default_factory=list)
 
 
 def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] = frozenset(), contest: bool = True,
@@ -340,7 +345,8 @@ def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] 
             blocked = displacements(held, waiting, now, margin=margin, max_n=1)
             kept = next((c for c in state.concerns if blocked and c.concern_id == blocked[0].held_id), None)
             if kept is not None and _live_project(kept):
-                state = _project_kept_line(state, blocked[0])
+                rep.kept.append((blocked[0].held_id, blocked[0].by_id))
+                state = _project_kept_line(state, blocked[0], now)
             break
         d = found[0]
         h = next(c for c in state.concerns if c.concern_id == d.held_id)
@@ -353,7 +359,7 @@ def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] 
     return state, rep
 
 
-def _project_kept_line(state: PrimeStateV1, d: Displacement) -> PrimeStateV1:
+def _project_kept_line(state: PrimeStateV1, d: Displacement, now: datetime) -> PrimeStateV1:
     """Once per project: the contest's only victim was my live project, so the waiting concern waits (issue #4864).
     The waiting list retries every tick, and the top waiting concern can change between ticks; the line is keyed on
     the project in the lines already there, so it does not fill my recent outcomes."""
@@ -361,9 +367,10 @@ def _project_kept_line(state: PrimeStateV1, d: Displacement) -> PrimeStateV1:
     if any(key in o for o in state.recent_outcomes):
         return state
     project = next(c for c in state.concerns if c.concern_id == d.held_id)
-    return _outcome_line(state, f"{key}, {project.text[:100]!r}): {d.by_id} would have taken it ({d.reason}); the "
-                                f"project is live work, and only a promise from a chat with Juniper or its own act "
-                                f"closing ends it, so that concern waits for a slot")
+    return _outcome_line(state, f"{key}, {project.text[:100]!r}) at {now.strftime('%H:%M')} UTC: {d.by_id} would "
+                                f"have taken it ({d.reason}); the project is live work, and only a promise from a chat "
+                                f"with Juniper or its own act closing ends it. That concern stays on my waiting list "
+                                f"until a slot frees, its own life runs out, or the list overflows")
 
 
 def standing_lines(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] = frozenset()) -> dict[str, str]:

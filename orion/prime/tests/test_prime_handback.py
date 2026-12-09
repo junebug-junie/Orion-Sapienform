@@ -709,11 +709,12 @@ def test_a_waiting_letter_thread_does_not_displace_a_quiet_live_project():
     for i in range(3):
         state, rep = slots.run_contest(state, T0 + timedelta(minutes=i))
         assert not rep.displaced and not rep.seated
+        assert rep.kept == [("4ae6ca29d94aff9c", "4ca6bdc59af63e66")]  # structured, every tick (Orion's review)
     assert "4ae6ca29d94aff9c" in {c.concern_id for c in state.concerns} and not state.concern_record
     assert [w.concern_id for w in state.waiting] == ["4ca6bdc59af63e66"]
     lines = [o for o in state.recent_outcomes if "my project kept its slot" in o]
     assert len(lines) == 1 and "4ca6bdc59af63e66" in lines[0] and "4ae6ca29d94aff9c" in lines[0]
-    assert "waits for a slot" in lines[0]
+    assert "at 12:00 UTC" in lines[0] and "stays on my waiting list until a slot frees" in lines[0]
     # Prime's frame says so too, without also calling it displaceable (review finding).
     line = slots.standing_lines(state, T0)["4ae6ca29d94aff9c"]
     assert "never displaced: my live project" in line and "can be displaced" not in line
@@ -788,3 +789,32 @@ def test_a_waiting_chat_promise_still_displaces_the_project_through_seat_promise
     state, rep = slots.run_contest(state, T0)
     assert rep.displaced == [("4ae6ca29d94aff9c", "dddddddddddddddd")]
     assert state.concern_record[-1].end == "displaced"
+
+
+def test_a_protected_project_still_fades_and_the_waiting_concern_then_gets_its_slot():
+    # Orion's review of PR #4904: protection holds only until the project's own life (24 h) runs out.
+    from orion.prime import slots
+    from orion.prime.state import observe
+    held = [_project(evidence_h=16.2), _fresh("aaaaaaaaaaaaaaaa"), _fresh("bbbbbbbbbbbbbbbb", evidence_h=3)]
+    state = PrimeStateV1(concerns=held, waiting=[_letter_thread(evidence_h=0)], last_thought_at=T0)
+    state, rep = slots.run_contest(state, T0)
+    assert rep.kept and not rep.displaced
+    later = T0 + timedelta(hours=8)  # the project's evidence is now 24.2 h old
+    state = observe(state.model_copy(update={"last_thought_at": later}), PrimeSnapshotV1(binding=[], body_ok=True),
+                    later)
+    assert [r.end for r in state.concern_record if r.concern_id == "4ae6ca29d94aff9c"] == ["faded"]
+    state, rep = slots.run_contest(state, later)
+    assert rep.seated == ["4ca6bdc59af63e66"] and not rep.kept
+
+
+def test_many_waiting_never_carried_promises_write_one_project_line():
+    # Orion's review of PR #4904: PR #4851's line was once per promise, so 8 waiting promises took 8 of 10 lines.
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
+            _project()]
+    state = PrimeStateV1(concerns=held)
+    for i in range(4):
+        state = slots.queue(state, _dead_promise(f"65256{i}aaaaaaaaaa", f"n{i}", evidence_h=0))
+    state, rep = slots.run_contest(state, T0)
+    assert not rep.seated
+    assert len([o for o in state.recent_outcomes if "did not push my project out" in o]) == 1

@@ -57,6 +57,7 @@ Forward simulation of live Prime state (read-only Redis `orion:prime:state` and 
 
 - `orion/prime/slots.py`: the contest protection, the outcome line, the standing line, docstring.
 - `orion/prime/tests/test_prime_handback.py`: tests for issue #4864 and the converse cases.
+- `services/orion-mind/app/prime_loop.py`: the contest log line has a `kept=` field (Orion's review).
 - `docs/superpowers/pr-reports/2026-12-09-prime-contest-spares-live-project.md`: this report.
 
 ## Schema / bus / API changes
@@ -79,7 +80,7 @@ Forward simulation of live Prime state (read-only Redis `orion:prime:state` and 
 ## Tests run
 
 ```text
-PYTHONPATH=<worktree> .venv/bin/python -m pytest orion/prime/tests orion/attention/tests/test_concern_contest.py -q  -> 502 passed
+PYTHONPATH=<worktree> .venv/bin/python -m pytest orion/prime/tests orion/attention/tests/test_concern_contest.py -q  -> 504 passed
 PYTHONPATH=<worktree> .venv/bin/python -m pytest services/orion-mind/tests -q -k "prime or contest or concern"
   -> 257 passed, 1 failed: test_prime_loop.py::test_the_market_prices_prime_at_its_ceiling_not_a_whole_window.
      It fails the same way on origin/main (appetite.py reads wh_q, the test fixture lacks it): issue #4900.
@@ -117,6 +118,12 @@ None: pure Python change, no dependency, config or compose change.
   - Fix: test_the_standing_line_marks_only_a_live_project (settled, lapsed, taken on, not a project).
 - Finding (minor): the replay eval does not cover the rule.
   - Fix: ticketed as issue #4903.
+- Orion's review (round 1):
+  - No structured trace that the rule fired: `ContestReport.kept` added and logged as `kept=<project><<waiting>` in `prime_concern_contest`.
+  - The outcome line had no time and said "waits for a slot" though the waiting list can overflow: stamped `HH:MM UTC` and says what happens.
+  - PR #4851's waiting line was once per promise, so 8 waiting promises could take 8 of 10 recent-outcome lines: keyed on the project now (test_many_waiting_never_carried_promises_write_one_project_line).
+  - No test of protection then fade: test_a_protected_project_still_fades_and_the_waiting_concern_then_gets_its_slot (runs `observe`).
+  - Ticketed: project clock renewal (issue #4912), event_ref in the concern record (issue #4910), a cap on protected projects (issue #4913, needs Juniper), live proof (issue #4911).
 - Finding (nit, accepted): the chat-promise test passes on old and new code. It is a converse guard that the rule stays, not a regression test.
 
 ## Restart required
@@ -132,7 +139,7 @@ scripts/safe_docker_build.sh orion-mind up -d --build   # after merge, from the 
 - Mitigation: that is Juniper's decision; the outcome line records it.
 - The outcome line is keyed on lines in recent outcomes (10 kept). After it ages out, it can be written again for the same project. Same accepted pattern as PR #4851.
 - Live path UNVERIFIED until orion-mind is redeployed and a waiting non-promise meets a quiet live project.
-- Issues opened: issue #4900, issue #4903. Issues closed: issue #4864.
+- Issues opened: issue #4900, issue #4903, issue #4910, issue #4911, issue #4912, issue #4913. Issues closed: issue #4864.
 
 ## PR link
 

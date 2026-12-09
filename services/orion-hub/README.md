@@ -2679,7 +2679,7 @@ The Hub's old **Agent Claude** chat mode is gone (issue #4407). It spawned `clau
 
 To talk to Claude from the Hub, start a chat message with **@claude** (or press **Ask Claude**). The browser posts it to `POST /api/room/claude/invite`; `scripts/room_claude_relay.py` puts it on `orion:room:claude:request`; `orion-room-companion` answers. That container holds the Claude credential, not the Hub (see `services/orion-room-companion/README.md`).
 
-Orion's own Claude Code turns (Orion and Agent modes) run in `orion-harness-governor`, not here.
+Orion's own Claude Code turns (Orion and Agent modes) run in `orion-harness-governor`, not here: a Mode=Agent turn goes on `orion:harness:run:request:agent`. The Hub no longer even imports the code that starts `claude`; it uses the pure helpers in `orion/harness/step_summary.py` and `orion/harness/prompt_build.py`, and the same test checks the Hub's whole import tree.
 
 ### AI Town panel
 

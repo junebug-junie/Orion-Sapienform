@@ -202,6 +202,35 @@ def test_energy_floor_over_the_envelope_is_exogenous_bind():
     assert out.strain.exogenous_bind == ["energy"] and out.strain.value is None
 
 
+def test_energy_priced_against_the_activity_allowance_moves_with_orions_activity():
+    """needs-not-cost M5: with a $30 activity allowance the always-on body is out of the use. Same body that
+    exogenous-binds the $100 envelope above: activity alone is what the price sees, so it is slack while activity
+    runs under the allowance and binds only when activity outruns it. Energy is then Orion's own spending."""
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)                       # flat 2 kWh/h: all of it is the body, activity 0
+    to_date = 26 * 24 * 2.0 * 0.1213
+    reading = R(constraint="energy", unit="usd", level=round(to_date, 4), budget=100.0, budget_kind="envelope")
+    by, out, _ = run([reading], b=body(energy=e), cfg=cfg)
+    p = by["energy"].price
+    assert p.bind_state == "slack" and p.value == 0.0 and p.budget == 30.0 and p.use < 1.0
+    d = by["energy"].detail
+    # (under $1: the fixture's hours start 6 h after the local month start, which reads as a little activity)
+    assert d["activity_allowance_usd"] == 30.0 and d["activity_forecast_usd"] == p.use
+    assert d["bill_forecast_usd"] > 100.0
+    assert "the always-on floor alone ($0.243/h) reaches $" in p.why      # the report still parses the floor
+    assert out.strain.self_spent == ["energy"] and "energy" not in out.strain.exogenous_bind
+    # Activity on top of the body: 6 h a day at 4 kWh/h instead of 2 -> ~$45/month of activity, over $30.
+    start = datetime(2026, 10, 1, 6, 0, tzinfo=timezone.utc)
+    hours = [EnergyHour(start + timedelta(hours=i), 4.0 if i % 24 < 6 else 2.0) for i in range(26 * 24)]
+    busy = EnergyInput(True, month_start=start, hours=hours, prices=[EnergyPrice(start, 0.1213)])
+    level = sum(h.kwh for h in hours) * 0.1213
+    reading = R(constraint="energy", unit="usd", level=round(level, 4), budget=100.0, budget_kind="envelope")
+    by, out, _ = run([reading], b=body(energy=busy), cfg=cfg)
+    p = by["energy"].price
+    assert p.bind_state == "binding" and p.use > 30.0
+    assert by["energy"].detail["activity_forecast_usd"] == p.use
+
+
 def test_energy_bind_wording_when_rest_alone_is_under_the_envelope():
     """Review fix: late-month spending can bind while rest per month is below the envelope; then
     the why must not claim rest alone is over it."""

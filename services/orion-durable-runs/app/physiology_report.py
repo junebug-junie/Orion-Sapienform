@@ -824,7 +824,12 @@ def shape_money(latest: Optional[Mapping], daily: Sequence[Mapping]) -> tuple[di
         detail = energy.get("detail") if isinstance(energy.get("detail"), dict) else {}
         money["mtd_usd"] = _r(_f(energy.get("level")), 2)
         money["envelope_usd"] = _f(energy.get("budget"))
-        money["forecast_usd"] = _r(_f(price.get("use")), 2)
+        # needs-not-cost M5: with an activity allowance the price's use is the ACTIVITY forecast; the whole bill's
+        # forecast rides in the detail (budget.energy_ask). Older ticks: the price's use is the whole bill.
+        bill = detail.get("bill_forecast_usd")
+        money["forecast_usd"] = _r(_f(bill if bill is not None else price.get("use")), 2)
+        money["activity_forecast_usd"] = _r(_f(detail.get("activity_forecast_usd")), 2)
+        money["activity_allowance_usd"] = _f(detail.get("activity_allowance_usd"))
         money["rate_usd_per_kwh"] = _r(_f(detail.get("latest_rate_usd_per_kwh")), 4)
         m = _FLOOR_RE.search(str(price.get("why") or ""))
         money["floor_usd"] = float(m.group(1)) if m else None

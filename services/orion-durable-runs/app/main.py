@@ -66,6 +66,7 @@ situation: Any = None
 temporal_self: Any = None
 claude_limits: Any = None   # app.physiology_store.ClaudeLimitCache while the physiology node runs
 market: Any = None          # app.physiology_market.Market while ORION_PHYSIOLOGY_BID_ENABLED (Patch C1)
+needs_reader: Any = None    # app.needs_reader.NeedsReader while ORION_PHYSIOLOGY_NEEDS_ENABLED (needs-not-cost Patch 1)
 HTTP_EMBED_WAIT_SEC = 0.25  # personality care: the most an HTTP bid waits for its object text's embedding
 cooling_act: Any = None     # app.cooling_act.CoolingAct while ORION_COOLING_ACT_ENABLED (ladder retirement PR 5)
 _cooling_act_task: asyncio.Task | None = None
@@ -402,8 +403,8 @@ def _build_temporal_self(saver: Any):
         return await regulation_store.record_immune_findings(
             _checkpointer_cm, [regulation_store.immune_finding_row(f, day_id, now) for f in findings])
 
-    read_body, project_physiology, body_config, price_body = (_build_physiology() if s.physiology_enabled
-                                                              else (None, None, None, None))
+    read_body, project_physiology, body_config, price_body, read_needs = (
+        _build_physiology() if s.physiology_enabled else (None, None, None, None, None))
 
     global chronicle
     chronicle = _build_chronicle() if s.temporal_self_chronicle_enabled else None
@@ -424,7 +425,7 @@ def _build_temporal_self(saver: Any):
         max_prev_gap_sec=3.0 * s.temporal_self_tick_sec,
         read_body=read_body, project_physiology=project_physiology,
         physiology_min_interval_sec=s.physiology_min_interval_sec,
-        price_body=price_body,
+        price_body=price_body, read_needs=read_needs,
         record_binding=record_binding if s.temporal_self_binding_arcs_enabled else None,
         binding_max_gap_sec=3.0 * s.temporal_self_tick_sec,
         self_monitor_interval_sec=s.self_monitor_interval_sec,
@@ -535,12 +536,32 @@ def _build_physiology():
                                   juniper_pacing=("on" if str(s.physiology_attention_pacing).strip().lower() == "on"
                                                   else "shadow"),
                                   juniper_waking_start_hour=s.hub_endogenous_outreach_quiet_end_hour,
-                                  juniper_waking_end_hour=s.hub_endogenous_outreach_quiet_start_hour)
+                                  juniper_waking_end_hour=s.hub_endogenous_outreach_quiet_start_hour,
+                                  energy_activity_allowance_usd=s.physiology_energy_activity_allowance_usd)
 
         def price_body(model, body, carry, now):
             return price_state(model, body, carry, now, budget_cfg)
 
-    return read_body, project_physiology, cfg, price_body
+    read_needs = None
+    if s.physiology_needs_enabled:
+        # needs-not-cost Patch 1 (SHADOW): the need vector + drive on every tick (app.needs_reader).
+        from app.event_wants_menu import menu_payload, read_menu
+        from app.needs_reader import NeedsReader
+
+        async def event_wants() -> dict:
+            if _checkpointer_cm is None:
+                raise RuntimeError("no database pool yet")
+            menu = await read_menu(_checkpointer_cm, market.families if market is not None else None,
+                                   now=datetime.now(timezone.utc), hours=24.0, limit=8)
+            return menu_payload(menu, include_care=True)
+
+        global needs_reader
+        needs_reader = NeedsReader(redis_getter=lambda: rpc_bus.redis if rpc_bus is not None else None,
+                                   hunger_inputs=lambda: hunger_inputs_body("prime"), event_wants=event_wants,
+                                   prediction_url=s.physiology_prediction_url)
+        read_needs = needs_reader
+
+    return read_body, project_physiology, cfg, price_body, read_needs
 
 
 def _build_market():
@@ -1115,6 +1136,10 @@ async def physiology_state() -> dict:
     age = (datetime.now(timezone.utc) - state.generated_at).total_seconds()
     return {"ok": True, "shadow": True, "age_sec": round(age, 1), "strain": state.strain.model_dump(mode="json") if state.strain else None,
             "prices": {c.constraint: (c.price.model_dump(mode="json") if c.price else None) for c in state.constraints},
+            # needs-not-cost Patch 1 (SHADOW): the need vector, its drive and held concerns by origin. None: off,
+            # or a state from before the field.
+            "needs": state.needs.model_dump(mode="json") if state.needs is not None else None,
+            "needs_reader": needs_reader.counts if needs_reader is not None else None,
             "state": state.model_dump(mode="json")}
 
 
@@ -1459,7 +1484,17 @@ async def temporal_self_hunger(organ: str):
     other organs' uncited experiences of the last 24 h whose outcome surprisal is at least ln 10, at most
     HUNGER_SURPRISES_CAP picked by orion.prime.hunger.pick_surprises (shared bet primitives B0), and Juniper's
     messages to Orion of the last 30 days (``TemporalHungerInputsV1``). Read-only: no
-    ``experience_shown`` row, so polling it never counts as a shown now."""
+    ``experience_shown`` row, so polling it never counts as a shown now. The physiology tick's need vector
+    (needs-not-cost Patch 1, app.needs_reader) reads the same body through ``hunger_inputs_body``."""
+    from orion.integration.organs import load_organs
+
+    if organ not in load_organs().organs:
+        raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(load_organs().organs)}")
+    return await hunger_inputs_body(organ)
+
+
+async def hunger_inputs_body(organ: str) -> dict:
+    """The body of GET /temporal-self/hunger for a registered ``organ`` (raises on a failed read)."""
     from datetime import datetime, timedelta, timezone
 
     from orion.integration.organs import load_organs
@@ -1472,8 +1507,6 @@ async def temporal_self_hunger(organ: str):
 
     store = _now_store()
     registry = load_organs()
-    if organ not in registry.organs:
-        raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(registry.organs)}")
     as_of = datetime.now(timezone.utc)
     rows, skipped, msgs, last_event = await _now_read(store.hunger_inputs(
         lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), as_of=as_of,

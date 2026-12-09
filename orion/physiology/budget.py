@@ -108,6 +108,10 @@ class BudgetConfig:
     # hecate is on demand and not in the short-run fit: under this chassis draw it is asleep.
     hecate_awake_watts: float = 150.0
     energy_rearm_frac: float = 0.05
+    # needs-not-cost M5 (Juniper 2026-12-08, Q1: $30/month). Set: the energy price charges Orion's ACTIVITY (spend
+    # above the always-on body) against this allowance, so the price moves with Orion's choices; the always-on body
+    # is no longer in its use and can never exogenous_bind it. None: the old rule (total forecast vs the envelope).
+    energy_activity_allowance_usd: Optional[float] = None
     energy_min_hours: int = 24
     energy_trailing_hours: int = 168
     # Pace the day only after this much of it: one early message is not a day's rate (review).
@@ -142,6 +146,8 @@ class _Ask:
     why: str
     no_reading: Optional[str] = None
     budget_floor: Optional[float] = None
+    # Extra numbers for the reading's detail (energy: the activity split), merged by price_state.
+    detail: Optional[Mapping[str, Any]] = None
 
 
 def _f(v: Optional[float], nd: int = 2) -> str:
@@ -232,8 +238,21 @@ def energy_ask(reading: PhysiologyConstraintReadingV1, body: BodyInputs, now: da
     floor_rate = sorted(trail)[int(0.1 * (len(trail) - 1))]
     left = max(0.0, (month_end - now).total_seconds() / 3600.0)
     to_date = float(reading.level)
+    act = energy_activity(to_date=to_date, rate=rate, floor_rate=floor_rate, now=now, month_start=month_start,
+                          hours_left=left, allowance=cfg.energy_activity_allowance_usd)
+    allow = cfg.energy_activity_allowance_usd
     use = month_end_forecast(to_date=to_date, trailing_rate_per_hour=rate, hours_remaining=left)
     floor = to_date + floor_rate * left
+    act["bill_forecast_usd"] = round(float(use), 4)
+    if allow is not None and allow > 0:
+        # M5: activity against its allowance. Orion's own spending: never exogenous (the body is not in use).
+        # The bill clause keeps the report's floor parse (app.physiology_report _FLOOR_RE) working.
+        why = (f"activity (spend above my always-on body) ${act['activity_mtd_usd']:.2f} this month, forecast "
+               f"${act['activity_forecast_usd']:.2f} by month end at ${act['activity_rate_usd_per_h']:.3f}/h, vs the "
+               f"${allow:.0f} activity allowance; whole bill: month to date ${to_date:.2f}, forecast ${_f(use)}; "
+               f"the always-on floor alone (${floor_rate:.3f}/h) reaches ${floor:.2f} vs envelope ${_f(env, 0)}")
+        return _Ask(act["activity_forecast_usd"], float(allow), False, why, budget_floor=0.05 * float(allow),
+                    detail=act)
     bind = bind_with_hysteresis(prev_bind, floor_use=floor, budget=env, rearm_margin=cfg.energy_rearm_frac * env)
     why = (f"month to date ${to_date:.2f}; forecast ${_f(use)} by month end at ${rate:.3f}/h; "
            f"the always-on floor alone (${floor_rate:.3f}/h) reaches ${floor:.2f} vs envelope ${env:.0f}")
@@ -251,7 +270,25 @@ def energy_ask(reading: PhysiologyConstraintReadingV1, body: BodyInputs, now: da
         why = (f"my always-on body (rest plus anything left running) costs about ${rest_month:.0f}/month, {reach}; "
                f"my activity above it adds about ${activity_mtd:.0f} this month "
                f"(pace ${max(0.0, rate - floor_rate) * HOURS_PER_MONTH:.0f}/month); ") + why
-    return _Ask(use, env, bind, why, budget_floor=0.05 * env)
+    return _Ask(use, env, bind, why, budget_floor=0.05 * env, detail=act)
+
+
+def energy_activity(*, to_date: float, rate: float, floor_rate: float, now: datetime, month_start: datetime,
+                    hours_left: float, allowance: Optional[float]) -> dict[str, float]:
+    """Orion's ACTIVITY this month: spend above the always-on body. The body is the p10 of the trailing hourly cost
+    (a rolling low: rest plus anything left running), the same split energy_ask's wording uses. Pure.
+
+    activity_mtd = to-date - body rate x hours elapsed (not below 0); forecast = mtd + (trailing rate - body rate) x
+    hours left. The needs-not-cost energy need (orion/physiology/needs.py) reads forecast against the allowance."""
+    elapsed_h = max(0.0, (now - month_start).total_seconds() / 3600.0)
+    mtd = max(0.0, to_date - floor_rate * elapsed_h)
+    act_rate = max(0.0, rate - floor_rate)
+    out = {"activity_mtd_usd": round(mtd, 4), "activity_rate_usd_per_h": round(act_rate, 6),
+           "activity_forecast_usd": round(mtd + act_rate * max(0.0, hours_left), 4),
+           "body_rate_usd_per_h": round(floor_rate, 6)}
+    if allowance is not None and allowance > 0:
+        out["activity_allowance_usd"] = round(float(allowance), 4)
+    return out
 
 
 def lane_ask(reading: PhysiologyConstraintReadingV1, now: datetime, cfg: BudgetConfig, prev_bind: bool) -> _Ask:
@@ -429,7 +466,9 @@ def strain_dial(constraints: list[PhysiologyConstraintReadingV1]) -> PhysiologyS
             if c.no_reading is not None:
                 none_.append(c.constraint)   # e.g. the bare "lane" placeholder: unknown, never calm
             continue
-        if c.constraint in SELF_SPENT_CONSTRAINTS:
+        if c.constraint in SELF_SPENT_CONSTRAINTS or (
+                c.constraint == ENERGY and "activity_allowance_usd" in c.detail and p.bind_state != "no_reading"):
+            # Energy priced against the activity allowance (M5) is Orion's own spending too.
             # Strain is the world pushing back; Orion filling its own budget is hunger's business.
             self_.append(c.constraint)
             continue
@@ -490,6 +529,8 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
                                     "pacing_mode": cfg.juniper_pacing}
                 if cfg.juniper_pacing == "on":
                     price = juniper_pacing_price(r, pacing)
+        if r.constraint == ENERGY and ask.detail:
+            update["detail"] = {**r.detail, **{k: v for k, v in ask.detail.items()}}
         if price.bind_state == "stuck_at_ceiling":
             warnings.append(f"price_stuck_at_ceiling:{r.constraint}")
         readings.append(r.model_copy(update={"price": price, **update}))
@@ -509,6 +550,7 @@ __all__ = [
     "DEFAULT_SPECS",
     "PriceSpec",
     "SELF_SPENT_CONSTRAINTS",
+    "energy_activity",
     "energy_ask",
     "heat_ask",
     "juniper_ask",

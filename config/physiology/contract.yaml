@@ -410,6 +410,8 @@ sources:
     reason: defines PhysiologyStateV1 (Organ 1 Body readings; no prices yet).
   - module: orion/physiology/body.py
     reason: the pure Body reducer; builds PhysiologyStateV1 from raw source reads.
+  - module: services/orion-durable-runs/app/needs_reader.py
+    reason: needs-not-cost Patch 1 (SHADOW) -- fetches Prime's state, the hunger inputs, event wants and learning progress for the need vector (orion/physiology/needs.py) on the physiology tick. Gates nothing.
   - module: services/orion-durable-runs/app/physiology_store.py
     reason: producer; reads the Body organ's sources (energy, GPU leases, deferrable backlog, host watts, outreach, claude limits).
   # Body economy Patch B2 (Organ 2 Budget + Organ 5 strain dial), SHADOW: computes and publishes a

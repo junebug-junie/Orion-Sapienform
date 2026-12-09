@@ -43,7 +43,7 @@ _PROJECT_SELECT = (
     "last_step_corr, opened_corr FROM orion_project"
 )
 USAGE_OPEN = 'usage: project open "<title>" --why "<why>"'
-USAGE = f"{USAGE_OPEN}\n       project list\n       project close <project_id>"
+USAGE = f"{USAGE_OPEN}\n       project list\n       project steps\n       project close <project_id>"
 
 
 class ProjectError(ValueError):
@@ -115,10 +115,10 @@ def parse_subcommand(args: list[str]) -> tuple[str, list[str]]:
     if not args:
         raise ProjectError(USAGE)
     cmd, tail = args[0], args[1:]
-    if cmd not in ("open", "list", "close"):
+    if cmd not in ("open", "list", "steps", "close"):
         raise ProjectError(f"unknown project command {cmd!r}. {USAGE}")
-    if cmd == "list" and tail:
-        raise ProjectError("project list takes no arguments")
+    if cmd in ("list", "steps") and tail:
+        raise ProjectError(f"project {cmd} takes no arguments")
     if cmd == "close" and len(tail) != 1:
         raise ProjectError("usage: project close <project_id>")
     if cmd == "open":
@@ -422,6 +422,8 @@ def run(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs:
         return cmd_open(title, why, runner, dig_home, **kwargs)
     if cmd == "list":
         return cmd_list(runner, dig_home)
+    if cmd == "steps":
+        return cmd_steps(runner)
     if cmd == "close":
         return cmd_close(tail[0], runner, **kwargs)
     raise ProjectError(USAGE)
@@ -1002,6 +1004,23 @@ def _epoch_to_dt(value: Any) -> Optional[datetime]:
 # --- run-window credit (#4714) -----------------------------------------------------------------
 
 OUT_OF_WINDOW_NOTE = "commit outside this step's window"
+
+
+def _iso_z(at: datetime) -> str:
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def out_of_window_note(sha: Optional[str], committer_at: datetime,
+                       window_start: datetime, window_end: datetime) -> str:
+    """The refused-credit note, carrying its own evidence (Orion r2 on PR #4776, q2 and q5).
+
+    A produced-0 row has no artifact column to hold the refused commit, and the run window lives
+    in tables Orion's read role cannot read (issue #4171). So the note names the commit, its
+    committer clock, and the window Hub compared it to. Anyone who can read the row and the
+    folder can check the verdict, and a later rule (issue #4800) can re-judge the row.
+    """
+    return (f"{OUT_OF_WINDOW_NOTE}: {(sha or '').strip() or 'unknown commit'} clocked {_iso_z(committer_at)}; "
+            f"window {_iso_z(window_start)} to {_iso_z(window_end)}")
 # A commit clocked at most this far before the run was created is still this step's: the
 # carry facts can lag object writes by seconds, and a few minutes of skew between the
 # committer clock and the run store is normal. Farther back is another turn's work.
@@ -1041,7 +1060,8 @@ def step_close_from_commit(before_head: Optional[str], after_head: Optional[str]
     - a credited commit's note is its subject, quoted and labeled ``commit: "..."`` so another
       author's words never read as Orion's own account (the label stops being only a hash);
     - a commit clocked outside the step's run window is not this step's work — produced 0,
-      note ``commit outside this step's window`` (#4714; the Done-when test pins exactly this);
+      note ``commit outside this step's window: <sha> clocked <when>; window <start> to <end>``
+      (#4714; the Done-when test pins exactly this);
     - an unread commit or window still credits the head change but says so in the note.
     """
     produced, artifact, base_note = step_close_from_heads(
@@ -1051,7 +1071,9 @@ def step_close_from_commit(before_head: Optional[str], after_head: Optional[str]
     verdict = credit_commit_in_window(
         (commit_info or {}).get("committer_at"), window_start=window_start, window_end=window_end)
     if verdict == "outside":
-        return 0, None, OUT_OF_WINDOW_NOTE
+        # "outside" is only returned when the clock and both window ends were read.
+        return 0, None, out_of_window_note(
+            after_head, commit_info["committer_at"], window_start, window_end)
     if commit_info is None:
         return produced, artifact, _UNTRUSTED_NOTE
     subject = _clean_subject(commit_info.get("subject"))
@@ -1085,6 +1107,68 @@ def close_project_step(store: ProjectStore, project_id: str, correlation_id: str
         produced, artifact, note = step_close_from_heads(
             before_head, after_head, before_known=before_known)
     return store.record_step(project_id, correlation_id, produced, artifact, note, workdir=workdir)
+
+
+# --- which note is landing (Orion r2 on PR #4776, q4) -------------------------------------------
+
+STEP_NOTE_UNREAD = "commit unread"
+STEP_NOTE_OTHER = "other"
+_STEPS_SQL = ("SELECT row_to_json(t) FROM (SELECT produced, note, closed_at FROM orion_project_step "
+              "ORDER BY closed_at) t")
+
+
+def step_note_kind(note: Optional[str]) -> str:
+    """Which close rule wrote this note. ``other`` means a note this code does not write."""
+    text = (note or "").strip()
+    if not text:
+        return "empty (closed before the commit was read)"
+    if text.startswith(OUT_OF_WINDOW_NOTE):
+        return "commit outside the window"
+    if text == _UNTRUSTED_NOTE:
+        return STEP_NOTE_UNREAD
+    if text == HEAD_UNREAD_NOTE:
+        return "before head unread"
+    if text == NO_TRACE_NOTE:
+        return "no lasting trace"
+    unchecked = text.endswith(WINDOW_UNCHECKED_SUFFIX)
+    body = text[:-len(WINDOW_UNCHECKED_SUFFIX)] if unchecked else text
+    if body == NO_SUBJECT_NOTE:
+        kind = "no subject line"
+    elif body.startswith(COMMIT_NOTE_PREFIX + '"'):
+        kind = "subject quoted"
+    else:
+        return STEP_NOTE_OTHER
+    return f"{kind}, window unchecked" if unchecked else kind
+
+
+def cmd_steps(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
+    """`project steps`: how many closed steps carry each kind of note, and the newest of each.
+
+    The commit subject is read from loose objects only. After git packs a folder, every close
+    there turns into ``commit unread`` and the window check is skipped. Each row says so, but
+    nothing counted them; this is the count.
+    """
+    try:
+        rows = _psql_rows(runner, _STEPS_SQL)
+    except RuntimeError as exc:
+        raise ProjectError(_readonly_hint(exc)) from exc
+    if not rows:
+        return ["no project steps yet"], {"steps": 0, "kinds": {}}
+    kinds: dict[str, dict[str, Any]] = {}
+    for row in rows:  # oldest first, so the last one seen is the newest
+        entry = kinds.setdefault(step_note_kind(row.get("note")), {"count": 0, "produced": 0, "newest": ""})
+        entry["count"] += 1
+        entry["produced"] += 1 if str(row.get("produced")) == "1" else 0
+        entry["newest"] = row.get("closed_at") or entry["newest"]
+    lines = [f"{len(rows)} project step(s)"]
+    for kind, entry in sorted(kinds.items(), key=lambda kv: (-kv[1]["count"], kv[0])):
+        lines.append(f"{entry['count']} {kind} (produced {entry['produced']}, newest {entry['newest'] or '?'})")
+    if STEP_NOTE_UNREAD in kinds:
+        lines.append("commit unread: Hub could not read the commit (packed after gc, missing, or git failed), "
+                     "so those steps have no subject and no window check")
+    if STEP_NOTE_OTHER in kinds:
+        lines.append("other: a note this code does not write; read the rows")
+    return lines, {"steps": len(rows), "kinds": kinds}
 
 
 # --- Postgres store (live) -------------------------------------------------------------------

@@ -354,7 +354,7 @@ def test_cli_project_open_list_close(dig_home: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_help_lists_project() -> None:
-    assert "project open" in dig.HELP and "project list|close" in dig.HELP
+    assert "project open" in dig.HELP and "project list|steps|close" in dig.HELP
 
 
 # --- Slice 2: slots, step rows, git head ------------------------------------
@@ -760,7 +760,12 @@ def test_step_close_from_commit_subject_and_window() -> None:
            "committer_at": datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)}
     produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", old,
                                                          window_start=start, window_end=end)
-    assert (produced, artifact, note) == (0, None, "commit outside this step's window")
+    assert (produced, artifact) == (0, None)
+    # The row keeps its own evidence: produced 0 has no artifact column for the refused commit,
+    # and the run window is in tables Orion's read role cannot read (Orion r2 on PR #4776, q2, q5).
+    assert note == ("commit outside this step's window: bbb222 clocked 2026-12-08T15:00:00Z; "
+                    "window 2026-12-08T16:00:00Z to 2026-12-08T16:30:00Z")
+    assert note.startswith(pr.OUT_OF_WINDOW_NOTE)
 
     # Unread commit (packed, missing, git failed): credited on the head change, and the note says so.
     produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", None,
@@ -783,6 +788,76 @@ def test_step_close_from_commit_subject_and_window() -> None:
     produced, artifact, note = pr.step_close_from_commit("aaa111", "aaa111", inside,
                                                          window_start=start, window_end=end)
     assert (produced, artifact, note) == (0, None, "no lasting trace")
+
+
+class _StepPsql:
+    def __init__(self, rows: list[dict], code: int = 0, out: str = "") -> None:
+        self.rows, self.code, self.out, self.queries = rows, code, out, []
+
+    def run(self, sql: str, flags: list[str]) -> tuple[str, int]:
+        self.queries.append((sql, flags))
+        if self.code:
+            return self.out, self.code
+        return "".join(json.dumps(r) + "\n" for r in self.rows), 0
+
+
+def test_every_note_the_closer_writes_has_a_census_kind() -> None:
+    """Orion r2 on PR #4776, q4: if a note's wording changes and the census is not told, it
+    counts as "other". This walks every close rule and fails on "other"."""
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    inside = datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)
+    closes = {
+        "subject quoted": pr.step_close_from_commit(
+            "a", "b", {"subject": "built it", "committer_at": inside}, window_start=start, window_end=end),
+        "subject quoted, window unchecked": pr.step_close_from_commit(
+            "a", "b", {"subject": "built it", "committer_at": None}, window_start=start, window_end=end),
+        "no subject line": pr.step_close_from_commit(
+            "a", "b", {"subject": "", "committer_at": inside}, window_start=start, window_end=end),
+        "no subject line, window unchecked": pr.step_close_from_commit(
+            "a", "b", {"subject": "", "committer_at": inside}, window_start=start, window_end=None),
+        "commit unread": pr.step_close_from_commit("a", "b", None, window_start=start, window_end=end),
+        "commit outside the window": pr.step_close_from_commit(
+            "a", "b", {"subject": "x", "committer_at": start - timedelta(hours=2)},
+            window_start=start, window_end=end),
+        "before head unread": pr.step_close_from_commit("a", "b", None, before_known=False),
+        "no lasting trace": pr.step_close_from_commit("a", "a", None),
+    }
+    for kind, (_produced, _artifact, note) in closes.items():
+        assert pr.step_note_kind(note) == kind, note
+    # A subject that itself ends like the suffix or holds quotes is still a quoted subject.
+    assert pr.step_note_kind(pr.commit_subject_note('say "hi" (window unchecked)')) == "subject quoted"
+    assert pr.step_note_kind(None).startswith("empty")
+    assert pr.step_note_kind("hand-written words") == pr.STEP_NOTE_OTHER
+
+
+def test_project_steps_counts_notes_by_kind() -> None:
+    rows = [
+        {"produced": 1, "note": None, "closed_at": "2026-12-08T04:31:20+00:00"},
+        {"produced": 1, "note": 'commit: "built it"', "closed_at": "2026-12-09T10:00:00+00:00"},
+        {"produced": 1, "note": 'commit: "more"', "closed_at": "2026-12-10T10:00:00+00:00"},
+        {"produced": 1, "note": pr._UNTRUSTED_NOTE, "closed_at": "2026-12-11T10:00:00+00:00"},
+        {"produced": 0, "note": pr.NO_TRACE_NOTE, "closed_at": "2026-12-12T10:00:00+00:00"},
+    ]
+    runner = _StepPsql(rows)
+    lines, full = pr.run("steps", [], runner, Path("/unused"))
+    assert lines[0] == "5 project step(s)"
+    assert lines[1] == "2 subject quoted (produced 2, newest 2026-12-10T10:00:00+00:00)"
+    assert "1 commit unread (produced 1, newest 2026-12-11T10:00:00+00:00)" in lines
+    assert "1 no lasting trace (produced 0, newest 2026-12-12T10:00:00+00:00)" in lines
+    assert any(line.startswith("commit unread: Hub could not read the commit") for line in lines)
+    assert full["steps"] == 5 and full["kinds"]["subject quoted"]["count"] == 2
+    # Read-only, bare rows, one statement.
+    sql, flags = runner.queries[0]
+    assert sql.lstrip().upper().startswith("SELECT") and "orion_project_step" in sql and "-At" in flags
+
+    assert pr.run("steps", [], _StepPsql([]), Path("/unused"))[0] == ["no project steps yet"]
+    assert pr.parse_subcommand(["steps"]) == ("steps", [])
+    with pytest.raises(pr.ProjectError, match="takes no arguments"):
+        pr.parse_subcommand(["steps", "extra"])
+    denied = _StepPsql([], code=1, out="ERROR:  permission denied for table orion_project_step")
+    with pytest.raises(pr.ProjectError, match="GRANT SELECT ON orion_project_step"):
+        pr.run("steps", [], denied, Path("/unused"))
 
 
 def test_close_project_step_with_commit_and_window(tmp_path: Path) -> None:

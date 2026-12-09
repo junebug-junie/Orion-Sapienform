@@ -1312,6 +1312,10 @@ services:
     - name: public.orion_turn_step
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/orion_record.py
+    - name: public.orion_want_event
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_want.py
+      primary_basis: only writer
     - name: public.person_link
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/person_record.py

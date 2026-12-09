@@ -1,6 +1,7 @@
-"""Body car Phase 4: store body outcomes and change events, then ack the Pi.
+"""Body car Phase 4: store body outcomes and change events, then ack the Pi. Phase 6: open the traverse acts.
 
-Spec: docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md §4.1-4.2.
+Spec: docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md §4.1-4.2;
+docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode-spec.md §6.3 "Acts", §6.5.
 
 Two routes, both idempotent:
 - physical_body.outcome.v1 -> embodied_action. Upsert by action_id. A timeline entry is added once
@@ -16,6 +17,15 @@ taken from it, else the base pbo-<action_id>-<status> is used (older Pis). The c
 second outcome, pbo-<action_id>-<status>-witness: same status and observed_at, so it adds no timeline entry
 and only sets the witness fields on the row. The Pi stops republishing a row only when that
 ack arrives. Postgres is the real durability; the ack only moves the Pi outbox.
+
+Phase 6. The first outcome row of an Orion move that passed admission and the gate carries
+traverse_acts (both acts, built on the Pi by orion.grammar.body_act_build). They are opened in
+grammar_acts in the SAME transaction that stores that row: the act open rides the durable ack, so there
+is no act without its action row and no second outbox path. A replay opens nothing new. A row with no
+traverse_acts opens none, and neither does a refusal (admission: or gate:) or a row that is not Orion's.
+A session end arrives as a state row with change_kind "session_ended" and is stored like any other
+change (to_value = the ended reason, detail = lease id, who, moves used, moves max).
+traverse_acts and retry_after_s are message fields only, never columns.
 
 A payload that does not validate, or an unknown physical_body.* kind, is dead-lettered
 (bus_fallback_log) and acked as rejected {event_id: reason} when an event id can be read, so the Pi
@@ -33,7 +43,10 @@ from typing import Any, Callable, Optional
 from pydantic import ValidationError
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.grammar.body_act_build import TRAVERSE_ACTOR, build_traverse_acts
+from orion.schemas.grammar import ActV1
 from orion.schemas.physical_body import (
+    ADMISSION_REASON_PREFIX,
     PHYSICAL_BODY_OUTCOME_KIND,
     PHYSICAL_BODY_STATE_KIND,
     PHYSICAL_BODY_STORED_KIND,
@@ -55,6 +68,11 @@ TERMINAL_STATUSES = frozenset({
 OUTBOX_TRACE_KEY = "outbox_event_id"
 # Old-shape outcomes (before the typed fields) carried these only as evidence_refs strings.
 _EVIDENCE_KEYS = ("who", "source", "uno_session", "seq")
+# Only Orion's own moves open a traverse act (orion/grammar/body_acts.py). Attended and RC drives are Juniper's.
+ORION_SOURCE = "orion"
+# The runtime's motion-gate refusal prefix (services/orion-body-runtime/app/runtime.py f"gate:{adm.reason}").
+GATE_REASON_PREFIX = "gate:"
+ACT_OPEN_COMPONENT = "sql-writer.physical_body_persist"
 
 
 def is_physical_body_kind(kind: str) -> bool:
@@ -154,6 +172,8 @@ def merge_action_row(
         "started_at": None, "ended_at": None,
         "received_at": received_at, "stored_at": now,
         "evidence_refs": [],
+        "why": None, "orion_session_id": None, "human_label": None, "label_by": None,
+        "demo_kind": None, "applied_trace": None, "trace_truncated": None,
     }
     before = deepcopy(row)
     event_id = outcome_event_id(out.action_id, out.status)
@@ -181,6 +201,13 @@ def merge_action_row(
         "uno_session": out.uno_session or legacy.get("uno_session"),
         "seq": out.seq if out.seq is not None else legacy.get("seq"),
         "cmd_id": out.command_id,
+        # Phase 6. why rides every outcome row of an Orion move; the session id rides Orion and RC rows;
+        # a label is given once, by a person, at drive time. Kept once known: a later row never blanks them.
+        "why": out.why,
+        "orion_session_id": out.orion_session_id,
+        "human_label": out.human_label,
+        "label_by": out.label_by,
+        "demo_kind": out.demo_kind,
     }
     for key, value in fills.items():
         if _missing(row.get(key)) and not _missing(value):
@@ -204,6 +231,12 @@ def merge_action_row(
         row["witness_reason"] = out.witness_reason
         row["motion_observed"] = out.motion_observed if out.witness_reason == "witnessed" else None
         row["witness"] = dict(out.witness or {})
+    # RC demonstration trace: carried by the one terminal row (a link loss keeps the partial trace). An empty
+    # trace is still a trace, so "is not None", not truthiness.
+    if out.applied_trace is not None:
+        row["applied_trace"] = [list(sample) for sample in out.applied_trace]
+    if out.trace_truncated is not None:
+        row["trace_truncated"] = bool(out.trace_truncated)
     refs = list(row.get("evidence_refs") or [])
     for ref in out.evidence_refs:
         if ref not in refs:
@@ -242,38 +275,130 @@ _ACTION_COLUMNS = (
     "action_id", "body_id", "node", "source", "who", "correlation_id", "requested", "applied",
     "status", "reason", "motion_observed", "witness_reason", "witness", "timeline", "uno_session",
     "seq", "cmd_id", "started_at", "ended_at", "received_at", "stored_at", "evidence_refs",
+    "why", "orion_session_id", "human_label", "label_by", "demo_kind", "applied_trace", "trace_truncated",
 )
 
 
+def traverse_acts_to_open(out: PhysicalBodyOutcomeV1) -> list[ActV1]:
+    """The traverse acts this outcome row may open (Phase 6 seam: only the first row of an admitted move has any).
+
+    Refused here, with a log line, so a Pi bug can never open an act the grader would then count:
+    * a row that is not Orion's own (attended and RC drives are Juniper's acts);
+    * a refusal, at admission or at the gate (a refused request is never graded as a failed traverse);
+    * an act that is not one of the two build_traverse_acts(action_id) makes: same act_id, actor, verb,
+      object and signal. The message cannot open an act under another actor or for another action.
+    """
+    if not out.traverse_acts:
+        return []
+    if out.source != ORION_SOURCE:
+        logger.warning("traverse_acts_ignored action_id=%s why=source_%s", out.action_id, out.source or "none")
+        return []
+    if out.status == "rejected" and out.reason.startswith((ADMISSION_REASON_PREFIX, GATE_REASON_PREFIX)):
+        logger.warning("traverse_acts_ignored action_id=%s why=refused reason=%s", out.action_id, out.reason)
+        return []
+    expected = {a.act_id: a for a in build_traverse_acts(out.action_id)}
+    acts: list[ActV1] = []
+    for act in out.traverse_acts:
+        want = expected.get(act.act_id)
+        same = want is not None and (act.actor, act.verb, act.object_ref) == (want.actor, want.verb, want.object_ref) \
+            and act.expect is not None and want.expect is not None and act.expect.signal_id == want.expect.signal_id
+        if not same:
+            logger.warning("traverse_act_ignored action_id=%s act_id=%s why=not_this_actions_traverse_act",
+                           out.action_id, act.act_id)
+            continue
+        if act.act_id not in {a.act_id for a in acts}:
+            acts.append(act)
+    return acts
+
+
+def open_traverse_acts(sess: Any, out: PhysicalBodyOutcomeV1, *, opened_at: datetime) -> list[str]:
+    """Open this row's traverse acts in the caller's transaction. Returns the act ids opened now.
+
+    An act that already has a row (a replay, or one the resolver closed) is left alone. opened_at is the time
+    sql-writer received the row, on Athena's clock: the resolver checks the 120 s horizon on that clock, so a Pi
+    clock that runs behind, or an outbox replay hours later, cannot open an act that is already past its horizon
+    and have it close "no row" seconds before its terminal row lands. The Pi's own times stay on embodied_action.
+    """
+    acts = traverse_acts_to_open(out)
+    if not acts:
+        return []
+    from sqlalchemy import text
+
+    from orion.grammar.act_ledger import open_act
+    from orion.grammar.acts import act_opened_event
+
+    have = {str(r[0]) for r in sess.execute(text("SELECT act_id FROM grammar_acts WHERE act_id = ANY(:ids)"),
+                                            {"ids": [a.act_id for a in acts]})}
+    opened: list[str] = []
+    for act in acts:
+        if act.act_id in have:
+            continue
+        open_act(sess, act_opened_event(act, source_service=TRAVERSE_ACTOR, source_component=ACT_OPEN_COMPONENT,
+                                        correlation_id=out.correlation_id, at=opened_at))
+        opened.append(act.act_id)
+    return opened
+
+
+def upsert_action_in_session(
+    sess: Any, out: PhysicalBodyOutcomeV1, *, node: Optional[str], received_at: datetime,
+    now: Optional[datetime] = None, open_acts: bool = True,
+) -> tuple[bool, list[str]]:
+    """Row-locked read-merge-write of one outcome, plus its traverse act opens, in the caller's transaction.
+
+    Returns (row changed, act ids opened). Commits nothing: the row and its acts land together or not at all.
+    """
+    from app.models.embodied_body import EmbodiedActionSQL
+
+    obj = (
+        sess.query(EmbodiedActionSQL)
+        .filter(EmbodiedActionSQL.action_id == out.action_id)
+        .with_for_update()
+        .one_or_none()
+    )
+    existing = {c: getattr(obj, c) for c in _ACTION_COLUMNS} if obj is not None else None
+    row, changed = merge_action_row(
+        existing, out, node=node, received_at=received_at, now=now or datetime.now(timezone.utc),
+    )
+    if changed:
+        if obj is None:
+            sess.add(EmbodiedActionSQL(**row))
+        else:
+            for key, value in row.items():
+                setattr(obj, key, value)
+        sess.flush()
+    opened = open_traverse_acts(sess, out, opened_at=received_at) if open_acts else []
+    return changed, opened
+
+
+def _act_ledger_enabled() -> bool:
+    """SQL_WRITER_ACT_LEDGER_ENABLED: off means sql-writer keeps no grammar_acts at all, so no act is opened."""
+    from app.settings import settings
+
+    return bool(getattr(settings, "sql_writer_act_ledger_enabled", True))
+
+
 def db_upsert_action(out: PhysicalBodyOutcomeV1, *, node: Optional[str], received_at: datetime) -> bool:
-    """Row-locked read-merge-write. True when the row changed, False on a pure replay."""
+    """One transaction: the embodied_action row and the traverse acts its message carries.
+
+    True when the row changed or an act opened, False on a pure replay. A database error (the row or an
+    act open) rolls both back and raises: the row is not acked and the Pi republishes it.
+    """
     from sqlalchemy.exc import IntegrityError
 
     from app.db import get_session, remove_session
-    from app.models.embodied_body import EmbodiedActionSQL
 
     for attempt in (1, 2):
         sess = get_session()
         try:
-            obj = (
-                sess.query(EmbodiedActionSQL)
-                .filter(EmbodiedActionSQL.action_id == out.action_id)
-                .with_for_update()
-                .one_or_none()
+            changed, opened = upsert_action_in_session(
+                sess, out, node=node, received_at=received_at, open_acts=_act_ledger_enabled(),
             )
-            existing = {c: getattr(obj, c) for c in _ACTION_COLUMNS} if obj is not None else None
-            row, changed = merge_action_row(
-                existing, out, node=node, received_at=received_at, now=datetime.now(timezone.utc),
-            )
-            if not changed:
+            if not changed and not opened:
                 sess.rollback()
                 return False
-            if obj is None:
-                sess.add(EmbodiedActionSQL(**row))
-            else:
-                for key, value in row.items():
-                    setattr(obj, key, value)
             sess.commit()
+            if opened:
+                logger.info("traverse_acts_opened action_id=%s act_ids=%s", out.action_id, opened)
             return True
         except IntegrityError:
             # Two outcomes of one new action raced on the insert; the retry sees the winner's row.

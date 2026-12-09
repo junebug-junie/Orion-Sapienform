@@ -1,0 +1,83 @@
+name: skills.body.traverse.v1
+label: Skills — Body Traverse (one bounded car move)
+description: >
+  Ask Orion's car body (the Hermes car) for ONE small move: a direction word (forward, back,
+  spin_left, spin_right), an effort word (low; medium only after the camera witness is calibrated),
+  a duration of 200 to 1000 ms, and why. Works only from a chat turn with Juniper, and only inside
+  a session she armed at the car (skills.body.inspect.v1 shows the session). No speeds are accepted:
+  the Pi's fixed table turns the words into one bounded motor command. Sends one typed request on
+  orion:physical_body:action_request and waits for the Pi's outcome. Returns status, reason,
+  witness_reason, motion_observed and the witness frame sha256s. "completed" means the Uno applied
+  the output, not that the wheels moved: motion_observed stays null until the witness is calibrated.
+  A refusal tells why (no_session, origin_not_allowed, effort_not_allowed, admission:too_soon with a
+  wait time, admission:rc_proof_stale). No outcome in time is outcome_unknown, which is not success.
+  The verb never retries: a second move is a new choice.
+category: ExecutiveControl
+priority: low
+interruptible: false
+can_interrupt_others: false
+requires_gpu: false
+requires_memory: false
+side_effect_level: moderate
+timeout_ms: 15000
+max_recursion_depth: 0
+services: []
+input_schema:
+  type: object
+  properties:
+    motion:
+      type: string
+      enum: [forward, back, spin_left, spin_right]
+      description: Direction word. No free steering.
+    effort:
+      type: string
+      enum: [low, medium]
+      description: low until the camera witness is calibrated; medium is refused before that.
+    duration_ms:
+      type: integer
+      minimum: 200
+      maximum: 1000
+      description: How long the move runs. The firmware cap is 1000 ms.
+    why:
+      type: string
+      minLength: 1
+      maxLength: 280
+      description: Orion's reason in Orion's own words. Stored with the move.
+  required: [motion, effort, duration_ms, why]
+  additionalProperties: false
+output_schema:
+  type: object
+  properties:
+    status: {type: string}
+    reason: {type: string}
+    detail: {type: [string, "null"]}
+    sent: {type: boolean}
+    action_id: {type: [string, "null"]}
+    motion: {type: [string, "null"]}
+    effort: {type: [string, "null"]}
+    duration_ms: {type: [integer, "null"]}
+    witness_reason: {type: [string, "null"]}
+    motion_observed: {type: [boolean, "null"]}
+    before_sha256: {type: [string, "null"]}
+    after_sha256: {type: [string, "null"]}
+    retry_after_s: {type: [number, "null"]}
+    guidance: {type: [string, "null"]}
+    last_status_seen: {type: [string, "null"]}
+    session: {type: [object, "null"]}
+    summary: {type: string}
+plan:
+  - name: skills.body.traverse.v1
+    description: Execute the direct Cortex-side body move skill (one bus request, no model call, no GPU).
+    order: 0
+    services: []
+
+# Runs only on a chat turn with Juniper (Phase 6 decision D6), so it never bids: tier 0, family turn.
+# The verb gate (orion/cognition/verb_physiology.py) allows tier 0 only with family turn or autonomic.
+# The move itself is the act of actor orion-body-runtime, whose family embodiment.active is declared
+# in config/physiology/families.yaml (tier 0, priority interactive). Checked by
+# scripts/check_verb_physiology.py.
+physiology:
+  tier: 0
+  family: turn
+  lanes: []
+  deferrable_window_s: 0

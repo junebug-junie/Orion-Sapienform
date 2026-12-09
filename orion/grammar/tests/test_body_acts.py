@@ -1,4 +1,5 @@
-"""Body car traverse acts, pure (spec 2026-12-08-body-car-phase4-experience-spec.md section 4.4).
+"""Body car traverse acts, pure (spec 2026-12-08-body-car-phase4-experience-spec.md section 4.4; Phase 6 censor
+rules, spec 2026-12-09-body-car-phase6-command-mode-spec.md section 6.3 and acceptance checks 4 and 5).
 
 The DB path (open -> resolve -> close, SHADOW on/off) is services/orion-sql-writer/tests/test_body_traverse_act_integration.py.
 """
@@ -65,6 +66,60 @@ def test_motor_applied_grades():
 def test_cut_drives_are_censored_never_a_zero(status, reason):
     out = _grade(MOTOR_APPLIED_SIGNAL, _row(status, reason=reason, applied=None))
     assert out is not None and is_void_note(out.note)
+
+
+@pytest.mark.parametrize("status,reason", [
+    ("interrupted_manual_takeover", "rc sticks took over"), ("stopped_by_safety", "uno reports estop"),
+    ("unknown", "store lost"), ("failed", "serial_disconnect: gone"), ("failed", "uno_session_changed"),
+])
+@pytest.mark.parametrize("motion", [True, False])
+def test_a_cut_drive_censors_the_witness_act_too_whatever_the_camera_saw(status, reason, motion):
+    """Phase 6 acceptance check 4 (RC wins: the act closes censored) and "power loss never writes a false 0".
+    When RC takes over, the camera pair shows the car moving under Juniper's sticks: that is not Orion's motion,
+    so it must not grade the witness act 1. A link loss with a "no motion" pair must not grade it 0. Before
+    Phase 6 the witness verdict was read first and both graded."""
+    row = _row(status, reason=reason, applied=None, motion=motion, witness="witnessed")
+    for signal in (MOTOR_APPLIED_SIGNAL, MOTION_WITNESSED_SIGNAL):
+        out = _grade(signal, row)
+        assert out is not None and is_void_note(out.note), (signal, out)
+        assert out.source == "expired"
+
+
+def test_an_admission_refusal_is_censored_never_a_failed_traverse():
+    """Phase 6 spec 6.3: a refusal before the gate has no act (the Pi attaches none, sql-writer opens none). If
+    one ever had, it closes censored: the Pi never tried, so a 0 on motor_applied would be a false failure."""
+    from orion.schemas.physical_body import ADMISSION_REASON_PREFIX
+
+    for word in ("too_soon", "rc_proof_stale", "lease_ended", "lease_moves_used", "effort_not_allowed"):
+        row = _row("rejected", reason=f"{ADMISSION_REASON_PREFIX}{word}", applied=None)
+        for signal in (MOTOR_APPLIED_SIGNAL, MOTION_WITNESSED_SIGNAL):
+            out = _grade(signal, row)
+            assert out is not None and is_void_note(out.note) and "body_not_admitted" in out.note
+    # A gate refusal and a Uno NAK are the body saying no to a real try: still a graded 0 (Phase 4 rule kept).
+    for reason in ("gate:link_not_ready", "uno_nak:range"):
+        out = _grade(MOTOR_APPLIED_SIGNAL, _row("rejected", reason=reason, applied=None))
+        assert out.value == 0.0 and not is_void_note(out.note)
+
+
+def test_an_uncut_drive_still_grades_the_witness_act_from_the_camera():
+    """The censor rule is only for cuts: a completed, failed (no ack) or timed-out move keeps its witness grade."""
+    assert _grade(MOTION_WITNESSED_SIGNAL, _row("completed", motion=True, witness="witnessed")).value == 1.0
+    stuck = _grade(MOTION_WITNESSED_SIGNAL, _row("timeout", applied=None, motion=False, witness="witnessed"))
+    assert stuck.value == 0.0 and not is_void_note(stuck.note)
+    # Uncalibrated (issue #4744): no verdict, so the act waits and then closes censored. Never a 0.
+    assert _grade(MOTION_WITNESSED_SIGNAL, _row("completed", witness="uncalibrated")) is None
+    late = _grade(MOTION_WITNESSED_SIGNAL, _row("completed", witness="uncalibrated"), now=AFTER)
+    assert is_void_note(late.note) and "uncalibrated" in late.note
+
+
+def test_both_acts_of_one_move_have_the_locked_ids():
+    """Phase 6 acceptance check 5: act_id = stable_act_id(orion-body-runtime, traverse, <key>)."""
+    from orion.grammar.body_acts import build_traverse_acts
+
+    motor, witness = build_traverse_acts("orion-a1")
+    assert motor.act_id == stable_act_id("orion-body-runtime", "traverse", "orion-a1")
+    assert witness.act_id == stable_act_id("orion-body-runtime", "traverse", "orion-a1:motion_witnessed")
+    assert (motor.expect.signal_id, witness.expect.signal_id) == ("motor_applied", "motion_witnessed")
 
 
 def test_no_row_waits_then_censors_at_the_horizon():

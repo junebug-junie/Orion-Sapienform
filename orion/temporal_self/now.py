@@ -199,6 +199,11 @@ def _action_outcome_magnitude(p: Mapping[str, Any]) -> Optional[float]:
         return 2.0
     if p.get("motion_observed") is not None and p.get("witness_reason") == "witnessed":
         return 1.0
+    # Phase 6 (D4): Orion's own admitted move is an experience even unwitnessed. Ranked with a witnessed drive, so
+    # it never sorts NULLS LAST in NOW_CANDIDATES_SQL once the kind has enough history for salience. HAND-SET like
+    # the rest of this rule; UNVERIFIED against outcomes (0 Orion moves stored on 2026-12-09).
+    if p.get("source") == "orion" and status in ("completed", "unknown"):
+        return 1.0
     return None
 
 

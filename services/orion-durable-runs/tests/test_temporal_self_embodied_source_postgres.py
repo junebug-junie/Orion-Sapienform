@@ -2,6 +2,9 @@
 their SQL against the real tables (the migration file), and only consequential, now-worthy rows stored inside the window
 come back through their adapters.
 
+Phase 6 (spec 2026-12-09 section 6.5, decision D4): with the v2 migration too, an admitted Orion move is read with its
+why and felt even unwitnessed; an "admission:" refusal and a session_ended row are never read; a gate refusal is.
+
 Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one). Each test makes its own schema.
 """
 
@@ -26,11 +29,12 @@ pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_D
 
 TZ = "America/Denver"
 MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_embodied_body_v1.sql"
+MIGRATION_V2 = REPO_ROOT / "services/orion-sql-db/manual_migration_embodied_body_v2.sql"
 LO = datetime(2026, 12, 8, 0, 0, tzinfo=timezone.utc)
 HI = LO + timedelta(hours=12)
 
 
-def with_db(fn, *, migrate: bool = True):
+def with_db(fn, *, migrate: bool = True, v2: bool = False):
     from uuid import uuid4
 
     from psycopg import AsyncConnection
@@ -47,9 +51,10 @@ def with_db(fn, *, migrate: bool = True):
                     "options": f"-c search_path={schema}"}) as pool:
                 if migrate:
                     async with pool.connection() as conn:
-                        for stmt in re.sub(r"--[^\n]*", "", MIGRATION.read_text()).split(";"):
-                            if stmt.strip():
-                                await conn.execute(stmt, prepare=False)
+                        for path in (MIGRATION, MIGRATION_V2) if v2 else (MIGRATION,):
+                            for stmt in re.sub(r"--[^\n]*", "", path.read_text()).split(";"):
+                                if stmt.strip():
+                                    await conn.execute(stmt, prepare=False)
                 await fn(pool)
         finally:
             async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
@@ -188,5 +193,79 @@ def test_a_witness_folded_in_later_emits_the_drive_in_the_later_window():
         _, later = await reader.read(LO + timedelta(hours=2), HI, ticks=False, kinds=kinds)
         assert [e.event_id for e in later] == ["embodied_action:a-late-witness"]
         assert later[0].label.startswith("drove ")
+
+    with_db(scenario)
+
+
+# ------------------------------------------------------------------ Phase 6: Orion's own moves (decision D4)
+WHY = "I want to see what is behind the lamp"
+
+
+async def _insert_orion(pool, aid, *, status, reason, witness=None, source="orion", why=WHY, with_why=True):
+    t = LO + timedelta(hours=1)
+    cols = ("action_id, body_id, node, source, who, correlation_id, requested, applied, status, reason,"
+            " witness_reason, started_at, ended_at, stored_at")
+    vals = [aid, "hermes-car", "hermes", source, "orion" if source == "orion" else "juniper", f"corr-{aid}",
+            json.dumps({"left": 40, "right": 40, "ttl_ms": 500}), json.dumps({"left": 40, "right": 40}), status,
+            reason, witness, t - timedelta(seconds=5), t - timedelta(seconds=4), t]
+    if with_why:
+        cols += ", why, orion_session_id"
+        vals += [why if source == "orion" else None, "session:juniper:abc"]
+    marks = ", ".join("%s::jsonb" if i in (6, 7) else "%s" for i in range(len(vals)))
+    async with pool.connection() as conn:
+        await conn.execute(f"INSERT INTO embodied_action ({cols}) VALUES ({marks})", vals)
+
+
+def test_d4_orion_moves_through_the_real_read():
+    """Admitted unwitnessed Orion move: present, with why. Admission refusal: absent. Gate refusal: present.
+    session_ended and an unwitnessed RC demonstration: absent."""
+    from app.temporal_self_sources import QUERIES, SourceReader
+
+    async def scenario(pool):
+        await _insert_orion(pool, "orion-done", status="completed", reason="applied_output_ttl_elapsed",
+                            witness="uncalibrated")
+        await _insert_orion(pool, "orion-bare", status="completed", reason="applied_output_ttl_elapsed")
+        await _insert_orion(pool, "orion-soon", status="rejected", reason="admission:too_soon")
+        await _insert_orion(pool, "orion-stale", status="rejected", reason="admission:rc_proof_stale")
+        await _insert_orion(pool, "orion-gate", status="rejected", reason="gate:rc_owns_motors")
+        await _insert_orion(pool, "orion-open", status="accepted", reason="admitted")
+        await _insert_orion(pool, "rc-session:juniper:abc-1", status="completed", reason="rc_demonstration",
+                            source="rc", witness="late_pair")
+        async with pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO embodied_body_event (event_id, body_id, node, kind, to_value, detail, observed_at,"
+                " stored_at) VALUES ('pbs-end', 'hermes-car', 'hermes', 'session_ended', 'trouble:failed',"
+                " %s::jsonb, %s, %s)",
+                (json.dumps({"lease_id": "session:juniper:abc", "who": "juniper", "moves_used": 2, "moves_max": 10}),
+                 LO + timedelta(hours=1), LO + timedelta(hours=1)))
+            # The SQL itself leaves admission refusals out, before the adapter refuses them again.
+            sql = next(q.sql for q in QUERIES if q.kind == "embodied_action")
+            cur = await conn.execute(sql, {"lo": LO, "hi": HI})
+            read = {r["action_id"] for r in await cur.fetchall()}
+        assert read == {"orion-done", "orion-bare", "orion-gate", "rc-session:juniper:abc-1"}
+        _, events = await SourceReader(pool, TZ).read(LO, HI, ticks=False,
+                                                      kinds=("embodied_action", "embodied_body_event"))
+        by_id = {e.event_id: e for e in events}
+        assert set(by_id) == {"embodied_action:orion-done", "embodied_action:orion-bare", "embodied_action:orion-gate"}
+        done = by_id["embodied_action:orion-done"]
+        assert done.label == ("I asked to move forward, low, 0.5 s: Uno applied it; motion not observed"
+                              f" (uncalibrated) (why: {WHY})")
+        assert done.payload["why"] == WHY and done.payload["motion_observed"] is None
+        assert by_id["embodied_action:orion-gate"].verdict == "rejected"
+
+    with_db(scenario, v2=True)
+
+
+def test_a_database_without_v2_still_reads_orion_moves_with_no_why():
+    """optional_column: with v1 only, why is read as NULL. The window does not fail; the label has no why-clause."""
+    from app.temporal_self_sources import SourceReader
+
+    async def scenario(pool):
+        await _insert_orion(pool, "orion-done", status="completed", reason="applied_output_ttl_elapsed",
+                            witness="uncalibrated", with_why=False)
+        _, events = await SourceReader(pool, TZ).read(LO, HI, ticks=False, kinds=("embodied_action",))
+        assert [e.event_id for e in events] == ["embodied_action:orion-done"]
+        assert events[0].label == "I asked to move forward, low, 0.5 s: Uno applied it; motion not observed (uncalibrated)"
+        assert "why" not in events[0].payload
 
     with_db(scenario)

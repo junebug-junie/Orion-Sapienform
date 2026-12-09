@@ -29,7 +29,35 @@
     if (status === "never_published") return "Body: never published";
     const age = data.age_s == null ? "?" : Math.round(data.age_s) + "s";
     const s = data.state || {};
-    return "Body: " + status + " " + age + " · " + (s.control_mode || "?") + "/" + (s.command_owner || "?") + undrivable(s);
+    const sess = sessionText(data);
+    return "Body: " + status + " " + age + " · " + (s.control_mode || "?") + "/" + (s.command_owner || "?") + undrivable(s) + (sess ? " · " + sess : "");
+  }
+
+  // Phase 6: the session lease Juniper arms at the car (state.orion_session).
+  // Orion may ask for a move only while it is live. Status and counts only:
+  // a move's "why" is never shown on the chip. When the body state is not
+  // live, the last session word may be old, so it is not shown as live.
+  function sessionText(data) {
+    const o = data && data.state && data.state.orion_session;
+    if (!o || !o.status) return "";
+    if (o.status === "ended") return "session ended: " + (o.ended_reason || "unknown");
+    if (data.status !== "live") return "session unknown (body " + (data.status || "unknown") + ")";
+    if (o.status === "pending_rc_proof") return "session waiting for RC proof";
+    if (o.status === "live") {
+      const left = Math.max(0, (Number(o.moves_max) || 0) - (Number(o.moves_used) || 0));
+      return "session live, " + left + (left === 1 ? " move left" : " moves left");
+    }
+    return "session " + o.status;
+  }
+
+  function sessionLine(data) {
+    const o = data && data.state && data.state.orion_session;
+    if (!o || !o.status) return "session: none armed";
+    const parts = ["session: " + (sessionText(data).replace(/^session /, "") || o.status)];
+    parts.push((Number(o.moves_used) || 0) + " of " + (Number(o.moves_max) || 0) + " moves used");
+    if (o.who) parts.push("armed by " + o.who);
+    if (o.status !== "ended" && o.expires_at) parts.push("expires " + o.expires_at);
+    return parts.join(", ");
   }
 
   // Live but cannot drive: the serial link is not ready or speaks the old
@@ -61,6 +89,7 @@
     ];
     const last = data && data.outcomes && data.outcomes[0];
     lines.push(last ? "last outcome: " + last.status + " (" + last.reason + ")" : "last outcome: none");
+    lines.push(sessionLine(data));
     if (frame !== undefined) lines.push(cameraLine(frame));
     lines.push("received " + ((data && data.received_count) || 0) + ", invalid " + ((data && data.invalid_count) || 0));
     return lines.join("\n");
@@ -92,7 +121,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { chipText: chipText, chipTitle: chipTitle, cameraLine: cameraLine };
+    module.exports = { chipText: chipText, chipTitle: chipTitle, cameraLine: cameraLine, sessionText: sessionText };
     return;
   }
   document.addEventListener("DOMContentLoaded", function () {

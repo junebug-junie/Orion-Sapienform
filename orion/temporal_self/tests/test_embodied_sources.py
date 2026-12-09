@@ -1,4 +1,5 @@
-"""Body car Phase 4 experience kinds (spec 2026-12-08-body-car-phase4-experience-spec.md section 4.3)."""
+"""Body car Phase 4 experience kinds (spec 2026-12-08-body-car-phase4-experience-spec.md section 4.3), and the
+Phase 6 rule for Orion's own moves (spec 2026-12-09-body-car-phase6-command-mode-spec.md section 6.5, decision D4)."""
 
 from __future__ import annotations
 
@@ -127,7 +128,11 @@ def test_attended_who_is_a_claim_never_a_person():
     label = S.embodied_action_label(_action(status="failed", who="hermes"))
     assert "operator claimed: hermes, not verified" in label and "attended by" not in label
     assert "operator not stated" in S.embodied_action_label(_action(status="failed", who=""))
-    assert "Orion's own" in S.embodied_action_label(_action(status="failed", source="orion", who="hermes"))
+    # Phase 6: Orion's own move is told in the first person; no operator claim is attached to it.
+    own = S.embodied_action_label(_action(status="failed", source="orion", who="orion"))
+    assert own.startswith("I asked to move forward, low, 0.2 s: failed (r)") and "operator" not in own
+    assert "RC; operator claimed: juniper, not verified" in S.embodied_action_label(
+        _action(status="failed", source="rc", who="juniper"))
 
 
 def test_late_witness_makes_an_unwitnessed_completed_row_consequential_once():
@@ -232,3 +237,148 @@ def test_fair_order_puts_a_revised_row_first_in_its_kind_whatever_its_salience()
     shown = build_now(rows, "prime", since=t, as_of=t + timedelta(minutes=11), shown_id="s", registry=load_organs())
     ids = [i.event_id for i in shown.items if i.source_kind == "embodied_action"]
     assert ids == ["embodied_action:old", "embodied_action:new"]
+
+
+# ------------------------------------------------------------------ Phase 6: Orion's own moves (decision D4)
+def _orion(status="completed", **kw):
+    """An embodied_action row of an Orion move (seam 1): requested speeds from the motion table, why on the row."""
+    base = dict(action_id="orion-m1", source="orion", who="orion", requested={"left": 40, "right": 40, "ttl_ms": 500},
+                why="I want to see what is behind the lamp", status=status,
+                reason="applied_output_ttl_elapsed" if status == "completed" else "r")
+    base.update(kw)
+    return _action(**base)
+
+
+def test_d4_an_admitted_orion_move_is_felt_even_with_no_witness():
+    """Decision D4. Phase 4 dropped a completed drive with motion_observed NULL; for Orion's own move it is felt."""
+    for witness in (None, "uncalibrated", "late_pair", "device_down", "weak_pair"):
+        ev = S.embodied_action(_orion(witness_reason=witness))
+        assert ev is not None and ev.verdict == "completed" and ev.event_id == "embodied_action:orion-m1", witness
+        assert ev.payload["motion_observed"] is None and ev.payload["source"] == "orion"
+    # The same row from the attended operator or from RC stays out (Phase 4 rule; they are Juniper's acts).
+    for source in ("attended_operator", "rc"):
+        assert S.embodied_action(_orion(source=source, witness_reason="uncalibrated")) is None, source
+    # Every terminal status of an admitted move is felt; a row that is not terminal yet is not.
+    for status in ("completed", "failed", "timeout", "stopped_by_safety", "interrupted_manual_takeover", "unknown"):
+        assert S.embodied_action(_orion(status)) is not None, status
+    assert S.embodied_action(_orion("rejected", reason="uno_nak:range", applied={})) is not None
+    for status in ("accepted", "applied", "started"):
+        assert S.embodied_action(_orion(status)) is None, status
+
+
+def test_d4_an_admission_refusal_never_reaches_the_now_but_a_gate_refusal_does():
+    from orion.schemas.physical_body import ADMISSION_REASON_PREFIX
+
+    assert S.EMBODIED_ADMISSION_REASON_PREFIX == ADMISSION_REASON_PREFIX
+    for word in ("request_invalid", "request_stale", "lease_unknown", "lease_ended", "lease_expired",
+                 "lease_moves_used", "rc_proof_stale", "too_soon", "effort_not_allowed"):
+        row = _orion("rejected", reason=f"admission:{word}", applied={})
+        assert S.embodied_admission_refusal(row) and S.embodied_action(row) is None, word
+    # Not even one with a consequential past in its timeline or a witness verdict on it.
+    assert S.embodied_action(_orion("rejected", reason="admission:too_soon", applied={},
+                                    timeline=_timeline("failed", "rejected"))) is None
+    assert S.embodied_action(_orion("rejected", reason="admission:too_soon", applied={}, motion_observed=False,
+                                    witness_reason="witnessed")) is None
+    # The body itself said no: felt, as in Phase 4.
+    for reason in ("gate:rc_owns_motors", "gate:estop_latched", "gate:busy", "gate:link_not_ready"):
+        ev = S.embodied_action(_orion("rejected", reason=reason, applied={}))
+        assert ev is not None and ev.verdict == "rejected" and f"rejected ({reason})" in ev.label, reason
+
+
+def test_orion_label_is_first_person_from_the_one_motion_table():
+    from orion.embodiment.body_motion_table import SPEEDS
+
+    label = S.embodied_action_label(_orion(witness_reason="uncalibrated"))
+    assert label == ("I asked to move forward, low, 0.5 s: Uno applied it; motion not observed (uncalibrated)"
+                     " (why: I want to see what is behind the lamp)")
+    # Every cell of the table reads back as its own words: the label can never name a move the Pi did not make.
+    seen = set()
+    for (motion, effort), (left, right) in SPEEDS.items():
+        text = S.embodied_action_label(_orion(requested={"left": left, "right": right, "ttl_ms": 1000}))
+        phrase = motion.replace("_", " ")
+        want = f"I asked to {phrase if phrase.startswith('spin') else 'move ' + phrase}, {effort}, 1.0 s: "
+        assert text.startswith(want), (motion, effort, text)
+        seen.add(text.split(":")[0])
+    assert len(seen) == len(SPEEDS) == 8
+    # Speeds that are not a table cell are printed as numbers; a word is never guessed.
+    odd = S.embodied_action_label(_orion(requested={"left": 41, "right": 40, "ttl_ms": 500}))
+    assert odd.startswith("I asked to move at 41/40, 0.5 s: ") and "forward" not in odd and "low" not in odd
+    # "Uno applied it" is never motion: no "drove", no "moved" without a witness.
+    assert "drove" not in label and "moved" not in label
+    seen_moving = S.embodied_action_label(_orion(motion_observed=True, witness_reason="witnessed"))
+    assert "Uno applied it; motion witnessed" in seen_moving
+    takeover = S.embodied_action_label(_orion("interrupted_manual_takeover", reason="rc sticks took over"))
+    assert takeover.startswith("I asked to move forward, low, 0.5 s: interrupted manual takeover (rc sticks took over); ")
+    # A row with no why (an older writer) has no why-clause, and is still told.
+    assert S.embodied_action_label(_orion(why=None)).endswith("motion not observed")
+
+
+def test_orion_why_is_verbatim_capped_and_kept_whole_in_the_payload():
+    from orion.schemas.temporal_self import LABEL_MAX
+
+    why = "Because the lamp moved, and I want to know: did I do that? " * 5
+    why280 = why[:280]
+    ev = S.embodied_action(_orion(why=why280, witness_reason="uncalibrated"))
+    assert ev.payload["why"] == " ".join(why280.split()) and len(ev.payload["why"]) <= S.EMBODIED_WHY_MAX
+    assert len(ev.label) <= LABEL_MAX and "(why: Because the lamp moved, and I want to know: did I do that?" in ev.label
+    # Longer than the request schema allows (a writer bug): capped at 280, never the whole text.
+    long = S.embodied_action(_orion(why="x" * 400))
+    assert len(long.payload["why"]) == S.EMBODIED_WHY_MAX
+    # Juniper's drives carry no why, in the label or the payload, even if the column held one.
+    theirs = S.embodied_action(_action(status="failed", why="not Orion's"))
+    assert "why" not in theirs.payload and "why" not in theirs.label
+
+
+def test_6f_a_revised_uncalibrated_orion_row_keeps_uncalibrated_in_the_shown_label():
+    """Acceptance check 6f, now-label half. The move is stored (completed, no witness yet) and shown; the witness
+    follow-up lands (uncalibrated, issue #4744) and the store revises the row. The shown label is cut at
+    NOW_LABEL_MAX after "revised: embodied action: " is added, and why is 280 characters: the cut must take
+    Orion's reason, never the witness words (PR #4797 rule)."""
+    from orion.schemas.temporal_self import NOW_LABEL_MAX
+
+    why = ("I want to see what is behind the lamp, because the light changed twice this morning and I could not "
+           "tell from the office camera whether something moved there or whether it was only the sun. " * 2)[:280]
+    assert len(why) == 280
+    first = S.embodied_action(_orion(why=why))                                   # stored before the witness
+    revised = S.embodied_action(_orion(why=why, witness_reason="uncalibrated"))  # the follow-up
+    assert revised.event_id == first.event_id
+    assert revised.payload["witness_reason"] != first.payload["witness_reason"], "the store's revision test fires"
+    shown = now_label("embodied_action", revised.label, revised.verdict,
+                      {**revised.payload, "supersedes": [{"label": first.label, "verdict": first.verdict}]})
+    assert len(shown) == NOW_LABEL_MAX and shown.endswith("…"), "the cut happened"
+    assert shown.startswith("revised: embodied action: I asked to move forward, low, 0.5 s: Uno applied it; "
+                            "motion not observed (uncalibrated) (why: I want to see")
+    assert "uncalibrated" in shown
+    # The worst case for length: a takeover after a timeout, on the longest move words.
+    worst = S.embodied_action(_orion("interrupted_manual_takeover", reason="rc sticks took over", why=why,
+                                     requested={"left": 60, "right": -60, "ttl_ms": 1000},
+                                     witness_reason="uncalibrated",
+                                     timeline=_timeline("timeout", "interrupted_manual_takeover")))
+    shown = now_label("embodied_action", worst.label, worst.verdict,
+                      {**worst.payload, "supersedes": [{"label": "old", "verdict": "timeout"}]})
+    assert "after timeout; motion not observed (uncalibrated)" in shown and len(shown) == NOW_LABEL_MAX
+
+
+def test_orion_move_magnitude_never_sorts_nulls_last():
+    """An unwitnessed completed Orion move ranks with a witnessed drive; a nudge of Juniper's has no rank."""
+    a = "action_outcome_magnitude"
+    assert _mag(a, S.embodied_action(_orion(witness_reason="uncalibrated"))) == 1.0
+    assert _mag(a, S.embodied_action(_orion("unknown"))) == 1.0
+    assert _mag(a, S.embodied_action(_orion("rejected", reason="gate:rc_owns_motors", applied={}))) == 2.0
+    assert _mag(a, S.embodied_action(_orion("interrupted_manual_takeover"))) == 3.0
+    assert magnitude(a, {"payload": {"status": "completed", "source": "attended_operator"}}) is None
+
+
+def test_session_ended_is_not_now_worthy_and_an_rc_demonstration_keeps_the_phase4_rule():
+    ended = _body("session_ended", to="trouble:failed",
+                  detail={"lease_id": "session:juniper:abc", "who": "juniper", "moves_used": 3, "moves_max": 10})
+    assert not S.embodied_body_event_now_worthy(ended) and S.embodied_body_event(ended) is None
+    demo = dict(source="rc", who="juniper", reason="rc_demonstration", requested={}, applied={"left": 55, "right": 60},
+                action_id="rc-session:juniper:abc-1")
+    assert S.embodied_action(_action(**demo)) is None                               # unwitnessed: not felt
+    assert S.embodied_action(_action(**demo, witness_reason="late_pair")) is None
+    seen = S.embodied_action(_action(**demo, motion_observed=True, witness_reason="witnessed"))
+    assert seen is not None and "I asked" not in seen.label and "why" not in seen.payload
+    assert seen.label.endswith("(RC; operator claimed: juniper, not verified, issue #4511)")
+    lost = S.embodied_action(_action(**{**demo, "reason": "serial_disconnect"}, status="failed"))
+    assert lost is not None and lost.verdict == "failed"

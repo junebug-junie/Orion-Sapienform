@@ -55,15 +55,16 @@ None in code. The spec proposes changes to orion-body-runtime, orion-cortex-exec
 
 ## Schema / bus / API changes
 
-- Added: none (proposed only)
-- Removed: none
+- This PR changes no schema; it only proposes. The spec proposes:
+- Added: request fields `motion`, `effort`, `duration_ms`, `why`, `orion_session_id`; outcome fields (`traverse_acts`, `why`, `orion_session_id`, `human_label`, `label_by`, `demo_kind`, `applied_trace`, `trace_truncated`); state block `orion_session`; channel `orion:physical_body:action_request`; `orion_session_id` in the Temporal Self `embodied_action` payload.
+- Removed (proposed): seven never-used fields of `PhysicalBodyActionRequestV1`: `max_speed`, `timeout_ms`, `stop_conditions`, `goal_ref`, `state_ref`, `deadline_at`, `expected_outcome_ref` (edited in place as v1; the kind was never published).
 - Renamed: none
-- Behavior changed: none
+- Behavior changed: none in this PR
 - Compatibility notes: the spec names the deploy order for when it is built (Pi and sql-writer first, Cortex last).
 
 ## Env/config changes
 
-- Added keys: none
+- Added keys: none in this PR (the spec proposes `ORION_BODY_ORION_COMMAND_ENABLED`, `ORION_BODY_SESSION_MAX_MIN`, `ORION_BODY_SESSION_MAX_MOVES`, `ORION_BODY_SESSION_IDLE_S`, `ORION_BODY_RC_FRESH_S` for the build)
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: no
@@ -107,6 +108,7 @@ No restart required.
 - Mitigation: the spec keeps `motion_observed` NULL while uncalibrated, caps every move at 1 s at low speed, and makes the verb return "outcome unknown" with no retry.
 - Orion's 11 review questions (round 1) answered in the spec: exact RC proof lines, RC-idle lease end (60 s), traverse marker + own family + opt-in, request fields removed, calibration fit/held-out split, trouble kinds, `why` surfaces, per-action_id witness pins, grant file, `side_effect_level: moderate`, channel registered in the contract step.
 - UNVERIFIED: v2 firmware rest line `t mode=stop ...` and `mode=rc` on real hardware (acceptance check 0, waits on Juniper's attended session); receiver output with the transmitter off.
+- Orion's round-2 questions (8) answered in the spec: RC freshness per move (5 min) plus a 5 min idle end replace the 60 s `rc_idle` rule; corpus is 0 `embodied_action` rows as of 2026-12-09 and the nudge-to-row path is UNVERIFIED live; session-scoped trouble via `orion_session_id` in the now payload (durable-runs reader change required); Orion pins never evicted by RC pins; one shared marker module; in-place v1 reshape; now caps 2 of 24; threshold read-back check 13b; grant file in the PR #4784 shape.
 - Issues opened: issue #4842 (RC signal loss invisible to the Pi). Issues closed: none.
 
 ## PR link

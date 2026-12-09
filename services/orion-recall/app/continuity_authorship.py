@@ -148,13 +148,16 @@ REPLY_AUTHOR_TAG = "reply_author:"
 REPLY_AUTHOR_NAME_TAG = "reply_author_name:"
 
 
-def reply_author_tags(client_meta: Any) -> List[str]:
-    """Tags naming who wrote the response half of a row (belief lane, issue #4743)."""
-    author, name = response_author(client_meta)
+def reply_tags(author: str, name: Optional[str] = None) -> List[str]:
     tags = [f"{REPLY_AUTHOR_TAG}{author}"]
     if name:
         tags.append(f"{REPLY_AUTHOR_NAME_TAG}{name}")
     return tags
+
+
+def reply_author_tags(client_meta: Any) -> List[str]:
+    """Tags naming who wrote the response half of a row (belief lane, issue #4743)."""
+    return reply_tags(*response_author(client_meta))
 
 
 def item_reply_author(item: MemoryItemV1) -> Tuple[str, Optional[str]]:

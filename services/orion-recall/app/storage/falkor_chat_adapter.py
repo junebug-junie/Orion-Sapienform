@@ -163,7 +163,9 @@ async def fetch_falkor_chatturn_fragments(
                 # Who wrote the reply half (the belief lane renders both halves, issue #4743).
                 + reply_author_tags(client_meta),
                 "score": 0.50,
-                "meta": {},
+                # Where the prompt ends in "text", so a word window can split the pair exactly
+                # (fusion._window_with_labels, issue #4743). Matches render_quoted_chat_text.
+                "meta": {"pair_user_chars": len(f'ExactUserText: "{prompt}"')},
             }
         )
     return out

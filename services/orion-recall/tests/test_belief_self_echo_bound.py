@@ -203,6 +203,66 @@ def test_measure_script_reads_old_unlabelled_and_new_labelled_lines():
     assert c["belief_peer_chars"] == len("hello")
 
 
+def test_window_keeps_a_name_at_the_very_end_of_the_row():
+    """Review: shrinking the window from the end for a re-attached label dropped a name that sat
+    in the last words of the row."""
+    reply = " ".join(f"w{i}" for i in range(60)) + " Retro"
+    text = _falkor_text("tell me about it", reply)
+    out, _ = _window_with_labels(text, ["retro"], 16)
+    assert "Retro" in out
+    assert out.startswith('OrionResponse: "…')
+    assert len(out.split()) <= 16 + 2
+
+
+def test_prompt_quoting_the_reply_label_is_split_at_the_real_boundary():
+    prompt = 'here is the digest line: OrionResponse: "old words" and then ' + " ".join(f"u{i}" for i in range(40))
+    reply = "Retro is fine. " + " ".join(f"o{i}" for i in range(40))
+    text = _falkor_text(prompt, reply)
+    exact = len(f'ExactUserText: "{prompt}"')
+    out, _ = _window_with_labels(text, ["retro"], 20, pair_user_chars=exact)
+    user, got_reply = ba.split_chat_line(out)
+    assert got_reply.startswith("Retro is fine.")
+    assert "o0" not in user
+    # Without the exact boundary the quote-anchored rule still finds the real separator here,
+    # because the pasted label inside the prompt does not follow a closing quote.
+    out2, _ = _window_with_labels(text, ["retro"], 20)
+    assert ba.split_chat_line(out2)[1].startswith("Retro is fine.")
+
+
+def test_prompted_peer_reply_from_sql_chat_tags_is_not_orions():
+    meta = {"external_responder": {"participant_id": "claude", "participant_name": "Claude"}}
+    item = _item(0, 'ExactUserText: "hi" OrionResponse: "hello from claude"', source="sql_chat",
+                 tags=ca.author_tags(*ca.row_line_author("hi", "hello from claude", meta))
+                 + ca.reply_tags(*ca.response_author(meta)))
+    out, stamp = ba.apply_belief_bound([item], max_share=0.25, floor_chars=280)
+    assert "Claude (in the room, not Orion" in out[0].snippet
+    assert stamp["orion_reply_chars"] == 0 and stamp["peer_chars"] == len("hello from claude")
+
+
+def test_ai_town_row_is_not_labelled_as_orions_chat_reply():
+    meta = {"external_room": {"platform": "aitown"}, "external_participant": {"participant_name": "Mira"}}
+    item = _item(0, 'ExactUserText: "npc line" OrionResponse: "npc reply"',
+                 tags=ca.author_tags(*ca.row_line_author("npc line", "npc reply", meta)) + ca.reply_author_tags(meta))
+    out, stamp = ba.apply_belief_bound([item], max_share=0.25, floor_chars=280)
+    assert 'Orion (in AI Town, 2025-12-01): "npc reply"' in out[0].snippet
+    assert stamp["user_chars"] == 0 and stamp["orion_reply_chars"] == 0
+    assert stamp["npc_chars"] == len("npc line") + len("npc reply")
+
+
+def test_stamp_rechecks_allowance_on_rendered_lines():
+    profile = dict(get_profile("chat.belief.open_loop.v1"))
+    turn = {
+        "id": "turn-plain", "source": "falkor_chat", "uri": "turn-plain", "text": _falkor_text(),
+        "ts": TS, "score": 0.5, "tags": ["falkor", "chat", "chatturn"],
+    }
+    bundle, _ = pcr_fuse_belief_candidates(
+        candidates=[turn], profile=profile, retrieval_intent="open_loop", query_text="retro sim earth",
+    )
+    stamp = bundle.stats.diagnostic["belief_authorship"]
+    assert stamp["rendered_over_allowance"] is False
+    assert stamp["rendered_allowance_chars"] >= stamp["floor_chars"]
+
+
 def test_bound_off_keeps_labels_and_says_so():
     long_reply = " ".join(["A sentence about fans."] * 80)
     out, stamp = ba.apply_belief_bound(

@@ -58,7 +58,9 @@ def test_fetch_falkor_chatturn_fragments_full_shape(monkeypatch) -> None:
     # Author tag from the row's columns (continuity_authorship.row_line_author), same rule as sql_chat.
     assert frag["tags"] == ["falkor", "chat", "chatturn", "author:user", "reply_author:orion_reply"]
     assert frag["score"] == 0.50
-    assert frag["meta"] == {}
+    # Where the prompt ends in "text": the belief window splits the pair there (issue #4743).
+    assert frag["meta"] == {"pair_user_chars": len('ExactUserText: "hi Circe"')}
+    assert frag["text"][: frag["meta"]["pair_user_chars"]] == 'ExactUserText: "hi Circe"'
 
     # LIMIT is bounded (not passed through raw) -- confirms the max(1, min(...,100)) clamp.
     cypher, params = fake_client.calls[0]

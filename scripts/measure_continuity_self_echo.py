@@ -26,8 +26,8 @@ value is "unavailable" where docker cannot be read, e.g. inside Orion's containe
 Belief lane (issue #4743): belief_* numbers read the chat lines of the belief digest. After the
 orion-recall deploy with #4743, belief_unknown_chars should read ~0 (every kept half carries an
 author label) and belief_stamp_* come from recall_telemetry.belief_authorship (joined on corr_id):
-belief_turns_bound_fired says how often Orion's share was capped, belief_turns_over_allowance
-must be 0. belief_stamp_column reads "unavailable" until that column exists. The belief numbers
+belief_turns_bound_fired says how often Orion's share was capped, and
+belief_turns_rendered_over_allowance (the allowance re-checked on what rendered) should be 0. belief_stamp_column reads "unavailable" until that column exists. The belief numbers
 are reported, not part of the acceptance verdict (which is about the continuity thread).
 
 For acceptance after a deploy, --since must be after the deploy: older turns carry no stamp (or an
@@ -134,8 +134,12 @@ def _q(sql: str) -> Any:
 # Reply labels in the belief digest. Before issue #4743: "OrionResponse:". After: the labels
 # services/orion-recall/app/belief_authorship.py renders (reply_label): "Orion (earlier, <date>):",
 # "Orion (reached out unprompted, <date>):", "<name> (in the room, not Orion, <date>):".
-BELIEF_ORION_LABEL = re.compile(r'OrionResponse:\s*|Orion \((?:earlier|reached out unprompted)[^)]*\):\s*')
-BELIEF_PEER_LABEL = re.compile(r'[^":]{1,48} \(in the room, not Orion[^)]*\):\s*')
+# Anchored at the line start or after the user half's closing quote, so a prompt that quotes a
+# digest is not split inside Juniper's words. "Orion (in AI Town, ...)" counts with the peers: it is
+# an AI Town row, outside Orion's chat share (as the continuity rule counts AI Town rows). "... "
+# before the label is the pre-#4743 window cut, which opened right at the label.
+BELIEF_ORION_LABEL = re.compile(r'(?:^|(?<=" )|(?<=\.\.\. ))(?:OrionResponse:|Orion \((?:earlier|reached out unprompted)[^)]*\):)\s*')
+BELIEF_PEER_LABEL = re.compile(r'(?:^|(?<=" ))(?:[^":]{1,48} \(in the room, not Orion[^)]*\)|Orion \(in AI Town[^)]*\)):\s*')
 
 
 def _belief(digest: str) -> dict:
@@ -410,6 +414,11 @@ def main() -> int:
         "belief_turns_bound_fired": sum(1 for p in per_turn if (p.get("belief_stamp") or {}).get("bound_fired")),
         "belief_turns_over_allowance": sum(
             1 for p in per_turn if (p.get("belief_stamp") or {}).get("over_allowance")
+        ),
+        # The cap makes over_allowance 0 by construction; this one re-checks on the lines that
+        # rendered after the budget cut (a digest left Orion-heavy by the cut). Should be 0.
+        "belief_turns_rendered_over_allowance": sum(
+            1 for p in per_turn if (p.get("belief_stamp") or {}).get("rendered_over_allowance")
         ),
         "belief_stamp_orion_chars_before_bound": sum(
             int((p.get("belief_stamp") or {}).get("orion_chars_before_bound") or 0) for p in per_turn

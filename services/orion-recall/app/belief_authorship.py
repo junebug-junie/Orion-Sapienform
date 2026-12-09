@@ -43,12 +43,16 @@ LABEL_REATTACHED_TAG = "belief_label_reattached"
 
 USER_LABEL = "ExactUserText"
 _USER_RE = re.compile(r"ExactUserText:\s*", re.IGNORECASE)
-_ORION_RE = re.compile(r"OrionResponse:\s*", re.IGNORECASE)
+# The reply label sits at the start of the line or right after the closing quote of the user half
+# (render_quoted_chat_text writes '"<prompt>"\nOrionResponse: "'). Anchored so the word inside a
+# prompt that quotes a digest is not read as the separator (issue #4743 review).
+_ORION_RE = re.compile(r'(?:^|(?<=" ))OrionResponse:\s*', re.IGNORECASE)
 # fusion._sanitize_transcript_for_recall renders an empty-prompt pair as "Orion: <reply>".
 _BARE_ORION_RE = re.compile(r"^Orion:\s*")
 # What this module renders, so a second pass (or the measure script) can read it back.
 ORION_EARLIER_RE = re.compile(
-    r"(?:Orion \((?:earlier|reached out unprompted)[^)]*\)|[^\":]{1,48} \(in the room, not Orion[^)]*\)):\s*"
+    r'(?:^|(?<=" ))(?:Orion \((?:earlier|reached out unprompted|in AI Town)[^)]*\)'
+    r'|[^":]{1,48} \(in the room, not Orion[^)]*\)):\s*'
 )
 
 
@@ -113,6 +117,10 @@ def reply_label(author: str, name: Optional[str], ts: Any) -> str:
         return f"Orion (reached out unprompted{when})"
     if author == ca.PEER:
         return f"{name or 'Another AI'} (in the room, not Orion{when})"
+    if author == ca.NPC:
+        # An AI Town row: Orion's line in the game, counted as npc (not Orion's share), as the
+        # continuity rule counts AI Town rows.
+        return f"Orion (in AI Town{when})"
     return f"Orion (earlier{when})"
 
 
@@ -143,9 +151,13 @@ def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
             unknown_lines += 1
             continue
         user, reply = parts
-        q = ca.quoted_chars(user)
-        c["user"] += max(0, len(user) - q)
-        c["quoted"] += q
+        if ca.item_author(item)[0] == ca.NPC:
+            # An AI Town character wrote the prompt half: not Juniper's words.
+            c[ca.NPC] += len(user)
+        else:
+            q = ca.quoted_chars(user)
+            c["user"] += max(0, len(user) - q)
+            c["quoted"] += q
         if reply:
             author, _ = ca.item_reply_author(item)
             c[author if author in c else "unknown"] += len(reply)
@@ -163,6 +175,19 @@ def measure(items: List[MemoryItemV1]) -> Dict[str, Any]:
         "unknown_lines": unknown_lines,
         "orion_share": round(orion / denom, 4) if c["user"] else None,
     }
+
+
+def rendered_allowance(items: List[MemoryItemV1], max_share: float, floor_chars: int) -> int:
+    """Orion's allowance recomputed on a set of lines (the ones that rendered)."""
+    bodies: Dict[int, str] = {}
+    for i, item in enumerate(items):
+        if not _is_chat(item):
+            continue
+        parts = split_chat_line(str(item.snippet or ""))
+        if parts and parts[1] and ca.item_reply_author(item)[0] in ca.ORION_AUTHORS:
+            bodies[i] = parts[1]
+    user_chars = measure(items)["user_chars"]
+    return int(ca.orion_allowance(user_chars, bodies, max_share=max_share, floor_chars=floor_chars)["allowed"])
 
 
 def apply_belief_bound(

@@ -72,12 +72,14 @@ def test_pool_no_longer_reads_the_visual_chain():
 def test_the_broker_package_and_its_tables_left_the_code():
     """5.6: the package is gone (the run registry moved to orion/durable_runs), and no live code,
     SQL model or metric definition anywhere reads or writes the four dropped tables. Exempt: tests,
-    evals, docs, the migrations that created/drop them, and the snapshot-and-drop script."""
+    evals, docs, the migrations that created/drop them, the snapshot-and-drop script, and the
+    table-writers inventory, which must list every table a migration creates (issue #4804)."""
     assert not (ROOT / "orion" / "durable_admission").exists()
     assert (ROOT / "orion" / "durable_runs" / "registry_store.py").is_file()
     dropped = re.compile(r"durable_gateway_permits|durable_resource_demands|durable_resource_leases|durable_elastic_slot")
     hits = []
-    exempt = ("services/orion-sql-db/", "scripts/gpu_pool_stage5_snapshot_and_drop.sh")
+    exempt = ("services/orion-sql-db/", "scripts/gpu_pool_stage5_snapshot_and_drop.sh",
+              "config/integration/postgres_table_writers.yaml")
     for base in ("orion", "services", "scripts", "config"):
         for path in (ROOT / base).rglob("*"):
             rel = path.relative_to(ROOT).as_posix()

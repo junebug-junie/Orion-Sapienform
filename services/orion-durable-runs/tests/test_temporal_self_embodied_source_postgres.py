@@ -108,7 +108,7 @@ def test_embodied_reads_return_only_consequential_rows_through_the_adapters():
                        "embodied_body_event:pbs-faulted",
                        "embodied_body_event:pbs-rc", "embodied_body_event:pbs-fault"}
         seen = next(e for e in events if e.event_id == "embodied_action:a-seen")
-        assert seen.label.endswith("applied, motion witnessed")
+        assert seen.label.startswith("drove 0.2 s at 40/40 — applied, motion witnessed (")  # who-clause last (PR #4797)
 
     with_db(scenario)
 

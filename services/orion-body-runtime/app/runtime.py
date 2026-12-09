@@ -379,7 +379,13 @@ class Runtime:
         tr = self.tracker
         now = _ts(self.wall())
         if self.retina is not None:
-            tr.camera = senses.camera_leaf(self.retina.health(), self.retina.policy_enabled(), now=now)
+            leaf = senses.camera_leaf(self.retina.health(), self.retina.policy_enabled(), now=now)
+            was = tr.camera.availability if tr.camera is not None else None
+            if leaf.availability != was:
+                # One line per flip (PR #4797 review round 2, question 9): until issue #4799 writes a durable row,
+                # this log is the only record of when the camera went dark and why.
+                log(f"camera leaf {was or 'unset'} -> {leaf.availability}: {leaf.reason or '-'}")
+            tr.camera = leaf
         if self.proc_asound_root is not None and self.mono() >= self._audio_next:
             self._audio_next = self.mono() + AUDIO_PROBE_EVERY_S
             tr.audio = senses.audio_leaf(self.proc_asound_root, now=now)

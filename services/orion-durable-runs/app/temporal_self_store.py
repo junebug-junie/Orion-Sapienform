@@ -394,16 +394,24 @@ class ChronicleStore:
                  "payload": r["payload_json"] or {}, "surprise_nats": r["surprise_nats"]} for r in rows]
 
 
+# Inside a kind, a row the store revised (payload.supersedes, embodied_action only, issue #4788) ranks first: it is
+# only a candidate when the revision is newer than the reader's since, so the reader has not seen it. Without this a
+# late witness on an old drive (first-store salience kept, never re-scored: issue #4841) is pushed out of the
+# per-kind cut by two newer drives with higher salience (PR #4797 review, question 4). now._kind_key uses the same
+# order. ranked_at: when the row became news, occurred_at except a revised row's revision time (ingested_at).
 NOW_CANDIDATES_SQL = """
 SELECT event_id, source_kind, occurred_at, label, verdict, related_refs, payload_json, salience, surprise_nats,
-  source_ref, correlation_id, subject_ref, kind_total
+  source_ref, correlation_id, subject_ref, kind_total, ranked_at
 FROM (
   SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.related_refs, e.payload_json,
-    e.salience, e.surprise_nats, e.source_ref, e.correlation_id, e.subject_ref,
+    e.salience, e.surprise_nats, e.source_ref, e.correlation_id, e.subject_ref, r.ranked_at,
     row_number() OVER (PARTITION BY e.source_kind
-                       ORDER BY e.salience DESC NULLS LAST, e.occurred_at DESC, e.event_id) AS rk,
+                       ORDER BY CASE WHEN e.payload_json->'supersedes' IS NOT NULL THEN 0 ELSE 1 END,
+                                e.salience DESC NULLS LAST, r.ranked_at DESC, e.event_id) AS rk,
     count(*) OVER (PARTITION BY e.source_kind) AS kind_total
   FROM temporal_self_event e
+  CROSS JOIN LATERAL (SELECT CASE WHEN e.payload_json->'supersedes' IS NOT NULL
+                                  THEN GREATEST(e.occurred_at, e.ingested_at) ELSE e.occurred_at END AS ranked_at) r
   WHERE e.ingested_at > %(since)s AND e.ingested_at <= %(as_of)s AND e.source_kind <> ALL(%(own)s)
 ) x WHERE rk <= %(per_kind)s
 """
@@ -532,7 +540,7 @@ def _now_row(r: Any) -> dict:
             "label": r["label"], "verdict": r["verdict"], "related_refs": list(r["related_refs"] or []),
             "payload": r["payload_json"] or {}, "salience": r["salience"], "surprise_nats": r["surprise_nats"],
             "source_ref": r.get("source_ref"), "correlation_id": r.get("correlation_id"),
-            "subject_ref": r.get("subject_ref")}
+            "subject_ref": r.get("subject_ref"), "ranked_at": r.get("ranked_at")}
 
 
 class ExperienceStore:

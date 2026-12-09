@@ -274,6 +274,25 @@ def test_camera_leaf_observed_from_retina_health(rig):
     assert _camera(rt, pub).availability == "observed"
 
 
+def test_a_camera_leaf_flip_logs_one_line(rig, capsys):
+    """PR #4797 review round 2, question 9: a flip writes no durable row yet (issue #4799), so the runtime logs one
+    line per availability change, and nothing while the availability holds."""
+    clock, tr, pub, rt, fake, link = rig
+    link.poll_once()
+    _camera(rt, pub)
+    clock.advance(0.5)
+    _camera(rt, pub)
+    fake.down = True
+    clock.advance(11.0)                       # past CAMERA_POLL_MAX_AGE_S with every poll failing
+    link.poll_once()
+    assert _camera(rt, pub).availability == "unreachable"
+    _camera(rt, pub)
+    flips = [ln for ln in capsys.readouterr().out.splitlines() if "camera leaf" in ln]
+    assert len(flips) == 2, flips
+    assert "camera leaf unset -> observed" in flips[0]
+    assert "camera leaf observed -> unreachable: retina health last answered" in flips[1]
+
+
 def test_camera_leaf_stays_observed_between_polls(rig):
     """Issue #4790: Retina said 0.2 s; 1.9 s later (just before the next 2 s poll) the leaf must
     still read observed. Adding the poll age gave 2.1 s and a stale flip on a live ring."""

@@ -447,11 +447,28 @@ def held_tier(c: Mapping[str, Any], lookup: Mapping[str, list[tuple[str, int]]])
     return min(hits.values()) if hits else None
 
 
+def _recency(c: Mapping[str, Any]) -> float:
+    """When the row became news: ``ranked_at`` (NOW_CANDIDATES_SQL; a revised row's revision time, issue #4788) when
+    the caller gave one, else occurred_at."""
+    t = c.get("ranked_at") or c["occurred_at"]
+    return t.timestamp()
+
+
+def _revised(c: Mapping[str, Any]) -> bool:
+    """The store rewrote this row since the reader last looked (payload.supersedes, embodied_action only, issue #4788).
+    A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
+    so a revised candidate is always a revision the reader has not seen."""
+    sup = (c.get("payload") or {}).get("supersedes")
+    return isinstance(sup, list) and bool(sup)
+
+
 def _kind_key(c: Mapping[str, Any]) -> tuple:
-    """Order inside ONE source kind: salience high to low where the kind scores it, then newest. Salience is only
-    ever compared with the same kind's salience (it is a place in that kind's own history)."""
+    """Order inside ONE source kind: a revised row first (PR #4797 review, question 4: a late witness on an old drive
+    must not lose its place under NOW_MAX_PER_ORGAN to newer drives with a higher first-store salience), then salience
+    high to low where the kind scores it, then newest (``_recency``). Salience is only ever compared with the same
+    kind's salience (it is a place in that kind's own history). NOW_CANDIDATES_SQL uses the same order."""
     sal = c.get("salience")
-    return (0 if sal is not None else 1, -(sal or 0.0), -c["occurred_at"].timestamp(), str(c["event_id"]))
+    return (0 if _revised(c) else 1, 0 if sal is not None else 1, -(sal or 0.0), -_recency(c), str(c["event_id"]))
 
 
 UNSCORED_STANDING = 0.5  # an unscored row's expected place in its own kind's history (module docstring of _fair_order)
@@ -507,7 +524,7 @@ def _fair_order(pool: Sequence[Mapping[str, Any]], registry: OrganRegistry,
     def key(c: Mapping[str, Any]) -> tuple:
         eid = str(c["event_id"])
         return (0 if is_held[eid] else 1, kind_rank[eid], -_standing(c), kind_count[str(c["source_kind"])],
-                -c["occurred_at"].timestamp(), eid)
+                -_recency(c), eid)
 
     by_organ: dict[str, list[Mapping[str, Any]]] = {}
     for c in sorted(pool, key=key):

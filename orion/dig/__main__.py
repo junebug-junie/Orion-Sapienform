@@ -52,7 +52,7 @@ path of a file with the full result; read only what you need from that file.
   body [<date>|<organ>|<part>]  your body: machines, services, stores, ... -> organs. None =
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
-  body car [<n>]         the car's last <n> drives (status, witness, who) and body changes.
+  body car [<n>]         the car's last <n> drives (status, witness, who), body changes (with detail), and what Orion felt.
   capacities [gaps]      VSM jobs your parts do: by rule, by Juniper's confirmation, claimed.
   capacity claim <part> <job> because <reason>   claim a job for a live part (a lasting write);
                          cite one of its flows by full id or a repo file. `capacity help`: rule.
@@ -657,11 +657,12 @@ def cmd_body_car(args: list[str], out: Out, runner=None) -> str:
     try:
         n = body_car.parse_n(args)
         runner = runner or ReadOnlyPsql(timeout_sec=30.0)
-        actions, events = body_car.read(n, lambda sql: psql_rows(runner, sql))
+        actions, events, felt = body_car.read(n, lambda sql: psql_rows(runner, sql))
     except body_car.BodyCarError as exc:
         raise DigError(f"body car: {exc}") from exc
-    path = out.write("body-car", {"embodied_action": actions, "embodied_body_event": events})
-    return capped(body_car.render(actions, events, n), tail=f"full result: {path}")
+    path = out.write("body-car", {"embodied_action": actions, "embodied_body_event": events,
+                                  "temporal_self_event": felt})
+    return capped(body_car.render(actions, events, n, felt), tail=f"full result: {path}")
 
 
 def cmd_body_part(atlas, part, out: Out) -> str:

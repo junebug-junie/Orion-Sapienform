@@ -1647,8 +1647,8 @@ def _embodied_witness_words(row: Row) -> str:
 
 
 def embodied_action_label(row: Row) -> str:
-    """'drive 0.2 s at 40/40 (attended nudge; operator claimed: hermes, not verified, issue #4511) — applied, motion
-    not observed'. Code-written, no model prose.
+    """'drive 0.2 s at 40/40 — applied, motion not observed (attended nudge; operator claimed: hermes, not verified,
+    issue #4511)'. Code-written, no model prose.
 
     Says "drove" only when the camera witness saw motion (motion_observed True); the Uno ack is not motion."""
     req = _json(row.get("requested")) or {}
@@ -1663,10 +1663,12 @@ def embodied_action_label(row: Row) -> str:
     after = (" after " + ", ".join(s.replace("_", " ") for s in earlier)) if earlier else ""
     if status == "completed":
         verb = "drove" if (embodied_witnessed(row) and row.get("motion_observed") is True) else "drive"
-        return clip(f"{verb} {secs} at {speeds} ({who}) — applied{after}, {witness}")
+        return clip(f"{verb} {secs} at {speeds} — applied{after}, {witness} ({who})")
     reason = str(row.get("reason") or "").strip()
     what = status.replace("_", " ") + (f" ({reason})" if reason else "") + after
-    return clip(f"drive {secs} at {speeds} ({who}) — {what}, {witness}")
+    # The who-clause goes last (PR #4797 review, question 7): the now cuts a label at NOW_LABEL_MAX after adding the
+    # kind word and a "revised: " marker, and a cut must take the unverified operator claim, not the witness words.
+    return clip(f"drive {secs} at {speeds} — {what}, {witness} ({who})")
 
 
 def _not_after_stored(t: Any, stored_at: Any) -> datetime | None:

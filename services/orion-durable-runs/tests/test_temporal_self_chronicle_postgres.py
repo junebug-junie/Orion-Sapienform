@@ -678,3 +678,60 @@ def test_a_late_ack_revises_the_stored_drive_through_the_chronicle():
         assert ch.moved_total == 0 and ch.revision_candidates_total == 1
 
     with_db(scenario_fn)
+
+
+def test_a_chronicle_revised_oldest_lowest_drive_keeps_a_seat_in_the_now():
+    """PR #4797 review round 2, question 4, chronicle to store: three embodied_action rows. The drive the chronicle
+    revises is the oldest and has the lowest stored salience (0.1); two newer drives were felt after it with 0.8 and
+    0.9. NOW_MAX_PER_ORGAN is 2. The revised drive must be one of the two rows offered, with its witness words."""
+    from datetime import datetime as _dt, timezone as _tz
+
+    from app.temporal_self_chronicle import ChronicleConfig, SalienceBook
+    from app.temporal_self_store import INSERT_EVENT_SQL, ExperienceStore, event_row
+    from orion.integration.organs import load_organs
+    from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN
+    from orion.temporal_self import ReducerConfig
+    from orion.temporal_self.now import build_now
+    from orion.temporal_self.sources import embodied_action
+    from test_temporal_self_chronicle import ack_late, drive_row, revised_drive_world
+
+    async def scenario_fn(pool):
+        w, eid = revised_drive_world()
+        store = ChronicleStore(pool)
+        ch = Chronicler(store=store, reader=FakeReader(w), now=lambda: w.now,
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0),
+                        salience=SalienceBook(load_organs().magnitude_rule, store.magnitude_history))
+
+        async def until(t):
+            while w.now < t:
+                w.now += STEP
+                assert (await ch.step())["error"] is None
+
+        await until(T0 + timedelta(minutes=40))
+        async with pool.connection() as conn:   # the drive was ranked low and shown an hour ago
+            await conn.execute("UPDATE temporal_self_event SET salience = 0.1, ingested_at = ingested_at"
+                               " - interval '1 hour' WHERE event_id = %s", (eid,))
+            for i, (aid, sal) in enumerate((("a-mid", 0.8), ("a-new", 0.9)), start=1):
+                ev = embodied_action(drive_row("failed", T0 + timedelta(minutes=20 + i), action_id=aid,
+                                               started_at=T0 + timedelta(minutes=20 + i),
+                                               ended_at=T0 + timedelta(minutes=20 + i, seconds=1)), TZ)
+                await conn.execute(INSERT_EVENT_SQL, event_row(ev, late=False, salience=sal))
+            await conn.execute("UPDATE temporal_self_event SET ingested_at = now() - interval '30 minutes'"
+                               " WHERE event_id IN ('embodied_action:a-mid', 'embodied_action:a-new')")
+        ack_late(w)
+        await until(T0 + timedelta(hours=1, minutes=30))
+        assert ch.revision_candidates_total == 1
+        now = _dt.now(_tz.utc)
+        since = now - timedelta(minutes=45)        # the reader looked after the old drive, before the two new ones
+        rows, total = await ExperienceStore(pool).candidates(since=since, as_of=now + timedelta(minutes=1),
+                                                             own_kinds=[], per_kind=NOW_MAX_PER_ORGAN)
+        body = [r for r in rows if r["source_kind"] == "embodied_action"]
+        assert sorted(r["event_id"] for r in body) == sorted([eid, "embodied_action:a-new"])
+        shown = build_now(rows, "prime", since=since, as_of=now, shown_id="s1", registry=load_organs(),
+                          candidates_total=total)
+        items = [i for i in shown.items if i.source_kind == "embodied_action"]
+        assert items[0].event_id == eid and items[0].label.startswith("revised: ")
+        assert "after timeout" in items[0].label
+        assert [i.salience for i in items][0] == 0.1        # the rank stays the first store's (issue #4841)
+
+    with_db(scenario_fn)

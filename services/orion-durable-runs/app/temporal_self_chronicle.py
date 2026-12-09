@@ -360,6 +360,11 @@ class Chronicler:
         if late:
             logger.info("temporal_self_late_rows window_lo=%s count=%d kinds=%s", lo.isoformat(), len(late),
                         ",".join(sorted({e.source_kind for e in late})))
+        if revisions:
+            # A durable trace of the revision path (issue #4788): revision_candidates_total resets on restart.
+            # A candidate is sent to the store; the store's _REVISED test decides whether the words change.
+            logger.info("temporal_self_revision_rows window_lo=%s count=%d ids=%s", lo.isoformat(), len(revisions),
+                        ",".join(e.event_id for e in revisions[:5]))
 
     async def _attach_bodies(self, arcs: list[TemporalSelfArcV1], window_events: list[TemporalSelfEventV1]) -> None:
         """One read per group of nearby arcs; ``body`` is set in place (on the state's arc or the

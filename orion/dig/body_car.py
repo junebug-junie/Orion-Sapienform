@@ -20,9 +20,23 @@ LIMIT {n}
 """
 
 EVENTS_SQL = """
-SELECT event_id, kind, from_value, to_value, observed_at, stored_at
+SELECT event_id, kind, from_value, to_value, observed_at, stored_at, detail
 FROM embodied_body_event
 ORDER BY stored_at DESC, event_id
+LIMIT {n}
+"""
+
+
+# The felt side (PR #4797 review, question 8): the words Orion was shown, from the experience row, with how often the
+# store revised them (payload.supersedes, issue #4788) and the words the latest revision replaced. The tables above
+# show the source rows' current fields; this shows what reached Orion's now and could be cited.
+FELT_SQL = """
+SELECT event_id, source_kind, ingested_at, label, verdict,
+  jsonb_array_length(COALESCE(payload_json->'supersedes', '[]'::jsonb)) AS revisions,
+  payload_json->'supersedes'->-1->>'label' AS replaced_label
+FROM temporal_self_event
+WHERE source_kind IN ('embodied_action', 'embodied_body_event')
+ORDER BY ingested_at DESC, event_id
 LIMIT {n}
 """
 
@@ -55,7 +69,7 @@ def _who(source: str, who: str) -> str:
 # Newest first by stored_at (indexed; Athena's clock, as Temporal Self reads them). Each line prints the Pi's time.
 
 
-def render(actions: list[dict], events: list[dict], n: int) -> list[str]:
+def render(actions: list[dict], events: list[dict], n: int, felt: list[dict] | None = None) -> list[str]:
     lines = [f"drives (embodied_action), newest first, {len(actions)} shown (max {n}):"]
     if not actions:
         lines.append("  none stored")
@@ -70,16 +84,27 @@ def render(actions: list[dict], events: list[dict], n: int) -> list[str]:
     if not events:
         lines.append("  none stored")
     for r in events:
+        detail = (r.get("detail") or "").strip()
         lines.append(f"  {r.get('observed_at')}  {r.get('kind')}  {r.get('from_value') or '-'} -> "
-                     f"{r.get('to_value') or '-'}  ({r.get('event_id')})")
+                     f"{r.get('to_value') or '-'}  ({r.get('event_id')})"
+                     + (f"  detail: {detail}" if detail and detail not in ("{}", "null") else ""))
+    felt = felt or []
+    lines.append(f"felt by Orion (temporal_self_event), newest first, {len(felt)} shown (max {n}):")
+    if not felt:
+        lines.append("  none felt")
+    for r in felt:
+        revs = int((r.get("revisions") or "0").strip() or 0)
+        lines.append(f"  {r.get('ingested_at')}  {r.get('event_id')}  {r.get('label')}"
+                     + (f"  [revised {revs}x; last replaced: {r.get('replaced_label') or '?'}]" if revs else ""))
     lines.append("motion_observed null = no camera verdict, never 'did not move'. who is self-declared.")
     return lines
 
 
-def read(n: int, rows) -> tuple[list[dict], list[dict]]:
+def read(n: int, rows) -> tuple[list[dict], list[dict], list[dict]]:
     """rows(sql) -> list of dicts (psql_rows over ReadOnlyPsql). A missing table or grant raises BodyCarError."""
     try:
-        return rows(ACTIONS_SQL.format(n=int(n))), rows(EVENTS_SQL.format(n=int(n)))
+        return (rows(ACTIONS_SQL.format(n=int(n))), rows(EVENTS_SQL.format(n=int(n))),
+                rows(FELT_SQL.format(n=int(n))))
     except RuntimeError as exc:
         msg = str(exc)
         if "does not exist" in msg:

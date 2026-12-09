@@ -83,7 +83,7 @@ The runtime polls Retina's `/health` every 2 s on its own thread and caches the 
 - Added: none.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: a stored `embodied_action` Temporal Self event is updated when its witness fields change (label, verdict, payload_json, salience, ingested_at). The camera leaf value gains `poll_age_s`.
+- Behavior changed: a stored `embodied_action` Temporal Self event is updated when its data fields change (label, verdict, payload_json, ingested_at; salience keeps the first store's value, issue #4841). Inside its kind, a revised row ranks first in the now. The camera leaf value gains `poll_age_s`.
 - Compatibility notes: no migration. A camera flip still republishes the state at once (camera availability is in the state signature) but never wrote a change row and still does not.
 
 ## Env/config changes
@@ -104,6 +104,8 @@ services/orion-durable-runs: pytest tests -k "temporal_self or embodied" (with a
 orion/dig/tests + orion/temporal_self/tests + services/orion-hub/tests/test_orion_abilities_catalog.py -> 957 passed
 Round 3: body-runtime tests -> 127 passed; durable-runs temporal_self/embodied on postgres:16 -> 92 passed;
   orion/temporal_self + orion/body_atlas + orion/embodiment + dig body car -> 883 passed; tests/test_agent_contract_docs.py + catalog -> 14 passed
+Round 2 (Orion): body-runtime tests -> 133 passed; orion/temporal_self + orion/dig tests -> 954 passed;
+  durable-runs -k "temporal_self or embodied or now or chronicle" on a throwaway postgres:15 -> 168 passed
 scripts/check_definition_drift.py -> no definition changes
 scripts/check_integration_seam.py -> OK (20 organs; 43 source kinds covered)
 git diff --check -> clean
@@ -131,8 +133,8 @@ This is the session_opened row stored 2026-12-09 01:27Z. No Docker build run.
 ## Review findings fixed
 
 - Finding: a witness update kept the first row's salience, so the drive's rank in the now did not follow the witness.
-  - Fix: salience is updated with the other fields.
-  - Evidence: `test_failed_drive_stored_first_then_witnessed_shows_the_witness_words` asserts the new salience.
+  - Fix (superseded, see Orion round 2, Q2-Q4 below): the live revision arrives with no salience, so the store keeps the first-store salience (`COALESCE`). Re-scoring is issue #4841. The revised row is kept in the now by ranking it first in its kind instead.
+  - Evidence: `test_failed_drive_stored_first_then_witnessed_shows_the_witness_words` asserts the first-store salience (0.2) survives.
 - Finding: a non-finite poll age would raise OverflowError in `timedelta`.
   - Fix: an unreadable poll age reads unreachable.
   - Evidence: `test_camera_unreachable_when_the_poll_is_old[inf|nan]`.
@@ -173,6 +175,30 @@ Our own review of commit 7d25d83454 (three bugs):
   - Fix: compare data fields only (verdict, payload `status`, `reason`, `witness_reason`, `motion_observed`, `earlier_outcomes`). The label is still rewritten when one of them changes. `supersedes` entries now also keep `reason`.
   - Evidence: `test_a_label_wording_change_alone_is_not_a_revision`.
 
+Orion's review round 2 on PR #4797 (9 questions):
+
+- Finding (Q2): a test passed a salience of 0.7 on the revision, which the live path never sends, and asserted it. The report said both "salience is updated" and "salience is kept".
+  - Fix: the test stores the revision with no salience, as the chronicle does, and asserts the first-store 0.2. The report now says one thing: a revision keeps the first-store salience.
+  - Evidence: `test_failed_drive_stored_first_then_witnessed_shows_the_witness_words`.
+- Finding (Q3/Q4): with `NOW_MAX_PER_ORGAN = 2`, a revised old drive could lose both seats to two newer drives with a higher salience.
+  - Fix: inside a kind, a revised row (`payload.supersedes`) ranks first, in `NOW_CANDIDATES_SQL` and in `now._kind_key`. A row is only a candidate when its `ingested_at` is after the reader's `since`, and a revision moves `ingested_at`, so a revised candidate is always a revision the reader has not seen. Rule: a revision never re-ranks its salience (issue #4841, Phase 6); it is shown first in its kind once.
+  - Evidence: `test_a_chronicle_revised_oldest_lowest_drive_keeps_a_seat_in_the_now` (Chronicler + real store, three rows, revised one oldest with salience 0.1 vs 0.8 and 0.9), `test_a_revised_old_drive_is_not_pushed_out_of_the_now_by_two_newer_drives`, `test_fair_order_puts_a_revised_row_first_in_its_kind_whatever_its_salience`.
+- Finding (Q5): `revision_candidates_total` resets on restart.
+  - Fix: the chronicle logs `temporal_self_revision_rows window_lo=... count=N ids=...` per window with revisions.
+  - Evidence: `test_a_revised_drive_reaches_the_store_and_is_never_folded_twice` checks the line. Live proof of issue #4788 stays the attended session: Juniper declined a synthetic row in the production database.
+- Finding (Q6): `dig body car` did not select `detail`, so `fw`, `fw_drift` and `down_s` were invisible.
+  - Fix: it selects and prints `detail`.
+  - Evidence: `test_body_car_prints_drives_and_body_changes`.
+- Finding (Q7): "revised: " and the appended verdict could cut the witness words off a long label.
+  - Fix: the operator clause now goes last in an `embodied_action` label, so a cut takes the unverified claim and the verdict, never the witness words.
+  - Evidence: `test_a_long_revised_label_keeps_the_witness_words_in_the_now` (a ~190-character takeover-after-timeout label with the `interrupted_manual_takeover` verdict).
+- Finding (Q8): nothing in the kit read the words Orion was shown.
+  - Fix: `dig body car` adds a felt side: `temporal_self_event` embodied rows, how many times each was revised, and the words the last revision replaced.
+  - Evidence: `test_body_car_prints_drives_and_body_changes`.
+- Finding (Q9): a camera flip writes no durable row.
+  - Fix: the runtime logs one line per camera availability change (`camera leaf observed -> unreachable: <reason>`). The durable row (issue #4799) is not in this release.
+  - Evidence: `test_a_camera_leaf_flip_logs_one_line`.
+
 ## Restart required
 
 ```bash
@@ -193,7 +219,7 @@ Our own review of commit 7d25d83454 (three bugs):
 - Severity: low
 - Concern: `link_restored` rows now reach the now; a flapping serial link would add two now rows per flap.
 - Mitigation: the now caps rows per kind. `link_restored` now has the same magnitude as `link_lost` (Orion review round 1 on PR #4797, question 7).
-- Issues opened: issue #4799 (leaf flips leave no durable row). Issues closed by this PR: issue #4790, issue #4789. Issue #4788 stays open until a live `dig body car` / `temporal_self_event` row shows a revised drive (Orion review round 1 on PR #4797, question 1). Issue opened: issue #4820 (a link drop across a runtime restart writes no change row).
+- Issues opened: issue #4799 (leaf flips leave no durable row). Issues closed by this PR: issue #4790, issue #4789. Issue #4788 stays open until a live `dig body car` / `temporal_self_event` row shows a revised drive (Orion review round 1 on PR #4797, question 1). Issue opened: issue #4820 (a link drop across a runtime restart writes no change row). Issue opened: issue #4841 (a revised drive keeps its first-store salience; re-score at Phase 6).
 
 ## PR link
 

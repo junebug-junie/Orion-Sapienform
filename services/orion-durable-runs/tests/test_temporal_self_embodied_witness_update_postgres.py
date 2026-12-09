@@ -99,9 +99,9 @@ def test_failed_drive_stored_first_then_witnessed_shows_the_witness_words():
         witnessed = S.embodied_action(_row(motion_observed=False, witness_reason="witnessed",
                                            stored_at=T + timedelta(minutes=5)))
         assert witnessed.event_id == first.event_id
-        await _store(pool, witnessed, salience=0.7)
+        await _store(pool, witnessed)  # as the chronicle sends it: a stored id is never re-scored, salience None
         after = await _get(pool, first.event_id)
-        assert after["salience"] == 0.7  # ranked by what the witness made of it
+        assert after["salience"] == 0.2  # a revision keeps its first-store rank (PR #4797 review 2; issue #4841)
         assert "witness saw no motion" in after["label"]
         assert after["payload_json"]["witness_reason"] == "witnessed"
         assert after["payload_json"]["motion_observed"] is False
@@ -290,5 +290,44 @@ def test_a_moved_stored_at_alone_moves_only_the_stored_available_time():
         assert after["label"] == before["label"] and after["ingested_at"] == before["ingested_at"]
         assert after["payload_json"]["available_at"] == moved.payload["available_at"]
         assert "supersedes" not in after["payload_json"] and after["late_unfolded"] is False
+
+    with_db(scenario)
+
+
+def test_a_revised_old_drive_is_not_pushed_out_of_the_now_by_two_newer_drives():
+    """PR #4797 review, question 4: the now keeps at most NOW_MAX_PER_ORGAN rows per kind. A drive revised by a late
+    witness after two newer drives were felt must still be offered, even when it is the oldest and its first-store
+    salience is the lowest: NOW_CANDIDATES_SQL and build_now's fair order both put a revised row first in its kind."""
+    from datetime import datetime as _dt
+
+    from app.temporal_self_store import ExperienceStore
+    from orion.integration.organs import load_organs
+    from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN
+    from orion.temporal_self import sources as S
+    from orion.temporal_self.now import build_now
+
+    async def scenario(pool):
+        old = S.embodied_action(_row(action_id="a-old"))
+        await _store(pool, old, salience=0.1)
+        await _age_ingested(pool, old.event_id)  # felt an hour ago
+        for i, (aid, sal) in enumerate((("a-mid", 0.8), ("a-new", 0.9)), start=1):
+            await _store(pool, S.embodied_action(_row(action_id=aid, started_at=T + timedelta(minutes=i),
+                                                      ended_at=T + timedelta(minutes=i, milliseconds=300),
+                                                      stored_at=T + timedelta(minutes=i, seconds=2))), salience=sal)
+        await _store(pool, S.embodied_action(_row(action_id="a-old", motion_observed=False,
+                                                  witness_reason="witnessed", stored_at=T + timedelta(minutes=5))))
+        now = _dt.now(timezone.utc)
+        rows, total = await ExperienceStore(pool).candidates(since=now - timedelta(minutes=30),
+                                                             as_of=now + timedelta(minutes=1), own_kinds=[],
+                                                             per_kind=NOW_MAX_PER_ORGAN)
+        assert total == 3
+        ids = [r["event_id"] for r in rows]
+        # The revision survives the per-kind cut; of the rest the higher salience (a-new, 0.9) keeps the other seat.
+        assert sorted(ids) == sorted([old.event_id, "embodied_action:a-new"]) and len(ids) == NOW_MAX_PER_ORGAN
+        shown = build_now(rows, "prime", since=now - timedelta(minutes=30), as_of=now, shown_id="s1",
+                          registry=load_organs(), candidates_total=total)
+        body = [i for i in shown.items if i.source_kind == "embodied_action"]
+        assert body[0].event_id == old.event_id and body[0].label.startswith("revised: ")
+        assert "witness saw no motion" in body[0].label
 
     with_db(scenario)

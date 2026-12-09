@@ -366,10 +366,13 @@ def ack_late(w: World) -> None:
                                        timeline=[{"status": "timeout"}, {"status": "completed"}]))
 
 
-def test_a_revised_drive_reaches_the_store_and_is_never_folded_twice(monkeypatch):
+def test_a_revised_drive_reaches_the_store_and_is_never_folded_twice(monkeypatch, caplog):
     """PR #4797 review (commit 7d25d83454): the moved-row guard dropped the re-emitted drive before the store saw it,
     so the store's revision branch never fired live. A moved embodied_action now goes to the store, not the fold."""
+    import logging
+
     import app.temporal_self_chronicle as mod
+    caplog.set_level(logging.INFO, logger="orion-durable-runs.temporal_self_chronicle")
     folded: list[str] = []
     real_fold = mod.fold
     monkeypatch.setattr(mod, "fold", lambda s, t, ev, c: (folded.extend(e.event_id for e in ev), real_fold(s, t, ev, c))[1])
@@ -385,6 +388,9 @@ def test_a_revised_drive_reaches_the_store_and_is_never_folded_twice(monkeypatch
     assert folded.count(eid) == 1                      # folded once, at its first available time
     assert ch.moved_total == 0 and ch.revision_candidates_total == 1
     assert ch.health()["revision_candidates_total"] == 1
+    # PR #4797 review round 2, question 5: the counter resets on restart; the log line is the durable trace.
+    lines = [r.getMessage() for r in caplog.records if "temporal_self_revision_rows" in r.getMessage()]
+    assert len(lines) == 1 and "count=1" in lines[0] and eid in lines[0]
 
 
 def test_other_kinds_keep_the_moved_row_guard_beside_a_revised_drive():

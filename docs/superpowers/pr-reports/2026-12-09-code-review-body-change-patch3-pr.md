@@ -180,6 +180,15 @@ No Docker build run. No deploy.
   - Fix: quotes stripped; stored bare. Evidence: `test_a_quoted_brief_id_resolves_and_is_stored_bare`.
 - Not fixed (nit): no index on `updated_at`/`written_at`. The table holds about 60 rows a day; add a partial index only if it grows.
 
+- Finding (Orion's review, Q3): the reader built organ ids from `payload_json->'body_map'`, which is `[]` on all 134 live rows because Hub's prompt-time preview times out. Every experience would carry no organ ids.
+  - Fix: take the prompt-time map when it holds entries, else `write_body_map`; the payload names which (`organ_map`). Commit d6dda83c58.
+  - Evidence: `test_organ_ids_fall_back_to_the_write_time_map_when_the_prompt_map_is_empty`; Postgres case row with the live shape; the new SQL run read-only on live rows: 114 of 136 written briefs now carry organ ids. Root cause filed as issue #4832.
+- Finding (Orion's review, Q7): could ~65 briefs a day take the memory organ's two seats in the now?
+  - Fix: none needed. Each kind's best row comes before any kind's second, and at equal standing the kind with fewer rows goes first, so briefs sit last. Pinned by `test_a_busy_review_brief_kind_does_not_take_memorys_seats_from_episodes` (d6dda83c58).
+- Finding (Orion's review, Q11): the eval oracle hard-codes 2026-07-23, the code's `LIVED_RECORDS_FROM`.
+  - Fix: the oracle keeps its own date and `check_oracle_dates` fails the eval when the two differ. Commit 6d39210ee2.
+  - Evidence: eval PASS, all 10 mutations CAUGHT (including "a fabricated review brief resolves"); patching `LIVED_RECORDS_FROM` to 07-20 yields the drift failure.
+
 ## Restart required
 
 Deploy from the clean primary `main` checkout after merge, readers first:
@@ -198,10 +207,11 @@ The post-pull sandbox sync then moves `/mnt/orion-fcc/repo`, which is what makes
 
 ## Risks / concerns
 
-- Severity: medium. Concern: deploying orion-durable-runs before the now's readers breaks those readers on the new kind (`extra="forbid"` literal). Mitigation: deploy order above and in the README.
+- Severity: low. Concern: deploying orion-durable-runs before the now's readers. Checked: orion-thought and orion-hub parse the now with `coerce_temporal_now`, which drops an item of an unknown kind and keeps the rest; orion-mind reads the now as a plain dict. So an old reader loses the brief line, it does not crash. Mitigation: deploy order above and in the README.
+- Severity: medium. Concern: the SQL mirror disagrees with the ledger on 34 briefs since the 12-08 backfill (4 have an impact only in the ledger), so those 4 experiences would read "code record". Mitigation: issue #4834 (repair needs Juniper's yes).
 - Severity: low. Concern: on first deploy the chronicle may backfill earlier briefs as experiences (up to its backfill window). Mitigation: that is the intended history; the switch turns it off.
 - Severity: low. Concern: acceptance check 5's live proof (a cite that reads a `body_change_review` item after emit) is UNVERIFIED until deploy. The `rb:` read-back is proven against the real ledger, read-only.
-- Issues opened: none. Issues closed: issue #4636 (by this PR). Issue #4463 stays open for Patches 4 and 5.
+- Issues opened: issue #4832 (Hub preview times out), issue #4834 (mirror vs ledger, needs-juniper), issue #4835 (no signal on a refused fence or stalled pending brief). Issues closed: issue #4636 (by this PR). Issue #4463 stays open for Patches 4 and 5.
 
 ## PR link
 

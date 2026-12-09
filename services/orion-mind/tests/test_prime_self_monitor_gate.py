@@ -308,7 +308,11 @@ def test_gate_is_off_without_the_setting():
     assert gate.enabled is False
 
 
-def test_settings_ship_the_gate_on():
+def test_settings_ship_the_gate_on(monkeypatch):
+    # tests/conftest.py turns the gate off for repo-level unit tests (os.environ, at collection). In a run that also
+    # collects tests/, that env var leaked in and this test read it instead of the shipped default.
+    monkeypatch.delenv("SELF_MONITOR_ACT_GATE_ENABLED", raising=False)
+    monkeypatch.delenv("SELF_MONITOR_PROBE_INTERVAL_SEC", raising=False)
     from app.settings import Settings
 
     s = Settings()

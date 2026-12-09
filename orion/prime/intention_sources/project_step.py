@@ -17,9 +17,10 @@ from pathlib import Path
 from typing import Any, Optional, Union
 
 from orion.dig.project import ENABLED_ENV, ProjectError, assert_workdir_under_root, enabled, projects_root
+from orion.prime.state import PROJECT_EVENT_PREFIX
 from orion.schemas.intention import IntentionSourceV1, aware
 
-PREFIX = "project:"
+PREFIX = PROJECT_EVENT_PREFIX
 SOURCE = "project_step"
 HORIZON_SEC = 7 * 24 * 3600  # one week from opened_at
 

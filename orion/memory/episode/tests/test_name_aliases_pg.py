@@ -34,8 +34,8 @@ T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 SIDE_TABLES = """
 CREATE TABLE person (person_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
                      status TEXT NOT NULL DEFAULT 'active', merged_into TEXT);
-CREATE TABLE chat_history_log (id VARCHAR PRIMARY KEY, correlation_id VARCHAR, prompt TEXT, response TEXT,
-                               created_at TIMESTAMP);
+CREATE TABLE chat_history_log (id VARCHAR PRIMARY KEY, correlation_id VARCHAR, source VARCHAR, prompt TEXT,
+                               response TEXT, created_at TIMESTAMP);
 """
 
 
@@ -76,10 +76,10 @@ def _rename(c, *, old, new, prompt_version="memory_episode_distill.v6", voice="j
     return _row(c, new, supersedes=old_id, prompt_version=prompt_version, voice=voice)
 
 
-def _cite(c, memory_id, prompt, quote, *, verified=True):
+def _cite(c, memory_id, prompt, quote, *, verified=True, source="hub_orion"):
     turn = f"turn-{uuid.uuid4().hex[:8]}"
-    c.execute("INSERT INTO chat_history_log (id, correlation_id, prompt, created_at) VALUES (%s, %s, %s, %s)",
-              (turn, turn, prompt, T0.replace(tzinfo=None)))
+    c.execute("INSERT INTO chat_history_log (id, correlation_id, source, prompt, created_at) VALUES (%s, %s, %s, %s, %s)",
+              (turn, turn, source, prompt, T0.replace(tzinfo=None)))
     c.execute("INSERT INTO episode_memory_evidence (memory_id, source_kind, source_id, quote, quote_sha256, verified) "
               "VALUES (%s, 'chat_prompt', %s, %s, %s, %s)",
               (memory_id, turn, quote, hashlib.sha256(quote.encode()).hexdigest(), verified))
@@ -112,6 +112,10 @@ def test_an_orion_only_formerly_and_a_message_lacking_the_former_name_mint_nothi
     # An unverified quote is not her words either.
     lone = _rename(conn, old="Juniper said Eve sings.", new="Juniper said Fay (formerly Eve) sings.")
     _cite(conn, lone, "Eve is Fay now. Fay sings.", "Fay sings.", verified=False)
+    # A prompt Juniper did not type (Collapse Mirror automation, no source) is not her stating a rename.
+    auto = _rename(conn, old="Juniper said Gus hums.", new="Juniper said Hal (formerly Gus) hums.")
+    _cite(conn, auto, "Gus is Hal now. Hal hums.", "Hal hums.", source=None)
+    _cite(conn, auto, "Gus is Hal now. Hal hums.", "Hal hums.", source="collapse_mirror_reply")
     rows = _pairs(conn)
     assert [r["successor_id"] for r in rows] == [new_id]
     assert aliases_from_rows(rows) == []

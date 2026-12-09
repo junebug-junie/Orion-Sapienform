@@ -63,13 +63,21 @@ logger = logging.getLogger(__name__)
 MINTED_BY_PREFIX = "rename_alias."
 MINTED_BY_OPERATOR = "operator"
 MINTED_BY_JUNIPER_CHAT = "juniper_chat"
-# Her messages a successor cites. Same definition supersede.py uses for "Juniper's own words"
-# (LIVE_ROWS_SQL juniper_quoted). The governor reads it as orion_readonly, which needs
+# Her messages a successor cites: a verified chat_prompt quote (supersede.py LIVE_ROWS_SQL juniper_quoted),
+# on a turn she typed in Hub. Same source list as the Hub's "Juniper spoke" read
+# (services/orion-hub/scripts/endogenous_outreach.py _JUNIPER_CHAT_SOURCES): a NULL source is dream-cycle or
+# Collapse Mirror automation, and collapse_mirror_reply carries a mirror document, not her talking now.
+# The governor reads this as orion_readonly, which needs
 # scripts/sql/2026-12-09_grant_orion_readonly_episode_memory_evidence.sql.
+JUNIPER_CHAT_SOURCES = ("hub_orion", "hub_ws", "hub_http")
+_CITED_JUNIPER_TURNS = (
+    "FROM episode_memory_evidence e JOIN chat_history_log c ON c.correlation_id = e.source_id "
+    "WHERE e.memory_id = n.memory_id AND e.source_kind = 'chat_prompt' AND e.verified "
+    f"AND c.source IN ({', '.join(repr(s) for s in JUNIPER_CHAT_SOURCES)})"
+)
 _JUNIPER_TURNS_SQL = (
-    "(SELECT coalesce(json_agg(json_build_object('turn_id', c.correlation_id, 'text', c.prompt) ORDER BY c.created_at, c.id), "
-    "'[]'::json) FROM episode_memory_evidence e JOIN chat_history_log c ON c.correlation_id = e.source_id "
-    "WHERE e.memory_id = n.memory_id AND e.source_kind = 'chat_prompt' AND e.verified)"
+    "(SELECT coalesce(json_agg(json_build_object('turn_id', c.correlation_id, 'text', c.prompt) "
+    f"ORDER BY c.created_at, c.id), '[]'::json) {_CITED_JUNIPER_TURNS})"
 )
 # Active successors next to the row they retired by an update, plus every active person's name (a
 # former name that is also a person's name is never a rule: "Arturo" the dog must not rewrite a man
@@ -84,8 +92,7 @@ ALIAS_PAIRS_SQL = (
     "FROM episode_memory n JOIN episode_memory o ON o.memory_id = n.supersedes_memory_id "
     "WHERE n.status = 'active' AND o.invalid_reason = 'update' "
     "AND n.statement ILIKE '%%(formerly %%' "
-    f"AND (n.prompt_version LIKE '{MINTED_BY_PREFIX}%%' OR EXISTS (SELECT 1 FROM episode_memory_evidence e "
-    "WHERE e.memory_id = n.memory_id AND e.source_kind = 'chat_prompt' AND e.verified))"
+    f"AND (n.prompt_version LIKE '{MINTED_BY_PREFIX}%%' OR EXISTS (SELECT 1 {_CITED_JUNIPER_TURNS}))"
 )
 
 # A name is at most this many words. Longer diffs are an edit of the event, not a rename.

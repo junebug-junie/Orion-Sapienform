@@ -1064,7 +1064,9 @@ def outage_text(*, reason: str, next_at: Optional[datetime], tz_name: str = "Ame
     """Hub's line on a thread whose round-up durable-runs dropped (cancelled, abandoned, hold lost). Not a strike."""
     when = f" ({clock_text(next_at, tz_name)})" if next_at else ""
     if str(reason or "").startswith(STUCK_CANCEL_REASON + ":"):
-        return (f"Hub stopped this round-up ({reason}) so the review Juniper asked for in chat could start now. Orion "
+        asked = re.search(r":for_pr_(\d+)$", str(reason))
+        target = f" of PR #{asked.group(1)}" if asked else ""
+        return (f"Hub stopped this round-up ({reason}) so the review{target} Juniper asked for in chat could start now. Orion "
                 "did NOT read this thread in it. This is not counted as a failure. It is held again and read by the "
                 f"next round-up{when}.")
     return (f"The round-up did not finish ({reason}): durable-runs dropped the run. Orion did NOT read this thread. "
@@ -1268,12 +1270,29 @@ STUCK_CANCEL_REASON = "orion_run_cancelled:stuck"
 RUN_HISTORY_WINDOW = 200
 
 
+def _parse_when(raw: Any) -> Optional[datetime]:
+    """An ISO time (a trailing Z allowed) as an aware datetime, or None."""
+    text = str(raw or "")
+    if not text:
+        return None
+    try:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 def stuck_run_reason(run: Optional[Mapping[str, Any]], now: datetime, *,
                      idle_sec: float = STUCK_RUN_IDLE_SEC) -> Optional[str]:
     """Why a round's durable run is dead, or None. Only ``retrying`` counts: a run waiting for a GPU
     (``waiting_resource``), paused, running or final is left alone. Dead = no lease, no hold, and its newest
     history event at least ``idle_sec`` old. A run with no readable event time is not called dead."""
     if not run or str(run.get("status") or "") != "retrying" or run.get("lease") or run.get("hold"):
+        return None
+    retry_at = _parse_when(run.get("retry_at"))
+    if retry_at is not None and retry_at > now:
+        # A retry is scheduled: alive, however long the backoff (Orion, PR #4817 r1 Q6). A run parked in retry_wait
+        # writes no event while it waits, so idle history alone would call a long backoff dead.
         return None
     newest: Optional[datetime] = None
     for event in run.get("history") or []:
@@ -1300,6 +1319,13 @@ def run_not_started(run: Optional[Mapping[str, Any]]) -> bool:
     return not any(str((e or {}).get("event") or "") == "run.started" for e in history)
 
 
+def review_retry_text(pr_number: int, error: str, attempt: int) -> str:
+    """Hub's chat line when the review Juniper asked for ran out of time or failed once and durable-runs tries it
+    again by itself. The retry is not a failure, so without this line she waits with no word."""
+    return (f"Orion's try {attempt} at the review of PR #{int(pr_number)} ended without an answer "
+            f"({one_line(error, 160)}). It is being tried again now. The review will show up here when Orion finishes.")
+
+
 def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "", check_every_sec: float = 60.0) -> str:
     """Hub's chat reply to "review PR #N". ``outcome``: started | already_reading | queued_after_current | waiting |
     failed | not_started."""
@@ -1307,7 +1333,9 @@ def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "", ch
     shows = "The review will show up here in chat when Orion finishes."
     why = f" ({one_line(detail, 160)})" if detail else ""
     if outcome == "started":
-        return f"Orion is reviewing PR #{pr} now. {shows}"
+        # "now" is when it starts, not when it lands: a full review took 25 min and 67+ min on 2026-12-09.
+        return (f"Orion started reviewing PR #{pr} now. A review usually takes Orion about half an hour, sometimes "
+                f"more than an hour. {shows}")
     if outcome == "already_reading":
         return f"Orion is already reviewing PR #{pr}. {shows}"
     if outcome == "queued_after_current":

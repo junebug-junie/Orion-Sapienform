@@ -65,6 +65,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from orion.session_threads import core
+from orion.hub.runtime_activity import get_runtime_activity
+
+SESSION_ROUNDUP_TAG = "session_roundup"   # the round's harness source tag prefix (orion/harness/runner.py)
 
 logger = logging.getLogger("orion-hub.session_threads")
 
@@ -115,6 +118,8 @@ DURABLE_FLAP_COUNT = 3
 # call, admission_runtime.control), so an accepted cancel ends the drain on the read right after it.
 _FINAL_RUN_STATUSES = ("completed", "failed", "cancelled", "abandoned")
 MIN_PROMPT_CHARS = 8000
+# How long Juniper's chat ask waits to read a round's run before it trusts the round as it is (PR #4817 r1 Q9).
+RUN_READ_FOR_ASK_SEC = 5.0
 BUDGET_RESTORE_SEC = 86400.0
 UNPARSED_REASON = "orion_reply_unparsed"
 CUT_SHORT_REASON = "orion_turn_cut_short"
@@ -568,7 +573,7 @@ async def drop_pending_review_brief(pool, roundup_id: str, thread_id: Optional[s
 
 async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[int], str],
                      strike: bool = True, refusal_text_for: Optional[Callable[[int], str]] = None,
-                     meta_extra: Optional[Dict[str, Any]] = None
+                     meta_extra: Optional[Dict[str, Any]] = None, open_in_chat_threads: Optional[set] = None
                      ) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
     """A failed round: its session turns are unread again, and each thread gets a Hub line that says so.
 
@@ -608,7 +613,10 @@ async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[
                 thread = _thread(rec)
                 prior = thread.pop("prior_reason", None)
                 struck = bool(thread.pop("strike", 1))
-                if not struck and core.is_quiet_retry(prior or "") and not meta_extra:
+                # A thread Juniper asked about in chat always gets its line, opened where she asked (Orion, PR #4815 r1
+                # Q4); only that thread: a round cancelled for her ask holds other PRs too (PR #4817 r1 Q3).
+                asked = thread["thread_id"] in (open_in_chat_threads or ())
+                if not struck and core.is_quiet_retry(prior or "") and not meta_extra and not asked:
                     continue
                 turn = await conn.fetchrow(
                     "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, roundup_id, meta, created_at) "
@@ -616,6 +624,7 @@ async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[
                     _new_id(), thread["thread_id"],
                     (text_for if struck else (refusal_text_for or text_for))(int(thread["roundup_failures"])), roundup_id,
                     json.dumps({"roundup_failed": True, "reason": reason[:300], **(meta_extra or {}),
+                                **({core.OPEN_IN_CHAT_META: True} if asked else {}),
                                 **({} if struck or meta_extra else {"body_refusal": True})}))
                 out.append((thread, _turn(turn)))
     return out
@@ -998,7 +1007,12 @@ class SessionRoundupLoop:
         # Threads whose round in flight Juniper asked about in chat: their next Orion answer opens in chat.
         self._open_in_chat: set = set()
         # Threads whose round Hub cancelled for Juniper's ask (_release_if_run_stuck): exempt from the bucket rule once.
-        self._released_for_ask: set = set()
+        # thread id -> when; an entry older than two intervals is dropped (Orion, PR #4817 r1 Q5), so a released thread
+        # not taken soon after keeps no lasting exemption. In memory: after a restart they wait one bucket at most.
+        self._released_for_ask: Dict[str, datetime] = {}
+        # Round-ups already told "your review is being tried again", per (round, attempt).
+        self._retry_noted: set = set()
+        self._labeled: set = set()   # rounds named on the GPU marquee (_label_round)
 
     # -- lifecycle ------------------------------------------------------------------------------
 
@@ -1122,7 +1136,9 @@ class SessionRoundupLoop:
         if not roundup_id:
             return thread
         try:
-            run = await self._durable.get_run(roundup_id)
+            # Bounded: this runs under the loop's lock, and a sick durable-runs must not hold her reply or the tick
+            # (Orion, PR #4817 r1 Q9). The cancel after it keeps the client's own 15 s timeout.
+            run = await asyncio.wait_for(self._durable.get_run(roundup_id), timeout=RUN_READ_FOR_ASK_SEC)
         except Exception as exc:  # noqa: BLE001 -- unreadable: trust the round as before
             logger.warning("session_review_claim_run_unreadable roundup=%s err=%s", roundup_id, type(exc).__name__)
             return thread
@@ -1136,10 +1152,12 @@ class SessionRoundupLoop:
         seat_free = await self._cancel_run(roundup_id)
         # An outage reason (orion_run_cancelled:...): no strike on any thread of the round, quiet Hub line.
         released = await self._round(pool, roundup_id)
-        await self._fail(pool, roundup_id, f"{core.STUCK_CANCEL_REASON}:{why}")
+        await self._fail(pool, roundup_id, f"{core.STUCK_CANCEL_REASON}:{why}:for_pr_{int(thread.get('pr_number') or 0)}")
         # Its other threads lost their place for her ask, not by a failure of theirs: the next tick may read them in
         # this same bucket (in memory: after a restart they wait for the next bucket, at most one interval).
-        self._released_for_ask.update(str(t["thread_id"]) for t in released[0] if t["thread_id"] != thread["thread_id"])
+        now = self._clock()
+        self._released_for_ask.update(
+            {str(t["thread_id"]): now for t in released[0] if t["thread_id"] != thread["thread_id"]})
         if not seat_free:
             self._draining[roundup_id] = self._clock()
         logger.warning("session_review_claim_released_stuck_run roundup=%s thread=%s why=%s seat_free=%s",
@@ -1536,6 +1554,8 @@ class SessionRoundupLoop:
         # Also a thread Juniper asked for: a failed round puts its ask back unread, and without this rule it would
         # be retried every tick (its 3 strikes gone in minutes, or a heat refusal retried for ever at urgent).
         # claim_pr_review's own start does not pass here, so the ask itself never waits for a bucket.
+        cutoff = self._clock() - timedelta(seconds=2 * self.interval_sec)
+        self._released_for_ask = {t: at for t, at in self._released_for_ask.items() if at >= cutoff}
         fresh = [c for c in due if session_roundup_bucket(c[0].get("last_roundup_id") or "") != start
                  or c[0]["thread_id"] in self._released_for_ask]
         # A thread with a strike waits core.STRUCK_THREAD_RETRY_SEC after it before its next round (asked-for too).
@@ -1575,7 +1595,8 @@ class SessionRoundupLoop:
                     continue
                 break
             chosen = set(selection.thread_ids)
-            self._released_for_ask.difference_update(chosen)
+            for tid in chosen:
+                self._released_for_ask.pop(tid, None)
             taken += len(chosen)
             await mark_round(pool, roundup_id, selection.thread_ids,
                              [t["turn_id"] for c in pick if c[0]["thread_id"] in chosen for t in c[1]])
@@ -2189,6 +2210,13 @@ class SessionRoundupLoop:
             self._durable_seen(False, err=exc)
             return {"waiting": roundup_id, "for": f"durable_runs:{type(exc).__name__}"}
         await self._durable_up()
+        if run is not None:
+            try:   # the marquee name and the retry line are extras: never fail the poll
+                await self._label_round(pool, roundup_id)
+                if str(run.get("status") or "") not in ("completed", "failed", "cancelled", "abandoned"):
+                    await self._note_review_retry(pool, roundup_id, run)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("session_roundup_poll_extras_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
         if run is None:
             if resubmit:   # marked but never submitted (a restart in between): submit it now
                 return await self._submit(pool, roundup_id)
@@ -2231,6 +2259,63 @@ class SessionRoundupLoop:
             return await self._fail(pool, roundup_id, CUT_SHORT_REASON, carry_run_id=roundup_id)
         return await self._apply(pool, roundup_id, text, model=debug.get("fcc_model_label"),
                                  turn_correlation_id=step.get("turn_correlation_id"))
+
+    async def _asked_threads(self, pool, roundup_id: str) -> set:
+        """Threads of the round Juniper asked about in chat: an unread ask turn (``review_request``), or an ask made
+        while the round already ran (``_open_in_chat``). Any read error: none (the mark is extra)."""
+        try:
+            threads, cands = await self._round(pool, roundup_id)
+        except Exception:  # noqa: BLE001
+            return set()
+        ids = {str(t["thread_id"]) for t in threads}
+        return {str(c[0]["thread_id"]) for c in cands if c[0].get("review_request")} | (ids & self._open_in_chat)
+
+    async def _note_review_retry(self, pool, roundup_id: str, run: Dict[str, Any]) -> None:
+        """durable-runs is trying an asked-for round again after an attempt ended with no answer (a timeout, say).
+        Not a failure, so no Hub line would say it: write one, once per (round, attempt), opened in her chat."""
+        attempt = int(run.get("attempt") or 0)
+        error = str(run.get("error") or "")
+        if attempt < 1 or not error or (roundup_id, attempt) in self._retry_noted:
+            return
+        self._retry_noted.add((roundup_id, attempt))
+        asked = await self._asked_threads(pool, roundup_id)
+        if not asked:
+            return
+        threads, _ = await self._round(pool, roundup_id)
+        for thread in threads:
+            if str(thread["thread_id"]) not in asked:
+                continue
+            seen = await pool.fetchval(
+                "SELECT 1 FROM orion_session_turn WHERE thread_id = $1 AND speaker = 'hub' "
+                "AND meta->>'review_retry_of' = $2 AND meta->>'attempt' = $3", thread["thread_id"], roundup_id,
+                str(attempt))
+            if seen:   # written before a restart
+                continue
+            body = core.review_retry_text(int(thread.get("pr_number") or 0), error, attempt)
+            t, turn = await add_hub_line(pool, thread_id=thread["thread_id"], body=body, meta={
+                "review_retry_of": roundup_id, "attempt": str(attempt), "reason": error[:300],
+                core.OPEN_IN_CHAT_META: True})
+            self._push_turn(t, turn)
+            logger.info("session_review_retry_noted roundup=%s thread=%s attempt=%s error=%s",
+                        roundup_id, thread["thread_id"], attempt, core.one_line(error, 120))
+
+    async def _label_round(self, pool, roundup_id: str) -> None:
+        """Name the round's PRs on the GPU marquee (runtime activity): its turn's source tag is only the round id."""
+        if roundup_id in self._labeled:
+            return
+        try:
+            threads, cands = await self._round(pool, roundup_id)
+        except Exception:  # noqa: BLE001 -- a label only
+            return
+        prs = sorted({int(t["pr_number"]) for t in threads if t.get("pr_number")})
+        if not threads:
+            return
+        asked = any(c[0].get("review_request") for c in cands) or bool(
+            {str(t["thread_id"]) for t in threads} & self._open_in_chat)
+        what = ("PR " + ", ".join(f"#{p}" for p in prs)) if prs else f"{len(threads)} session thread(s)"
+        label = f"Orion reviewing {what}" + (" (Juniper asked)" if asked else "")
+        get_runtime_activity().set_source_label(f"{SESSION_ROUNDUP_TAG}:{roundup_id}", label)
+        self._labeled.add(roundup_id)
 
     async def _cancel_run(self, roundup_id: str) -> bool:
         """Best effort: ask durable-runs to cancel an abandoned round's run. A failure is logged, never raised.
@@ -2572,21 +2657,13 @@ class SessionRoundupLoop:
             refusal_text_for = lambda n: core.sizing_refusal_text(  # noqa: E731
                 reason=reason, budget_chars=budget, next_at=next_at, tz_name=self.tz_name)
         meta_extra: Dict[str, Any] = {"carry_run_id": carry_run_id, "carry_heads": heads} if carry_run_id else {}
-        # A round Juniper asked for in chat: its failure line opens in chat too, and is always written (a quiet retry
-        # would leave her waiting for a review that never comes; Orion, PR #4815 r1 Q4). Asked-for rounds hold one
-        # thread, so the mark lands only on her thread.
-        try:
-            _, round_cands = await self._round(pool, roundup_id)
-        except Exception:  # noqa: BLE001 -- the mark is extra; the round still fails
-            round_cands = []
-        if any(c[0].get("review_request") for c in round_cands):
-            meta_extra[core.OPEN_IN_CHAT_META] = True
+        asked = await self._asked_threads(pool, roundup_id)
         failed = await fail_round(
             pool, roundup_id, reason=reason, strike=strike,
             text_for=lambda n: core.failure_text(reason=reason, failures=n, next_at=next_at, tz_name=self.tz_name),
             refusal_text_for=refusal_text_for,
             # carry_heads: which PR head each thread's cut-short work read, so the next round's carried note says it.
-            meta_extra=meta_extra or None)
+            meta_extra=meta_extra or None, open_in_chat_threads=asked)
         for thread, turn in failed:
             self._push_turn(thread, turn)
         await self._abandon_review_brief(pool, roundup_id)

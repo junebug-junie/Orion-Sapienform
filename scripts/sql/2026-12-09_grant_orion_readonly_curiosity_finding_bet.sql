@@ -12,6 +12,12 @@
 -- and code words. No chat text, no secrets, no tokens.
 -- tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py pins the columns.
 --
+-- This table is the clause, written once and never updated: status stays 'placed' after grading. The grade (status
+-- happened | not_happened | void, void_reason, observed, settled_at) lands in prediction_turn_self_bet, which
+-- orion_readonly already reads. Join: prediction_turn_self_bet.correlation_id = 'finding:' || curiosity_finding_bet.run_id
+-- (the chronicle's own join, services/orion-durable-runs/app/temporal_self_sources.py). A placed row with no graded row
+-- is pending; "still placed" alone never means "nothing settled".
+--
 -- Grading stays honest: a bet whose observable reads curiosity_finding_bet is voided by name
 -- (orion/curiosity/finding_bet.py, the own-tables list), so this grant cannot let a bet grade its own homework.
 --

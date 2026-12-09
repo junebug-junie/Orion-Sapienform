@@ -4,14 +4,17 @@ import { OrbitControls } from '/static/vendor/OrbitControls.js';
 const U = window.UniverseCore;
 // Cursor galaxies and sessions get their own teal, so Cursor work is told apart from Claude work.
 const CURSOR_COLORS = { galaxy: 0x2fc7b4, session: 0x7fe8da };
-const COLORS = { prime: 0xffd27a, galaxy: 0x9fb4ff, session: 0xbfe0ff, worktree: 0x6fd6a8, pr: 0xc89bff, spec: 0x7fd3ff, issue: 0xff8f70 };
-const SIZES = { prime: 9, galaxy: 5.5, session: 1.6, worktree: 1.1, pr: 1.0, spec: 1.0, issue: 0.8 };
-const EDGE_COLORS = { prime: 0x2a3566, orbit: 0x3b4a80, shared: 0xffd27a, lineage: 0xbfe0ff, overlap: 0xff6b6b };
+// Tangents (ideas a session parked instead of building) are amber, and so are their threads.
+const COLORS = { prime: 0xffd27a, galaxy: 0x9fb4ff, session: 0xbfe0ff, worktree: 0x6fd6a8, pr: 0xc89bff, spec: 0x7fd3ff, issue: 0xff8f70, tangent: 0xffa53a };
+const SIZES = { prime: 9, galaxy: 5.5, session: 1.6, worktree: 1.1, pr: 1.0, spec: 1.0, issue: 0.8, tangent: 1.1 };
+// A sub-idea is small; a tangent three or more sessions parked is drawn this much larger.
+const SUB_SIZE = 0.5, BIG_TANGENT_SCALE = 1.8;
+const EDGE_COLORS = { prime: 0x2a3566, orbit: 0x3b4a80, shared: 0xffd27a, lineage: 0xbfe0ff, overlap: 0xff6b6b, tangent: 0xffa53a, subidea: 0x9a6420 };
 const LAYERS = [
-  ['worktree', 'Worktrees'], ['pr', 'PRs'], ['spec', 'Specs'], ['issue', 'Issues filed'], ['overlap', 'Overlap threads'], ['prime', 'Prime links'],
+  ['worktree', 'Worktrees'], ['pr', 'PRs'], ['spec', 'Specs'], ['issue', 'Issues filed'], ['tangent', 'Tangents'], ['overlap', 'Overlap threads'], ['prime', 'Prime links'],
 ];
 
-const state = { live: null, liveIdx: new Map(), lastAutoRefresh: 0, snap: null, model: null, mode: 0, modeTarget: 0, t: 0, layers: new Set(['worktree', 'pr', 'spec', 'issue', 'overlap']),
+const state = { live: null, liveIdx: new Map(), lastAutoRefresh: 0, snap: null, model: null, mode: 0, modeTarget: 0, t: 0, layers: new Set(['worktree', 'pr', 'spec', 'issue', 'tangent', 'overlap']),
   match: null, selected: null, docked: [], fly: null };
 
 // ---------- scene ----------
@@ -83,7 +86,7 @@ function build() {
     const isCursor = n.data && n.data.source === 'cursor' && CURSOR_COLORS[n.kind];
     const color = new THREE.Color(isCursor ? CURSOR_COLORS[n.kind] : (COLORS[n.kind] || 0xffffff));
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
-    const size = SIZES[n.kind] || 1;
+    const size = n.kind === 'tangent' ? (n.sub ? SUB_SIZE : SIZES.tangent * (n.big ? BIG_TANGENT_SCALE : 1)) : (SIZES[n.kind] || 1);
     sprite.scale.setScalar(size * 4);
     const core = new THREE.Mesh(new THREE.SphereGeometry(size * 0.45, 12, 10), new THREE.MeshBasicMaterial({ color }));
     core.userData.id = n.id; pickables.push(core);
@@ -106,7 +109,7 @@ function build() {
 }
 
 function visible(n) {
-  if (['worktree', 'pr', 'spec', 'issue'].includes(n.kind)) return state.layers.has(n.kind);
+  if (['worktree', 'pr', 'spec', 'issue', 'tangent'].includes(n.kind)) return state.layers.has(n.kind);
   return true;
 }
 function edgeVisible(e) {
@@ -123,7 +126,7 @@ function frame(dt) {
   const m = state.mode;
   const match = state.match && state.match.tokens.length ? state.match.matched : null;
   for (const o of objects.values()) {
-    const p = U.positionAt(o.node, state.t, m);
+    const p = U.positionAt(o.node, state.t, m, state.model.byId);
     o.sprite.position.set(p[0], p[1], p[2]); o.core.position.copy(o.sprite.position);
     const vis = visible(o.node);
     o.sprite.visible = o.core.visible = vis;
@@ -229,7 +232,7 @@ renderer.domElement.addEventListener('pointerup', (ev) => {
 // POSIX shell quoting, as sessions_table.shell_command does.
 const shq = (v) => (/^[\w@%+=:,.\/-]+$/.test(v) ? v : "'" + String(v).replace(/'/g, "'\"'\"'") + "'");
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-function kindName(k) { return { prime: 'Prime', galaxy: 'Galaxy', session: 'Session', worktree: 'Worktree', pr: 'PR', spec: 'Spec', issue: 'Issue' }[k] || k; }
+function kindName(k) { return { prime: 'Prime', galaxy: 'Galaxy', session: 'Session', worktree: 'Worktree', pr: 'PR', spec: 'Spec', issue: 'Issue', tangent: 'Tangent' }[k] || k; }
 function linkList(ids) {
   return '<ul>' + ids.map((id) => { const o = objects.get(id); if (!o) return ''; const n = o.node;
     return '<li><a href="#" data-go="' + esc(id) + '">' + esc(kindName(n.kind) + (n.data.number ? ' #' + n.data.number : '') + ': ' + (n.label || id)) + '</a>' + (n.data.state ? ' <span class="k">' + esc(n.data.state) + '</span>' : '') + '</li>'; }).join('') + '</ul>';
@@ -278,6 +281,16 @@ function select(id) {
     h += '<p><span class="k">Main workstream</span> ' + esc(d.workstream) + '<br><span class="k">Resume</span> <code>' + (d.cwd ? 'cd ' + esc(shq(d.cwd)) + ' && ' : '') + (d.source === 'cursor' ? 'cursor-agent' : 'claude') + ' --resume ' + esc(d.id) + '</code>' + (d.transcript_path ? '<br><span class="k">Transcript</span> <code>' + esc(d.transcript_path) + '</code>' : '') + '</p>';
     if (Object.keys(d.peers_in || {}).length) h += '<p><span class="k">Messages from other sessions</span> ' + esc(Object.entries(d.peers_in).map(([k, v]) => k + ' ×' + v).join(', ')) + '</p>';
     if (d.files && d.files.length) h += '<details><summary class="k">Files edited (' + d.files.length + ')</summary><ul>' + d.files.map((f) => '<li><code>' + esc(f) + '</code></li>').join('') + '</ul></details>';
+  } else if (n.kind === 'tangent') {
+    const info = U.tangentInfo(state.model, id);
+    h += '<p class="k">An idea a session had and parked instead of building. It stays on the map until someone resolves it.</p>';
+    if (info.parent) h += '<p><span class="k">Sub-idea of</span></p>' + linkList([info.parent]);
+    h += '<p><span class="k">Parked by ' + info.parkedBy.length + ' session' + (info.parkedBy.length === 1 ? '' : 's') + (info.parkedBy.length > 1 ? ' (they agree)' : '') + '</span></p><ul>' +
+      info.parkedBy.map((p) => '<li>' + (p.label ? '<a href="#" data-go="' + esc('session:' + p.session) + '">' + esc(p.label) + '</a>' : '<code>' + esc(p.session) + '</code> <span class="k">(outside the window)</span>') + '</li>').join('') + '</ul>';
+    if (info.subs.length) h += '<p><span class="k">Sub-ideas (' + info.subs.length + ')</span></p>' + linkList(info.subs);
+    if (info.sources.length) h += '<p><span class="k">Where it came up</span></p><ul>' + info.sources.map((s) => '<li><code>transcript:' + esc(s) + '</code></li>').join('') + '</ul>';
+    h += '<p><span class="k">How it leaves the map</span><br>Only by a resolve, from a worktree root: the PR that built it, the issue that now holds it, or a reason to drop it.</p><p><code>' + esc(info.resolve) + '</code></p>' +
+      '<p class="k">Prime can resolve with --built or --filed. --killed needs a session or Juniper. Sub-ideas still open stay on the map when their parent is resolved.</p>';
   } else {
     const url = U.safeUrl(d.url);
     if (url) h += '<p><a href="' + esc(url) + '" target="_blank" rel="noopener">Open on GitHub</a></p>';
@@ -367,9 +380,10 @@ async function load(refresh) {
   state.docked = U.pruneDocked(state.model, state.docked);
   const keep = state.selected && state.model.byId.has(state.selected) ? state.selected : null;
   build(); if (q.value) runSearch(q.value); select(keep); renderDock();
-  const src = snap.sources || {}, tr = src.transcripts || {}, gh = src.github || {};
+  const src = snap.sources || {}, tr = src.transcripts || {}, gh = src.github || {}, cl = src.coordination_log || {};
   status.innerHTML = '<span id="liveCount" style="color:#6fd6a8"></span> · ' + esc(snap.sessions.length + ' sessions · ' + snap.galaxies.length + ' galaxies · built ' + U.ago(snap.built_at, Date.now()) + ' · last ' + snap.window_days + ' d') +
-    '<br>' + esc('transcripts ' + (tr.files ?? '?') + ' (' + (tr.bad_lines ?? 0) + ' bad lines) · GitHub ' + gh.status + (gh.error ? ': ' + gh.error : ''));
+    '<br>' + esc('transcripts ' + (tr.files ?? '?') + ' (' + (tr.bad_lines ?? 0) + ' bad lines) · GitHub ' + gh.status + (gh.error ? ': ' + gh.error : '') +
+      ' · coordination log ' + (cl.status || 'not read') + (cl.status === 'ok' ? ' (' + cl.events + ' events, ' + cl.bad_lines + ' bad lines)' : ''));
 }
 
 async function pollLive() {

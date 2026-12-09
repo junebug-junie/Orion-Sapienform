@@ -61,7 +61,9 @@ from app.reminiscence_graph import build_reminiscence_graph, finish_detail as re
 from app.reminiscence_ledger import ReminiscenceLedger
 from app.reminiscence_now import ReminiscenceNow
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW
-from app.dream_day_graph import DreamDayDeps, build_dream_day_graph, finish_detail as dream_day_finish_detail
+from app.dream_day_graph import (
+    DreamDayDeps, build_dream_day_graph, check_persist_wiring, finish_detail as dream_day_finish_detail,
+)
 from orion.schemas.dream_day import DREAM_DAY_STEP_KEY, DREAM_DAY_WORKFLOW
 from app.dream_carry_graph import (
     DEFAULT_CHILD_MAX_ATTEMPTS as DREAM_CARRY_DEFAULT_CHILD_MAX_ATTEMPTS,
@@ -334,7 +336,8 @@ class AdmissionRuntime:
                 self._dream_day_deps(runner), admission_deps, runner._checkpointer,
                 call_llm=lambda prompt, **kw: runner._call_memory_distill_llm(prompt, **kw),
                 link=(lambda result, ask, **kw: self._plan_supersede(result, ask, **kw))
-                if getattr(settings, "memory_supersede_enabled", False) else None),
+                if getattr(settings, "memory_supersede_enabled", False) else None,
+                wiring_fatal=bool(getattr(settings, "dream_day_enabled", True))),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
@@ -453,7 +456,13 @@ class AdmissionRuntime:
         from app import dream_day_store as store
 
         self_dir = getattr(self.settings, "field_note_ledger_dir", "/mnt/orion-fcc/self")
-        return DreamDayDeps(
+        # The lambda below forwards **kw, so its own signature proves nothing about the store behind it. Check the
+        # store here, when the service builds its graphs: drift fails the boot, not a night's run (PR #4808).
+        # With the day dream switched off (DREAM_DAY_ENABLED=false, the documented rollback) the same drift is an
+        # error line and a refused workflow, not a dead service: ``submit`` reads dream_day_wiring_ok.
+        fatal = bool(getattr(self.settings, "dream_day_enabled", True))
+        store_ok = check_persist_wiring(store.persist_dream_day, leading=1, fatal=fatal)
+        deps = DreamDayDeps(
             run_turn=lambda request: runner._run_turn(request),
             gather=lambda brief, run_id: store.gather_material(
                 self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now()),
@@ -465,11 +474,15 @@ class AdmissionRuntime:
                 self.pool, refs, full=True,
                 self_dir=getattr(self.settings, "reminiscence_ledger_dir", "/mnt/orion-fcc/self")),
             known_referents=lambda: store.known_referents(self.pool),
-            persist=lambda fields, result, route: store.persist_dream_day(self.pool, fields, result, route),
+            # Forward supersede_plan / supersede_links (dream_day_graph persist_kw); live TypeError without **kw.
+            persist=lambda fields, result, route, **kw: store.persist_dream_day(
+                self.pool, fields, result, route, **kw),
             record_cites=lambda shown_id, cites, ref: store.record_cites(shown_id, cites, ref),
             judge=self._dream_day_judge(runner)
             if getattr(self.settings, "dream_day_grounding_gate_enabled", True) else None,
         )
+        self.dream_day_wiring_ok = store_ok and check_persist_wiring(deps.persist, fatal=fatal)
+        return deps
 
     def _carry_now_deps(self) -> dict:
         """dream.carry reads Orion's now (#3972): the same read/close the day dream uses (app/dream_day_store.py),
@@ -632,6 +645,10 @@ class AdmissionRuntime:
         if request.workflow == DREAM_CARRY_WORKFLOW and request.admission.deadline_at is None:
             # Text/finish retries never spend attempts: the deadline is the carry's only bound.
             raise ValueError("dream.carry runs require admission.deadline_at")
+        if request.workflow == DREAM_DAY_WORKFLOW and not getattr(self, "dream_day_wiring_ok", True):
+            # Only reachable with DREAM_DAY_ENABLED=false (with it on, the same finding stops the boot).
+            raise ValueError("dream.day is refused: its persist wiring is broken (boot log: "
+                             "dream_day_persist_wiring_broken)")
         payload = request.model_dump(mode="json")
         row = await self.store.submit(payload)
         self._wake.set()

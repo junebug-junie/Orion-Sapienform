@@ -16,7 +16,7 @@ This file records **measured** rails and devices. Anything not measured is marke
 | Pi OS | Ubuntu 24.04.5 LTS (`6.8.0-1064-raspi`, aarch64) |
 | Uno link | USB CH340 (`1a86:7523`) → `/dev/ttyUSB0` (`usb-1a86_USB_Serial-if00-port0`) |
 | Serial baud | **115200 8N1** (not stock ELEGOO 9600 JSON) |
-| Firmware **on car now** | `orion_body_uno_rc_pi_v1` **v1.2** (flashed Hermes 2026-12-06; **boot banner + idle telemetry only** — no `m` drive on v1.2 yet). Evidence note: `docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md` (in-repo prose, **not** a bus/ledger row Orion can query). Observe sketch kept as historical. |
+| Firmware **on car now** | `orion_body_uno_v2` **v2.0** (proto 2). Live evidence: the Uno's hello reports `fw=v2.0`, stored as the `embodied_body_event` `session_opened` row of 2026-12-09 01:27Z (`detail.fw = v2.0`; read it with `python -P -m orion.dig body car`). The declared Atlas build is `firmware_expected: v2.0` (`orion/body_atlas/physical_body_declared.py`); the runtime names any mismatch on the uno leaf and on `session_opened`. History: v1.2 (`orion_body_uno_rc_pi_v1`, boot banner + idle telemetry only) was flashed 2026-12-06 (`docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md`). Observe sketch kept as historical. |
 | Prior source (Carbon X1) | `~/Arduino/sketch_may27a/sketch_may27a.ino` (“FlySky RC control…”) — pre-v1 baseline |
 | Motor driver | TB6612 (pins in firmware below) |
 | Chassis | ELEGOO Smart Robot Car V4.0 class (TB6612 shield path) |
@@ -177,7 +177,7 @@ RC-path human reaction time is outside this table (operator → stick).
 | Listener container on Hermes with CH340 present | **Live 2026-12-08 03:43Z** (main `9fb378d92`, `listen`, `mode=stop` stream) |
 | Branch daemon publishes `PhysicalBodyStateV1` from Hermes to the bus | **Live smoke 2026-12-08 04:12Z** on v1.2 firmware: `status` showed `bus_up=true`, `outbox_unsent=0`, uno `observed`, battery/e_stop `not_fitted`, `SAFE_IDLE/none`. Receipt by a Hub reader **UNVERIFIED** (Hub consumer not deployed yet). |
 | Firmware v2 compiles for `arduino:avr:uno` | **Done** on Hermes `~/bin/arduino-cli` (9860 B flash, 947 B RAM) |
-| Firmware v2 flashed | **NOT DONE**. The car still runs v1.2. Reflash after merge (firmware README § Flash). |
+| Firmware v2 flashed | **Done** (after PR #4683). The Uno reports `fw=v2.0`: `embodied_body_event` `session_opened` 2026-12-09 01:27Z, `detail.fw = v2.0`. |
 | Session/seq/replay/reboot/reconnect/RC/TTL/E_STOP-rotation proofs | **Simulated**, against the real `orion_body_proto.h` compiled on the host (CI). Live on the car: **UNVERIFIED**. |
 | E_STOP latch | **not_fitted** (issue #4449 open). Firmware sense compiled off. |
 

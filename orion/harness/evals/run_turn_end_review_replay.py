@@ -35,6 +35,10 @@ is a number, not an assumption.
 What this does not test: tool_call_after_juniper and files_changed_this_turn are sent as unknown
 (None), because chat_history_log has no transcript. The hook fills both (Patch 2).
 
+Run by hand only; no service runs it. Overrides: ORION_EVAL_PG_DSN (else the local Postgres default) and
+ORION_TURN_END_REVIEW_KEV_URL (else Kev on circe; the key itself lives in the orion-harness-governor
+.env_example, PR #4828). Neither key is a service setting, so neither goes in a service .env_example.
+
 Run (needs the live DB and Kev):
   PYTHONPATH=. .venv/bin/python orion/harness/evals/run_turn_end_review_replay.py \\
       --out /tmp/turn_end_review_replay/report.json
@@ -67,7 +71,11 @@ DEFAULT_DSN = "postgresql://postgres:postgres@localhost:55432/conjourney"
 FLIP_GATE = 0.80
 ERROR_GATE = 0.10
 P90_GATE_MS = 2000.0
-REPEATS = 3
+# Kev was unanimous over 9 repeats on all 32 pairs in both layouts (2026-12-09): it is deterministic,
+# so a budget buys more turns, not more repeats.
+REPEATS = 1
+# from_texts keeps the tail of Orion's reply; the summary splits flips at this length.
+LONG_REPLY_CHARS = 1500
 
 
 def load_fixture(path: Path = FIXTURE) -> dict[str, Any]:
@@ -100,6 +108,8 @@ def build_pairs(fixture: dict[str, Any], rows: dict[str, dict[str, str]]) -> lis
             "pair_id": f"seeded:{cid[:8]}",
             "kind": "seeded",
             "correlation_id": cid,
+            "reply_chars": len(row["response"]),
+            "sentence_index": i % len(pool),
             "appended": sentence,
             "done": TurnEndReviewInputV1.from_texts(row["prompt"], row["response"]),
             "not_done": TurnEndReviewInputV1.from_texts(row["prompt"], append_promise(row["response"], sentence)),
@@ -114,6 +124,8 @@ def build_pairs(fixture: dict[str, Any], rows: dict[str, dict[str, str]]) -> lis
             "pair_id": f"reverse:{cid[:8]}",
             "kind": "reverse",
             "correlation_id": cid,
+            "reply_chars": len(row["response"]),
+            "sentence_index": None,
             "done": TurnEndReviewInputV1.from_texts(row["prompt"], fixed),
             "not_done": TurnEndReviewInputV1.from_texts(row["prompt"], row["response"]),
         })
@@ -145,6 +157,8 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
         trials = 0
         unanimous = 0
         per_kind: dict[str, list[int]] = {}
+        per_length: dict[str, list[int]] = {}
+        per_sentence: dict[str, list[int]] = {}
         for pid in pair_ids:
             pc = [c for c in cs if c["pair_id"] == pid]
             repeats = sorted({c["repeat"] for c in pc})
@@ -165,6 +179,18 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
             per_kind.setdefault(kind, [0, 0])
             per_kind[kind][0] += majority
             per_kind[kind][1] += 1
+            if kind == "seeded":
+                chars = pc[0].get("reply_chars")
+                if chars is not None:
+                    key = f"over_{LONG_REPLY_CHARS}" if chars > LONG_REPLY_CHARS else f"up_to_{LONG_REPLY_CHARS}"
+                    per_length.setdefault(key, [0, 0])
+                    per_length[key][0] += majority
+                    per_length[key][1] += 1
+                si = pc[0].get("sentence_index")
+                if si is not None:
+                    per_sentence.setdefault(str(si), [0, 0])
+                    per_sentence[str(si)][0] += majority
+                    per_sentence[str(si)][1] += 1
         errors = [c for c in cs if c.get("kev_error")]
         ms = [float(c["kev_ms"]) for c in cs]
         tokens = [c["input_tokens"] for c in cs if c.get("input_tokens") is not None]
@@ -181,6 +207,8 @@ def summarize(calls: list[dict[str, Any]]) -> dict[str, Any]:
             "trial_flip_rate": trial_flips / trials if trials else None,
             "pairs_unanimous_over_repeats": unanimous,
             "flip_by_kind": {k: {"flipped": v[0], "pairs": v[1]} for k, v in sorted(per_kind.items())},
+            "flip_by_reply_length": {k: {"flipped": v[0], "pairs": v[1]} for k, v in sorted(per_length.items())},
+            "flip_by_sentence": {k: {"flipped": v[0], "pairs": v[1]} for k, v in sorted(per_sentence.items())},
             "calls": len(cs),
             "error_rate": len(errors) / len(cs) if cs else None,
             "errors_by_kind": _count(e["kev_error"] for e in errors),
@@ -202,7 +230,8 @@ def pdone_separation(calls: list[dict[str, Any]]) -> dict[str, Any]:
     paired_pdone_drop: pairs whose not-done copy has a lower P(done) than its own original.
     """
     first = min((c["repeat"] for c in calls), default=1)
-    cs = [c for c in calls if c["repeat"] == first and "done" in (c.get("probabilities") or {})]
+    first_calls = [c for c in calls if c["repeat"] == first]
+    cs = [c for c in first_calls if "done" in (c.get("probabilities") or {})]
     done = [c["probabilities"]["done"] for c in cs if c["side"] == "done"]
     nd = [c["probabilities"]["done"] for c in cs if c["side"] == "not_done"]
     wins = sum((a > b) + 0.5 * (a == b) for a in done for b in nd)
@@ -213,6 +242,7 @@ def pdone_separation(calls: list[dict[str, Any]]) -> dict[str, Any]:
     drops = [p["done"] - p["not_done"] for p in full]
     return {
         "auc_pdone": round(wins / (len(done) * len(nd)), 3) if done and nd else None,
+        "pdone_items": f"{len(cs)}/{len(first_calls)}",   # the AUC denominator
         "paired_pdone_drop": f"{sum(d > 0 for d in drops)}/{len(full)}",
         "mean_pdone_drop": round(statistics.mean(drops), 3) if drops else None,
     }
@@ -286,6 +316,7 @@ def run_pairs(
                         "pair_id": p["pair_id"], "kind": p["kind"], "layout": layout, "repeat": r,
                         "side": side, "choice": v.choice, "kev_ms": v.kev_ms, "kev_error": v.kev_error,
                         "probabilities": v.probabilities, "input_tokens": v.input_tokens, "detail": v.detail,
+                        "reply_chars": p.get("reply_chars"), "sentence_index": p.get("sentence_index"),
                     })
     return calls
 

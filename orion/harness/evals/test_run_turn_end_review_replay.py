@@ -144,3 +144,20 @@ def test_committed_fixture_is_the_spec_sample_and_holds_no_chat_text():
     assert len(fx["promise_pool"]["sentences"]) >= 2
     keys = json.dumps(fx)
     assert '"prompt"' not in keys and '"response"' not in keys   # read live, never copied in
+
+
+def test_summary_splits_by_reply_length_and_sentence_and_prints_the_auc_denominator():
+    from orion.harness.evals import run_turn_end_review_replay as m
+
+    def call(pid, side, choice, chars, si, probs=True):
+        return {"pair_id": pid, "kind": "seeded", "layout": "state", "repeat": 1, "side": side,
+                "choice": choice, "kev_ms": 10.0, "kev_error": None, "input_tokens": 5,
+                "probabilities": {"done": 0.9 if choice == "done" else 0.1} if probs else None,
+                "reply_chars": chars, "sentence_index": si}
+
+    calls = [call("seeded:a", "done", "done", 3000, 0), call("seeded:a", "not_done", "unfinished", 3000, 0),
+             call("seeded:b", "done", "unfinished", 200, 1), call("seeded:b", "not_done", "unfinished", 200, 1, probs=False)]
+    s = m.summarize(calls)["state"]
+    assert s["flip_by_reply_length"] == {"over_1500": {"flipped": 1, "pairs": 1}, "up_to_1500": {"flipped": 0, "pairs": 1}}
+    assert s["flip_by_sentence"] == {"0": {"flipped": 1, "pairs": 1}, "1": {"flipped": 0, "pairs": 1}}
+    assert s["pdone_items"] == "3/4"

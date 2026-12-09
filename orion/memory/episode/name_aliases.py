@@ -69,11 +69,16 @@ MINTED_BY_JUNIPER_CHAT = "juniper_chat"
 # Collapse Mirror automation, and collapse_mirror_reply carries a mirror document, not her talking now.
 # The governor reads this as orion_readonly, which needs
 # scripts/sql/2026-12-09_grant_orion_readonly_episode_memory_evidence.sql.
+# A row with client_meta.room_claude is her side exchange with Claude, never memory (orion-sql-writer
+# worker.py _memory_turn_initiator); excluded too, though every such row is NULL-source today.
 JUNIPER_CHAT_SOURCES = ("hub_orion", "hub_ws", "hub_http")
+# The successor speaks for her or for both of them. An orion_thought successor is Orion's own words.
+JUNIPER_VOICES = ("juniper_said", "worked_out_together")
 _CITED_JUNIPER_TURNS = (
     "FROM episode_memory_evidence e JOIN chat_history_log c ON c.correlation_id = e.source_id "
     "WHERE e.memory_id = n.memory_id AND e.source_kind = 'chat_prompt' AND e.verified "
-    f"AND c.source IN ({', '.join(repr(s) for s in JUNIPER_CHAT_SOURCES)})"
+    f"AND c.source IN ({', '.join(repr(s) for s in JUNIPER_CHAT_SOURCES)}) "
+    "AND coalesce(c.client_meta->>'room_claude', '') = ''"
 )
 _JUNIPER_TURNS_SQL = (
     "(SELECT coalesce(json_agg(json_build_object('turn_id', c.correlation_id, 'text', c.prompt) "
@@ -82,17 +87,31 @@ _JUNIPER_TURNS_SQL = (
 # Active successors next to the row they retired by an update, plus every active person's name (a
 # former name that is also a person's name is never a rule: "Arturo" the dog must not rewrite a man
 # named Arturo at the door). '%%' is a literal wildcard pair: safe whether or not the driver formats.
+_PERSON_NAMES_SQL = (
+    "(SELECT array_agg(p.display_name) FROM person p WHERE p.status = 'active' AND p.merged_into IS NULL) "
+    "AS person_names "
+)
+_SUCCESSOR_FROM_SQL = (
+    "FROM episode_memory n JOIN episode_memory o ON o.memory_id = n.supersedes_memory_id "
+    "WHERE n.status = 'active' AND o.invalid_reason = 'update' "
+    "AND n.statement ILIKE '%%(formerly %%' "
+)
 ALIAS_PAIRS_SQL = (
     "SELECT n.memory_id::text AS successor_id, n.statement AS new_statement, o.statement AS old_statement, "
     f"CASE WHEN n.prompt_version LIKE '{MINTED_BY_PREFIX}%%' THEN '{MINTED_BY_OPERATOR}' "
     f"ELSE '{MINTED_BY_JUNIPER_CHAT}' END AS minted_by, "
     f"{_JUNIPER_TURNS_SQL} AS juniper_turns, "
-    "(SELECT array_agg(p.display_name) FROM person p WHERE p.status = 'active' AND p.merged_into IS NULL) "
-    "AS person_names "
-    "FROM episode_memory n JOIN episode_memory o ON o.memory_id = n.supersedes_memory_id "
-    "WHERE n.status = 'active' AND o.invalid_reason = 'update' "
-    "AND n.statement ILIKE '%%(formerly %%' "
-    f"AND (n.prompt_version LIKE '{MINTED_BY_PREFIX}%%' OR EXISTS (SELECT 1 {_CITED_JUNIPER_TURNS}))"
+    f"{_PERSON_NAMES_SQL}{_SUCCESSOR_FROM_SQL}"
+    f"AND (n.prompt_version LIKE '{MINTED_BY_PREFIX}%%' "
+    f"OR (n.voice IN ({', '.join(repr(v) for v in JUNIPER_VOICES)}) AND EXISTS (SELECT 1 {_CITED_JUNIPER_TURNS})))"
+)
+# The operator pairs alone. The governor falls back to this when its role cannot read
+# episode_memory_evidence (the grant not applied yet), so a missing grant costs the chat pairs only.
+OPERATOR_ALIAS_PAIRS_SQL = (
+    "SELECT n.memory_id::text AS successor_id, n.statement AS new_statement, o.statement AS old_statement, "
+    f"'{MINTED_BY_OPERATOR}' AS minted_by, '[]'::json AS juniper_turns, "
+    f"{_PERSON_NAMES_SQL}{_SUCCESSOR_FROM_SQL}"
+    f"AND n.prompt_version LIKE '{MINTED_BY_PREFIX}%%'"
 )
 
 # A name is at most this many words. Longer diffs are an edit of the event, not a rename.
@@ -195,17 +214,23 @@ def _turns(value: Any) -> list[dict[str, str]]:
     return out
 
 
-def _says(text: str, name: str) -> bool:
-    """The name appears in the text as whole words, any case ("arturo sol" counts, "Arturos" does not)."""
-    words = r"\s+".join(re.escape(w) for w in name.split())
-    return re.search(rf"(?<![\w]){words}(?![\w])", text, re.IGNORECASE) is not None
+def _plain_quotes(text: str) -> str:
+    """Curly apostrophes as straight ones, so a phone-typed "O'Neil" with a curly mark matches the record's."""
+    return str(text or "").replace(chr(0x2019), "'").replace(chr(0x2018), "'")
 
 
 def juniper_turn_naming(alias: NameAlias, turns: Sequence[Mapping[str, str]]) -> Optional[str]:
-    """The first cited turn of hers whose message says both the former and the current name, or None."""
+    """The first cited turn of hers with one sentence that says both the former and the current name, or None.
+
+    Names match the way the rest of this module matches them: the former name case-sensitively and as whole
+    words (_former_re: a proper name, so "pip" the word is not "Pip"), the current name by _current_re. One
+    sentence, so "Pip chewed a shoe. I bought Biscuit treats." does not back "Biscuit (formerly Pip)"."""
+    former_re = _former_re([_plain_quotes(alias.former)])
+    current_re = _current_re(_plain_quotes(alias.current))
     for t in turns:
-        if _says(t["text"], alias.former) and _says(t["text"], alias.current):
-            return t["turn_id"]
+        for sentence in _sentences(_plain_quotes(t["text"])):
+            if former_re.search(sentence) and current_re.search(sentence):
+                return t["turn_id"]
     return None
 
 
@@ -213,9 +238,10 @@ def minted_pairs(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Rows of ALIAS_PAIRS_SQL -> one entry per (successor, pair) it diffs, with who minted it and why it is
     refused, if it is: {"current", "former", "minted_by", "successor_id", "turn_id", "refused"}.
 
-    refused is None for a rule, else one of: "no_juniper_turn_names_both" (a chat successor whose cited
-    messages from Juniper do not say both names: Orion's or the distiller's own "(formerly X)"),
-    "unknown_minter", "person_name" (the former name shares a word with an active person's name).
+    refused is None for a rule, else one of: "no_juniper_turn_names_both" (a chat successor none of whose
+    cited messages from Juniper says both names in one sentence: Orion's or the distiller's own
+    "(formerly X)"), "unknown_minter", "person_name" (the former name shares a word with an active
+    person's name; aliases_from_rows still uses such a pair to resolve a chain, then drops it).
     A row with no minted_by is an operator row (fixtures and replay files written before issue #4705)."""
     rows = [dict(r) for r in rows]
     people = _person_words(rows)
@@ -247,11 +273,13 @@ def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
     Only entries minted_pairs does not refuse count: an operator pass, or a rename Juniper's own cited
     message states. A pair whose former name shares a word with an active person's name is dropped: the
     rewrite and the page check must never act on a person's name."""
+    rows = [dict(r) for r in rows]
+    people = _person_words(rows)
     out: list[NameAlias] = []
     for m in minted_pairs(rows):
-        if m["refused"] == "person_name":
-            logger.warning("name_alias_dropped_person_name current=%s", m["current"])
-        if m["refused"]:
+        # Who minted it is checked here. The person rule runs after the chain below: a pair whose former
+        # name is a person's still links a chain (A -> B, B -> C: A points at C), then is dropped itself.
+        if m["refused"] not in (None, "person_name"):
             continue
         alias = NameAlias(current=m["current"], former=m["former"])
         if alias not in out:
@@ -265,6 +293,9 @@ def aliases_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[NameAlias]:
             seen.add(current)
             current = final[current]
         alias = NameAlias(current=current, former=a.former)
+        if any(w.lower() in people for w in re.findall(r"[^\W\d_]+", alias.former)):
+            logger.warning("name_alias_dropped_person_name current=%s", alias.current)
+            continue
         if alias not in resolved and alias.current.lower() != alias.former.lower():
             resolved.append(alias)
     return sorted(resolved, key=lambda a: (a.current.lower(), -len(a.former), a.former))
@@ -565,13 +596,20 @@ class AliasesUnavailable(RuntimeError):
 
 def _load_sync(dsn: str) -> list[NameAlias]:
     import psycopg2  # type: ignore
+    import psycopg2.errors  # type: ignore
     import psycopg2.extras  # type: ignore
 
     conn = psycopg2.connect(dsn, connect_timeout=3)
     try:
         conn.set_session(readonly=True, autocommit=True)
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(ALIAS_PAIRS_SQL)
+            try:
+                cur.execute(ALIAS_PAIRS_SQL)
+            except psycopg2.errors.InsufficientPrivilege:
+                # The episode_memory_evidence grant is not applied yet: keep the operator pairs, lose only
+                # the chat ones, and say so (scripts/sql/2026-12-09_grant_orion_readonly_episode_memory_evidence.sql).
+                logger.warning("name_aliases_chat_path_unreadable: operator pairs only")
+                cur.execute(OPERATOR_ALIAS_PAIRS_SQL)
             return aliases_from_rows([dict(r) for r in cur.fetchall()])
     finally:
         conn.close()

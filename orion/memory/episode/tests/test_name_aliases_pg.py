@@ -20,7 +20,9 @@ from pathlib import Path
 
 import pytest
 
-from orion.memory.episode.name_aliases import ALIAS_PAIRS_SQL, NameAlias, aliases_from_rows, minted_pairs
+from orion.memory.episode.name_aliases import (
+    ALIAS_PAIRS_SQL, OPERATOR_ALIAS_PAIRS_SQL, NameAlias, _load_sync, aliases_from_rows, minted_pairs,
+)
 
 ADMIN_DSN = os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL")
 REPO = Path(__file__).resolve().parents[4]
@@ -35,7 +37,7 @@ SIDE_TABLES = """
 CREATE TABLE person (person_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
                      status TEXT NOT NULL DEFAULT 'active', merged_into TEXT);
 CREATE TABLE chat_history_log (id VARCHAR PRIMARY KEY, correlation_id VARCHAR, source VARCHAR, prompt TEXT,
-                               response TEXT, created_at TIMESTAMP);
+                               response TEXT, client_meta JSONB, created_at TIMESTAMP);
 """
 
 
@@ -76,10 +78,13 @@ def _rename(c, *, old, new, prompt_version="memory_episode_distill.v6", voice="j
     return _row(c, new, supersedes=old_id, prompt_version=prompt_version, voice=voice)
 
 
-def _cite(c, memory_id, prompt, quote, *, verified=True, source="hub_orion"):
+def _cite(c, memory_id, prompt, quote, *, verified=True, source="hub_orion", client_meta=None):
+    import json
+
     turn = f"turn-{uuid.uuid4().hex[:8]}"
-    c.execute("INSERT INTO chat_history_log (id, correlation_id, source, prompt, created_at) VALUES (%s, %s, %s, %s, %s)",
-              (turn, turn, source, prompt, T0.replace(tzinfo=None)))
+    c.execute("INSERT INTO chat_history_log (id, correlation_id, source, prompt, client_meta, created_at) "
+              "VALUES (%s, %s, %s, %s, %s, %s)",
+              (turn, turn, source, prompt, json.dumps(client_meta) if client_meta else None, T0.replace(tzinfo=None)))
     c.execute("INSERT INTO episode_memory_evidence (memory_id, source_kind, source_id, quote, quote_sha256, verified) "
               "VALUES (%s, 'chat_prompt', %s, %s, %s, %s)",
               (memory_id, turn, quote, hashlib.sha256(quote.encode()).hexdigest(), verified))
@@ -116,6 +121,11 @@ def test_an_orion_only_formerly_and_a_message_lacking_the_former_name_mint_nothi
     auto = _rename(conn, old="Juniper said Gus hums.", new="Juniper said Hal (formerly Gus) hums.")
     _cite(conn, auto, "Gus is Hal now. Hal hums.", "Hal hums.", source=None)
     _cite(conn, auto, "Gus is Hal now. Hal hums.", "Hal hums.", source="collapse_mirror_reply")
+    _cite(conn, auto, "Gus is Hal now. Hal hums.", "Hal hums.", client_meta={"room_claude": {"prompt": "x"}})
+    # Orion's own thought that cites her message is still Orion's words, not her rename.
+    thought = _rename(conn, old="I wonder if Ivy likes rain.", new="I wonder if Jo (formerly Ivy) likes rain.",
+                      voice="orion_thought")
+    _cite(conn, thought, "Ivy is Jo now. Jo likes rain.", "Jo likes rain.")
     rows = _pairs(conn)
     assert [r["successor_id"] for r in rows] == [new_id]
     assert aliases_from_rows(rows) == []
@@ -123,9 +133,13 @@ def test_an_orion_only_formerly_and_a_message_lacking_the_former_name_mint_nothi
 
 
 def test_the_operator_pass_still_mints_and_orion_readonly_reads_it_after_the_grant(conn):
-    _rename(conn, old="Juniper said Pip slept.", new="Juniper said Biscuit (formerly Pip) slept.",
-            prompt_version="rename_alias.v1")
-    assert aliases_from_rows(_pairs(conn)) == [NameAlias("Biscuit", "Pip")]
+    op = _rename(conn, old="Juniper said Pip slept.", new="Juniper said Biscuit (formerly Pip) slept.",
+                 prompt_version="rename_alias.v1")
+    # An operator row that also cites her message is still an operator row, not checked against her text.
+    _cite(conn, op, "Pip slept.", "Pip slept.")
+    rows = _pairs(conn)
+    assert [r["minted_by"] for r in rows] == ["operator"]
+    assert aliases_from_rows(rows) == [NameAlias("Biscuit", "Pip")]
     conn.execute("DO $$ BEGIN CREATE ROLE orion_readonly; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
     conn.execute("GRANT SELECT ON episode_memory, person, chat_history_log TO orion_readonly")
     conn.execute(GRANT.read_text())
@@ -134,3 +148,33 @@ def test_the_operator_pass_still_mints_and_orion_readonly_reads_it_after_the_gra
         assert aliases_from_rows(_pairs(conn)) == [NameAlias("Biscuit", "Pip")]
     finally:
         conn.execute("RESET ROLE")
+
+
+def test_without_the_grant_the_governor_keeps_the_operator_pairs(conn):
+    # Deploy-order guard (review of the issue #4705 patch): a governor deployed before the grant must not
+    # lose the operator pairs it reads today. _load_sync falls back to OPERATOR_ALIAS_PAIRS_SQL.
+    import psycopg
+
+    _rename(conn, old="Juniper said Pip slept.", new="Juniper said Biscuit (formerly Pip) slept.",
+            prompt_version="rename_alias.v1")
+    role = f"ro_{uuid.uuid4().hex[:8]}"
+    db = conn.info.dbname
+    conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD 'pw'")
+    try:
+        conn.execute(f'GRANT CONNECT ON DATABASE "{db}" TO {role}')
+        conn.execute(f"GRANT SELECT ON episode_memory, person, chat_history_log TO {role}")
+        conn.execute(f"SET ROLE {role}")
+        try:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(ALIAS_PAIRS_SQL)
+            assert aliases_from_rows([dict(r) for r in conn.execute(OPERATOR_ALIAS_PAIRS_SQL).fetchall()]) == [
+                NameAlias("Biscuit", "Pip")]
+        finally:
+            conn.execute("RESET ROLE")
+        info = conn.info
+        dsn = f"postgresql://{role}:pw@{info.host}:{info.port}/{db}"
+        assert _load_sync(dsn) == [NameAlias("Biscuit", "Pip")]
+    finally:
+        conn.execute(f"REVOKE ALL ON episode_memory, person, chat_history_log FROM {role}")
+        conn.execute(f'REVOKE CONNECT ON DATABASE "{db}" FROM {role}')
+        conn.execute(f"DROP ROLE {role}")

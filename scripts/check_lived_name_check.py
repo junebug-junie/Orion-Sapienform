@@ -34,7 +34,9 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
-from orion.memory.episode.name_aliases import ALIAS_PAIRS_SQL, MINTED_BY_PREFIX, minted_pairs  # noqa: E402
+from orion.memory.episode.name_aliases import (  # noqa: E402
+    ALIAS_PAIRS_SQL, MINTED_BY_PREFIX, OPERATOR_ALIAS_PAIRS_SQL, aliases_from_rows, minted_pairs,
+)
 import orion_sql_read  # noqa: E402
 
 REFERENT_KINDS = ("one_referent_as_two", "former_name_as_living", "name_aliases_unreadable",
@@ -45,8 +47,9 @@ def queries(days: int) -> dict[str, str]:
     pairs = ALIAS_PAIRS_SQL.replace("%%", "%")
     kinds = ", ".join(f"'{k}'" for k in REFERENT_KINDS)
     return {
-        "pairs": f"SELECT count(*) FROM ({pairs}) p",
         "pair_rows": f"SELECT coalesce(json_agg(p), '[]') FROM ({pairs}) p",
+        "operator_pair_rows": ("SELECT coalesce(json_agg(p), '[]') FROM "
+                               f"({OPERATOR_ALIAS_PAIRS_SQL.replace('%%', '%')}) p"),
         "rename_rows": ("SELECT count(*) FROM episode_memory WHERE status = 'active' "
                         f"AND prompt_version LIKE '{MINTED_BY_PREFIX}%'"),
         "turns": ("SELECT coalesce(json_agg(t), '[]') FROM (SELECT run_artifact->'lived_name_check'->>'status' AS status, "
@@ -108,15 +111,30 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--days", type=int, default=7)
     args = ap.parse_args(argv)
     q = queries(args.days)
-    pairs, rename_rows = int(read(q["pairs"]) or 0), int(read(q["rename_rows"]) or 0)
+    rename_rows = int(read(q["rename_rows"]) or 0)
+    chat_unreadable = False
+    try:
+        pair_rows = json.loads(read(q["pair_rows"]) or "[]")
+    except RuntimeError as exc:
+        if "episode_memory_evidence" not in str(exc):
+            raise
+        # The grant is not applied: the governor reads operator pairs only (name_aliases._load_sync); so do we.
+        chat_unreadable = True
+        pair_rows = json.loads(read(q["operator_pair_rows"]) or "[]")
+    # The rules the readers load, after the minter and person checks, not the SQL row count: a refused
+    # chat successor is a row but not a pair (review of PR for issue #4705).
+    pairs = len(aliases_from_rows(pair_rows))
     turns, folds = json.loads(read(q["turns"]) or "[]"), json.loads(read(q["folds"]) or "[]")
     latest = read(q["latest"])
-    minted = by_source(json.loads(read(q["pair_rows"]) or "[]"))
+    minted = by_source(pair_rows)
     print(json.dumps({"days": args.days, "pairs": pairs, "rename_rows": rename_rows, "latest": latest,
                       "minted": minted, "turns": turns, "folds": folds}, indent=2))
     if not turns:
         print("no traced turn yet: the governor change is not deployed, or no turn ran in the window")
     bad = floor(pairs, rename_rows, turns, latest)
+    if chat_unreadable:
+        bad.append("orion_readonly cannot read episode_memory_evidence: chat-minted renames are dark "
+                   "(apply scripts/sql/2026-12-09_grant_orion_readonly_episode_memory_evidence.sql)")
     for line in bad:
         print(f"FLOOR: {line}", file=sys.stderr)
     return 1 if bad else 0

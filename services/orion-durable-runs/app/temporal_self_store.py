@@ -406,7 +406,8 @@ FROM (
   SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.related_refs, e.payload_json,
     e.salience, e.surprise_nats, e.source_ref, e.correlation_id, e.subject_ref, r.ranked_at,
     row_number() OVER (PARTITION BY e.source_kind
-                       ORDER BY CASE WHEN e.payload_json->'supersedes' IS NOT NULL THEN 0 ELSE 1 END,
+                       ORDER BY CASE WHEN jsonb_typeof(e.payload_json->'supersedes') = 'array'
+                                     AND jsonb_array_length(e.payload_json->'supersedes') > 0 THEN 0 ELSE 1 END,
                                 e.salience DESC NULLS LAST, r.ranked_at DESC, e.event_id) AS rk,
     count(*) OVER (PARTITION BY e.source_kind) AS kind_total
   FROM temporal_self_event e

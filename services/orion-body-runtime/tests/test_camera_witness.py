@@ -283,7 +283,7 @@ def test_a_camera_leaf_flip_logs_one_line(rig, capsys):
     clock.advance(0.5)
     _camera(rt, pub)
     fake.down = True
-    clock.advance(11.0)                       # past CAMERA_POLL_MAX_AGE_S with every poll failing
+    clock.advance(61.0)                       # past CAMERA_POLL_MAX_AGE_S and the one-line-a-minute limit
     link.poll_once()
     assert _camera(rt, pub).availability == "unreachable"
     _camera(rt, pub)
@@ -291,6 +291,25 @@ def test_a_camera_leaf_flip_logs_one_line(rig, capsys):
     assert len(flips) == 2, flips
     assert "camera leaf unset -> observed" in flips[0]
     assert "camera leaf observed -> unreachable: retina health last answered" in flips[1]
+
+
+def test_a_flapping_camera_logs_at_most_one_flip_line_a_minute(rig, capsys):
+    """Review of the flip log: a camera alternating 1.9 s / 2.1 s frame ages crosses observed/stale every poll.
+    One line a minute, and the next line counts the flips it skipped."""
+    from app.runtime import CAMERA_FLIP_LOG_EVERY_S
+    clock, tr, pub, rt, fake, link = rig
+    for i in range(30):                       # 60 s of 2 s polls, flipping each time
+        fake.health = dict(fake.health, ring_last_frame_age_s=1.9 if i % 2 == 0 else 2.1)
+        link.poll_once()
+        _camera(rt, pub)
+        clock.advance(2.0)
+    clock.advance(CAMERA_FLIP_LOG_EVERY_S)
+    fake.health = dict(fake.health, ring_last_frame_age_s=1.9)   # the last loop poll left it stale
+    link.poll_once()
+    _camera(rt, pub)
+    flips = [ln for ln in capsys.readouterr().out.splitlines() if "camera leaf" in ln]
+    assert len(flips) == 2, flips
+    assert "earlier flips not logged" in flips[1]
 
 
 def test_camera_leaf_stays_observed_between_polls(rig):

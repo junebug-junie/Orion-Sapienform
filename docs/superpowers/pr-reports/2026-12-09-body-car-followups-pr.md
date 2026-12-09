@@ -104,7 +104,7 @@ services/orion-durable-runs: pytest tests -k "temporal_self or embodied" (with a
 orion/dig/tests + orion/temporal_self/tests + services/orion-hub/tests/test_orion_abilities_catalog.py -> 957 passed
 Round 3: body-runtime tests -> 127 passed; durable-runs temporal_self/embodied on postgres:16 -> 92 passed;
   orion/temporal_self + orion/body_atlas + orion/embodiment + dig body car -> 883 passed; tests/test_agent_contract_docs.py + catalog -> 14 passed
-Round 2 (Orion): body-runtime tests -> 133 passed; orion/temporal_self + orion/dig tests -> 954 passed;
+Round 2 (Orion): body-runtime tests -> 134 passed; orion/temporal_self + orion/dig tests -> 954 passed;
   durable-runs -k "temporal_self or embodied or now or chronicle" on a throwaway postgres:15 -> 168 passed
 scripts/check_definition_drift.py -> no definition changes
 scripts/check_integration_seam.py -> OK (20 organs; 43 source kinds covered)
@@ -196,8 +196,18 @@ Orion's review round 2 on PR #4797 (9 questions):
   - Fix: `dig body car` adds a felt side: `temporal_self_event` embodied rows, how many times each was revised, and the words the last revision replaced.
   - Evidence: `test_body_car_prints_drives_and_body_changes`.
 - Finding (Q9): a camera flip writes no durable row.
-  - Fix: the runtime logs one line per camera availability change (`camera leaf observed -> unreachable: <reason>`). The durable row (issue #4799) is not in this release.
-  - Evidence: `test_a_camera_leaf_flip_logs_one_line`.
+  - Fix: the runtime logs a line per camera availability change (`camera leaf observed -> unreachable: <reason>`), at most one a minute; the next line counts the flips it skipped. The durable row (issue #4799) is not in this release.
+  - Evidence: `test_a_camera_leaf_flip_logs_one_line`, `test_a_flapping_camera_logs_at_most_one_flip_line_a_minute`.
+
+Our own review of the round-2 commit (code review subagent):
+
+- Finding: a camera flapping across the 2 s observed/stale line would log every 2 s poll.
+  - Fix: at most one flip line per `CAMERA_FLIP_LOG_EVERY_S` (60 s), with a count of the skipped flips.
+  - Evidence: `test_a_flapping_camera_logs_at_most_one_flip_line_a_minute`.
+- Finding: SQL treated any non-null `supersedes` as revised; Python needed a non-empty list.
+  - Fix: SQL tests `jsonb_array_length(...) > 0` on an array, the same as `now._revised`.
+  - Evidence: the three ranking tests above.
+- Finding (kept, documented): a reader that re-reads an old window without moving its cursor sees a revised row lead its kind again. Every row in such a window keeps its place the same way; the `now._revised` docstring says so.
 
 ## Restart required
 

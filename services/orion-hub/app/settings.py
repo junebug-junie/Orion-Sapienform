@@ -438,7 +438,8 @@ class Settings(BaseSettings):
     # more traffic than this panel has any use for.
     VISION_FRAME_CACHE_ENABLED: bool = Field(default=True, alias="VISION_FRAME_CACHE_ENABLED")
     VISION_FRAME_CACHE_STREAM_IDS: str = Field(
-        default="carbon,walkway,doorbell,cam0",
+        # orion-body: the Hermes car C920 (body car Phase 3 spec §3.1).
+        default="carbon,walkway,doorbell,cam0,orion-body",
         alias="VISION_FRAME_CACHE_STREAM_IDS",
         description="Comma-separated stream_ids to cache the latest frame pointer for.",
     )

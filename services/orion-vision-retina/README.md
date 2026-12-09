@@ -83,6 +83,24 @@ cp .env_example .env
 | `RETINA_RTSP_HEAL_WINDOW_SECONDS` | `120.0` | Corruption must persist this long before a heal |
 | `RETINA_RTSP_HEAL_MIN_SHARE` | `0.8` | Share of checks in the window that must be corrupt |
 
+### Body car camera instance, orion-body (2026-12-08)
+
+`orion-body-retina` (profile `hermes-body`, **Hermes only**) runs `app/body_ring.py`, not `app/main.py`. Spec: `docs/superpowers/specs/2026-12-08-body-car-phase3-perception-spec.md` §3.1, §3.3. Ring mode was decided by Juniper on 2026-12-08 (issue #4746, option A).
+
+1. A capture thread keeps the C920 (`/dev/video0`, 640x480 MJPEG) open and keeps the last 3 s at 5 fps in RAM. Ring frames are never written to disk, uploaded or announced.
+2. `GET /health` returns `{enabled, ring_last_frame_age_s, ring_frames, fps}`. orion-body-runtime reads it for the body state camera leaf.
+3. `POST /witness {action_id, applied_at, ended_at}` picks the before frame (newest ring frame older than `applied_at`, at most 1 s older) and the after frame (first ring frame at or after `ended_at` + 300 ms, waiting up to 1 s). It runs `app/motion_witness.py` and answers at once. Then it uploads both frames to orion-percept-store and announces them on `orion:vision:frames` with `selection=drive_window` and the `action_id`. A missing pair answers `late_pair`; an empty or stale ring answers `device_down`; the camera off answers `policy_off`. None of these carries a motion verdict.
+4. `POST /look` uploads and announces the newest ring frame with `selection=inspect_look` and returns its pointer. Not yet called by `body.inspect`: that verb runs on athena and cannot reach this network.
+
+Guards: the profile keeps a plain `up` from starting it; the entry point refuses to start without `RETINA_BODY_RING=1` or on a host other than `ORION_BODY_RETINA_HOST`. Its HTTP has no published port; it is reachable only on the `orion-body-net` network that orion-body-runtime's compose creates (deploy that first).
+
+`ORION_BODY_WITNESS_MIN_STRENGTH` is empty on purpose: until the labeled attended pairs set it (issue #4744), the witness answers `uncalibrated` with the peak numbers and no verdict. CPU budget (< 15 % of one core at 5 fps) is UNVERIFIED until it runs on the Pi.
+
+```bash
+# on Hermes, after orion-body-runtime is up:
+scripts/safe_docker_build.sh orion-vision-retina --profile hermes-body up -d --build orion-body-retina
+```
+
 ### Office camera instance, cam0 (2026-11-04)
 
 `orion-vision-retina-office` (profile `office`) captures the indoor Reolink in the
@@ -545,6 +563,8 @@ PYTHONPATH=. ./venv/bin/python -m pytest tests/test_vision_retina_*.py -v
 | `app/envelopes.py` | `BaseEnvelope` builder |
 | `app/health.py` | `SystemHealthV1` helper |
 | `app/main.py` | `RetinaService`, FastAPI lifespan |
+| `app/body_ring.py` | Body car camera ring + `/witness`, `/look` (orion-body-retina only) |
+| `app/motion_witness.py` | Phase-correlation motion witness (pure numpy) |
 
 ## Docs
 

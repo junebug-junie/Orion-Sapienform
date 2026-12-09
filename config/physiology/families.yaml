@@ -467,6 +467,19 @@ families:
     deferrable_window_s: 7200
     lanes: [fast]
     placement: fixed
+  embodiment.active:
+    # 2026-12-08, body car Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.5;
+    # parent docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md section 18 lock): the
+    # cognitive support of a committed physical mission, act actor orion-body-runtime (verb traverse). The parent
+    # lock asked for tier 1 plus an explicit priority, because the pool queue orders by priority, then age, and
+    # ignores tier. priority interactive is Juniper decision D2 (2026-12-08): every Phase 4-6 drive is attended;
+    # revisit at Phase 8. Since the one-scale gate (scripts/check_priority_one_scale.py, issue #4414) the tier is
+    # derived from the priority: interactive -> bids never -> tier 0. The queue protection the lock wanted comes from
+    # the priority, which outranks system work. No lanes: no Phase 4 act holds a GPU slot, and the lock forbids a
+    # presumed lane.
+    tier: 0
+    priority: interactive
+    lanes: []
   prediction.experiment:
     # 2026-11-16 (Juniper, #3482 comment): Family C's own experiments are a tier-2 act. One want per decision
     # of a randomised switchback (Experiment 1: hold an AI Town session start for 40 min or not). The bid

@@ -148,6 +148,9 @@ _DB_DEPENDENT_MODULES = {
     # 2026-12-04 (Epic 0a classification publish): fixture skips with no database; listed so a
     # set-but-unreachable URI skips it too. Runs in sql-writer-integration.
     "test_chat_stance_belief_classification_integration",
+    # 2026-12-08 (body car Phase 4, traverse acts graded from embodied_action): fixture needs the URI (KeyError
+    # without it); runs in sql-writer-integration.
+    "test_body_traverse_act_integration",
 }
 
 _TESTS_DIR = Path(__file__).resolve().parent

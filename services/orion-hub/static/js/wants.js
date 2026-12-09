@@ -17,9 +17,17 @@
     return node;
   }
 
+  // At most n characters; a cut ends at a sentence end in the last 40%, else at a word end, then "…"
+  // (same rule as orion.dig.wants.clip_words). Only one word longer than half of n is cut inside.
   function clip(text, n) {
     const s = String(text || "").replace(/\s+/g, " ").trim();
-    return s.length <= n ? s : s.slice(0, n - 1) + "…";
+    if (s.length <= n) return s;
+    const cut = s.slice(0, Math.max(1, n - 1));
+    const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+    if (end >= Math.floor(n * 0.6)) return cut.slice(0, end + 1) + "…";
+    const space = cut.lastIndexOf(" ");
+    if (space >= Math.floor(n / 2)) return cut.slice(0, space).replace(/[\s,;:\-—]+$/, "") + "…";
+    return cut + "…";
   }
 
   function when(iso) {
@@ -48,11 +56,11 @@
   function originLines(origin) {
     const o = origin || {};
     if (o.prompt || o.response || o.session_id) {
-      return ["Said in a chat on " + when(o.chat_at),
+      return ["Said to a person, in a chat on " + when(o.chat_at),
               String(o.prompt || "").trim() ? "Message: “" + clip(o.prompt, QUOTE) + "”" : "Orion spoke first (no message before it)",
               o.response ? "Orion replied: “" + clip(o.response, QUOTE) + "”" : ""];
     }
-    if (o.workflow) return ["Said during a " + o.workflow + " run on " + when(o.trace_at) + " (not a chat)", "", ""];
+    if (o.workflow) return ["Said in a background run, not to a person: a " + o.workflow + " run on " + when(o.trace_at), "", ""];
     if (o.turn_corr) return ["Said on turn " + o.turn_corr + " (its chat is not found yet)", "", ""];
     return ["No turn recorded", "", ""];
   }
@@ -71,6 +79,15 @@
     head.appendChild(el(doc, "span", "text-[11px] " + (active ? "text-emerald-300" : "text-gray-400"),
                         active ? "Wanted" : "Let go"));
     card.appendChild(head);
+    const others = w.other_heads || [];
+    if (others.length) {
+      const split = el(doc, "div", "text-[11px] text-amber-300",
+        "This want has " + (others.length + 1) + " heads: two turns changed it at once. Shown: " +
+        (w.status === "dropped" ? "the drop" : "the one stored last") + ". Other: " +
+        others.map(function (e) { return (ACTION_WORDS[e.action] || e.action) + " “" + clip(e.words, 160) + "”"; }).join("; "));
+      split.setAttribute("data-want-heads", String(others.length + 1));
+      card.appendChild(split);
+    }
     card.appendChild(el(doc, "div", "text-[11px] text-gray-400", "Because: " + clip(w.because, QUOTE)));
     const where = el(doc, "div", "text-[11px] text-gray-300 space-y-0.5");
     where.setAttribute("data-want-origin", "1");

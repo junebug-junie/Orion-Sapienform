@@ -57,17 +57,18 @@ USAGE = (
     "       wants [<words>]"
 )
 
-_EVENT_COLS = "event_id, want_id, action, words, because, status, at, turn_corr, supersedes_event_id"
+_EVENT_COLS = "event_id, want_id, action, words, because, status, at, turn_corr, supersedes_event_id, stored_at"
 
 # The head of a want: its event no other event supersedes. When two writes raced onto the same event, a drop
-# wins over a change (a later change must not silently undo a drop), then the newest. fold_wants uses the same rule.
+# wins over a change (a later change must not silently undo a drop), then the one Postgres stored last
+# (stored_at, the database clock at insert), never the writing turn's own clock (at). fold_wants uses the same rule.
 _HEADS = f"""
 heads AS (
   SELECT DISTINCT ON (e.want_id) {', '.join('e.' + c.strip() for c in _EVENT_COLS.split(','))}
     FROM orion_want_event e
    ORDER BY e.want_id,
             (NOT EXISTS (SELECT 1 FROM orion_want_event s WHERE s.supersedes_event_id = e.event_id)) DESC,
-            (e.status = 'dropped') DESC, e.at DESC, e.event_id DESC
+            (e.status = 'dropped') DESC, e.stored_at DESC, e.at DESC, e.event_id DESC
 ),
 origins AS (
   SELECT DISTINCT ON (want_id) want_id, at AS first_at, turn_corr AS origin_corr
@@ -166,7 +167,11 @@ def list_sql(words: Optional[list[str]] = None) -> str:
     return f"""WITH {_HEADS.strip()}
 SELECT row_to_json(t) FROM (
   SELECT h.event_id, h.want_id, h.action, h.words, h.because, h.status, h.at, o.first_at, o.origin_corr,
-         (SELECT count(*) FROM orion_want_event x WHERE x.want_id = h.want_id) AS n_events
+         (SELECT count(*) FROM orion_want_event x WHERE x.want_id = h.want_id) AS n_events,
+         EXISTS (SELECT 1 FROM chat_history_log c WHERE o.origin_corr <> '' AND c.correlation_id = o.origin_corr)
+           AS origin_chat,
+         (SELECT t.workflow FROM harness_turn_trace t WHERE o.origin_corr <> '' AND t.correlation_id = o.origin_corr
+           ORDER BY t.created_at DESC LIMIT 1) AS origin_workflow
     FROM heads h LEFT JOIN origins o USING (want_id)
    WHERE {conds}
    ORDER BY o.first_at DESC NULLS LAST, h.want_id
@@ -204,7 +209,7 @@ def show_sql(want_id: str) -> str:
     wid = check_want_id(want_id)
     return f"""SELECT row_to_json(t) FROM (
   SELECT e.event_id, e.want_id, e.action, e.words, e.because, e.status, e.at, e.turn_corr, e.supersedes_event_id,
-         c.session_id, c.created_at AS chat_at, left(c.prompt, 4000) AS prompt, left(c.response, 4000) AS response,
+         e.stored_at, c.session_id, c.created_at AS chat_at, left(c.prompt, 4000) AS prompt, left(c.response, 4000) AS response,
          h.workflow, h.created_at AS trace_at
     FROM orion_want_event e
     LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log
@@ -267,9 +272,34 @@ def age(value: Any, now: datetime) -> str:
     return f"{secs // 86400}d ago"
 
 
-def quote(text: Any, limit: int = QUOTE_CHARS) -> str:
+def clip_words(text: Any, limit: int) -> str:
+    """At most `limit` characters. A cut ends at a sentence end when one falls in the last 40%, else at a word
+    end, then "…": a reader never gets half a word. Only a single word longer than half the limit is cut inside."""
     s = " ".join(str(text or "").split())
-    return s if len(s) <= limit else s[: limit - 1] + "…"
+    if len(s) <= limit:
+        return s
+    cut = s[: max(1, limit - 1)]
+    ends = [cut.rfind(p) for p in (". ", "! ", "? ")]
+    end = max(ends)
+    if end >= int(limit * 0.6):
+        return cut[: end + 1] + "…"
+    space = cut.rfind(" ")
+    if space >= limit // 2:
+        return cut[:space].rstrip(" ,;:-—") + "…"
+    return cut + "…"
+
+
+def quote(text: Any, limit: int = QUOTE_CHARS) -> str:
+    return clip_words(text, limit)
+
+
+def origin_kind(e: dict[str, Any]) -> str:
+    """'chat' when the turn has a chat row (said to a person), 'run' when it was a background run, else 'unknown'."""
+    if e.get("origin_chat") or e.get("session_id") or e.get("prompt") or e.get("response"):
+        return "chat"
+    if e.get("workflow") or e.get("origin_workflow"):
+        return "run"
+    return "unknown"
 
 
 # --- writes ------------------------------------------------------------------------------------
@@ -454,7 +484,11 @@ def render_list(rows: list[dict[str, Any]], *, words: Optional[list[str]], now: 
         if changed:
             extra.append(f"{changed} change(s)" if r.get("status") == "active" else f"{changed} later event(s)")
         tail = f" ({', '.join(extra)})" if extra else ""
-        lines.append(f"{r.get('want_id')}  said {age(r.get('first_at'), now)}  \"{quote(r.get('words'), 160)}\"{tail}")
+        kind = origin_kind(r)
+        where = ("in chat" if kind == "chat" else f"in a {r.get('origin_workflow')} run" if kind == "run"
+                 else "turn not found")
+        lines.append(f"{r.get('want_id')}  said {age(r.get('first_at'), now)} {where}  "
+                     f"\"{quote(r.get('words'), 160)}\"{tail}")
     if rows:
         lines.append("open one (its history and the chat it came from): python -P -m orion.dig want <want_id>")
     return lines
@@ -475,6 +509,12 @@ def _event_key(e: dict[str, Any]) -> tuple[datetime, str]:
     return (_dt(e.get("at")) or _EPOCH, str(e.get("event_id") or ""))
 
 
+def _head_key(e: dict[str, Any]) -> tuple[bool, datetime, datetime, str]:
+    """Same order as _HEADS: a drop first, then the last one Postgres stored, then the turn's clock."""
+    return (e.get("status") == "dropped", _dt(e.get("stored_at")) or _EPOCH, _dt(e.get("at")) or _EPOCH,
+            str(e.get("event_id") or ""))
+
+
 def fold_wants(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Events (any order, any wants) -> one dict per want, newest-said first: ``current`` (the head: the event
     nothing supersedes, newest when two changes raced), ``origin`` (the spoke event: where it was said), and
@@ -488,9 +528,11 @@ def fold_wants(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         evs = sorted(evs, key=_event_key)
         superseded = {e.get("supersedes_event_id") for e in evs if e.get("supersedes_event_id")}
         heads = [e for e in evs if e.get("event_id") not in superseded] or evs
-        cur = max(heads, key=lambda e: (e.get("status") == "dropped", _event_key(e)))
+        cur = max(heads, key=_head_key)
         origin = next((e for e in evs if e.get("action") == "spoke"), evs[0])
-        out.append({"want_id": want_id, "current": cur, "origin": origin, "history": evs, "heads": len(heads)})
+        others = [e for e in sorted(heads, key=_head_key, reverse=True) if e is not cur]
+        out.append({"want_id": want_id, "current": cur, "origin": origin, "history": evs, "heads": len(heads),
+                    "other_heads": others})
     out.sort(key=lambda w: (_event_key(w["origin"])), reverse=True)
     return out
 
@@ -502,26 +544,31 @@ def render_show(want_id: str, events: list[dict[str, Any]], *, now: datetime) ->
     cur, first, events = folded[0]["current"], folded[0]["origin"], folded[0]["history"]
     lines = [f"{want_id} {cur.get('status')}, said {stamp(first.get('at'))} ({age(first.get('at'), now)})",
              f"now: \"{quote(cur.get('words'))}\"",
-             f"because: \"{quote(cur.get('because'))}\"",
-             "history (oldest first):"]
+             f"because: \"{quote(cur.get('because'))}\""]
+    others = folded[0].get("other_heads") or []
+    if others:
+        # Two turns answered the same version at once. Say so; never show one branch as if it were the only one.
+        lines.append(f"this want has {len(others) + 1} heads: {len(others) + 1} writes answered the same earlier "
+                     "version. Shown as now: the drop if there is one, else the one Postgres stored last.")
+        for o in others:
+            lines.append(f"  other head: {o.get('action')} \"{quote(o.get('words'), 200)}\" ({o.get('event_id')}, "
+                         f"{stamp(o.get('at'))}); `dig want change {want_id} ...` writes one version after both")
+    lines.append("history (oldest first):")
     for e in events:
         lines.append(f"  {stamp(e.get('at'))} {e.get('action')}: \"{quote(e.get('words'), 200)}\" "
                      f"because \"{quote(e.get('because'), 160)}\" (turn {e.get('turn_corr') or 'none'})")
-    if folded[0].get("heads", 1) > 1:
-        lines.append(f"note: {folded[0]['heads']} writes answered the same earlier version (they raced); "
-                     "the one shown as now is the drop if there was one, else the newest")
     corr = first.get("turn_corr") or ""
     lines.append(f"where it was said (turn {corr or 'none'}):")
-    if first.get("session_id") or first.get("prompt") or first.get("response"):
-        lines.append(f"  chat {first.get('session_id') or '?'} at {stamp(first.get('chat_at'))}")
+    if origin_kind(first) == "chat":
+        lines.append(f"  said to a person, in chat {first.get('session_id') or '?'} at {stamp(first.get('chat_at'))}")
         lines.append(f"  said to you: \"{quote(first.get('prompt'))}\"" if str(first.get("prompt") or "").strip()
                      else "  you spoke first (no message before it)")
         lines.append(f"  you replied: \"{quote(first.get('response'))}\"")
         if first.get("session_id"):
             lines.append(f"  that chat's tool steps: python -P -m orion.dig turn-steps {first.get('session_id')}")
     elif first.get("workflow"):
-        lines.append(f"  a {first.get('workflow')} run at {stamp(first.get('trace_at'))}; it has no chat row "
-                     "(not a chat with a person)")
+        lines.append(f"  said in a background run, not to a person: a {first.get('workflow')} run at "
+                     f"{stamp(first.get('trace_at'))} (it has no chat row)")
     else:
         lines.append("  no chat row or run trace found for that turn (it may not be mirrored yet)")
     return lines

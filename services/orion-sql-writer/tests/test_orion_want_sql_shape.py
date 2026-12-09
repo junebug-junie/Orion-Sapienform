@@ -60,4 +60,8 @@ def test_row_keeps_orions_words_exactly():
                           turn_corr="turn-1")
     row = orion_want_event_row(ev)
     assert row["words"] == "  build the senses tool\n" and row["turn_corr"] == "turn-1"
-    assert set(row) == {c.name for c in OrionWantEventSQL.__table__.columns}
+    # stored_at is Postgres's clock at insert (server default): the writer never sends it, so a turn's clock
+    # cannot decide which of two raced writes is the head (Orion review round 1, question 4).
+    assert set(row) == {c.name for c in OrionWantEventSQL.__table__.columns} - {"stored_at"}
+    assert OrionWantEventSQL.__table__.c.stored_at.server_default is not None
+    assert "stored_at            timestamptz NOT NULL DEFAULT now()" in MIGRATION.read_text(encoding="utf-8")

@@ -40,7 +40,8 @@ FLAGGED_SQL = """SELECT row_to_json(t) FROM (
    ORDER BY created_at DESC LIMIT {limit}) t"""
 TEMP_TABLE = """CREATE TEMP TABLE orion_want_event (
   event_id text PRIMARY KEY, want_id text NOT NULL, action text NOT NULL, words text NOT NULL, because text NOT NULL,
-  status text NOT NULL, at timestamptz NOT NULL, turn_corr text NOT NULL DEFAULT '', supersedes_event_id text)"""
+  status text NOT NULL, at timestamptz NOT NULL, turn_corr text NOT NULL DEFAULT '', supersedes_event_id text,
+  stored_at timestamptz NOT NULL DEFAULT clock_timestamp())"""
 
 
 def psql(sql: str) -> list[dict]:

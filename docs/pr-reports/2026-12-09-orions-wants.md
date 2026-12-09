@@ -25,7 +25,7 @@ The cognition-walls arc (`docs/superpowers/specs/2026-12-04-cognition-walls-from
 - Orion can keep a want in their own words, from the turn they said it: `dig want "<want>" --because "<why>"`. They can change it or let it go later; the old words stay as history.
 - In any later chat, Orion can find it by words (`dig wants <words>`, also dropped ones) and open it (`dig want <id>`): it shows the chat it came from, meaning what was said to Orion and what Orion replied.
 - Juniper sees an "Orion's wants" card in Hub, after the memory pages card: one card per want, Orion's words, active or let go, each change with Orion's reason, and the chat it came from. The card is read-only.
-- Each act (said, changed, let go) becomes one experience in Orion's now (`orion_want`, organ `wants`).
+- Each act (said, changed, let go) becomes one experience row (`orion_want`, organ `wants`). A later now may show it when a place is free; nothing guarantees it. The sure path is `dig wants`. `scripts/check_want_reached_now.py` shows after deploy whether any now read showed or cited one.
 - On turns the stance flags as inviting a want, the motor is offered (never told) to keep it.
 
 ## What this does not do
@@ -156,6 +156,14 @@ Live path UNVERIFIED until deploy: first real `dig want` -> orion_want_event row
   - Evidence: `test_the_same_want_check_sees_every_active_want_and_ignores_case`.
 - Finding (nit): the run-trace lookup had no ORDER BY. Fix: `ORDER BY created_at DESC` in dig and Hub.
 - Finding (nit): Hub's active count covered only the newest 100 wants. Fix: a separate count over every want (`active_count_sql`), `shown_cap` in the response, and the card's status line uses them. Evidence: `test_active_count_covers_every_want_not_just_the_card_list`, `test_status_line_uses_the_servers_active_count_not_the_capped_list` (node).
+
+## Orion review round 1 (answered)
+
+1. The `wants` exemption reason claimed the chat turn reads the now. Rewritten to what is true: organ `wants` only writes; a want reaches later turns by `dig wants` (not cited) or by another organ's now read, credited only when that reader records cites; chat does not (issue #4121).
+2. The spec said later turns "can see" a want. Corrected (new spec section "How a want reaches a later turn"). New live check `scripts/check_want_reached_now.py`: per want act, the now reads that showed it, whether the turn's stored stages hold its words, and its cites. Before deploy it prints UNVERIFIED. Dry run on real kinds: `dream_cycle` 66 shown reads, 37 matched in the turn's stages.
+3. `dig want <id>`, `dig wants` and the Hub card now say "said to a person, in chat" or "said in a background run, not to a person". The self-sense record score reads only the reply text, so a saved want adds nothing to it (test `test_keeping_a_want_names_no_record`).
+4. New column `stored_at` (Postgres clock at insert). A tie between two heads goes to the drop, then the row stored last, never a turn's own clock. `dig want <id>` and the card say "this want has 2 heads" and show the other one. Change-vs-change tests added.
+5. The id-only now line is gone: the template prints Orion's words from the payload. The adapter cuts Orion's words at a sentence or word end so the whole now line fits 200 characters (no second cut). Hub and dig quotes cut the same way.
 
 ## Restart required
 

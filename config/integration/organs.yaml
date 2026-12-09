@@ -312,7 +312,7 @@ organs:
     temporal_sources: [orion_want]
     channels: ["orion:dig:want"]
     reads_now: null
-    exempt_read: "a want is written by a dig command inside a chat or curiosity turn; that turn's stance already reads the now (organ chat / curiosity). A second read by the dig write would only cite what the turn already saw, so its cite would be fake (issue #4693)"
+    exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown; it has no salience, so it fills a place only when one is free). It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
   rhythm:
     # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
     # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience

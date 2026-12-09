@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
-from orion.dig.wants import active_count_sql, fold_wants
+from orion.dig.wants import active_count_sql, fold_wants, origin_kind
 
 from scripts import ask_routes
 
@@ -34,7 +34,7 @@ QUOTE_CHARS = 2000
 
 _SQL = f"""
 SELECT e.event_id, e.want_id, e.action, e.words, e.because, e.status, e.at, e.turn_corr, e.supersedes_event_id,
-       c.session_id, c.created_at AS chat_at, left(c.prompt, {QUOTE_CHARS}) AS prompt,
+       e.stored_at, c.session_id, c.created_at AS chat_at, left(c.prompt, {QUOTE_CHARS}) AS prompt,
        left(c.response, {QUOTE_CHARS}) AS response, h.workflow, h.created_at AS trace_at
 FROM orion_want_event e
 LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log
@@ -78,7 +78,9 @@ def build_cards(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         cards.append({
             "want_id": w["want_id"], "status": cur.get("status"), "words": cur.get("words"),
             "because": cur.get("because"), "said_at": _iso(origin.get("at")), "updated_at": _iso(cur.get("at")),
-            "origin": _turn(origin), "history": [_event(e) for e in w["history"]],
+            "origin": _turn(origin), "origin_kind": origin_kind(origin), "history": [_event(e) for e in w["history"]],
+            # More than one head: two writes answered the same version. The card says so (never one branch silently).
+            "other_heads": [_event(e) for e in w.get("other_heads") or []],
         })
     return cards
 

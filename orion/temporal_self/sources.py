@@ -27,7 +27,7 @@ from typing import Any, Callable, Iterable, Mapping
 from orion.dream.correlation import cycle_correlation_id
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
-from orion.schemas.temporal_self import LABEL_MAX, TemporalSelfEventV1
+from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
 from orion.vision.motion_story_gate import gate_passed, tally_from_counts
 
@@ -1744,6 +1744,22 @@ def embodied_body_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
     )
 
 
+def clip_at_word_end(text: Any, limit: int) -> str:
+    """At most `limit` characters, cut at a sentence end in the last 40%, else at a word end, then "…"
+    (orion.dig.wants.clip_words has the same rule). Only a single word longer than half the limit is cut inside."""
+    s = " ".join(str(text or "").split())
+    if len(s) <= limit:
+        return s
+    cut = s[: max(1, limit - 1)]
+    end = max(cut.rfind(p) for p in (". ", "! ", "? "))
+    if end >= int(limit * 0.6):
+        return cut[: end + 1] + "…"
+    space = cut.rfind(" ")
+    if space >= limit // 2:
+        return cut[:space].rstrip(" ,;:-—") + "…"
+    return cut + "…"
+
+
 WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
 
 
@@ -1758,14 +1774,19 @@ def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | Non
     words = " ".join(str(row.get("words") or "").split())
     if action not in WANT_ACTION_WORDS or not want_id or not words:
         return None
+    # The now prints "orion want: <label> [<act>]" in at most NOW_LABEL_MAX characters. Clip Orion's words here, at a
+    # sentence or word end, so the now never has to cut one mid-word.
+    prefix = f"{WANT_ACTION_WORDS[action]}: "
+    room = NOW_LABEL_MAX - len("orion want: ") - len(prefix) - len(f" [{action}]")
+    shown = clip_at_word_end(words, room)
     turn = " ".join(str(row.get("turn_corr") or "").split())
     refs = [f"want:{want_id}"] + ([f"correlation:{turn}"] if turn else [])
-    payload: dict[str, Any] = {"want_id": want_id, "action": action, "status": row.get("status"),
+    payload: dict[str, Any] = {"want_id": want_id, "action": action, "words": shown, "status": row.get("status"),
                                "turn_corr": turn or None, "supersedes_event_id": row.get("supersedes_event_id")}
     return _event(
         kind="orion_want", table="orion_want_event", ref=row.get("event_id"), at=row.get("at"), tz_name=tz_name,
         subject_ref=None, correlation_id=turn or None, related_refs=refs,
-        label=clip(f"{WANT_ACTION_WORDS[action]}: {words}"), verdict=action, payload=payload,
+        label=prefix + shown, verdict=action, payload=payload,
     )
 
 

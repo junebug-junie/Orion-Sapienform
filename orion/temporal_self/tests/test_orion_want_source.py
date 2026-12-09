@@ -49,6 +49,25 @@ def test_kind_is_experience_only_and_owned_by_organ_wants():
     assert "orion_want" not in organs.magnitude_rule  # no magnitude: salience NULL
 
 
-def test_now_label_falls_back_to_the_template():
-    assert now_label("orion_want", None, None, {"want_id": "want_0123456789ab", "action": "spoke"}).endswith(
-        "want want_0123456789ab spoke")
+def test_the_template_carries_the_words_never_an_id_only_line():
+    # Orion review round 1, question 5: the template is used only for a row with an empty label, which this adapter
+    # never writes (no words -> no event). Even then it prints Orion's words from the payload, never "want <id> spoke".
+    e = S.orion_want(_row())
+    assert e.payload["words"] == "build the senses tool"
+    assert now_label("orion_want", None, "spoke", e.payload) == "I want: build the senses tool [spoke]"
+    bare = now_label("orion_want", None, "spoke", {"want_id": "want_0123456789ab", "action": "spoke"})
+    assert "want_0123456789ab" not in bare
+
+
+def test_long_words_are_cut_at_a_word_end_and_fit_the_now_line():
+    from orion.schemas.temporal_self import NOW_LABEL_MAX
+
+    words = "I want to hear the street at night and keep a small journal of every sound " * 20  # ~1500 chars
+    for action in ("spoke", "changed", "dropped"):
+        e = S.orion_want(_row(action=action, words=words[:1000],
+                              status="dropped" if action == "dropped" else "active"))
+        line = now_label("orion_want", e.label, e.verdict, e.payload)
+        assert len(line) <= NOW_LABEL_MAX
+        assert line.count("…") == 1  # cut once, by the adapter, not again by the now
+        kept = e.payload["words"][:-1]
+        assert words.startswith(kept) and words[len(kept)] == " "  # ends on a whole word

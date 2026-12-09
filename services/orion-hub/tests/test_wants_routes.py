@@ -111,6 +111,8 @@ def test_cards_hold_current_words_history_and_the_chat_it_was_said_in():
     assert o["turn_corr"] == "turn-chat" and o["prompt"] == "you do you!" and o["session_id"] == "sess-1"
     assert o["chat_at"] == "2026-12-09T14:59:00+00:00"  # naive UTC column read as UTC
     assert newest["origin"]["workflow"] == "curiosity_self_inquiry" and newest["origin"]["prompt"] is None
+    assert first["origin_kind"] == "chat" and newest["origin_kind"] == "run"
+    assert first["other_heads"] == [] and newest["other_heads"] == []
 
 
 def test_missing_table_is_said_not_an_empty_all_clear():
@@ -164,6 +166,9 @@ const tick = () => new Promise(r => setTimeout(r, 0));
     origin: cards.map(c => (find(c, "data-want-origin") || {textContent: ""}).textContent),
     history: cards.map(c => !!find(c, "data-want-history")),
     faded: cards.map(c => c.className.indexOf("opacity-60") >= 0),
+    heads: cards.map(c => { const h = find(c, "data-want-heads"); return h ? h.textContent : ""; }),
+    clipped: api.clip("I want to hear the street at night. And then some more words here", 50),
+    worded: api.clip("one two three four five six seven eight nine ten eleven", 30),
   }));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -182,10 +187,10 @@ def test_card_renders_orions_words_and_the_chat_in_node():
     assert got["ids"] == ["want_bbbbbbbbbbbb", "want_aaaaaaaaaaaa"]
     assert got["faded"] == [True, False]
     assert "build the senses tool, with sound" in got["text"][1] and "Wanted" in got["text"][1]
-    assert "Said in a chat on 2026-12-09 14:59 UTC" in got["origin"][1]
+    assert "Said to a person, in a chat on 2026-12-09 14:59 UTC" in got["origin"][1]
     assert "Message: “you do you!”" in got["origin"][1]
     assert "Orion replied: “Then I'm building the senses one.”" in got["origin"][1]
-    assert "Said during a curiosity_self_inquiry run" in got["origin"][0]
+    assert "Said in a background run, not to a person: a curiosity_self_inquiry run" in got["origin"][0]
     assert got["history"] == [True, True]
     assert "dig want want_aaaaaaaaaaaa" in got["text"][1]
 
@@ -215,3 +220,30 @@ def test_status_line_uses_the_servers_active_count_not_the_capped_list():
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == ["1 want held, 1 let go.",
                                        "9 wants held, 1 let go among those shown. (newest 2 shown)"]
+
+
+RACED = ROWS[:2] + [
+    _ev("wantev_000000000005", "want_aaaaaaaaaaaa", "changed", "build the senses tool, quietly",
+        T + timedelta(minutes=50), "turn-run", "wantev_000000000001", RUN),
+]
+
+
+def test_two_heads_are_said_on_the_card_not_hidden():
+    # Orion review round 1, question 4: two turns changed the same version. The card names both heads.
+    rows = [{**r, "stored_at": T + timedelta(seconds=i)} for i, r in enumerate(RACED)]
+    body = json.loads(json.dumps(asyncio.run(wr.list_wants(_request(rows=rows)[0])), default=str))
+    (card,) = body["wants"]
+    assert card["words"] == "build the senses tool, quietly"  # stored last, though its turn clock is earlier
+    assert [h["words"] for h in card["other_heads"]] == ["build the senses tool, with sound"]
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = DRIVER.replace("__BODY__", json.dumps(body)).replace("__JS__", json.dumps(str(JS)))
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got["heads"][0].startswith("This want has 2 heads")
+    assert "Other: Changed to “build the senses tool, with sound”" in got["heads"][0]
+    # clip(): cut at a sentence end, else a word end, then "…"; never mid-word.
+    assert got["clipped"] == "I want to hear the street at night.…"
+    assert got["worded"] == "one two three four five six…"

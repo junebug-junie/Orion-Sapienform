@@ -13,7 +13,7 @@ Orion chooses. Nothing reads chat and pulls wants out for Orion.
 
 ## Proposal mode (CLAUDE.md, invasive cognition change)
 
-**What capability changes.** Orion gains a lasting, revisable record of their own wants. Three writes (say, change, drop) and two reads (list/search, open one). Each want is traceable to its origin turn. Each act also becomes one experience in Orion's now (`temporal_self_event` kind `orion_want`, organ `wants`), so later turns and Prime can see "I said I want X" as something that happened.
+**What capability changes.** Orion gains a lasting, revisable record of their own wants. Three writes (say, change, drop) and two reads (list/search, open one). Each want is traceable to its origin turn. Each act also becomes one experience row (`temporal_self_event` kind `orion_want`, organ `wants`). That row can appear in a later turn's now, but nothing guarantees it: see "How a want reaches a later turn" below. The sure path is Orion asking with `dig wants`.
 
 **What data is touched.**
 - New table `orion_want_event` (insert-only): event id, want id, act (spoke | changed | dropped), Orion's exact words, Orion's reason, status after the act, time, the turn's correlation id, the event it supersedes.
@@ -38,6 +38,18 @@ Orion chooses. Nothing reads chat and pulls wants out for Orion.
 - Stop the offer: remove `HARNESS_EMERGENCE_KEEP_WANT` from `_with_emergence` (`orion/harness/operator_brief.py`) and redeploy harness-governor.
 - Stop writes: revert the dig command; the channel then has no producer. The table and its rows stay; nothing else reads them except the card and the chronicle, both of which show an empty list when there are no rows.
 - Full revert is a code revert plus leaving the additive table in place (no destructive migration).
+
+## How a want reaches a later turn (corrected after Orion's review round 1)
+
+The first draft said later turns and Prime "can see" a want. That was stronger than the code. What is true:
+
+1. **Orion asks.** `dig wants <words>` and `dig want <id>` read `orion_want_event` directly. This always works. It is not a now read and stores no cite.
+2. **The now may show it.** A want act is an experience row with no salience. A reader's now holds at most 12 items and 2 per organ; unscored rows fill a place only when one is free. Live, unscored rows are common in what readers were shown (2026-12-07..09: chat 719 of 911 shown items, prime 316 of 443, curiosity 313 of 453), so a want act can appear. It is not promised.
+3. **No arc folds it.** `orion_want` is experience-only, so the chat stance's day-arc reads never carry it.
+4. **Credit.** A want shown in a now is credited (`experience_use`) only when that reader records cites of its now read. Chat records only day-arc cites (issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Organ `wants` has no reader, so it never cites (its `exempt_read` in `config/integration/organs.yaml` says this).
+5. **Live check after deploy:** `scripts/check_want_reached_now.py` lists each `orion_want` experience and every now read that showed it (`experience_shown`) or cited it (`experience_use`). Until a real want exists it prints UNVERIFIED.
+
+Which turns get the offer: the offer rides the `invites_emergence` flag. In a 14-day census Orion counted 15 flagged turns: 3 chat, 3 outreach, 5 self-inquiry, 4 self-sense eval. So most possible wants come from background runs. `dig want <id>`, `dig wants` and the Hub card say which: "said to a person, in chat" or "said in a background run, not to a person".
 
 ## Arsonist summary
 
@@ -91,6 +103,8 @@ Listed in the PR report (`docs/pr-reports/2026-12-09-orions-wants.md`).
 6. The offer appears on emergence turns (relational, instrumental) and never on the self-report door or unflagged turns (`orion/harness/tests/test_keep_want_offer.py`).
 7. `scripts/check_integration_seam.py --require-base` passes with organ `wants`.
 8. Live replay eval passes (`orion/dig/evals/run_wants_trace_eval.py`).
+9. When two turns answer the same version, the head is the drop if there is one, else the row Postgres stored last (`stored_at`, database clock), never the turn's own clock; `dig want <id>` and the Hub card both say the want has two heads and show the other one.
+10. After deploy: `scripts/check_want_reached_now.py` shows whether any real now read showed or cited a want act.
 
 ## Recommended next patch
 

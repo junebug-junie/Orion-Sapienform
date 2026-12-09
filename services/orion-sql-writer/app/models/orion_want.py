@@ -6,7 +6,7 @@ is a duplicate key and is skipped). Table: services/orion-sql-db/manual_migratio
 """
 from __future__ import annotations
 
-from sqlalchemy import Column, DateTime, Index, String, Text
+from sqlalchemy import Column, DateTime, Index, String, Text, func
 
 from app.db import Base
 
@@ -23,6 +23,9 @@ class OrionWantEventSQL(Base):
     at = Column(DateTime(timezone=True), nullable=False)
     turn_corr = Column(String, nullable=False, default="")
     supersedes_event_id = Column(String, nullable=True)
+    # Set by Postgres at insert, never by the writer: when two turns answer the same version, the head is the one
+    # stored last (one clock), not the one whose turn clock read later.
+    stored_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
         Index("idx_orion_want_event_want", "want_id", "at"),

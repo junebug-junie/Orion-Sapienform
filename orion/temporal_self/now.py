@@ -260,6 +260,8 @@ def salience_of(mag: Optional[float], at: datetime, history: Iterable[tuple[date
 
 # --------------------------------------------------------------------------- labels
 
+_WANT_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+
 _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Never the experiment arm (#3458): the three-arm curiosity test (#3183) and the dream/control hypothesis
     # test are blinded, and the now is read by Prime, every chat turn's Prime block and the roundup. The arm
@@ -303,8 +305,10 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Swing A: used only when a stored finding bet carries no label of its own.
     "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
                               else "a finding bet"),
-    # Issue #4693: used only when a stored want event carries no label of its own.
-    "orion_want": lambda p: f"want {p['want_id']} {p.get('action') or 'event'}" if p.get("want_id") else "a want",
+    # Issue #4693: used only when a stored want event has an empty label, which the orion_want adapter never
+    # writes (it refuses a row with no words). Even then it carries Orion's words from the payload, never an id.
+    "orion_want": lambda p: (f"{_WANT_WORDS.get(str(p.get('action')), 'I want')}: {p['words']}" if p.get("words")
+                             else "a want whose words this row does not hold"),
 }
 
 

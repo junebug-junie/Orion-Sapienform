@@ -34,7 +34,9 @@ class Store:
 
     def publish(self, ev: OrionWantEventV1) -> None:
         if not self.lag:
-            self.events.append(ev.model_dump(mode="json"))
+            # stored_at: Postgres's clock at insert (DEFAULT now()), here one tick per stored row.
+            stored = (T + timedelta(seconds=len(self.events))).isoformat()
+            self.events.append({**ev.model_dump(mode="json"), "stored_at": stored})
 
     def run(self, sql: str, flags: list[str]) -> tuple[str, int]:
         self.sql.append(sql)
@@ -55,8 +57,10 @@ class Store:
                     pass
                 elif words or w["current"]["status"] != "active":
                     continue
-                out.append({**w["current"], "first_at": w["origin"]["at"], "origin_corr": w["origin"]["turn_corr"],
-                            "n_events": len(w["history"])})
+                corr = w["origin"]["turn_corr"]
+                out.append({**w["current"], "first_at": w["origin"]["at"], "origin_corr": corr,
+                            "n_events": len(w["history"]), "origin_chat": corr in CHATS,
+                            "origin_workflow": TRACES.get(corr, {}).get("workflow")})
             rows = out
         else:
             raise AssertionError(f"unexpected SQL: {sql[:200]}")
@@ -131,7 +135,7 @@ def test_show_names_the_run_when_the_turn_was_not_a_chat():
     s = Store()
     _l, body = W.cmd_write("a quiet hour", "tired", s, **_kw(s, RUN_TURN))
     text = "\n".join(W.cmd_show(body["want_id"], s, now=T)[0])
-    assert "a curiosity_self_inquiry run at 2026-12-09 14:00Z; it has no chat row" in text
+    assert "not to a person: a curiosity_self_inquiry run at 2026-12-09 14:00Z (it has no chat row)" in text
 
 
 def test_wants_lists_active_and_search_finds_dropped_ones():
@@ -212,7 +216,48 @@ def test_two_changes_on_one_version_take_the_newest_and_say_they_raced():
                                          supersedes_event_id=e0).model_dump(mode="json"))
     (w,) = W.fold_wants(s.events)
     assert w["current"]["words"] == "three" and w["heads"] == 2
-    assert any("raced" in l for l in W.cmd_show(wid, s, now=T + timedelta(hours=1))[0])
+    shown = W.cmd_show(wid, s, now=T + timedelta(hours=1))[0]
+    assert any(l.startswith("this want has 2 heads") for l in shown)
+    assert any(l.strip().startswith('other head: changed "two"') for l in shown)
+
+
+def test_change_vs_change_is_decided_by_the_store_order_not_the_turn_clock():
+    # Orion review round 1, question 4: two sessions change the same version. The turn whose clock reads later
+    # (at) was stored FIRST; the head is the one Postgres stored last, never the faster clock.
+    s = Store()
+    _l, b = W.cmd_write("one", "r", s, **_kw(s))
+    wid, e0 = b["want_id"], b["event_id"]
+    for words, at, stored in (("fast clock", T + timedelta(minutes=9), T + timedelta(minutes=1)),
+                              ("stored last", T + timedelta(minutes=2), T + timedelta(minutes=2))):
+        s.events.append({**OrionWantEventV1(want_id=wid, action="changed", words=words, because="r", status="active",
+                                            at=at, turn_corr=CHAT_TURN, supersedes_event_id=e0).model_dump(mode="json"),
+                         "stored_at": stored.isoformat()})
+    (w,) = W.fold_wants(s.events)
+    assert w["current"]["words"] == "stored last" and [o["words"] for o in w["other_heads"]] == ["fast clock"]
+    assert "e.stored_at DESC, e.at DESC" in W.head_sql(wid) and "stored_at" in W.show_sql(wid)
+
+
+def test_origin_says_a_person_or_a_background_run():
+    s = Store()
+    _l, chat = W.cmd_write("talked want", "r", s, **_kw(s))
+    _l, run = W.cmd_write("run want", "r", s, **_kw(s, turn=RUN_TURN, at=T + timedelta(minutes=1)))
+    chat_lines = W.cmd_show(chat["want_id"], s, now=T)[0]
+    run_lines = W.cmd_show(run["want_id"], s, now=T)[0]
+    assert any(l.strip().startswith("said to a person, in chat sess-1") for l in chat_lines)
+    assert any("said in a background run, not to a person: a curiosity_self_inquiry run" in l for l in run_lines)
+    listed = W.cmd_list([], s, now=T + timedelta(hours=1))[0]
+    assert any(chat["want_id"] in l and " in chat " in l for l in listed)
+    assert any(run["want_id"] in l and " in a curiosity_self_inquiry run " in l for l in listed)
+
+
+def test_quotes_cut_at_a_word_or_sentence_end_never_mid_word():
+    words = "I want to hear the street at night. " + "Then I want to keep listening to the rain " * 30
+    q = W.clip_words(words, 120)
+    assert len(q) <= 120 and q.endswith("…") and not q[:-1].endswith(" ")
+    assert words.startswith(q[:-1]) and words[len(q) - 1] in " .", q
+    assert W.clip_words("I want to hear the street at night. And more words here for sure", 50) == \
+        "I want to hear the street at night.…"
+    assert W.clip_words("short", 50) == "short"
 
 
 def test_a_change_racing_a_drop_never_undoes_the_drop():
@@ -228,7 +273,7 @@ def test_a_change_racing_a_drop_never_undoes_the_drop():
     (w,) = W.fold_wants(s.events)
     assert w["current"]["status"] == "dropped"
     # The SQL head uses the same rule (pinned live by the eval's race replay).
-    assert "(e.status = 'dropped') DESC, e.at DESC" in W.head_sql(wid)
+    assert "(e.status = 'dropped') DESC, e.stored_at DESC" in W.head_sql(wid)
 
 
 def test_the_same_want_check_sees_every_active_want_and_ignores_case():

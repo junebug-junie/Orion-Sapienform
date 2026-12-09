@@ -162,7 +162,7 @@
     if (!entry) return null;
     // An opened thread that already loaded its turns gets the new one; a closed one loads all on its click.
     if (entry.loaded) appendTurn(entry, doc, frame);
-    if (frame.speaker === "orion" && frame.meta && frame.meta.review_request === true) {
+    if (frame.speaker === "orion" && frame.meta && frame.meta.open_in_chat === true) {
       // Juniper asked for this review in chat: open the thread so Orion's review reads right where she asked.
       entry.detail.style.display = "";
       if (!entry.loaded) loadTurns(entry, doc, fetchFn || global.fetch.bind(global));

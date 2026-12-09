@@ -995,6 +995,8 @@ class SessionRoundupLoop:
         self._tasks: List[asyncio.Task] = []
         self.last_tick: Dict[str, Any] = {}
         self.last_claim: Dict[str, Any] = {}
+        # Threads whose round in flight Juniper asked about in chat: their next Orion answer opens in chat.
+        self._open_in_chat: set = set()
 
     # -- lifecycle ------------------------------------------------------------------------------
 
@@ -1062,12 +1064,15 @@ class SessionRoundupLoop:
                 turns = await thread_turns(pool, [tid])
                 used = core.question_rounds_used(turns, exclude_roundup=thread.get("last_roundup_id"))
                 if used < core.MAX_QUESTION_ROUNDS_PER_THREAD:
-                    # The round in flight is a full review already: it is the review she asked for.
+                    # The round in flight is a full review already: it is the review she asked for. Its answer
+                    # opens in chat like an asked-for one (in memory only: a Hub restart mid-round loses that).
+                    self._open_in_chat.add(tid)
                     return done(ok=True, outcome="already_reading", thread_id=tid, started=None,
                                 receipt=core.review_request_receipt(pr, "already_reading"))
                 # The round in flight only reads answers (the 3 rounds are used). Her ask waits on the thread, and
                 # the round after this one is her full review (tick: no seat cap, at the next bucket at most).
                 note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id)
+                self._open_in_chat.add(tid)   # the answers-only round ends first: show it where she asked too
                 outcome = "queued_after_current" if note else "not_started"
                 return done(ok=bool(note), outcome=outcome, thread_id=tid, started=None,
                             receipt=core.review_request_receipt(pr, outcome, detail="" if note else "intake_refused"))
@@ -1092,7 +1097,7 @@ class SessionRoundupLoop:
             outcome, detail = "not_started", "unknown"
         if outcome == "not_started" and not note:
             detail = f"{detail}; Hub could not store the ask"
-        receipt = core.review_request_receipt(pr, outcome, detail=detail)
+        receipt = core.review_request_receipt(pr, outcome, detail=detail, check_every_sec=self.tick_sec)
         if ensure.get("created"):
             receipt += "\nHub opened a new session thread for this PR from GitHub."
         return done(ok=outcome in ("started", "waiting"), outcome=outcome, thread_id=tid,
@@ -1521,6 +1526,11 @@ class SessionRoundupLoop:
                 logger.warning("session_roundup_nothing_fits roundup=%s due=%s budget=%s", roundup_id, len(due),
                                self.budget_chars)
                 results.append({"skipped": "nothing_fits", "due": len(due)})
+                if pick is not due:
+                    # An asked-for thread that fits no prompt must not hold up every other thread on every tick: it
+                    # stays held, and the threads behind it still get their rounds (Claude review of PR #4815).
+                    due = due[1:]
+                    continue
                 break
             chosen = set(selection.thread_ids)
             taken += len(chosen)
@@ -2339,7 +2349,10 @@ class SessionRoundupLoop:
             meta: Dict[str, Any] = {"model": model} if model else {}
             meta.update(record, head_sha=((heads or {}).get(answer.thread_id) or {}).get("head"))
             if answer.thread_id in requested_ids:
-                meta[core.REVIEW_REQUEST_META] = True   # Hub chat opens this answer where Juniper asked
+                meta[core.REVIEW_REQUEST_META] = True
+            if answer.thread_id in requested_ids or answer.thread_id in self._open_in_chat:
+                meta[core.OPEN_IN_CHAT_META] = True   # Hub chat opens this answer where Juniper asked
+                self._open_in_chat.discard(answer.thread_id)
             if resumed.get(answer.thread_id):
                 meta["resumed_from"] = resumed[answer.thread_id]
             if answer.unparsed and (not answer.closing or answer.shared):

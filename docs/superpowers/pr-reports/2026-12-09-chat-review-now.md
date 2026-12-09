@@ -122,6 +122,18 @@ No image build. This changes Python and static JS only, with no new dependencies
   - Fix: the outcome is read from the start result (`failed`, `skipped`, `waiting` for durable-runs, `started`). Each one has its own reply.
   - Evidence: `test_a_failed_asked_round_...` checks outcome `failed` and its reply.
 
+## Review findings fixed (Claude GitHub review, PR comment 2026-12-09 07:01Z)
+
+- Finding: the "already reviewing" reply promised the review in chat, but that round's answer did not open there.
+  - Fix: Hub remembers that thread, and its next Orion answer carries `meta.open_in_chat`. The chat opens on `open_in_chat`, which every asked-for round also sets. Hub keeps this in memory only, so a Hub restart mid-round loses it. That round has no lifted limit, because it was not her ask.
+  - Evidence: `test_a_pr_already_being_read_starts_nothing_new` (checks the answer opens), `test_session_threads_js.py`.
+- Finding: an asked-for thread that fits no prompt blocked every other held thread on every tick.
+  - Fix: Hub skips it (it stays held) and the loop continues with the threads behind it.
+  - Evidence: `test_an_asked_thread_that_fits_no_prompt_does_not_hold_up_the_others`.
+- Finding: the "waiting" reply said "within a minute" as a fixed claim.
+  - Fix: the reply now gives the tick interval (`tick_sec`).
+- Note: the claim holds the round-up lock across `_submit`. The durable-runs client has a 15 s timeout (`DurableRunsClient`), so a tick waits at most that long. The old claim code did the same.
+
 ## Restart required
 
 ```bash
@@ -136,6 +148,9 @@ scripts/safe_docker_build.sh orion-hub up -d --build   # from the clean primary 
 - Severity: low
   - Concern: if the PR's thread already holds the most unread messages Hub allows, Hub refuses the ask's message. That round then has no mark, so it follows the normal limit.
   - Mitigation: Hub logs `session_review_claim_note_refused`. The round still starts at once.
+- Severity: low
+  - Concern: no cap on asked-for rounds running at once. Each ask skips `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` and runs urgent, so asking about several PRs quickly starts several urgent rounds together. The old design had a ceiling.
+  - Mitigation: only Juniper's explicit ask does this, one round per ask. The GPU pool's `urgent_max_concurrent` still caps active urgent leases.
 - Live behavior is UNVERIFIED until Hub is deployed and Juniper asks once.
 - Issues opened: none. Issues closed: none.
 

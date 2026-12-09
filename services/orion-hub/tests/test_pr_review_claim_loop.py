@@ -69,6 +69,15 @@ def test_a_pr_already_being_read_starts_nothing_new(mode, monkeypatch):
         assert result["outcome"] == "already_reading" and result["thread_id"] == tid
         assert result["receipt"].startswith("Orion is already reviewing PR #55.")
         assert len(w.durable.submits) == submits
+        # The receipt says the review shows up in chat: the round in flight's answer opens there.
+        frames(w)
+        rid = w.durable.submits[-1]["run_id"]
+        w.durable.runs[rid] = {"status": "completed", "harness_steps": {"turn": {"text": answer((tid, "1. Why?"))}}}
+        await w.loop.tick()
+        pushed = [f for f in frames(w) if f.get("speaker") == "orion"]
+        assert pushed and pushed[-1]["meta"].get(core.OPEN_IN_CHAT_META) is True
+        # It was not her ask: it is an ordinary round (no lifted limit).
+        assert core.REVIEW_REQUEST_META not in pushed[-1]["meta"]
 
     run(mode, monkeypatch, scenario)
 
@@ -108,7 +117,7 @@ def test_the_asked_round_is_one_of_the_three_and_the_ask_goes_past_three(mode, m
         assert orion["meta"].get(core.REVIEW_REQUEST_META) is True
         # The answer reaches chat marked as the asked-for review (Hub chat opens it there).
         pushed = [f for f in frames(w) if f.get("speaker") == "orion"]
-        assert pushed and pushed[-1]["meta"].get(core.REVIEW_REQUEST_META) is True
+        assert pushed and pushed[-1]["meta"].get(core.OPEN_IN_CHAT_META) is True
         # The next ordinary round after that is the answer phase again.
         await w.loop.intake(session_id="sess-A", title="reply", body="Answers 4.", thread_id=tid)
         w.clock.to_next_hour()
@@ -203,6 +212,33 @@ def test_two_asks_with_the_same_words_are_two_reviews(mode, monkeypatch):
         second = await w.loop.claim_pr_review(pr_number=31, requested_by="http")
         assert first["outcome"] == "started" and second["outcome"] == "started", second
         assert len(w.commenter.posts) == 2
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_asked_thread_that_fits_no_prompt_does_not_hold_up_the_others(mode, monkeypatch):
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=3)
+        big = (await send_pr(w, pr=41, body="huge"))["thread"]["thread_id"]
+        small = (await send_pr(w, pr=42, body="small"))["thread"]["thread_id"]
+        w.durable.down = True
+        await w.loop.claim_pr_review(pr_number=41, requested_by="chat:test")   # stored, not started
+        w.durable.down = False
+        real = core.select_for_prompt
+
+        def select(cands, **kw):
+            if any(c[0]["thread_id"] == big for c in cands):
+                return real([], **kw)   # the asked-for thread fits no prompt
+            return real(cands, **kw)
+
+        monkeypatch.setattr(core, "select_for_prompt", select)
+        w.clock.to_next_hour()
+        w.durable.replies = [FakeDurable.PENDING]
+        await w.loop.tick()
+        assert [s["thread_ids"] for s in w.durable.submits] == [[small]]
+        big_after, _ = await state(w, big)
+        assert big_after["status"] == core.STATUS_HELD
 
     run(mode, monkeypatch, scenario)
 

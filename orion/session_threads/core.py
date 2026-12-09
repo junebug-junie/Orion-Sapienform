@@ -57,6 +57,9 @@ MAX_QUESTION_ROUNDS_PER_THREAD = 3
 # it is never an answer phase, so it asks questions and Hub posts them even past the 3 rounds. It still counts as one
 # round. On the turn, not in memory, so a Hub restart mid-round keeps it.
 REVIEW_REQUEST_META = "review_request"
+# On an Orion answer turn: Hub chat opens it where Juniper asked (an asked-for round, or a round already in flight when
+# she asked).
+OPEN_IN_CHAT_META = "open_in_chat"
 
 KIND_PR_SPEC = "pr_spec"
 KIND_NOTE = "note"
@@ -1252,7 +1255,7 @@ def review_request_note(used: int) -> str:
             f"(its current code diff and spec). {limit} Your answer is shown to Juniper in chat.")
 
 
-def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "") -> str:
+def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "", check_every_sec: float = 60.0) -> str:
     """Hub's chat reply to "review PR #N". ``outcome``: started | already_reading | queued_after_current | waiting |
     failed | not_started."""
     pr = int(pr_number)
@@ -1267,8 +1270,8 @@ def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "") ->
                 f"{MAX_QUESTION_ROUNDS_PER_THREAD} rounds of questions are used. Your full review starts as soon as "
                 f"that read ends, at the next round-up at most. {shows}")
     if outcome == "waiting":
-        return (f"Hub could not start Orion's review of PR #{pr} yet{why}. Hub starts it on its next check, within a "
-                f"minute, without waiting for a free seat. {shows}")
+        return (f"Hub could not start Orion's review of PR #{pr} yet{why}. Hub starts it on its next check, within "
+                f"{max(1, round(check_every_sec))} seconds, without waiting for a free seat. {shows}")
     if outcome == "failed":
         return (f"Orion's review of PR #{pr} could not start{why}. Hub tries again at the next round-up. "
                 f"{shows}")

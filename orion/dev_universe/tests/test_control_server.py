@@ -200,11 +200,30 @@ def test_repeated_command_id_delivers_once(tmp_path):
 def test_type_into_sends_text_and_enter_in_one_tmux_call():
     calls = []
     S.type_into("cc-main-0001", "a\nb", run=lambda argv: calls.append(argv) or SimpleNamespace(returncode=0))
-    assert calls == [["tmux", "-L", "cc-main-0001", "send-keys", "-t", "cc-main-0001", "-l", "a b", ";",
+    assert calls == [["tmux", "-L", "cc-main-0001", "send-keys", "-t", "cc-main-0001", "-l", "--", "a b", ";",
                       "send-keys", "-t", "cc-main-0001", "Enter"]]
     calls.clear()
     S.type_into("cc-main-0001", "ends with;", run=lambda argv: calls.append(argv) or SimpleNamespace(returncode=0))
-    assert calls[0][7] == "ends with\\;"  # tmux turns a trailing '\;' back into ';'
+    assert calls[0][8] == "ends with\\;"  # tmux turns a trailing '\;' back into ';'
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
+def test_real_tmux_types_text_that_starts_with_a_dash():
+    name = f"cc-dash-{os.getpid() % 0xffff:04x}"
+    subprocess.run(["tmux", "-L", name, "-f", "/dev/null", "new-session", "-d", "-s", name, "-x", "200", "-y", "20",
+                    "cat"], check=True, capture_output=True)
+    try:
+        S.type_into(name, "-t evil text")
+        cap = ""
+        for _ in range(40):
+            cap = subprocess.run(["tmux", "-L", name, "capture-pane", "-p", "-t", name],
+                                 capture_output=True, text=True).stdout
+            if "-t evil text" in cap:
+                break
+            time.sleep(0.05)
+        assert "-t evil text" in cap
+    finally:
+        subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
 
 
 def test_type_into_never_overlaps_in_one_pane():
@@ -533,11 +552,115 @@ def test_a_second_handoff_from_the_same_page_is_refused(tmp_path):
     page = _page(tmp_path, "- new: x")
     control.submit_handoff(str(page), actor=f"session:{A}", cls="coordinate", command_id="cmd-once-0001")
     try:
-        control.submit_handoff(str(page), actor=f"session:{A}", cls="coordinate", command_id="cmd-once-0002")
+        control.submit_handoff(str(page), actor="juniper", cls="coordinate", command_id="cmd-once-0002")
         raise AssertionError("a second handoff from one page was accepted")
     except S.Refused as exc:
         assert exc.status == 409
     assert len(fakes.launches) == 1
+
+
+def test_a_retry_after_a_cli_timeout_gets_the_first_handoff_result(tmp_path):
+    # The first submit rewrites '- new:' into ids, so the CLI's retry hashes to a new command_id.
+    fakes = Fakes(tmp_path)
+    page = _page(tmp_path, "- new: idea one")
+
+    async def fn(c):
+        h = {"X-DU-Token": TOKEN}
+        id1 = cli_mod.handoff_command_id(page.resolve())
+        r1 = await c.post("/handoffs", json=_cmd(actor=f"session:{A}", cls="coordinate", cid=id1,
+                                                 page_path=str(page)), headers=h)
+        first = await r1.json()
+        id2 = cli_mod.handoff_command_id(page.resolve())
+        assert r1.status == 200 and id1 != id2
+        r2 = await c.post("/handoffs", json=_cmd(actor=f"session:{A}", cls="coordinate", cid=id2,
+                                                 page_path=str(page)), headers=h)
+        again = await r2.json()
+        assert r2.status == 200 and again["repeat"] is True
+        assert (again["spawn_id"], again["tmux"], again["parked"]) == (first["spawn_id"], first["tmux"], first["parked"])
+        r3 = await c.post("/handoffs", json=_cmd(actor="juniper", cls="coordinate", cid="cmd-other-001",
+                                                 page_path=str(page)), headers=h)
+        assert r3.status == 409  # another actor still may not hand the same page off
+    _run(_control(tmp_path, fakes), fn)
+    assert len(fakes.launches) == 1
+    assert [e["kind"] for e in EventLog(tmp_path).all()].count("tangent_parked") == 1
+
+
+def test_a_4xx_handoff_is_not_remembered_so_the_same_page_can_retry(tmp_path):
+    fakes = Fakes(tmp_path)
+    wt = tmp_path / "wt-missing"
+    page = _page(tmp_path, "- new: idea", worktree=str(wt))
+
+    async def fn(c):
+        h = {"X-DU-Token": TOKEN}
+        body = _cmd(actor=f"session:{A}", cls="coordinate", cid=cli_mod.handoff_command_id(page.resolve()),
+                    page_path=str(page))
+        r = await c.post("/handoffs", json=body, headers=h)
+        assert r.status == 400 and "does not exist" in (await r.json())["error"]
+        wt.mkdir()
+        r = await c.post("/handoffs", json=body, headers=h)
+        assert r.status == 200 and "repeat" not in await r.json()
+    _run(_control(tmp_path, fakes), fn)
+    assert [l["folder"] for l in fakes.launches] == [str(wt)]
+
+
+def test_an_unexpected_spawn_error_restores_the_page_and_stops_its_tmux(tmp_path):
+    fakes = Fakes(tmp_path)
+    killed = []
+
+    def settle(tmux):
+        raise OSError("disk full")
+    control = S.Control(tmp_path, launch=fakes.launch, type_text=fakes.type_text, live=lambda: fakes.live,
+                        snapshot=lambda: {}, tmux_exists=lambda n: n in fakes.tmux, clock=lambda: T0,
+                        main_checkout=str(tmp_path), settle=settle, kill_tmux=killed.append)
+    page = _page(tmp_path, "- new: idea")
+    before = page.read_text()
+
+    async def fn(c):
+        r = await c.post("/handoffs", json=_cmd(actor=f"session:{A}", cls="coordinate", page_path=str(page)),
+                         headers={"X-DU-Token": TOKEN})
+        assert r.status == 502 and "disk full" in (await r.json())["error"]
+    _run(control, fn)
+    assert page.read_text() == before
+    assert killed == [fakes.launches[0]["tmux"]]
+    kinds = [e["kind"] for e in EventLog(tmp_path).all()]
+    assert "tangent_parked" not in kinds and "handoff" not in kinds and "command" not in kinds
+
+
+def test_an_unexpected_launch_error_is_a_502_and_kills_nothing(tmp_path):
+    fakes = Fakes(tmp_path)
+    killed = []
+
+    def launch(args, folder, env, name=None):
+        raise OSError("no tmux binary")
+    control = S.Control(tmp_path, launch=launch, type_text=fakes.type_text, live=lambda: fakes.live,
+                        snapshot=lambda: {}, tmux_exists=lambda n: False, clock=lambda: T0,
+                        main_checkout=str(tmp_path), settle=lambda t: (True, None), kill_tmux=killed.append)
+    page = _page(tmp_path, "- new: idea")
+    before = page.read_text()
+    try:
+        control.submit_handoff(str(page), actor=f"session:{A}", cls="coordinate", command_id="cmd-boom-0001")
+        raise AssertionError("an unexpected launch error was not refused")
+    except S.Refused as exc:
+        assert exc.status == 502 and "no tmux binary" in exc.reason
+    assert page.read_text() == before and killed == []
+
+
+def test_a_folder_named_like_a_worktree_needs_a_git_entry(tmp_path, monkeypatch):
+    from orion.dev_universe import snapshot as snap_mod
+    main = tmp_path / "main"
+    main.mkdir()
+    sib = tmp_path / "Orion-Sapienform-stray"
+    sib.mkdir()
+    monkeypatch.setattr(snap_mod, "worktree_of", lambda p: ("stray", "", str(sib)) if p.startswith(str(sib)) else None)
+    control = S.Control(tmp_path, live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False,
+                        main_checkout=str(main))
+    try:
+        control.check_folder(str(sib))
+        raise AssertionError("a folder with no .git was accepted as a worktree")
+    except S.Refused as exc:
+        assert exc.status == 400
+    (sib / ".git").write_text("gitdir: /x/.git/worktrees/stray\n")  # a linked worktree's .git is a file
+    assert control.check_folder(str(sib)) == str(sib)
 
 
 def test_spawn_prompt_cap_is_12000_bytes_with_extra_args(tmp_path):

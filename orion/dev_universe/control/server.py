@@ -3,7 +3,7 @@
 It spawns workers, types messages into their tmux panes, records handoffs and tangents,
 raises flags for Prime every 15 s, and serves Prime's digest. Every write is a POST that
 needs the X-DU-Token header and a JSON body with command_id, actor and authority_class.
-A repeated command_id returns the first result and does nothing again.
+A repeated command_id returns the first successful result and does nothing again.
 
 Two tokens, both created at start with mode 600 in ~/.orion/dev-universe/:
 
@@ -193,11 +193,18 @@ def type_into(tmux: str, text: str, *, run=resume_mod._run) -> None:
     if one_line.endswith(";"):
         # tmux reads an argument that ends in ';' as a command separator; '\;' keeps the ';'.
         one_line = one_line[:-1] + "\\;"
-    argv = ["tmux", "-L", tmux, "send-keys", "-t", tmux, "-l", one_line, ";", "send-keys", "-t", tmux, "Enter"]
+    # "--" ends tmux's options, so text that starts with '-' is typed, not read as a flag.
+    argv = ["tmux", "-L", tmux, "send-keys", "-t", tmux, "-l", "--", one_line, ";", "send-keys", "-t", tmux, "Enter"]
     with _pane_lock(tmux):
         proc = run(argv)
     if proc.returncode != 0:
         raise RuntimeError(((proc.stderr or proc.stdout or "").strip() or "send-keys failed")[:300])
+
+
+def kill_tmux_server(tmux: str, *, run=resume_mod._run) -> None:
+    """Stop a cc-* tmux server and everything in it. Quiet when it is already gone."""
+    if live_mod.TMUX_NAME_RE.match(tmux or ""):
+        run(["tmux", "-L", tmux, "kill-server"])
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -232,13 +239,14 @@ class Control:
                  live: Callable[[], dict] = live_mod.live_sessions, snapshot: Callable[[], dict] | None = None,
                  tmux_exists: Callable[[str], bool] = live_mod.tmux_exists, clock: Callable[[], float] = time.time,
                  main_checkout: str = MAIN_CHECKOUT,
-                 settle: Callable[[str], tuple[bool, str | None]] = settle_check):
+                 settle: Callable[[str], tuple[bool, str | None]] = settle_check,
+                 kill_tmux: Callable[[str], None] = kill_tmux_server):
         self.state = default_state_dir(state)
         self.log = EventLog(self.state)
         self.launch, self.type_text, self.live_source = launch, type_text, live
         self.snapshot_source = snapshot or self._read_snapshot
         self.tmux_exists, self.clock, self.main_checkout = tmux_exists, clock, main_checkout
-        self.settle = settle
+        self.settle, self.kill_tmux = settle, kill_tmux
         self.lock = threading.Lock()
         self.flag_cursor = 0
         self.recent_edits: list[dict] = []
@@ -376,7 +384,11 @@ class Control:
             raise Refused(400, f"folder does not exist: {folder}")
         main = os.path.realpath(self.main_checkout)
         wt = worktree_of(real)
-        roots = [main] + ([wt[2]] if wt else [])
+        roots = [main]
+        # A worktree root must hold a .git (a file in a linked worktree), so a stray folder named
+        # like a worktree is not enough.
+        if wt and os.path.exists(os.path.join(wt[2], ".git")):
+            roots.append(wt[2])
         if not any(real == r or real.startswith(r + "/") for r in roots):
             raise Refused(400, f"folder {folder} is not this repo's main checkout or one of its worktrees")
         return real
@@ -403,15 +415,29 @@ class Control:
             raise Refused(400, str(exc)) from None
         except RuntimeError as exc:
             raise Refused(502, f"tmux did not start: {exc}") from None
-        tmux = got.get("tmux")
-        alive, last = self.settle(tmux) if tmux else (False, None)
-        if not alive:
-            self._append(fail_kind, actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=tmux, seat=seat,
-                         last_output=(last or "")[-2000:] or None, **(fail_fields or {}))
-            raise Refused(502, f"claude exited within {SETTLE_SECONDS:g} s of starting in tmux {tmux}"
-                          + (f"; last output: {last[-500:]}" if last else "; its last output is gone"))
-        self._append("spawned", actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=tmux,
-                     from_node=from_node, seat=seat)
+        except Exception as exc:  # any other launch failure: nothing started that we know of
+            raise Refused(502, f"tmux did not start: {type(exc).__name__}: {exc}"[:300]) from None
+        tmux = got.get("tmux") if isinstance(got, dict) else None
+        try:
+            alive, last = self.settle(tmux) if tmux else (False, None)
+            if not alive:
+                self._append(fail_kind, actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=tmux,
+                             seat=seat, last_output=(last or "")[-2000:] or None, **(fail_fields or {}))
+                raise Refused(502, f"claude exited within {SETTLE_SECONDS:g} s of starting in tmux {tmux}"
+                              + (f"; last output: {last[-500:]}" if last else "; its last output is gone"))
+            self._append("spawned", actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=tmux,
+                         from_node=from_node, seat=seat)
+        except Refused:
+            raise
+        except Exception as exc:
+            # The check or the log write broke after tmux started. Stop that tmux, so no
+            # unrecorded worker keeps running, and tell the caller.
+            if tmux:
+                try:
+                    self.kill_tmux(tmux)
+                except Exception:
+                    pass
+            raise Refused(502, f"spawn failed after tmux {tmux} started: {type(exc).__name__}: {exc}"[:300]) from None
         return {"spawn_id": spawn_id, "tmux": tmux, "scope": got.get("scope")}
 
     def deliver(self, session_id: str, text: str, *, actor: str, cls: str, command_id: str,
@@ -448,6 +474,14 @@ class Control:
             raise Refused(400, "page_path is not a path") from None
         if root not in path.parents or path.suffix != ".md":
             raise Refused(400, f"the page must be a .md file under {root}")
+        # Checked before the page is read: a successful submit rewrites '- new:' lines into ids, so
+        # a retry after a CLI timeout carries a new command_id. The same actor gets the first result.
+        done = [h for h in self.handoffs() if h.get("page_path") == str(path)]
+        if done:
+            if done[0].get("actor") == actor:
+                return {**self._handoff_result(done[0]), "repeat": True}
+            raise Refused(409, f"this page already handed off (spawn {done[0].get('spawn_id')}); "
+                               "write a new page with scripts/universe handoff new")
         try:
             text = path.read_text()
         except OSError as exc:
@@ -464,10 +498,6 @@ class Control:
         prime_handoff = bool(seat.get("session_id")) and seat.get("session_id") == from_session
         if actor not in ("juniper", f"session:{from_session}") and not (actor == "prime" and prime_handoff):
             raise Refused(403, f"only the session itself ({from_session}) or juniper can submit its handoff")
-        done = [h for h in self.handoffs() if h.get("page_path") == str(path)]
-        if done:
-            raise Refused(409, f"this page already handed off (spawn {done[0].get('spawn_id')}); "
-                               "write a new page with scripts/universe handoff new")
         # The Prime seat always starts in the main checkout, whatever the page says.
         folder = self.check_folder(self.main_checkout if prime_handoff else self._folder_of(meta.get("worktree")))
         taken = set(tangents)
@@ -496,13 +526,16 @@ class Control:
             else:
                 got = self.spawn(prompt, folder, actor=actor, cls=cls, command_id=command_id,
                                  fail_kind="handoff_failed", fail_fields=fail)
-        except Refused:
+        except Exception as exc:
             # Nothing was handed off: put the page back as written, so a retry parses the same lines.
+            # spawn already stopped any tmux it started; no tangent is parked.
             try:
                 _write_private(path, text)
             except OSError:
                 pass
-            raise
+            if isinstance(exc, Refused):
+                raise
+            raise Refused(502, f"handoff spawn failed: {type(exc).__name__}: {exc}"[:300]) from None
         if prime_handoff:
             self._write_prime({"tmux": got["tmux"], "spawn_id": got["spawn_id"], "started_at": self.clock(),
                                "follows": from_session})
@@ -521,11 +554,21 @@ class Control:
                              title=sub["title"], parent=tid, lineage=lineage, source=sub["source"])
                 parked.append(sub_id)
         self._append("handoff", actor, cls, command_id, session_id=from_session, from_session=from_session,
-                     lineage=lineage, spawn_id=got["spawn_id"], page_path=str(path), worktree=folder,
+                     lineage=lineage, spawn_id=got["spawn_id"], tmux=got["tmux"], page_path=str(path), worktree=folder,
                      prs=meta.get("prs") or [], parked=parked, seconded=seconded, prime=prime_handoff,
                      **self._budget_facts(from_session))
-        return {"spawn_id": got["spawn_id"], "tmux": got["tmux"], "lineage": lineage, "parked": parked,
-                "seconded": seconded, "page_path": str(path)}
+        return self._handoff_result({"spawn_id": got["spawn_id"], "tmux": got["tmux"], "lineage": lineage,
+                                     "parked": parked, "seconded": seconded, "page_path": str(path)})
+
+    def _handoff_result(self, h: dict) -> dict:
+        """The submit result, from a result dict or a logged handoff event."""
+        tmux = h.get("tmux")
+        if not tmux and h.get("spawn_id"):  # a handoff logged before tmux was kept on it
+            tmux = next((e.get("tmux") for e in self.log.all(contains=h["spawn_id"])
+                         if e.get("kind") == "spawned" and e.get("spawn_id") == h["spawn_id"]), None)
+        return {"spawn_id": h.get("spawn_id"), "tmux": tmux, "lineage": h.get("lineage"),
+                "parked": list(h.get("parked") or []), "seconded": list(h.get("seconded") or []),
+                "page_path": h.get("page_path")}
 
     def _folder_of(self, worktree: Any) -> str:
         if not isinstance(worktree, str) or not worktree.strip():
@@ -674,7 +717,9 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
                 result, status = await asyncio.to_thread(fn, body, actor, cls, cid), 200
             except Refused as exc:
                 result, status = {"error": exc.reason}, exc.status
-            if status < 500:  # a transient failure is not remembered, so a retry can succeed
+            # Only a success is remembered. Every 4xx is refused before any side effect, and a
+            # 5xx is transient, so a retry of either runs again (a missing folder made later, say).
+            if 200 <= status < 300:
                 await asyncio.to_thread(control.log.append, "command", actor=actor, authority_class=cls,
                                         command_id=cid, route=route, holder=holder, status=status, result=result)
         return web.json_response(result, status=status)

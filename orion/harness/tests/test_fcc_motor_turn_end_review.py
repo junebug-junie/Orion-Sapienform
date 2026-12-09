@@ -83,3 +83,9 @@ def test_another_hooks_feedback_does_not_arm_the_keeper(monkeypatch):
 def test_no_push_no_change(monkeypatch):
     lines = [_assistant(ANSWER), _result(ANSWER)]
     assert _final(asyncio.run(_frames(monkeypatch, lines)))["llm_response"] == ANSWER
+
+
+def test_without_a_push_subagent_text_keeps_todays_behaviour(monkeypatch):
+    lines = [_assistant("Main says hi."), _assistant("Subagent text.", parent="toolu_9")]
+    final = _final(asyncio.run(_frames(monkeypatch, lines, returncode=1)))
+    assert final["llm_response"] == "Subagent text."

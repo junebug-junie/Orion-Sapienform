@@ -68,6 +68,9 @@ REVIEW_MARKER = "Turn-end review:"
 KEEP_ANSWER_TOKEN = "KEEP_ANSWER"
 STOP_FEEDBACK_PREFIX = "Stop hook feedback:"
 DECISIONS_ROTATE_BYTES = 8_000_000
+# keep_answer floor: a post-push reply under a third of an earlier answer of 200+ chars keeps the earlier.
+ANSWER_FLOOR_MIN_CHARS = 200
+ANSWER_FLOOR_FRAC = 1 / 3
 RECORD_MAX_AGE_SEC = 24 * 3600
 EDIT_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
 AGENT_TOOLS = frozenset({"Task", "Agent"})
@@ -303,6 +306,21 @@ def _env_file_value(path: str | None, key: str) -> str | None:
     return value or None
 
 
+def turn_clock(env: dict) -> tuple[float | None, float | None]:
+    """(budget_sec, deadline_epoch) from the motor's own turn clock: ORION_TURN_BUDGET_SEC /
+    ORION_TURN_DEADLINE_EPOCH in the env (spawned turns) or the warm slot's env file. The same clock
+    the repeat-failure breaker reads; None when absent or unparseable."""
+    out = []
+    for key in ("ORION_TURN_BUDGET_SEC", "ORION_TURN_DEADLINE_EPOCH"):
+        raw = env.get(key) or _env_file_value(env.get("CLAUDE_ENV_FILE"), key)
+        try:
+            v = float(raw) if raw else None
+        except ValueError:
+            v = None
+        out.append(v if v and v > 0 else None)
+    return out[0], out[1]
+
+
 def turn_correlation_id(env: Optional[dict] = None) -> str | None:
     env = env if env is not None else dict(os.environ)
     direct = str(env.get(CORRELATION_ENV) or "").strip()
@@ -456,6 +474,10 @@ def keep_answer(final_text: str | None, pre_block_answer: str | None, *, complet
     bare = (final_text or "").strip().strip("`'\".*_ ").strip()
     if not bare or bare == KEEP_ANSWER_TOKEN:
         return pre_block_answer
+    # Floor: a reply far shorter than the answer it replaces is a status line ("Nothing to review."),
+    # a review summary, or a lost answer, never a rewrite of the answer. Keep the earlier one.
+    if len(pre_block_answer.strip()) >= ANSWER_FLOOR_MIN_CHARS and len(bare) < ANSWER_FLOOR_FRAC * len(pre_block_answer.strip()):
+        return pre_block_answer
     return final_text
 
 
@@ -496,7 +518,6 @@ def decide(
     if record is None:
         return None, {**line, "skipped": "no_turn_record"}
     line["turn_kind"] = record.turn_kind
-    line["delta_concurrent_risk"] = bool(record.shared_checkout)
     second_stop = bool(hook_input.get("stop_hook_active") or record.block)
     if not second_stop and record.turn_kind not in REVIEWED_KINDS:
         return None, {**line, "skipped": "kind"}   # before the transcript read: other kinds can be large
@@ -515,9 +536,17 @@ def decide(
                       "dirty_files_after": None if dirty_after is None else len(dirty_after),
                       "added_sec": round(t - float(block.get("at") or t), 1)}
 
+    # The motor's turn clock wins; the governor's record is the fallback. Both are stamped.
+    clock_budget, clock_deadline = turn_clock(env)
+    budget_sec = clock_budget or record.budget_sec
+    deadline_epoch = clock_deadline or record.deadline_epoch
+    line.update({"clock_budget_sec": clock_budget, "record_budget_sec": record.budget_sec,
+                 "budget_source": "turn_clock" if clock_budget and clock_deadline else "record"})
+    if not (clock_budget and clock_deadline):
+        budget_sec, deadline_epoch = record.budget_sec, record.deadline_epoch
     budget_left = None
-    if record.budget_sec and record.deadline_epoch:
-        budget_left = max(0.0, (record.deadline_epoch - t) / record.budget_sec)
+    if budget_sec and deadline_epoch:
+        budget_left = max(0.0, (deadline_epoch - t) / budget_sec)
         line["budget_left_frac"] = round(budget_left, 3)
         if budget_left < MIN_BUDGET_LEFT_FRAC:
             return None, {**line, "skipped": "budget"}
@@ -532,6 +561,12 @@ def decide(
     if record.dirty_at_start is None:
         delta = set()
     files_changed = len(edits | delta)
+    base = str(record.cwd or "").rstrip("/") + "/"
+    own = {p[len(base):] if record.cwd and p.startswith(base) else p for p in edits}
+    # Dirty paths that appeared during the turn but that this turn never edited: another session's
+    # churn in the same checkout (or a tool that writes without Edit/Write).
+    line["files_edited_by_turn"] = len(own)
+    line["new_dirty_not_edited"] = len(delta - own)
     from orion.fcc.turn_end_review_kev import TurnEndReviewInputV1, ask_kev
 
     review = TurnEndReviewInputV1.from_texts(
@@ -546,7 +581,11 @@ def decide(
         timeout_ms = 2000.0
     verdict = None
     kev_error = None
-    if ask is not None:
+    if mode == "agent":
+        # Kev failed the replay gate (PR #4823): no shadow call, so Juniper's words do not go to Kev and
+        # Kev's one slot stays with substrate appraisal.
+        kev_error = "not_asked"
+    elif ask is not None:
         verdict = ask(review)
     elif url:
         verdict = ask_kev(review, base_url=url, layout=KEV_LAYOUT, timeout_sec=timeout_ms / 1000.0)
@@ -563,7 +602,7 @@ def decide(
         "kev_error": kev_error,
     })
 
-    remaining = (record.deadline_epoch - t) if record.deadline_epoch else None
+    remaining = (deadline_epoch - t) if deadline_epoch else None
     ceiling = REVIEW_CEILING_SEC if remaining is None else max(10.0, min(REVIEW_CEILING_SEC, remaining / 2.0))
     line["agent_tool_available"] = record.agent_tool_available
     if arm == "B":
@@ -601,7 +640,13 @@ def main(stdin_text: str | None = None, argv: list[str] | None = None) -> int:
             hook_input = {}
         out, line = decide(hook_input, root=root)
     except Exception as exc:  # noqa: BLE001 - a broken hook never holds a turn
-        out, line = None, {"ts": time.time(), "action": "pass", "judged": False,
+        try:
+            corr = turn_correlation_id(dict(os.environ))
+        except Exception:  # noqa: BLE001
+            corr = None
+        # The correlation id joins the error line onto the turn, so a crashed hook reads as
+        # hook_error on the artifact, not as "the hook never ran".
+        out, line = None, {"ts": time.time(), "correlation_id": corr, "action": "pass", "judged": False,
                            "skipped": "hook_error", "error": f"{type(exc).__name__}: {exc}"[:300]}
     try:
         _append_line(line, root)

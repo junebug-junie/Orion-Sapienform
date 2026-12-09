@@ -154,3 +154,11 @@ Kev wins if its paired catch rate is not significantly lower than the agent's, a
 1. **Patch 1:** the Kev replay eval alone. It reads live rows and writes nothing. It answers whether Kev can judge this at all.
 2. **Patch 2:** the hook, the per-turn record, the `--settings` wiring and the trace field, shipped with `canary` on (flags ship ON) only if Patch 1 passed its gates; otherwise `agent`. Before the deploy, a test on a warm chat slot shows the record carries the right `correlation_id` and `turn_kind`. Tell Juniper before the governor deploy.
 3. **After 3 weeks:** the readout and Juniper's decision.
+
+### Changes after Orion's first review of PR #4828 (2026-12-09)
+
+- **The readout with one arm.** Agent mode has no Arm A and asks Kev nothing. The 3-week readout is scoped to: false pushes, added time, whether the review agent actually runs (`task_called`), and how often the earlier answer is kept. It does not decide Kev against the agent. Added time and `task_called` are split by `files_changed_this_turn == 0` and by `tool_call_after_juniper`, so presence turns are read apart from work turns. Off-ramp if presence turns get slow: `ORION_TURN_END_REVIEW=off`, then a follow-up that skips turns with no tool call and no changed file.
+- **Kev is not called in agent mode.** Juniper's words do not go to Kev, and Kev's one slot stays with substrate appraisal.
+- **Answer floor.** A post-push reply under a third of an earlier answer of 200+ characters keeps the earlier answer.
+- **Budget clock.** The hook reads the motor's own turn clock (`ORION_TURN_BUDGET_SEC` / `ORION_TURN_DEADLINE_EPOCH`, from the env or the warm slot's env file) and falls back to the governor's record. Both are stamped on the decision line.
+- **Concurrent churn.** `delta_concurrent_risk` is dropped. Lines carry `files_edited_by_turn` and `new_dirty_not_edited` instead.

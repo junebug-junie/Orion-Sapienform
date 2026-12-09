@@ -147,6 +147,10 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 - Mitigation: if it does not, the answer after the push still stands (no worse than a reviewed answer). The `turn_end_review_answer` log line shows earlier versus after-push lengths per turn.
 - Issues opened: none yet. Issues closed: none (issue #4769 closes with the live proof).
 
+## Orion's first review (9 questions)
+
+Answered on the PR. Fixed here: the answer floor, the turn clock, no Kev call in agent mode, the crashed hook's line carries the correlation id, the delta field split, and the subagent-text change scoped to after a push. Readout scope: see the spec's dated note.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4828

@@ -2261,8 +2261,9 @@ async def _drive_fcc_turn(
                 logger.info("turn_end_review_push_seen corr=%s answer_chars=%s", correlation_id, len(accumulated))
             output_cap.observe(parsed)
             text, sid, _dur = extract_final_from_stream_event(parsed, accumulated=accumulated)
-            if ptype == "assistant" and parsed.get("parent_tool_use_id"):
-                # A subagent's message (the review agent's report, say) is never Orion's answer.
+            if pre_block_answer is not None and ptype == "assistant" and parsed.get("parent_tool_use_id"):
+                # After a turn-end review push only: the review agent's report is never Orion's answer.
+                # Other turns keep today's draft behaviour.
                 text = ""
             # The CLI's compaction summary is context, never Orion's answer: stored
             # drafts began "This session is being continued..." (harness_turn_trace,
@@ -2362,6 +2363,10 @@ async def _drive_fcc_turn(
             correlation_id, resolved == pre_block_answer and accumulated != pre_block_answer,
             len(pre_block_answer), len(accumulated),
         )
+        metadata["turn_end_review_answer"] = {
+            "earlier_chars": len(pre_block_answer), "after_push_chars": len(accumulated),
+            "kept_earlier": resolved == pre_block_answer and accumulated != pre_block_answer,
+        }
         accumulated = resolved or ""
 
     if exit_code != 0:

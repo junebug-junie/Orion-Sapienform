@@ -183,12 +183,6 @@ def test_arm_a_acts_on_kev(tmp_path):
     assert out["decision"] == "block" and "review agent" in out["reason"]
 
 
-def test_arm_b_asks_kev_in_shadow_and_ignores_it(tmp_path):
-    _record(tmp_path)
-    out, line = _decide(tmp_path, _input(tmp_path, FINISHED), env=_env("agent"), ask=_kev("done"))
-    assert out["decision"] == "block" and line["kev_choice"] == "done" and line["judged"] is True
-
-
 def test_kev_sees_juniper_record_text_and_orion_last_message(tmp_path):
     _record(tmp_path)
     seen = {}
@@ -368,3 +362,34 @@ def test_old_records_are_pruned_and_the_decision_file_rotates(tmp_path, monkeypa
     h._append_line({"correlation_id": "b"}, tmp_path)
     assert (tmp_path / "turn_end_review.jsonl.1").exists()
     assert json.loads((tmp_path / h.DECISIONS_FILE).read_text())["correlation_id"] == "b"
+
+
+def test_answer_floor_keeps_a_long_answer_over_a_short_status_line():
+    long = "x" * 600
+    assert h.keep_answer("Nothing to review.", long, completed=True) == long
+    assert h.keep_answer("Review: 2 items done, 1 fixed.\nAll good.", long, completed=True) == long
+    assert h.keep_answer("y" * 400, long, completed=True) == "y" * 400   # a real rewrite stands
+
+
+def test_agent_mode_never_asks_kev(tmp_path):
+    _record(tmp_path)
+    called = []
+    out, line = _decide(tmp_path, _input(tmp_path, PROMISED), env=_env("agent"),
+                        ask=lambda r: called.append(r))
+    assert out["decision"] == "block" and not called and line["kev_error"] == "not_asked"
+
+
+def test_budget_comes_from_the_motor_turn_clock(tmp_path):
+    _record(tmp_path)   # record budget is large
+    env = {**_env("agent"), "ORION_TURN_BUDGET_SEC": "100", "ORION_TURN_DEADLINE_EPOCH": str(int(NOW + 10))}
+    out, line = _decide(tmp_path, _input(tmp_path, PROMISED), env=env)
+    assert out is None and line["skipped"] == "budget" and line["budget_source"] == "turn_clock"
+    assert line["clock_budget_sec"] == 100.0
+
+
+def test_a_crashed_hook_line_carries_the_correlation_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "c-crash")
+    monkeypatch.setattr(h, "decide", lambda *a, **k: 1 / 0)
+    h.main("{}", ["--state-dir", str(tmp_path)])
+    row = json.loads((tmp_path / h.DECISIONS_FILE).read_text().splitlines()[-1])
+    assert row["skipped"] == "hook_error" and row["correlation_id"] == "c-crash"

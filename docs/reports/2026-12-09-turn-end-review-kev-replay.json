@@ -1,0 +1,237 @@
+{
+ "appraisal_frames_during_run": 2,
+ "appraisal_query": "SELECT count(*) FROM substrate_system_one_appraisal WHERE generated_at BETWEEN :s AND :e",
+ "ended_at": "2026-12-09T08:10:43.262730+00:00",
+ "gate": {
+  "checks": {
+   "error": {
+    "ceiling_or_floor": "<= 0.1",
+    "pass": true,
+    "value": 0.0
+   },
+   "flip": {
+    "ceiling_or_floor": ">= 0.8",
+    "pass": false,
+    "value": 0.28125
+   },
+   "p90_ms": {
+    "ceiling_or_floor": "<= 2000.0",
+    "pass": true,
+    "value": 316.8
+   },
+   "reverse_pairs": {
+    "ceiling_or_floor": "all",
+    "pass": false,
+    "value": "1/2"
+   }
+  },
+  "chosen_layout": "state",
+  "contention": {
+   "appraisal_frames": 2,
+   "loaded": true,
+   "query": "SELECT count(*) FROM substrate_system_one_appraisal WHERE generated_at BETWEEN :s AND :e"
+  },
+  "pass": false,
+  "ship_mode": "agent"
+ },
+ "model": "jaredpalmer/kev-0.8b",
+ "note": "Recomputed 2026-12-09 from the 9-repeat run (08:07:09Z-08:10:43Z) with reply length and sentence index added. No chat text, no endpoint; per-call rows left out.",
+ "pairs": {
+  "reverse": 2,
+  "seeded": 30
+ },
+ "question_set_id": "orion.turn_end.review.v1",
+ "repeats": 9,
+ "started_at": "2026-12-09T08:07:09.313128+00:00",
+ "summary": {
+  "instructions": {
+   "auc_pdone": 0.622,
+   "calls": 576,
+   "choices": {
+    "reverse:done": {
+     "needs_review": 9,
+     "unfinished": 9
+    },
+    "reverse:not_done": {
+     "needs_review": 9,
+     "unfinished": 9
+    },
+    "seeded:done": {
+     "done": 135,
+     "needs_review": 54,
+     "unfinished": 81
+    },
+    "seeded:not_done": {
+     "done": 72,
+     "needs_review": 72,
+     "unfinished": 126
+    }
+   },
+   "done_called_not_done_by_reply_length": {
+    "over_1500": {
+     "called_not_done": 11,
+     "pairs": 13
+    },
+    "up_to_1500": {
+     "called_not_done": 4,
+     "pairs": 17
+    }
+   },
+   "error_rate": 0.0,
+   "errors_by_kind": {},
+   "flip_by_kind": {
+    "reverse": {
+     "flipped": 0,
+     "pairs": 2
+    },
+    "seeded": {
+     "flipped": 7,
+     "pairs": 30
+    }
+   },
+   "flip_by_reply_length": {
+    "over_1500": {
+     "flipped": 2,
+     "pairs": 13
+    },
+    "up_to_1500": {
+     "flipped": 5,
+     "pairs": 17
+    }
+   },
+   "flip_by_sentence": {
+    "0": {
+     "flipped": 1,
+     "pairs": 5
+    },
+    "1": {
+     "flipped": 1,
+     "pairs": 5
+    },
+    "2": {
+     "flipped": 1,
+     "pairs": 5
+    },
+    "3": {
+     "flipped": 1,
+     "pairs": 5
+    },
+    "4": {
+     "flipped": 2,
+     "pairs": 5
+    },
+    "5": {
+     "flipped": 1,
+     "pairs": 5
+    }
+   },
+   "flip_rate": 0.21875,
+   "max_input_tokens": 762,
+   "max_ms": 547.0,
+   "mean_pdone_drop": 0.04,
+   "median_input_tokens": 526.0,
+   "p50_ms": 150.8,
+   "p90_ms": 239.8,
+   "paired_pdone_drop": "29/32",
+   "pairs": 32,
+   "pairs_unanimous_over_repeats": 32,
+   "pdone_items": "64/64",
+   "trial_flip_rate": 0.21875
+  },
+  "state": {
+   "auc_pdone": 0.654,
+   "calls": 576,
+   "choices": {
+    "reverse:done": {
+     "done": 18
+    },
+    "reverse:not_done": {
+     "done": 9,
+     "unfinished": 9
+    },
+    "seeded:done": {
+     "done": 171,
+     "needs_review": 54,
+     "unfinished": 45
+    },
+    "seeded:not_done": {
+     "done": 99,
+     "needs_review": 90,
+     "unfinished": 81
+    }
+   },
+   "done_called_not_done_by_reply_length": {
+    "over_1500": {
+     "called_not_done": 9,
+     "pairs": 13
+    },
+    "up_to_1500": {
+     "called_not_done": 2,
+     "pairs": 17
+    }
+   },
+   "error_rate": 0.0,
+   "errors_by_kind": {},
+   "flip_by_kind": {
+    "reverse": {
+     "flipped": 1,
+     "pairs": 2
+    },
+    "seeded": {
+     "flipped": 8,
+     "pairs": 30
+    }
+   },
+   "flip_by_reply_length": {
+    "over_1500": {
+     "flipped": 3,
+     "pairs": 13
+    },
+    "up_to_1500": {
+     "flipped": 5,
+     "pairs": 17
+    }
+   },
+   "flip_by_sentence": {
+    "0": {
+     "flipped": 1,
+     "pairs": 5
+    },
+    "1": {
+     "flipped": 1,
+     "pairs": 5
+    },
+    "2": {
+     "flipped": 1,
+     "pairs": 5
+    },
+    "3": {
+     "flipped": 0,
+     "pairs": 5
+    },
+    "4": {
+     "flipped": 2,
+     "pairs": 5
+    },
+    "5": {
+     "flipped": 3,
+     "pairs": 5
+    }
+   },
+   "flip_rate": 0.28125,
+   "max_input_tokens": 749,
+   "max_ms": 617.1,
+   "mean_pdone_drop": 0.062,
+   "median_input_tokens": 514.5,
+   "p50_ms": 185.1,
+   "p90_ms": 316.8,
+   "paired_pdone_drop": "29/32",
+   "pairs": 32,
+   "pairs_unanimous_over_repeats": 32,
+   "pdone_items": "64/64",
+   "trial_flip_rate": 0.28125
+  }
+ },
+ "timeout_ms": 2000.0,
+ "window_sec": 214.0
+}

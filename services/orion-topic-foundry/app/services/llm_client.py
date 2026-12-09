@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -21,6 +22,15 @@ from app.settings import settings
 
 
 logger = logging.getLogger("topic-foundry.llm")
+
+# The training run's act correlation id while _run_training works (app/services/training.py sets it),
+# sent as the gateway's lease turn id (options["gateway_lease_turn_id"], issue #4740), so the run's
+# `maintain` act is charged the GPU leases of every LLM call the run makes. Each call keeps its own
+# envelope id (act_emit.py: one shared envelope id was rejected for the bus mirror's hop baselines).
+# None outside a run (a manual enrichment pass, a probe): the lease carries the envelope id as before.
+RUN_LEASE_TURN: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("topic_foundry_run_lease_turn",
+                                                                                default=None)
+LEASE_TURN_OPTION = "gateway_lease_turn_id"
 
 
 def _run_blocking(coro):
@@ -123,6 +133,7 @@ class TopicFoundryLLMClient:
                 user_prompt=user_prompt,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                lease_turn_id=RUN_LEASE_TURN.get(),
             )
         except Exception as exc:  # noqa: BLE001
             self._shed_backoff.abandon(shed_key, token=probe)
@@ -185,6 +196,7 @@ class TopicFoundryLLMClient:
         user_prompt: str,
         temperature: float,
         max_tokens: Optional[int],
+        lease_turn_id: Optional[str] = None,
     ) -> ChatResultPayload:
         async def _call() -> ChatResultPayload:
             bus = OrionBusAsync(url=settings.orion_bus_url, enabled=settings.orion_bus_enabled)
@@ -214,6 +226,8 @@ class TopicFoundryLLMClient:
                     options["llm_route"] = route
                 if max_tokens is not None:
                     options["max_tokens"] = max_tokens
+                if lease_turn_id:
+                    options[LEASE_TURN_OPTION] = lease_turn_id
                 payload = CortexClientRequest(
                     mode="brain",
                     route_intent="none",

@@ -1227,3 +1227,25 @@ async def test_prepare_that_loses_the_freeze_posts_nothing(env, monkeypatch):
     monkeypatch.setattr(env.steps.store, "update_visual_stage", other_froze_first)
     result = await _run(env, _req("prepare"))
     assert result.status == "done" and closed == []
+
+
+@pytest.mark.asyncio
+async def test_generate_leases_the_gpu_under_the_acts_correlation_id(env, monkeypatch):
+    # Issue #4740: 151 dream-hop and 337 painting acts in 30 days, none charged energy. The diffusion
+    # lease carried the attempt id, which is on no act; the act ledger charges an act only the leases
+    # carrying its correlation id. A later generate of the same attempt names the act the first opened.
+    attempt_id = await _prepared(env)
+    leased = []
+
+    async def fail_once(prompt, *, correlation_id, hold=None, bus=None):
+        leased.append(correlation_id)
+        if len(leased) == 1:
+            raise env.vc.DiffusionGenerationError("HTTP 500")
+        return _png()
+
+    monkeypatch.setattr(env.vc, "generate_visual_bytes", fail_once)
+    first = await _run(env, _req("generate", attempt_id=attempt_id, correlation_id="corr-1"))
+    assert first.status == "retry"
+    again = await _run(env, _req("generate", attempt_id=attempt_id, correlation_id="corr-2"))
+    assert again.status == "done"
+    assert leased == ["corr-1", "corr-1"] and attempt_id not in leased

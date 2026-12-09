@@ -17,15 +17,17 @@ from orion.reference_library.shelf import (
     Passage,
     SearchResult,
     ShelfError,
-    forbidden_roots,
+    shelf_forbidden as _shelf_forbidden,
     library_gate,
-    load_shelf,
+    Refused,
+    read_shelf,
     open_passage,
     search,
 )
 from orion.reference_library.store import live_connect, write_receipts
 
 LINE_CHARS = 240
+
 
 
 class LibraryError(Exception):
@@ -40,6 +42,11 @@ def _repo_root() -> Path:
     raise LibraryError("could not find the repo root")
 
 
+def shelf_forbidden(home: Path | None = None) -> list[Path]:
+    """The guard list for this process. See ``orion.reference_library.shelf.shelf_forbidden``."""
+    return _shelf_forbidden(_repo_root(), Path.home() if home is None else home)
+
+
 def _cut(text: str) -> str:
     one = " ".join(text.split())
     if len(one) <= LINE_CHARS:
@@ -47,23 +54,37 @@ def _cut(text: str) -> str:
     return one[: LINE_CHARS - 1] + "…"
 
 
-def render_list(documents: tuple[Document, ...] | list[Document]) -> list[str]:
+def render_refused(refused: tuple[Refused, ...] | list[Refused]) -> list[str]:
+    """One line per skipped file, so a bad file is named instead of taking the shelf down (issue #4761)."""
+    return [f"  refused: {r.path} ({r.reason})" for r in refused]
+
+
+def render_list(documents: tuple[Document, ...] | list[Document],
+                refused: tuple[Refused, ...] | list[Refused] = ()) -> list[str]:
     lines = [f"library: {len(documents)} document(s). A hit is a document, not a memory."]
     for doc in documents:
         lines.append(f"  {doc.document_id}  {doc.title} — {doc.author} ({doc.source_class})")
+    if refused:
+        lines.append(f"library: {len(refused)} file(s) refused and skipped.")
+        lines.extend(render_refused(refused))
     return lines
 
 
-def render_search(query: str, result: SearchResult) -> list[str]:
+def render_search(query: str, result: SearchResult, shelf_size: int | None = None) -> list[str]:
     shown = " ".join(query.split())
     if result.status == "unavailable":
         return [f'library "{shown}": unavailable ({result.reason})']
     if result.status == "no_hits":
-        return [f'library "{shown}": no hits. Nothing on the shelf shares those words.']
+        if shelf_size == 0:
+            return [f'library "{shown}": no hits. The shelf is empty: 0 document(s).']
+        if shelf_size is None:
+            return [f'library "{shown}": no hits. Nothing on the shelf shares those words.']
+        return [f'library "{shown}": no hits in {shelf_size} document(s). None shares those words.']
     lines = [f'library "{shown}": {len(result.hits)} passage(s). A hit is a document, not a memory.']
     for hit in result.hits:
         lines.append(
-            f"  {hit.passage.passage_id}  {hit.document.title} — {hit.passage.locator} — score {hit.score:.4f}"
+            f"  {hit.passage.passage_id}  {hit.document.title} — {hit.document.author}"
+            f" — {hit.passage.locator} — score {hit.score:.4f}"
         )
         lines.append(f"    {_cut(hit.passage.text)}")
     return lines
@@ -135,6 +156,7 @@ def _with_receipts(lines: list[str], payload: dict, *, env: dict, dig_id: str, c
 def run(args: list[str], *, environ: Optional[dict] = None,
         documents: Optional[tuple[Document, ...]] = None,
         passages: Optional[tuple[Passage, ...]] = None,
+        refused: tuple[Refused, ...] = (),
         dig_id: str = "",
         connect=None) -> tuple[list[str], dict]:
     """Return ``(lines, payload)``. ``unavailable`` is a result, not an exception."""
@@ -148,9 +170,10 @@ def run(args: list[str], *, environ: Optional[dict] = None,
     if documents is None or passages is None:
         root = Path(env["REFERENCE_LIBRARY_ROOT"])
         try:
-            documents, passages = load_shelf(root, forbidden_roots(_repo_root(), Path.home()))
+            documents, passages, refused = read_shelf(root, shelf_forbidden())
         except ShelfError as exc:
             raise LibraryError(str(exc)) from exc
+    refused_payload = [{"path": r.path, "reason": r.reason} for r in refused]
     if not args:
         payload = {
             "status": "list",
@@ -160,16 +183,21 @@ def run(args: list[str], *, environ: Optional[dict] = None,
                  "source_class": d.source_class, "source_path": d.source_path}
                 for d in documents
             ],
+            "refused": refused_payload,
         }
-        return _with_receipts(render_list(documents), payload, env=env, dig_id=dig_id, connect=connect)
+        return _with_receipts(render_list(documents, refused), payload, env=env, dig_id=dig_id, connect=connect)
     if args[0] == "open":
         if len(args) != 2 or not args[1].startswith("refpsg:"):
             raise LibraryError('usage: library open <passage_id>')
         found = open_passage(passages, documents, args[1])
         if found is None:
-            payload = {"status": "no_hits", "passage_id": args[1], "kind": None}
+            payload = {"status": "no_hits", "passage_id": args[1], "kind": None, "refused": refused_payload}
+            miss = [f"library open {args[1]}: no passage with that id."]
+            if refused:
+                miss += [f"library: {len(refused)} file(s) refused and skipped; the passage may sit in one."]
+                miss += render_refused(refused)
             return _with_receipts(
-                [f"library open {args[1]}: no passage with that id."],
+                miss,
                 payload, env=env, dig_id=dig_id, connect=connect,
             )
         passage, document = found
@@ -190,8 +218,13 @@ def run(args: list[str], *, environ: Optional[dict] = None,
     payload = {
         "status": result.status,
         "query": query,
+        "shelf_documents": len(documents),
         "hits": [_payload_hit(h) for h in result.hits],
+        "refused": refused_payload,
     }
+    lines = render_search(query, result, len(documents))
+    if refused:
+        lines += [f"library: {len(refused)} file(s) refused and skipped."] + render_refused(refused)
     return _with_receipts(
-        render_search(query, result), payload, env=env, dig_id=dig_id, connect=connect,
+        lines, payload, env=env, dig_id=dig_id, connect=connect,
     )

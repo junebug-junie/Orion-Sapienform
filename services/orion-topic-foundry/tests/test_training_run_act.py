@@ -142,3 +142,25 @@ def test_same_run_id_same_act_and_correlation():
     rid = uuid4()
     assert act_emit.run_act(rid).act_id == act_emit.run_act(rid).act_id
     assert act_emit.run_correlation_id(rid) == act_emit.run_correlation_id(str(rid))
+
+
+def test_run_llm_calls_lease_under_the_acts_correlation_id(harness, monkeypatch):
+    # Issue #4740: 62 topic_foundry.run acts in 30 days, none charged energy: every LLM call leased the
+    # GPU under its own envelope id. During the run the client names the act; after it, nothing.
+    from app.services import llm_client
+
+    seen = []
+    monkeypatch.setattr(training, "_compute_stats",
+                        lambda labels, segments: seen.append(llm_client.RUN_LEASE_TURN.get()) or {})
+    run_id = _run()
+    assert seen == [act_emit.run_correlation_id(run_id)]
+    assert llm_client.RUN_LEASE_TURN.get() is None
+
+
+def test_a_failed_run_still_clears_the_lease_turn(harness):
+    from app.services import llm_client
+
+    harness.state["raise_in"] = "artifacts"
+    _run()
+    assert harness.events[-1].act.outcome.value == 0.0
+    assert llm_client.RUN_LEASE_TURN.get() is None

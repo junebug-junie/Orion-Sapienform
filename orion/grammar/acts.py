@@ -138,6 +138,9 @@ def _provenance(source_service: str, source_component: str) -> GrammarProvenance
         return GrammarProvenanceV1(source_service="orion-harness-governor", source_component=source_component)
     if source_service == "orion-vision-council":
         return GrammarProvenanceV1(source_service="orion-vision-council", source_component=source_component)
+    if source_service == "orion-body-runtime":
+        # Body car traverse acts (Phase 4 section 4.4; live from Phase 6, Orion-source actions only).
+        return GrammarProvenanceV1(source_service="orion-body-runtime", source_component=source_component)
     raise ValueError(f"unregistered act producer {source_service!r}")
 
 

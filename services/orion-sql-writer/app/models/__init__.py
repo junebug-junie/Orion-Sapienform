@@ -80,6 +80,7 @@ from .evidence_unit import EvidenceUnitSQL
 from .social_room_turn import SocialRoomTurnSQL
 from .external_room_message import ExternalRoomMessageSQL
 from .town_sim import TownSimPredictionSQL, TownSimSceneSQL
+from .embodied_body import EmbodiedActionSQL, EmbodiedBodyEventSQL
 from .external_room_participant import ExternalRoomParticipantSQL
 from .endogenous_runtime_record import EndogenousRuntimeRecordSQL
 from .endogenous_runtime_audit import EndogenousRuntimeAuditSQL

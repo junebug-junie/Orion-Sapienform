@@ -1084,3 +1084,80 @@ def test_physiology_state_skill_unreachable_says_so(monkeypatch):
     bad, _ = asyncio.run(verb_adapters.PhysiologyStateVerb().execute(
         VerbContext(meta={}), _plan_request("skills.physiology.state.v1", skill_args={"sections": "mood"})))
     assert not bad.ok and "unknown section" in bad.final_text
+
+
+# --- skills.body.inspect.v1 (body car Phase 3 spec §3.4) ----------------------------------------
+
+
+def _body_proj(status="unreachable", age=85.0):
+    return {
+        "status": status, "age_s": age, "observed_age_s": age + 1.0, "received_age_s": age,
+        "live_max_age_s": 12.0, "unreachable_age_s": 60.0,
+        "state": {
+            "control_mode": "SAFE_IDLE", "command_owner": "none",
+            "uno": {"availability": status, "source": "t", "observed_at": "2026-12-08T20:00:00Z"},
+            "battery": {"availability": "not_fitted", "source": "t"},
+            "e_stop": {"availability": "not_fitted", "source": "t"},
+        },
+        "outcomes": [{"action_id": "a1", "status": "completed", "reason": "ttl"}],
+    }
+
+
+def test_body_inspect_skill_is_discovered_read_only_in_its_own_family():
+    registry = actions_skill_registry.ActionsSkillRegistry(verbs_dir=verb_adapters.VERBS_DIR)
+    entry = next((e for e in registry.list() if e.skill_id == "skills.body.inspect.v1"), None)
+    assert entry is not None and entry.observational and entry.risk_class == "read_only"
+    assert entry.family == "physical_body"
+    # Not in system_inspection, so assess_runtime_state can never pick it by sort order.
+    assert all(e.skill_id != "skills.body.inspect.v1" for e in registry.by_family("system_inspection"))
+
+
+def test_body_inspect_is_one_name_like_physiology_state():
+    """Orion review 10 on PR #4763: skills.physiology.state.v1 is one skills.* manifest with no semantic
+    capability verb. body.inspect follows the same pattern, so Orion is offered one name, not two."""
+    from orion.cognition.verb_activation import is_active, list_all_verbs, refresh_verb_activation_cache
+
+    refresh_verb_activation_cache()
+    names = set(list_all_verbs())
+    assert {"skills.body.inspect.v1", "skills.physiology.state.v1"} <= names
+    assert "inspect_body" not in names
+    assert is_active("skills.body.inspect.v1", node_name="athena")
+    assert "inspect_body" not in capability_bridge._SEMANTIC_VERB_TO_SKILL
+    assert not any(skill in ("skills.body.inspect.v1", "skills.physiology.state.v1")
+                   for skill in capability_bridge._SEMANTIC_VERB_TO_SKILL.values())
+
+
+def test_body_inspect_passes_hub_projection_through(monkeypatch):
+    from orion.embodiment import body_inspect as bi
+
+    seen = []
+
+    def fake_get(url, timeout):
+        seen.append(url)
+        return _body_proj()
+
+    monkeypatch.setattr(bi, "http_json_get", fake_get)
+    monkeypatch.setattr(bi.inspect, "__kwdefaults__", {**bi.inspect.__kwdefaults__, "get": fake_get})
+    out, effects = asyncio.run(verb_adapters.BodyInspectVerb().execute(
+        VerbContext(meta={}), _plan_request("skills.body.inspect.v1")))
+    assert out.ok and effects == []
+    result = out.metadata["skill_result"]
+    assert result["status"] == "unreachable" and result["age_s"] == 85.0 and result["observed_age_s"] == 86.0
+    assert result["leaves"]["battery"] == _body_proj()["state"]["battery"]
+    assert out.final_text == result["summary"]
+    assert out.final_text.startswith("body unreachable, last seen 85 s ago")
+    assert seen == [str(verb_adapters.settings.body_inspect_hub_url).rstrip("/") + "/api/physical-body/state"]
+
+
+def test_body_inspect_hub_down_is_hub_unreachable(monkeypatch):
+    from orion.embodiment import body_inspect as bi
+
+    def boom(url, timeout):
+        raise OSError("refused")
+
+    monkeypatch.setattr(bi.inspect, "__kwdefaults__", {**bi.inspect.__kwdefaults__, "get": boom})
+    out, _ = asyncio.run(verb_adapters.BodyInspectVerb().execute(
+        VerbContext(meta={}), _plan_request("skills.body.inspect.v1", skill_args={"look": True})))
+    assert not out.ok and out.status == "unavailable"
+    assert out.metadata["skill_result"]["status"] == "hub_unreachable"
+    assert out.final_text == "hub unreachable, body state unknown"

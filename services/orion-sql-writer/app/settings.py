@@ -12,6 +12,10 @@ logger = logging.getLogger("sql-writer.settings")
 DEFAULT_ROUTE_MAP: dict[str, str] = {
     "town.sim.scene.resolved.v1": "TownSimSceneSQL",
     "town.sim.prediction.scored.v1": "TownSimPredictionSQL",
+    # Body car Phase 4 (app/physical_body_persist.py): outcome -> embodied_action,
+    # state with change_kind -> embodied_body_event, then a stored ack to the Pi.
+    "physical_body.outcome.v1": "EmbodiedActionSQL",
+    "physical_body.state.v1": "EmbodiedBodyEventSQL",
     "collapse.mirror": "CollapseMirror",
     "collapse.mirror.entry.v2": "CollapseMirror",
     "metacog.entry.v1": "MetacogEntry",
@@ -291,6 +295,8 @@ class Settings(BaseSettings):
             "orion:vision:unresolved:sql-write",
             "orion:town:sim:scene:resolved",
             "orion:town:sim:prediction:scored",
+            "orion:physical_body:outcome",
+            "orion:physical_body:state",
         ],
         alias="SQL_WRITER_SUBSCRIBE_CHANNELS"
     )
@@ -989,6 +995,9 @@ class Settings(BaseSettings):
     sql_writer_act_energy_cost_enabled: bool = Field(True, alias="SQL_WRITER_ACT_ENERGY_COST_ENABLED")
     # Outreach act predicted = Juniper's reply base rate for that time of day (orion/grammar/reply_base_rate.py).
     sql_writer_act_reply_base_rate_enabled: bool = Field(True, alias="SQL_WRITER_ACT_REPLY_BASE_RATE_ENABLED")
+    # Body car SHADOW (Phase 4 spec section 4.4): graded traverse closes update act:traverse only when on. Shipped off
+    # by the parent spec's lock (orion/grammar/act_ledger.py configure_body_traverse_posterior).
+    orion_body_traverse_posterior: bool = Field(False, alias="ORION_BODY_TRAVERSE_POSTERIOR")
 
     @property
     def route_map_degraded(self) -> bool:
@@ -1186,6 +1195,11 @@ class Settings(BaseSettings):
             channels.append("orion:record:host_reach_census")
         if "orion:dig:project" not in channels:
             channels.append("orion:dig:project")
+        # Same guarantee, same reason (body car Phase 4: physical_body.* are code-default routes;
+        # without the channels the Pi outbox never gets a stored ack and republishes forever).
+        for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state"):
+            if body_channel not in channels:
+                channels.append(body_channel)
         if "orion:dig:want" not in channels:
             channels.append("orion:dig:want")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the

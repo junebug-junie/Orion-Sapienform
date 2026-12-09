@@ -28,7 +28,7 @@ What exists, and stays as it is:
 
 ## Missing questions
 
-1. **Where the directory sits on disk.** Juniper picks `REFERENCE_LIBRARY_ROOT`. It must be outside this repo, every worktree, `~/.claude`, `~/.orion`, and `graphify-out`. Ingest follows symlinks and refuses a path that resolves inside those trees.
+1. **Where the directory sits on disk.** Answered 2026-12-08. `REFERENCE_LIBRARY_ROOT` is `/mnt/orion-fcc/reference-library`, on the FCC mount the harness already has. It sits outside this repo, every worktree, `~/.claude`, `~/.orion`, and `graphify-out`. Ingest follows symlinks and refuses a path that resolves inside those trees. That mount is writable by a turn, so Orion can also place a file there. A later move to a read-only directory outside that tree is still open.
 2. **Which files go in first.** Juniper fills the directory. The first patch reads UTF-8 text and Markdown. PDF and EPUB wait until she says those are the files she actually has.
 3. **How big the first shelf is.** Passages are scored in memory at search time. If a rebuild is slow on the real shelf, that measurement decides a stored index. It is not decided here.
 4. **Labelled queries.** Before anyone changes the ranker, Juniper labels a frozen set: queries, the passage ids that answer them, and queries that should hit nothing. The first patch does not wait on that set. It only has to find the passages a fixture planted.
@@ -109,9 +109,11 @@ The chat brief gains one sentence, and `MAX_BRIEF_CHARS` is raised in that patch
 
 ### Off switch
 
-`REFERENCE_LIBRARY_ENABLED=0` makes every shelf command return `unavailable` and ingest refuse. Default is `0` until Juniper points it at a real directory and turns it on. Unset `REFERENCE_LIBRARY_ROOT` is the same as off: `unavailable`, reason `library_root_unset`. No search of another corpus.
+`REFERENCE_LIBRARY_ENABLED=0` makes every shelf command return `unavailable` and ingest refuse. The harness example ships it on: `REFERENCE_LIBRARY_ENABLED=1` and `REFERENCE_LIBRARY_ROOT=/mnt/orion-fcc/reference-library`. The code default when the key is absent stays off. Unset `REFERENCE_LIBRARY_ROOT` is the same as off: `unavailable`, reason `library_root_unset`. No search of another corpus.
 
-Rollback is that flag. The tables can stay. Dropping them is a later manual step, not part of the flag.
+`REFERENCE_LIBRARY_DSN` stays empty in the example. Search reads the directory either way. The copy and the receipts land only when that DSN is a role that can write. `orion_readonly` cannot. The harness bash inherits this env, so the DSN must not be the database superuser.
+
+Rollback is `REFERENCE_LIBRARY_ENABLED=0`. The tables can stay. Dropping them is a later manual step, not part of the flag.
 
 ### Experience contract
 
@@ -132,7 +134,7 @@ First patch:
 - `services/orion-hub/static/catalog/orion-abilities.json`
 - `services/orion-sql-db/manual_migration_reference_library_v1.sql`
 - `scripts/sql/2026-12-07_grant_orion_readonly_reference_library.sql`
-- `services/<service>/.env_example` only if a service process needs the two env keys. The dig command reads them from the environment. Do not invent a key with no reader.
+- `services/orion-harness-governor/.env_example` — the three shelf keys. Dig runs in that container, so this is the env the command sees. `REFERENCE_LIBRARY_DSN` stays empty.
 
 Not in the first patch: `services/orion-recall/app/lived_memory.py`, Chroma, the vector writer, the embedding host, chat prompt assembly beyond the one brief sentence.
 
@@ -167,4 +169,4 @@ The vector-writer README change already on this branch stays. It removes a Qdran
 
 Build the module, the three tables, the grant file, and the dig command against a fixture directory of a few text files. Wire the brief, the curiosity dig list, and the abilities catalog in that same patch so a chat turn and a curiosity run can see the command.
 
-Leave the flag off in the deployed env until Juniper names the directory and puts files in it.
+The harness example ships the flag on, pointed at `/mnt/orion-fcc/reference-library`. An empty directory lists zero documents. Juniper adds the files.

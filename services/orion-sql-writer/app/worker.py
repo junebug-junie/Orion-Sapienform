@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
+from orion.schemas.physical_body import PhysicalBodyOutcomeV1, PhysicalBodyStateV1
 
 import asyncio
 import concurrent.futures
@@ -26,6 +27,8 @@ from app.db import get_session, remove_session, session_factory
 from app.models import (
     TownSimSceneSQL,
     TownSimPredictionSQL,
+    EmbodiedActionSQL,
+    EmbodiedBodyEventSQL,
     BiometricsTelemetry,
     BiometricsClusterSQL,
     PowerIntentSettledSQL,
@@ -134,6 +137,7 @@ from app.models import (
     CockpitTurnSightingSQL,
 )
 from app.harness_turn_trace_persist import upsert_harness_turn_trace
+from app import physical_body_persist
 from app.cockpit_turn_sighting_persist import append_cockpit_hop
 from orion.autonomy.models import ActionOutcomeEmitV1
 from orion.evidence_index import build_evidence_units
@@ -540,6 +544,10 @@ def _legacy_action(kind: str, mode: str, legacy_kinds: set[str]) -> str:
 MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "TownSimSceneSQL": (TownSimSceneSQL, TownSimSceneResolvedV1),
     "TownSimPredictionSQL": (TownSimPredictionSQL, TownSimPredictionScoreV1),
+    # Body car Phase 4: written by app/physical_body_persist.py (inline branch in
+    # _handle_envelope_body), listed here so route coverage and write-family see them.
+    "EmbodiedActionSQL": (EmbodiedActionSQL, PhysicalBodyOutcomeV1),
+    "EmbodiedBodyEventSQL": (EmbodiedBodyEventSQL, PhysicalBodyStateV1),
     "CollapseMirror": (CollapseMirror, CollapseMirrorEntry),
     "MetacogEntry": (MetacogEntry, MetacogEntryV1),
     "RepairPressureAppraisalLog": (RepairPressureAppraisalLog, RepairPressureAppraisalV1),
@@ -2807,6 +2815,20 @@ def _write_family_for_kind(kind: str) -> str:
 async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) -> None:
     route_key = settings.route_map.get(env.kind)
     payload = env.payload if isinstance(env.payload, dict) else {}
+
+    # Body car Phase 4: store, then ack the Pi on orion:physical_body:stored (also on conflict).
+    # Every physical_body.* kind lands here, so an unknown one is dead-lettered and acked as
+    # rejected instead of falling to the silent "Unknown kind" path.
+    if physical_body_persist.is_physical_body_kind(env.kind):
+        await physical_body_persist.handle_physical_body_envelope(
+            env,
+            bus=bus,
+            service=ServiceRef(name=settings.service_name, version=settings.service_version, node=settings.node_name),
+            dead_letter=_write_fallback,
+            mark_written=write_health.mark_written,
+            mark_failed=write_health.mark_failed,
+        )
+        return
 
     if env.kind in {"town.sim.scene.resolved.v1", "town.sim.prediction.scored.v1"}:
         if not route_key or route_key not in MODEL_MAP:

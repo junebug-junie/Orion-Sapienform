@@ -123,11 +123,17 @@ def copy_shelf(documents, passages, *, dsn: str | None, connect) -> str:
 
 
 def write_receipts(dig_id: str, kind: str, rows: Sequence[Mapping], *, dsn: str | None, connect) -> str:
-    """Record receipts. An empty list is ``stored`` and does not connect."""
+    """Record receipts. Returns one of four words, and only ``stored`` means rows were written.
+
+    ``nothing_to_store``: a list, a miss, or the off switch. No rows, no connection.
+    ``not_connected``: rows exist but ``REFERENCE_LIBRARY_DSN`` is empty. No connection tried.
+    ``receipts_not_stored``: a connection or an insert failed.
+    ``stored``: the rows were committed.
+    """
     if not rows:
-        return "stored"
+        return "nothing_to_store"
     if not (dsn or "").strip():
-        return "receipts_not_stored"
+        return "not_connected"
     try:
         _with_db(
             dsn,

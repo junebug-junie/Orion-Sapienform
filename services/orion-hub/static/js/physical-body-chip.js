@@ -5,6 +5,8 @@
   "use strict";
 
   const URL = "/api/physical-body/state";
+  // Latest orion-body frame pointer Hub has seen (body car Phase 3 §3.1).
+  const CAMERA_URL = "/api/vision/frames/latest?stream_id=orion-body";
   const POLL_MS = 5000;
   const COLORS = {
     live: "border-emerald-600/50 bg-emerald-700/20 text-emerald-200",
@@ -27,10 +29,30 @@
     if (status === "never_published") return "Body: never published";
     const age = data.age_s == null ? "?" : Math.round(data.age_s) + "s";
     const s = data.state || {};
-    return "Body: " + status + " " + age + " · " + (s.control_mode || "?") + "/" + (s.command_owner || "?");
+    return "Body: " + status + " " + age + " · " + (s.control_mode || "?") + "/" + (s.command_owner || "?") + undrivable(s);
   }
 
-  function chipTitle(data) {
+  // Live but cannot drive: the serial link is not ready or speaks the old
+  // protocol. Shown in the chip text, not only the tooltip (issue #4713).
+  function undrivable(s) {
+    const v = (s && s.serial && s.serial.value) || null;
+    if (!v) return "";
+    if (v.proto != null && v.proto !== 2) return " · undrivable (proto " + v.proto + ")";
+    if (v.ready === false) return " · undrivable (link not ready)";
+    return "";
+  }
+
+  // Camera line from GET /api/vision/frames/latest?stream_id=orion-body.
+  // Age is Hub's clock since it saw the pointer. Frames come only around a
+  // drive or a body.inspect look, so "stale" at idle is normal, not broken.
+  function cameraLine(frame) {
+    if (!frame) return "camera: unknown (frame read failed)";
+    if (frame.available === false) return "camera: no frame (" + (frame.reason || "unknown") + ")";
+    const state = frame.stale ? "stale" : "live";
+    return "camera: " + state + " (" + fmtAge(frame.age_sec) + ")";
+  }
+
+  function chipTitle(data, frame) {
     const s = (data && data.state) || {};
     const lines = [
       "status: " + ((data && data.status) || "unknown"),
@@ -39,6 +61,7 @@
     ];
     const last = data && data.outcomes && data.outcomes[0];
     lines.push(last ? "last outcome: " + last.status + " (" + last.reason + ")" : "last outcome: none");
+    if (frame !== undefined) lines.push(cameraLine(frame));
     lines.push("received " + ((data && data.received_count) || 0) + ", invalid " + ((data && data.invalid_count) || 0));
     return lines.join("\n");
   }
@@ -55,14 +78,21 @@
       chip.title = String(err && err.message ? err.message : err);
       return;
     }
+    let frame = null;
+    try {
+      const fresp = await fetch(CAMERA_URL);
+      frame = await fresp.json();
+    } catch (err) {
+      frame = null;
+    }
     const color = COLORS[data.status] || COLORS.never_published;
     chip.className = "rounded-full border px-2 py-0.5 text-[10px] " + color;
     chip.textContent = chipText(data);
-    chip.title = chipTitle(data);
+    chip.title = chipTitle(data, frame);
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { chipText: chipText, chipTitle: chipTitle };
+    module.exports = { chipText: chipText, chipTitle: chipTitle, cameraLine: cameraLine };
     return;
   }
   document.addEventListener("DOMContentLoaded", function () {

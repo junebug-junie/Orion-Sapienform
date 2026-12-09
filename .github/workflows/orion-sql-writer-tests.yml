@@ -189,6 +189,7 @@ jobs:
             services/orion-sql-writer/tests/test_field_goal_verdict_integration.py \
             services/orion-sql-writer/tests/test_output_used_acts_integration.py \
             services/orion-sql-writer/tests/test_act_surprisal_integration.py \
+            services/orion-sql-writer/tests/test_body_traverse_act_integration.py \
             services/orion-sql-writer/tests/test_chat_stance_belief_classification_integration.py \
             services/orion-sql-writer/tests/test_harness_turn_trace_source_fetches_integration.py | tee /tmp/act_ledger.log
           if grep -q "SKIPPED" /tmp/act_ledger.log; then echo "act ledger integration tests skipped"; exit 1; fi

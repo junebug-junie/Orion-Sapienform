@@ -775,6 +775,10 @@
               <!-- Doorbell (2026-10-17): Ring doorbell, frames only for ~15 s
                    after a motion/ring event (orion-vision-retina-doorbell). -->
               <option value="doorbell-live">Doorbell (events)</option>
+              <!-- Body car (2026-12-08, Phase 3 spec §3.1): the Hermes car's C920.
+                   Frames only around a drive or a body.inspect look, so STALE
+                   while the car sits idle is the normal state. -->
+              <option value="body-live">Body car (drives)</option>
               <option value="simulated">Simulated Feed</option>
             </select>
             <button id="visionPopoutButton" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Pop Out</button>

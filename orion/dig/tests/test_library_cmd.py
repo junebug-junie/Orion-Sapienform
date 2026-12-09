@@ -191,7 +191,9 @@ def test_no_hits_records_nothing(tmp_path):
     )
     assert payload["status"] == "no_hits"
     assert payload["hits"] == []
-    assert payload["receipts"] == "stored"
+    assert payload["receipts"] == "nothing_to_store"
+    assert payload["shelf_documents"] == 1
+    assert lines[0].endswith("no hits in 1 document(s). None shares those words.")
     assert "irrigation" not in "\n".join(lines)
 
 
@@ -212,7 +214,7 @@ def test_list_and_missing_passage_write_no_receipt(tmp_path):
         connect=connect,
     )
     assert payload["status"] == "list"
-    assert payload["receipts"] == "stored"
+    assert payload["receipts"] == "nothing_to_store"
 
     lines, payload = shelf_cmd.run(
         ["open", "refpsg:missing"],
@@ -224,7 +226,7 @@ def test_list_and_missing_passage_write_no_receipt(tmp_path):
     )
     assert payload["status"] == "no_hits"
     assert "text" not in payload
-    assert payload["receipts"] == "stored"
+    assert payload["receipts"] == "nothing_to_store"
     assert "no passage" in lines[0]
 
 
@@ -260,3 +262,123 @@ def test_grant_file_lets_orion_read_the_three_tables():
     text = GRANT.read_text(encoding="utf-8")
     for table in ("reference_document", "reference_passage", "reference_library_receipt"):
         assert f"GRANT SELECT ON public.{table} TO orion_readonly" in text
+
+
+def test_hit_with_no_dsn_says_not_connected_and_never_connects(tmp_path):
+    from orion.dig import library as shelf_cmd
+
+    documents, passages = _shelf(tmp_path)
+
+    def connect(dsn):
+        raise AssertionError(dsn)
+
+    _lines, payload = shelf_cmd.run(
+        ["irrigation"],
+        environ=_enabled(tmp_path, dsn=""),
+        documents=documents,
+        passages=passages,
+        dig_id="dig-9",
+        connect=connect,
+    )
+    assert payload["status"] == "hits"
+    assert payload["receipts"] == "not_connected"
+
+
+def test_saved_result_file_never_says_stored_when_nothing_was_written(home, tmp_path, monkeypatch, capsys):
+    """The live state on 2026-12-08: flag on, empty shelf, empty DSN. The file Orion reads must not say stored."""
+    root = tmp_path / "shelf"
+    root.mkdir()
+    monkeypatch.setenv("REFERENCE_LIBRARY_ENABLED", "1")
+    monkeypatch.setenv("REFERENCE_LIBRARY_ROOT", str(root))
+    monkeypatch.setenv("REFERENCE_LIBRARY_DSN", "")
+
+    assert dig.main(["library"]) == 0
+    assert dig.main(["library", "canals"]) == 0
+    out = capsys.readouterr().out
+    assert "library: 0 document(s)" in out
+    assert 'library "canals": no hits. The shelf is empty: 0 document(s).' in out
+    saved = sorted(Path(home).glob("dig/*/library-*.json"))
+    assert len(saved) == 2
+    for path in saved:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert payload["receipts"] == "nothing_to_store"
+    search = json.loads(saved[-1].read_text(encoding="utf-8"))
+    assert search["shelf_documents"] == 0
+
+
+def test_guard_blocks_the_repo_mounts_the_container_uses(tmp_path):
+    """In the harness the code is a copy at /app; the repo is mounted at /repo and the host path."""
+    from orion.dig import library as shelf_cmd
+
+    blocked = {str(p) for p in shelf_cmd.shelf_forbidden(home=tmp_path)}
+    for path in ("/repo", "/mnt/scripts/Orion-Sapienform", "/mnt/orion-fcc/repo"):
+        assert path in blocked
+    assert str(tmp_path / ".claude") in blocked
+
+
+def _live_env(monkeypatch, root: Path) -> None:
+    monkeypatch.setenv("REFERENCE_LIBRARY_ENABLED", "1")
+    monkeypatch.setenv("REFERENCE_LIBRARY_ROOT", str(root))
+    monkeypatch.setenv("REFERENCE_LIBRARY_DSN", "")
+
+
+def test_one_refused_file_is_named_and_the_rest_of_the_shelf_still_reads(home, tmp_path, monkeypatch, capsys):
+    """Issue #4761: a bad file used to stop list, search and open, with no result file written."""
+    root = tmp_path / "shelf"
+    root.mkdir()
+    (root / "canals.md").write_text(
+        "# Canals on Mars\nAuthor: Percival Lowell\n\nLowell argued the canals were irrigation works.\n",
+        encoding="utf-8",
+    )
+    (root / "mine.md").write_text("# Mine\nAuthor: Orion\n\nirrigation of my own.\n", encoding="utf-8")
+    (root / "binary.txt").write_bytes(b"\xff\xfe irrigation \x80")
+    _live_env(monkeypatch, root)
+
+    assert dig.main(["library"]) == 0
+    out = capsys.readouterr().out
+    assert "Canals on Mars" in out
+    assert "2 file(s) refused and skipped" in out
+    assert "refused: mine.md" in out and "refused: binary.txt" in out
+    saved = json.loads(next(Path(home).glob("dig/*/library-1.json")).read_text(encoding="utf-8"))
+    assert saved["count"] == 1
+    assert sorted(r["path"] for r in saved["refused"]) == ["binary.txt", "mine.md"]
+    assert saved["receipts"] == "nothing_to_store"
+
+    assert dig.main(["library", "irrigation"]) == 0
+    out = capsys.readouterr().out
+    assert "1 passage(s)" in out
+    assert "of my own" not in out
+    saved = json.loads(next(Path(home).glob("dig/*/library-2.json")).read_text(encoding="utf-8"))
+    assert saved["status"] == "hits" and len(saved["refused"]) == 2
+
+    assert dig.main(["library", "open", "refpsg:0000000000000000"]) == 0
+    out = capsys.readouterr().out
+    assert "no passage with that id" in out and "refused: mine.md" in out
+
+
+def test_strict_load_shelf_still_refuses_the_whole_shelf_for_ingest(tmp_path):
+    from orion.reference_library.shelf import ShelfError
+
+    root = tmp_path / "shelf"
+    root.mkdir()
+    (root / "mine.md").write_text("Author: Orion\n\ntext\n", encoding="utf-8")
+    with pytest.raises(ShelfError, match="refusing .*mine.md"):
+        load_shelf(root, forbidden=[])
+
+
+def test_search_hit_line_prints_the_author_and_unspecified_when_missing(home, tmp_path, monkeypatch, capsys):
+    """Issue #4766: a turn reads the printed page, so the owner sign must be on the hit line."""
+    root = tmp_path / "shelf"
+    root.mkdir()
+    (root / "canals.md").write_text(
+        "# Canals on Mars\nAuthor: Percival Lowell\n\nLowell argued the canals were irrigation works.\n",
+        encoding="utf-8",
+    )
+    (root / "loose.md").write_text("# Loose note\n\nirrigation with no owner line.\n", encoding="utf-8")
+    _live_env(monkeypatch, root)
+
+    assert dig.main(["library", "irrigation"]) == 0
+    hit_lines = [line for line in capsys.readouterr().out.splitlines() if "refpsg:" in line and "score" in line]
+    assert len(hit_lines) == 2
+    assert any("Canals on Mars — Percival Lowell — canals.md passage 1" in line for line in hit_lines)
+    assert any("Loose note — unspecified — loose.md passage 1" in line for line in hit_lines)

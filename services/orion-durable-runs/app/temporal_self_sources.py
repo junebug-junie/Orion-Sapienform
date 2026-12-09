@@ -221,6 +221,27 @@ SELECT event_id, stream_id, narrative, created_at, event_type
 FROM vision_events
 WHERE event_type = 'room_arrival' AND created_at >= %(lo)s AND created_at < %(hi)s
 """),
+    # Body car Phase 4 (spec 2026-12-08 section 4.3). Windowed on stored_at only: sql-writer's write time, on
+    # Athena's clock. A row reaches Athena through the Pi's outbox, possibly hours after the Pi saw it, and the Pi
+    # clock can be ahead or behind. The adapter clamps the Pi times to at most stored_at, so the order time
+    # (arcs.AVAILABLE_AT_KINDS: the later of the Pi time and stored_at) is stored_at, inside the window it was read
+    # in. A row sql-writer changes later (a camera witness folded in) gets a new stored_at and is read again.
+    # The SQL pre-filters to terminal/now-worthy rows; the adapter applies the full rule.
+    # Optional tables: until manual_migration_embodied_body_v1.sql is applied these kinds are skipped.
+    SourceQuery("embodied_action", """
+SELECT action_id, body_id, node, source, who, correlation_id, requested, applied, status, reason,
+  motion_observed, witness_reason, started_at, ended_at, stored_at
+FROM embodied_action
+WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
+  AND status IN ('failed', 'timeout', 'stopped_by_safety', 'interrupted_manual_takeover', 'rejected', 'completed',
+                 'unknown')
+""", optional_table="embodied_action"),
+    SourceQuery("embodied_body_event", """
+SELECT event_id, body_id, node, kind, from_value, to_value, detail, observed_at, stored_at
+FROM embodied_body_event
+WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
+  AND kind IN ('link_lost', 'fault', 'control_changed', 'session_opened')
+""", optional_table="embodied_body_event"),
     SourceQuery("hub_browse", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'hub_browse' AND source_table = 'hub'

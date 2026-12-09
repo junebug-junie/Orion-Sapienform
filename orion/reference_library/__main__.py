@@ -11,7 +11,7 @@ import os
 import sys
 from pathlib import Path
 
-from orion.reference_library.shelf import ShelfError, forbidden_roots, library_gate, load_shelf
+from orion.reference_library.shelf import ShelfError, library_gate, load_shelf, shelf_forbidden
 from orion.reference_library.store import copy_shelf, live_connect
 
 
@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     root = Path(os.environ["REFERENCE_LIBRARY_ROOT"])
     try:
-        documents, passages = load_shelf(root, forbidden_roots(_repo_root(), Path.home()))
+        documents, passages = load_shelf(root, shelf_forbidden(_repo_root(), Path.home()))
     except ShelfError as exc:
         print(f"library: {exc}", file=sys.stderr)
         return 1

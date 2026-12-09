@@ -182,6 +182,28 @@ def _sum_present(*vals: Any) -> Optional[float]:
 
 _SEVERITY = {"degraded": 1.0, "critical": 2.0}
 
+
+def _action_outcome_magnitude(p: Mapping[str, Any]) -> Optional[float]:
+    status = str(p.get("status") or "")
+    if status in ("stopped_by_safety", "interrupted_manual_takeover"):
+        return 3.0
+    if status in ("failed", "timeout", "rejected"):
+        return 2.0
+    if p.get("motion_observed") is not None and p.get("witness_reason") == "witnessed":
+        return 1.0
+    return None
+
+
+def _body_event_magnitude(p: Mapping[str, Any]) -> Optional[float]:
+    kind = str(p.get("kind") or "")
+    if kind in ("fault", "session_opened") or (kind == "control_changed" and p.get("to_value") == "E_STOP"):
+        return 3.0
+    if kind == "control_changed" and p.get("to_value") == "RC_CONTROL":
+        return 2.0
+    if kind == "link_lost":
+        return 1.0
+    return None
+
 MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     # dream: hypotheses the cycle formed (dream_cycle.hypothesis_count)
     "dream_hypothesis_count": lambda r: _num((r.get("payload") or {}).get("hypothesis_count")),
@@ -207,6 +229,11 @@ MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     # prediction: a finished randomised experiment's |estimate| / SE of its primary outcome
     # (sources.experiment_result). A clear effect is more notable than a null; z does not drift with age.
     "effect_z": lambda r: (lambda z: abs(z) if z is not None else None)(_num((r.get("payload") or {}).get("effect_z"))),
+    # body car (Phase 4 spec section 4.3): ranks body rows only against each other (salience is per kind).
+    # embodied_action: safety stop or takeover 3, failure / timeout / gate refusal of an Orion action 2, witnessed 1.
+    "action_outcome_magnitude": lambda r: _action_outcome_magnitude(r.get("payload") or {}),
+    # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost 1.
+    "body_event_magnitude": lambda r: _body_event_magnitude(r.get("payload") or {}),
 }
 
 
@@ -266,6 +293,13 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
+    # Body car Phase 4: used only when a stored row carries no label of its own. Never "moved" without a witness.
+    "embodied_action": lambda p: (f"car drive {p.get('status') or 'ended'}, "
+                                  + ("motion witnessed" if p.get("motion_observed") and p.get("witness_reason") == "witnessed"
+                                     else "witness saw no motion" if p.get("motion_observed") is False
+                                     and p.get("witness_reason") == "witnessed" else "motion not observed")),
+    "embodied_body_event": lambda p: f"car {str(p.get('kind') or 'change').replace('_', ' ')}"
+                                     + (f" -> {p['to_value']}" if p.get("to_value") else ""),
     # Swing A: used only when a stored finding bet carries no label of its own.
     "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
                               else "a finding bet"),

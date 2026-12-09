@@ -1558,6 +1558,191 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
         related_refs=[f"curiosity_run:{run_id}"], label=clip(label), verdict=word, payload=payload,
     )
 
+# --------------------------------------------------------------------------- the body car (Phase 4)
+#
+# docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3. Rows come from the two tables
+# orion-sql-writer keeps (embodied_action, embodied_body_event). Only CONSEQUENTIAL rows become experience: a
+# completed drive with no witness is the Uno echoing a command, not something that happened to Orion, and a
+# link_restored or a clean power-on is not news. Those rows stay readable by SQL and `dig body`.
+
+EMBODIED_TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed", "timeout", "stopped_by_safety",
+                                        "interrupted_manual_takeover", "unknown"})
+# Terminal statuses that are always consequential, whatever the source.
+EMBODIED_CONSEQUENTIAL_STATUSES = frozenset({"failed", "timeout", "stopped_by_safety", "interrupted_manual_takeover"})
+# The runtime's gate refusal reason prefix (services/orion-body-runtime/app/runtime.py: f"gate:{adm.reason}").
+EMBODIED_GATE_REASON_PREFIX = "gate:"
+# Body events that reach the now. session_opened only with a fault; control_changed only to these modes.
+EMBODIED_NOW_CONTROL_MODES = frozenset({"RC_CONTROL", "E_STOP"})
+
+
+def embodied_witnessed(row: Row) -> bool:
+    """A witness independent of the motor path gave a verdict (Phase 3 spec section 3.3). NULL is never false."""
+    return row.get("motion_observed") is not None and str(row.get("witness_reason") or "") == "witnessed"
+
+
+def embodied_gate_refusal(row: Row) -> bool:
+    return (str(row.get("status") or "") == "rejected"
+            and str(row.get("reason") or "").startswith(EMBODIED_GATE_REASON_PREFIX))
+
+
+def embodied_action_consequential(row: Row) -> bool:
+    """Spec section 4.3: failed, timeout, stopped_by_safety, interrupted_manual_takeover, a gate refusal that
+    blocked an Orion-source action, or any terminal drive a witness judged (motion_observed true or false)."""
+    status = str(row.get("status") or "")
+    if status not in EMBODIED_TERMINAL_STATUSES:
+        return False
+    if status in EMBODIED_CONSEQUENTIAL_STATUSES or embodied_witnessed(row):
+        return True
+    return embodied_gate_refusal(row) and str(row.get("source") or "") == "orion"
+
+
+def _speed(v: Any) -> str:
+    n = _finite(v)
+    return "?" if n is None else f"{n:.0f}"
+
+
+def _embodied_who(row: Row) -> str:
+    source = str(row.get("source") or "")
+    who = str(row.get("who") or "").strip()
+    if source == "attended_operator":
+        # who is the operator name the nudge script sent: ORION_BODY_OPERATOR, else the Unix user
+        # (services/orion-body-runtime/app/cli.py). Nothing checks it (issue #4511), so it is a claim, not a person.
+        return (f"attended nudge; operator claimed: {who}, not verified, issue #4511" if who
+                else "attended nudge; operator not stated")
+    if source == "orion":
+        return "Orion's own"
+    if source == "rc":
+        return "RC"
+    return source or "unknown source"
+
+
+def _embodied_witness_words(row: Row) -> str:
+    """Never says the car moved unless a witness said so."""
+    if embodied_witnessed(row):
+        return "motion witnessed" if row.get("motion_observed") else "witness saw no motion"
+    why = str(row.get("witness_reason") or "")
+    return f"motion not observed ({why})" if why else "motion not observed"
+
+
+def embodied_action_label(row: Row) -> str:
+    """'drive 0.2 s at 40/40 (attended nudge; operator claimed: hermes, not verified, issue #4511) — applied, motion
+    not observed'. Code-written, no model prose.
+
+    Says "drove" only when the camera witness saw motion (motion_observed True); the Uno ack is not motion."""
+    req = _json(row.get("requested")) or {}
+    req = req if isinstance(req, dict) else {}
+    ttl = _finite(req.get("ttl_ms"))
+    secs = f"{ttl / 1000.0:.1f} s" if ttl is not None else "? s"
+    speeds = f"{_speed(req.get('left'))}/{_speed(req.get('right'))}"
+    status = str(row.get("status") or "")
+    who = _embodied_who(row)
+    witness = _embodied_witness_words(row)
+    if status == "completed":
+        verb = "drove" if (embodied_witnessed(row) and row.get("motion_observed") is True) else "drive"
+        return clip(f"{verb} {secs} at {speeds} ({who}) — applied, {witness}")
+    reason = str(row.get("reason") or "").strip()
+    what = status.replace("_", " ") + (f" ({reason})" if reason else "")
+    return clip(f"drive {secs} at {speeds} ({who}) — {what}, {witness}")
+
+
+def _not_after_stored(t: Any, stored_at: Any) -> datetime | None:
+    """A Pi timestamp, clamped to at most stored_at (Athena's clock). A Pi clock ahead of Athena would
+    otherwise put the event in the future and outside the window it was read in."""
+    when = as_utc(t) if t not in (None, "") else None
+    stored = as_utc(stored_at) if stored_at not in (None, "") else None
+    if when is not None and stored is not None and when > stored:
+        return stored
+    return when
+
+
+def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One consequential terminal embodied_action row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS).
+
+    The row is re-read whenever sql-writer changes it (stored_at moves), so a camera witness that lands after an
+    unwitnessed completed row makes the row consequential then, and it is emitted in that later window."""
+    if not embodied_action_consequential(row):
+        return None
+    status = str(row.get("status") or "")
+    req = _json(row.get("requested")) or {}
+    applied = _json(row.get("applied")) or {}
+    body = str(row.get("body_id") or "orion-body")
+    payload: dict[str, Any] = {
+        "action_id": row.get("action_id"), "body_id": body, "node": row.get("node"),
+        "source": row.get("source"), "who": row.get("who"), "status": status, "reason": row.get("reason"),
+        "requested": req if isinstance(req, dict) else {}, "applied": applied if isinstance(applied, dict) else {},
+        "motion_observed": row.get("motion_observed"), "witness_reason": row.get("witness_reason"),
+        **_available_payload(row.get("stored_at")),
+    }
+    return _event(
+        kind="embodied_action", table="embodied_action", ref=row.get("action_id"),
+        at=_not_after_stored(row.get("started_at") or row.get("ended_at"), row.get("stored_at")),
+        ended=_not_after_stored(row.get("ended_at"), row.get("stored_at")), tz_name=tz_name,
+        related_refs=[f"body:{body}"], correlation_id=row.get("correlation_id") or None,
+        label=embodied_action_label(row), verdict=status, payload=payload,
+    )
+
+
+def _fault_code(v: Any) -> int | None:
+    """session_open_fault as an int (int, '3' or '0x03'); None when absent or unreadable."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    try:
+        return int(str(v).strip(), 0)
+    except ValueError:
+        return None
+
+
+def embodied_body_event_now_worthy(row: Row) -> bool:
+    kind = str(row.get("kind") or "")
+    if kind in ("link_lost", "fault"):
+        return True
+    if kind == "control_changed":
+        return str(row.get("to_value") or "") in EMBODIED_NOW_CONTROL_MODES
+    if kind == "session_opened":
+        detail = _json(row.get("detail")) or {}
+        code = _fault_code(detail.get("session_open_fault")) if isinstance(detail, dict) else None
+        return bool(code)
+    return False  # link_restored, a clean session_opened, anything unknown
+
+
+def embodied_body_event_label(row: Row) -> str:
+    kind = str(row.get("kind") or "")
+    frm, to = str(row.get("from_value") or ""), str(row.get("to_value") or "")
+    detail = _json(row.get("detail")) or {}
+    detail = detail if isinstance(detail, dict) else {}
+    if kind == "link_lost":
+        return "car lost its link to the motor board"
+    if kind == "fault":
+        return clip(f"car fault {to or 'set'}" + (f" (was {frm})" if frm else ""))
+    if kind == "control_changed":
+        if to == "E_STOP":
+            return clip(f"car emergency stop (from {frm or 'unknown'})")
+        return clip(f"RC took over the car (from {frm or 'unknown'})")
+    if kind == "session_opened":
+        fw = detail.get("fw")
+        return clip(f"car motor board started with fault {detail.get('session_open_fault')}"
+                    + (f" (fw {fw})" if fw else ""))
+    return clip(f"car {kind.replace('_', ' ')}")
+
+
+def embodied_body_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One now-worthy embodied_body_event row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS)."""
+    if not embodied_body_event_now_worthy(row):
+        return None
+    kind = str(row.get("kind") or "")
+    detail = _json(row.get("detail")) or {}
+    body = str(row.get("body_id") or "orion-body")
+    return _event(
+        kind="embodied_body_event", table="embodied_body_event", ref=row.get("event_id"),
+        at=_not_after_stored(row.get("observed_at"), row.get("stored_at")), tz_name=tz_name,
+        related_refs=[f"body:{body}"], label=embodied_body_event_label(row), verdict=kind,
+        payload={"body_id": body, "node": row.get("node"), "kind": kind, "from_value": row.get("from_value"),
+                 "to_value": row.get("to_value"), "detail": detail if isinstance(detail, dict) else {},
+                 **_available_payload(row.get("stored_at"))},
+    )
+
 
 WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
 
@@ -1624,6 +1809,8 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "project_step": project_step,
     "rhythm_measure": rhythm_measure,
     "finding_bet": finding_bet,
+    "embodied_action": embodied_action,
+    "embodied_body_event": embodied_body_event,
     "orion_want": orion_want,
 }
 

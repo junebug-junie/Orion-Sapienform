@@ -1,0 +1,164 @@
+"""Camera and audio leaves for PhysicalBodyStateV1 (body car Phase 3 spec §3.1, D1).
+
+Pure functions. The runtime calls them on each state snapshot; nothing here
+publishes, opens a device, or runs a subprocess.
+
+- audio_leaf: the C920 mic, read from /proc/asound. Never runs `arecord`:
+  as user hermes (not in the `audio` group) `arecord -l` prints "no
+  soundcards found", which produced the false not_fitted on 2026-12-05.
+- camera_leaf: from Retina's local health on Hermes (age of the newest
+  in-memory ring frame), never from config and never from uploads.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Mapping, Optional
+
+from orion.schemas.physical_body import PhysicalBodyLeafV1
+
+AUDIO_SOURCE = "proc_asound"
+CAMERA_SOURCE = "retina_local_health"
+
+# Camera leaf ages (spec §3.1): a ring frame within 2 s is observed; 2-30 s
+# is stale; 30 s or more (or no answer from Retina) is unreachable.
+CAMERA_OBSERVED_MAX_AGE_S = 2.0
+CAMERA_UNREACHABLE_AGE_S = 30.0
+
+# Health keys Retina may report for the newest ring frame age, in seconds.
+_CAMERA_AGE_KEYS = ("ring_last_frame_age_s", "last_frame_age_s")
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _read(path: Path) -> Optional[str]:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _usb_capture_cards(root: Path) -> list[dict[str, str]]:
+    """USB-Audio cards whose stream0 has a Capture section.
+
+    Only USB-Audio cards have a stream0 file; its first line names the device
+    ("HD Pro Webcam C920 at usb-..., high speed : USB Audio") and a line
+    "Capture:" starts the capture section. Playback-only cards have no
+    "Capture:" line.
+    """
+    found: list[dict[str, str]] = []
+    try:
+        cards = sorted(p for p in root.glob("card[0-9]*") if p.is_dir())
+    except OSError:
+        return found
+    for card in cards:
+        text = _read(card / "stream0")
+        if not text:
+            continue
+        lines = text.splitlines()
+        if not any(line.strip() == "Capture:" for line in lines):
+            continue
+        first = lines[0].strip() if lines else ""
+        name = first.split(" at ", 1)[0].strip() or card.name
+        found.append({"card": card.name, "name": name, "stream": str(card / "stream0")})
+    return found
+
+
+def audio_leaf(
+    proc_asound_root: str | Path = "/proc/asound",
+    now: Optional[datetime] = None,
+) -> PhysicalBodyLeafV1:
+    """observed when a USB-Audio card with a Capture section is present,
+    unreachable otherwise (including /proc/asound missing or unreadable)."""
+
+    t = now or _utcnow()
+    root = Path(proc_asound_root)
+    cards = _usb_capture_cards(root)
+    if cards:
+        return PhysicalBodyLeafV1(
+            availability="observed",
+            observed_at=t,
+            source=AUDIO_SOURCE,
+            value={"cards": cards, "capture": True, "playback": False},
+        )
+    return PhysicalBodyLeafV1(
+        availability="unreachable",
+        observed_at=t,
+        source=AUDIO_SOURCE,
+        reason=f"no USB-Audio card with a Capture section under {root}",
+    )
+
+
+def _frame_age_s(health: Mapping[str, Any]) -> Optional[float]:
+    for key in _CAMERA_AGE_KEYS:
+        raw = health.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        try:
+            age = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if age == age and age >= 0.0:  # not NaN
+            return age
+    return None
+
+
+def camera_leaf(
+    health: Optional[Mapping[str, Any]],
+    enabled: bool,
+    now: Optional[datetime] = None,
+) -> PhysicalBodyLeafV1:
+    """Camera leaf from Retina's local health dict.
+
+    enabled False (ORION_BODY_CAMERA_ENABLED=0) -> expected_offline, ageless,
+    so a camera off on purpose never reads as broken. health None (Retina did
+    not answer) or no ring frame age -> unreachable. Otherwise by the newest
+    ring frame age: < 2 s observed, 2-30 s stale, >= 30 s unreachable.
+    """
+
+    t = now or _utcnow()
+    if not enabled:
+        return PhysicalBodyLeafV1(
+            availability="expected_offline",
+            source=CAMERA_SOURCE,
+            reason="camera off by policy (ORION_BODY_CAMERA_ENABLED=0)",
+        )
+    if health is None:
+        return PhysicalBodyLeafV1(
+            availability="unreachable",
+            observed_at=t,
+            source=CAMERA_SOURCE,
+            reason="retina local health did not answer",
+        )
+    age = _frame_age_s(health)
+    if age is None:
+        return PhysicalBodyLeafV1(
+            availability="unreachable",
+            observed_at=t,
+            source=CAMERA_SOURCE,
+            reason="retina health has no ring frame age (ring empty)",
+        )
+    last_frame_at = t - timedelta(seconds=age)
+    value = {"ring_last_frame_age_s": round(age, 3)}
+    if age < CAMERA_OBSERVED_MAX_AGE_S:
+        return PhysicalBodyLeafV1(
+            availability="observed", observed_at=last_frame_at, source=CAMERA_SOURCE, value=value
+        )
+    if age < CAMERA_UNREACHABLE_AGE_S:
+        return PhysicalBodyLeafV1(
+            availability="stale",
+            observed_at=last_frame_at,
+            source=CAMERA_SOURCE,
+            reason=f"last ring frame {age:.1f}s old",
+            value=value,
+        )
+    return PhysicalBodyLeafV1(
+        availability="unreachable",
+        observed_at=last_frame_at,
+        source=CAMERA_SOURCE,
+        reason=f"no ring frame for {age:.0f}s",
+        value=value,
+    )

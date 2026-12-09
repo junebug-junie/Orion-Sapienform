@@ -939,6 +939,7 @@ from orion.schemas.physical_body import (
     PhysicalBodyControlOwnerV1,
     PhysicalBodyOutcomeV1,
     PhysicalBodyStateV1,
+    PhysicalBodyStoredV1,
 )
 
 from orion.schemas.town_sim import (
@@ -1827,6 +1828,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PhysicalBodyCommandV1": PhysicalBodyCommandV1,
     "PhysicalBodyOutcomeV1": PhysicalBodyOutcomeV1,
     "PhysicalBodyControlOwnerV1": PhysicalBodyControlOwnerV1,
+    "PhysicalBodyStoredV1": PhysicalBodyStoredV1,
     # Layer A1 clock measure (R10/R23/R24). Postgres rhythm_clock_measure. No bus channel.
     # Also in SCHEMA_REGISTRY.
     "RhythmClockMeasureV1": RhythmClockMeasureV1,
@@ -2189,6 +2191,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     ),
     "PhysicalBodyControlOwnerV1": SchemaRegistration(
         model=PhysicalBodyControlOwnerV1, kind="physical_body.control_owner.v1"
+    ),
+    # Phase 4: sql-writer's durable ack to the Hermes outbox (orion:physical_body:stored).
+    "PhysicalBodyStoredV1": SchemaRegistration(
+        model=PhysicalBodyStoredV1, kind="physical_body.stored.v1"
     ),
     "AttentionSalienceTraceV1": SchemaRegistration(
         model=AttentionSalienceTraceV1,

@@ -96,8 +96,11 @@ HERMES_DECLARED_PARTS: tuple[DeclaredPhysicalPartFactV1, ...] = (
         evidence="observed_runtime",
         facts={
             "device": "C920 USB-Audio, ALSA card 1, capture only (pcm0c), 2 ch, 16/24 kHz",
+            "fitted": "true",
+            "evidence_path": "/proc/asound/card1/stream0",
             "probe": "/proc/asound/card1/stream0 on hermes, 2026-12-08 20:05 UTC",
             "speaker": "none: the C920 has no playback device",
+            "speaker_fitted": "false",
             "note": "the 2026-12-05 'not_fitted' came from arecord -l run as user hermes, "
             "which is not in the audio group and so prints 'no soundcards found'; "
             "use /proc/asound, not arecord, as the probe",

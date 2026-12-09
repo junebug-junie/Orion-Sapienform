@@ -188,3 +188,14 @@ async def test_api_causal_geometry_snapshot_route_registered_and_degrades_gracef
     payload = await api_routes.api_causal_geometry_snapshot()
     assert "source" in payload
     assert "data" in payload
+
+
+
+def test_causal_geometry_page_renders_the_hourly_structure_panel() -> None:
+    html = (HUB_ROOT / "templates" / "causal_geometry.html").read_text()
+    js = (HUB_ROOT / "static" / "js" / "causal-geometry.js").read_text()
+    assert 'id="causalGeometryStructure"' in html
+    assert "/api/causal-geometry/structure?limit=48" in js
+    assert "function renderStructure" in js
+    assert "structure: renderStructure" in js
+    assert "provisional" in js  # body-mind coupling is labelled display-only

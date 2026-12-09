@@ -2,6 +2,7 @@
   const sections = {
     snapshot: document.getElementById('causalGeometrySnapshot'),
     history: document.getElementById('causalGeometryHistory'),
+    structure: document.getElementById('causalGeometryStructure'),
   };
   const proposalsContainer = document.getElementById('causalGeometryProposals');
   const sourceMeta = document.getElementById('causalGeometrySourceMeta');
@@ -278,6 +279,54 @@
     target.appendChild(table);
   }
 
+  function fmtNum(value, digits) {
+    return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : null;
+  }
+
+  function featureCells(feature) {
+    if (!feature || typeof feature !== 'object') return [null, null, null];
+    return [fmtNum(feature.z, 2), fmtNum(feature.p_real, 2), feature.channels ?? null];
+  }
+
+  // Layer 2 rows (Patch 4): one per hour, newest first. A missing feature shows as a dash, and
+  // the row's notes say why (too little data, a group with no channels).
+  function renderStructure(target, payload) {
+    if (!target) return;
+    target.textContent = '';
+    const source = payload?.source || {};
+    const data = payload?.data;
+    if (!Array.isArray(data) || source.degraded) {
+      renderDegradedNotice(
+        target,
+        source,
+        source.error ? `No structure rows available: ${source.error}` : 'No structure rows available.',
+      );
+      return;
+    }
+    if (data.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'text-xs text-gray-400';
+      empty.textContent = 'No hourly structure rows yet. The field digester writes one a few minutes after each hour.';
+      target.appendChild(empty);
+      return;
+    }
+    const { table, tbody } = buildTable([
+      'window_end', 'body z', 'body P(real)', 'body ch',
+      'body-mind z (provisional)', 'body-mind P(real)', 'whole-body ch', 'notes',
+    ]);
+    for (const row of data) {
+      const [bz, bp, bch] = featureCells(row?.body_coupling);
+      const [mz, mp, mch] = featureCells(row?.body_mind_coupling);
+      const notes = Array.isArray(row?.notes) ? row.notes.join('; ') : null;
+      appendRow(
+        tbody,
+        [row?.window_end, bz, bp, bch, mz, mp, mch, notes],
+        row?.insufficient_data ? 'border-b border-gray-800 text-gray-500' : 'border-b border-gray-800 text-gray-300',
+      );
+    }
+    target.appendChild(table);
+  }
+
   function setActionError(error) {
     if (!actionError) return;
     if (!error) {
@@ -417,11 +466,13 @@
     const endpoints = [
       ['snapshot', '/api/causal-geometry/snapshot'],
       ['history', '/api/causal-geometry/history?limit=20'],
+      ['structure', '/api/causal-geometry/structure?limit=48'],
     ];
 
     const sectionRenderers = {
       snapshot: renderSnapshot,
       history: renderHistory,
+      structure: renderStructure,
     };
 
     const meta = [];

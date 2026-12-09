@@ -1,0 +1,151 @@
+"""Hourly Layer 2 producer (causal geometry Patch 4, issue #3291).
+
+Run from ``services/orion-field-digester/app/worker.py``'s ``_structure_producer_loop``. Each
+cycle loads 14 days of time-of-day profile plus a 7-day span (the same loader Layer 1 uses,
+``causal_geometry_channels.load``), turns it into surprise, computes the two kept features over the
+last 24 h against 20 shifted copies, and publishes one ``WholeBodyStructureV1`` on
+``orion:causal_geometry:structure``. orion-sql-writer stores it in ``whole_body_structure_hourly``;
+orion-hub shows it at ``/api/causal-geometry/structure``.
+
+Display only: nothing in attention, curiosity or prompts reads this (spec non-goal until a
+feature passes the metric gate for wiring).
+"""
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict
+
+import numpy as np
+
+from orion.schemas.causal_geometry import StructureFeatureV1, WholeBodyStructureV1
+from orion.substrate import whole_body_structure as wbs
+from orion.substrate import whole_body_structure_live as live
+from orion.substrate.causal_geometry_bus_publish import publish_structure
+from orion.substrate.causal_geometry_channels import bucket_index, load
+from orion.substrate.causal_geometry_engine import DEFAULT_BIOMETRICS_NODE
+
+logger = logging.getLogger(__name__)
+
+STRUCTURE_SEED = 3290  # replay seed; each hour offsets it by its bucket so draws differ hour to hour
+# Wall-clock cap for one cycle (load ~15 s, math ~seconds). The worker wait_for's slightly above.
+STRUCTURE_TIMEOUT_SECONDS = 10 * 60
+
+
+def _feature(reading: live.FeatureReading, verdict: str) -> StructureFeatureV1:
+    z, p = reading.z_and_p_real()
+    return StructureFeatureV1(
+        observed=round(reading.observed, 6),
+        null_mean=round(reading.null_mean, 6),
+        null_sd=round(reading.null_sd, 6),
+        z=None if z is None else round(z, 4),
+        p_real=p,
+        n_null=len(reading.null),
+        null_min_gap_buckets=reading.null_min_gap,
+        channels=reading.channels,
+        channels_by_group=reading.channels_by_group,
+        gate_verdict=verdict,  # type: ignore[arg-type]
+    )
+
+
+def build_structure(
+    raw: np.ndarray,
+    names: list[str],
+    group: dict[str, str],
+    idx: np.ndarray,
+    *,
+    window_end: datetime,
+    source_row_counts: dict[str, int],
+    generated_at: datetime | None = None,
+    span_days: int = live.SPAN_DAYS,
+    n_null: int = live.N_NULL,
+    seed: int = STRUCTURE_SEED,
+) -> WholeBodyStructureV1:
+    """Pure: loaded levels -> one WholeBodyStructureV1 for the 24 h ending at ``window_end``."""
+    window = live.WINDOW_BUCKETS
+    b_end = bucket_index(window_end)  # exclusive: the bucket that starts at window_end
+    window_start = window_end - timedelta(minutes=5 * window)
+    span_start = window_end - timedelta(days=span_days)
+    notes: list[str] = []
+    body = body_mind = None
+    if raw.size and names:
+        res = wbs.tod_residuals(raw, idx)
+        mask = (idx >= bucket_index(span_start)) & (idx < b_end)
+        raw_span, res_span = raw[mask], res[mask]
+        if len(res_span) < window:
+            notes.append(f"span has {len(res_span)} rows, needs at least {window}")
+        else:
+            rng = np.random.default_rng(seed + b_end)
+            r_body, why = live.body_coupling(res_span, names, window=window, n_null=n_null, rng=rng)
+            if r_body is not None:
+                body = _feature(r_body, "keep")
+            elif why:
+                notes.append(why)
+            r_bm, why = live.body_mind_coupling(
+                raw_span, res_span, names, group, window=window, n_null=n_null, rng=rng
+            )
+            if r_bm is not None:
+                body_mind = _feature(r_bm, "keep_provisional_display_only")
+            elif why:
+                notes.append(why)
+    else:
+        notes.append("loader returned no channels")
+    return WholeBodyStructureV1(
+        structure_id=f"wbs:{window_end.astimezone(timezone.utc).isoformat()}",
+        generated_at=generated_at or datetime.now(timezone.utc),
+        window_start=window_start,
+        window_end=window_end,
+        span_start=span_start,
+        insufficient_data=body is None and body_mind is None,
+        body_coupling=body,
+        body_mind_coupling=body_mind,
+        source_row_counts=dict(source_row_counts),
+        notes=notes,
+    )
+
+
+def run_structure_cycle(
+    *,
+    postgres_uri: str,
+    bus_url: str,
+    bus_enabled: bool = True,
+    service_name: str = "orion-field-digester",
+    service_version: str = "0.1.0",
+    node_name: str = "athena",
+    biometrics_node: str = DEFAULT_BIOMETRICS_NODE,
+    now: datetime | None = None,
+) -> Dict[str, Any]:
+    """Load, compute, publish. Never raises; returns a summary for the worker to log."""
+    started = time.monotonic()
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    window_end = moment.replace(minute=0, second=0, microsecond=0)
+    since = window_end - timedelta(days=wbs.PROFILE_DAYS + live.SPAN_DAYS)
+    try:
+        raw, names, group, idx, counts = load(
+            postgres_uri, since, until=window_end, biometrics_node=biometrics_node
+        )
+        row = build_structure(raw, names, group, idx, window_end=window_end, source_row_counts=counts)
+    except Exception as exc:
+        logger.warning("whole_body_structure_cycle_failed: %s", exc, exc_info=True)
+        return {"ok": False, "stage": "measurement", "error": str(exc), "structure_id": None,
+                "published": False, "elapsed_seconds": round(time.monotonic() - started, 3)}
+    result = publish_structure(
+        bus_url=bus_url,
+        bus_enabled=bus_enabled,
+        structure=row,
+        service_name=service_name,
+        service_version=service_version,
+        node_name=node_name,
+    )
+    return {
+        "ok": bool(result.get("ok")),
+        "stage": "completed" if result.get("ok") else "publish",
+        "error": result.get("error"),
+        "structure_id": row.structure_id,
+        "insufficient_data": row.insufficient_data,
+        "body_coupling_z": row.body_coupling.z if row.body_coupling else None,
+        "body_mind_coupling_z": row.body_mind_coupling.z if row.body_mind_coupling else None,
+        "published": bool(result.get("ok")),
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+    }

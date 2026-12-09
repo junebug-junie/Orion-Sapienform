@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 import logging
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,6 +32,10 @@ from orion.substrate.causal_geometry_producer import (
     MEASUREMENT_TIMEOUT_SECONDS,
     invalidate_in_flight_measurement,
     run_causal_geometry_production_cycle,
+)
+from orion.substrate.whole_body_structure_producer import (
+    STRUCTURE_TIMEOUT_SECONDS,
+    run_structure_cycle,
 )
 
 logger = logging.getLogger("orion.field.digester")
@@ -66,6 +71,7 @@ class FieldDigesterWorker:
         self._health_monitor = HealthMonitor(self._store, self._settings)
         self._stop = asyncio.Event()
         self._causal_geometry_last_cycle: dict[str, Any] | None = None
+        self._structure_last_cycle: dict[str, Any] | None = None
 
     async def start(self) -> None:
         asyncio.create_task(self._poll_loop(), name="field-digester-poll")
@@ -73,6 +79,9 @@ class FieldDigesterWorker:
         asyncio.create_task(self._health_loop(), name="field-digester-health")
         asyncio.create_task(
             self._causal_geometry_producer_loop(), name="field-digester-causal-geometry-producer"
+        )
+        asyncio.create_task(
+            self._structure_producer_loop(), name="field-digester-causal-geometry-structure"
         )
 
     def causal_geometry_heartbeat_details(self) -> dict[str, Any]:
@@ -82,17 +91,33 @@ class FieldDigesterWorker:
         Juniper is not paged from this key unless a consumer of details is added.
         """
         last = getattr(self, "_causal_geometry_last_cycle", None)
+        out: dict[str, Any]
         if not last:
-            return {"causal_geometry": {"last_cycle": None}}
-        return {
-            "causal_geometry": {
-                "ok": bool(last.get("ok")),
-                "stage": last.get("stage"),
-                "error": last.get("error"),
-                "elapsed_seconds": last.get("elapsed_seconds"),
-                "snapshot_published": last.get("snapshot_published"),
+            out = {"causal_geometry": {"last_cycle": None}}
+        else:
+            out = {
+                "causal_geometry": {
+                    "ok": bool(last.get("ok")),
+                    "stage": last.get("stage"),
+                    "error": last.get("error"),
+                    "elapsed_seconds": last.get("elapsed_seconds"),
+                    "snapshot_published": last.get("snapshot_published"),
+                }
             }
-        }
+        structure = getattr(self, "_structure_last_cycle", None)
+        out["causal_geometry_structure"] = (
+            {"last_cycle": None}
+            if not structure
+            else {
+                "ok": bool(structure.get("ok")),
+                "stage": structure.get("stage"),
+                "error": structure.get("error"),
+                "structure_id": structure.get("structure_id"),
+                "insufficient_data": structure.get("insufficient_data"),
+                "elapsed_seconds": structure.get("elapsed_seconds"),
+            }
+        )
+        return out
 
     async def stop(self) -> None:
         self._stop.set()
@@ -220,6 +245,67 @@ class FieldDigesterWorker:
                 continue
             except asyncio.CancelledError:
                 break
+
+    def _structure_producer_tick(self) -> None:
+        if not self._settings.causal_geometry_structure_enabled:
+            return
+        result = run_structure_cycle(
+            postgres_uri=self._settings.postgres_uri,
+            bus_url=self._settings.orion_bus_url,
+            bus_enabled=self._settings.orion_bus_enabled,
+            service_name=self._settings.service_name,
+            service_version=self._settings.service_version,
+            node_name=self._settings.node_name,
+        )
+        self._structure_last_cycle = result
+        if result["ok"]:
+            logger.info(
+                "whole_body_structure_cycle_completed structure_id=%s insufficient_data=%s "
+                "body_coupling_z=%s body_mind_coupling_z=%s elapsed_seconds=%s",
+                result["structure_id"],
+                result.get("insufficient_data"),
+                result.get("body_coupling_z"),
+                result.get("body_mind_coupling_z"),
+                result.get("elapsed_seconds"),
+            )
+        else:
+            logger.warning(
+                "whole_body_structure_cycle_failed stage=%s error=%s elapsed_seconds=%s",
+                result["stage"],
+                result["error"],
+                result.get("elapsed_seconds"),
+            )
+
+    async def _structure_producer_loop(self) -> None:
+        """Hourly Layer 2 row. Sleeps to a few minutes past the next hour, so each row scores
+        whole buckets that the bus mirror has already closed and sql-writer has stored."""
+        while not self._stop.is_set():
+            interval = max(60.0, float(self._settings.causal_geometry_structure_interval_minutes) * 60.0)
+            now = time.time()
+            wait = interval - (now % interval) + 120.0  # 2 min after the boundary
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=wait)
+                break
+            except asyncio.TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                break
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(self._structure_producer_tick),
+                    timeout=float(STRUCTURE_TIMEOUT_SECONDS),
+                )
+            except asyncio.TimeoutError:
+                self._structure_last_cycle = {
+                    "ok": False,
+                    "stage": "timeout",
+                    "error": f"wait_for exceeded {STRUCTURE_TIMEOUT_SECONDS}s",
+                    "structure_id": None,
+                    "elapsed_seconds": float(STRUCTURE_TIMEOUT_SECONDS),
+                }
+                logger.warning("whole_body_structure_cycle_timeout timeout_sec=%s", STRUCTURE_TIMEOUT_SECONDS)
+            except Exception:
+                logger.exception("field_digester_structure_producer_tick_failed")
 
     async def _health_loop(self) -> None:
         while not self._stop.is_set():

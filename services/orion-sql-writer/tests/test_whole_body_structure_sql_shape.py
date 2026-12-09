@@ -1,0 +1,109 @@
+"""Shape checks for the Layer 2 write path (Patch 4, issue #3291). No Postgres required.
+
+Bus -> sql-writer -> SQL: `WholeBodyStructureSQL` is in MODEL_MAP and INSERT_ONLY_MODELS, the
+kind is routed in DEFAULT_ROUTE_MAP and in .env_example (the env alias replaces the default), the
+channel is subscribed in both, the columns equal the shared column tuple the Hub reads, and the
+90-day prune keeps recent rows.
+"""
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from sqlalchemy import create_engine, inspect
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
+
+from orion.schemas.causal_geometry import (  # noqa: E402
+    WHOLE_BODY_STRUCTURE_SQL_COLUMNS,
+    StructureFeatureV1,
+    WholeBodyStructureV1,
+)
+
+from app.models.whole_body_structure import WholeBodyStructureSQL, prune_old_structure_rows  # noqa: E402
+from app.settings import DEFAULT_ROUTE_MAP, Settings  # noqa: E402
+from app.worker import INSERT_ONLY_MODELS, MODEL_MAP  # noqa: E402
+
+CHANNEL = "orion:causal_geometry:structure"
+KIND = "causal.geometry.structure.v1"
+END = datetime(2026, 12, 9, 9, tzinfo=timezone.utc)
+
+
+def _row(end: datetime = END) -> WholeBodyStructureV1:
+    feat = StructureFeatureV1(
+        observed=1.2, null_mean=0.9, null_sd=0.2, z=1.5, p_real=0.95, n_null=20,
+        null_min_gap_buckets=55, channels=16, channels_by_group={"body": 16}, gate_verdict="keep",
+    )
+    return WholeBodyStructureV1(
+        structure_id=f"wbs:{end.isoformat()}",
+        generated_at=end,
+        window_start=end - timedelta(hours=24),
+        window_end=end,
+        span_start=end - timedelta(days=7),
+        body_coupling=feat,
+        body_mind_coupling=None,
+        source_row_counts={"orion_biometrics_summary": 100},
+        notes=["body_mind_coupling: needs both groups (body=16, mind=0)"],
+    )
+
+
+def _sql_kwargs(row: WholeBodyStructureV1) -> dict:
+    data = row.model_dump()
+    keys = {attr.key for attr in inspect(WholeBodyStructureSQL).attrs}
+    return {k: v for k, v in data.items() if k in keys}
+
+
+def _env_line(prefix: str) -> str:
+    for line in (SERVICE_ROOT / ".env_example").read_text().splitlines():
+        if line.startswith(prefix):
+            return line
+    raise AssertionError(f"{prefix} not in .env_example")
+
+
+def test_routes_and_subscriptions_in_code_and_operator_contract() -> None:
+    assert DEFAULT_ROUTE_MAP[KIND] == "WholeBodyStructureSQL"
+    assert MODEL_MAP["WholeBodyStructureSQL"] == (WholeBodyStructureSQL, WholeBodyStructureV1)
+    assert CHANNEL in Settings.model_fields["sql_writer_subscribe_channels"].default
+    assert f'"{KIND}":"WholeBodyStructureSQL"' in _env_line("SQL_WRITER_ROUTE_MAP_JSON=")
+    assert f'"{CHANNEL}"' in _env_line("SQL_WRITER_SUBSCRIBE_CHANNELS=")
+    assert WholeBodyStructureSQL in INSERT_ONLY_MODELS
+
+
+def test_columns_equal_the_shared_tuple_the_hub_reads() -> None:
+    assert {a.key for a in inspect(WholeBodyStructureSQL).attrs} == set(WHOLE_BODY_STRUCTURE_SQL_COLUMNS)
+    assert set(WHOLE_BODY_STRUCTURE_SQL_COLUMNS) == set(WholeBodyStructureV1.model_fields) - {"schema_version"}
+
+
+def test_write_redelivery_and_prune_on_sqlite() -> None:
+    engine = create_engine("sqlite://")
+    WholeBodyStructureSQL.__table__.create(bind=engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as s:
+        s.add(WholeBodyStructureSQL(**_sql_kwargs(_row())))
+        s.commit()
+        s.add(WholeBodyStructureSQL(**_sql_kwargs(_row())))  # same hour delivered twice
+        try:
+            s.commit()
+            raise AssertionError("duplicate structure_id must hit the primary key")
+        except IntegrityError:
+            s.rollback()
+        stored = s.query(WholeBodyStructureSQL).one()
+        assert stored.body_coupling["z"] == 1.5 and stored.body_mind_coupling is None
+        for days in (30, 89, 91, 200):
+            s.add(WholeBodyStructureSQL(**_sql_kwargs(_row(END - timedelta(days=days)))))
+        s.commit()
+        assert prune_old_structure_rows(s) == 2
+        s.commit()
+        assert s.query(WholeBodyStructureSQL).count() == 3
+
+
+def test_migration_file_matches_the_model_columns() -> None:
+    sql = (REPO_ROOT / "services/orion-sql-db/manual_migration_whole_body_structure_hourly_v1.sql").read_text()
+    assert "CREATE TABLE IF NOT EXISTS whole_body_structure_hourly" in sql
+    for col in WHOLE_BODY_STRUCTURE_SQL_COLUMNS:
+        assert f"    {col} " in sql

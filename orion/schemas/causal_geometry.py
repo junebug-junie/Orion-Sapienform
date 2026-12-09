@@ -122,3 +122,72 @@ CAUSAL_GEOMETRY_SNAPSHOT_SQL_COLUMNS: tuple[str, ...] = (
     "divergence",
     "notes",
 )
+
+
+# --- Layer 2: whole-body structure (Patch 4, issue #3291) -------------------------------------
+
+WHOLE_BODY_STRUCTURE_KIND_V1 = "causal.geometry.structure.v1"
+
+
+class StructureFeatureV1(BaseModel):
+    """One Layer 2 feature for one 24 h window, against its shifted null.
+
+    `observed` and the null are in nats. `z` is (observed - null mean) / null sd, None when the
+    null has no spread. `p_real` is the share of null draws below the observed value (no alpha
+    line). `gate_verdict` is the Patch 2 replay verdict this feature ships under
+    (docs/superpowers/evidence/2026-11-24-whole-body-structure-replay/report.md).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    observed: float
+    null_mean: float
+    null_sd: float
+    z: float | None = None
+    p_real: float = Field(ge=0.0, le=1.0)
+    n_null: int = Field(ge=1)
+    null_min_gap_buckets: int = Field(ge=0)
+    channels: int = Field(ge=2)
+    channels_by_group: dict[str, int] = Field(default_factory=dict)
+    gate_verdict: Literal["keep", "keep_provisional_display_only"]
+
+
+class WholeBodyStructureV1(BaseModel):
+    """Hourly Layer 2 row: only the features the Patch 2 gate kept.
+
+    Kept: `body_coupling` (body pressures only; 30-day replay passed beat-null and rest) and
+    `body_mind_coupling` (whole body; provisional, display only until its spark-signal link is
+    traced). Held or dropped features (whole-body coupling, O-information, effective modes,
+    leading share, drift) are not published. A feature is None when its block had too little
+    data; `insufficient_data` is True when both are None.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["causal.geometry.structure.v1"] = WHOLE_BODY_STRUCTURE_KIND_V1
+    structure_id: str
+    generated_at: datetime
+    window_start: datetime
+    window_end: datetime
+    span_start: datetime  # first row the channel rule and the shifted null draw from
+    insufficient_data: bool = False
+    body_coupling: StructureFeatureV1 | None = None
+    body_mind_coupling: StructureFeatureV1 | None = None
+    source_row_counts: dict[str, int] = Field(default_factory=dict)
+    notes: list[str] = Field(default_factory=list)
+
+
+# Column list of `whole_body_structure_hourly`, shared by the sql-writer model and the Hub reader
+# (same reason as CAUSAL_GEOMETRY_SNAPSHOT_SQL_COLUMNS). Excludes the fixed `schema_version`.
+WHOLE_BODY_STRUCTURE_SQL_COLUMNS: tuple[str, ...] = (
+    "structure_id",
+    "generated_at",
+    "window_start",
+    "window_end",
+    "span_start",
+    "insufficient_data",
+    "body_coupling",
+    "body_mind_coupling",
+    "source_row_counts",
+    "notes",
+)

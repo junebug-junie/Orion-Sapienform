@@ -27,7 +27,7 @@ The cognition-walls arc, design `docs/superpowers/specs/2026-12-04-cognition-wal
 
 ## What this does not do
 
-- No producer writes a chat "(formerly X)" successor today. The distiller's write-time supersede path exists but has never written one live (query below). So this path is ready but idle until a writer exists. Filed as a follow-up.
+- No producer writes a chat "(formerly X)" successor today. The distiller's write-time supersede path exists but has never written one live (query below). So this path is ready but idle until a writer exists. Filed as issue #4785.
 - It does not read meaning. If the distiller wrongly invents "Biscuit (formerly Pip)" from her sentence "Pip and Biscuit played", the check passes, because one sentence of hers holds both names. That is the limit of a deterministic check without a rename phrase list (house rule: no word lists).
 - It does not touch the rewrite or the page check themselves.
 
@@ -165,10 +165,10 @@ docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "GRANT SELECT 
 - Severity: low. Concern: the chat path has no producer yet, so it is UNVERIFIED live. Mitigation: follow-up issue filed; pg test drives the real SQL.
 - Severity: low. Concern: governor deployed before the grant. Mitigation: operator-pairs fallback, logged; check-script FLOOR.
 - Severity: medium-low. Concern: a distiller mistake in a sentence that names both could mint a wrong rule. Mitigation: retire the successor revokes it; the rewrite annotates, never erases, single-word names.
-- Issues opened: see PR comment / final report. Issues closed: issue #4705 (Fixes #4705).
+- Issues opened: issue #4785 (no writer makes a chat "(formerly X)" successor yet). Issues closed: issue #4705 (Fixes #4705).
 
 ## PR link
 
-(filled after creation)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4784
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

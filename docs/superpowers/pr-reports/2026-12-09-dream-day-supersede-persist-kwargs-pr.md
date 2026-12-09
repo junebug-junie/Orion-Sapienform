@@ -20,7 +20,7 @@ After merge and durable-runs redeploy, a completed `dream.day` can hand its supe
 
 ## What this does not do
 
-Does not flip `MEMORY_SUPERSEDE_APPLY`. Does not prove a live successful `dream.day` yet (that needs redeploy + a night window). Does not change fold/refuse logging from issue #4146.
+Does not flip `MEMORY_SUPERSEDE_APPLY`. Does not prove a live successful `dream.day` yet (that needs redeploy + a night window). Does not change fold/refuse logging from issue #4146. Does not backfill or auto-rewrite past nights that already burned their poll retries (`dream-day-2026-12-05`, `dream-day-2026-12-07` / `-a2`): those nights' `episode_memory` rows were never written, and this PR does not restore them. Recovery is a separate operator hand trigger (`POST /dream-day/run?day=…`) after durable-runs is redeployed, or they stay lost.
 
 ## Summary
 
@@ -106,11 +106,14 @@ Yes — after merge, Juniper must redeploy `orion-durable-runs` from the clean p
 - Severity: low for this patch; medium for issue #4152 until live re-verify
 - Concern: live `source=dream_day` rows remain 0 until redeploy + night window
 - Mitigation: issue comment links live evidence; keep issue #4152 open until verified
+- Lost nights named: `2026-12-05` and `2026-12-07` have zero `episode_memory` for their dream-day run_ids; poll already spent `MAX_RUNS_PER_DAY` on `2026-12-07`. Not restored by this PR.
+- Issue #4152 close bar: a live `memory_supersede_run` row with `source=dream_day` is enough. With `MEMORY_SUPERSEDE_APPLY=false`, expect `apply` refused and `applied=[]` — that is the intended audit proof, not a soft apply.
+- Tonight (~08:20Z Denver window): if this is still unmerged/unredeployed, that night fails the same TypeError (up to two poll attempts) and is another miss unless hand-retried after the fix is live.
 - Note: issue #4146 still has 2 fold rejects with kinds-only attempt rows; refuse-time health/logs still UNVERIFIED after restart (out of scope)
 
 ## Live failure evidence (issue #4152)
 
-Post-deploy (after PR #4553): 2 failed `dream.day` runs (`dream-day-2026-12-07`, `dream-day-2026-12-07-a2`) with `TypeError: ... unexpected keyword argument 'supersede…'`; `memory_supersede_run` `source=dream_day` still 0 all-time.
+Post-deploy (after PR #4553): 2 failed `dream.day` runs (`dream-day-2026-12-07`, `dream-day-2026-12-07-a2`) with `TypeError: ... unexpected keyword argument 'supersede…'`; `memory_supersede_run` `source=dream_day` still 0 all-time. `episode_memory` also empty for `dream-day-2026-12-07` and `dream-day-2026-12-05` (nights around them hold rows).
 
 ## PR link
 

@@ -85,6 +85,9 @@ Does not flip `MEMORY_SUPERSEDE_APPLY`. Does not prove a live successful `dream.
   services/orion-durable-runs/tests/test_dream_day_citable_facts.py \
   services/orion-durable-runs/tests/test_dream_carry_graph.py -q
 → 168 passed (2026-12-09, after merging origin/main at c5bea8b0aa; two off-switch tests added)
+
+/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest services/orion-durable-runs/tests -q
+→ 1312 passed, 173 skipped (2026-12-09, commit 0335bf649d)
 ```
 
 ## Evals run
@@ -144,7 +147,7 @@ Yes. After merge, redeploy `orion-durable-runs` from the clean primary `main` ch
 - None of the three is restored by this PR. Recovery is issue #4850 and waits on Juniper. A hand re-run before the deploy fails on the same TypeError and uses up an attempt.
 - Issue #4152 close bar (tightened twice after Orion's reviews): one `memory_supersede_run` row with `source=dream_day` whose `counts` has no `error`, `checked` > 0, `asked` > 0 and `check_errors` = 0, and whose `refused_because` has no `dense_unavailable`, no `node_error:*` and no `check_errors`. `check_errors` counts the asked pairs whose model call failed or whose answer did not parse; the same pairs show as `error` inside `counts.abstained`. `apply = refused` with `apply_switch_off:MEMORY_SUPERSEDE_APPLY` in `refused_because` (an `eval_gate:*` reason may sit beside it) and `applied = []` is expected and still counts. A row where every pair abstained with a `vote:*` or `numbered_item_not_in_b` reason also counts: the model answered every pair and found no correction. A row with `error`, with `asked = 0`, or with any `check_errors`, does not close the issue. The PR body says `Refs #4152`, not `Fixes`, so the merge does not close it.
 - What the bar does not prove: that the check can find a correction on live data. The write-time check has asked 420 pairs in 41 distill runs and linked none (220 `vote:unrelated`, 156 `vote:compatible`, 21 `numbered_item_not_in_b`, 20 `vote:refine`, 3 `error`; `python3 scripts/orion_sql_read.py "SELECT key, sum(value::int) FROM memory_supersede_run, jsonb_each_text(coalesce(counts->'abstained','{}'::jsonb)) WHERE source='distill' GROUP BY 1 ORDER BY 2 DESC"`). The precision eval of 2026-12-01 did act on 22 of 34 real corrections with 0 wrong. The first live link is issue #4147's proof, not this PR's.
-- Issues opened: #4847, #4849, #4850. Issues commented: #4171 (read grants for `durable_admission_runs`, `dream_cycle`), #4152 (close bar). Issues closed: none.
+- Issues opened: #4847, #4849, #4850, #4872 (the durable-runs API has no caller check; port 8124 listens on every interface). Issues commented: #4171 (read grants for `durable_admission_runs`, `dream_cycle`, `gpu_pool_cards`), #4152 (close bar, twice), #4147 (420 pairs asked, 0 links), #4847 (a hand re-run bids `background` too), #4849 (what Orion asked to be able to read), #4850 (the clock, and what a late re-run looks like). Issues closed: none.
 - Note: issue #4146 still has 2 fold rejects with kinds-only attempt rows; refuse-time health/logs still UNVERIFIED after restart (out of scope).
 
 ## Live failure evidence (issue #4152)

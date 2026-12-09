@@ -42,6 +42,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: services/orion-hub/tests/requirements-reading.txt
       - name: Install
         run: |
@@ -49,6 +50,11 @@ jobs:
             "markdown-it-py>=3.0,<5" "Pillow>=10.4,<13" "httpx>=0.27,<1"
       # Two invocations: collected together, the root and Hub test trees
       # collide at collection (pre-existing, also on main).
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-hub/tests/requirements-reading.txt
       - name: Prompt + grant files
         env:
           PYTHONPATH: ${{ github.workspace }}

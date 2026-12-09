@@ -58,7 +58,8 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: requirements-dev.txt
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-static-gates.yml
 
       # Static gate dependencies plus pytest for the env-sync regression suite.
       - name: Install minimal deps
@@ -137,6 +138,11 @@ jobs:
       # orion:grammar:event's producer list in channels.yaml vs a static scan of
       # every GrammarProvenanceV1(source_service=...) call site. The list had
       # three phantom vision producers and was missing substrate-runtime.
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-static-gates.yml
       - name: Grammar event producer catalog matches emitting code
         run: python -m pytest tests/test_grammar_event_producer_catalog.py -q -p no:cacheprovider
 
@@ -151,7 +157,9 @@ jobs:
       - name: CI service images pulled from GHCR with credentials
         run: python -m pytest tests/test_ci_service_image_sources.py -q -p no:cacheprovider
 
-      # Python jobs use the shared pip-cache composite (2026-12-09). Direct
+      # Python jobs use the shared pip-cache composite (2026-12-09). The gate
+      # checks real requirement paths, refuses fat wheels (torch, spacy, …),
+      # and requires the save step to skip pull_request. Direct
       # actions/setup-python calls were cold-installing on every run.
       - name: CI Python jobs use the pip-cache composite
         run: python -m pytest tests/test_ci_pip_cache_composite.py -q -p no:cacheprovider

@@ -19,8 +19,14 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: requirements-dev.txt
+          cache: "on"
+          cache-dependency-path: .github/workflows/regulation-measurements.yml
       - run: pip install pytest pydantic==2.10.3
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/regulation-measurements.yml
       - run: >-
           python -m pytest -q scripts/analysis/tests/test_regulation_measurements.py
           services/orion-attention-runtime/evals/test_focus_run_replay.py

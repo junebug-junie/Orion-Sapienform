@@ -1,81 +1,173 @@
-"""Every CI Python job must use the shared pip-cache composite.
+"""CI Python jobs restore a pip cache only for paths they really install.
 
-Until 2026-12-09, ~100 workflows called actions/setup-python with no
-cache: pip, so almost every job re-downloaded wheels on a cold runner.
-The composite (.github/actions/setup-orion-python) turns caching on once.
-This gate keeps new workflows from silently going cold again.
+See docs/superpowers/specs/2026-12-09-ci-pip-cache-composite-design.md.
+The first cut keyed missing files and saved ~10 GB from a pull request.
+This gate is the correction.
 """
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
+import yaml
+
+from scripts.check_ci_pip_cache import (
+    align_workflow_text,
+    check_repo,
+    check_workflow_text,
+)
+from scripts.ci_pip_cache_key import CacheKeyError, compute_key
+
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOWS = ROOT / ".github" / "workflows"
-COMPOSITE = ROOT / ".github" / "actions" / "setup-orion-python" / "action.yml"
-COMPOSITE_USES = "./.github/actions/setup-orion-python"
-
-_DIRECT_SETUP = re.compile(
-    r"^\s*- uses: actions/setup-python@",
-    re.MULTILINE,
-)
-_COMPOSITE_USES = re.compile(
-    r"^\s*- uses: \./\.github/actions/setup-orion-python\s*$",
-    re.MULTILINE,
-)
-_CACHE_PATH = re.compile(
-    r"cache-dependency-path:\s*(?:\||>|)\s*",
-)
+SETUP = ROOT / ".github" / "actions" / "setup-orion-python" / "action.yml"
+SAVE = ROOT / ".github" / "actions" / "save-orion-pip-cache" / "action.yml"
 
 
-def test_composite_action_exists_and_enables_pip_cache():
-    assert COMPOSITE.is_file(), f"missing composite at {COMPOSITE}"
-    text = COMPOSITE.read_text(encoding="utf-8")
-    assert "cache: pip" in text
-    assert "actions/setup-python@v5" in text
+def test_setup_action_restores_and_does_not_turn_on_setup_python_cache():
+    doc = yaml.safe_load(SETUP.read_text(encoding="utf-8"))
+    steps = doc["runs"]["steps"]
+    python_steps = [s for s in steps if str(s.get("uses", "")).startswith("actions/setup-python@")]
+    assert len(python_steps) == 1
+    assert "cache" not in (python_steps[0].get("with") or {})
+    restore = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache/restore@")]
+    assert restore and restore[0]["with"]["path"] == "~/.cache/pip"
+    assert "restore-keys" not in restore[0]["with"]
 
 
-def test_no_workflow_calls_setup_python_directly():
-    bad = []
-    for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
-        text = path.read_text(encoding="utf-8")
-        if _DIRECT_SETUP.search(text):
-            bad.append(path.name)
-    assert not bad, (
-        "workflows must use ./.github/actions/setup-orion-python "
-        f"(not actions/setup-python directly):\n" + "\n".join(bad)
-    )
+def test_save_action_skips_pull_request_and_saves_only_on_a_miss():
+    text = SAVE.read_text(encoding="utf-8")
+    assert "github.event_name != 'pull_request'" in text
+    doc = yaml.safe_load(text)
+    steps = doc["runs"]["steps"]
+    save_steps = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache/save@")]
+    assert len(save_steps) == 1
+    assert save_steps[0].get("continue-on-error") is True
+    assert "cache-hit" in str(save_steps[0].get("if"))
 
 
-def test_composite_callers_set_cache_dependency_path():
-    """Each composite use must name the files that key the pip cache."""
-    bad = []
-    for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
-        text = path.read_text(encoding="utf-8")
-        for match in _COMPOSITE_USES.finditer(text):
-            # Look at the following `with:` block (until next list item at same indent).
-            start = match.end()
-            indent = re.match(r"^(\s*)-", match.group(0), re.M)
-            step_indent = indent.group(1) if indent else "      "
-            # Scan forward for cache-dependency-path before the next step at same indent.
-            rest = text[start:]
-            next_step = re.search(
-                rf"^{re.escape(step_indent)}- ",
-                rest,
-                re.MULTILINE,
+def test_repo_workflows_match_the_pip_cache_gate():
+    errors = check_repo(ROOT)
+    assert not errors, "\n".join(errors)
+
+
+def test_key_changes_when_a_requirement_file_changes(tmp_path: Path):
+    import os
+
+    req = tmp_path / "requirements.txt"
+    req.write_text("pytest==8\n", encoding="utf-8")
+    prev = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        first, _prefix = compute_key(
+            ["requirements.txt"],
+            python_version="3.12",
+            runner_os="Linux",
+            runner_arch="X64",
+        )
+        req.write_text("pytest==9\n", encoding="utf-8")
+        second, _prefix = compute_key(
+            ["requirements.txt"],
+            python_version="3.12",
+            runner_os="Linux",
+            runner_arch="X64",
+        )
+    finally:
+        os.chdir(prev)
+    assert first != second
+    assert first.startswith("orion-pip-v1-Linux-X64-py3.12-")
+
+
+def test_missing_cache_path_fails(tmp_path: Path):
+    import os
+    prev = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        try:
+            compute_key(
+                ["requirements.txt"],
+                python_version="3.12",
+                runner_os="Linux",
+                runner_arch="X64",
             )
-            block = rest[: next_step.start()] if next_step else rest[:800]
-            if not _CACHE_PATH.search(block):
-                line = text[: match.start()].count("\n") + 1
-                bad.append(f"{path.name}:{line}")
-    assert not bad, (
-        "setup-orion-python uses missing cache-dependency-path:\n" + "\n".join(bad)
-    )
+        except CacheKeyError as exc:
+            assert "requirements.txt" in str(exc.code)
+        else:
+            raise AssertionError("missing path should fail the key step")
+    finally:
+        os.chdir(prev)
 
 
-def test_at_least_one_workflow_uses_the_composite():
-    hits = 0
-    for path in WORKFLOWS.glob("*.yml"):
-        if COMPOSITE_USES in path.read_text(encoding="utf-8"):
-            hits += 1
-    assert hits >= 1, "parser found no composite callers; the gate would be vacuous"
+_DEMO = """\
+name: demo
+on: pull_request
+jobs:
+  bio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache-dependency-path: requirements.txt
+      - name: Collector
+        working-directory: services/orion-biometrics
+        run: pip install -r requirements.txt
+  fat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+  inline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.11"
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install pytest pydantic
+"""
+
+
+def test_align_fixes_working_directory_fat_wheels_and_inline_pins(tmp_path: Path):
+    workflow = Path(".github/workflows/demo.yml")
+    bio = tmp_path / "services" / "orion-biometrics"
+    bio.mkdir(parents=True)
+    (bio / "requirements.txt").write_text("fastapi==0.115.9\n", encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_text("pytest==8\n", encoding="utf-8")
+    rel = workflow.as_posix()
+    aligned = align_workflow_text(_DEMO, rel, tmp_path)
+    assert "cache-dependency-path: requirements.txt\n" not in aligned
+    assert "services/orion-biometrics/requirements.txt" in aligned
+    assert 'cache: "off"' in aligned
+    # The inline job must not keep the requirements-dev.txt key it does not install.
+    inline = aligned.split("inline:", 1)[1]
+    assert "requirements-dev.txt" not in inline
+    assert rel in inline
+    assert 'python-version: "3.11"' in inline
+    assert "github.event_name != 'pull_request'" in aligned
+    again = align_workflow_text(aligned, rel, tmp_path)
+    assert again == aligned
+    dest = tmp_path / workflow
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(aligned, encoding="utf-8")
+    assert check_workflow_text(aligned, rel, tmp_path) == []
+
+
+def test_name_before_uses_still_counts_as_a_direct_setup_python(tmp_path: Path):
+    text = """\
+name: demo
+on: pull_request
+jobs:
+  hidden:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+"""
+    errors = check_workflow_text(text, ".github/workflows/demo.yml", tmp_path)
+    assert any("setup-python" in err for err in errors)

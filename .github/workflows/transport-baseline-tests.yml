@@ -61,6 +61,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: |
             services/orion-equilibrium-service/requirements.txt
             services/orion-sql-writer/requirements.txt
@@ -71,6 +72,14 @@ jobs:
           python -m pip install -r services/orion-equilibrium-service/requirements.txt
           python -m pip install -r services/orion-sql-writer/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            services/orion-sql-writer/requirements.txt
+            requirements-dev.txt
       - name: Reducer + grader
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider \

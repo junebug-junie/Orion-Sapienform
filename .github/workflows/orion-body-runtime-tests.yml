@@ -37,6 +37,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: services/orion-body-runtime/requirements.txt
       - name: Install runtime deps
         run: pip install -r services/orion-body-runtime/requirements.txt
@@ -70,6 +71,11 @@ jobs:
           pip install -q PyYAML
           python3 -c "import yaml; from pathlib import Path; e=yaml.safe_load(Path('config/integration/host_reach.yaml').read_text())['services']['services/orion-body-runtime/docker-compose.yml:orion-body-runtime']['devices:/dev/ttyUSB0']; assert e['status']=='decided' and e['ref']=='#4485', e; print('host_reach body-runtime decided ok')"
 
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-body-runtime/requirements.txt
   firmware-compile:
     runs-on: ubuntu-latest
     steps:

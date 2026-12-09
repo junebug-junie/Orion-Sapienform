@@ -21,9 +21,15 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: services/orion-hub/tests/requirements-reading.txt
       - name: Install deps
         run: python -m pip install -r services/orion-hub/tests/requirements-reading.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-hub/tests/requirements-reading.txt
       - name: One rendered lived set; no hand-written pinned-lived filter anywhere (AST)
         env:
           PYTHONPATH: ${{ github.workspace }}

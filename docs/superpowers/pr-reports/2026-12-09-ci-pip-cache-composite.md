@@ -104,6 +104,17 @@ No eval harness for CI workflow YAML. Gate tests cover the contract.
 - Optional later: merge tiny workflows; prebaked CI image; self-hosted runners
 - Watch a second CI run for "Cache restored from" on setup-orion-python
 
+## Orion review (PR #4902, thread b8b40cc06d43)
+
+Answered in the session-thread reply. The code change after that review:
+
+- Pull requests restore only. Main saves. A pull_request cache is stuck on `refs/pull/N/merge`.
+- Fat wheels (torch, spacy, faster-whisper, transformers, opencv) are `cache: "off"`.
+- Cache paths are the files the job installs, with `working-directory` applied. Inline jobs key the workflow file, not `requirements-dev.txt`.
+- No prefix restore-key.
+- The regex migrator is deleted. `scripts/check_ci_pip_cache.py` parses YAML.
+- `prime` failed on `wh_q` in the mind tests. That is issue #4900, not this diff.
+
 ## Status
 
 DONE

@@ -60,9 +60,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: |
-            services/orion-hub/requirements.txt
-            requirements-dev.txt
+          cache: "off"
       - name: Install
         # Same install as orion-hub-full-suite (faster-whisper has no build for this runner).
         run: |

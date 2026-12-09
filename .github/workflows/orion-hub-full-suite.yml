@@ -42,9 +42,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: |
-            services/orion-hub/requirements.txt
-            requirements-dev.txt
+          cache: "off"
       - name: Install
         # faster-whisper is left out: its pinned `av` has no build for this
         # runner, and no hub test imports it (speech runs in its own container).

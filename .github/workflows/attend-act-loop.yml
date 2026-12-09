@@ -42,6 +42,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: |
             services/orion-thought/requirements.txt
             services/orion-sql-writer/requirements.txt
@@ -57,6 +58,13 @@ jobs:
         run: |
           pip install -r services/orion-sql-writer/requirements.txt
           cd services/orion-sql-writer && PYTHONPATH=../..:. python -m pytest -q tests/test_world_settlement_pass.py
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-thought/requirements.txt
+            services/orion-sql-writer/requirements.txt
       - name: Agency episode audit (attention_winner + loop_outcome links)
         run: python -m pytest -q orion/autonomy/tests/test_agency_episode.py orion/autonomy/tests/test_agency_episode_reader.py orion/autonomy/tests/test_agency_episode_world_links.py
       - name: Attend-act loop eval (fixture mode)

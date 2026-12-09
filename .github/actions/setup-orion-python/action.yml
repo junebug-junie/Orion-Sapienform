@@ -1,35 +1,62 @@
 # Shared Python setup for Orion CI.
 #
-# Why: every workflow used to call actions/setup-python with no pip cache,
-# so almost every job re-downloaded wheels on a cold ubuntu-latest VM.
-# This composite turns cache: pip on once; workflows keep their own
-# checkout and pip install steps.
+# Restores ~/.cache/pip when `cache` is on. It does not save.
+# `.github/actions/save-orion-pip-cache` saves, and only on events other
+# than pull_request. A pull_request cache is stored under refs/pull/N/merge
+# and no other branch can read it, so a PR save only spends the repo's
+# 10 GB cache cap.
 #
-# cache-dependency-path keys the GitHub Actions cache. Pass the
-# requirements files that job actually installs from so a bump in one
-# service does not bust every other job's cache.
+# The key is an exact hash of cache-dependency-path. There is no prefix
+# restore-key: a prefix hit would reuse a fat wheel cache and then save
+# that bulk under a new key.
+#
+# Jobs that install torch, spacy, faster-whisper, transformers, or opencv
+# set cache: "off". Those wheels are why the first cut of this PR wrote
+# 10.65 GB on one pull request.
 
 name: setup-orion-python
-description: setup-python with pip download cache for Orion CI jobs
+description: Set up Python and restore the pip download cache
 
 inputs:
   python-version:
     description: Python version for actions/setup-python
     required: false
     default: "3.12"
+  cache:
+    description: '"on" restores the pip cache. "off" skips it (fat wheels).'
+    required: false
+    default: "on"
   cache-dependency-path:
     description: >
-      Newline-separated paths whose content hashes key the pip cache
-      (usually this job's requirements*.txt files).
+      Newline-separated workspace paths hashed into the cache key.
+      Required when cache is on. Resolved from the workspace root.
     required: false
-    default: "requirements-dev.txt"
+    default: ""
+
+outputs:
+  cache-hit:
+    description: true when the exact pip cache key was restored
+    value: ${{ steps.pip-restore.outputs.cache-hit }}
 
 runs:
   using: composite
   steps:
-    - name: Set up Python ${{ inputs.python-version }} (pip cache)
+    - name: Set up Python ${{ inputs.python-version }}
       uses: actions/setup-python@v5
       with:
         python-version: ${{ inputs.python-version }}
-        cache: pip
-        cache-dependency-path: ${{ inputs.cache-dependency-path }}
+    - name: Hash pip cache key
+      id: pipkey
+      if: inputs.cache == 'on'
+      shell: bash
+      env:
+        CACHE_PATHS: ${{ inputs.cache-dependency-path }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+      run: python scripts/ci_pip_cache_key.py
+    - name: Restore pip download cache
+      id: pip-restore
+      if: inputs.cache == 'on'
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cache/pip
+        key: ${{ steps.pipkey.outputs.key }}

@@ -32,6 +32,12 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: requirements-dev.txt
+          cache: "on"
+          cache-dependency-path: .github/workflows/personality-tests.yml
       - run: pip install pytest pydantic==2.11.5 pyyaml
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/personality-tests.yml
       - run: python -m pytest orion/personality/tests scripts/analysis/tests/test_measure_tone_dial_baseline.py scripts/analysis/tests/test_check_voice_habit_labels.py scripts/analysis/tests/test_measure_personality_situation_specificity.py scripts/analysis/tests/test_eval_personality_naming_grounding.py tests/test_personality_schemas_registered.py tests/test_personality_rev3_retire_prose_nodes.py tests/test_personality_relabel_choice_nodes.py -q

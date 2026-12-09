@@ -43,6 +43,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: |
             services/orion-hub/tests/requirements-reading.txt
             services/orion-sql-writer/requirements.txt
@@ -53,6 +54,13 @@ jobs:
           python -m pip install -r services/orion-sql-writer/requirements.txt pytest pytest-asyncio
       # Separate invocations: the root, dream and Hub test trees each own an
       # `app`/`scripts` import root and collide when collected together.
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-hub/tests/requirements-reading.txt
+            services/orion-sql-writer/requirements.txt
       - name: Pure drive + reader rule
         env:
           PYTHONPATH: ${{ github.workspace }}

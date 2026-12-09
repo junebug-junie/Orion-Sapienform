@@ -45,11 +45,17 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: services/orion-signal-gateway/requirements.txt
       - name: Install deps (services/orion-signal-gateway/requirements.txt)
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-signal-gateway/requirements.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-signal-gateway/requirements.txt
       - name: Pytest
         run: |
           PYTHONPATH=.:services/orion-signal-gateway python -m pytest -q \
@@ -65,7 +71,8 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: requirements-dev.txt
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-signal-gateway-tests.yml
       - name: Install deps for cache test only (see workflow header comment)
         run: |
           python -m pip install --upgrade pip
@@ -76,6 +83,11 @@ jobs:
             pydantic-settings \
             PyYAML \
             "redis[hiredis]==5.0.7"
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-signal-gateway-tests.yml
       - name: Pytest services/orion-hub/tests/test_signals_inspect_api.py
         run: |
           PYTHONPATH=. python -m pytest -q \

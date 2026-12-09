@@ -30,9 +30,15 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: services/orion-curiosity-peer/requirements.txt
       - run: pip install -r services/orion-curiosity-peer/requirements.txt pytest pytest-asyncio psycopg2-binary sqlalchemy httpx requests
       # Separate service invocations avoid colliding top-level app packages.
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-curiosity-peer/requirements.txt
       - run: PYTHONPATH=services/orion-curiosity-peer:. python -m pytest services/orion-curiosity-peer/tests -q
       - run: python -m pytest services/orion-hub/tests/test_curiosity_help_request_enqueue.py -q
       # Orion-facing refusal text: role-teach progress line (2026-10-10).

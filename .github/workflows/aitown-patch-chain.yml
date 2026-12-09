@@ -30,12 +30,18 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: requirements-dev.txt
+          cache: "on"
+          cache-dependency-path: .github/workflows/aitown-patch-chain.yml
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - run: pip install pytest pyyaml
       # Real compiler for the undeclared-name gate (issue #4702, PR #4688).
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/aitown-patch-chain.yml
       - run: npm install -g typescript@5.6.3
       - run: python -m pytest -q -rs services/orion-ai-town/tests/test_live_turn_roles_patch.py services/orion-ai-town/tests/test_pre_rebuild.py services/orion-ai-town/tests/test_sim_core.py services/orion-ai-town/tests/test_sim_scenes.py services/orion-ai-town/tests/test_predict_join.py services/orion-ai-town/tests/test_overlay_convex_names.py
         env:

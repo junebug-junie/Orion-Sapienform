@@ -47,6 +47,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: |
             services/orion-harness-governor/requirements.txt
             requirements-dev.txt
@@ -55,6 +56,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-harness-governor/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-harness-governor/requirements.txt
+            requirements-dev.txt
       - name: Warm pool, relay, and FCC motor tests
         run: |
           python -m pytest orion/harness/tests/test_fcc_warm_pool.py \

@@ -51,8 +51,14 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: services/orion-sql-writer/requirements.txt
       - run: pip install -r services/orion-sql-writer/requirements.txt pytest pytest-asyncio httpx PyYAML
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-sql-writer/requirements.txt
       - name: Dream observations and unchanged decisions, including real Postgres
         run: >-
           python -m pytest -q services/orion-dream/tests/test_pressure_history.py

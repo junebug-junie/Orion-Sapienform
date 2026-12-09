@@ -33,7 +33,8 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: requirements-dev.txt
+          cache: "on"
+          cache-dependency-path: .github/workflows/room-claude-context-tests.yml
       # The invite-route tests import scripts.api_routes, which needs most Hub
       # requirements (aiohttp, spacy, ...). faster-whisper/soundfile are left
       # out, as in notify-durable-messages-tests.yml: their `av` dependency
@@ -50,6 +51,11 @@ jobs:
           python -m pip install -r /tmp/companion-reqs.txt
           # rdflib/pyshacl: api_routes imports orion.memory_graph (not in hub requirements.txt).
           python -m pip install "pytest>=8.2,<10" "pytest-asyncio>=0.23,<1" rdflib pyshacl
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/room-claude-context-tests.yml
       - name: Companion (stdin prompt, rotation, sent-line keys, schema compat)
         working-directory: services/orion-room-companion
         run: PYTHONPATH=${{ github.workspace }} python -m pytest tests -q -p no:cacheprovider

@@ -57,9 +57,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: |
-            services/orion-cortex-exec/requirements.txt
-            requirements-dev.txt
+          cache: "off"
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -82,6 +80,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: |
             services/orion-mind/requirements.txt
             requirements-dev.txt
@@ -90,6 +89,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-mind/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-mind/requirements.txt
+            requirements-dev.txt
       - name: A held turn's Mind phases run on its seat
         working-directory: services/orion-mind
         run: PYTHONPATH=${{ github.workspace }}/services/orion-mind:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_mind_turn_route.py
@@ -102,6 +108,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: |
             services/orion-thought/requirements.txt
             requirements-dev.txt
@@ -110,6 +117,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-thought/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-thought/requirements.txt
+            requirements-dev.txt
       - name: orion-thought carries the turn's hold onto the Mind request
         working-directory: services/orion-thought
         run: PYTHONPATH=${{ github.workspace }}/services/orion-thought:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_mind_utterance_origin.py
@@ -122,9 +136,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: |
-            services/orion-hub/requirements.txt
-            requirements-dev.txt
+          cache: "off"
       - name: Install deps
         # Same install as orion-hub-full-suite (faster-whisper's pinned `av` has no runner build).
         run: |

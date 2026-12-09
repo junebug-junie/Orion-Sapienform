@@ -52,8 +52,14 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: requirements-dev.txt
+          cache: "on"
+          cache-dependency-path: .github/workflows/memory-schema-bootstrap.yml
       - run: python -m pip install 'pydantic>=2' pydantic-settings pytest pytest-asyncio asyncpg==0.29.0 psycopg2-binary==2.9.10
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/memory-schema-bootstrap.yml
       - name: Fingerprint skip, lock contention, current schema boots through a backup-style lock (must not skip)
         env:
           RECALL_PG_DSN: postgresql://postgres:postgres@localhost:5432/postgres

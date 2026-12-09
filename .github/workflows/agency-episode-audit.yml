@@ -19,7 +19,13 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: requirements-dev.txt
+          cache: "on"
+          cache-dependency-path: .github/workflows/agency-episode-audit.yml
       - run: pip install pytest psycopg2-binary
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/agency-episode-audit.yml
       - run: python -m pytest orion/autonomy/tests/test_agency_episode.py orion/autonomy/tests/test_agency_episode_reader.py -q
       - run: python orion/autonomy/evals/run_agency_episode_eval.py

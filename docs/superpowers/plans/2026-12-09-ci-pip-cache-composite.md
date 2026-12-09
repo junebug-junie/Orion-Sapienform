@@ -1,5 +1,7 @@
 # CI pip cache composite — Implementation Plan
 
+Revised the same day after Orion's review on PR #4902. The spec is the contract: pull requests restore and do not save, fat wheels are cache off, and the gate parses YAML. The steps below are the first cut.
+
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** Every GitHub Actions Python job uses a shared composite with `cache: pip`, enforced by a gate test.

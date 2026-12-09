@@ -121,9 +121,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
-          cache-dependency-path: |
-            services/orion-hub/requirements.txt
-            requirements-dev.txt
+          cache: "off"
       - uses: actions/setup-node@v4
         with:
           node-version: "20"

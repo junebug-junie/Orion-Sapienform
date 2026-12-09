@@ -41,6 +41,7 @@ jobs:
       - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
           cache-dependency-path: |
             services/orion-field-digester/requirements.txt
             requirements-dev.txt
@@ -49,6 +50,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-field-digester/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-field-digester/requirements.txt
+            requirements-dev.txt
       - name: Engine, calibration, report, producer, plasticity
         run: |
           python -m pytest -q -p no:cacheprovider \

@@ -101,6 +101,14 @@ Not run. Live effect is UNVERIFIED until deploy.
 - Finding (Orion r2 Q3/Q4): Hub changed Orion's words' shape silently, and an unparsed round did not say which unwrap rule refused it.
   - Fix: `ThreadAnswer.normalized` ("unwrapped", "unwrapped+fence_repaired:N", "refused:<rule>"). Hub stores it as turn meta `reply_normalized`, logs `session_roundup_reply_normalized` / `session_roundup_reply_unwrap_refused`, and adds `unwrap=` to `session_thread_reply_unparsed`.
   - Evidence: the unwrap tests assert the value for each case.
+- Finding (Orion r3 Q1/Q4, and the cause of issue #4816): both stuck runs' newest checkpoint holds the full set of writes of its step (status, attempt, last_error, retry_at, `branch:to:retry_wait`) and no checkpoint after it. The node ran and its writes were saved; the commit of the next checkpoint failed (PoolTimeout). LangGraph then shows the finished task in `tasks`, not in `next`.
+  - Fix: `_drive` resumes such a run once per checkpoint (LangGraph applies the saved writes without re-running the node), event `run.step_uncommitted_resumed`. Only a run with no pending step is failed, and both paths first record the checkpoint's state as an event (`run.graph_ended_nonterminal` carries status, checkpoint id, step tasks, attempt, retry_at, last_error).
+  - Evidence: `test_a_step_whose_checkpoint_never_committed_is_resumed_not_failed` deletes the newest checkpoint of a parked run (the live shape) and the run completes; with the resume disabled it ends `failed`.
+- Finding (Orion r3 Q2): the test could pass with a swallowed `aupdate_state` error.
+  - Fix: it now asserts the checkpoint reads `failed`, and that every admitted workflow graph has a `failed` node.
+- Finding (Orion r3 Q5): a flat fence Hub did not repair dropped the impact claim silently.
+  - Fix: mark `+fence_left_flat:N`.
+  - Evidence: `test_a_flat_fence_followed_by_a_line_is_marked_left_flat`.
 - Review found no misfire in the durable-runs change: every waiting state has a pending node, and pause or cancel is handled earlier.
 
 ## Restart required
@@ -114,7 +122,7 @@ scripts/safe_docker_build.sh orion-hub up
 
 - Severity: low. Concern: a run in this state now fails, and is not retried. Mitigation: Hub already holds the threads again after a failed round. Before, the run never ended at all.
 - Severity: low. Concern: a stuck run's checkpoint can stay at "retrying" if the checkpoint write fails while the durable row goes "failed". Mitigation: the driver stops at the terminal row before reading the checkpoint, so it does not spin again; the durable row is the record.
-- Concern: why a pool timeout leaves `next=[]` is not proven. Issue #4816 stays the place for it.
+- Concern: why the pool ran out at that moment is not proven. How it leaves `next=[]` is now proven (see Review findings). After deploy the two live runs resume and re-run their eval; that is UNVERIFIED until deploy.
 - Issues opened: none. Issues closed: issue #4816 (on merge).
 
 ## PR link

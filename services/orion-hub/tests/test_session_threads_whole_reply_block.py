@@ -39,7 +39,14 @@ def test_a_flat_spec_quote_mid_answer_stays_words():
             + "\nWhy is organs NONE here?\n" + FENCE)
     (a,) = core.parse_roundup_reply(text, ["aaa111"])
     assert not a.unparsed and a.body_change_fence is None and "Why is organs NONE" in a.text
-    assert a.normalized == "unwrapped"
+    assert a.normalized == "unwrapped+fence_left_flat:1"   # said, never silent (r3 Q5)
+
+
+def test_a_flat_fence_followed_by_a_line_is_marked_left_flat():
+    """Orion, PR #4855 r3 Q5: a flat fence Hub does not repair drops the claim; the mark says so."""
+    text = FENCE + "\n### thread:aaa111\nNO QUESTIONS\nbody_change\n" + FENCE_BODY + "\nthanks\n" + FENCE
+    (a,) = core.parse_roundup_reply(text, ["aaa111"])
+    assert a.body_change_fence is None and a.normalized == "unwrapped+fence_left_flat:1"
 
 
 def test_a_flat_shape_is_not_repaired_when_the_section_has_a_real_fence():

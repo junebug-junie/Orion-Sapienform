@@ -112,6 +112,49 @@ def test_a_graph_that_ended_without_an_end_status_is_failed_not_retried_forever(
         status = await rt.status(req.run_id)
         assert status["status"] == "failed"
         assert "graph_ended_nonterminal:retrying" in str(status)
+        # The checkpoint itself says failed: a swallowed aupdate_state error cannot pass (Orion, PR #4855 r3 Q2).
+        assert (await rt.graph.aget_state(rt.config(req.run_id))).values["status"] == "failed"
+        # What the checkpoint held before the rewrite stays in the run's history (r3 Q1).
+        [ended] = [e for e in await store.history(req.run_id) if e["event"] == "run.graph_ended_nonterminal"]
+        assert ended["detail"]["status"] == "retrying" and ended["detail"]["step_tasks"] == []
+        # Every admitted workflow graph has the "failed" node this path writes as.
+        assert all("failed" in g.nodes for g in rt.graphs.values())
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_a_step_whose_checkpoint_never_committed_is_resumed_not_failed():
+    """Live 2026-12-09 (issue #4816): the node's writes were saved on the step's checkpoint, but the
+    checkpoint after the step was not (PoolTimeout at commit). LangGraph then shows next=() with the
+    finished task in tasks. Resuming applies the saved writes and the run goes on."""
+    from test_admission_runtime_postgres import occupy_agent
+    from orion.schemas.gpu_pool import GpuLeaseRequestV1
+
+    async def scenario(pool, saver, store):
+        gpu = await InProcessPool().boot()
+        blocker = await occupy_agent(gpu)
+        rt = runtime(pool, saver, store, gpu=gpu, DURABLE_RUNS_HOLD_STATUS_POLL_SEC=0.05)
+        req = request("review-uncommitted-step")
+        await rt.submit(req)
+        await rt._drive(await store.get_run(req.run_id))      # parked in resource_wait
+        cfg = rt.config(req.run_id)
+        newest = (await rt.graph.aget_state(cfg)).config["configurable"]["checkpoint_id"]
+        async with pool.connection() as conn:                 # the commit that never landed
+            await conn.execute("DELETE FROM checkpoint_writes WHERE thread_id=%s AND checkpoint_id=%s",
+                               (req.run_id, newest))
+            await conn.execute("DELETE FROM checkpoints WHERE thread_id=%s AND checkpoint_id=%s",
+                               (req.run_id, newest))
+        snap = await rt.graph.aget_state(cfg)
+        assert not snap.next and snap.tasks and snap.values["status"] not in ("completed", "failed")
+        await gpu.dispatch(GpuLeaseRequestV1(verb="release", lease_id=blocker, outcome="ok"))
+        for _ in range(5):
+            await rt._drive(await store.get_run(req.run_id))
+            if (await store.get_run(req.run_id))["terminal"]:
+                break
+            await asyncio.sleep(0.06)
+        assert (await store.get_run(req.run_id))["terminal"] == "completed"
+        assert any(e["event"] == "run.step_uncommitted_resumed" for e in await store.history(req.run_id))
+        assert not any(e["event"] == "run.graph_ended_nonterminal" for e in await store.history(req.run_id))
         await rt.close()
     asyncio.run(with_database(scenario))
 

@@ -821,7 +821,8 @@ class ThreadAnswer:
     # Set when one closed fence was cut and did not parse. The public words stay in ``text``.
     body_change_fence_error: Optional[str] = None
     # What Hub did to the reply's shape before reading it (PR #4855 r2 Q3/Q4), the same for every thread of
-    # the round: "unwrapped" / "unwrapped+fence_repaired:<n>" (the text was changed), "refused:<guard>"
+    # the round: "unwrapped" [+fence_repaired:<n>] [+fence_left_flat:<n>] (the text was changed; left_flat: a
+    # bare body_change line Hub did not repair, so that section's impact claim was dropped), "refused:<guard>"
     # (a whole-reply code block was left as it was; the round usually ends unparsed), or "" (nothing to do).
     normalized: str = ""
 
@@ -884,19 +885,21 @@ def _in_spans(pos: int, starts: List[int], spans: List[Tuple[int, int]]) -> bool
 _BARE_ANSWER_HEADING_RE = re.compile(r"^###[^\S\n]*thread:([A-Za-z0-9_-]+)[^\S\n]*$")
 
 
-def _repair_flat_body_change(lines: List[str]) -> Tuple[List[str], int]:
+def _repair_flat_body_change(lines: List[str]) -> Tuple[List[str], int, int]:
     """Inside a wrapping code block Orion cannot open an inner fence, so it wrote the ``body_change``
     fence flat (live 2026-12-09 04:50): a line ``body_change`` and then the five ``key:`` lines in order.
     Put the fence marks back so Hub peels it as a fence. Only that exact shape is repaired, and only
     where Orion puts its own fence: at the END of a thread section (nothing but blank lines after it
     before the next bare answer heading or the end), in a section that has no real ``body_change``
     fence. A quote of Hub's format spec in the middle of an answer stays words (Orion, PR #4855 r2 Q2).
-    Returns the lines and how many fences were repaired."""
+    Returns the lines, how many fences were repaired, and how many sections still hold a bare
+    ``body_change`` line that was NOT repaired (a flat fence in another shape: Orion's impact claim
+    is then dropped, and that is said, never silent; Orion, PR #4855 r3 Q5)."""
     from orion.session_threads.body_change_fence import FENCE_KEYS
     width = 1 + len(FENCE_KEYS)
     bounds = [i for i, ln in enumerate(lines) if _BARE_ANSWER_HEADING_RE.match(ln.strip())] + [len(lines)]
     out: List[str] = list(lines[:bounds[0]])
-    repaired = 0
+    repaired = left = 0
     for a, b in zip(bounds, bounds[1:]):
         section = lines[a:b]
         real = any(_CODE_FENCE_RE.match(ln) and _CODE_FENCE_RE.match(ln).group(2).strip() == "body_change"
@@ -907,8 +910,10 @@ def _repair_flat_body_change(lines: List[str]) -> Tuple[List[str], int]:
                 section[i + 1 + k].strip().startswith(f"{key}:") for k, key in enumerate(FENCE_KEYS)):
             section = section[:i] + ["```body_change", *section[i + 1:i + width], "```"] + section[i + width:]
             repaired += 1
+        elif not real and any(ln.strip() == "body_change" for ln in section):
+            left += 1
         out += section
-    return out, repaired
+    return out, repaired, left
 
 
 def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> Tuple[str, str]:
@@ -924,7 +929,7 @@ def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> Tuple[str,
     survive (Orion, PR #4855 Q3). Otherwise the text is returned unchanged (the round stays unparsed).
 
     Returns the text and what happened: "" (the reply does not end in a code block: nothing to do),
-    "unwrapped" or "unwrapped+fence_repaired:<n>", or "refused:<guard>" naming the rule that kept the
+    "unwrapped", plus "+fence_repaired:<n>" and/or "+fence_left_flat:<n>", or "refused:<guard>" naming the rule that kept the
     block whole (Orion, PR #4855 r2 Q3/Q4: a normalization of Orion's words is never silent)."""
     lines = text.split("\n")
     nonblank = [i for i, ln in enumerate(lines) if ln.strip()]
@@ -956,9 +961,10 @@ def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> Tuple[str,
         return text, "refused:heading_not_bare"
     if [b.group(1).lower() for b in bare] != [str(t).lower() for t in round_ids]:
         return text, "refused:headings_not_round_threads_in_order"
-    repaired_lines, repaired = _repair_flat_body_change(inner_lines)
-    return "\n".join(lines[:opening] + repaired_lines), \
-        ("unwrapped+fence_repaired:%d" % repaired if repaired else "unwrapped")
+    repaired_lines, repaired, left = _repair_flat_body_change(inner_lines)
+    how = "unwrapped" + ("+fence_repaired:%d" % repaired if repaired else "") \
+        + ("+fence_left_flat:%d" % left if left else "")
+    return "\n".join(lines[:opening] + repaired_lines), how
 
 
 def parse_roundup_reply(text: str, thread_ids: Sequence[str],

@@ -16,8 +16,10 @@ Held (beat null, never rest): whole-body coupling, O-information. Dropped: effec
 leading share, structure drift. None of them is computed here.
 
 The channel rule and the null match ``scripts/whole_body_structure_replay.py``, with one live
-addition: a channel must also be present in 90% of the scored 24 h window (``WINDOW_MIN_PRESENCE``), so a sensor outage
-in the last day drops the channel instead of reading as "decoupled".
+addition: a channel must also be present in 75% of the scored 24 h window (``WINDOW_MIN_PRESENCE``), so
+an outage of a body, bus or level channel in the last day drops it instead of reading as
+"decoupled". Count channels (acts, turns, salience, curiosity) are zero-filled by the loader, so
+an outage there reads as quiet, not missing -- the same as in the replay.
 """
 from __future__ import annotations
 
@@ -115,7 +117,7 @@ def body_coupling(
     xb = res_span[:, cols]
     keep = [int(j) for j in wbs.select_channels(xb) if _present_in_window(xb, window)[j]]
     if len(keep) < 2:
-        return None, "body_coupling: fewer than 2 body channels pass the 90% presence rule"
+        return None, "body_coupling: fewer than 2 body channels pass the presence rules (90% of the span, 75% of the window)"
     merged, mnames, _, _ = _merge(xb[:, keep], [names[cols[j]] for j in keep])
     if merged.shape[1] < 2:
         return None, "body_coupling: fewer than 2 body channels after the copy merge"
@@ -145,7 +147,7 @@ def body_mind_coupling(
         if present[j] and is_active(raw_span[:, j], names[j])
     ]
     if len(sel) < 2:
-        return None, "body_mind_coupling: fewer than 2 channels pass the channel rule"
+        return None, "body_mind_coupling: fewer than 2 channels pass the channel rules (90% of the span, 75% of the window, active counts)"
     sel_names = [names[j] for j in sel]
     merged, mnames, mgroup, _ = _merge(res_span[:, sel], sel_names, {n: group[n] for n in sel_names})
     body = [i for i, n in enumerate(mnames) if mgroup.get(n) == "body"]

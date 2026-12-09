@@ -122,10 +122,11 @@ explicitly deferred pending live data on whether tension volume drops enough aft
 ## Causal geometry Layer 2: hourly whole-body structure (2026-12-09, issue #3291 Patch 4)
 
 A few minutes after each hour, `_structure_producer_loop` runs
-`orion/substrate/whole_body_structure_producer.py`. It loads 21 days of 5-minute buckets (the
+`orion/substrate/whole_body_structure_producer.py`. It loads 30 days of 5-minute buckets (the
 same loader Layer 1 uses), turns each channel into surprise (value minus its own hour-of-day
-average over the previous 14 days), and scores the last 24 h against 20 shifted copies drawn from
-the last 7 days. It publishes one `WholeBodyStructureV1` on `orion:causal_geometry:structure`;
+average over the previous 14 days), and scores the last 24 h against 20 shifted copies. Body
+coupling draws its copies from every day with body surprise (~27 days, as the Patch 2 replay
+did); body-mind coupling draws from the last 7 days. It publishes one `WholeBodyStructureV1` on `orion:causal_geometry:structure`;
 orion-sql-writer stores it in `whole_body_structure_hourly`; Hub shows it on `/causal-geometry`.
 
 Only the features the Patch 2 replay gate kept are published

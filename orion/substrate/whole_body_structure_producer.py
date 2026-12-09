@@ -1,7 +1,7 @@
 """Hourly Layer 2 producer (causal geometry Patch 4, issue #3291).
 
 Run from ``services/orion-field-digester/app/worker.py``'s ``_structure_producer_loop``. Each
-cycle loads 14 days of time-of-day profile plus a 7-day span (the same loader Layer 1 uses,
+cycle loads 30 days (the same loader Layer 1 uses,
 ``causal_geometry_channels.load``), turns it into surprise, computes the two kept features over the
 last 24 h against 20 shifted copies, and publishes one ``WholeBodyStructureV1`` on
 ``orion:causal_geometry:structure``. orion-sql-writer stores it in ``whole_body_structure_hourly``;
@@ -28,8 +28,14 @@ from orion.substrate.causal_geometry_engine import DEFAULT_BIOMETRICS_NODE
 
 logger = logging.getLogger(__name__)
 
+# The body block draws its shifted copies from every row with body surprise, as the replay's
+# 30-day body-only block did (copies ~19 h apart for 16 channels). A 7-day span would put them
+# ~4.6 h apart, raise the chance level and read real body structure as chance (review finding).
+LOAD_DAYS = 30
 STRUCTURE_SEED = 3290  # replay seed; each hour offsets it by its bucket so draws differ hour to hour
-# Wall-clock cap for one cycle (load ~15 s, math ~seconds). The worker wait_for's slightly above.
+# Wall-clock cap for one cycle (load ~15 s, math ~seconds), enforced by the worker's wait_for.
+# A timed-out thread keeps running (to_thread cannot cancel it) and may later overwrite the
+# worker's "timeout" record with its own result; that is harmless.
 STRUCTURE_TIMEOUT_SECONDS = 10 * 60
 
 
@@ -71,17 +77,27 @@ def build_structure(
     body = body_mind = None
     if raw.size and names:
         res = wbs.tod_residuals(raw, idx)
-        mask = (idx >= bucket_index(span_start)) & (idx < b_end)
-        raw_span, res_span = raw[mask], res[mask]
-        if len(res_span) < window:
-            notes.append(f"span has {len(res_span)} rows, needs at least {window}")
+        rng = np.random.default_rng(seed + b_end)
+        # Body block: every row with any body surprise up to the window end (replay _body_block).
+        before = idx < b_end
+        body_cols = [j for j, n in enumerate(names) if n.startswith("body:")]
+        has_body = before & (np.isfinite(res[:, body_cols]).any(axis=1) if body_cols else False)
+        rows = np.flatnonzero(has_body)
+        res_body = res[rows.min():int(np.flatnonzero(before).max()) + 1] if rows.size else res[:0]
+        if len(res_body) < window:
+            notes.append(f"body_coupling: {len(res_body)} rows of body surprise, needs at least {window}")
         else:
-            rng = np.random.default_rng(seed + b_end)
-            r_body, why = live.body_coupling(res_span, names, window=window, n_null=n_null, rng=rng)
+            r_body, why = live.body_coupling(res_body, names, window=window, n_null=n_null, rng=rng)
             if r_body is not None:
                 body = _feature(r_body, "keep")
             elif why:
                 notes.append(why)
+        # Whole-body block: the last span_days (the replay's whole-body block had ~8 days).
+        mask = (idx >= bucket_index(span_start)) & before
+        raw_span, res_span = raw[mask], res[mask]
+        if len(res_span) < window:
+            notes.append(f"body_mind_coupling: span has {len(res_span)} rows, needs at least {window}")
+        else:
             r_bm, why = live.body_mind_coupling(
                 raw_span, res_span, names, group, window=window, n_null=n_null, rng=rng
             )
@@ -120,7 +136,7 @@ def run_structure_cycle(
     started = time.monotonic()
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     window_end = moment.replace(minute=0, second=0, microsecond=0)
-    since = window_end - timedelta(days=wbs.PROFILE_DAYS + live.SPAN_DAYS)
+    since = window_end - timedelta(days=LOAD_DAYS)
     try:
         raw, names, group, idx, counts = load(
             postgres_uri, since, until=window_end, biometrics_node=biometrics_node

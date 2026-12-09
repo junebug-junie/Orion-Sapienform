@@ -169,7 +169,9 @@ class WholeBodyStructureV1(BaseModel):
     generated_at: datetime
     window_start: datetime
     window_end: datetime
-    span_start: datetime  # first row the channel rule and the shifted null draw from
+    # Start of the whole-body block (7 days) that body_mind_coupling's channel rule and shifted
+    # copies draw from. The body block uses every row with body surprise (~27 days, as the replay).
+    span_start: datetime
     insufficient_data: bool = False
     body_coupling: StructureFeatureV1 | None = None
     body_mind_coupling: StructureFeatureV1 | None = None

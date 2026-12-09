@@ -53,6 +53,16 @@ def test_shared_daily_rhythm_alone_is_not_coupling():
     assert abs(row.body_coupling.z) < 3
 
 
+def test_body_null_draws_from_the_long_span_like_the_replay():
+    """Review finding: a 7-day body null put copies ~55 buckets apart; the replay's 30-day block
+    put them ~235 apart. The body block now uses every row with body surprise."""
+    raw, names, group, idx = _levels(days=30)
+    row = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
+    rows_with_surprise = (30 - 3) * 288  # the first 3 days only build the profile
+    assert row.body_coupling.null_min_gap_buckets >= (rows_with_surprise - 288) // 4 // 2
+    assert row.body_mind_coupling.null_min_gap_buckets < row.body_coupling.null_min_gap_buckets
+
+
 def test_same_hour_is_reproducible_and_deterministic_id_dedups():
     raw, names, group, idx = _levels()
     a = prod.build_structure(raw, names, group, idx, window_end=END, source_row_counts={})
@@ -96,6 +106,6 @@ def test_cycle_loads_profile_plus_span_and_publishes_the_hour(monkeypatch):
     monkeypatch.setattr(prod, "publish_structure", lambda **kw: published.append(kw) or {"ok": True, "error": None})
     out = prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
     assert seen["until"] == END  # floored to the hour
-    assert seen["since"] == END - timedelta(days=21)
+    assert seen["since"] == END - timedelta(days=30)
     assert out["ok"] and out["structure_id"] == "wbs:2026-12-09T09:00:00+00:00"
     assert published[0]["structure"].source_row_counts == {"orion_biometrics_summary": 9}

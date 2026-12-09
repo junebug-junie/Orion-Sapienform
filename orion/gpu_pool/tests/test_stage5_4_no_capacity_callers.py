@@ -73,11 +73,13 @@ def test_the_broker_package_and_its_tables_left_the_code():
     """5.6: the package is gone (the run registry moved to orion/durable_runs), and no live code,
     SQL model or metric definition anywhere reads or writes the four dropped tables. Exempt: tests,
     evals, docs, the migrations that created/drop them, the snapshot-and-drop script, and the
-    table-writers inventory, which must list every table a migration creates (issue #4804)."""
+    table-writer inventory (it must list every migration-created table, issue #4804)."""
     assert not (ROOT / "orion" / "durable_admission").exists()
     assert (ROOT / "orion" / "durable_runs" / "registry_store.py").is_file()
     dropped = re.compile(r"durable_gateway_permits|durable_resource_demands|durable_resource_leases|durable_elastic_slot")
     hits = []
+    # postgres_table_writers.yaml is the table inventory: it lists every table a migration creates,
+    # and records these four as "not in live DB". Naming a dropped table there is a record, not a use.
     exempt = ("services/orion-sql-db/", "scripts/gpu_pool_stage5_snapshot_and_drop.sh",
               "config/integration/postgres_table_writers.yaml")
     for base in ("orion", "services", "scripts", "config"):

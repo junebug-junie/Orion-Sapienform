@@ -48,6 +48,7 @@ from app.models import (
     BiometricsInductionSQL,
     CausalGeometrySnapshotSQL,
     BusTrafficRollupSQL,
+    WholeBodyStructureSQL,
     HeartbeatSeatRollupSQL,
     FieldGoalEpisodeSQL,
     ChatHistoryLogSQL,
@@ -217,7 +218,11 @@ from orion.schemas.telemetry.biometrics import (
     BiometricsInductionV1,
     BiometricsClusterV1,
 )
-from orion.schemas.causal_geometry import CausalGeometrySnapshotV1, CausalGeometrySnapshotV2
+from orion.schemas.causal_geometry import (
+    CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
+    WholeBodyStructureV1,
+)
 from orion.schemas.bus_traffic import BusTrafficRollupV1
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
@@ -328,6 +333,7 @@ INSERT_ONLY_MODELS = {
     MindRunSQL,
     CausalGeometrySnapshotSQL,
     BusTrafficRollupSQL,
+    WholeBodyStructureSQL,
     HeartbeatSeatRollupSQL,
     EquilibriumServiceTransitionSQL,
     VisionUnresolvedSQL,
@@ -581,6 +587,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "CausalGeometrySnapshotSQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV1),
     "CausalGeometrySnapshotV2SQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV2),
     "BusTrafficRollupSQL": (BusTrafficRollupSQL, BusTrafficRollupV1),
+    "WholeBodyStructureSQL": (WholeBodyStructureSQL, WholeBodyStructureV1),
     "HeartbeatSeatRollupSQL": (HeartbeatSeatRollupSQL, HeartbeatSeatRollupV1),
     # Not a generic _write_row model: folded into episodes by app/field_goal_episode.py.
     "FieldGoalEpisodeSQL": (FieldGoalEpisodeSQL, FieldGoalProvenanceV1),
@@ -2092,6 +2099,24 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                             "causal_geometry_snapshots_prune_failed",
                             exc_info=True,
                         )
+                elif sql_model_cls is WholeBodyStructureSQL:
+                    try:
+                        from app.models.whole_body_structure import (
+                            STRUCTURE_RETENTION_DAYS,
+                            prune_old_structure_rows,
+                        )
+
+                        deleted = prune_old_structure_rows(sess)
+                        if deleted:
+                            sess.commit()
+                            logger.info(
+                                "whole_body_structure_pruned deleted=%s keep_days=%s",
+                                deleted,
+                                STRUCTURE_RETENTION_DAYS,
+                            )
+                    except Exception:
+                        sess.rollback()
+                        logger.warning("whole_body_structure_prune_failed", exc_info=True)
                 return True
             except IntegrityError as e:
                 sess.rollback()

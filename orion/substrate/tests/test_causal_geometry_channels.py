@@ -160,3 +160,15 @@ def test_fetch_merge_then_divergence_joins_stripped_copy_suffix(monkeypatch) -> 
     both = [entry for entry in divergence if entry.status == "both"]
     assert len(both) == 1
     assert both[0].target_id.endswith("#pressure")
+
+
+def test_biometrics_derived_bus_channels_are_body() -> None:
+    """Orion's review of PR #4846: spark:signal is the biometrics strain composite, and
+    telemetry:biometrics is the raw sensor feed. Both come from orion-biometrics, so both are body."""
+    from orion.substrate.causal_geometry_channels import bus_channel_group
+
+    assert bus_channel_group("orion:spark:signal") == "body"
+    assert bus_channel_group("orion:telemetry:biometrics") == "body"
+    assert bus_channel_group("orion:biometrics:cluster") == "body"
+    assert bus_channel_group("orion:cognition:trace") == "mind"
+    assert bus_channel_group("orion:spark:telemetry") == "mind"

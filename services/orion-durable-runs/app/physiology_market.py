@@ -204,7 +204,10 @@ class Market:
                  stale_after_sec: float = 360.0, prime_regulation: bool = False,
                  consent_rules: Optional[ConsentRules] = None, consent_error: Optional[str] = None,
                  personality: Optional[Any] = None,
-                 weights_executor: Optional[Callable[[], concurrent.futures.Executor]] = None) -> None:
+                 weights_executor: Optional[Callable[[], concurrent.futures.Executor]] = None,
+                 energy_charge: bool = True) -> None:
+        # needs-not-cost M5 (ORION_PHYSIOLOGY_ENERGY_CHARGE): charge a want its family's measured energy.
+        self.energy_charge = bool(energy_charge)
         self.families = families
         self.families_error = families_error
         # The consent gate (attention patch 3d): config/physiology/consent.yaml. None (missing or malformed):
@@ -406,7 +409,8 @@ class Market:
         # dataclasses.replace keeps every field (C1 rebuilt the context by hand and dropped
         # tier1_recent_use, so Tier 2's line forgot Tier 1's measured use).
         return dataclasses.replace(ctx, stale_after_sec=self._stale,
-                                   weights_holdback=without_c if with_c is not without_c else None)
+                                   weights_holdback=without_c if with_c is not without_c else None,
+                                   energy_charge=self.energy_charge)
 
     def _weights_key(self, hist: "_Cached", now: datetime) -> tuple:
         return (hist.at, now.astimezone(timezone.utc).date(),
@@ -673,6 +677,7 @@ class Market:
                 "weights_worker": self._executor is not None,
                 "reservations": len(self.book.snapshot(now)), "funded_seeded": self.book.funded_seeded,
                 "prime_regulation": self.prime_regulation,
+                "energy_charge": self.energy_charge,
                 "consent_rules": len(self.consent_rules.rules) if self.consent_rules else 0,
                 "consent_standing": len(self.consent_rules.standing) if self.consent_rules else 0,
                 "consent_error": self.consent_error,

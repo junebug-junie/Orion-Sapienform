@@ -388,6 +388,15 @@ def _recall_fields_from_thought(thought: Any) -> tuple[dict[str, Any] | None, st
     authorship = provenance.get("continuity_authorship")
     if isinstance(authorship, dict):
         recall_debug["continuity_authorship"] = authorship
+        if "not_measured" in (authorship.get("block_holds") or []) and str(capsule.continuity_digest or "").strip():
+            # Recall stamped the block but nobody measured who wrote its text (Orion r1 q2 on
+            # PR #4810): the same alarm as a lost stamp, so it is counted on the same rail.
+            recall_debug["continuity_authorship_missing"] = True
+            logger.warning(
+                "continuity_authorship_missing corr_id=%s continuity_chars=%s reason=not_measured",
+                getattr(thought, "correlation_id", None),
+                len(str(capsule.continuity_digest or "")),
+            )
     elif str(capsule.continuity_digest or "").strip() and not provenance.get("pcr_ran"):
         # The bound and its stamp run only inside PCR recall (recall worker: RECALL_PCR_ENABLED
         # and the continuity phase). A thread without pcr_ran came from a path with no bound at

@@ -289,6 +289,27 @@ class Settings(BaseSettings):
     physiology_energy_monthly_envelope_usd: Optional[float] = Field(
         None, ge=0.0, alias="ORION_PHYSIOLOGY_ENERGY_MONTHLY_ENVELOPE_USD")
     physiology_lane_window_sec: float = Field(3600.0, gt=0.0, alias="ORION_PHYSIOLOGY_LANE_WINDOW_SEC")
+    # needs-not-cost M5 (Juniper 2026-12-08, Q1): dollars a month of ACTIVITY (spend above the always-on body)
+    # Juniper allows. The energy price charges activity against it, and the energy need is activity past it.
+    # 0 (or empty outside compose): the old rule (whole forecast vs the envelope; energy need reads no_allowance).
+    physiology_energy_activity_allowance_usd: Optional[float] = Field(
+        30.0, ge=0.0, alias="ORION_PHYSIOLOGY_ENERGY_ACTIVITY_ALLOWANCE_USD")
+    # needs-not-cost Patch 1 (M1 + M2, SHADOW): each physiology tick also computes the need vector and its drive
+    # (orion/physiology/needs.py) and puts it on PhysiologyStateV1.needs (table column physiology_state.needs).
+    # Nothing decides from it yet. false -> no needs (the field stays None).
+    physiology_needs_enabled: bool = Field(True, alias="ORION_PHYSIOLOGY_NEEDS_ENABLED")
+    # The learning need's source, orion-prediction GET /learning-progress (the same read Prime makes,
+    # services/orion-mind PRIME_PREDICTION_URL). Empty: the learning need reads unread.
+    physiology_prediction_url: str = Field("http://orion-athena-prediction:8132", alias="ORION_PHYSIOLOGY_PREDICTION_URL")
+    # needs-not-cost Patch 2 (M5): charge each want its family's measured energy (p90 of summed wh_by_host over
+    # its last 30 days of acts) at the posted energy price. off -> energy stays unpriced on every decision.
+    # on | off only: a typo (true, ON with a space) fails at boot instead of silently turning the charge off.
+    physiology_energy_charge: Literal["on", "off"] = Field("on", alias="ORION_PHYSIOLOGY_ENERGY_CHARGE")
+    # needs-not-cost Patch 3 (M3, SHADOW): learn each family's relief on each need (orion/physiology/relief.py)
+    # from the stored need history and act closes, once per interval, into table physiology_need_relief.
+    # Debug: GET /physiology/relief. Nothing decides from it yet. false -> no learner (the route reads the table).
+    physiology_relief_enabled: bool = Field(True, alias="ORION_PHYSIOLOGY_RELIEF_ENABLED")
+    physiology_relief_interval_sec: float = Field(86400.0, gt=0.0, alias="ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC")
     # Leased evals (2026-11-12): operator-class leases (evals) are left out of a lane's level and budget.
     physiology_operator_load_sponsored: bool = Field(True, alias="ORION_PHYSIOLOGY_OPERATOR_LOAD_SPONSORED")
     # Body economy Patch B2 (Organ 2 Budget + Organ 5 strain dial), SHADOW: one price per constraint
@@ -443,7 +464,7 @@ class Settings(BaseSettings):
         # An env value with no offset means UTC; every comparison with it is then aware (review 2026-11-04).
         return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
 
-    @field_validator("physiology_energy_monthly_envelope_usd", mode="before")
+    @field_validator("physiology_energy_monthly_envelope_usd", "physiology_energy_activity_allowance_usd", mode="before")
     @classmethod
     def _empty_envelope_is_none(cls, v):
         return None if v is None or (isinstance(v, str) and not v.strip()) else v

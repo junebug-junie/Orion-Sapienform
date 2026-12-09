@@ -102,3 +102,43 @@ def test_publish_snapshot_never_raises_on_connect_failure(monkeypatch) -> None:
 
     assert result["ok"] is False
     assert "bus unreachable" in result["error"]
+
+
+def test_publish_structure_goes_to_its_own_channel_and_kind(monkeypatch) -> None:
+    from orion.schemas.causal_geometry import WholeBodyStructureV1
+
+    created: list[_FakeBus] = []
+
+    def _factory(url: str, *, enabled: bool) -> _FakeBus:
+        bus = _FakeBus(url, enabled=enabled)
+        created.append(bus)
+        return bus
+
+    monkeypatch.setattr(publish_module, "OrionBusAsync", _factory)
+    row = WholeBodyStructureV1(
+        structure_id="wbs:2026-12-09T09:00:00+00:00",
+        generated_at=BASE_TS,
+        window_start=BASE_TS,
+        window_end=BASE_TS,
+        span_start=BASE_TS,
+        insufficient_data=True,
+        notes=["loader returned no channels"],
+    )
+    result = publish_module.publish_structure(bus_url="redis://x", bus_enabled=True, structure=row)
+    assert result == {"ok": True, "error": None}
+    channel, envelope = created[0].published[0]
+    assert channel == "orion:causal_geometry:structure"
+    assert envelope.kind == "causal.geometry.structure.v1"
+    assert created[0].closed
+
+
+def test_publish_structure_disabled_bus_does_nothing() -> None:
+    from orion.schemas.causal_geometry import WholeBodyStructureV1
+
+    row = WholeBodyStructureV1(
+        structure_id="s", generated_at=BASE_TS, window_start=BASE_TS, window_end=BASE_TS, span_start=BASE_TS
+    )
+    assert publish_module.publish_structure(bus_url="r", bus_enabled=False, structure=row) == {
+        "ok": False,
+        "error": "bus_disabled",
+    }

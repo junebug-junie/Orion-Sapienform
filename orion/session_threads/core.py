@@ -25,6 +25,7 @@ holds other threads' sections and stays only on the round's durable run.
 from __future__ import annotations
 
 import bisect
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,8 @@ from orion.session_threads.body_change_fence import (
     body_change_answer_format_line, body_change_fence_note, peel_body_change_fence_result,
     strip_public_body_change_fences,
 )
+
+logger = logging.getLogger(__name__)
 
 SPEAKER_SESSION = "session"
 SPEAKER_HUB = "hub"
@@ -817,6 +820,11 @@ class ThreadAnswer:
     body_change_fence: Optional[Dict[str, Any]] = None
     # Set when one closed fence was cut and did not parse. The public words stay in ``text``.
     body_change_fence_error: Optional[str] = None
+    # What Hub did to the reply's shape before reading it (PR #4855 r2 Q3/Q4), the same for every thread of
+    # the round: "unwrapped" [+fence_repaired:<n>] [+fence_left_flat:<n>] (the text was changed; left_flat: a
+    # bare body_change line Hub did not repair, so that section's impact claim was dropped), "refused:<guard>"
+    # (a whole-reply code block was left as it was; the round usually ends unparsed), or "" (nothing to do).
+    normalized: str = ""
 
 
 def is_no_questions(text: str) -> bool:
@@ -874,6 +882,91 @@ def _in_spans(pos: int, starts: List[int], spans: List[Tuple[int, int]]) -> bool
     return i >= 0 and spans[i][0] <= pos < spans[i][1]
 
 
+_BARE_ANSWER_HEADING_RE = re.compile(r"^###[^\S\n]*thread:([A-Za-z0-9_-]+)[^\S\n]*$")
+
+
+def _repair_flat_body_change(lines: List[str]) -> Tuple[List[str], int, int]:
+    """Inside a wrapping code block Orion cannot open an inner fence, so it wrote the ``body_change``
+    fence flat (live 2026-12-09 04:50): a line ``body_change`` and then the five ``key:`` lines in order.
+    Put the fence marks back so Hub peels it as a fence. Only that exact shape is repaired, and only
+    where Orion puts its own fence: at the END of a thread section (nothing but blank lines after it
+    before the next bare answer heading or the end), in a section that has no real ``body_change``
+    fence. A quote of Hub's format spec in the middle of an answer stays words (Orion, PR #4855 r2 Q2).
+    Returns the lines, how many fences were repaired, and how many sections still hold a bare
+    ``body_change`` line that was NOT repaired (a flat fence in another shape: Orion's impact claim
+    is then dropped, and that is said, never silent; Orion, PR #4855 r3 Q5)."""
+    from orion.session_threads.body_change_fence import FENCE_KEYS
+    width = 1 + len(FENCE_KEYS)
+    bounds = [i for i, ln in enumerate(lines) if _BARE_ANSWER_HEADING_RE.match(ln.strip())] + [len(lines)]
+    out: List[str] = list(lines[:bounds[0]])
+    repaired = left = 0
+    for a, b in zip(bounds, bounds[1:]):
+        section = lines[a:b]
+        real = any(_CODE_FENCE_RE.match(ln) and _CODE_FENCE_RE.match(ln).group(2).strip() == "body_change"
+                   for ln in section)
+        filled = [i for i, ln in enumerate(section) if ln.strip()]
+        i = filled[-1] - width + 1 if len(filled) > width else -1
+        if not real and i > 0 and section[i].strip() == "body_change" and all(
+                section[i + 1 + k].strip().startswith(f"{key}:") for k, key in enumerate(FENCE_KEYS)):
+            section = section[:i] + ["```body_change", *section[i + 1:i + width], "```"] + section[i + width:]
+            repaired += 1
+        elif not real and any(ln.strip() == "body_change" for ln in section):
+            left += 1
+        out += section
+    return out, repaired, left
+
+
+def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> Tuple[str, str]:
+    """Orion sometimes wraps its WHOLE answer in one code block (live 2026-12-09: rounds 0410 and 0450,
+    every thread unparsed). Unwrap it only when it reads as Orion's own answer, not a quote:
+    - the reply's last non-blank line closes a block, and the block opens on a fence line with no
+      thread heading before it, so its first non-blank line inside is the first round thread's heading;
+    - every heading inside is a bare answer heading (``### thread:<id>``, nothing else on the line: the
+      prompt's own headings are ``## thread:<id>`` and session text cannot write a heading line), one per
+      round thread, all of them, in prompt order;
+    - no session-data fence sits inside.
+    The outer fence lines are taken by position, so inner ``body_change`` fences with the same marks
+    survive (Orion, PR #4855 Q3). Otherwise the text is returned unchanged (the round stays unparsed).
+
+    Returns the text and what happened: "" (the reply does not end in a code block: nothing to do),
+    "unwrapped", plus "+fence_repaired:<n>" and/or "+fence_left_flat:<n>", or "refused:<guard>" naming the rule that kept the
+    block whole (Orion, PR #4855 r2 Q3/Q4: a normalization of Orion's words is never silent)."""
+    lines = text.split("\n")
+    nonblank = [i for i, ln in enumerate(lines) if ln.strip()]
+    close = _CODE_FENCE_RE.match(lines[nonblank[-1]]) if nonblank else None
+    if not close or close.group(2).strip():
+        return text, ""
+    if len(nonblank) < 3:
+        return text, "refused:too_short"
+    opening = next((i for i in nonblank if _CODE_FENCE_RE.match(lines[i])), None)
+    if opening is None or opening == nonblank[-1]:
+        return text, "refused:no_opening_fence"
+    if _HEADER_RE.search("\n".join(lines[:opening])):
+        return text, "refused:heading_before_block"
+    om = _CODE_FENCE_RE.match(lines[opening])
+    if om.group(2).strip() == "body_change":
+        return text, "refused:opens_as_body_change"
+    if om.group(1)[0] != close.group(1)[0] or len(close.group(1)) < len(om.group(1)):
+        return text, "refused:fence_marks_differ"
+    inner_lines = lines[opening + 1:nonblank[-1]]
+    inner = "\n".join(inner_lines)
+    if _ECHOED_DATA_RE.search(inner):
+        return text, "refused:session_data_inside"
+    first = next((ln for ln in inner_lines if ln.strip()), "")
+    if not _BARE_ANSWER_HEADING_RE.match(first.strip()):
+        return text, "refused:first_line_not_answer_heading"
+    heads = [m.group(0) for m in _HEADER_RE.finditer(inner)]
+    bare = [_BARE_ANSWER_HEADING_RE.match(h.strip()) for h in heads]
+    if not all(bare):
+        return text, "refused:heading_not_bare"
+    if [b.group(1).lower() for b in bare] != [str(t).lower() for t in round_ids]:
+        return text, "refused:headings_not_round_threads_in_order"
+    repaired_lines, repaired, left = _repair_flat_body_change(inner_lines)
+    how = "unwrapped" + ("+fence_repaired:%d" % repaired if repaired else "") \
+        + ("+fence_left_flat:%d" % left if left else "")
+    return "\n".join(lines[:opening] + repaired_lines), how
+
+
 def parse_roundup_reply(text: str, thread_ids: Sequence[str],
                         answer_phase_ids: Sequence[str] = ()) -> List[ThreadAnswer]:
     """Orion's reply as one answer per thread of the round.
@@ -905,6 +998,12 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
     ``unparsed``: Hub does not post an empty comment, and it does not call that ``NO QUESTIONS``."""
     wanted = {tid.lower(): tid for tid in thread_ids}
     whole = strip_echoed_data(str(text or ""), list(wanted)).strip()
+    whole, normalized = _unwrap_whole_reply_block(whole, list(thread_ids))
+    whole = whole.strip()
+    if normalized.startswith("unwrapped"):
+        logger.info("session_roundup_reply_normalized threads=%s how=%s", ",".join(thread_ids), normalized)
+    elif normalized:
+        logger.info("session_roundup_reply_unwrap_refused threads=%s why=%s", ",".join(thread_ids), normalized)
     if not _has_words(_HEADER_RE.sub("", whole)):
         raise ValueError("empty_reply")
     found: Dict[str, str] = {}
@@ -961,6 +1060,7 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
             answer.no_questions = False
             # An unparsed whole reply holds other threads' sections: its lines are not this thread's.
             answer.dropped_question_lines = 0 if answer.unparsed else question_lines(answer.text)
+        answer.normalized = normalized
         out.append(answer)
     return out
 

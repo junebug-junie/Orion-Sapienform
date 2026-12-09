@@ -82,6 +82,8 @@ export type State = {
   // Keyed `${characterId}|${factKey}`. May disagree with facts (false beliefs).
   beliefs: Record<string, Belief>;
   quests: Record<string, Quest>;
+  // Audit trail of load-time upgrades (upgradeState); saved with the next save.
+  upgrades?: { at_version: number; facts: string[]; parts: number; beliefs: number }[];
 };
 
 // Scene writer / live result picker (living-world design §4).
@@ -274,16 +276,93 @@ export function createState(seed: number, cast: Cast): State {
   }
   // Directed trust from every resident toward every other character.
   for (const from of residents(s)) for (const to of keys(s.characters)) if (from !== to) s.trust[`${from}|${to}`] = 0;
-  // Seed beliefs from ground-truth facts (may later diverge via deceive scenes).
+  seedBeliefs(s);
+  syncMoney(s);
+  return s;
+}
+
+// Seed beliefs from ground-truth facts (may later diverge via deceive scenes).
+function seedBeliefs(s: State, onlyMissing = false) {
   for (const id of residents(s)) {
     for (const fact of keys(s.facts)) {
+      if (onlyMissing && has(s.beliefs, `${id}|${fact}`)) continue;
       s.beliefs[`${id}|${fact}`] = {
         value: s.facts[fact], confidence: 0.7, source: 'seed', learned_at: 0,
       };
     }
   }
-  syncMoney(s);
-  return s;
+}
+
+export const BREEZE_FALLBACK_WHY = 'breeze fallback after scene checks failed';
+
+// Scene census for sim/state:snapshot. canned = the breeze fallback was posted
+// (its why survives commit and abandon; the "fallback:" error marker does not).
+export function summarizeScenes(
+  rows: { status: string; live?: boolean; remapped?: boolean; _creationTime?: number; scene?: { why?: string } | null }[],
+) {
+  const byStatus: Record<string, number> = {};
+  let canned = 0;
+  // Counted on top of the buckets below: a remapped row can still be model-written,
+  // so a purpose-starved town shows here even when canned reads low.
+  let remapped = 0;
+  // Rows begun before the remapped field existed: their remap is unknown, not 0.
+  let remappedUnknown = 0;
+  const times = rows.map((r) => r._creationTime).filter((t): t is number => typeof t === 'number');
+  let live = 0;
+  let model = 0;
+  let noScene = 0;
+  for (const r of rows) {
+    byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+    if (r.remapped) remapped += 1;
+    else if (r.remapped === undefined) remappedUnknown += 1;
+    if (r.live) live += 1;
+    else if (!r.scene) noScene += 1;
+    else if (r.scene.why === BREEZE_FALLBACK_WHY) canned += 1;
+    else model += 1;
+  }
+  return {
+    total: rows.length, byStatus, canned, live, model, noScene, remapped, remappedUnknown,
+    oldest: times.length ? Math.min(...times) : null,
+    newest: times.length ? Math.max(...times) : null,
+  };
+}
+
+// Visitors (sim: null on the card: Orion, Juniper) are not driven by the NPC
+// agent loop, so chats with them are live, never pre-written scenes.
+export function isLiveChat(cast: Cast, names: string[], anyHuman: boolean): boolean {
+  if (anyHuman) return true;
+  const visitors = new Set(cast.characters.filter((c) => !c.sim).map((c) => String(c.name)));
+  return names.some((n) => visitors.has(n));
+}
+
+// A state saved before PR 3 (live world, version 1280 on 2026-12-09) has no
+// beliefs key, no card facts and no resident parts stock. The missing beliefs
+// key made every check throw, so every scene was "not affordable" and every
+// purpose remapped to breeze. Missing facts and parts left only lend_cash and
+// agree results. Fill only what is missing, the way createState would; never
+// overwrite a value the world already holds. Same object back when complete.
+export function upgradeState(s: State, cast: Cast): State {
+  const missingFacts = keys(cast.facts ?? {}).filter((f) => !has(s.facts ?? {}, f));
+  const missingParts = residents(s).filter((id) => !has(s.stock, `${id}.parts`));
+  const hasBeliefs = !!s.beliefs && typeof s.beliefs === 'object';
+  const allFacts = keys(s.facts ?? {}).concat(missingFacts);
+  const missingBeliefs = !hasBeliefs
+    || residents(s).some((id) => allFacts.some((f) => !has(s.beliefs, `${id}|${f}`)));
+  if (!missingFacts.length && !missingParts.length && !missingBeliefs) return s;
+  const next = clone(s);
+  next.facts = next.facts ?? {};
+  for (const f of missingFacts) next.facts[f] = (cast.facts ?? {})[f];
+  for (const id of missingParts) setStock(next, `${id}.parts`, 0);
+  if (!hasBeliefs) next.beliefs = {};
+  const before = keys(next.beliefs).length;
+  seedBeliefs(next, true);
+  next.upgrades = (next.upgrades ?? []).concat([{
+    at_version: s.version,
+    facts: missingFacts,
+    parts: missingParts.length,
+    beliefs: keys(next.beliefs).length - before,
+  }]);
+  return next;
 }
 
 function setStock(s: State, key: string, n: number) {
@@ -481,7 +560,8 @@ export function checkEntities(s: State, names: string[]): string[] {
   for (const id of keys(s.places)) { add(id); add(s.places[id].name); }
   for (const id of keys(s.characters)) {
     const name = s.characters[id].name;
-    add(id); add(name); add(name.split(' ')[0]);
+    add(id); add(name);
+    for (const part of name.split(' ')) add(part);
   }
   for (const k of keys(s.stock)) add(k);
   for (const item of itemNames(s)) add(item);
@@ -983,6 +1063,22 @@ const ENTITY_STARTERS = new Set([
   'Steady', 'Talk', 'See', 'Take', 'Care', 'Enough', 'Still', 'Already', 'Really',
 ]);
 
+// Capitalized words that could be names. The first word of each sentence is
+// skipped: English capitalizes it anyway ("Agreed.", "Sounds good.", "Then we
+// go."). On 2026-12-08 every one of 14 live entity rejections was such a word or
+// a real surname, none a made-up person. Trade-off: an invented name that opens
+// a sentence ("Maggie will come.") now passes; mid-sentence ones still fail.
+export function capitalizedNonStarters(text: string): string[] {
+  const out: string[] = [];
+  // A period after an initial or a title (T. Maggie, Mr. Maggie) does not end a sentence.
+  for (const sentence of text.split(/(?<=(?<!\b(?:[A-Z]|Mr|Mrs|Ms|Dr|St))[.!?…])\s+|\n+/)) {
+    const words = sentence.match(/\b[A-Z][a-zA-Z]+\b/g) ?? [];
+    const first = sentence.match(/[A-Za-z]+/)?.[0];
+    words.forEach((w, i) => { if (!(i === 0 && w === first)) out.push(w); });
+  }
+  return out;
+}
+
 export function validateScene(
   value: unknown,
   s: State,
@@ -1010,7 +1106,7 @@ export function validateScene(
     check(l.speaker === names[i % 2], 'speakers must alternate starting with the first participant');
     check(typeof l.text === 'string' && l.text.trim().length > 0 && l.text.length <= 400, 'invalid line');
     if (i > 0) check(!isPartnerEcho(String(l.text), lines[i - 1].text), 'partner echo');
-    const ghosts = checkEntities(s, (String(l.text).match(/\b[A-Z][a-zA-Z]+\b/g) ?? [])
+    const ghosts = checkEntities(s, capitalizedNonStarters(String(l.text))
       .filter((w) => !ENTITY_STARTERS.has(w)));
     check(ghosts.length === 0, `unknown named entity: ${ghosts.join(', ')}`);
     lines.push({ speaker: String(l.speaker), text: String(l.text) });
@@ -1074,7 +1170,7 @@ export function breezeFallback(participants: string[], s: State): Scene {
       { speaker: a, text: 'Steady enough. Talk later.' },
     ],
     results: [],
-    why: 'breeze fallback after scene checks failed',
+    why: BREEZE_FALLBACK_WHY,
   };
 }
 

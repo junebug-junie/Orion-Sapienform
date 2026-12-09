@@ -3,7 +3,7 @@
 @@ -1,5 +1,6 @@
  import { v } from 'convex/values';
  import { internalAction } from '../_generated/server';
-+import { townNpcMessage, townRememberLive } from '../sim/hooks';
++import { townIsLiveChat, townNpcMessage, townRememberLive } from '../sim/hooks';
  import { WorldMap, serializedWorldMap } from './worldMap';
  import { rememberConversation } from '../agent/memory';
  import { GameId, agentId, conversationId, playerId } from './ids';
@@ -23,7 +23,7 @@
 +      });
 +      const otherIsHuman = !!data.otherPlayer.human;
 +      const selfIsHuman = !!data.player.human;
-+      if (otherIsHuman || selfIsHuman) {
++      if (townIsLiveChat([data.player.name, data.otherPlayer.name], otherIsHuman || selfIsHuman)) {
 +        const transcript = messages.map((m: any) => ({
 +          speaker: m.author === data.player.id ? data.player.name : data.otherPlayer.name,
 +          text: m.text,

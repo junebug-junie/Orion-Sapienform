@@ -177,6 +177,11 @@ class FamilyAppetite:
     lane_slot_s_q: Mapping[str, float] = field(default_factory=dict)  # lane -> p90 slot-s (acts that used it)
     total_slot_s_q: Optional[float] = None                            # p90 of per-act slot-s summed over lanes
     n_costed: int = 0
+    # needs-not-cost M5 (issue #4717): p90 of the per-act SUM of ``wh_by_host`` over the family's acts in the window,
+    # and how many acts carried a measured value (``act_wh``: NULL, and 0.0 on an act that held a GPU slot, are
+    # unmeasured and skipped, never 0). None: no measured act (the decision says unpriced:energy).
+    wh_q: Optional[float] = None
+    n_wh: int = 0
     # Intensities of the family's past event wants (want_ledger, 30 days): an event want's reference.
     event_values: tuple[float, ...] = ()
     # FamilyConfig.hunger_from: ``last_close`` (the drive) or ``want_opened`` (each want's own clock).
@@ -224,12 +229,16 @@ def build_family_appetite(cfg: FamilyConfig, acts: Iterable[ActRecord], now: dat
     scal: dict[str, list[float]] = {}
     lanes: dict[str, list[float]] = {}
     totals: list[float] = []
+    whs: list[float] = []
     n_costed = 0
     for a in in_win:
         c = a.cost or {}
         if not c:
             continue
         n_costed += 1
+        wh = act_wh(c)
+        if wh is not None:
+            whs.append(wh)
         for k in SCALAR_COST_FIELDS:
             v = c.get(k)
             if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0:
@@ -248,8 +257,55 @@ def build_family_appetite(cfg: FamilyConfig, acts: Iterable[ActRecord], now: dat
         cost_q={k: _quantile(v, COST_QUANTILE) for k, v in scal.items()},
         lane_slot_s_q={k: _quantile(v, COST_QUANTILE) for k, v in lanes.items()},
         total_slot_s_q=_quantile(totals, COST_QUANTILE) if totals else None, n_costed=n_costed,
+        wh_q=_quantile(whs, COST_QUANTILE) if whs else None, n_wh=len(whs),
         hunger_from=cfg.hunger_from,
         event_values=same_grading_events(event_intensities, graded))
+
+
+def _finite_nonneg(v: Any) -> Optional[float]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        return None
+    return float(v)
+
+
+def act_wh(cost: Optional[Mapping[str, Any]]) -> Optional[float]:
+    """One act's measured watt-hours: the SUM of ``wh_by_host`` over hosts (the map is per host, e.g.
+    ``{"circe": 13.6}``). None (unmeasured, never 0) when the map is NULL / absent / not a map / has no finite value,
+    or when it sums to 0.0 on an act that held a GPU slot (a slot-holding act drew power: 0 is a missed fill).
+    needs-not-cost M5, issue #4717."""
+    if not cost:
+        return None
+    by_host = cost.get("wh_by_host")
+    if not isinstance(by_host, Mapping) or not by_host:
+        return None
+    vals = [x for x in (_finite_nonneg(v) for v in by_host.values()) if x is not None]
+    if not vals:
+        return None
+    total = sum(vals)
+    if total == 0.0:
+        lanes = cost.get("gpu_slot_s_by_lane")
+        held = sum(x for x in (_finite_nonneg(v) for v in lanes.values()) if x is not None) if isinstance(lanes, Mapping) else 0.0
+        if held > 0.0:
+            return None
+    return total
+
+
+def wh_summary(acts: Iterable[ActRecord]) -> dict[str, Any]:
+    """Per family: acts in ``acts``, how many carry a measured ``wh_by_host`` (``act_wh``), and the p90 / mean of
+    those. NULLs and slot-holding zeros are skipped like every other cost field (issue #4717)."""
+    out: dict[str, dict[str, Any]] = {}
+    for a in acts:
+        row = out.setdefault(a.family, {"acts": 0, "measured": 0, "_v": []})
+        row["acts"] += 1
+        wh = act_wh(a.cost)
+        if wh is not None:
+            row["measured"] += 1
+            row["_v"].append(wh)
+    for row in out.values():
+        v = row.pop("_v")
+        row["wh_p90"] = round(_quantile(v, COST_QUANTILE), 4) if v else None
+        row["wh_mean"] = round(sum(v) / len(v), 4) if v else None
+    return dict(sorted(out.items()))
 
 
 def same_grading_events(events: Iterable[Any], graded: bool) -> tuple[float, ...]:
@@ -362,7 +418,7 @@ def rank_value(app: FamilyAppetite, want_intensity: float, outcome_value: Option
 
 @dataclass(frozen=True)
 class CostEstimate:
-    scalars: Mapping[str, float]            # field -> amount (measured / fixed / p90)
+    scalars: Mapping[str, float]            # field -> amount (measured / fixed / p90); "wh": summed wh_by_host (M5)
     lane_slot_s: Mapping[str, float]        # fixed placement: lane -> slot-s
     one_of_slot_s: Optional[float]          # one_of placement: slot-s wherever it lands
     basis: Mapping[str, str]                # field -> want | fixed | p90 | unpriced
@@ -428,6 +484,16 @@ def estimate_cost(want_cost: Optional[Mapping[str, Any]], cfg: FamilyConfig, app
             basis["gpu_slot_s_by_lane"] = "unpriced"
         if basis["gpu_slot_s_by_lane"] == "unpriced":
             unpriced.append("gpu_slot_s_by_lane")
+    # needs-not-cost M5: watt-hours. The want's own measured map, else the family's p90 (the cost_q path), else
+    # unpriced (never 0).
+    want_wh = act_wh(w)
+    if want_wh is not None:
+        scal["wh"], basis["wh_by_host"] = want_wh, "want"
+    elif app.wh_q is not None:
+        scal["wh"], basis["wh_by_host"] = float(app.wh_q), "p90"
+    else:
+        basis["wh_by_host"] = "unpriced"
+        unpriced.append("wh_by_host")
     return CostEstimate(scalars=scal, lane_slot_s=lane_slot, one_of_slot_s=one_of, basis=basis,
                         unpriced=tuple(unpriced))
 
@@ -435,6 +501,8 @@ def estimate_cost(want_cost: Optional[Mapping[str, Any]], cfg: FamilyConfig, app
 __all__ = [
     "ActRecord",
     "CostEstimate",
+    "act_wh",
+    "wh_summary",
     "EVENT_HISTORY_MIN",
     "FamilyAppetite",
     "GRADED_MIN_CLOSES",

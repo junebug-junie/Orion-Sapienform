@@ -50,7 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
-    from .continuity_authorship import author_tags, reply_author_tags, reply_tags, row_line_author
+    from .continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -84,7 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
-        from app.continuity_authorship import author_tags, reply_author_tags, reply_tags, row_line_author  # type: ignore
+        from app.continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -112,6 +112,8 @@ def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
     bound runs only inside fusion._bound_continuity_self_echo, which always stamps
     fusion_selected_ids (captured before the bound). So:
     - stamp with the list -> "fusion_pre_bound";
+    - stamp with an empty list -> fusion selected no chat line (a no-thread stamp, issue #4792;
+      the block is lived memories or nothing) -> "fusion_empty";
     - no stamp -> no bound ran, bundle.items are fusion's picks -> "fusion_unbounded";
     - stamp without the list (should not happen) -> "post_bound_fallback", visible in
       recall_debug.selected_ids_source so the series boundary stays readable."""
@@ -125,7 +127,35 @@ def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
         logger.warning("continuity stamp without fusion_selected_ids; selected_ids are post-bound")
         return items, "post_bound_fallback"
     seen = set(fused)
-    return list(fused) + [i for i in items if i not in seen], "fusion_pre_bound"
+    return list(fused) + [i for i in items if i not in seen], ("fusion_pre_bound" if fused else "fusion_empty")
+
+
+def _stamp_continuity_block(
+    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = "", lived_chars: int = 0
+) -> Dict[str, Any] | None:
+    """Make sure the continuity render carries the continuity_authorship stamp and name what the
+    block holds (issue #4792). Fusion's bound stamps the chat thread; with no chat line selected
+    it stamps nothing, so this adds the no-thread stamp (chat counts 0, orion_share None).
+    thread_text is the block before the lived memories: when it holds text and fusion left no
+    stamp, the block says not_measured instead of "held nothing" (Orion r1 q2 on PR #4810)."""
+    stats = getattr(bundle, "stats", None)
+    if stats is None:
+        return None
+    diag = dict(stats.diagnostic or {})
+    stamp = diag.get("continuity_authorship")
+    not_measured = False
+    if not isinstance(stamp, dict):
+        not_measured = bool(str(thread_text or "").strip())
+        stamp = no_thread_stamp(
+            max_share=settings.RECALL_CONTINUITY_MAX_ORION_SHARE,
+            floor_chars=settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS,
+            bound_enabled=settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED,
+        )
+    stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines, not_measured=not_measured,
+                      lived_chars=lived_chars)
+    diag["continuity_authorship"] = stamp
+    stats.diagnostic = diag
+    return stamp
 
 
 def set_recall_pg_pool(pool: Any) -> None:
@@ -226,6 +256,9 @@ async def _add_lived_memories(
     debug = dict(lived.debug)
     if outer:
         debug["outer"] = outer  # the full recall failed; what follows is its fallback
+    # Chars of the lived lines recall put in the block (each line incl. its "(kind · id · date)"
+    # prefix; counts only, never text). The continuity stamp's lived_chars (issue #4792).
+    debug["line_chars"] = sum(len(str(line)) for line in (lived.lines or []))
     debug["injected"] = [
         {"id": c.rec.doc_id, "fit": round(c.fit, 4), "score": round(c.score, 4), "link": c.link}
         for c in lived.chosen
@@ -2547,6 +2580,14 @@ async def process_recall(
             diagnostic=diagnostic,
             browse_mode=True,
         )
+        # Off live (RECALL_BROWSE_SHORTCUT_ENABLED=false). When switched on in the continuity phase,
+        # this block has text no bound measured: stamp it not_measured, so the governor still warns
+        # and the measure script counts it as unstamped (Orion r2 q3 on PR #4810).
+        browse_stamp = (
+            _stamp_continuity_block(bundle, lived_rendered=False, lived_lines=0, thread_text=bundle.rendered or "")
+            if settings.RECALL_PCR_ENABLED and recall_phase == "continuity"
+            else None
+        )
         _log_debug_dump(
             corr_id=corr_id,
             profile=profile,
@@ -2602,6 +2643,10 @@ async def process_recall(
         if pressure_events:
             merged_debug = dict(decision.recall_debug or {})
             merged_debug["pressure_events"] = pressure_events
+            decision = decision.model_copy(update={"recall_debug": merged_debug})
+        if isinstance(browse_stamp, dict):
+            merged_debug = dict(decision.recall_debug or {})
+            merged_debug["pcr"] = {**dict(merged_debug.get("pcr") or {}), "continuity_authorship": browse_stamp}
             decision = decision.model_copy(update={"recall_debug": merged_debug})
         _log_debug_dump(
             corr_id=decision.corr_id,
@@ -2867,6 +2912,8 @@ async def process_recall(
             latency_ms=latency_ms,
             session_id=effective_session_id,
         )
+        rendered_before_lived = bundle.rendered or ""
+        lived_count = 0
         if lived_task is not None:
             # Started at intake (overlaps the fetch); once per chat turn: the continuity phase
             # runs on every turn the skip gate lets through, and phase 3 merges this digest.
@@ -2894,6 +2941,16 @@ async def process_recall(
             from .lived_memory import status_of
 
             lived_debug["status"] = status_of(lived_debug, lived_count)
+        # Issue #4792: every continuity render carries the stamp. Fusion stamps only a chat
+        # thread; a block of lived memories alone (consult turns, PR round-ups: no chat rows in
+        # the window) got none, and the harness-governor logged continuity_authorship_missing.
+        _stamp_continuity_block(
+            bundle,
+            lived_rendered=(bundle.rendered or "") != rendered_before_lived,
+            lived_lines=lived_count,
+            thread_text=rendered_before_lived,
+            lived_chars=int(lived_debug.get("line_chars") or 0) if lived_task is not None else 0,
+        )
     elif settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         belief_budget = q.belief_digest_max_tokens or settings.RECALL_BELIEF_RENDER_BUDGET
         profile["render_budget_tokens"] = belief_budget

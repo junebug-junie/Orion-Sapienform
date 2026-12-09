@@ -268,7 +268,8 @@ def test_a_service_taking_the_root_superuser_url_must_be_registered(tmp_path: Pa
     res = _eval(root, _base_registry())
     assert any("services/orion-other" in f and "dsn_from_root_env" in f for f in res.failures), res.failures
     reg = _base_registry()
-    reg["services"]["orion-other"] = {"writer": False, "access": "read_only", "dsn_env_keys": ["POSTGRES_URI"],
+    reg["services"]["orion-other"] = {"writer": False, "access": "read_only", "target_role": "orion_other",
+                                      "dsn_env_keys": ["POSTGRES_URI"],
                                       "superuser_dsn": False}
     res = _eval(root, reg)
     assert any("services.orion-other: dsn_from_root_env is False" in f for f in res.failures), res.failures
@@ -330,7 +331,8 @@ def test_any_postgres_dsn_needs_a_registry_entry_and_a_current_role(tmp_path: Pa
     assert any("services/orion-reader" in f and "orion_readonly" in f and "rule 8" in f
                for f in res.failures), res.failures
     reg = _base_registry()
-    reg["services"]["orion-reader"] = {"writer": False, "access": "read_only", "dsn_env_keys": ["MESH_PG_DSN"],
+    reg["services"]["orion-reader"] = {"writer": False, "access": "read_only", "target_role": "orion_reader",
+                                       "dsn_env_keys": ["MESH_PG_DSN"],
                                        "superuser_dsn": False}
     res = _eval(root, reg)
     assert any("services.orion-reader" in f and "current_role" in f for f in res.failures), res.failures
@@ -394,3 +396,63 @@ def test_the_report_runs_on_the_real_repo(capsys) -> None:
     assert gate.main(["--root", str(REPO), "--report"]) == 0
     out = capsys.readouterr().out
     assert "## Unattributed" in out and "orion-sql-writer" in out
+
+# --- D1 patch 2: read-only services get their own read role (issue #4794) ----------------------
+
+def _with_reader(root: Path, target_role, current_role=None) -> dict:
+    (root / "services" / "orion-reader").mkdir(parents=True, exist_ok=True)
+    reg = _base_registry()
+    entry = {"writer": False, "access": "read_only", "target_role": target_role, "dsn_env_keys": [],
+             "superuser_dsn": False}
+    if current_role:
+        entry["current_role"] = current_role
+    reg["services"]["orion-reader"] = entry
+    return reg
+
+
+def test_a_read_only_service_gets_its_own_read_role(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    assert _eval(root, _with_reader(root, "orion_reader")).failures == []
+
+
+def test_a_read_only_service_moved_onto_orion_readonly_fails(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    res = _eval(root, _with_reader(root, "orion_readonly"))
+    assert any("orion-reader" in f and "#4794" in f for f in res.failures), res.failures
+    res = _eval(root, _with_reader(root, None))
+    assert any("orion-reader" in f and "target_role" in f for f in res.failures), res.failures
+
+
+def test_a_service_already_on_orion_readonly_may_keep_it(tmp_path: Path) -> None:
+    # orion-harness-governor: Orion's own reader, already logs in as orion_readonly.
+    root = _repo(tmp_path)
+    assert _eval(root, _with_reader(root, "orion_readonly", current_role="orion_readonly")).failures == []
+
+
+def test_a_dropped_table_needs_a_registry_entry_and_a_real_drop(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    drop = root / "services" / "orion-sql-db" / "manual_migration_fixture_drop.sql"
+    drop.write_text("-- DROP TABLE fixture_events; (a comment does not count)\nSELECT 1;\n", encoding="utf-8")
+    rel = drop.relative_to(root).as_posix()
+    reg = _base_registry()
+    reg["meta"] = {"live_census": {
+        "dropped_tables": [{"table": "public.fixture_events", "dropped_by": rel},
+                           {"table": "public.gone_table", "dropped_by": rel}],
+        "known_roles": [{"role": "postgres", "why": "superuser"}, {"role": "x"}]}}
+    res = _eval(root, reg)
+    assert any("public.gone_table" in f and "not a registry table" in f for f in res.failures), res.failures
+    assert any("fixture_events" in f and "no DROP TABLE" in f for f in res.failures), res.failures
+    assert any("known_roles" in f and "'x'" in f for f in res.failures), res.failures
+    drop.write_text("DROP TABLE IF EXISTS public.other_t, fixture_events CASCADE;\n", encoding="utf-8")
+    res = _eval(root, reg)
+    assert not any("fixture_events" in f for f in res.failures), res.failures
+    reg["meta"]["live_census"]["not_live_tables"] = []
+    assert any("renamed to dropped_tables" in f for f in _eval(root, reg).failures)
+
+
+def test_the_real_registry_keeps_read_only_services_off_orion_readonly() -> None:
+    reg = yaml.safe_load((REPO / gate.REGISTRY).read_text(encoding="utf-8"))
+    for svc in ("orion-actions", "orion-equilibrium-service", "orion-pageindex", "orion-state-service",
+                "orion-world-pulse"):
+        assert reg["services"][svc]["target_role"] == gate.expected_role(svc)
+    assert reg["services"]["orion-harness-governor"]["target_role"] == "orion_readonly"

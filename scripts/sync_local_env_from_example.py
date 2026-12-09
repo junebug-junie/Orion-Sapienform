@@ -845,6 +845,25 @@ def is_placeholder_value(value: str) -> bool:
     return not v or bool(_PLACEHOLDER_RE.search(v))
 
 
+_URL_EMPTY_PASSWORD_RE = re.compile(r"^(?P<head>[a-zA-Z][\w+.-]*://[^:/@\s]+:)@(?P<tail>\S+)$")
+
+
+def fills_template_url_password(example: str, live: str) -> bool:
+    """The template is a URL with a user and an EMPTY password (postgresql://orion_x:@host/db, the D1
+    per-service role form) and the live value is the same URL with a password filled in. That is the
+    intended state: the password lives only in the gitignored .env. Same rule as a CHANGE_ME stand-in."""
+    m = _URL_EMPTY_PASSWORD_RE.match(example.strip().strip("'\"").strip())
+    if not m:
+        return False
+    v = live.strip().strip("'\"").strip()
+    head, tail = m.group("head"), "@" + m.group("tail")
+    if not (v.startswith(head) and v.endswith(tail)):
+        return False
+    password = v[len(head):len(v) - len(tail)]
+    return (bool(password) and "@" not in password and not any(c.isspace() for c in password)
+            and not is_placeholder_value(password))
+
+
 def structured_value(raw: str) -> list | dict | None:
     """The value as a JSON list/object (outer shell quotes allowed), else None."""
     s = raw.strip()
@@ -1021,7 +1040,7 @@ def plan_file(
         elif (
             key in live
             and not is_placeholder_value(live[key])
-            and is_placeholder_value(example[key])
+            and (is_placeholder_value(example[key]) or fills_template_url_password(example[key], live[key]))
             and live[key] != example[key]
         ):
             res.refused.append(
@@ -1457,8 +1476,9 @@ def check_branch_keys(
             if key in NEVER_SYNC_KEYS or example_value_is_host_placeholder(key, example.get(key, "")):
                 report.branch_not_compared.append(f"{svc}: {key}")
                 continue
-            if (key in live and is_placeholder_value(example.get(key, ""))
-                    and not is_placeholder_value(live[key])):
+            if key in live and ((is_placeholder_value(example.get(key, ""))
+                                 and not is_placeholder_value(live[key]))
+                                or fills_template_url_password(example.get(key, ""), live[key])):
                 # The template ships an empty/CHANGE_ME stand-in and the host holds a real value (a
                 # credential pasted in). That is the intended state, and --force-keys refuses to flatten it.
                 report.checked.add((svc, key))

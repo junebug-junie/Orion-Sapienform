@@ -1158,3 +1158,45 @@ def test_force_keys_warns_when_it_drops_live_only_json_entries(tmp_path, monkeyp
     assert "host.only.v1" in out
     written = sync_mod.parse_kv(_env(live, "svc"))["ZZ_ROUTES"]
     assert json.loads(written) == {"a": "A"}
+
+
+# --- D1 per-service Postgres roles: the template DSN has an empty password ------------------------
+
+ROLE_DSN = "postgresql://orion_pilot:@orion-athena-sql-db:5432/conjourney"
+ROLE_DSN_LIVE = "postgresql://orion_pilot:LIVEpw0123456789abcdef@orion-athena-sql-db:5432/conjourney"
+
+
+def test_fills_template_url_password() -> None:
+    assert sync_mod.fills_template_url_password(ROLE_DSN, ROLE_DSN_LIVE)
+    assert not sync_mod.fills_template_url_password(ROLE_DSN, ROLE_DSN)  # still empty
+    assert not sync_mod.fills_template_url_password(
+        ROLE_DSN, "postgresql://orion_pilot:CHANGE_ME@orion-athena-sql-db:5432/conjourney")  # a stand-in
+    assert not sync_mod.fills_template_url_password(
+        ROLE_DSN, "postgresql://postgres:pw@orion-athena-sql-db:5432/conjourney")  # another user
+    assert not sync_mod.fills_template_url_password(
+        ROLE_DSN, "postgresql://orion_pilot:pw@other-host:5432/conjourney")  # another host
+    assert not sync_mod.fills_template_url_password(
+        "postgresql://orion_pilot:x@h/db", "postgresql://orion_pilot:y@h/db")  # template has a password
+
+
+def test_check_passes_when_live_fills_the_template_dsn_password(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"svc": "ZZ_PG_DSN=postgresql://postgres:postgres@h:5432/db\n"})
+    live = _live(tmp_path, {"svc": f"ZZ_PG_DSN={ROLE_DSN_LIVE}\n"})
+    template = work / "services" / "svc" / ".env_example"
+    template.write_text(f"ZZ_PG_DSN={ROLE_DSN}\n")  # the branch swaps the DSN to the role form
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    assert "LIVEpw" not in out
+    # A live value still on another user is a real difference.
+    _env(live, "svc").write_text("ZZ_PG_DSN=postgresql://postgres:postgres@orion-athena-sql-db:5432/conjourney\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1 and "svc: ZZ_PG_DSN" in out
+
+
+def test_force_keys_refuses_to_blank_a_filled_dsn_password(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"svc": f"ZZ_PG_DSN={ROLE_DSN}\n"})
+    live = _live(tmp_path, {"svc": f"ZZ_PG_DSN={ROLE_DSN_LIVE}\n"})
+    before = _env(live, "svc").read_bytes()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_PG_DSN", "svc")
+    assert code == 1 and "ZZ_PG_DSN would replace a non-empty live value" in out
+    assert "LIVEpw" not in out and _env(live, "svc").read_bytes() == before

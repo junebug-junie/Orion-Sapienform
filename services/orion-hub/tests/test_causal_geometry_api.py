@@ -599,3 +599,48 @@ def test_reject_lifecycle_against_real_field_topology_learned_store(monkeypatch)
 
     pending_after = api_routes.api_causal_geometry_proposals(limit=50)
     assert not any(item["proposal_id"] == "proposal-real-2" for item in pending_after["data"])
+
+
+
+def _structure_row(structure_id: str = "wbs:2026-12-09T09:00:00+00:00") -> dict:
+    now = datetime(2026, 12, 9, 9, tzinfo=timezone.utc)
+    return {
+        "structure_id": structure_id,
+        "generated_at": now,
+        "window_start": now,
+        "window_end": now,
+        "span_start": now,
+        "insufficient_data": False,
+        "body_coupling": json.dumps({"observed": 1.2, "z": 1.5, "p_real": 0.95, "channels": 16}),
+        "body_mind_coupling": None,
+        "source_row_counts": json.dumps({"orion_biometrics_summary": 100}),
+        "notes": json.dumps([]),
+    }
+
+
+@pytest.mark.asyncio
+async def test_structure_endpoint_returns_rows_newest_first(monkeypatch, hub_main) -> None:
+    conn = _FakeConn(fetch_result=[_structure_row()])
+    monkeypatch.setattr(hub_main.app.state, "memory_pg_pool", _FakePool(conn), raising=False)
+    payload = await api_routes.api_causal_geometry_structure(limit=48)
+    assert payload["source"]["degraded"] is False and payload["source"]["kind"] == "postgres"
+    row = payload["data"][0]
+    assert row["structure_id"] == "wbs:2026-12-09T09:00:00+00:00"
+    assert row["body_coupling"]["z"] == 1.5
+    assert row["body_mind_coupling"] is None
+    assert row["window_end"] == "2026-12-09T09:00:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_structure_endpoint_degrades_without_pool(monkeypatch, hub_main) -> None:
+    monkeypatch.setattr(hub_main.app.state, "memory_pg_pool", None, raising=False)
+    payload = await api_routes.api_causal_geometry_structure(limit=48)
+    assert payload["source"]["degraded"] is True and payload["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_structure_endpoint_empty_table_is_honest_empty_list(monkeypatch, hub_main) -> None:
+    conn = _FakeConn(fetch_result=[])
+    monkeypatch.setattr(hub_main.app.state, "memory_pg_pool", _FakePool(conn), raising=False)
+    payload = await api_routes.api_causal_geometry_structure(limit=48)
+    assert payload["source"]["degraded"] is False and payload["data"] == []

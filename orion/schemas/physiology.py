@@ -24,7 +24,8 @@ from __future__ import annotations
 
 from typing import Dict, List, Literal, Optional, Union
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from typing_extensions import Annotated
 
 PHYSIOLOGY_STATE_KIND = "physiology.state.v1"
 PHYSIOLOGY_STATE_CHANNEL = "orion:physiology:state"
@@ -121,6 +122,61 @@ class PhysiologyConstraintReadingV1(BaseModel):
         return self
 
 
+# --- needs (needs-not-cost drive design, Patch 1: M1 need vector + M2 drive, SHADOW) ----------------------------
+# docs/superpowers/specs/2026-12-08-needs-not-cost-drive-design.md. Computed by orion/physiology/needs.py (pure) on
+# the physiology tick. Read by nothing that decides yet (Patch 4 binds value to it). Numbers and enums only: the
+# physiology_state row is readable by orion_readonly, so no free text may ride here
+# (tests/test_orion_readonly_physiology_state_grant_sql.py pins it).
+
+NEED_IDS = ("horizon", "surprise", "connection", "learning", "energy", "heat")
+NeedId = Literal["horizon", "surprise", "connection", "learning", "energy", "heat"]
+# Why a need has no deficit this tick. unread: its source was not read (failed, off, or absent). no_history: read,
+# but too little history to say what its rest point is (connection under 20 gaps). no_price: the energy activity
+# numbers were not priced this tick. no_allowance: no activity allowance is set. no_reading: the body reading itself
+# is missing (heat: cabinet stale or failed).
+NeedNoReading = Literal["unread", "no_history", "no_price", "no_allowance", "no_reading"]
+# A held Prime concern's origin, counted by key: promise:<turn kind>, promise:origin_unknown, event_want:<family>,
+# event:<event_ref prefix>, own_prose. Lower-case code words only (never label text).
+OriginKey = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_.:-]{1,80}$")]
+
+
+class PhysiologyNeedV1(BaseModel):
+    """One need at one tick. ``deficit`` 0..1 with rest 0; exactly one of deficit / no_reading is set."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    need: NeedId
+    deficit: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    # The need's own reading before the deficit map: the hunger drive (horizon, surprise, learning), Juniper's gap
+    # percentile (connection), the month-end activity forecast in USD (energy), the cabinet in C (heat).
+    raw: Optional[float] = None
+    source_at: Optional[AwareDatetime] = None
+    no_reading: Optional[NeedNoReading] = None
+
+    @model_validator(mode="after")
+    def _deficit_or_no_reading(self) -> "PhysiologyNeedV1":
+        if (self.no_reading is None) == (self.deficit is None):
+            raise ValueError("exactly one of deficit / no_reading must be set")
+        return self
+
+
+class PhysiologyNeedsV1(BaseModel):
+    """The need vector and its drive, D = (sum d_i^p)^(1/p) over the needs read this tick (M2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    needs: List[PhysiologyNeedV1] = Field(default_factory=list)
+    # None when no need was read. A drive over fewer needs than NEED_IDS says so in ``unread``.
+    drive: Optional[float] = Field(default=None, ge=0.0)
+    p: float = Field(default=3.0, ge=1.0)
+    unread: int = Field(default=0, ge=0)
+    # Held Prime concerns counted by origin (OriginKey). None: Prime's state was not read this tick.
+    concern_origins: Optional[Dict[OriginKey, int]] = None
+    # Needs read this tick but left OUT of ``drive``, with a code word why (e.g. learning: metric_gate_pending,
+    # issue #4845). None: every read need is in the drive.
+    excluded_from_drive: Optional[Dict[NeedId, OriginKey]] = None
+
+
 class PhysiologyStateV1(BaseModel):
     """One per physiology step. Bus ``orion:physiology:state``, Redis ``orion:physiology:latest``,
     table ``physiology_state``."""
@@ -138,6 +194,10 @@ class PhysiologyStateV1(BaseModel):
     # of the stored prices (orion.physiology.budget.strain_dial), so the physiology_state row's
     # ``constraints`` carries everything needed to recompute it.
     strain: Optional[PhysiologyStrainV1] = None
+    # needs-not-cost Patch 1 (additive, optional; SHADOW). Its own table column (physiology_state.needs).
+    # Consumer-first: sql-writer and every reader of this model must run code with this field before
+    # durable-runs emits it (extra="forbid").
+    needs: Optional[PhysiologyNeedsV1] = None
 
 
 def parse_physiology_state(raw: object) -> Optional[PhysiologyStateV1]:
@@ -167,6 +227,12 @@ __all__ = [
     "ENERGY",
     "HEAT",
     "LANE_PREFIX",
+    "NEED_IDS",
+    "NeedId",
+    "NeedNoReading",
+    "OriginKey",
+    "PhysiologyNeedV1",
+    "PhysiologyNeedsV1",
     "PHYSIOLOGY_STATE_CHANNEL",
     "PHYSIOLOGY_STATE_KIND",
     "PHYSIOLOGY_STATE_REDIS_KEY",

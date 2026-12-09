@@ -882,8 +882,28 @@ def commit_subject_note(subject: str) -> str:
     return f"{COMMIT_NOTE_PREFIX}{json.dumps(subject, ensure_ascii=False)}"
 
 
+def _objects_dir(git_dir: Path) -> Path:
+    """Where this checkout keeps its objects.
+
+    A linked worktree's gitdir (``.git/worktrees/<name>``) has no objects of its own; its
+    ``commondir`` file names the shared git dir, relative to the gitdir. Read it capped.
+    """
+    common = _read_text_capped(git_dir / "commondir", 4096)
+    if common and common.strip():
+        target = Path(common.strip())
+        if not target.is_absolute():
+            target = git_dir / target
+        try:
+            target = target.resolve()
+            if target.is_dir():
+                return target / "objects"
+        except OSError:
+            pass
+    return git_dir / "objects"
+
+
 def _loose_obj_path(git_dir: Path, sha: str) -> Path:
-    return git_dir / "objects" / sha[:2] / sha[2:]
+    return _objects_dir(git_dir) / sha[:2] / sha[2:]
 
 
 def read_commit_info(folder: str, sha: str, *,
@@ -895,7 +915,7 @@ def read_commit_info(folder: str, sha: str, *,
     is None, and the caller decides what to do with that.
     """
     sha = (sha or "").strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
         return None
     try:
         workdir = Path(folder)

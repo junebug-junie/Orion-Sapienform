@@ -79,6 +79,8 @@ from orion.schemas.intention import (
 from scripts.orion_day_order import DurableUnavailable
 
 logger = logging.getLogger("orion-hub.intention_order")
+# A run's window ends at its first terminal line (#4714 review: later lines must not stretch it).
+_TERMINAL_RUN_EVENTS = frozenset({"run.completed", "run.failed", "run.abandon_acked"})
 
 DETAIL_MAX_CHARS = 500
 DOOR = "intention"
@@ -456,17 +458,26 @@ class IntentionDesk:
     def _run_window(self, run: Mapping[str, Any]) -> tuple[Optional[datetime], Optional[datetime]]:
         """(start, end) for the carry's run window, from its own record.
 
-        Start is the run's ``created_at``; end is the newest event the run store has (the
-        terminal line), or None when the history is unread — an unknown end never assumes a
-        commit is inside. ISO strings are parsed aware; naive stamps are read as UTC.
+        Start is the run's ``created_at``. End is the first terminal event (completed, failed,
+        abandon acked), so a later line (a delivery receipt, a release) cannot stretch the window
+        over another turn's commit. With no terminal event, end is the newest event; with no
+        readable history, None — an unknown end never assumes a commit is inside. ISO strings
+        are parsed aware; naive stamps are read as UTC.
         """
         start = _parse_ts(run.get("created_at"))
-        end: Optional[datetime] = None
+        newest: Optional[datetime] = None
+        terminal: Optional[datetime] = None
         for event in run.get("history") or []:
-            at = _parse_ts(event.get("generated_at") if isinstance(event, Mapping) else None)
-            if at is not None and (end is None or at > end):
-                end = at
-        return start, end
+            if not isinstance(event, Mapping):
+                continue
+            at = _parse_ts(event.get("generated_at"))
+            if at is None:
+                continue
+            if newest is None or at > newest:
+                newest = at
+            if event.get("event") in _TERMINAL_RUN_EVENTS and (terminal is None or at < terminal):
+                terminal = at
+        return start, (terminal if terminal is not None else newest)
 
     async def _record_closed_step(self, project_id: str, correlation_id: str,
                                   before: Optional[str], after: Optional[str], *,

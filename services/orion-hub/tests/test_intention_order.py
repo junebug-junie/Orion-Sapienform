@@ -523,6 +523,17 @@ def test_run_window_reads_the_run_record():
     assert d._run_window({"status": "completed"}) == (None, None)
 
 
+def test_run_window_ends_at_the_first_terminal_event_not_a_later_line():
+    # Review finding on PR #4776: a line written after the run finished (a delivery receipt)
+    # must not stretch the window over another turn's commit.
+    d = desk(run=_carry())
+    run = {"created_at": "2026-12-08T16:00:00+00:00",
+           "history": [{"event": "run.started", "generated_at": "2026-12-08T16:01:00+00:00"},
+                       {"event": "run.completed", "generated_at": "2026-12-08T16:30:00+00:00"},
+                       {"event": "run.listener_wait", "generated_at": "2026-12-08T17:45:00+00:00"}]}
+    assert d._run_window(run)[1] == datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+
+
 def test_order_reads_the_projects_now_before_a_project_step(monkeypatch, tmp_path):
     monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
     monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))

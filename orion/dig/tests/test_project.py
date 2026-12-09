@@ -651,6 +651,35 @@ def test_read_commit_info_reads_loose_object_without_git(tmp_path: Path) -> None
     assert info["committer_at"] == datetime.fromtimestamp(1764900000, timezone.utc)
 
 
+def test_read_commit_info_follows_a_linked_worktree_to_shared_objects(tmp_path: Path) -> None:
+    # A `git worktree add` folder: .git is a gitdir: file; objects live in the main .git,
+    # named by the worktree gitdir's commondir file (review finding on PR #4776).
+    main_git = tmp_path / "main" / ".git"
+    wt_git = main_git / "worktrees" / "proj"
+    wt_git.mkdir(parents=True)
+    (wt_git / "commondir").write_text("../..\n")
+    (wt_git / "HEAD").write_text(f"{_SHA}\n")
+    _write_loose_commit(main_git, _SHA, "linked worktree commit", 1764900000)
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / ".git").write_text(f"gitdir: {wt_git}\n")
+
+    def refuse(*_a, **_k):
+        raise AssertionError("git must not run inside a checkout")
+
+    info = pr.read_commit_info(str(repo), _SHA, run=refuse)
+    assert info is not None and info["subject"] == "linked worktree commit"
+
+
+def test_read_commit_info_accepts_sha256_ids(tmp_path: Path) -> None:
+    sha = "ab" * 32
+    git = tmp_path / "proj" / ".git"
+    (git / "refs").mkdir(parents=True)
+    _write_loose_commit(git, sha, "sha256 repo commit", 1764900000)
+    info = pr.read_commit_info(str(tmp_path / "proj"), sha, run=lambda *a, **k: None)
+    assert info is not None and info["subject"] == "sha256 repo commit"
+
+
 def test_read_commit_info_packs_and_bad_input_stay_unread(tmp_path: Path) -> None:
     repo = tmp_path / "proj"
     git = repo / ".git"

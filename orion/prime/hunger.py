@@ -118,6 +118,9 @@ SURPRISE_BAR_NATS = math.log(10.0)  # the outcome had a stated chance of 10% or 
 # says surprise_kind = 'surprisal' (an act close after the act-surprise switch); a missing value reads as 'kl'.
 OUTCOME_SURPRISAL_KINDS: frozenset[str] = frozenset({"prediction_surprise"})
 SURPRISAL_KIND = "surprisal"
+# Kinds whose chance is one Orion stated for this one claim: a curiosity finding bet (orion/curiosity/finding_bet.py,
+# graded by orion-prediction). Only chance_words reads it; it changes what the content line says, never what is read.
+STATED_BET_KINDS: frozenset[str] = frozenset({"finding_bet"})
 SURPRISE_RECOVERY = timedelta(hours=24)  # the now's use window: an experience counts as used within 24 h
 CONVERSATION_PAUSE = timedelta(hours=2)
 LEARNING_RECOVERY = timedelta(days=7)  # learning progress compares 7-day windows
@@ -335,9 +338,12 @@ def surprise_drive(nats: float) -> float:
 def chance_words(source_kind: Any, chance: float) -> str:
     """Where the chance came from, said truthfully (Orion's review of #4086, question 3). A forecast states its own p.
     An act's p is the act ledger's running estimate for that kind of act (verb, actor, signal), stamped at open: a
-    base rate for the family, not a chance Orion stated for this one act."""
+    base rate for the family, not a chance Orion stated for this one act. A finding bet's p is the one Orion stated in
+    the run's bet clause, so it is said as Orion's own bet."""
     if str(source_kind or "") in OUTCOME_SURPRISAL_KINDS:
         return f"the forecast gave what happened a {chance:.1%} chance"
+    if str(source_kind or "") in STATED_BET_KINDS:
+        return f"your own bet in a curiosity run gave what happened a {chance:.1%} chance"
     return f"the act ledger's estimate for this kind of act gave what happened a {chance:.1%} chance"
 
 
@@ -626,7 +632,8 @@ __all__ = [
     "PRIME_NEED_EVENT_PREFIX", "event_damp_key", "event_horizon_needs", "DAILY_BUDGET", "DAMPING", "MIN_HISTORY",
     "LEARNING_RECOVERY", "learning_drive", "learning_needs",
     "MIN_RISE", "NEED_NAMES", "NeedDampV1",
-    "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "SURPRISAL_KIND",
+    "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "STATED_BET_KINDS",
+    "SURPRISAL_KIND",
     "PRIME_THOUGHT_ACT", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
     "is_own_thought_act", "pick_surprises", "chance_words",
     "after_answer", "answered_refs", "budget_spent", "compute_needs", "connection_drive", "conversation_gaps", "damp_factor",

@@ -165,3 +165,32 @@ def test_act_sources_read_surprise_kind_as_null_when_the_column_is_missing():
         assert events[0].payload["surprise_kind"] == "surprisal"
 
     with_db(run)
+
+
+def test_a_stored_finding_bet_miss_is_read_by_hunger_and_a_weak_one_is_not():
+    """PR #4603 item A.4 on real Postgres: a finding_bet event written through the chronicle's own INSERT (its
+    surprise_nats column comes from the payload, stored_payload_surprise) is an outcome surprisal by its payload flag
+    alone, with no change to OUTCOME_SURPRISAL_KINDS. A 95% miss is read; a 70% miss and a held bet are not."""
+    from app.temporal_self_store import INSERT_EVENT_SQL, event_row
+    from orion.curiosity.finding_bet import settle_row
+    from orion.temporal_self import sources as S
+
+    def event(run_id: str, p: float, value: float):
+        bet = {"run_id": run_id, "placed_at": AS_OF - timedelta(days=3), "stated_p": p, "expected_op": ">",
+               "expected_a": 0.4, "expected_b": None}
+        graded = settle_row(bet, AS_OF - timedelta(minutes=30), value=value)
+        return S.finding_bet({**graded, "run_id": run_id, "why": "named misses run high", "deadline": AS_OF,
+                              "expected_text": "> 0.4"})
+
+    async def run(pool):
+        miss, weak, held = event("r95", 0.95, 0.2), event("r70", 0.7, 0.2), event("rhit", 0.95, 0.6)
+        async with pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.executemany(INSERT_EVENT_SQL, [event_row(e) for e in (miss, weak, held)])
+        rows, skipped, _, _ = await hunger(pool)
+        assert [r["event_id"] for r in rows] == [miss.event_id]
+        assert rows[0]["surprise_nats"] == pytest.approx(math.log(20))
+        assert rows[0]["source_kind"] == "finding_bet"
+        assert skipped == {"not_surprisal": 0, "own_thought": 0, "output_used": 0}
+
+    with_db(run)

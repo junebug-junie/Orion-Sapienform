@@ -109,3 +109,34 @@ def test_cycle_loads_profile_plus_span_and_publishes_the_hour(monkeypatch):
     assert seen["since"] == END - timedelta(days=30)
     assert out["ok"] and out["structure_id"] == "wbs:2026-12-09T09:00:00+00:00"
     assert published[0]["structure"].source_row_counts == {"orion_biometrics_summary": 9}
+
+
+def _patch_load(monkeypatch, raw, names, group, idx):
+    monkeypatch.setattr(prod, "load", lambda uri, since, *, until, biometrics_node: (raw, names, group, idx, {}))
+    published = []
+    monkeypatch.setattr(prod, "publish_structure", lambda **kw: published.append(kw) or {"ok": True, "error": None})
+    return published
+
+
+def test_hour_with_its_last_bus_bucket_missing_is_not_published(monkeypatch):
+    """Orion's review of PR #4846: rows are insert-only, so a half-written hour must wait."""
+    raw, names, group, idx = _levels()
+    raw = raw.copy()
+    bus = [j for j, n in enumerate(names) if n.startswith("bus:")]
+    raw[-1, bus] = np.nan  # the bus mirror has not stored 08:55-09:00 yet
+    assert not prod.window_closed(raw, names, idx, END)
+    published = _patch_load(monkeypatch, raw, names, group, idx)
+    out = prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
+    assert out["stage"] == "window_incomplete" and not out["published"] and not published
+    out = prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=17),
+                                   require_closed=False)
+    assert out["published"]
+    assert any("never stored" in n for n in published[0]["structure"].notes)
+
+
+def test_closed_hour_is_published_without_a_note(monkeypatch):
+    raw, names, group, idx = _levels()
+    assert prod.window_closed(raw, names, idx, END)
+    published = _patch_load(monkeypatch, raw, names, group, idx)
+    prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
+    assert not any("never stored" in n for n in published[0]["structure"].notes)

@@ -283,9 +283,18 @@
     return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(digits) : null;
   }
 
+  // P(real) over 20 draws can only be 0.05..1.00, so show it as draws beaten ("17/20"), with the
+  // minimum gap between the shifted copies it was scored against (Orion's review of PR #4846).
+  function drawsBeaten(feature) {
+    const n = feature.n_null;
+    if (typeof feature.p_real !== 'number' || typeof n !== 'number') return null;
+    const gap = typeof feature.null_min_gap_buckets === 'number' ? `, gap ${feature.null_min_gap_buckets}` : '';
+    return `${Math.round(feature.p_real * n)}/${n}${gap}`;
+  }
+
   function featureCells(feature) {
     if (!feature || typeof feature !== 'object') return [null, null, null];
-    return [fmtNum(feature.z, 2), fmtNum(feature.p_real, 2), feature.channels ?? null];
+    return [fmtNum(feature.z, 2), drawsBeaten(feature), feature.channels ?? null];
   }
 
   // Layer 2 rows (Patch 4): one per hour, newest first. A missing feature shows as a dash, and
@@ -311,8 +320,8 @@
       return;
     }
     const { table, tbody } = buildTable([
-      'window_end', 'body z', 'body P(real)', 'body ch',
-      'body-mind z (provisional)', 'body-mind P(real)', 'whole-body ch', 'notes',
+      'window_end', 'body z', 'body draws beaten', 'body ch',
+      'body-mind z (provisional)', 'body-mind draws beaten', 'whole-body ch', 'notes',
     ]);
     for (const row of data) {
       const [bz, bp, bch] = featureCells(row?.body_coupling);

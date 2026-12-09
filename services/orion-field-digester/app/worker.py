@@ -38,6 +38,11 @@ from orion.substrate.whole_body_structure_producer import (
     run_structure_cycle,
 )
 
+# An hour whose last bus bucket is not stored yet is retried every 5 min, 4 tries in all
+# (the hour is ~17 min old at the last one, which publishes anyway with a note).
+STRUCTURE_CLOSE_ATTEMPTS = 4
+STRUCTURE_CLOSE_RETRY_SECONDS = 300.0
+
 logger = logging.getLogger("orion.field.digester")
 
 # The mood-arc anomaly scorer and the field_channel_corpus.v1 JSONL writer that
@@ -246,10 +251,11 @@ class FieldDigesterWorker:
             except asyncio.CancelledError:
                 break
 
-    def _structure_producer_tick(self) -> None:
+    def _structure_producer_tick(self, require_closed: bool = True) -> None:
         if not self._settings.causal_geometry_structure_enabled:
             return
         result = run_structure_cycle(
+            require_closed=require_closed,
             postgres_uri=self._settings.postgres_uri,
             bus_url=self._settings.orion_bus_url,
             bus_enabled=self._settings.orion_bus_enabled,
@@ -290,22 +296,38 @@ class FieldDigesterWorker:
                 pass
             except asyncio.CancelledError:
                 break
+            await self._structure_hour()
+
+    async def _structure_hour(self) -> None:
+        """One hour's row: retry while the bus mirror's last bucket is not stored yet."""
+        for attempt in range(STRUCTURE_CLOSE_ATTEMPTS):
+            # The last try publishes even if the bus writer never caught up (with a note).
+            await self._structure_attempt(require_closed=attempt < STRUCTURE_CLOSE_ATTEMPTS - 1)
+            if (getattr(self, "_structure_last_cycle", None) or {}).get("stage") != "window_incomplete":
+                return
             try:
-                await asyncio.wait_for(
-                    asyncio.to_thread(self._structure_producer_tick),
-                    timeout=float(STRUCTURE_TIMEOUT_SECONDS),
-                )
+                await asyncio.wait_for(self._stop.wait(), timeout=STRUCTURE_CLOSE_RETRY_SECONDS)
+                return
             except asyncio.TimeoutError:
-                self._structure_last_cycle = {
-                    "ok": False,
-                    "stage": "timeout",
-                    "error": f"wait_for exceeded {STRUCTURE_TIMEOUT_SECONDS}s",
-                    "structure_id": None,
-                    "elapsed_seconds": float(STRUCTURE_TIMEOUT_SECONDS),
-                }
-                logger.warning("whole_body_structure_cycle_timeout timeout_sec=%s", STRUCTURE_TIMEOUT_SECONDS)
-            except Exception:
-                logger.exception("field_digester_structure_producer_tick_failed")
+                continue
+
+    async def _structure_attempt(self, *, require_closed: bool) -> None:
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self._structure_producer_tick, require_closed),
+                timeout=float(STRUCTURE_TIMEOUT_SECONDS),
+            )
+        except asyncio.TimeoutError:
+            self._structure_last_cycle = {
+                "ok": False,
+                "stage": "timeout",
+                "error": f"wait_for exceeded {STRUCTURE_TIMEOUT_SECONDS}s",
+                "structure_id": None,
+                "elapsed_seconds": float(STRUCTURE_TIMEOUT_SECONDS),
+            }
+            logger.warning("whole_body_structure_cycle_timeout timeout_sec=%s", STRUCTURE_TIMEOUT_SECONDS)
+        except Exception:
+            logger.exception("field_digester_structure_producer_tick_failed")
 
     async def _health_loop(self) -> None:
         while not self._stop.is_set():

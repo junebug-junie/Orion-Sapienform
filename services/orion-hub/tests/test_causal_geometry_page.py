@@ -199,3 +199,6 @@ def test_causal_geometry_page_renders_the_hourly_structure_panel() -> None:
     assert "function renderStructure" in js
     assert "structure: renderStructure" in js
     assert "provisional" in js  # body-mind coupling is labelled display-only
+    # Orion's review of PR #4846: 20 draws shown as draws beaten, not as a probability.
+    assert "body draws beaten" in js and "body P(real)" not in js
+    assert "function drawsBeaten" in js

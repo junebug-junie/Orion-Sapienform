@@ -61,3 +61,63 @@ def test_failed_cycle_is_reported_not_raised(monkeypatch) -> None:
     }))
     worker._structure_producer_tick()
     assert worker.causal_geometry_heartbeat_details()["causal_geometry_structure"]["error"] == "db down"
+
+
+def test_incomplete_hour_is_retried_then_published_with_a_note(monkeypatch) -> None:
+    """Orion's review of PR #4846: rows are insert-only, so an hour whose last bus bucket is not
+    stored yet waits and retries; only the last try publishes regardless."""
+    import asyncio
+
+    worker = _make_worker(monkeypatch)
+    worker._stop = asyncio.Event()
+    worker._structure_last_cycle = None
+    monkeypatch.setattr(worker_module, "STRUCTURE_CLOSE_RETRY_SECONDS", 0.0)
+    calls = []
+
+    def cycle(**kwargs):
+        calls.append(kwargs["require_closed"])
+        if kwargs["require_closed"]:
+            return {"ok": False, "stage": "window_incomplete", "error": "x", "structure_id": None,
+                    "published": False, "elapsed_seconds": 0.0}
+        return {"ok": True, "stage": "completed", "error": None, "structure_id": "wbs:y",
+                "published": True, "elapsed_seconds": 0.0}
+
+    monkeypatch.setattr(worker_module, "run_structure_cycle", cycle)
+    asyncio.run(worker._structure_hour())
+    assert calls == [True] * (worker_module.STRUCTURE_CLOSE_ATTEMPTS - 1) + [False]
+    assert worker._structure_last_cycle["structure_id"] == "wbs:y"
+
+
+def test_closed_hour_publishes_on_the_first_try(monkeypatch) -> None:
+    import asyncio
+
+    worker = _make_worker(monkeypatch)
+    worker._stop = asyncio.Event()
+    worker._structure_last_cycle = None
+    cycle = MagicMock(return_value={"ok": True, "stage": "completed", "error": None,
+                                    "structure_id": "wbs:z", "published": True, "elapsed_seconds": 0.0})
+    monkeypatch.setattr(worker_module, "run_structure_cycle", cycle)
+    asyncio.run(worker._structure_hour())
+    assert cycle.call_count == 1
+    assert cycle.call_args.kwargs["require_closed"] is True
+
+
+def test_heartbeat_details_shape_is_pinned(monkeypatch) -> None:
+    """The full heartbeat shape, both keys, so a change to either shows up here."""
+    worker = _make_worker(monkeypatch)
+    worker._causal_geometry_last_cycle = None
+    worker._structure_last_cycle = None
+    assert worker.causal_geometry_heartbeat_details() == {
+        "causal_geometry": {"last_cycle": None},
+        "causal_geometry_structure": {"last_cycle": None},
+    }
+    worker._causal_geometry_last_cycle = {"ok": True, "stage": "completed", "error": None,
+                                          "elapsed_seconds": 1.0, "snapshot_published": True}
+    worker._structure_last_cycle = {"ok": True, "stage": "completed", "error": None, "structure_id": "wbs:a",
+                                    "insufficient_data": False, "elapsed_seconds": 2.0}
+    assert worker.causal_geometry_heartbeat_details() == {
+        "causal_geometry": {"ok": True, "stage": "completed", "error": None, "elapsed_seconds": 1.0,
+                            "snapshot_published": True},
+        "causal_geometry_structure": {"ok": True, "stage": "completed", "error": None, "structure_id": "wbs:a",
+                                      "insufficient_data": False, "elapsed_seconds": 2.0},
+    }

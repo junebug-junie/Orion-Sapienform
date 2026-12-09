@@ -39,6 +39,19 @@ STRUCTURE_SEED = 3290  # replay seed; each hour offsets it by its bucket so draw
 STRUCTURE_TIMEOUT_SECONDS = 10 * 60
 
 
+def window_closed(raw: np.ndarray, names: list[str], idx: np.ndarray, window_end: datetime) -> bool:
+    """True when the bus mirror's last 5-minute bucket before window_end is stored.
+
+    Rows are insert-only, so an hour scored on a half-written window would stay wrong. The worker
+    waits and retries while this is False (Orion's review of PR #4846)."""
+    last = bucket_index(window_end) - 1
+    bus_cols = [j for j, n in enumerate(names) if n.startswith("bus:")]
+    hit = np.flatnonzero(idx == last)
+    if not bus_cols or not hit.size:
+        return False
+    return bool(np.isfinite(raw[hit[0], bus_cols]).any())
+
+
 def _feature(reading: live.FeatureReading, verdict: str) -> StructureFeatureV1:
     z, p = reading.z_and_p_real()
     return StructureFeatureV1(
@@ -131,8 +144,12 @@ def run_structure_cycle(
     node_name: str = "athena",
     biometrics_node: str = DEFAULT_BIOMETRICS_NODE,
     now: datetime | None = None,
+    require_closed: bool = True,
 ) -> Dict[str, Any]:
-    """Load, compute, publish. Never raises; returns a summary for the worker to log."""
+    """Load, compute, publish. Never raises; returns a summary for the worker to log.
+
+    With require_closed, an hour whose last bus bucket is not stored yet is not published
+    (stage "window_incomplete"); the worker retries. Without it, the row is published with a note."""
     started = time.monotonic()
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     window_end = moment.replace(minute=0, second=0, microsecond=0)
@@ -141,7 +158,14 @@ def run_structure_cycle(
         raw, names, group, idx, counts = load(
             postgres_uri, since, until=window_end, biometrics_node=biometrics_node
         )
+        closed = window_closed(raw, names, idx, window_end)
+        if not closed and require_closed:
+            return {"ok": False, "stage": "window_incomplete", "error": "last bus bucket not stored yet",
+                    "structure_id": None, "published": False,
+                    "elapsed_seconds": round(time.monotonic() - started, 3)}
         row = build_structure(raw, names, group, idx, window_end=window_end, source_row_counts=counts)
+        if not closed:
+            row.notes.append("window's last bus bucket was never stored; scored on what was there")
     except Exception as exc:
         logger.warning("whole_body_structure_cycle_failed: %s", exc, exc_info=True)
         return {"ok": False, "stage": "measurement", "error": str(exc), "structure_id": None,

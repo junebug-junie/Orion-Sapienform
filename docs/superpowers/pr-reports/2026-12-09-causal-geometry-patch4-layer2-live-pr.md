@@ -146,6 +146,22 @@ Check images removed afterwards. No live deploy (that waits for merge).
   - Fix: none needed. At 09:02:49Z on 2026-12-09, `max(bucket_start)` in `bus_traffic_rollup_5m` was 08:55.
   - Evidence: query in this session.
 
+### Orion's first review (round 1)
+
+- Finding: `orion:spark:signal` and `orion:telemetry:biometrics` are computed by orion-biometrics from body sensors, but the loader filed them as mind (name-prefix rule). One organ sat on both sides of body-mind coupling.
+  - Fix: `bus_channel_group` in `orion/substrate/causal_geometry_channels.py` files both as body, with the producing lines cited. Layer 1 drops group labels, so only Layer 2 and the replay change. Fixes #3794.
+  - Evidence: `test_biometrics_derived_bus_channels_are_body`. Live dry run on four hours: body-mind z was 2.2-2.7, now 3.0-3.9, still beating 19-20 of 20 draws. With 49 plumbing and wildcard channels also removed it is 2.7-4.0.
+- Finding: an hour whose last bus bucket was not stored yet would publish a permanent row on a partial window.
+  - Fix: `window_closed`; the cycle skips publishing (stage `window_incomplete`); the worker retries every 5 min, 4 tries, and the last try publishes with a note.
+  - Evidence: `test_hour_with_its_last_bus_bucket_missing_is_not_published`, `test_incomplete_hour_is_retried_then_published_with_a_note`.
+- Finding: P(real) over 20 draws reads as a probability.
+  - Fix: the Hub shows draws beaten with the null gap ("17/20, gap 230").
+  - Evidence: page test, plus a node check of `drawsBeaten`.
+- Finding: the heartbeat shape was no longer pinned.
+  - Fix: `test_heartbeat_details_shape_is_pinned` asserts both keys exactly.
+- Finding: the exemption had no review date.
+  - Fix: review by 2027-03-09. If an organ reads the channel as evidence, the exemption ends.
+
 ## Restart required
 
 After merge, from the clean primary `main` checkout (the pull auto-applies the migration). sql-writer first:
@@ -162,6 +178,8 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Severity: low. Concern: count-channel outages read as quiet, not missing. Mitigation: same as the replay; documented.
 - Severity: low (process). Concern: while PR #4787 was open, `sync_local_env_from_example.py --check` failed on a list key that held that PR's live item, and its only fix would have deleted it. Mitigation: waited for PR #4787 to merge and rebased; opened issue #4836 so the check handles this next time.
 - Issues opened: issue #4836. Issues closed: none. A `verify-live` issue for 48 h of rows is filed with this PR.
+
+Issues opened in Orion's review: issue #4869 (name top pairs, drop bus hop pairs, wildcard keys), issue #4870 (30-day re-check of keep verdicts, with drop criteria). Closes: issue #3794 (spark:signal trace).
 
 ## PR link
 

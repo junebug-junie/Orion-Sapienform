@@ -29,6 +29,22 @@ from orion.substrate.whole_body_structure import (
     tod_residuals,
 )
 
+# Bus channels whose payload orion-biometrics computes from body sensors alone, so they are body,
+# not mind, though their names do not start with "orion:biometrics" (Orion's review of PR #4846):
+# - orion:telemetry:biometrics: TELEMETRY_PUBLISH_CHANNEL, services/orion-biometrics/app/settings.py
+# - orion:spark:signal: SPARK_SIGNAL_CHANNEL; intensity = the cluster "strain" composite,
+#   services/orion-biometrics/app/main.py (the SparkSignalV1 after the cluster publish)
+# Live 12-09, filing them as mind put one organ on both sides of body-mind coupling.
+BIOMETRICS_DERIVED_BUS_CHANNELS = frozenset({"orion:telemetry:biometrics", "orion:spark:signal"})
+
+
+def bus_channel_group(channel: str) -> str:
+    """Body when orion-biometrics computes the channel from body sensors, else mind."""
+    if channel.startswith("orion:biometrics") or channel in BIOMETRICS_DERIVED_BUS_CHANNELS:
+        return "body"
+    return "mind"
+
+
 # Per-query cap on the wide loader. Ten queries over ~21 days; pairwise scoring
 # has its own 30-minute deadline. This does not cancel an abandoned
 # `asyncio.to_thread` worker — it only stops a single stuck SQL statement.
@@ -132,8 +148,7 @@ def load(
         bus_names = sorted({k for _, c in bus_rows for k in c})
         for b, c in bus_rows:
             for k in bus_names:
-                grp = "body" if k.startswith("orion:biometrics") else "mind"
-                add(f"bus:{k}", grp, b, float(np.log1p(c.get(k, 0))))
+                add(f"bus:{k}", bus_channel_group(k), b, float(np.log1p(c.get(k, 0))))
 
         def counts_query(sql: str, label: str, grp: str, name_fn: Any) -> None:
             cur.execute(sql, (since,))

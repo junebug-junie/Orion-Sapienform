@@ -109,6 +109,9 @@ def decide(payload: dict, env) -> dict | None:
         st = {}
     scan = budget.scan_transcript(transcript, st.get("scan"))
     st["scan"] = scan
+    # Its handoff succeeded: keep counting (the handoff event's facts read this file), stop nudging.
+    handed_off = (folder / f"{sid}.handed_off").exists()
+    st["handed_off"] = handed_off
     out = None
     if _headless(scan.get("entrypoint")):
         st["skipped"] = "headless"
@@ -120,7 +123,7 @@ def decide(payload: dict, env) -> dict | None:
         st["last"] = ev
         if ev.get("context_latched"):
             st["context_latched"] = True
-        if (ev["over"] and budget.nudge_due(ev["prompts"], st.get("first_nudge_at"))
+        if (ev["over"] and not handed_off and budget.nudge_due(ev["prompts"], st.get("first_nudge_at"))
                 and managed_tmux(env) and control_up(env)):
             st.setdefault("first_nudge_at", ev["prompts"])
             st["nudges"] = int(st.get("nudges") or 0) + 1

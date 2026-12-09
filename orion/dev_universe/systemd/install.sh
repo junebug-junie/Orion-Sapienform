@@ -15,7 +15,7 @@
 # ends; the script prints the one sudo command that keeps it running.
 set -euo pipefail
 
-REPO=/mnt/scripts/Orion-Sapienform
+REPO="${DU_REPO:-/mnt/scripts/Orion-Sapienform}"  # DU_REPO: tests only
 UNIT=orion-dev-universe.service
 SRC="$(cd "$(dirname "$0")" && pwd)/$UNIT"
 DEST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT"
@@ -37,19 +37,29 @@ esac
 linger=$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo unknown)
 listener_pid() { ss -ltnpH "( sport = :$PORT )" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2; }
 # Prints "ok" when the control plane answers GET /health with 200 within 2 s and its flagger
-# has finished at least one pass over the logs (flag_ticks >= 1), else the reason.
+# has finished at least one pass over the logs (flag_ticks >= 1) and runs the main checkout's
+# current commit, else the reason.
 control_health() {
-  python3 - "$CONTROL_HEALTH" <<'PY' 2>/dev/null || echo "not answering (no python3?)"
+  python3 - "$CONTROL_HEALTH" "$(git -C "$REPO" rev-parse --short=10 HEAD 2>/dev/null)" <<'PY' 2>/dev/null || echo "not answering (no python3?)"
 import json, sys, urllib.request
 try:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(sys.argv[1], timeout=2) as r:
         if r.status != 200:
             print(f"not answering (HTTP {r.status})")
-        elif int(json.loads(r.read() or b"{}").get("flag_ticks") or 0) < 1:
-            print("answering, but the flagger has not finished its first pass")
         else:
-            print("ok")
+            body = json.loads(r.read() or b"{}")
+            want = sys.argv[2] if len(sys.argv) > 2 else ""
+            if not want:
+                print("cannot read the main checkout's HEAD, so the running build is unproven")
+            elif int(body.get("flag_ticks") or 0) < 1:
+                print("answering, but the flagger has not finished its first pass")
+            elif not body.get("commit"):
+                print("stale: it does not report its commit (started before PR #4896, or git failed); rerun install.sh")
+            elif body["commit"] != want:
+                print(f"stale: it runs commit {body['commit']}, main is at {want}; rerun install.sh")
+            else:
+                print("ok")
 except Exception as exc:
     print(f"not answering ({exc})")
 PY

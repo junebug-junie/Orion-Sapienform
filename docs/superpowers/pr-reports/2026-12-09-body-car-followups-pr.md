@@ -24,6 +24,9 @@ Fixes #4789
 
 - The car's camera leaf reads "observed" while the ring is live, and "unreachable" when Retina stops answering for more than 5 s.
 - When the camera witness lands after a drive was already felt (failed, timeout, safety stop, takeover), the stored experience takes the witness words, and Orion's now shows the drive again as new.
+- The car's uno leaf and its `session_opened` change row name a firmware mismatch when the Uno reports a build other than the declared one (Atlas `firmware_expected: v2.0`).
+- A felt "car lost its link" now gets a matching "link restored after N s" entry in Orion's now.
+- The wiring doc says what the car really runs: firmware v2.0, flashed.
 - Orion can run `python -P -m orion.dig body car [<n>]` to list the car's recent drives (status, reason, witness, motion_observed, who as claimed, ended time) and body changes (kind, from, to, time), felt or not.
 
 ## What this does not do
@@ -34,6 +37,13 @@ Fixes #4789
 - Nothing here is deployed. The camera fix and the witness update are not verified on the running system yet.
 
 ## Summary
+
+Round 3 additions (Orion's round 3 on PR #4763, via the coordinator):
+- `docs/hardware/orion-body-wiring.md`: car runs v2.0 (live: `session_opened` 2026-12-09 01:27Z, `detail.fw = v2.0`); "Firmware v2 flashed" is Done.
+- Atlas `mcu_firmware` gets `firmware_expected: v2.0`, pinned to `FW_VERSION` in the v2 sketch. The runtime puts "firmware X differs from expected Y" on the uno leaf reason and `fw_expected` / `fw_drift` on `session_opened` detail.
+- `link_restored` is now-worthy (`orion/temporal_self/sources.py`, source SQL in durable-runs); runtime adds `down_s` to its detail; label "car link to the motor board restored after <down_s> s (serial back)". No magnitude.
+- `action_outcome_magnitude` / `body_event_magnitude` marked hand-set, UNVERIFIED, inert under 20 past events, revisit at Phase 6 (`now.py`, `organs.yaml`). They are not in the metric lock; definition drift reports no change, so no relock.
+- Follow-up filed: issue #4799 (camera/audio leaf flips write no durable row).
 
 - `services/orion-body-runtime`: `RetinaLink.health()` returns Retina's frame age as reported plus `poll_age_s`; `senses.camera_leaf` judges the two apart (poll older than 5 s, or unreadable, is unreachable).
 - `services/orion-durable-runs`: `INSERT_EVENT_SQL` updates label, verdict, payload, salience and `ingested_at` of an `embodied_action` event when `witness_reason` or `motion_observed` changed. A refold with equal fields changes nothing.
@@ -92,6 +102,8 @@ services/orion-body-runtime: pytest tests -> 123 passed
 services/orion-durable-runs: pytest tests -k "temporal_self or embodied" (with a disposable postgres:16 as ORION_ADMISSION_TEST_DSN) -> 92 passed
   new witness tests fail against the old INSERT_EVENT_SQL (2 failed) and pass with the new one
 orion/dig/tests + orion/temporal_self/tests + services/orion-hub/tests/test_orion_abilities_catalog.py -> 957 passed
+Round 3: body-runtime tests -> 127 passed; durable-runs temporal_self/embodied on postgres:16 -> 92 passed;
+  orion/temporal_self + orion/body_atlas + orion/embodiment + dig body car -> 883 passed; tests/test_agent_contract_docs.py + catalog -> 14 passed
 scripts/check_definition_drift.py -> no definition changes
 scripts/check_integration_seam.py -> OK (20 organs; 43 source kinds covered)
 git diff --check -> clean
@@ -149,7 +161,10 @@ This is the session_opened row stored 2026-12-09 01:27Z. No Docker build run.
 - Severity: low
 - Concern: camera fix and witness update are UNVERIFIED on the running system until deployed. Check: `cli status` camera leaf reads observed for 10 minutes; a failed-then-witnessed drive shows the witness words in `GET /temporal-self/now`.
 - Mitigation: issues close with `Fixes`; live proof goes in a comment after deploy.
-- Issues opened: none. Issues closed by this PR: issue #4790, issue #4788, issue #4789.
+- Severity: low
+- Concern: `link_restored` rows now reach the now; a flapping serial link would add two now rows per flap.
+- Mitigation: it has no magnitude (ranks last in its kind) and the now caps rows per kind.
+- Issues opened: issue #4799 (leaf flips leave no durable row). Issues closed by this PR: issue #4790, issue #4788, issue #4789.
 
 ## PR link
 

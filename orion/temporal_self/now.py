@@ -183,6 +183,10 @@ def _sum_present(*vals: Any) -> Optional[float]:
 _SEVERITY = {"degraded": 1.0, "critical": 2.0}
 
 
+# Body car magnitudes (action_outcome_magnitude, body_event_magnitude): HAND-SET ranks, UNVERIFIED against any
+# outcome. Inert until a kind has 20 past events (salience is NULL before that), and the car has far fewer today.
+# Revisit at body car Phase 6, when Cortex first acts on a physical goal and real outcomes exist (Orion round 3 on
+# PR #4763). link_restored has no magnitude on purpose: a recovery ranks below the loss it ends.
 def _action_outcome_magnitude(p: Mapping[str, Any]) -> Optional[float]:
     status = str(p.get("status") or "")
     if status in ("stopped_by_safety", "interrupted_manual_takeover"):
@@ -230,6 +234,7 @@ MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     # (sources.experiment_result). A clear effect is more notable than a null; z does not drift with age.
     "effect_z": lambda r: (lambda z: abs(z) if z is not None else None)(_num((r.get("payload") or {}).get("effect_z"))),
     # body car (Phase 4 spec section 4.3): ranks body rows only against each other (salience is per kind).
+    # HAND-SET, UNVERIFIED, inert under 20 past events; revisit at Phase 6 (see _action_outcome_magnitude).
     # embodied_action: safety stop or takeover 3, failure / timeout / gate refusal of an Orion action 2, witnessed 1.
     "action_outcome_magnitude": lambda r: _action_outcome_magnitude(r.get("payload") or {}),
     # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost 1.

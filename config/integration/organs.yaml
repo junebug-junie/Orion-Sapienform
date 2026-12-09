@@ -319,6 +319,7 @@ organs:
     # (orion/temporal_self/sources.py embodied_action / embodied_body_event). Rollback: drop the two kinds here
     # (rows stay in their tables).
     temporal_sources: [embodied_action, embodied_body_event]
+    # Both magnitudes are hand-set and UNVERIFIED; inert until a kind has 20 past events. Revisit at Phase 6.
     salience_magnitude:
       embodied_action: action_outcome_magnitude
       embodied_body_event: body_event_magnitude

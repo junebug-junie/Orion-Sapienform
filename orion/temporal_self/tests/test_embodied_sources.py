@@ -72,7 +72,10 @@ def test_body_events_only_now_worthy_kinds_emit():
     assert S.embodied_body_event(_body("control_changed", to="RC_CONTROL", frm="SAFE_IDLE")) is not None
     assert S.embodied_body_event(_body("control_changed", to="E_STOP", frm="HUB_MANUAL")) is not None
     assert S.embodied_body_event(_body("control_changed", to="SAFE_IDLE", frm="RC_CONTROL")) is None
-    assert S.embodied_body_event(_body("link_restored")) is None
+    back = S.embodied_body_event(_body("link_restored", detail={"down_s": 12.34}))
+    assert back is not None and back.label == "car link to the motor board restored after 12.3 s (serial back)"
+    plain = S.embodied_body_event(_body("link_restored"))
+    assert plain is not None and plain.label == "car link to the motor board restored (serial back)"
     assert S.embodied_body_event(_body("session_opened", detail={"session_open_fault": 0, "fw": "v2"})) is None
     assert S.embodied_body_event(_body("session_opened", detail={"session_open_fault": "0x00"})) is None
     faulted = S.embodied_body_event(_body("session_opened", detail={"session_open_fault": "0x02", "fw": "v2"}))

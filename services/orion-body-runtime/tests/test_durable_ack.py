@@ -269,10 +269,47 @@ def test_change_kinds_on_state_rows(rig):
     ctl = [s for s in states if s["change_kind"] == "control_changed"]
     assert ("SAFE_IDLE", "HUB_MANUAL") in {(s["change_from"], s["change_to"]) for s in ctl}
     opened = next(s for s in states if s["change_kind"] == "session_opened")
-    assert set(opened["change_detail"]) >= {"fw", "session_open_fault", "boot_reset"}
+    assert set(opened["change_detail"]) >= {"fw", "session_open_fault", "boot_reset", "fw_expected"}
+    # The sim runs the real v2 proto, so the firmware matches the declared Atlas build: no drift named.
+    assert opened["change_detail"]["fw"] == opened["change_detail"]["fw_expected"] == "v2.0"
+    assert "fw_drift" not in opened["change_detail"]
     # Change rows wait for an ack; heartbeats never carry change_kind and never wait.
     assert rt.store.is_acked(opened["event_id"]) is False
     assert all(not s["change_detail"] for s in states if not s["change_kind"])
+
+
+def test_firmware_drift_names_itself_on_the_uno_leaf_and_session_opened(rig, monkeypatch):
+    """Orion round 3 on PR #4763: an Uno running another build than the declared one says so."""
+    from app import body_state
+    clock, tr, pub, rt = rig
+    monkeypatch.setattr(body_state, "expected_firmware", lambda: "v9.9")
+    run(clock, rt, 0.5)
+    rt.pump_once()
+    states = [json.loads(b)["payload"] for ch, b in pub.sent if ch == STATE_CHANNEL]
+    opened = next(s for s in states if s["change_kind"] == "session_opened")
+    assert opened["change_detail"]["fw_drift"] == "firmware v2.0 differs from expected v9.9"
+    assert "differs from expected v9.9" in (states[-1]["uno"]["reason"] or "")
+
+
+def test_link_restored_carries_how_long_the_link_was_down():
+    from datetime import datetime, timedelta, timezone
+
+    from app.body_state import change_events
+    from orion.schemas.physical_body import PhysicalBodyLeafV1, PhysicalBodyStateV1
+
+    now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    nf = PhysicalBodyLeafV1(availability="not_fitted", source="t")
+
+    def state(serial):
+        ok = PhysicalBodyLeafV1(availability="observed", observed_at=now, source="t")
+        return PhysicalBodyStateV1(event_id="pbs-x", observed_at=now, control_mode="SAFE_IDLE", command_owner="none",
+                                   pi=ok, uno=ok, serial=serial, motor_driver=ok, battery=nf, e_stop=nf)
+
+    down = state(PhysicalBodyLeafV1(availability="unreachable", observed_at=now - timedelta(seconds=42.5),
+                                    source="t", reason="closed"))
+    up = state(PhysicalBodyLeafV1(availability="observed", observed_at=now, source="t"))
+    (ev,) = change_events(down, up)
+    assert ev["kind"] == "link_restored" and ev["detail"] == {"down_s": 42.5}
 
 
 def test_change_priority_primary_and_also():

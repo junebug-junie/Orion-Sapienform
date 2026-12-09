@@ -1563,7 +1563,8 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
 # docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3. Rows come from the two tables
 # orion-sql-writer keeps (embodied_action, embodied_body_event). Only CONSEQUENTIAL rows become experience: a
 # completed drive with no witness is the Uno echoing a command, not something that happened to Orion, and a
-# link_restored or a clean power-on is not news. Those rows stay readable by SQL and `dig body`.
+# clean power-on is not news. Those rows stay readable by SQL and `dig body car`. link_restored IS now-worthy (Orion
+# round 3 on PR #4763): a felt link_lost needs its recovery entry, or the now says the link is down for good.
 
 EMBODIED_TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed", "timeout", "stopped_by_safety",
                                         "interrupted_manual_takeover", "unknown"})
@@ -1698,7 +1699,7 @@ def _fault_code(v: Any) -> int | None:
 
 def embodied_body_event_now_worthy(row: Row) -> bool:
     kind = str(row.get("kind") or "")
-    if kind in ("link_lost", "fault"):
+    if kind in ("link_lost", "link_restored", "fault"):
         return True
     if kind == "control_changed":
         return str(row.get("to_value") or "") in EMBODIED_NOW_CONTROL_MODES
@@ -1706,7 +1707,7 @@ def embodied_body_event_now_worthy(row: Row) -> bool:
         detail = _json(row.get("detail")) or {}
         code = _fault_code(detail.get("session_open_fault")) if isinstance(detail, dict) else None
         return bool(code)
-    return False  # link_restored, a clean session_opened, anything unknown
+    return False  # a clean session_opened, anything unknown
 
 
 def embodied_body_event_label(row: Row) -> str:
@@ -1716,6 +1717,10 @@ def embodied_body_event_label(row: Row) -> str:
     detail = detail if isinstance(detail, dict) else {}
     if kind == "link_lost":
         return "car lost its link to the motor board"
+    if kind == "link_restored":
+        down = _finite(detail.get("down_s"))
+        return clip(f"car link to the motor board restored after {down:.1f} s (serial back)" if down is not None
+                    else "car link to the motor board restored (serial back)")
     if kind == "fault":
         return clip(f"car fault {to or 'set'}" + (f" (was {frm})" if frm else ""))
     if kind == "control_changed":

@@ -240,7 +240,7 @@ WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
 SELECT event_id, body_id, node, kind, from_value, to_value, detail, observed_at, stored_at
 FROM embodied_body_event
 WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
-  AND kind IN ('link_lost', 'fault', 'control_changed', 'session_opened')
+  AND kind IN ('link_lost', 'link_restored', 'fault', 'control_changed', 'session_opened')
 """, optional_table="embodied_body_event"),
     SourceQuery("hub_browse", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event

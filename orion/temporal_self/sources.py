@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import date, datetime
 from typing import Any, Callable, Iterable, Mapping
 
@@ -1107,6 +1108,10 @@ def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
 
 REPLICA_ACTORS = ("curiosity.replica", "curiosity.replica.answer")
 REPLICA_STANCES = ("support", "challenge", "refuse")
+# services/orion-mind/app/replica_loop.py writes a reply thought's close note as "... : <stance> (<arm>[, delivered])".
+# The arm is part of the holdback experiment and never reaches the now.
+_REPLY_ARM = re.compile(r" \((?:treated|control)(?:, delivered)?\)")
+_REPLY_CONTROL = re.compile(r" \(control(?:, delivered)?\)")
 
 
 def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -1119,7 +1124,13 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     Verdict: the stance word of an answer; none for a plan. subject_ref: the act's object_ref."""
     if row.get("closed_at") is None or row.get("actor") not in REPLICA_ACTORS:
         return None
-    note = clip(row.get("outcome_note") or "")
+    obj_ref = str(row.get("object_ref") or "")
+    if obj_ref.startswith("curiosity_replica_plan:") or str(row.get("test_before") or "") == "holdback:control":
+        return None  # blind experiments: a plan names the replica arm (#3183); a held-back answer must not reach Prime
+    raw = str(row.get("outcome_note") or "")
+    if _REPLY_CONTROL.search(raw):
+        return None  # a reply thought about a held-back answer: its existence and stance would name the control arm
+    note = clip(_REPLY_ARM.sub("", raw))
     if not note.strip():
         return None  # a closed act with no note carries no thought: no empty-shell experience
     head = note.split(":", 1)[0].strip().lower() if ":" in note else ""

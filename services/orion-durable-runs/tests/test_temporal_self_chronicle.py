@@ -334,6 +334,14 @@ def test_census_written_three_hours_after_its_window_end_is_counted_late():
     assert any(i.startswith("rhythm_measure:") for i in event_ids(store, late=True))
 
 
+def test_census_waits_for_every_registry_clock():
+    """The pass writes one clock at a time; a census stored half-written is never re-read (code review)."""
+    from app.temporal_self_sources import QUERIES, rhythm_clock_count
+    (q,) = [x for x in QUERIES if x.kind == "rhythm_measure"]
+    assert "count(*) >= %(rhythm_clock_count)s" in q.sql
+    assert rhythm_clock_count() >= 40  # the registry, not a constant (46 clocks on 2026-12-09)
+
+
 def test_a_row_whose_available_time_moves_later_is_not_folded_twice():
     """An upsert that rewrites completed_at (curiosity_offer_decisions.py's outcome upsert) makes
     the same run available again later; it must not become a second arc."""

@@ -30,6 +30,7 @@ Rows that change after insert (stated, so a live/replay difference is never a su
 from __future__ import annotations
 
 import logging
+import functools
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -85,6 +86,13 @@ class SourceQuery:
 
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
+
+@functools.lru_cache(maxsize=1)
+def rhythm_clock_count() -> int:
+    """How many clocks the registry holds: a census is read only once the measure pass wrote a row for each."""
+    from orion.rhythm.registry import load_clock_registry
+    return len(load_clock_registry().clocks)
+
 QUERIES: tuple[SourceQuery, ...] = (
     SourceQuery("chat_turn", """
 SELECT id, correlation_id, session_id, source, created_at,
@@ -408,16 +416,21 @@ FROM grammar_acts
 WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
   AND closed_at >= %(lo)s::timestamptz + interval '3 days' AND closed_at < %(hi)s
 """, slack=timedelta(days=3), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
-    # One curiosity-replica thought (issue #4257): a closed act of the replica (a plan, a reply thought, or an answer
-    # to Prime), available at closed_at. A plan closes when its run's outcome is known: live 30 days, median 25 min
-    # and max 6.7 h open, so opened_at (the indexed column) is widened by a day.
+    # One curiosity-replica thought (issue #4257): a closed reply thought, or a closed answer to Prime, available at
+    # closed_at. Two blind experiments shape what is read (code review of the branch):
+    #   * plans (curiosity_replica_plan:*) are never read: the replica plans only replica_order runs, so a plan in the
+    #     now would tell Orion which runs drew that arm of the three-arm curiosity test (issue #3183);
+    #   * a held-back answer (test_before 'holdback:control') is never read: it must not reach Prime.
+    # Answer horizons are 24 h, so opened_at (the indexed column) is widened by two days.
     SourceQuery("replica_thought", """
 SELECT act_id, actor, verb, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note,
-  surprise_nats, surprise_kind
+  surprise_nats, surprise_kind, test_before
 FROM grammar_acts
 WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer') AND opened_at >= %(lo)s
-  AND closed_at >= %(lo)s::timestamptz + interval '1 day' AND closed_at < %(hi)s
-""", slack=timedelta(days=1), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
+  AND closed_at >= %(lo)s::timestamptz + interval '2 days' AND closed_at < %(hi)s
+  AND object_ref NOT LIKE 'curiosity_replica_plan:%%'
+  AND coalesce(test_before, '') <> 'holdback:control'
+""", slack=timedelta(days=2), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
     # One reverie (reveries that ask, Patch 1): one reverie_question row, available at created_at. The question
     # text is the label (orion-thought checked it before writing); seed_material is never read here.
     SourceQuery("reverie_question", """
@@ -511,6 +524,9 @@ FROM rhythm_clock_measure
 WHERE window_end >= %(lo)s AND window_end < %(hi)s
 GROUP BY window_end
 HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
+  -- The pass writes one row per registry clock, one at a time (autocommit, ~15 s for 46 clocks). A census read
+  -- in the middle would be stored with some clocks and, once stored, never re-read: wait for every clock.
+  AND count(*) >= %(rhythm_clock_count)s
 """, optional_table="rhythm_clock_measure", optional_columns=(
         ("rhythm_clock_measure", "source_first_tick_at"),
         ("rhythm_clock_measure", "source_coverage_sec"),
@@ -707,6 +723,7 @@ class SourceReader:
                     rows = await _fetch(conn, sql, {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
                                                       "lo_key": _text_key(qlo - timedelta(days=1)),
                                                       "room_streams": sorted(ROOM_STREAMS),
+                                                      "rhythm_clock_count": rhythm_clock_count(),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})
                     if q.kind == "street_event" and q.optional_table == "vision_motion_story":
                         rows = await self._street_story_extras(conn, rows)

@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Live drift check: the Postgres writer registry against the live database (issue #4793, D1).
+
+Why: config/integration/postgres_table_writers.yaml says which tables exist and which roles should
+exist. CI has no database, so scripts/check_postgres_table_writers.py can only check the repo. This
+script asks the live database (conjourney on orion-athena-sql-db) the same questions and prints what
+differs. It is an operator / agent command, like make check-sql-migrations-applied; not a CI gate.
+
+What it compares:
+
+  tables  every relkind r/p table in every non-system schema (pg_class), against every table the
+          registry names (primary writers, unattributed, operator_writes).
+            new      live, but the registry does not name it                         -> fails
+            missing  the registry names it, it is not live, and
+                     meta.live_census.not_live_tables does not list it               -> fails
+            stale    listed in not_live_tables but live now (remove it from the list) -> note
+  roles   every role in pg_roles (pg_* built-ins skipped), against the roles the registry names.
+            unknown  live, but neither a service role / target_role / current_role nor
+                     meta.live_census.known_roles                                    -> fails
+            missing  a service's current_role (the role its DSN logs in as today) is not live,
+                     or a known_roles entry is not live                              -> fails
+            planned  a service's role or target_role that is not live yet; its service still logs
+                     in as the superuser, so this is expected until that service's swap   -> note
+
+Read-only: it connects with ORION_READONLY_PG_DSN (the root .env_example key the host analysis
+scripts use; taken from the environment, else from the repo's root .env, else from the primary
+checkout's root .env), refuses any role but orion_readonly, and runs in a READ ONLY transaction.
+pg_class and pg_roles are readable by every role, so orion_readonly sees the whole catalog.
+
+Exit codes: 0 = no unexplained difference; 1 = drift; 2 = could not check (no DSN, no psycopg2, no
+connection), so an infra failure is never read as a pass.
+
+    python3 scripts/check_postgres_live_drift.py           # or: make check-postgres-live-drift
+    python3 scripts/check_postgres_live_drift.py --json
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REGISTRY = "config/integration/postgres_table_writers.yaml"
+DSN_ENV = "ORION_READONLY_PG_DSN"
+READ_ROLE = "orion_readonly"
+READ_DATABASE = "conjourney"
+
+LIVE_TABLES_SQL = """
+SELECT n.nspname || '.' || c.relname
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p')
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+  AND n.nspname !~ '^pg_'
+"""
+LIVE_ROLES_SQL = "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_'"
+
+
+# --- what the registry says ----------------------------------------------------------------
+
+def registry_tables(reg: dict[str, Any]) -> set[str]:
+    out: set[str] = set()
+    for entry in (reg.get("services") or {}).values():
+        for t in (entry or {}).get("tables") or []:
+            out.add(str((t or {}).get("name", "")).lower())
+    for key in ("unattributed", "operator_writes"):
+        for e in reg.get(key) or []:
+            out.add(str((e or {}).get("table", "")).lower())
+    out.discard("")
+    return out
+
+
+def _census(reg: dict[str, Any]) -> dict[str, Any]:
+    return ((reg.get("meta") or {}).get("live_census") or {})
+
+
+def not_live_tables(reg: dict[str, Any]) -> set[str]:
+    return {str(t).lower() for t in _census(reg).get("not_live_tables") or []}
+
+
+def known_roles(reg: dict[str, Any]) -> dict[str, str]:
+    """Roles outside the per-service scheme that must exist (postgres, orion_readonly, analytics)."""
+    out: dict[str, str] = {}
+    for e in _census(reg).get("known_roles") or []:
+        e = e or {}
+        out[str(e.get("role", ""))] = str(e.get("why", ""))
+    out.pop("", None)
+    return out
+
+
+def service_roles(reg: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """(required, planned): role -> the service that names it.
+
+    required: a current_role, the role a service's DSN logs in as today. It must be live.
+    planned:  a writer's role or a reader's target_role that is not its current_role yet.
+    """
+    required: dict[str, str] = {}
+    planned: dict[str, str] = {}
+    for svc, entry in (reg.get("services") or {}).items():
+        entry = entry or {}
+        current = entry.get("current_role")
+        if current:
+            required[str(current)] = svc
+        for key in ("role", "target_role"):
+            role = entry.get(key)
+            if role and role != current:
+                planned.setdefault(str(role), svc)
+    for role in required:
+        planned.pop(role, None)
+    return required, planned
+
+
+# --- the diff (pure; tests feed it fixtures) -------------------------------------------------
+
+@dataclass
+class Drift:
+    new_tables: list[str] = field(default_factory=list)
+    missing_tables: list[str] = field(default_factory=list)
+    explained_not_live: list[str] = field(default_factory=list)
+    stale_not_live: list[str] = field(default_factory=list)
+    unknown_roles: list[str] = field(default_factory=list)
+    missing_roles: list[str] = field(default_factory=list)
+    planned_roles: list[str] = field(default_factory=list)
+    planned_but_live: list[str] = field(default_factory=list)
+    counts: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def failed(self) -> bool:
+        return bool(self.new_tables or self.missing_tables or self.unknown_roles or self.missing_roles)
+
+
+def diff(reg: dict[str, Any], live_tables: Iterable[str], live_roles: Iterable[str]) -> Drift:
+    live_t = {t.lower() for t in live_tables}
+    live_r = set(live_roles)
+    reg_t = registry_tables(reg)
+    not_live = not_live_tables(reg)
+    known = known_roles(reg)
+    required, planned = service_roles(reg)
+
+    d = Drift()
+    d.new_tables = sorted(live_t - reg_t)
+    absent = reg_t - live_t
+    d.missing_tables = sorted(absent - not_live)
+    d.explained_not_live = sorted(absent & not_live)
+    d.stale_not_live = sorted(not_live & live_t)
+
+    named = set(known) | set(required) | set(planned)
+    d.unknown_roles = sorted(live_r - named)
+    d.missing_roles = sorted((set(known) | set(required)) - live_r)
+    d.planned_roles = sorted(set(planned) - live_r)
+    d.planned_but_live = sorted(set(planned) & live_r)
+    d.counts = {"live_tables": len(live_t), "registry_tables": len(reg_t), "live_roles": len(live_r),
+                "required_roles": len(set(known) | set(required)), "planned_roles": len(planned)}
+    return d
+
+
+def render(d: Drift, reg: dict[str, Any]) -> str:
+    required, planned = service_roles(reg)
+    known = known_roles(reg)
+
+    def block(title: str, items: list[str], who: Optional[dict[str, str]] = None) -> list[str]:
+        if not items:
+            return [f"{title}: none"]
+        return [f"{title} ({len(items)}):"] + [
+            f"  - {i}" + (f"  ({who[i]})" if who and i in who else "") for i in items]
+
+    c = d.counts
+    lines = [f"tables: {c['live_tables']} live, {c['registry_tables']} in the registry; "
+             f"roles: {c['live_roles']} live, {c['required_roles']} required, {c['planned_roles']} planned"]
+    lines += block("new tables (live, not in the registry)", d.new_tables)
+    lines += block("missing tables (in the registry, not live, not in not_live_tables)", d.missing_tables)
+    lines.append(f"explained not-live tables (meta.live_census.not_live_tables): {len(d.explained_not_live)}")
+    lines += block("stale not_live_tables entries (live now; remove from the list)", d.stale_not_live)
+    lines += block("unknown roles (live, not named by the registry)", d.unknown_roles)
+    lines += block("missing roles (a service logs in as it, or known_roles lists it; not live)",
+                   d.missing_roles, {**known, **required})
+    lines.append(f"planned roles not created yet (their service still uses the superuser): "
+                 f"{len(d.planned_roles)}")
+    lines += block("planned roles already live (create done; swap the service's DSN next)",
+                   d.planned_but_live, planned)
+    lines.append("check_postgres_live_drift: " + ("FAIL (unexplained drift)" if d.failed else "ok"))
+    return "\n".join(lines) + "\n"
+
+
+# --- live read ---------------------------------------------------------------------------------
+
+class CannotCheck(RuntimeError):
+    pass
+
+
+_DSN_LINE = re.compile(r"^\s*" + DSN_ENV + r"\s*=\s*(.*?)\s*$")
+
+
+def _dsn_from_env_file(path: Path) -> Optional[str]:
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = _DSN_LINE.match(line)
+            if m and m.group(1):
+                return m.group(1).strip().strip("'\"")
+    except OSError:
+        return None
+    return None
+
+
+def find_dsn(root: Path) -> Optional[str]:
+    if os.environ.get(DSN_ENV, "").strip():
+        return os.environ[DSN_ENV].strip()
+    candidates = [root / ".env"]
+    try:
+        common = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute",
+                                 "--git-common-dir"], check=True, capture_output=True, text=True).stdout.strip()
+        if common:
+            candidates.append(Path(common).parent / ".env")  # the primary checkout (worktrees have no .env)
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    for p in candidates:
+        dsn = _dsn_from_env_file(p)
+        if dsn:
+            return dsn
+    return None
+
+
+def read_live(dsn: str) -> tuple[list[str], list[str]]:
+    try:
+        import psycopg2  # type: ignore
+    except ImportError as exc:
+        raise CannotCheck("psycopg2 is not installed in this python (use make check-postgres-live-drift, "
+                          "which picks the repo venv)") from exc
+    try:
+        conn = psycopg2.connect(dsn, connect_timeout=5)
+    except Exception as exc:  # noqa: BLE001 - any connect failure means "could not check"
+        raise CannotCheck(f"could not connect with {DSN_ENV}: {' '.join(str(exc).split())}") from exc
+    try:
+        conn.autocommit = True
+        cur = conn.cursor()
+        cur.execute("BEGIN READ ONLY")
+        cur.execute("SET LOCAL statement_timeout = '30s'")
+        cur.execute("SELECT current_user, current_database()")
+        role, database = cur.fetchone()
+        if role != READ_ROLE:
+            raise CannotCheck(f"refused: {DSN_ENV} logs in as {role!r}; only {READ_ROLE} is allowed")
+        if database != READ_DATABASE:
+            raise CannotCheck(f"refused: {DSN_ENV} opens {database!r}; only {READ_DATABASE} is allowed")
+        cur.execute(LIVE_TABLES_SQL)
+        tables = [r[0] for r in cur.fetchall()]
+        cur.execute(LIVE_ROLES_SQL)
+        roles = [r[0] for r in cur.fetchall()]
+        cur.execute("ROLLBACK")
+        return tables, roles
+    finally:
+        conn.close()
+
+
+def load_registry(root: Path) -> dict[str, Any]:
+    return yaml.safe_load((root / REGISTRY).read_text(encoding="utf-8")) or {}
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--root", type=Path, default=REPO_ROOT)
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+    root = args.root.resolve()
+    reg = load_registry(root)
+    dsn = find_dsn(root)
+    if not dsn:
+        print(f"check_postgres_live_drift: cannot check: {DSN_ENV} is not set (environment or root .env)",
+              file=sys.stderr)
+        return 2
+    try:
+        tables, roles = read_live(dsn)
+    except CannotCheck as exc:
+        print(f"check_postgres_live_drift: cannot check: {exc}", file=sys.stderr)
+        return 2
+    d = diff(reg, tables, roles)
+    if args.json:
+        print(json.dumps({**asdict(d), "failed": d.failed}, indent=2))
+    else:
+        print(render(d, reg), end="")
+    return 1 if d.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

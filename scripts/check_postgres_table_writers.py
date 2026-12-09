@@ -23,7 +23,8 @@ Rules (each one fails the gate):
   4. service exists: every services key (and every shared writer) is a directory services/orion-*;
   5. role name: a writer's role is orion_<short> (orion- stripped, - -> _), unless role_exception is
      {status: decided, why, ref, decided_by, decided_on}. A writer writes at least one table (primary or
-     shared). A read-only service has no role and no tables;
+     shared). A read-only service has no role and no tables, and its target_role is its own read role
+     orion_<short> (issue #4794), or orion_readonly only when its current_role is already orion_readonly;
   6. one primary writer per table: a table is never the primary of two services, never both a primary and
      unattributed or operator_writes, and a primary is never also its own shared writer;
   7. ratchet, against the merge base with origin/main: a NEW unattributed or operator_writes entry fails
@@ -107,6 +108,14 @@ def service_short(service: str) -> str:
 
 def expected_role(service: str) -> str:
     return "orion_" + service_short(service)
+
+
+READ_ROLE = "orion_readonly"
+
+
+def want_reader(service: str) -> str:
+    """A read-only service's own read role (issue #4794): same name pattern as a writer role."""
+    return expected_role(service)
 
 
 def created_tables(sql: str) -> list[str]:
@@ -410,6 +419,11 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
         elif writer is False:
             if entry.get("role"):
                 fails.append(f"services.{svc}: a read-only service has no writer role (rule 5)")
+            target = entry.get("target_role")
+            if target != want_reader(svc) and not (target == READ_ROLE and entry.get("current_role") == READ_ROLE):
+                fails.append(f"services.{svc}: target_role {target!r} is not {want_reader(svc)!r} (rule 5, issue "
+                             f"#4794). A read-only service gets its own read role, not {READ_ROLE}; only a service "
+                             f"that already logs in as {READ_ROLE} (current_role) may keep it.")
             if entry.get("tables"):
                 fails.append(f"services.{svc}: writer: false but lists tables; a writer says writer: true")
         else:
@@ -463,6 +477,16 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
         if name not in migs and name not in models and e.get("live_only") is not True:
             fails.append(f"{where}: no migration or sql-writer model creates it (rule 3: stale). Delete the "
                          "entry, or mark live_only: true if the table exists only in the live database.")
+
+    # meta.live_census lists used by scripts/check_postgres_live_drift.py: shape and staleness only here.
+    census = ((reg.get("meta") or {}).get("live_census") or {})
+    all_tables = set(ix.primary) | set(ix.unattributed) | set(ix.operator)
+    for t in census.get("not_live_tables") or []:
+        if str(t) not in all_tables:
+            fails.append(f"meta.live_census.not_live_tables: {t} is not a registry table; remove it")
+    for e in census.get("known_roles") or []:
+        if not (isinstance(e, dict) and str(e.get("role") or "").strip() and str(e.get("why") or "").strip()):
+            fails.append(f"meta.live_census.known_roles: {e!r} needs role and why")
 
     # rule 1: coverage of migration tables that a service needs
     covered = set(ix.primary) | set(ix.unattributed) | set(ix.operator)

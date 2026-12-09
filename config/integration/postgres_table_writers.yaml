@@ -15,9 +15,11 @@
 #   services.<dir>        keyed by the services/ directory name.
 #     writer: true        the service writes rows. role must be orion_<short> (orion- stripped, - -> _) unless
 #                         role_exception {status: decided, why, ref, decided_by, decided_on} says otherwise.
-#     writer: false       read only: gets no writer role. target_role (orion_readonly) is a placeholder default,
-#                         NOT a decision: moving these services onto Orion's own orion_readonly would widen that
-#                         role and its blind-arm boundary; per-service read roles are recommended (issue #4794).
+#     writer: false       read only: gets no writer role. target_role is its own read role, orion_<short>, with
+#                         SELECT grants on the tables it reads (issue #4794, Juniper 2026-12-09). Not orion_readonly:
+#                         putting these services on Orion's own read role would widen that role and its blind-arm
+#                         boundary. Rule 5 allows target_role orion_readonly only for a service whose current_role
+#                         is already orion_readonly (orion-harness-governor, Orion's own reader).
 #     current_role        the DSN user today, when it is not the superuser (rule 8 checks it).
 #     reads               optional, cheap hints only. Reads are NOT inventoried: this registry lists writers only.
 #     dsn_env_keys        the env keys that hold its Postgres DSN (in its .env_example or compose file).
@@ -39,7 +41,8 @@
 #                         attribute the table or drop it, do not park it here. live_only: true marks a table
 #                         that exists only in the live database (no migration or model creates it).
 #
-# Patch 1 is inventory only: no CREATE ROLE, no GRANT, no DSN change, no ceiling change.
+# Patch 1 was inventory only. Patch 2 (2026-12-09) swaps the pilot, orion-exo-exploration, to its own role
+# (scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql) and gives read-only services their own target_role.
 version: 1
 meta:
   role_pattern: orion_<service_short>
@@ -51,11 +54,44 @@ meta:
     # Re-read before patch 2; the gate's --report output is the source of truth for registry counts.
     schemas: [public, gpu_pool]
     live_tables: 408
+    # scripts/check_postgres_live_drift.py (make check-postgres-live-drift; issue #4793) diffs this registry
+    # against the live database, read-only. These two lists make the known differences read as explained.
+    # not_live_tables: registry tables whose migration was never applied (all 16 are unattributed; checked
+    # live 2026-12-09). A table here that turns up live is reported stale: remove it from the list.
+    not_live_tables:
+    - public.durable_elastic_slot
+    - public.durable_gateway_permits
+    - public.durable_resource_demands
+    - public.durable_resource_leases
+    - public.substrate_act_episodes
+    - public.substrate_consolidation_frames
+    - public.substrate_dispatch_results
+    - public.substrate_execution_dispatch_frames
+    - public.substrate_execution_dispatch_inflight
+    - public.substrate_expectations
+    - public.substrate_feedback_control_reductions
+    - public.substrate_feedback_frames
+    - public.substrate_policy_decision_frames
+    - public.substrate_proposal_frames
+    - public.substrate_schema_candidates
+    - public.substrate_tensor_slices
+    # known_roles: live roles outside the per-service scheme. Any other live role must be a service's role,
+    # target_role or current_role, or the drift check fails. Planned per-service roles (not created yet) are
+    # derived from services.*: a role that is not the service's current_role is planned, not missing.
+    known_roles:
+    - role: postgres
+      why: superuser; operator break-glass and migrations. D1 removes it from service DSNs one service at a time.
+    - role: orion_readonly
+      why: Orion's own read role (governor, dig, analysis scripts); blind arms hide columns via orion_scope views.
+    - role: orion_analytics_reader
+      why: services/orion-analytics/scripts/bootstrap_analytics_roles.sql; limited analytics role, outside D1.
+    - role: orion_analytics_transformer
+      why: services/orion-analytics/scripts/bootstrap_analytics_roles.sql; dbt writer in schema analytics, outside D1.
 services:
   orion-actions:
     writer: false
     access: read_only
-    target_role: orion_readonly
+    target_role: orion_actions
     read_ref: services/orion-actions/app/walkway_forecast.py
     dsn_env_keys: [POSTGRES_URI]
     superuser_dsn: true
@@ -349,15 +385,18 @@ services:
   orion-equilibrium-service:
     writer: false
     access: read_only
-    target_role: orion_readonly
+    target_role: orion_equilibrium_service
     read_ref: services/orion-equilibrium-service/app/attention_self_model_reader.py
     dsn_env_keys: [EQUILIBRIUM_METACOG_GENERATIVE_POSTGRES_URI]
     superuser_dsn: true
   orion-exo-exploration:
     writer: true
     role: orion_exo_exploration
+    # D1 patch 2 pilot: its DSN logs in as orion_exo_exploration (role SQL:
+    # scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql, applied by hand before deploy).
+    current_role: orion_exo_exploration
     dsn_env_keys: [EXO_EXPLORATION_PG_DSN]
-    superuser_dsn: true
+    superuser_dsn: false
     tables:
     - name: public.exo_exploration_crawl_runs
       privileges: [INSERT, UPDATE, SELECT]
@@ -466,6 +505,8 @@ services:
   orion-harness-governor:
     writer: false
     access: read_only
+    # Stays on orion_readonly (issue #4794): the governor is Orion's own reader, and orion_readonly is
+    # Orion's read role with its blind-arm views. It already logs in as it (current_role), no superuser.
     target_role: orion_readonly
     current_role: orion_readonly
     read_ref: orion/memory/mesh_edge.py
@@ -892,7 +933,7 @@ services:
   orion-pageindex:
     writer: false
     access: read_only
-    target_role: orion_readonly
+    target_role: orion_pageindex
     read_ref: services/orion-pageindex/app/journal_repository.py
     dsn_env_keys: [JOURNAL_PG_DSN, PAGEINDEX_SQL_DATABASE_URL, ENDOGENOUS_RUNTIME_SQL_DATABASE_URL, SQL_DATABASE_URL]
     superuser_dsn: true
@@ -1508,7 +1549,7 @@ services:
   orion-state-service:
     writer: false
     access: read_only
-    target_role: orion_readonly
+    target_role: orion_state_service
     read_ref: services/orion-state-service/app/pg.py
     dsn_env_keys: [POSTGRES_URI]
     superuser_dsn: true
@@ -1722,7 +1763,7 @@ services:
   orion-world-pulse:
     writer: false
     access: read_only
-    target_role: orion_readonly
+    target_role: orion_world_pulse
     read_ref: services/orion-world-pulse/app/services/source_health.py
     dsn_env_keys: [WORLD_PULSE_SOURCE_HEALTH_DB_URL, WORLD_PULSE_READ_HISTORY_DB_URL]
     superuser_dsn: true

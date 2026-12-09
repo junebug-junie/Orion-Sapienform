@@ -109,3 +109,38 @@ create-role / grant / swap / ceiling / pg_hba steps work there, recall is the se
 - Shared-module writes are credited to the service that imports the writing function. A service that
   imports a writer but never calls it would be over-credited; a write reached through two layers of imports
   is credited by hand (`substrate_node_signal_history`, the policy-profile tables, `referent_alias`).
+
+## Patch 2 answers (2026-12-09)
+
+Pilot: `orion-exo-exploration` (Juniper's choice). PR report:
+`docs/superpowers/pr-reports/2026-12-09-d1-patch2-exo-pilot.md`.
+
+**Can a role without CREATE on `public` run `CREATE TABLE IF NOT EXISTS` on a table that exists? No.**
+Tested in a throwaway `postgres:15` container (15.19, the same build as live), never on the live sql-db.
+A role with USAGE on `public`, SELECT/INSERT on the table, and no CREATE:
+
+- `CREATE TABLE IF NOT EXISTS t_exist (...)` (table exists) -> `ERROR 42501: permission denied for schema public`.
+  Postgres checks the schema privilege before it looks for the table.
+- `CREATE INDEX IF NOT EXISTS ix_t_exist ON t_exist(id)` (index exists) -> `ERROR 42501: must be owner of table t_exist`.
+- `to_regclass('public.t_exist')` works, and INSERT works.
+
+So every service with boot DDL must check `to_regclass` first, for tables AND indexes, before its role swap
+(issue #4795). Exo-exploration does this now (`app/storage/ddl.py::missing_ddl`). A regression test runs the
+service's boot as a limited role against real Postgres; on the old code it fails with the error above.
+
+Live facts for the pilot (read-only as `orion_readonly`, 2026-12-09):
+
+- PUBLIC has no CREATE on schema `public` (`has_schema_privilege('public','public','CREATE')` = f), so a new role
+  gets none either.
+- The four `exo_exploration_*` tables and their 9 indexes all exist, owned by `postgres`. No sequence depends on
+  them (UUID / text keys), so the role needs no sequence grant.
+- `orion_readonly` cannot read the exo tables (`has_table_privilege` f): the pilot role is the only non-superuser
+  that will see them.
+
+**Live drift (issue #4793).** `make check-postgres-live-drift` diffs the registry against `pg_class` and
+`pg_roles` as `orion_readonly`. Before patch 2's lists, the diff was: 16 registry tables not live (all
+unattributed, migration never applied) and 3 live roles outside the registry (`postgres`,
+`orion_analytics_reader`, `orion_analytics_transformer`). Patch 2 lists them in `meta.live_census`
+(`not_live_tables`, `known_roles`). On the patch 2 branch the check reports one difference:
+`orion_exo_exploration` is the pilot's current role and does not exist live yet. That is the intended alarm:
+it stays red until deploy step 1 (apply the role SQL), and it would catch a deploy that skipped that step.

@@ -66,6 +66,24 @@ GET /healthz /readyz
   list. This is the extensibility seam for a future "add keywords from Hub"
   feature: a new row, not a schema change.
 
+## Postgres role (D1 patch 2)
+
+The service logs in as its own limited role, `orion_exo_exploration`, not the
+superuser. The role may SELECT/INSERT/UPDATE/DELETE only what
+`config/integration/postgres_table_writers.yaml` lists for the four
+`exo_exploration_*` tables. It has no CREATE on schema `public` and owns no
+table.
+
+- Role SQL (hand-applied, idempotent; the password comes from a psql variable):
+  `scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql`. Its header has
+  the one-line apply command, which reads the password from this service's `.env`.
+- `EXO_EXPLORATION_PG_DSN` has no default and no `POSTGRES_URI` fallback. If it
+  is unset, boot fails with a clear error instead of reaching for the superuser.
+- Boot DDL skips tables and indexes that already exist (`to_regclass` first;
+  issue #4795). On Postgres 15 the limited role cannot run even a no-op
+  `CREATE TABLE IF NOT EXISTS` or `CREATE INDEX IF NOT EXISTS`. So a brand-new
+  table still needs a migration or a superuser run first.
+
 ## Retention
 
 Both `exo_exploration_listings_observed` and `exo_exploration_listings_current`

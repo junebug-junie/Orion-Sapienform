@@ -283,3 +283,71 @@ def test_mark_expired_deletes_rows_past_retention_regardless_of_listed_state(rep
             conn.commit()
         finally:
             conn.close()
+
+
+# --- D1 patch 2: the service works as its own limited role ---------------------
+# Same grants as scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql
+# (tests/test_d1_exo_role_sql.py keeps that file equal to the registry). A test
+# role name, so a CI or local run never touches the real role.
+_LIMITED_ROLE = "orion_exo_exploration_it"
+_LIMITED_GRANTS = {
+    "exo_exploration_crawl_runs": "SELECT, INSERT, UPDATE",
+    "exo_exploration_interest_rules": "SELECT, INSERT",
+    "exo_exploration_listings_current": "SELECT, INSERT, UPDATE, DELETE",
+    "exo_exploration_listings_observed": "SELECT, INSERT, DELETE",
+}
+
+
+def test_boot_and_writes_work_as_a_limited_role_without_create(repo, monkeypatch):
+    """Issue #4795: ensure_tables() must not send DDL the limited role cannot run."""
+    import psycopg2
+    from psycopg2.extensions import make_dsn, parse_dsn
+
+    from app.settings import settings
+
+    admin = psycopg2.connect(_pg_dsn())
+    admin.autocommit = True
+    try:
+        with admin.cursor() as cur:
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (_LIMITED_ROLE,))
+            if cur.fetchone() is None:
+                cur.execute(f"CREATE ROLE {_LIMITED_ROLE} LOGIN PASSWORD 'it-only'")
+            cur.execute("SELECT current_database()")
+            (db,) = cur.fetchone()
+            cur.execute(f'GRANT CONNECT ON DATABASE "{db}" TO {_LIMITED_ROLE}')
+            cur.execute(f"GRANT USAGE ON SCHEMA public TO {_LIMITED_ROLE}")
+            cur.execute(f"REVOKE CREATE ON SCHEMA public FROM {_LIMITED_ROLE}")
+            for table, privs in _LIMITED_GRANTS.items():
+                cur.execute(f"GRANT {privs} ON public.{table} TO {_LIMITED_ROLE}")
+            cur.execute("SELECT has_schema_privilege(%s, 'public', 'CREATE')", (_LIMITED_ROLE,))
+            (can_create,) = cur.fetchone()
+        if can_create:
+            pytest.skip("PUBLIC still has CREATE on schema public here; this test needs Postgres 15+ defaults")
+
+        parts = parse_dsn(_pg_dsn())
+        parts.update(user=_LIMITED_ROLE, password="it-only")
+        monkeypatch.setattr(settings, "exo_exploration_pg_dsn", make_dsn(**parts))
+
+        repo.ensure_tables()  # failed before the fix: permission denied for schema public
+
+        crawl_id = uuid.uuid4()
+        started = datetime.now(timezone.utc)
+        repo.create_crawl_run(crawl_id, started)
+        repo.finish_crawl_run(
+            crawl_id, finished_at=started, categories_crawled=["x"], listings_seen=0,
+            new_listings=0, errors=0, status="ok",
+        )
+        assert any(str(r["crawl_id"]) == str(crawl_id) for r in repo.list_crawl_runs(limit=500))
+
+        limited = psycopg2.connect(settings.exo_exploration_pg_dsn)
+        try:
+            with limited.cursor() as cur, pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                cur.execute("CREATE TABLE exo_exploration_not_allowed (id int)")
+        finally:
+            limited.close()
+    finally:
+        with admin.cursor() as cur:
+            cur.execute("DELETE FROM exo_exploration_crawl_runs WHERE status = 'ok' AND categories_crawled = '[\"x\"]'::jsonb")
+            cur.execute(f"DROP OWNED BY {_LIMITED_ROLE}")
+            cur.execute(f"DROP ROLE IF EXISTS {_LIMITED_ROLE}")
+        admin.close()

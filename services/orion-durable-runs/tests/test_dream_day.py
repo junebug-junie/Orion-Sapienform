@@ -584,6 +584,68 @@ def test_admission_wiring_fails_at_build_when_the_store_signature_drifts(monkeyp
         AdmissionRuntime._dream_day_deps(_admission_self(), runner=runner)
 
 
+def test_persist_wiring_check_reads_the_callable_itself_and_refuses_what_it_cannot_read():
+    """Review of PR #4808: a wrapper is judged by its own signature (it is what the node calls), and a callable
+    with no readable signature is refused with the same message, not an unrelated ValueError."""
+    import functools
+
+    async def three_args(fields, result, route):
+        return {}
+
+    @functools.wraps(three_args)
+    async def adapter(fields, result, route, **kw):     # takes the keywords, drops them
+        return await three_args(fields, result, route)
+
+    check_persist_wiring(adapter)
+
+    import inspect
+
+    with pytest.raises(ValueError):                      # the premise: this builtin has no readable signature
+        inspect.signature(max, follow_wrapped=False)
+    with pytest.raises(TypeError, match="persist wiring"):
+        check_persist_wiring(max)
+
+
+def test_a_drifted_store_stops_the_real_runtime_from_being_built(monkeypatch):
+    """The claim "drift fails the boot" on the real object: ``AdmissionRuntime.__init__`` builds every graph, so a
+    persist_dream_day that lost a keyword raises there (main.py builds the runtime in ``lifespan``, uncaught).
+    This gates the whole service on one workflow's wiring on purpose: CI builds the runtime first and fails."""
+    pytest.importorskip("langgraph")
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from app import dream_day_store as store
+    from app.admission_runtime import AdmissionRuntime
+    from orion.schemas.dream_day import DREAM_DAY_WORKFLOW
+
+    class FakeRunner:
+        _checkpointer = InMemorySaver()
+        _bus = None
+
+        def _curiosity_deps(self):
+            from app.graph import Deps
+            return Deps(None, None, None, None)
+
+        def _self_sense_deps(self):
+            from app.self_sense_graph import Deps
+            return Deps(run_turn=None, publish_rows=None)
+
+    def build():
+        settings = SimpleNamespace(service_name="orion-durable-runs", lease_heartbeat_sec=15, admission_tick_sec=1,
+                                   retry_max_attempts=1, hold_max_takebacks=12, retry_base_sec=1, retry_max_sec=300,
+                                   state_channel="orion:durable:state", dream_carry_finish_grace_sec=900.0)
+        return AdmissionRuntime(settings, FakeRunner(), pool=None, store=SimpleNamespace(),
+                                holds=SimpleNamespace(hold_ttl_sec=90))
+
+    assert DREAM_DAY_WORKFLOW in build().graphs          # today's wiring builds
+
+    async def drifted(pool, fields, result, model_route, *, supersede_plan=None):
+        return {}
+
+    monkeypatch.setattr(store, "persist_dream_day", drifted)
+    with pytest.raises(TypeError, match="supersede_links"):
+        build()
+
+
 def test_the_persist_nodes_call_fits_the_real_admission_wiring_and_the_real_store_signature(monkeypatch):
     """The whole seam in one run: the real persist node -> the real ``_dream_day_deps`` lambda -> a stand-in with
     the REAL persist_dream_day signature (create_autospec: a call the real function would refuse raises here).

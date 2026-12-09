@@ -699,8 +699,9 @@ def test_record_run_counts_apply_outcomes_from_per_pair_decisions():
 
 
 def test_record_run_counts_the_memories_a_dream_day_check_was_given():
-    """Orion PR #4808 r2 Q4: a dream.day audit row says how many new memories the check was given. A skipped
-    check (no plan from the check) has ``error`` and no ``checked``, so the two rows never look the same."""
+    """Orion PR #4808 r2 Q4: a dream.day audit row says how many new memories the check was given. ``error`` on a
+    row means the check did not finish: a node-level skip has ``error`` and no ``checked``; a timeout part-way has
+    both. A finished check has ``checked`` and no ``error``."""
     class Conn:
         params = None
 
@@ -719,6 +720,12 @@ def test_record_run_counts_the_memories_a_dream_day_check_was_given():
     counts = Conn.params[9].obj
     assert "checked" not in counts and counts["asked"] == 0 and counts["error"] == "TimeoutError"
     assert Conn.params[8] == ["node_error:TimeoutError"]
+
+    # A model call timed out part-way: the plan keeps what it asked, the node still names the ids -> both keys.
+    partial = {**s.skipped_supersede_plan("TimeoutError", asked=2), "checked_memory_ids": ["m1", "m2", "m3"]}
+    asyncio.run(s.record_run(Conn(), run_id="dream-day-w", source="dream_day", plan=partial))
+    counts = Conn.params[9].obj
+    assert counts["checked"] == 3 and counts["asked"] == 2 and counts["error"] == "TimeoutError"
 
     # The distill path sends no checked ids: its rows are unchanged.
     asyncio.run(s.record_run(Conn(), run_id="distill:z", source="distill", plan={"apply": "refused", "asked": 1}))

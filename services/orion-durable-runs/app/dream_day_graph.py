@@ -454,8 +454,10 @@ def check_persist_wiring(fn: Callable[..., Any], *, leading: int = 0) -> None:
     import inspect
 
     try:
-        inspect.signature(fn).bind(*([None] * (leading + 3)), **dict.fromkeys(PERSIST_KW))
-    except TypeError as exc:
+        # follow_wrapped=False: the node calls ``fn`` itself, so read its own signature, not one it wraps.
+        # ValueError: a callable with no readable signature. Refused too: the check cannot pass what it cannot read.
+        inspect.signature(fn, follow_wrapped=False).bind(*([None] * (leading + 3)), **dict.fromkeys(PERSIST_KW))
+    except (TypeError, ValueError) as exc:
         raise TypeError(f"dream.day persist wiring cannot take the persist node's call "
                         f"({getattr(fn, '__qualname__', fn)}): {exc}") from exc
 

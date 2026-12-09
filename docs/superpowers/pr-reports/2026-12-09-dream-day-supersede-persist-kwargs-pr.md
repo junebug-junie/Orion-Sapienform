@@ -1,6 +1,6 @@
 ## Why this exists
 
-After PR #4553 deployed, `dream.day` ran twice and both runs failed with a TypeError: the live persist wiring rejected `supersede_plan` / `supersede_links`. That left `memory_supersede_run` with 0 `source=dream_day` rows, so issue #4152 stayed unverified.
+After PR #4553 deployed, `dream.day` ran twice for the day 2026-12-07 and both runs failed with a TypeError: the live persist wiring rejected `supersede_plan` / `supersede_links`. That night's dream memories were never written, and `memory_supersede_run` still has 0 `source=dream_day` rows, so issue #4152 stayed unverified.
 
 ## The broader arc
 
@@ -8,52 +8,60 @@ Episode-memory supersede: every scheduled writer must leave a `memory_supersede_
 
 ## What came before
 
-PR #4553 wired `dream.day` supersede check + store kwargs, but the admission lambda still took only `(fields, result, route)`, so live persist blew up when the graph passed the plan.
+PR #4553 wired the `dream.day` supersede check and the store kwargs, but the admission lambda still took only `(fields, result, route)`, so live persist blew up when the graph passed the plan.
 
 ## Related tickets
 
-Dream-day episode memories skip the supersede audit path until a completed run writes `source=dream_day` — issue #4152.
+- Dream-day memories skip the supersede audit until a completed run writes `source=dream_day`: issue #4152 (stays open after merge, see the close bar below).
+- The 12-08 night died in the lane queue: issue #4847.
+- Three of four nights lost, no alarm, no catch-up: issue #4849.
+- Bring the three lost nights back: issue #4850 (waits on Juniper).
 
 ## What this changes
 
-After merge and durable-runs redeploy, a completed `dream.day` can hand its supersede plan into `persist_dream_day` without TypeError, so the audit row can be written even while `MEMORY_SUPERSEDE_APPLY` stays off.
+After merge and a durable-runs redeploy, a completed `dream.day` hands its supersede plan into `persist_dream_day` without a TypeError, so the night's memories and the audit row are written. A persist wiring that cannot take the persist node's call now stops the service at boot and fails CI, instead of failing at night inside a run. The audit row now says how many new memories the check was given.
 
 ## What this does not do
 
-Does not flip `MEMORY_SUPERSEDE_APPLY`. Does not prove a live successful `dream.day` yet (that needs redeploy + a night window). Does not change fold/refuse logging from issue #4146. Does not backfill or auto-rewrite past nights that already burned their poll retries (`dream-day-2026-12-05`, `dream-day-2026-12-07` / `-a2`): those nights' `episode_memory` rows were never written, and this PR does not restore them. Recovery is a separate operator hand trigger (`POST /dream-day/run?day=…`) after durable-runs is redeployed, or they stay lost.
+Does not flip `MEMORY_SUPERSEDE_APPLY`. Does not prove a live successful `dream.day` (that needs the redeploy and a night window). Does not change fold/refuse logging from issue #4146. Does not restore any lost night. Does not fix the two other ways a night was lost this week: a run that fails for lack of a database connection (PR #4809, live proof in issue #4814), and a run that never gets a model lane (issue #4847).
 
 ## Summary
 
-- Forward `**kw` from `_dream_day_deps` persist into `persist_dream_day`.
-- Add a unit test that calls the real admission wiring with supersede kwargs (the TypeError live hit).
-- Strengthen the writer-source static check for the lambda signature.
+- Forward `**kw` from the `_dream_day_deps` persist lambda into `persist_dream_day`.
+- New boot-time wiring check: `PERSIST_KW` lists every keyword the persist node sends. `check_persist_wiring` binds a callable's signature against the node's call. `build_dream_day_graph` runs it on `deps.persist`; `_dream_day_deps` runs it on the real `store.persist_dream_day` behind the lambda.
+- The `memory_supersede_run` row for dream.day carries `counts.checked`: the number of new memories the check was given.
+- Tests for all three, including the 3-argument lambda that was live on 2026-12-08.
 
 ## Outcome moved
 
-`dream.day` persist no longer fails on supersede kwargs; path unblocked for `source=dream_day` audit rows after redeploy.
+`dream.day` persist no longer fails on supersede kwargs. The path is open for a night's memories and a `source=dream_day` audit row after redeploy. UNVERIFIED live until a night completes.
 
 ## Current architecture
 
-`dream_day_graph` builds `persist_kw` with `supersede_plan` / optional `supersede_links` and calls `deps.persist(..., **persist_kw)`. `persist_dream_day` already accepts those keyword-only args and passes them to `persist_dream_memories`. Admission wired a 3-arg lambda that dropped them.
+`dream_day_graph` builds `persist_kw` with `supersede_plan` / optional `supersede_links` and calls `deps.persist(..., **persist_kw)`. `persist_dream_day` already accepts those keyword-only args and passes them to `persist_dream_memories`, which writes the memories, the `dream_day` row and the audit row in one transaction. Admission wired a 3-argument lambda that could not take the keywords.
 
 ## Architecture touched
 
-- Service: `orion-durable-runs` (`AdmissionRuntime._dream_day_deps`)
-- Tests: durable-runs dream.day + episode supersede writer contract
+- Service: `orion-durable-runs` (`AdmissionRuntime._dream_day_deps`, `dream_day_graph`)
+- Shared: `orion/memory/episode/supersede.py` `record_run` (one additive key in the `counts` JSON)
+- Tests: durable-runs dream.day, episode supersede
 
 ## Files changed
 
-- `services/orion-durable-runs/app/admission_runtime.py`: forward persist kwargs
-- `services/orion-durable-runs/tests/test_dream_day.py`: wiring regression test
+- `services/orion-durable-runs/app/admission_runtime.py`: forward persist kwargs; check the real store's signature when the graphs are built
+- `services/orion-durable-runs/app/dream_day_graph.py`: `PERSIST_KW`, `check_persist_wiring`, called in `build_dream_day_graph`
+- `orion/memory/episode/supersede.py`: `counts.checked` on the audit row
+- `services/orion-durable-runs/tests/test_dream_day.py`: wiring regression tests, boot-failure test on the real runtime, whole-seam test
+- `orion/memory/episode/tests/test_supersede.py`: audit row count test
 - `orion/memory/episode/tests/test_episode_memory_supersede_writers.py`: static lambda check
 
 ## Schema / bus / API changes
 
-- Added: none
+- Added: `counts.checked` (integer) inside `memory_supersede_run.counts` for `source=dream_day` rows. No column change, no migration.
 - Removed: none
 - Renamed: none
-- Behavior changed: live persist accepts supersede kwargs (no longer TypeError)
-- Compatibility notes: additive kwargs only
+- Behavior changed: live persist accepts supersede kwargs. A persist wiring that cannot take the node's call raises `TypeError` when `AdmissionRuntime` is built, which stops the durable-runs service from starting.
+- Compatibility notes: additive. The only reader of `counts` reads keys by name.
 
 ## Env/config changes
 
@@ -69,51 +77,84 @@ Does not flip `MEMORY_SUPERSEDE_APPLY`. Does not prove a live successful `dream.
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
-  services/orion-durable-runs/tests/test_dream_day.py::test_admission_persist_forwards_supersede_kwargs \
-  services/orion-durable-runs/tests/test_dream_day.py::test_supersede_check_runs_on_the_hold_and_its_plan_reaches_persist \
-  orion/memory/episode/tests/test_episode_memory_supersede_writers.py -q
-→ 5 passed
-
-/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
-  services/orion-durable-runs/tests/test_dream_day.py -q
-→ 39 passed
+  services/orion-durable-runs/tests/test_dream_day.py \
+  orion/memory/episode/tests/test_supersede.py \
+  orion/memory/episode/tests/test_episode_memory_supersede_writers.py \
+  services/orion-durable-runs/tests/test_dream_day_citable_facts.py \
+  services/orion-durable-runs/tests/test_dream_carry_graph.py -q
+→ 166 passed (2026-12-09, after merging origin/main at 854fa5f76e)
 ```
 
 ## Evals run
 
 ```text
-No dedicated eval harness for this wiring seam; unit + static contract tests cover the live TypeError.
+No dedicated eval harness for this wiring seam; unit and contract tests cover the live TypeError.
 ```
 
 ## Docker/build/smoke checks
 
 ```text
-Not run in this worktree. Live proof requires redeploy of durable-runs from clean primary main after merge.
+Not run in this worktree. Live proof requires a redeploy of durable-runs from the clean primary main after merge.
+Read-only live checks used for this report (2026-12-09 10:38-10:42Z):
+  curl http://127.0.0.1:8124/health             -> admission_enabled true; boot 10:26:18Z; claim_lock_pool present (PR #4809 is live)
+  curl http://127.0.0.1:8124/runs/dream-day-2026-12-08   -> queued 08:06:13Z position 2, failed workflow_deadline 10:00:18Z
+  git show origin/main:services/orion-durable-runs/app/admission_runtime.py | grep -n "persist=lambda fields, result, route"
+                                                -> line 468 on main still has the 3-argument lambda
 ```
 
 ## Review findings fixed
 
-- Finding: none from a separate review subagent (orchestrator forbade extra subagents); self-checked against live TypeError and PR #4553 call sites.
-  - Fix: n/a
-  - Evidence: focused tests above
+Review ran in a subagent on `origin/main...HEAD` (by hand; the code-review skill was not available to it). Nothing material. Low findings:
+
+- Finding: this report was stale (no boot check, no `checked` count, old test count).
+  - Fix: this rewrite.
+  - Evidence: the sections above.
+- Finding: a comment said a check that never finished has `error` and no `checked`. A timeout part-way has both.
+  - Fix: comment and test docstring reworded to the safe rule: `error` present means the check did not finish. Test covers the part-way case.
+  - Evidence: `test_record_run_counts_the_memories_a_dream_day_check_was_given`.
+- Finding: `check_persist_wiring` refused a `functools.wraps` adapter that works when called, and let a `ValueError` through for a callable with no readable signature.
+  - Fix: `inspect.signature(fn, follow_wrapped=False)`; `ValueError` is caught and re-raised with the wiring message.
+  - Evidence: `test_persist_wiring_check_reads_the_callable_itself_and_refuses_what_it_cannot_read`.
+- Finding: no test showed the real `AdmissionRuntime` refusing to build on drift.
+  - Fix: `test_a_drifted_store_stops_the_real_runtime_from_being_built`.
+  - Evidence: passes; fails if the check in `_dream_day_deps` is removed.
+- Finding (design note, kept): one workflow's wiring check now stops the whole service at boot.
+  - Fix: none. It is the point of the check, and CI builds the runtime first (`test_dream_carry_graph.py` and the new test), so drift fails a PR before it fails a boot.
+  - Evidence: the review's probe and the new test.
+- Not fixed (nits): the static lambda-text assert breaks on a reformat; `memories_checked` in the run summary and `counts.checked` use one word for two counts.
 
 ## Restart required
 
-Yes — after merge, Juniper must redeploy `orion-durable-runs` from the clean primary `main` checkout synced with `origin/main` (not a worktree). Then wait for a completed `dream.day` and confirm `memory_supersede_run` gains a `source=dream_day` row. Do not flip `MEMORY_SUPERSEDE_APPLY`.
+Yes. After merge, redeploy `orion-durable-runs` from the clean primary `main` checkout synced with `origin/main` (not a worktree). The next night window is 2026-12-10 08:00-10:00Z (01:00-03:00 Denver); it dreams the day 2026-12-09. If the service does not start after the deploy, read its log for `dream.day persist wiring cannot take the persist node's call`: that is the new boot check. Do not flip `MEMORY_SUPERSEDE_APPLY`.
 
 ## Risks / concerns
 
-- Severity: low for this patch; medium for issue #4152 until live re-verify
-- Concern: live `source=dream_day` rows remain 0 until redeploy + night window
-- Mitigation: issue comment links live evidence; keep issue #4152 open until verified
-- Lost nights named: `2026-12-05` and `2026-12-07` have zero `episode_memory` for their dream-day run_ids; poll already spent `MAX_RUNS_PER_DAY` on `2026-12-07`. Not restored by this PR.
-- Issue #4152 close bar: a live `memory_supersede_run` row with `source=dream_day` is enough. With `MEMORY_SUPERSEDE_APPLY=false`, expect `apply` refused and `applied=[]` — that is the intended audit proof, not a soft apply.
-- Tonight (~08:20Z Denver window): if this is still unmerged/unredeployed, that night fails the same TypeError (up to two poll attempts) and is another miss unless hand-retried after the fix is live.
-- Note: issue #4146 still has 2 fold rejects with kinds-only attempt rows; refuse-time health/logs still UNVERIFIED after restart (out of scope)
+- Severity: low for this patch; medium for issue #4152 until the live re-verify.
+- Concern: `main` still has the 3-argument lambda until this merges and deploys. Every night before that fails the same way if it reaches persist.
+- Lost nights, by cause (live, `substrate_durable_run_state` and `GET /runs/<id>`):
+  - 2026-12-07: this bug. Both attempts, TypeError. Orion's turn finished both times; only the save failed.
+  - 2026-12-05: not this bug. Attempt 1 `PoolTimeout` (PR #4809, issue #4814). Attempt 2 `RpcPublishedToNobody`, retry skipped for lack of time (issue #4849).
+  - 2026-12-08: not this bug. Queued at 08:06Z, position 2, never got a lane, `workflow_deadline` at 10:00Z (issue #4847). It would also have hit this bug had it reached persist.
+- None of the three is restored by this PR. Recovery is issue #4850 and waits on Juniper. A hand re-run before the deploy fails on the same TypeError and uses up an attempt.
+- Issue #4152 close bar (tightened after Orion's review): one `memory_supersede_run` row with `source=dream_day` whose `counts` has no `error`, `checked` > 0 and `asked` > 0, and whose `dense` is not unavailable. `apply = refused` with `refused_because = {MEMORY_SUPERSEDE_APPLY}` and `applied = []` is expected and still counts. A row with `error`, or with `asked = 0`, does not close the issue. The PR body says `Refs #4152`, not `Fixes`, so the merge does not close it.
+- Issues opened: #4847, #4849, #4850. Issues commented: #4171 (read grants for `durable_admission_runs`, `dream_cycle`), #4152 (close bar). Issues closed: none.
+- Note: issue #4146 still has 2 fold rejects with kinds-only attempt rows; refuse-time health/logs still UNVERIFIED after restart (out of scope).
 
 ## Live failure evidence (issue #4152)
 
-Post-deploy (after PR #4553): 2 failed `dream.day` runs (`dream-day-2026-12-07`, `dream-day-2026-12-07-a2`) with `TypeError: ... unexpected keyword argument 'supersede…'`; `memory_supersede_run` `source=dream_day` still 0 all-time. `episode_memory` also empty for `dream-day-2026-12-07` and `dream-day-2026-12-05` (nights around them hold rows).
+```text
+python3 scripts/orion_sql_read.py "SELECT run_id, status, created_at, left(detail::text, 300) FROM substrate_durable_run_state WHERE run_id LIKE 'dream-day-2026-12-0%' AND status IN ('failed','completed') ORDER BY created_at"
+  dream-day-2026-12-05      failed 2026-12-06 08:45Z  PoolTimeout: couldn't get a connection after 30.00 sec
+  dream-day-2026-12-05-a2   failed 2026-12-06 09:44Z  retry_skipped_insufficient_time: RpcPublishedToNobody: no listener on orion:curiosity:turn:request
+  dream-day-2026-12-06      completed 2026-12-07 09:14Z  2 memories written
+  dream-day-2026-12-07      failed 2026-12-08 08:20Z  TypeError ... unexpected keyword argument 'supersede_plan'
+  dream-day-2026-12-07-a2   failed 2026-12-08 08:53Z  TypeError ... unexpected keyword argument 'supersede_plan'
+  dream-day-2026-12-08      failed 2026-12-09 10:00Z  workflow_deadline
+python3 scripts/orion_sql_read.py "SELECT source, apply, count(*) FROM memory_supersede_run GROUP BY 1,2"
+  distill on 9; distill refused 32; pass_apply on 1; dream_day 0
+python3 scripts/orion_sql_read.py "SELECT count(*) FROM episode_memory WHERE episode_id IN ('dream_day:2026-12-05','dream_day:2026-12-07','dream_day:2026-12-08')"
+  0
+```
 
 ## PR link
 

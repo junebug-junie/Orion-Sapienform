@@ -136,6 +136,16 @@ Not run: pure Python change in orion-mind; no dependency or compose change.
   - Fix: the bound counts promises seated earlier in the same pass.
   - Evidence: `test_one_runtime_contest_pass_cannot_open_more_than_four_promises_a_day`.
 
+- Finding (Orion, round 3, Q1): a move on a full waiting list could push a non-promise off it, and that drop writes only an outcome line, which does not wake Prime. A second path did the same: a chat promise that was itself waiting was seated after the moved promise joined the list, so the list hit 11 for a moment.
+  - Fix: no move when the other waiters already fill the list (any kind). The old intake rule runs instead; its close writes a record and a note that wakes Prime. The move now seats the chat promise first, then queues the moved one.
+  - Evidence: `test_a_chat_promise_never_moves_a_promise_onto_a_full_waiting_list` (4 cases) and `test_a_chat_promise_moves_when_the_waiting_list_has_one_free_place`. The second test failed on the old order (one waiter dropped) before the fix.
+- Finding (Orion, round 3, Q2): no runtime test made `moved` non-empty, so the log line never ran in a test.
+  - Fix: `test_the_runtime_contest_moves_a_dead_promise_back_to_waiting_and_logs_it` (services/orion-mind): 3 slots full, one move, no close, and the `moved=` log line checked.
+- Finding (Orion, round 3, Q3b): the move and the waiting-list order read the raw `turn_who` field, while the take-on reads `concern_turn_who` (the field, else the text).
+  - Fix: every reader now uses `concern_turn_who`: the move, the order, the runtime bound and the replay bound.
+  - Evidence: `test_a_chat_promise_saved_before_the_turn_who_field_still_moves_and_goes_first`.
+- Q3a (a graded promise pushed out writes no record): no change. A concern is graded only after `close_concern` wrote its record (settled or lapsed, orion/prime/acts.py), so the census already has its one close. The push-out still writes a note that wakes Prime. That intake rule is older than this PR.
+
 ## Restart required
 
 ```bash

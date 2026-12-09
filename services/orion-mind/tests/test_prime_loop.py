@@ -805,6 +805,27 @@ def test_the_runtime_contest_seats_a_chat_promise_past_dead_promises():
     assert len(rt.turn_record.turn_concerns_opened_at) == 1
 
 
+def test_the_runtime_contest_moves_a_dead_promise_back_to_waiting_and_logs_it(caplog):
+    """Orion's review, PR #4770 round 3: all 3 slots full, so the move must run through the runtime and its log line."""
+    from orion.prime.state import PrimeConcernV1
+    caplog.set_level(logging.INFO)
+    rt = _contest_rt()
+    project = PrimeConcernV1(concern_id="4ae6ca29d94aff9c", text="a project I keep", event_ref="project:proj_cd9565849021",
+                             opened_at=T0 - timedelta(hours=20), last_evidence_at=T0 - timedelta(hours=2))
+    rt.state = PrimeStateV1(concerns=[_promise_concern("1111111111111111", who="curiosity", evidence=T0 - timedelta(hours=7)),
+                                      _promise_concern("2222222222222222", who="curiosity", evidence=T0 - timedelta(hours=6)),
+                                      project],
+                            waiting=[_promise_concern("3333333333333333", who="chat_juniper",
+                                                      evidence=T0 - timedelta(hours=1))])
+    rep = rt._run_contest(T0)
+    assert rep.seated == ["3333333333333333"]
+    assert rep.moved == [("1111111111111111", "3333333333333333")] and not rep.displaced
+    assert {c.concern_id for c in rt.state.concerns} == {"2222222222222222", "4ae6ca29d94aff9c", "3333333333333333"}
+    assert [w.concern_id for w in rt.state.waiting] == ["1111111111111111"]
+    assert not rt.state.concern_record
+    assert any("moved=1111111111111111>3333333333333333" in r.getMessage() for r in caplog.records)
+
+
 def test_one_runtime_contest_pass_cannot_open_more_than_four_promises_a_day():
     rt = _contest_rt()
     rt.turn_record = rt.turn_record.model_copy(update={"turn_concerns_opened_at": [T0 - timedelta(hours=1)] * 3})

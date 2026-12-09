@@ -155,7 +155,7 @@ def replay(fx: dict[str, Any], *, contest: bool) -> Run:
         before = {c.concern_id for c in state.concerns}
 
         def bound(st: PrimeStateV1, p: PrimeConcernV1):
-            return hb.thread_refusal(st, turns, at, exempt=frozenset(taken_on), room=False, for_who=p.turn_who)
+            return hb.thread_refusal(st, turns, at, exempt=frozenset(taken_on), room=False, for_who=hb.concern_turn_who(p))
 
         state, rep = slots.run_contest(state, at, taken_on=frozenset(taken_on), promise_bound=bound)
         for held_id, by_id in rep.moved:

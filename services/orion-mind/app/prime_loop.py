@@ -222,6 +222,7 @@ from orion.prime.handback import (
 from orion.prime import slots
 from orion.prime.state import (
     MAX_RECENT_OUTCOMES,
+    concern_turn_who,
     is_promise_concern,
     PRIME_CONCERNS_KEY,
     PrimeConcernV1,
@@ -1586,7 +1587,7 @@ class PrimeRuntime(MindLoopRuntime):
                 if seated:
                     turns = turns.model_copy(update={"turn_concerns_opened_at": [
                         *turns.turn_concerns_opened_at, *([now] * seated)]})
-                return thread_refusal(state, turns, now, exempt=taken_on, room=False, for_who=promise.turn_who)
+                return thread_refusal(state, turns, now, exempt=taken_on, room=False, for_who=concern_turn_who(promise))
         self.state, rep = slots.run_contest(self.state, now, taken_on=taken_on, contest=self._contest_on(),
                                             margin=self._contest_margin(), promise_bound=bound)
         held = {c.concern_id: c for c in self.state.concerns}

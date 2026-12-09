@@ -53,6 +53,7 @@ from orion.prime.state import (
     PrimeStateV1,
     close_concern,
     concern_ttl,
+    concern_turn_who,
     is_promise_concern,
     note_change,
     promise_never_carried,
@@ -167,11 +168,14 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
         if dead is not None:
             age_h = max(0.0, (now - dead.last_evidence_at).total_seconds() / 3600.0)
             state = state.model_copy(update={"concerns": [c for c in state.concerns if c.concern_id != dead.concern_id]})
+            # Seat first, so a promise that was itself waiting leaves the list before the moved one joins it: the other
+            # order lets the list reach 11 for a moment, and queue then drops a waiter (Orion's review, PR #4770 round 3).
+            state = _seat(state, promise, now)
             state = note_change(queue(state, dead),
                                 f"a promise I made in a chat with Juniper ({promise.concern_id}) {DEAD_PROMISE_INTAKE}"
                                 f" ({dead.concern_id}, evidence {age_h:.1f} h old, the oldest of those); it waits "
                                 f"for a slot again and is not closed: my own next run may still keep it")
-            return _seat(state, promise, now), True, None
+            return state, True, None
         if victim is not None:
             held = next(c for c in state.concerns if c.concern_id == victim.concern_id)
             state = displace(state, held, promise, now=now, held_score=score(victim, now), by_score=None,
@@ -191,11 +195,13 @@ def _never_carried_to_move(state: PrimeStateV1, promise: PrimeConcernV1, now: da
     question in flight (moving it would orphan the answer). The oldest evidence goes: live promise concerns are
     unscored, so ``strength`` orders them by evidence age. Any other promise gets None: a promise never moves a
     promise."""
-    if promise.turn_who != CARRIED_PROMISE_WHO:
+    if concern_turn_who(promise) != CARRIED_PROMISE_WHO:
         return None
-    if len(state.waiting) >= WAITING_MAX and all(is_promise_concern(w) for w in state.waiting):
-        # A move must never push a promise off a full waiting list (``queue`` drops the oldest promise when every waiter
-        # is one). Orion's review, PR #4770 round 2.
+    if len([w for w in state.waiting if w.concern_id != promise.concern_id]) >= WAITING_MAX:
+        # A move must never push anything off a full waiting list. ``queue`` drops the oldest non-promise there with only
+        # an outcome line, which does not wake Prime (Orion's review, PR #4770 rounds 2 and 3). The promise itself
+        # leaves the list when it is seated, so it does not count. On a full list the old intake rule runs instead:
+        # it closes its victim with a note that wakes Prime.
         return None
     movable = []
     for c in state.concerns:
@@ -240,7 +246,7 @@ def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] 
 
     # A promise from a chat with Juniper first (issue #3777); oldest first within each kind (sorted is stable).
     waiting_promises = sorted((w for w in state.waiting if is_promise_concern(w)),
-                              key=lambda w: w.turn_who != CARRIED_PROMISE_WHO)
+                              key=lambda w: concern_turn_who(w) != CARRIED_PROMISE_WHO)
     for p in waiting_promises:
         if promise_bound is not None and promise_bound(state, p) is not None:
             continue

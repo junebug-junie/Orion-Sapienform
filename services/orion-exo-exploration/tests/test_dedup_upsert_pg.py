@@ -26,10 +26,15 @@ def _pg_dsn() -> str:
 
 
 @pytest.fixture
-def repo():
+def repo(monkeypatch):
     if os.environ.get("RUN_INTEGRATION") != "1":
         pytest.skip("RUN_INTEGRATION=1 not set")
     os.environ.setdefault("EXO_EXPLORATION_PG_DSN", _pg_dsn())
+    # settings is built once at first import (maybe by a unit test, with no DSN set), and it has no
+    # default DSN any more (D1 patch 2), so point it at the test database explicitly.
+    from app.settings import settings
+
+    monkeypatch.setattr(settings, "exo_exploration_pg_dsn", _pg_dsn())
 
     import psycopg2
 
@@ -339,6 +344,27 @@ def test_boot_and_writes_work_as_a_limited_role_without_create(repo, monkeypatch
         )
         assert any(str(r["crawl_id"]) == str(crawl_id) for r in repo.list_crawl_runs(limit=500))
 
+        # Every write path, as the limited role, so a trimmed grant fails here and not in production.
+        category = f"https://example.invalid/limited-role-{uuid.uuid4().hex[:8]}"
+        ext_id = f"it-{uuid.uuid4().hex[:12]}"
+        listing = dict(
+            external_listing_id=ext_id, source="ksl", source_category=category,
+            url=f"https://classifieds.ksl.com/listing/{ext_id}", title="Limited Role Widget", price=5.0,
+            price_raw="$5.00", description=None, posted_or_renewed_at=None, interest_score=0.0,
+            interest_reasons=[], possible_duplicate_of=None, retention_days=14,
+        )
+        long_ago = started - timedelta(days=30)
+        repo.upsert_current(**listing, seen_at=long_ago)
+        repo.upsert_current(**listing, seen_at=long_ago)  # ON CONFLICT DO UPDATE path
+        repo.insert_observed(
+            source="ksl", source_category=category, external_listing_id=ext_id, url=listing["url"],
+            title=listing["title"], price=5.0, price_raw="$5.00", description=None,
+            posted_or_renewed_at=None, raw_content_hash="h", crawl_id=crawl_id, observed_at=long_ago,
+        )
+        repo.mark_not_seen_since_crawl(category, started)
+        repo.mark_expired(retention_days=14)
+        assert repo.get_current(ext_id) is None  # expired 16 days ago: deleted by the limited role
+
         limited = psycopg2.connect(settings.exo_exploration_pg_dsn)
         try:
             with limited.cursor() as cur, pytest.raises(psycopg2.errors.InsufficientPrivilege):
@@ -348,6 +374,8 @@ def test_boot_and_writes_work_as_a_limited_role_without_create(repo, monkeypatch
     finally:
         with admin.cursor() as cur:
             cur.execute("DELETE FROM exo_exploration_crawl_runs WHERE status = 'ok' AND categories_crawled = '[\"x\"]'::jsonb")
+            cur.execute("DELETE FROM exo_exploration_listings_current WHERE source_category LIKE 'https://example.invalid/limited-role-%'")
+            cur.execute("DELETE FROM exo_exploration_listings_observed WHERE source_category LIKE 'https://example.invalid/limited-role-%'")
             cur.execute(f"DROP OWNED BY {_LIMITED_ROLE}")
             cur.execute(f"DROP ROLE IF EXISTS {_LIMITED_ROLE}")
         admin.close()

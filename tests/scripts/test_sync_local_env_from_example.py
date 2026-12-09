@@ -1170,6 +1170,8 @@ def test_fills_template_url_password() -> None:
     assert sync_mod.fills_template_url_password(ROLE_DSN, ROLE_DSN_LIVE)
     assert not sync_mod.fills_template_url_password(ROLE_DSN, ROLE_DSN)  # still empty
     assert not sync_mod.fills_template_url_password(
+        ROLE_DSN, "postgresql://orion_pilot:CHANGE_ME@orion-athena-sql-db:5432/conjourney")  # a stand-in
+    assert not sync_mod.fills_template_url_password(
         ROLE_DSN, "postgresql://postgres:pw@orion-athena-sql-db:5432/conjourney")  # another user
     assert not sync_mod.fills_template_url_password(
         ROLE_DSN, "postgresql://orion_pilot:pw@other-host:5432/conjourney")  # another host

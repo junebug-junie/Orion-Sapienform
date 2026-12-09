@@ -9,13 +9,18 @@
 -- sequence depends on an exo_exploration_* table).
 --
 -- Idempotent: creates the role, or resets its password if it exists; GRANT repeats are no-ops.
--- Hand-applied (CREATE ROLE is not on the post-pull auto-apply allowlist). The password comes from a
--- psql variable, never from this file. Apply (one line, from the primary checkout root; reads the
--- password from the DSN in the gitignored services/orion-exo-exploration/.env):
---   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 -v pw="$(sed -nE 's|^EXO_EXPLORATION_PG_DSN=postgresql://orion_exo_exploration:([^@]+)@.*|\1|p' services/orion-exo-exploration/.env)" < scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql
+-- Hand-applied (CREATE ROLE is not on the post-pull auto-apply allowlist). The password comes from the
+-- psql variable pw, never from this file. Apply (one line, from the primary checkout root; reads the
+-- password from the DSN in the gitignored services/orion-exo-exploration/.env and sends it on psql's
+-- input, not on a command line, so ps cannot show it):
+--   { printf '\\set pw %s\n' "$(sed -nE 's|^EXO_EXPLORATION_PG_DSN=postgresql://orion_exo_exploration:([^@]+)@.*|\1|p' services/orion-exo-exploration/.env)"; cat scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql; } | docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1
+--
+-- The password: hex only, at least 24 characters (python3 -c 'import secrets;print(secrets.token_hex(24))').
+-- Hex needs no URL encoding, so the DSN and the role hold the same text.
 --
 -- Note: if the server logs statements (log_statement = 'all' or 'ddl'), the password reaches the
--- server log in the set_config / ALTER ROLE text. Live setting UNVERIFIED.
+-- server log in the set_config text. Live setting UNVERIFIED. A failed CREATE/ALTER ROLE does not echo
+-- its statement: the DO block re-raises with the SQLSTATE only.
 
 \set ON_ERROR_STOP on
 \if :{?pw}
@@ -35,11 +40,16 @@ BEGIN
   IF pw IS NULL OR length(pw) < 24 THEN
     RAISE EXCEPTION 'refused: the password is empty or shorter than 24 characters';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_exo_exploration') THEN
-    EXECUTE format('ALTER ROLE orion_exo_exploration WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
-  ELSE
-    EXECUTE format('CREATE ROLE orion_exo_exploration WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
-  END IF;
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_exo_exploration') THEN
+      EXECUTE format('ALTER ROLE orion_exo_exploration WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
+    ELSE
+      EXECUTE format('CREATE ROLE orion_exo_exploration WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    -- Re-raise without the statement text, which holds the password.
+    RAISE EXCEPTION 'create/alter role orion_exo_exploration failed (SQLSTATE %)', SQLSTATE;
+  END;
 END
 $$;
 

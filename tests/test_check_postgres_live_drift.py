@@ -120,3 +120,58 @@ def test_the_real_registry_explains_the_16_unapplied_tables() -> None:
     assert not_live <= unattributed
     assert {"postgres", "orion_readonly", "orion_analytics_reader", "orion_analytics_transformer"} <= set(
         drift.known_roles(reg))
+
+
+def test_a_query_error_after_connecting_is_cannot_check_not_drift(monkeypatch: pytest.MonkeyPatch) -> None:
+    psycopg2 = pytest.importorskip("psycopg2")
+
+    class Cur:
+        def execute(self, sql, *a):
+            if "pg_class" in sql:
+                raise psycopg2.errors.InsufficientPrivilege("permission denied")
+
+        def fetchone(self):
+            return ("orion_readonly", "conjourney")
+
+        def fetchall(self):
+            return []
+
+    class Conn:
+        autocommit = False
+        closed = False
+
+        def cursor(self):
+            return Cur()
+
+        def close(self):
+            self.closed = True
+
+    conn = Conn()
+    monkeypatch.setattr(psycopg2, "connect", lambda *a, **k: conn)
+    with pytest.raises(drift.CannotCheck, match="catalog read failed"):
+        drift.read_live("postgresql://x")
+    assert conn.closed
+
+
+def test_a_wider_role_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    psycopg2 = pytest.importorskip("psycopg2")
+
+    class Cur:
+        def execute(self, *a):
+            pass
+
+        def fetchone(self):
+            return ("postgres", "conjourney")
+
+    class Conn:
+        autocommit = False
+
+        def cursor(self):
+            return Cur()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(psycopg2, "connect", lambda *a, **k: Conn())
+    with pytest.raises(drift.CannotCheck, match="only orion_readonly"):
+        drift.read_live("postgresql://x")

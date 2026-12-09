@@ -482,7 +482,7 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
     census = ((reg.get("meta") or {}).get("live_census") or {})
     all_tables = set(ix.primary) | set(ix.unattributed) | set(ix.operator)
     for t in census.get("not_live_tables") or []:
-        if str(t) not in all_tables:
+        if str(t).lower() not in {a.lower() for a in all_tables}:
             fails.append(f"meta.live_census.not_live_tables: {t} is not a registry table; remove it")
     for e in census.get("known_roles") or []:
         if not (isinstance(e, dict) and str(e.get("role") or "").strip() and str(e.get("why") or "").strip()):

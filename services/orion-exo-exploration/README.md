@@ -82,7 +82,8 @@ table.
 - Boot DDL skips tables and indexes that already exist (`to_regclass` first;
   issue #4795). On Postgres 15 the limited role cannot run even a no-op
   `CREATE TABLE IF NOT EXISTS` or `CREATE INDEX IF NOT EXISTS`. So a brand-new
-  table still needs a migration or a superuser run first.
+  table or index (even a new index on an existing table) needs a migration or a
+  superuser run first, or boot fails.
 
 ## Retention
 

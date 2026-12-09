@@ -10,7 +10,9 @@ version) on 2026-12-09: for such a role, `CREATE TABLE IF NOT EXISTS` on a
 table that already exists still fails ("permission denied for schema public"),
 and `CREATE INDEX IF NOT EXISTS` on an index that already exists still fails
 ("must be owner of table"). So ensure_tables() asks to_regclass() first and
-sends a statement only for an object that is missing.
+sends a statement only for an object that is missing. A NEW table or index
+added here therefore needs a migration (or a superuser run) before deploy, or
+boot fails for the limited role.
 """
 from __future__ import annotations
 

@@ -59,6 +59,7 @@ FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p')
   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
   AND n.nspname !~ '^pg_'
+  AND NOT c.relispartition
 """
 LIVE_ROLES_SQL = "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_'"
 
@@ -238,24 +239,31 @@ def read_live(dsn: str) -> tuple[list[str], list[str]]:
     except Exception as exc:  # noqa: BLE001 - any connect failure means "could not check"
         raise CannotCheck(f"could not connect with {DSN_ENV}: {' '.join(str(exc).split())}") from exc
     try:
-        conn.autocommit = True
-        cur = conn.cursor()
-        cur.execute("BEGIN READ ONLY")
-        cur.execute("SET LOCAL statement_timeout = '30s'")
-        cur.execute("SELECT current_user, current_database()")
-        role, database = cur.fetchone()
-        if role != READ_ROLE:
-            raise CannotCheck(f"refused: {DSN_ENV} logs in as {role!r}; only {READ_ROLE} is allowed")
-        if database != READ_DATABASE:
-            raise CannotCheck(f"refused: {DSN_ENV} opens {database!r}; only {READ_DATABASE} is allowed")
-        cur.execute(LIVE_TABLES_SQL)
-        tables = [r[0] for r in cur.fetchall()]
-        cur.execute(LIVE_ROLES_SQL)
-        roles = [r[0] for r in cur.fetchall()]
-        cur.execute("ROLLBACK")
-        return tables, roles
+        return _read_catalog(conn)
+    except psycopg2.Error as exc:
+        # A query error after connecting is "could not check" (exit 2), never "drift" (exit 1).
+        raise CannotCheck(f"catalog read failed: {' '.join(str(exc).split())}") from exc
     finally:
         conn.close()
+
+
+def _read_catalog(conn) -> tuple[list[str], list[str]]:
+    conn.autocommit = True
+    cur = conn.cursor()
+    cur.execute("BEGIN READ ONLY")
+    cur.execute("SET LOCAL statement_timeout = '30s'")
+    cur.execute("SELECT current_user, current_database()")
+    role, database = cur.fetchone()
+    if role != READ_ROLE:
+        raise CannotCheck(f"refused: {DSN_ENV} logs in as {role!r}; only {READ_ROLE} is allowed")
+    if database != READ_DATABASE:
+        raise CannotCheck(f"refused: {DSN_ENV} opens {database!r}; only {READ_DATABASE} is allowed")
+    cur.execute(LIVE_TABLES_SQL)
+    tables = [r[0] for r in cur.fetchall()]
+    cur.execute(LIVE_ROLES_SQL)
+    roles = [r[0] for r in cur.fetchall()]
+    cur.execute("ROLLBACK")
+    return tables, roles
 
 
 def load_registry(root: Path) -> dict[str, Any]:

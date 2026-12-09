@@ -860,7 +860,8 @@ def fills_template_url_password(example: str, live: str) -> bool:
     if not (v.startswith(head) and v.endswith(tail)):
         return False
     password = v[len(head):len(v) - len(tail)]
-    return bool(password) and "@" not in password and not any(c.isspace() for c in password)
+    return (bool(password) and "@" not in password and not any(c.isspace() for c in password)
+            and not is_placeholder_value(password))
 
 
 def structured_value(raw: str) -> list | dict | None:

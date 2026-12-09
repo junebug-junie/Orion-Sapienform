@@ -62,7 +62,8 @@ class LogFold:
         elif kind == "spawned":
             if e.get("spawn_id") and e.get("tmux"):
                 self._spawned_tmux.setdefault(e["spawn_id"], e["tmux"])
-                self._spawned_at.setdefault(e["spawn_id"], ts_of(e) or 0.0)
+                if e.get("binds") is True:  # only a checkout whose hook can log session_bound
+                    self._spawned_at.setdefault(e["spawn_id"], ts_of(e) or 0.0)
 
     def refresh(self) -> None:
         """Fold in every complete line written since the last refresh."""
@@ -118,8 +119,9 @@ class LogFold:
             return dict(self._flag_causes)
 
     def unbound_spawns(self, *, older_than: float, newer_than: float) -> list[dict]:
-        """Spawns logged between newer_than and older_than (epoch seconds) that no session_bound
-        names yet: claude started but never ran a turn (a trust prompt, say)."""
+        """Spawns logged between newer_than and older_than (epoch seconds), into a checkout whose
+        hook can bind (binds: true), that no session_bound names yet: claude started but never
+        ran a turn (a trust prompt, say)."""
         self.refresh()
         with self._lock:
             return [{"spawn_id": s, "tmux": self._spawned_tmux.get(s), "at": t}

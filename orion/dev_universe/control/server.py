@@ -60,7 +60,7 @@ FLAG_LOOKBACK_SECONDS = 600.0
 # ran a turn (for example it waits at "Do you trust the files in this folder?").
 UNBOUND_SECONDS = 60.0
 # Spawns logged up to this long before the control plane started are still checked once.
-UNBOUND_LOOKBACK_SECONDS = 86_400.0
+UNBOUND_LOOKBACK_SECONDS = 600.0
 MAX_MESSAGE_CHARS = 4000
 # tmux refuses a command line much over ~16 KB. A spawn's prompt, extra args and folder must
 # fit under this, encoded as UTF-8. A handoff prompt is short: it points at the page on disk.
@@ -84,6 +84,23 @@ def handoff_prompt(lineage: str, page: Path | str) -> str:
     """The successor's first prompt. Short, so it never hits tmux's command limit; the page stays on disk."""
     return (f"You are continuing lineage {lineage} after a handoff. Read your handoff page first: {page}. "
             "Then continue from its Doing and Open sections.")
+
+
+def can_bind(folder: str) -> bool:
+    """True when the checkout claude starts in has a SessionStart hook that logs session_bound.
+    Claude Code loads hooks from the folder's own checkout, so a worktree on a branch older
+    than this feature never binds; spawn_unbound skips those spawns instead of crying wolf."""
+    p = Path(folder)
+    for d in (p, *p.parents):
+        hook = d / "scripts" / "hooks" / "dev_universe_poke.py"
+        if hook.is_file():
+            try:
+                return b"session_bound" in hook.read_bytes()
+            except OSError:
+                return False
+        if (d / ".git").exists():
+            return False
+    return False
 
 
 # ----- tokens ---------------------------------------------------------------------------
@@ -440,7 +457,7 @@ class Control:
                 raise Refused(502, f"claude exited within {SETTLE_SECONDS:g} s of starting in tmux {tmux}"
                               + (f"; last output: {last[-500:]}" if last else "; its last output is gone"))
             self._append("spawned", actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=tmux,
-                         from_node=from_node, seat=seat)
+                         from_node=from_node, seat=seat, binds=can_bind(folder))
         except Refused:
             raise
         except Exception as exc:

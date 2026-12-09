@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import contextlib
 import os
 import re
 import time
@@ -218,19 +219,33 @@ class EditLog:
 class EditTail:
     """Reads edits.jsonl from a remembered byte offset, so each call reads only new lines.
 
-    It follows a rotation: when edits.jsonl is a new file, it first reads the rest of the
-    file it was on (now edits.jsonl.1), then the new file from the start."""
+    A file is known by its inode plus its first line (each line has a unique id): after two
+    rotations the deleted file's inode is often reused, so the inode alone is not enough.
+    - One rotation: the file it was on is now edits.jsonl.1; it reads the rest of it first.
+    - Two or more: .1 is a later file it never read; it reads .1 whole, and sets gap, because
+      the unread end of its own file is gone. The caller logs the gap and clears it.
+    - Cut short or rewritten in place, with .1 the file it already finished: it starts the
+      current file from 0, with no gap and no second read of .1."""
 
     def __init__(self, log: EditLog):
         self.log = log
         self.ino: int | None = None
+        self.first = b""  # first line of the current file, once a whole line was read
         self.offset = 0
-        # The last whole line read (bytes). An inode alone cannot say edits.jsonl.1 is the file
-        # this tail was on: after two rotations the deleted file's inode is often reused.
-        self.last_line = b""
-        # Set by read_new when lines were lost: the file it was reading rotated twice between
-        # two reads, so its unread tail was deleted. The caller logs it, then clears it.
+        self.done: tuple[int, bytes] | None = None  # the file it finished at the last rotation
         self.gap: dict | None = None
+
+    @staticmethod
+    def _first_line(fh) -> bytes:
+        fh.seek(0)
+        data = fh.read(8192)
+        i = data.find(b"\n")
+        return data[: i + 1] if i >= 0 else b""
+
+    def _same(self, ident: tuple[int, bytes] | None) -> bool:
+        if ident is None or ident[0] != self.ino:
+            return False
+        return not self.first or ident[1] == self.first
 
     def read_new(self) -> list[dict]:
         out: list[dict] = []
@@ -239,58 +254,44 @@ class EditTail:
         except OSError:
             fh = None
         try:
-            ino = os.fstat(fh.fileno()).st_ino if fh else None
-            # Rotated when the inode changed, or when the same inode (reused after two rotations)
-            # no longer holds the last line read at the remembered offset.
-            if self.ino is not None and (ino != self.ino or not self._ends_at(fh, self.offset)):
-                # One rotation: the old file is edits.jsonl.1; read its rest. Two or more: the old
-                # file is gone and .1 is a later file never read; read all of .1 and record the gap.
-                lost_from = None
+            cur = (os.fstat(fh.fileno()).st_ino, self._first_line(fh)) if fh else None
+            if self.ino is not None and not self._same(cur):
                 try:
-                    with self.log.old.open("rb") as ofh:
-                        if os.fstat(ofh.fileno()).st_ino == self.ino and self._ends_at(ofh, self.offset):
-                            out += read_lines(ofh, self.offset)[0]
-                        else:
-                            lost_from = self.offset
-                            out += read_lines(ofh, 0)[0]
+                    ofh = self.log.old.open("rb")
                 except OSError:
-                    lost_from = self.offset
-                if lost_from is not None:
-                    self.gap = {"lost_after_byte": lost_from, "file_inode": self.ino,
-                                "note": "edits.jsonl rotated more than once between two reads; the unread "
-                                        "tail of the older file is gone"}
-                self.ino, self.offset = None, 0
+                    ofh = None
+                with ofh if ofh else contextlib.nullcontext():
+                    old = (os.fstat(ofh.fileno()).st_ino, self._first_line(ofh)) if ofh else None
+                    if self._same(old):  # one rotation
+                        out += read_lines(ofh, self.offset)[0]
+                        self.done = old
+                    elif old is not None and old == self.done:  # rewritten in place: nothing lost
+                        pass
+                    elif self.offset == 0:  # it had read nothing of its file: nothing lost
+                        if ofh:
+                            out += read_lines(ofh, 0)[0]
+                            self.done = old
+                    else:
+                        self.gap = {"lost_after_byte": self.offset, "file_inode": self.ino,
+                                    "note": "edits.jsonl rotated more than once between two reads; the "
+                                            "unread tail of the older file is gone"}
+                        if ofh:
+                            out += read_lines(ofh, 0)[0]
+                            self.done = old
+                self.ino, self.first, self.offset = None, b"", 0
             if fh is None:
                 return out
             if self.ino is None:
-                self.ino, self.offset = ino, 0
-            if os.fstat(fh.fileno()).st_size < self.offset:  # cut short in place: start over
+                self.ino, self.offset = cur[0], 0
+            if os.fstat(fh.fileno()).st_size < self.offset:  # cut short, first line kept: start over
                 self.offset = 0
             got, self.offset = read_lines(fh, self.offset)
-            self.last_line = self._line_before(fh, self.offset)
+            if self.offset and not self.first:
+                self.first = self._first_line(fh)
             return out + got
         finally:
             if fh:
                 fh.close()
-
-    @staticmethod
-    def _line_before(fh, offset: int) -> bytes:
-        """The whole line that ends at byte offset (up to 8 KB of it), or b"" at offset 0."""
-        if offset <= 0:
-            return b""
-        start = max(0, offset - 8192)
-        fh.seek(start)
-        data = fh.read(offset - start)
-        cut = data.rfind(b"\n", 0, len(data) - 1)
-        return data[cut + 1:] if cut >= 0 else data
-
-    def _ends_at(self, fh, offset: int) -> bool:
-        """True when this file holds, just before offset, the last line this tail read."""
-        if not self.last_line:
-            return offset == 0
-        if os.fstat(fh.fileno()).st_size < offset:
-            return False
-        return self._line_before(fh, offset) == self.last_line
 
 
 def of_kind(events: Iterable[dict], *kinds: str) -> list[dict]:

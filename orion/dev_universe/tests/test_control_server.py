@@ -1079,8 +1079,13 @@ def test_a_spawn_that_never_binds_is_flagged_after_60_seconds_once(tmp_path):
     now = [T0]
     log = EventLog(tmp_path)
     log.append("spawned", actor="juniper", authority_class="execute", spawn_id="sp-unbound0001", tmux="cc-main-0001",
-               at=T0)
+               at=T0, binds=True)
     log.append("spawned", actor="juniper", authority_class="execute", spawn_id="sp-bound000001", tmux="cc-main-0002",
+               at=T0, binds=True)
+    # A worktree on an older branch has no binding hook: never flagged. Nor is a pre-feature spawn.
+    log.append("spawned", actor="juniper", authority_class="execute", spawn_id="sp-oldbranch01", tmux="cc-main-0003",
+               at=T0, binds=False)
+    log.append("spawned", actor="juniper", authority_class="execute", spawn_id="sp-nofield0001", tmux="cc-main-0004",
                at=T0)
     log.append("session_bound", actor="hook", authority_class="observe", spawn_id="sp-bound000001", session_id=B,
                at=T0 + 3)
@@ -1107,3 +1112,29 @@ def test_health_reports_finished_flag_ticks(tmp_path):
         control.flag_tick()
         assert (await (await c.get("/health")).json())["flag_ticks"] == 1
     _run(control, fn)
+
+
+def test_a_file_cut_short_in_place_is_reread_with_no_gap(tmp_path):
+    log = EditLog(tmp_path, rotate_bytes=600)
+    tail = EditTail(log)
+    first = []
+    for i in range(5):
+        log.append(session_id=A, path=f"{MAIN}/r{i}.py", at=T0 + i)  # rotates once, read across it
+        first += [e["path"] for e in tail.read_new()]
+    assert first == [f"{MAIN}/r{i}.py" for i in range(5)] and log.old.exists()
+    log.path.write_bytes(b"")  # cut short in place: same inode, size 0
+    log.append(session_id=A, path=f"{MAIN}/after.py", at=T0 + 9)
+    assert [e["path"] for e in tail.read_new()] == [f"{MAIN}/after.py"] and tail.gap is None
+
+
+def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path):
+    assert S.can_bind(str(REPO)) is True  # this branch's hook logs session_bound
+    old = tmp_path / "old"
+    (old / "scripts" / "hooks").mkdir(parents=True)
+    (old / ".git").write_text("gitdir: x\n")
+    (old / "scripts" / "hooks" / "dev_universe_poke.py").write_text("# an older hook\n")
+    (old / "sub").mkdir()
+    assert S.can_bind(str(old / "sub")) is False
+    bare = tmp_path / "bare"
+    (bare / ".git").mkdir(parents=True)
+    assert S.can_bind(str(bare)) is False

@@ -64,6 +64,8 @@ if [ "$mode" = check ]; then
   pid=$(listener_pid || true)
   echo "listening on :$PORT: ${pid:-nothing}$( [ -n "${pid:-}" ] && echo " ($(tr '\0' ' ' < /proc/"$pid"/cmdline 2>/dev/null))")"
   health=$(control_health)
+  # Right after a restart the first flag pass may still run: wait a little, as install does.
+  case "$health" in answering*) for _ in 1 2 3 4 5; do sleep 1; health=$(control_health); [ "$health" = ok ] && break; done ;; esac
   echo "control plane $CONTROL_HEALTH: $health"
   [ "$health" = ok ] || exit 1
   exit 0

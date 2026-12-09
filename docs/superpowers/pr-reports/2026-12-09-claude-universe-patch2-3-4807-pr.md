@@ -86,9 +86,9 @@ Host only. No service, bus channel, schema registry, env file, or Orion cognitio
 ## Tests run
 
 ```text
-PYTHONPATH=. .venv/bin/python -m pytest -q orion/dev_universe/tests     -> 282 passed
+PYTHONPATH=. .venv/bin/python -m pytest -q orion/dev_universe/tests     -> 284 passed
 node --test orion/dev_universe/static/                                 -> 26 pass, 0 fail
-PYTHONPATH=. .venv/bin/python -m pytest -q services/orion-hub/tests/test_dev_sessions_hub_tab.py -> 14 passed (296 together)
+PYTHONPATH=. .venv/bin/python -m pytest -q services/orion-hub/tests/test_dev_sessions_hub_tab.py -> 14 passed (298 together)
 git diff --check                                                       -> clean
 ```
 
@@ -131,8 +131,9 @@ Two review passes by a code-review subagent. Every fix has a regression test tha
 - Finding: spawn errors other than refusals left the page rewritten. Fix: any error restores the page and stops the tmux it started.
 - Orion review round 2 (four questions):
   - Finding: pings, delivered messages and first prompts were counted as typed prompts. Checked on athena: all three smoke successors' first turn ("You are continuing lineage ...") passed the typed-turn filter. Fix: text that starts with the control plane's own prefixes is not counted, in the transcript scan, the pending prompt and the handoff eval; it is kept as `machine_prompts`. Evidence: tests; the three smoke transcripts now read as machine-typed.
-  - Finding: a spawn stuck at the trust prompt looked like a success forever. Fix: a `spawn_unbound` flag after 60 s with no `session_bound`, once per spawn, in the digest and pinged to Prime.
-  - Finding: two rotations between checks lost lines with no trace, and a reused inode could make the tail read the wrong file. Fix: the tail checks the last line it read, reads the newer old file whole, and the flagger logs an `edit_gap` flag with the byte offset. `/health` reports `flag_ticks`; install.sh waits for the first pass.
+  - Finding: a spawn stuck at the trust prompt looked like a success forever. Fix: a `spawn_unbound` flag after 60 s with no `session_bound`, once per spawn, in the digest and pinged to Prime. Only for spawns into a checkout whose hook can bind (`binds: true`).
+  - Review of the round-2 fix (subagent): spawn_unbound would fire for worktrees on older branches (their hook never binds) — fixed with `binds`; a file cut short in place was read as a rotation (duplicate edits, false gap) — fixed by remembering the file finished at the last rotation; `install.sh --check` did not retry the first pass — fixed.
+  - Finding: two rotations between checks lost lines with no trace, and a reused inode could make the tail read the wrong file. Fix: the tail knows a file by inode plus first line, reads the newer old file whole, and the flagger logs an `edit_gap` flag with the byte offset. `/health` reports `flag_ticks`; install.sh waits for the first pass.
   - Finding: the handoff record dropped the window, reason and latch. Fix: `window`, `reason`, `context_latched` and `machine_prompts` are on the handoff event, in the digest and in the eval rows.
 - Smaller: Prime could post events for other sessions; unbounded ping list; prime.json written non-atomically; state folders created 755; ids skipped in commented pages and for sub-ideas; same-file flag fired for a predecessor and its own successor and never re-fired. All fixed with tests.
 

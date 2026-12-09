@@ -17,7 +17,7 @@ PR #4683 shipped the car runtime on Hermes (Phase 2). PR #4763 added the camera 
 - There is no dig command to read the car's drive rows and body change rows: issue #4789.
 
 Fixes #4790
-Refs #4788 (closes only with a live row, not the pg test: see Risks)
+Follows issue #4788 (closes only with a live row, not the pg test: see Risks)
 Fixes #4789
 
 ## What this changes

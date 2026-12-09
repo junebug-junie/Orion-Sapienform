@@ -16,6 +16,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from orion.schemas.grammar import ActV1
+
 PHYSICAL_BODY_STATE_KIND = "physical_body.state.v1"
 PHYSICAL_BODY_ACTION_REQUEST_KIND = "physical_body.action_request.v1"
 PHYSICAL_BODY_COMMAND_KIND = "physical_body.command.v1"
@@ -84,6 +86,10 @@ ChangeKind = Literal[
     "session_opened",
     "control_changed",
     "link_restored",
+    # Phase 6: an Orion session lease ended. The runtime publishes it as its
+    # own change row (change_to = ended_reason), never merged into another
+    # kind, so the row always exists. Not now-worthy.
+    "session_ended",
 ]
 CHANGE_KIND_PRIORITY: tuple[str, ...] = (
     "fault",
@@ -91,7 +97,35 @@ CHANGE_KIND_PRIORITY: tuple[str, ...] = (
     "session_opened",
     "control_changed",
     "link_restored",
+    "session_ended",
 )
+
+# Phase 6 (docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode-spec.md).
+# The model picks a direction word and an effort word. Speeds come only from
+# the Pi's translation table (services/orion-body-runtime/app/motion_table.py).
+BodyMotion = Literal["forward", "back", "spin_left", "spin_right"]
+BodyEffort = Literal["low", "medium"]
+ORION_MOVE_MIN_MS = 200
+ORION_MOVE_MAX_MS = 1000
+# Reason prefix of a refusal made before the motion gate (lease, RC freshness,
+# gap, effort). Such a row spends no move, opens no act and never reaches the
+# now. A gate refusal keeps the "gate:" prefix.
+ADMISSION_REASON_PREFIX = "admission:"
+OrionSessionStatus = Literal["pending_rc_proof", "live", "ended"]
+DemoKind = Literal["arm_proof", "drive"]
+HUMAN_LABEL_WORDS: tuple[str, ...] = ("moved", "not_moved", "wheels_up")
+HUMAN_LABEL_CONFOUNDER_PREFIX = "confounder:"
+APPLIED_TRACE_MAX_SAMPLES = 600
+
+
+def valid_human_label(label: str) -> bool:
+    """moved / not_moved / wheels_up / confounder:<word>. Given by a person, never inferred."""
+    if label in HUMAN_LABEL_WORDS:
+        return True
+    if label.startswith(HUMAN_LABEL_CONFOUNDER_PREFIX):
+        what = label[len(HUMAN_LABEL_CONFOUNDER_PREFIX):]
+        return bool(what) and what.replace("_", "").isalnum() and len(what) <= 40
+    return False
 
 # Phase 3 spec §3.3: why motion_observed is (or is not) set. Only
 # "witnessed" may carry a motion_observed value; every other reason keeps it
@@ -138,6 +172,36 @@ class PhysicalBodyLeafV1(BaseModel):
         return self
 
 
+class PhysicalBodyOrionSessionV1(BaseModel):
+    """The session lease Juniper arms at the car (Phase 6 spec 6.1).
+
+    Minted on the Pi. Orion may ask for a move only while status is "live".
+    An ended lease never revives. who is self-declared (issue #4511).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    lease_id: str = Field(min_length=1)
+    who: str = Field(min_length=1)
+    status: OrionSessionStatus
+    armed_at: datetime
+    live_at: Optional[datetime] = None
+    expires_at: datetime
+    moves_used: int = Field(default=0, ge=0)
+    moves_max: int = Field(ge=1)
+    ended_reason: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _status_matches_fields(self) -> PhysicalBodyOrionSessionV1:
+        if self.status == "live" and self.live_at is None:
+            raise ValueError("status=live requires live_at")
+        if self.status == "ended" and not (self.ended_reason or "").strip():
+            raise ValueError("status=ended requires ended_reason")
+        if self.status != "ended" and self.ended_reason is not None:
+            raise ValueError("ended_reason is set only when status=ended")
+        return self
+
+
 class PhysicalBodyStateV1(BaseModel):
     """Thin live physical state. Athena must not invent liveness from silence."""
 
@@ -169,6 +233,9 @@ class PhysicalBodyStateV1(BaseModel):
     change_from: Optional[str] = None
     change_to: Optional[str] = None
     change_detail: dict[str, Any] = Field(default_factory=dict)
+    # Phase 6: the current (or last) Orion session lease. None: never armed
+    # since the runtime started.
+    orion_session: Optional[PhysicalBodyOrionSessionV1] = None
 
     @field_validator("body_id", "event_id")
     @classmethod
@@ -231,7 +298,15 @@ class PhysicalBodyStateV1(BaseModel):
 
 
 class PhysicalBodyActionRequestV1(BaseModel):
-    """Semantic, bounded movement request. Never a raw motor tuple from an LLM."""
+    """One bounded move Orion asks for. Never a raw motor tuple from an LLM.
+
+    Phase 6 reshaped this model in place (spec "Proposed schema / API
+    changes" item 1). Before Phase 6 the kind had no channel, producer,
+    consumer or stored row, so no reader of the old shape exists. Removed:
+    max_speed, timeout_ms, stop_conditions, goal_ref, state_ref, deadline_at,
+    expected_outcome_ref. extra="forbid" refuses a message that still carries
+    one. Speed comes only from the Pi table; duration only from duration_ms.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -240,16 +315,21 @@ class PhysicalBodyActionRequestV1(BaseModel):
     body_id: str = Field(default="orion-body", min_length=1)
     action_id: str = Field(min_length=1)
     correlation_id: str = Field(min_length=1)
-    skill: str = Field(min_length=1)
-    goal_ref: Optional[str] = None
-    state_ref: Optional[str] = None
-    max_speed: Optional[int] = Field(default=None, ge=0, le=255)
-    deadline_at: Optional[datetime] = None
-    timeout_ms: Optional[int] = Field(default=None, gt=0, le=60_000)
-    stop_conditions: list[str] = Field(default_factory=list)
-    expected_outcome_ref: Optional[str] = None
-    source_controller: str = Field(min_length=1)
+    skill: Literal["traverse"] = "traverse"
+    motion: BodyMotion
+    effort: BodyEffort
+    duration_ms: int = Field(ge=ORION_MOVE_MIN_MS, le=ORION_MOVE_MAX_MS)
+    why: str = Field(min_length=1, max_length=280)
+    orion_session_id: str = Field(min_length=1)
+    source_controller: Literal["orion-cortex-exec"] = "orion-cortex-exec"
     requested_at: datetime = Field(default_factory=_utcnow)
+
+    @field_validator("why")
+    @classmethod
+    def _why_non_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("why must be non-empty")
+        return v
 
 
 class PhysicalBodyCommandV1(BaseModel):
@@ -302,6 +382,43 @@ class PhysicalBodyOutcomeV1(BaseModel):
     motion_observed: Optional[bool] = None
     witness_reason: Optional[WitnessReason] = None
     witness: dict[str, Any] = Field(default_factory=dict)
+    # Phase 6. All optional: an attended nudge sets none of them.
+    # traverse_acts rides only the first outcome row of an admitted Orion
+    # request; sql-writer opens the acts in the transaction that stores the row.
+    traverse_acts: Optional[list[ActV1]] = None
+    why: Optional[str] = Field(default=None, max_length=280)
+    orion_session_id: Optional[str] = None
+    # Given by a person at drive time. Orion never infers a label.
+    human_label: Optional[str] = None
+    label_by: Optional[str] = None
+    demo_kind: Optional[DemoKind] = None
+    # RC demonstration: [t_ms, left, right] per telemetry line while mode=rc.
+    applied_trace: Optional[list[list[int]]] = Field(default=None, max_length=APPLIED_TRACE_MAX_SAMPLES)
+    trace_truncated: Optional[bool] = None
+    # A hint for the caller on a too_soon / rc_proof_stale refusal. Not stored.
+    retry_after_s: Optional[float] = Field(default=None, ge=0)
+
+    @field_validator("human_label")
+    @classmethod
+    def _human_label_known(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and not valid_human_label(v):
+            raise ValueError(
+                "human_label must be moved, not_moved, wheels_up or confounder:<word>"
+            )
+        return v
+
+    @field_validator("applied_trace")
+    @classmethod
+    def _trace_rows_are_triples(cls, v: Optional[list[list[int]]]) -> Optional[list[list[int]]]:
+        if v is not None and any(len(row) != 3 for row in v):
+            raise ValueError("applied_trace rows are [t_ms, left, right]")
+        return v
+
+    @model_validator(mode="after")
+    def _label_needs_labeler(self) -> PhysicalBodyOutcomeV1:
+        if self.human_label is not None and not (self.label_by or "").strip():
+            raise ValueError("human_label requires label_by")
+        return self
 
     @field_validator("reason")
     @classmethod

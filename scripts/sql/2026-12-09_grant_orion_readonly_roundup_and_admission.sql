@@ -11,6 +11,11 @@
 -- Narrowed live 2026-12-09 19:18Z to what this file grants: dream_cycle revoked again, durable_admission_runs
 -- granted by column, without request.
 --
+-- Census as of 2026-12-09 20:30Z; numbers age (durable_resource_events grows ~50 rows/day). Re-run:
+--   docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select count(*), count(*) filter (where payload::text ~ '\"arm\"\s*:\s*\"(dream|control)') from durable_resource_events"
+--   docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select count(distinct k) from orion_session_turn, jsonb_object_keys(meta) k where jsonb_typeof(meta)='object'"
+-- The live arm check is scripts/check_orion_readonly_blind_live.py: it sweeps every json/jsonb column this role
+-- can read (so payload and meta too), for structural arm keys only.
 -- Columns (checked live 2026-12-09; tests/test_orion_readonly_roundup_and_admission_grant_sql.py pins them):
 --   orion_session_thread: thread_id, source_ref, kind, title, session_id, session_name, worktree, branch,
 --     pr_number, pr_url, spec_paths, status, status_reason, last_roundup_id, roundup_failures, created_at,

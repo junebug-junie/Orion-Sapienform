@@ -622,7 +622,8 @@ def _build_market():
                   prime_regulation=bool(getattr(s, "physiology_prime_regulation", False)),
                   consent_rules=consent_rules, consent_error=consent_err, personality=personality,
                   # Issue #3382: the 30-day weights replay runs in one worker process, off the bid loop's GIL.
-                  weights_executor=process_executor)
+                  weights_executor=process_executor,
+                  energy_charge=str(s.physiology_energy_charge).strip().lower() == "on")
 
 
 def _build_chronicle():

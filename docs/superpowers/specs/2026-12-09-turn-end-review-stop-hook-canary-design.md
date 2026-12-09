@@ -29,7 +29,11 @@ Kev also runs silently on every Arm B turn. That gives a paired comparison on th
 **One Stop hook, `orion/fcc/turn_end_review_hook.py`, installed on every governor turn** through the same `--settings` JSON, under `hooks.Stop`.
 
 1. **Second stop always passes.** If the hook input has `stop_hook_active: true`, the hook exits 0. One push per turn, so it can never loop.
-2. **Skip turns that are not work for Juniper.** These session kinds are skipped: reading-only turns, session round-ups, and outreach. The hook writes `skipped:<why>` and exits 0.
+2. **Skip turns that are not work for Juniper.** These session kinds are skipped: reading-only turns, session round-ups, outreach, curiosity, letters and dreams. The hook writes `skipped:<why>` and exits 0.
+   - **How the hook knows the turn kind (Orion r1 Q7).** The hook input has only `session_id` and `transcript_path`. So the governor gives the hook the kind, as `ORION_TURN_KIND`, through the same per-turn channel the turn's clock already uses. That channel is the env on the spawn path, and the per-turn env file (`CLAUDE_ENV_FILE`) on the warm path.
+   - Warm slots serve chat replies only (`fcc_motor.py`: anything that is not a chat reply spawns). So a warm turn with no kind is read as chat.
+   - Whether a Stop hook can read `CLAUDE_ENV_FILE` is UNVERIFIED. Patch 2 checks it first, and if it cannot, the governor writes a small per-session file the hook reads.
+   - **Budget skip.** The hook reads `ORION_TURN_BUDGET_SEC` and `ORION_TURN_DEADLINE_EPOCH` from the same channel and copies the remaining fraction into the record as `budget_left_frac`, so a `skipped:budget` row carries the number that caused it.
 3. **Choose the arm.** `arm = A if sha256(session_id) is even else B`. `session_id` is in the hook input, and the step log already joins it to the turn's correlation id. A kill switch, `ORION_TURN_END_REVIEW`, can be `off`, `canary` (the default), `kev` or `agent`.
 4. **Build Kev's input. This is code, not a model.**
    - Juniper's message: the first user message in `transcript_path`, cut to 1,500 characters.
@@ -45,9 +49,12 @@ Kev also runs silently on every Arm B turn. That gives a paired comparison on th
    - `done`: exit 0.
    - `unfinished`: block. The reason quotes Orion's last sentence: "You wrote: '<last sentence>'. Do it now, or say plainly why you can't. Then give your final answer."
    - `needs_review`: block with the Arm B reason.
-   - Kev down or timed out (2 s): block with the plain checklist. Fail-open would be today's bug.
+   - Kev down or timed out (2 s): **let the stop through** and record `kev_error`. A busy Kev slot says nothing about whether the turn is finished, so it must not block Orion (Orion r1 Q5). If `kev_error` rises above 10% of Arm A stops in a day, the daily readout says so.
 6. **Arm B.** Always block once, with this reason: "Before you finish: start one review agent (Task). Give it Juniper's request and what you changed. It checks each thing she asked for: done with proof, or missing. Fix what it finds, then give your final answer. If the work is a plain chat answer with nothing to check, say 'nothing to review' and finish." Kev is still asked, in shadow. Its answer is recorded and never acted on.
-7. **Record every decision.** One JSON line per stop to `/mnt/orion-fcc/state/turn_end_review.jsonl`, then copied into the turn trace as `run_artifact.turn_end_review`: `{arm, kev_choice, kev_ms, kev_error, action, reason_kind, skipped}`. The governor reads the line after the run, keyed by `session_id`.
+7. **Record every decision.** One JSON line per stop to `/mnt/orion-fcc/state/turn_end_review.jsonl`, then copied into the turn trace as `run_artifact.turn_end_review`: `{arm, kev_choice, kev_probs, kev_ms, kev_error, action, reason_kind, skipped, budget_left_frac}`. `kev_error` is visible to Orion there.
+   - On the second stop, the line also gets measured outcomes: `tools_after_block` (tool calls in the transcript after the block), `task_called` (did a review agent start), and `dirty_files_before` and `dirty_files_after`.
+   - These counts are read from the transcript and the folder, not from any agent's account of the turn (Orion r1 Q6).
+   - The governor reads the line after the run, keyed by `session_id`.
 
 ## Missing questions
 
@@ -70,11 +77,17 @@ This is a metric gate. The findings go here, not just in chat.
 1. **Provenance.** `kev_choice` comes from Kev's `/v1/systemone` answer. The Arm B outcome is read from the step log: was a Task tool called after the block, and did the agent report missing items.
 2. **Independence.** The two judges are separate models. Kev shadow on Arm B gives paired data.
 3. **Theory anchor.** A self-check placed at the point of stopping is a commitment device. It acts where the error happens, not after it.
-4. **Live sanity.** Run Kev on a replay set before go-live. The set has the 2 known failures plus 40 finished turns from 2026-12-01..08 (sampled by `harness_turn_trace`, chat workflow). Kev must say `unfinished` or `needs_review` on both failures and `done` on at least 80% of the finished turns. If Kev cannot clear this, Arm A runs the plain checklist without Kev until a better judge exists, and the canary still runs.
+4. **Live sanity: a paired placebo gate (revised after Orion r1 Q2-Q3).** `harness_turn_trace` has no finished or unfinished label, so a judge that mostly says `done` would pass a plain sample. The gate uses pairs instead:
+   - **Seeded failures.** For each of 30 finished Juniper chat turns from 2026-12-01..08, make a copy whose last message gets one in-run promise sentence appended, taken from a pool of real ones ("Now I'll ..."). The original must come back `done`, and the copy must come back `unfinished` or `needs_review`.
+   - **Reverse pairs.** The 2 known failures, plus copies with the promise sentence removed and replaced by a one-line report of the finished work.
+   - **Layout control.** Kev's answer moved with where the text sat: chat inside `instructions` versus in a `state` field (Orion measured this live). Run every pair in both layouts, and pick the layout before go-live by which one separates the pairs better. After that, the layout is fixed for every turn, so it cannot vary between turns.
+   - **Pass:** at least 80% of pairs flip the right way in the chosen layout. Three repeats per item, since Kev was byte-identical on repeats.
+   - **If Kev fails,** Arm A runs the plain checklist without Kev, and the canary still runs.
+   - The 30 originals were checked by hand as finished before use. The checker's labels are committed with the eval.
 5. **Existing mechanism.** `cut_short.py` covers motor cut-offs only. The intention ledger's turn-promise path (issue #3777) carries promises later; this hook acts now.
 6. **Reversibility.** Cheap. It is one env switch, and no schema change.
 
-**What decides the winner, after 2 weeks or 200 judged turns, whichever is later:**
+**What decides the winner (revised after Orion r1 Q4).** Juniper sends about 8 chat turns a day: 66 from 2026-12-01 to 12-08, counted from `chat_history_log`. That is about 4 per arm per day, so live catches are rare, and McNemar's test on catches will have single-digit discordant pairs for weeks. The live canary therefore decides on the frequent things: false pushes, added time, and whether Arm B's agent actually runs. The catch comparison relies on the seeded replay pairs above, which can be as many as needed. Live catches are reported as counts, with no significance claim, until there are at least 10 discordant pairs. The readout comes at 3 weeks.
 - **Catches.** On Arm B turns where the review agent found missing work, did Kev also say `unfinished` or `needs_review`? Compare paired verdicts with McNemar's test.
 - **False pushes.** Blocks on turns that were already done, by arm.
 - **Added time per turn,** by arm, median and p90.
@@ -86,7 +99,10 @@ Kev wins if its paired catch rate is not significantly lower than the agent's, a
 
 - No new bus channel and no new Postgres table.
 - `run_artifact.turn_end_review` (free JSON on `harness_turn_trace`).
-- A new Kev question id, `turn_end`, in its own question set `orion.turn_end.review.v1`. It is not added to the substrate set.
+- A new Kev question id, `turn_end`, in its own question set `orion.turn_end.review.v1`. It lives in its own module (`orion/fcc/turn_end_review_hook.py`), with its own `QUESTION_SET_ID` and its own input model, `TurnEndReviewInputV1`.
+  - `SystemOneInputStateV1` is **not** widened. It stays the no-chat-text contract for substrate frames.
+  - The substrate constants (`QUESTION_SET_ID` and `SYSTEM_ONE_QUESTIONS` in `orion/substrate/system_one_appraisal.py`) are not touched.
+  - Kev's server does not enforce the no-chat-text boundary (Orion r1 Q1, probed live). The boundary stays a client-side contract, and this design adds a second client that is allowed chat text by its own schema.
 - Env: `ORION_TURN_END_REVIEW` (off|canary|kev|agent), `ORION_TURN_END_REVIEW_KEV_URL`, `ORION_TURN_END_REVIEW_KEV_TIMEOUT_MS` (2000). These go in `services/orion-harness-governor/.env_example`.
 - `config/integration/cortex_routing.yaml`: Kev is a direct model call, so it needs a `decided` entry. The reason: a 2 s blocking call inside a Stop hook cannot ride the bus round-trip. The ref is this spec.
 

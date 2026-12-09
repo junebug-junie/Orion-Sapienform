@@ -28,6 +28,14 @@ The cognition-walls arc (`docs/superpowers/specs/2026-12-04-cognition-walls-from
 - The measure script merges a turn's belief stamps into one when the belief recall ran more than once.
 - The live replay eval prints an author census of the replayed rows.
 
+### Orion round 3 on PR #4786 (added 2026-12-09)
+
+- The measure script prints the live Orion share as a distribution (`belief_orion_share`, `continuity_orion_share`: n, mean, p50, p90, max) and which allowance term decided (`belief_allowance_from`, `stamped_allowance_from`: share, floor, openings).
+- It counts every belief stamp in the window (`belief_stamps_total`), whether or not its turn is in `--workflow`. A stamp whose corr_id has no `harness_turn_trace` row in any workflow is a gap (`belief_stamps_without_trace_row`), shown and never dropped.
+- The acceptance figure for the belief lane is `belief_stamps_total`. `acceptance.belief` judges all of those stamps: 0 unknown chars and 0 stamps over the allowance as rendered. `--strict` still reads the continuity verdict only.
+- Live read at 08:12Z with `--workflow '%'`: 30 stamps, 28 in a traced turn, 2 gaps (a curiosity turn at 07:27Z and a round-up turn still running), 7 stamps that rendered no chat line, `orion_share` mean 0.472 / p50 0.4985 / p90 0.4985 / max 0.619, floor decided 26 of 26 fired caps, 0 unknown chars.
+- PR #4786's merged report: its stale "Post-deploy values are UNVERIFIED" line now holds these live numbers.
+
 ## What this does not do
 
 - It does not change what Orion reads. The continuity and belief text are the same; only the stamps and the measurement change.
@@ -149,7 +157,8 @@ No harness-governor or cortex-exec rebuild is needed (no code change there). Liv
 
 - Severity: low. Concern: every continuity reply now carries a stamp, so readers that took "a stamp exists" as "a chat thread existed" would misread. Mitigation: the review checked cortex-exec, the governor and recall's own readers; none do. `block_holds` says what the block held.
 - Severity: low. Concern: one extra render and measure per belief recall for `orion_chars_rendered_if_bound_off`. Mitigation: small in-memory lists; no I/O.
-- Issues opened: none. Issues closed: issue #4792 (on merge). Issues referenced: issue #4805, issue #4806, issue #3569.
+- Issues opened: none. Issues closed: issue #4792 (on merge). Issues referenced: issue #4805 (text corrected in round 3), issue #4806, issue #3569.
+- Severity: low. Concern: the belief floor (280 chars) decides every fired cap today, so Orion's share sits near 0.47, not 0.25. This is the floor working as designed on short digests (see the round-3 section). The default is unchanged.
 
 ## PR link
 

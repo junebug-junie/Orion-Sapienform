@@ -195,6 +195,58 @@ def test_measure_script_reports_path_and_added_chars(monkeypatch):
     assert s["belief_turns_bound_added_orion_chars"] == 1 and s["belief_turns_multi_row_stamp"] == 1
 
 
+def test_measure_script_reports_belief_share_and_trace_gaps(monkeypatch):
+    """Orion r3 q2/q3 on PR #4786: the live orion_share distribution and the deciding allowance term
+    are printed, and a stamp with no harness_turn_trace row is a counted gap, not dropped."""
+    import contextlib
+    import io
+    import json
+    import sys
+
+    mod = _measure()
+    stamps = {
+        "a": {"bound_fired": True, "allowance_from": "floor", "orion_share": 0.5, "rendered_chat_lines": 1},
+        "b": {"bound_fired": True, "allowance_from": "floor", "orion_share": 0.62, "rendered_chat_lines": 1},
+        "other": {"bound_fired": False, "allowance_from": "share", "orion_share": 0.1, "rendered_chat_lines": 0},
+        "ghost": {"bound_fired": True, "allowance_from": "openings", "orion_share": 0.3, "rendered_chat_lines": 1,
+                  "unknown_chars": 0},
+    }
+    traces = [{"c": c, "t": "2026-12-09T01:00:00", "cd": "", "bd": "", "stamp": None} for c in ("a", "b")]
+    gap_sqls = []
+
+    def _q(sql):
+        if "correlation_id in (" in sql:
+            gap_sqls.append(sql)
+            return ["other"]
+        return traces if "harness_turn_trace" in sql else []
+
+    monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-09T00:00", "--json"])
+    monkeypatch.setattr(mod, "_q", _q)
+    monkeypatch.setattr(mod, "_belief_stamps", lambda *a: stamps)
+    monkeypatch.setattr(mod, "_governor_warning_lines", lambda *a: {k: 0 for k in mod.GOVERNOR_WARNINGS})
+    monkeypatch.setattr(mod, "_governor_started_at", lambda *a: None)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        mod.main()
+    s = json.loads(buf.getvalue())["summary"]
+    assert "'ghost'" in gap_sqls[0] and "'a'" not in gap_sqls[0]  # only stamps outside --workflow are looked up
+    assert s["belief_stamps_total"] == 4 and s["belief_stamps_in_workflow"] == 2
+    assert s["belief_stamps_other_workflow"] == 1 and s["belief_stamps_without_trace_row"] == 1
+    assert s["belief_stamps_rendered_no_chat_line"] == 1
+    assert s["belief_allowance_from"] == {"share": 0, "floor": 2, "openings": 1}
+    assert s["belief_orion_share"] == {"n": 4, "mean": 0.38, "p50": 0.3, "p90": 0.62, "max": 0.62}
+    belief = s["acceptance"]["belief"]
+    assert belief["verdict"] == "pass" and belief["belief_stamps_total"] == 4
+    assert belief["stamps_without_trace_row"] == 1
+
+
+def test_dist_is_empty_safe_and_nearest_rank():
+    mod = _measure()
+    assert mod._dist([None, True])["n"] == 0
+    assert mod._dist([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0])["p90"] == 0.9
+    assert mod._corr_ids_with_trace(["bad id'; drop"]) == set()
+
+
 # --- 2: author census -------------------------------------------------------------------------
 
 

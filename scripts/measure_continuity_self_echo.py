@@ -227,6 +227,41 @@ def _belief_stamps(since: str, until: str | None) -> dict[str, dict] | None:
     return out
 
 
+_CORR_ID_RE = re.compile(r"[A-Za-z0-9_:.\-]{1,128}")
+
+
+def _corr_ids_with_trace(corr_ids: list[str]) -> set[str]:
+    """The corr_ids that have a harness_turn_trace row in any workflow (Orion r3 q3 on PR #4786).
+    A belief stamp whose corr_id is not here is a gap: counted, never silently dropped. Ids that
+    are not plain tokens are left out of the query and so count as gaps."""
+    ids = sorted({c for c in corr_ids if _CORR_ID_RE.fullmatch(c)})
+    if not ids:
+        return set()
+    found = _q(
+        "select json_agg(distinct correlation_id) from harness_turn_trace where correlation_id in ("
+        + ",".join(f"'{c}'" for c in ids) + ")"
+    ) or []
+    return {str(c) for c in found if isinstance(c, str)}
+
+
+def _dist(values: list) -> dict[str, Any]:
+    """n, mean, p50, p90 and max of a list of numbers (nearest-rank percentiles), None when empty."""
+    xs = sorted(float(v) for v in values if isinstance(v, (int, float)) and not isinstance(v, bool))
+    if not xs:
+        return {"n": 0, "mean": None, "p50": None, "p90": None, "max": None}
+
+    def rank(p: float) -> float:
+        return round(xs[min(len(xs) - 1, max(0, int(-(-p * len(xs) // 1)) - 1))], 4)
+
+    return {"n": len(xs), "mean": round(sum(xs) / len(xs), 4), "p50": rank(0.5), "p90": rank(0.9), "max": round(xs[-1], 4)}
+
+
+def _allowance_from_counts(stamps: list[dict]) -> dict[str, int]:
+    """Which allowance term decided (share, floor, openings) on the stamps where the bound fired."""
+    return {k: sum(1 for s in stamps if s.get("bound_fired") and s.get("allowance_from") == k)
+            for k in ("share", "floor", "openings")}
+
+
 # Flags that are true for a turn when any of its belief recalls set them.
 BELIEF_OR_FLAGS = ("bound_fired", "bound_fired_injected", "bound_fired_recency", "over_allowance",
                    "rendered_over_allowance", "bound_added_orion_chars")
@@ -241,6 +276,29 @@ BELIEF_SUM_FIELDS = ("user_chars", "quoted_chars", "orion_reply_chars", "orion_u
                      "rendered_chat_lines", "chat_lines_selected", "chat_lines_not_rendered", "empty_chat_lines",
                      "labels_reattached", "orion_lines_clamped", "orion_lines_clamped_injected",
                      "orion_lines_clamped_recency")
+
+
+def _belief_stamp_census(belief_stamps: dict[str, dict] | None, traces: list[dict]) -> dict[str, Any]:
+    """Every belief stamp in the window, whether or not its turn is in --workflow (Orion r3 q3 on
+    PR #4786). belief_stamps_total is the acceptance figure: belief acceptance is read over all of
+    them. A stamp with no harness_turn_trace row in any workflow is a gap, counted here."""
+    if belief_stamps is None:
+        return {}
+    stamps = list(belief_stamps.values())
+    in_workflow = {str(t.get("c")) for t in traces}
+    traced = _corr_ids_with_trace([c for c in belief_stamps if c not in in_workflow])
+    gaps = [c for c in belief_stamps if c not in in_workflow and c not in traced]
+    return {
+        "belief_stamps_total": len(stamps),
+        "belief_stamps_in_workflow": sum(1 for c in belief_stamps if c in in_workflow),
+        "belief_stamps_other_workflow": len(traced),
+        "belief_stamps_without_trace_row": len(gaps),
+        "belief_stamps_rendered_no_chat_line": sum(1 for s in stamps if not s.get("rendered_chat_lines")),
+        "belief_orion_share": _dist([s.get("orion_share") for s in stamps]),
+        "belief_allowance_from": _allowance_from_counts(stamps),
+        "belief_stamps_unknown_chars": sum(int(s.get("unknown_chars") or 0) for s in stamps),
+        "belief_stamps_rendered_over_allowance": sum(1 for s in stamps if s.get("rendered_over_allowance")),
+    }
 
 
 def _merge_belief_stamp(acc: dict | None, stamp: dict) -> dict:
@@ -479,10 +537,10 @@ def main() -> int:
             1 for p in stamped
             if p.get("orion_share") is not None and p.get("max_share") is not None and p["orion_share"] > p["max_share"]
         ),
-        "stamped_allowance_from": {
-            k: sum(1 for p in stamped if p.get("bound_fired") and p.get("allowance_from") == k)
-            for k in ("share", "floor", "openings")
-        },
+        "stamped_allowance_from": _allowance_from_counts(stamped),
+        # The live share, not the config value: the floor or the openings can decide, so
+        # max_share alone says little about what rendered (Orion r3 q2 on PR #4786).
+        "continuity_orion_share": _dist([p.get("orion_share") for p in stamped]),
         "turns_share_zero": sum(1 for s in shares if s == 0),
         "turns_share_over_half": sum(1 for s in shares if s > 0.5),
         "orion_share_chars": round(orion / (orion + tot["user"]), 4) if orion + tot["user"] else None,
@@ -567,6 +625,7 @@ def main() -> int:
         # (endogenous_outreach, curiosity_*, reminiscence_*) is read on its own (Orion r1 q1).
         # Run with --workflow '%' to read every workflow.
         "belief_by_workflow": _belief_by_workflow(per_turn),
+        **_belief_stamp_census(belief_stamps, traces),
         "belief_stamp_labels_reattached": sum(
             int((p.get("belief_stamp") or {}).get("labels_reattached") or 0) for p in per_turn
         ),
@@ -640,6 +699,25 @@ def main() -> int:
         # turn still running shows in the log one row ahead of this count.
         "turns_flagged_stamp_missing_in_log_span": flagged_in_log,
     }
+    # Belief lane, judged over every stamp in the window (belief_stamps_total), not only the turns
+    # in --workflow. Reported beside the continuity verdict; --strict still reads that one only.
+    if belief_stamps is not None:
+        b_total = summary.get("belief_stamps_total", 0)
+        b_reasons = []
+        if summary.get("belief_stamps_unknown_chars"):
+            b_reasons.append(f"{summary['belief_stamps_unknown_chars']} belief chars with no author")
+        if summary.get("belief_stamps_rendered_over_allowance"):
+            b_reasons.append(f"{summary['belief_stamps_rendered_over_allowance']} belief stamps over the allowance as rendered")
+        summary["acceptance"]["belief"] = {
+            "verdict": "nothing_to_judge" if not b_total else ("pass" if not b_reasons else "fail"),
+            "belief_stamps_total": b_total,
+            "reasons": b_reasons,
+            # Stamps whose turn wrote no harness_turn_trace row (yet: a turn still running writes it
+            # at its end). Shown, not failed: the stamp's own numbers are already counted above.
+            "stamps_without_trace_row": summary.get("belief_stamps_without_trace_row", 0),
+            "orion_share": summary.get("belief_orion_share"),
+            "allowance_from": summary.get("belief_allowance_from"),
+        }
     if summary["acceptance"]["verdict"] == "nothing_to_judge":
         print("NOTE: no turn had a continuity block in this window: nothing to judge (not a pass, not a failure)",
               file=sys.stderr)

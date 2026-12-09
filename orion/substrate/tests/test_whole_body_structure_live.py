@@ -104,3 +104,26 @@ def test_activity_rule_matches_the_replay():
     assert live.is_active(np.zeros(10), "world:cooling_watts")
     assert not live.is_active(np.array([0, 0, 1, 1, 1, 1, 1, 1, 1, 1.0]), "mind:turns")
     assert live.is_active(np.array([0, 1, 1, 1, 1, 1, 1, 1, 1, 1.0]), "mind:turns")
+
+
+def test_which_channels_enter_body_mind_and_set_changes_show_in_the_hash():
+    """Orion's round 3: pin which channels enter, and make a membership change visible."""
+    rng = np.random.default_rng(11)
+    shared = rng.standard_normal(SPAN)
+    body = rng.standard_normal((SPAN, 3)) + shared[:, None]
+    bus = rng.standard_normal((SPAN, 2)) + 0.8 * shared[:, None]
+    turns_raw = (rng.random(SPAN) > 0.2).astype(float)  # zero in ~20% of buckets, like live turns
+    turns_res = rng.standard_normal(SPAN)
+    names = ["body:c0", "body:c1", "body:c2", "bus:orion:a", "bus:orion:b", "mind:turns"]
+    group = {n: ("body" if n.startswith("body:") else "mind") for n in names}
+    res = np.column_stack([body, bus, turns_res])
+    raw = res.copy()
+    raw[:, 5] = turns_raw
+    sparse, _ = live.body_mind_coupling(raw, res, names, group, rng=np.random.default_rng(12))
+    assert sparse.channels_by_group == {"body": 3, "mind": 2, "world": 0}  # turns stays out
+    raw[:, 5] = 1.0  # turns nonzero everywhere -> active -> enters
+    dense, _ = live.body_mind_coupling(raw, res, names, group, rng=np.random.default_rng(12))
+    assert dense.channels_by_group["mind"] == 3
+    assert sparse.channel_set_hash and dense.channel_set_hash
+    assert sparse.channel_set_hash != dense.channel_set_hash
+    assert live.channel_set_hash(["b", "a"]) == live.channel_set_hash(["a", "b"])

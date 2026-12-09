@@ -150,6 +150,9 @@ class StructureFeatureV1(BaseModel):
     channels: int = Field(ge=2)
     channels_by_group: dict[str, int] = Field(default_factory=dict)
     gate_verdict: Literal["keep", "keep_provisional_display_only"]
+    # Hash of the merged channel names scored this hour. The set is re-selected hourly, so two
+    # hours with different hashes are different measurements (Orion's review of PR #4846).
+    channel_set_hash: str | None = None
 
 
 class WholeBodyStructureV1(BaseModel):

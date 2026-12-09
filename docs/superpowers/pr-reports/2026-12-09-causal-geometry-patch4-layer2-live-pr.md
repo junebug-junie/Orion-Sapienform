@@ -178,6 +178,18 @@ Check images removed afterwards. No live deploy (that waits for merge).
 - Finding: the provisional reason still cited the untraced spark link.
   - Fix: docstring and report now give the remaining reason: 3 quiet nights.
 
+### Orion's third review (round 3)
+
+- Finding: the channel set is re-selected every hour, so two adjacent hours can be different measurements, and nothing showed it.
+  - Fix: each feature stores `channel_set_hash` (the merged channel names, hashed; new optional field on `StructureFeatureV1`). The Hub marks an hour "channel set changed" when the hash differs from the hour before. The panel text says not to read a trend across a marked hour.
+  - Evidence: `test_which_channels_enter_body_mind_and_set_changes_show_in_the_hash` pins that a count channel zero in ~20% of buckets stays out, and that letting it in changes the hash. Live, the hash was the same in eight hours sampled across the last 21 (body 16 channels; body-mind 19 body / 38 mind / 1 world).
+- Finding: the docstring described count-channel outages on a path that does not run today.
+  - Fix: docstring says count channels do not enter today, with the live zero counts.
+- Finding: the January re-check query counted broken hours against the feature; the verify-live query was only in a comment.
+  - Fix: issue #4870 now uses clean rows and prints both denominators; issue #4848's body carries the hour-count, missing-hour and fallback queries.
+- Finding: publishing a known-degraded hour blocks a later repair.
+  - Kept: in 5.4% of hours (live, 7 days) the last bucket never arrives, so a hole would never fill. Issue #4886 now covers a one-time re-score of a row the producer flagged as degraded.
+
 ## Restart required
 
 After merge, from the clean primary `main` checkout (the pull auto-applies the migration). sql-writer first:

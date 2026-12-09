@@ -87,6 +87,7 @@ def _feature(reading: live.FeatureReading, verdict: str) -> StructureFeatureV1:
         channels=reading.channels,
         channels_by_group=reading.channels_by_group,
         gate_verdict=verdict,  # type: ignore[arg-type]
+        channel_set_hash=reading.channel_set_hash,
     )
 
 

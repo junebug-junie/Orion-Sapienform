@@ -20,10 +20,17 @@ The channel rule and the null match ``scripts/whole_body_structure_replay.py``, 
 addition: a channel must also be present in 75% of the scored 24 h window (``WINDOW_MIN_PRESENCE``), so
 an outage of a body, bus or level channel in the last day drops it instead of reading as
 "decoupled". Count channels (acts, turns, salience, curiosity) are zero-filled by the loader, so
-an outage there reads as quiet, not missing -- the same as in the replay.
+an outage there would read as quiet, not missing. Today they do not enter at all: ``is_active``
+needs nonzero in 90% of buckets, and live 12-09 turns were zero in 390 of 2017 buckets, acts in
+915, curiosity in 1922 (Orion's review of PR #4846).
+
+The channel set is re-selected every hour, so it can change. Each reading carries
+``channel_set_hash`` (the merged channel names, hashed) so a reader can see when two hours were
+scored on different sets, and the Hub marks those hours.
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from typing import Callable, Mapping, Sequence
 
@@ -51,6 +58,7 @@ class FeatureReading:
     null_min_gap: int
     channels: int
     channels_by_group: dict[str, int] = field(default_factory=dict)
+    channel_set_hash: str | None = None
 
     @property
     def null_mean(self) -> float:
@@ -71,6 +79,11 @@ def is_active(raw_col: np.ndarray, name: str) -> bool:
         return True
     covered = raw_col[np.isfinite(raw_col)]
     return covered.size > 0 and float(np.mean(covered != 0)) >= wbs.MIN_PRESENCE
+
+
+def channel_set_hash(names: Sequence[str]) -> str:
+    """Short stable id of a channel set (order-free), so a set change is visible in the row."""
+    return hashlib.sha1("\n".join(sorted(names)).encode()).hexdigest()[:12]
 
 
 def _present_in_window(x: np.ndarray, window: int) -> np.ndarray:
@@ -128,7 +141,9 @@ def body_coupling(
         )
     except ValueError as exc:  # span too short for the shifted copies
         return None, f"body_coupling: {exc}"
-    return FeatureReading(obs, null, gap, merged.shape[1], {"body": merged.shape[1]}), None
+    return FeatureReading(
+        obs, null, gap, merged.shape[1], {"body": merged.shape[1]}, channel_set_hash(mnames)
+    ), None
 
 
 def body_mind_coupling(
@@ -167,5 +182,6 @@ def body_mind_coupling(
         return None, f"body_mind_coupling: {exc}"
     world = sum(1 for n in mnames if mgroup.get(n) == "world")
     return FeatureReading(
-        obs, null, gap, merged.shape[1], {"body": len(body), "mind": len(mind), "world": world}
+        obs, null, gap, merged.shape[1], {"body": len(body), "mind": len(mind), "world": world},
+        channel_set_hash(mnames),
     ), None

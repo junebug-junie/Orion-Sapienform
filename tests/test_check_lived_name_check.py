@@ -27,3 +27,21 @@ def test_floor_fails_an_idle_guard_and_passes_a_live_one():
                    latest="unavailable") == ["the newest traced turn could not read the pairs"]
     assert c.floor(0, 0, []) == []           # nothing renamed: nothing to guard
     assert c.floor(4, 4, []) == []           # not deployed yet
+
+
+def test_by_source_prints_pairs_by_minter_with_the_turn_id_and_no_text():
+    rows = [{"successor_id": "s-op", "minted_by": "operator",
+             "old_statement": "Pip slept.", "new_statement": "Biscuit (formerly Pip) slept."},
+            {"successor_id": "s-chat", "minted_by": "juniper_chat",
+             "old_statement": "Ada slept.", "new_statement": "Bea (formerly Ada) slept.",
+             "juniper_turns": [{"turn_id": "t-9", "text": "Ada goes by Bea now"}]},
+            {"successor_id": "s-orion", "minted_by": "juniper_chat",
+             "old_statement": "Cy slept.", "new_statement": "Dee (formerly Cy) slept.", "juniper_turns": []}]
+    out = c.by_source(rows)
+    assert out["operator"] == [{"current": "Biscuit", "former": "Pip", "turn_id": None, "successor_id": "s-op",
+                                "refused": None}]
+    assert out["juniper_chat"] == [
+        {"current": "Bea", "former": "Ada", "turn_id": "t-9", "successor_id": "s-chat", "refused": None},
+        {"current": "Dee", "former": "Cy", "turn_id": None, "successor_id": "s-orion",
+         "refused": "no_juniper_turn_names_both"}]
+    assert "goes by" not in str(out)

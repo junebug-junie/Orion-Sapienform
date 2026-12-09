@@ -8,6 +8,10 @@ Every query goes through scripts/orion_sql_read.py (orion_readonly, BEGIN READ O
 Orion can rerun each number. It prints:
 
 - pairs: what the governor and the fold load (ALIAS_PAIRS_SQL), and the rename-pass rows they come from;
+- minted: every pair by who minted it (issue #4705): "operator" (a reviewed rename pass, prompt_version
+  rename_alias.*) or "juniper_chat" (a rename Juniper stated herself in chat), with the chat turn id that
+  holds both names, the successor row, and "refused" with the reason when the pair is not a rule (a
+  "(formerly X)" no message of hers backs, or a person's name). Names and ids only, never statements;
 - turns: harness_turn_trace.run_artifact->'lived_name_check' by status, with rewrites, annotations,
   held-back rewrites and two-name sentences;
 - folds: memory_page_fold_attempt rows whose error_kinds hold a referent kind or an alias drop note.
@@ -30,7 +34,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "scripts"))
 
-from orion.memory.episode.name_aliases import ALIAS_PAIRS_SQL, MINTED_BY_PREFIX  # noqa: E402
+from orion.memory.episode.name_aliases import ALIAS_PAIRS_SQL, MINTED_BY_PREFIX, minted_pairs  # noqa: E402
 import orion_sql_read  # noqa: E402
 
 REFERENT_KINDS = ("one_referent_as_two", "former_name_as_living", "name_aliases_unreadable",
@@ -42,6 +46,7 @@ def queries(days: int) -> dict[str, str]:
     kinds = ", ".join(f"'{k}'" for k in REFERENT_KINDS)
     return {
         "pairs": f"SELECT count(*) FROM ({pairs}) p",
+        "pair_rows": f"SELECT coalesce(json_agg(p), '[]') FROM ({pairs}) p",
         "rename_rows": ("SELECT count(*) FROM episode_memory WHERE status = 'active' "
                         f"AND prompt_version LIKE '{MINTED_BY_PREFIX}%'"),
         "turns": ("SELECT coalesce(json_agg(t), '[]') FROM (SELECT run_artifact->'lived_name_check'->>'status' AS status, "
@@ -66,6 +71,16 @@ def read(query: str) -> str:
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or f"exit {proc.returncode}")
     return proc.stdout.strip()
+
+
+def by_source(rows: list[dict]) -> dict[str, list[dict]]:
+    """ALIAS_PAIRS_SQL rows -> minted pairs grouped by who minted them. Names and ids only: the statements
+    and Juniper's message text stay out of the printout."""
+    out: dict[str, list[dict]] = {}
+    for m in minted_pairs(rows):
+        out.setdefault(m["minted_by"], []).append(
+            {k: m[k] for k in ("current", "former", "turn_id", "successor_id", "refused")})
+    return out
 
 
 # More than this share of traced turns without the pairs is a guard that keeps going dark.
@@ -96,8 +111,9 @@ def main(argv: list[str]) -> int:
     pairs, rename_rows = int(read(q["pairs"]) or 0), int(read(q["rename_rows"]) or 0)
     turns, folds = json.loads(read(q["turns"]) or "[]"), json.loads(read(q["folds"]) or "[]")
     latest = read(q["latest"])
+    minted = by_source(json.loads(read(q["pair_rows"]) or "[]"))
     print(json.dumps({"days": args.days, "pairs": pairs, "rename_rows": rename_rows, "latest": latest,
-                      "turns": turns, "folds": folds}, indent=2))
+                      "minted": minted, "turns": turns, "folds": folds}, indent=2))
     if not turns:
         print("no traced turn yet: the governor change is not deployed, or no turn ran in the window")
     bad = floor(pairs, rename_rows, turns, latest)

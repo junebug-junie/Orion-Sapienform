@@ -117,6 +117,8 @@ class FakePool:
 
                         raise UndefinedTable('relation "memory_page_review" does not exist')
                     return Cur([{"version": pool.reviewed}] if pool.reviewed else [])
+                if "AS minted_by" in sql:   # ALIAS_PAIRS_SQL: these fixtures hold no rename
+                    return Cur([])
                 if "FROM episode_memory_evidence" in sql:
                     rows = QUOTE_EVIDENCE if pool.evidence is None else pool.evidence
                     return Cur([r for r in rows if r["memory_id"] in params["ids"]])
@@ -857,7 +859,7 @@ def test_an_unreadable_her_words_query_fails_closed(monkeypatch):
                 real = conn.execute
 
                 async def execute(sql, params=None):
-                    if "FROM episode_memory_evidence" in sql:
+                    if "FROM episode_memory_evidence" in sql and "AS minted_by" not in sql:   # not ALIAS_PAIRS_SQL
                         raise RuntimeError("db away")
                     return await real(sql, params)
                 conn.execute = execute
@@ -880,7 +882,7 @@ def test_a_her_words_fallback_is_stored_on_the_attempt_and_the_prompt_claims_no_
                 real = conn.execute
 
                 async def execute(sql, params=None):
-                    if "FROM episode_memory_evidence" in sql:
+                    if "FROM episode_memory_evidence" in sql and "AS minted_by" not in sql:   # not ALIAS_PAIRS_SQL
                         raise RuntimeError("db away")
                     return await real(sql, params)
                 conn.execute = execute

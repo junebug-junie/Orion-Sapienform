@@ -200,13 +200,68 @@ def test_a_former_name_that_is_a_persons_name_is_never_a_pair():
     assert aliases_from_rows(rows) == [NameAlias("Biscuit", "Pip")]
 
 
-def test_pairs_come_only_from_the_reviewed_rename_pass():
-    # Orion r1 q2: an Orion-written "(formerly X)" successor is not a rule; only rename_alias.* rows are.
+def test_pairs_come_from_the_rename_pass_or_a_cited_message_of_hers():
+    # Orion r1 q2 on PR #4671, then issue #4705: a rename_alias.* row, or a successor citing her chat message.
     from orion.memory.episode.name_aliases import ALIAS_PAIRS_SQL, MINTED_BY_PREFIX
     from orion.memory.episode.rename_alias import CHECK_VERSION
     assert CHECK_VERSION.startswith(MINTED_BY_PREFIX)
     assert f"n.prompt_version LIKE '{MINTED_BY_PREFIX}%%'" in ALIAS_PAIRS_SQL
+    assert "e.source_kind = 'chat_prompt' AND e.verified" in ALIAS_PAIRS_SQL
     assert "FROM person p WHERE p.status = 'active'" in ALIAS_PAIRS_SQL
+
+
+# Issue #4705: a rename Juniper states herself in chat becomes a rule; "(formerly X)" written on its own does not.
+_PIP_CHAT = {"successor_id": "s-1", "minted_by": "juniper_chat",
+             "old_statement": "Juniper said Pip chewed a shoe.",
+             "new_statement": "Juniper said Biscuit (formerly Pip) chewed a shoe."}
+
+
+def test_a_rename_juniper_states_in_chat_mints_with_its_turn_id():
+    from orion.memory.episode.name_aliases import minted_pairs
+    row = {**_PIP_CHAT, "juniper_turns": [
+        {"turn_id": "t-0", "text": "Pip chewed my shoe again."},
+        {"turn_id": "t-1", "text": "oh and we renamed pip, he's biscuit now"}]}
+    assert aliases_from_rows([row]) == [NameAlias("Biscuit", "Pip")]
+    assert minted_pairs([row]) == [{"current": "Biscuit", "former": "Pip", "minted_by": "juniper_chat",
+                                    "successor_id": "s-1", "turn_id": "t-1", "refused": None}]
+    # The driver may hand the json column back as a string.
+    import json
+    assert aliases_from_rows([{**row, "juniper_turns": json.dumps(row["juniper_turns"])}]) == [NameAlias("Biscuit", "Pip")]
+
+
+def test_an_orion_only_formerly_mints_nothing():
+    # No cited message of hers: the successor's "(formerly Pip)" is Orion's or the distiller's own words.
+    from orion.memory.episode.name_aliases import minted_pairs
+    for turns in (None, [], "[]"):
+        row = {**_PIP_CHAT, "juniper_turns": turns}
+        assert aliases_from_rows([row]) == []
+        assert minted_pairs([row])[0]["refused"] == "no_juniper_turn_names_both"
+
+
+def test_her_message_lacking_the_former_name_mints_nothing():
+    from orion.memory.episode.name_aliases import minted_pairs
+    for text in ("Biscuit chewed a shoe.",            # current name only
+                 "Pip chewed a shoe.",                 # former name only
+                 "Pipsqueak met Biscuits today."):     # neither as a whole word
+        row = {**_PIP_CHAT, "juniper_turns": [{"turn_id": "t-1", "text": text}]}
+        assert aliases_from_rows([row]) == [], text
+        assert minted_pairs([row])[0]["refused"] == "no_juniper_turn_names_both", text
+
+
+def test_chat_pairs_keep_the_person_name_rule_and_an_unknown_minter_is_refused():
+    from orion.memory.episode.name_aliases import minted_pairs
+    row = {**_PIP_CHAT, "person_names": ["Pip Jones"],
+           "juniper_turns": [{"turn_id": "t-1", "text": "Pip is Biscuit now."}]}
+    assert aliases_from_rows([row]) == []
+    assert minted_pairs([row])[0]["refused"] == "person_name"
+    assert minted_pairs([{**_PIP_CHAT, "minted_by": "orion"}])[0]["refused"] == "unknown_minter"
+
+
+def test_a_row_without_minted_by_is_an_operator_row():
+    # Fixtures and replay files from before issue #4705 carry no minted_by; the SQL always sets it.
+    from orion.memory.episode.name_aliases import minted_pairs
+    (m,) = minted_pairs([{k: v for k, v in _PIP_CHAT.items() if k != "minted_by"}])
+    assert (m["minted_by"], m["refused"], m["turn_id"]) == ("operator", None, None)
 
 
 def test_a_lowercase_head_word_is_not_the_current_name():

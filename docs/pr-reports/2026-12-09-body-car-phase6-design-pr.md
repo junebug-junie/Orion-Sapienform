@@ -105,10 +105,12 @@ No restart required.
 - Severity: medium (for the build, not this doc)
 - Concern: until issue #4744 is done, Orion cannot tell whether a move happened; the remote is the only human stop (issue #4449); a lost reply could cause a repeat request.
 - Mitigation: the spec keeps `motion_observed` NULL while uncalibrated, caps every move at 1 s at low speed, and makes the verb return "outcome unknown" with no retry.
-- Issues opened: none. Issues closed: none.
+- Orion's 11 review questions (round 1) answered in the spec: exact RC proof lines, RC-idle lease end (60 s), traverse marker + own family + opt-in, request fields removed, calibration fit/held-out split, trouble kinds, `why` surfaces, per-action_id witness pins, grant file, `side_effect_level: moderate`, channel registered in the contract step.
+- UNVERIFIED: v2 firmware rest line `t mode=stop ...` and `mode=rc` on real hardware (acceptance check 0, waits on Juniper's attended session); receiver output with the transmitter off.
+- Issues opened: issue #4842 (RC signal loss invisible to the Pi). Issues closed: none.
 
 ## PR link
 
-(filled after create)
+PR #4818
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

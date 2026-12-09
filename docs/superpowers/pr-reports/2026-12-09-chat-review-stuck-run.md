@@ -117,3 +117,16 @@ scripts/safe_docker_build.sh orion-hub up -d --build   # from the clean primary 
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4817
+
+
+## Added after Orion's reviews (PR #4815 r1, PR #4817 r1) and Juniper's asks
+
+- A failed review Juniper asked for always writes its Hub line, which opens in her chat. Only her thread gets the mark (Orion, PR #4815 r1 Q4; PR #4817 r1 Q3).
+- When an asked-for review's try ends with no answer and durable-runs retries it, Hub writes one line in her chat per try (`session_review_retry_noted`). Live trigger: on 2026-12-09 her PR #4797 review timed out after 67 min and nobody told her.
+- The receipt now says a review takes about half an hour, sometimes more than an hour.
+- The GPU marquee names the round's PRs (`RuntimeActivity.set_source_label`, JS `t.label`).
+- `stuck_run_reason` never calls a run dead while `retry_at` is in the future (Q6). The first run read on an ask is bounded to 5 s (Q9). The released-for-ask exemption expires after two intervals (Q5). The cancel line names the PR (Q4).
+- Code review (subagent) findings fixed: a retry is marked handled only after its line is written; listener and pool waits do not count as a try; `run.retrying` events are counted, because a live run stayed at `attempt: 0`; the label is refreshed every poll; the tag constant is imported; no "PR #0"; per-round sets are pruned when the round ends.
+- Tests: 362 passed (in-memory store and Postgres), 15 JS tests passed.
+- Issues opened: #4829, #4830, #4831. Still open: #4816.
+- Live: UNVERIFIED until Hub is redeployed after merge.

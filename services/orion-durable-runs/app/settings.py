@@ -102,6 +102,15 @@ class Settings(BaseSettings):
     # count alone could fail healthy runs in a brief infrastructure outage.
     resume_max_failures: int = Field(10, ge=1, le=1000, alias="DURABLE_RUNS_RESUME_MAX_FAILURES")
     resume_min_failure_span_sec: float = Field(600.0, ge=0.0, alias="DURABLE_RUNS_RESUME_MIN_FAILURE_SPAN_SEC")
+    # Connection pools. The checkpointer pool is shared by checkpoint reads/writes and every store.
+    # Run claims (a session advisory lock held for the whole drive, often a model turn of minutes)
+    # get their own pool, so N active runs can never pin the shared pool. Live 2026-12-08: 7-9
+    # active runs held all 8 shared connections; 150 runs failed with PoolTimeout.
+    checkpoint_pool_max: int = Field(16, ge=2, le=100, alias="DURABLE_RUNS_CHECKPOINT_POOL_MAX")
+    claim_lock_pool_max: int = Field(32, ge=1, le=200, alias="DURABLE_RUNS_CLAIM_LOCK_POOL_MAX")
+    # How long a claim waits for a lock connection. On timeout the run is skipped this tick
+    # (the next reconcile tick drives it), never failed.
+    claim_lock_wait_sec: float = Field(5.0, gt=0.0, le=60.0, alias="DURABLE_RUNS_CLAIM_LOCK_WAIT_SEC")
 
     # cortex-orch's public request channel: the compactor digest and other verb calls the
     # runner makes go here. Same value as cortex-exec's CORTEX_REQUEST_CHANNEL.

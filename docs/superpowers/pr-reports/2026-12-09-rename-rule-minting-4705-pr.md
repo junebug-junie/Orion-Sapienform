@@ -156,8 +156,8 @@ Deploy order matters. Apply the grant first, then deploy. Ask Juniper before any
 
 ```bash
 docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "GRANT SELECT ON public.episode_memory_evidence TO orion_readonly;"
-scripts/safe_docker_build.sh orion-harness-governor up -d     # from clean primary main after merge
-scripts/safe_docker_build.sh orion-durable-runs up -d
+# then, from the clean primary main checkout after merge, rebuild and restart
+# orion-harness-governor and orion-durable-runs per docs/agent-contract/docker-deploy.md
 ```
 
 ## Risks / concerns

@@ -10,6 +10,8 @@ Two modes, switched only by ``--event`` (design 2026-12-07, Orion round 3):
   description GitHub stored, and checks each ``issue #N`` in Related tickets
   against the GitHub issues API. The label ``no-brief`` waives this path and
   prints ``waived by label``. The client hook does not read that label.
+  Every outcome (checked, waived, failed) is appended to the step summary and
+  printed as an annotation, so a waived green and a checked green read differently.
 
 The brief is for Juniper. This script does not send it to Orion.
 
@@ -58,6 +60,7 @@ _LABELED_REF_RE = re.compile(
 _BARE_REF_RE = re.compile(r"(?<![\w&/])#(\d+)\b")
 _ISSUE_URL_RE = re.compile(r"github\.com/[^/\s]+/[^/\s]+/issues/(\d+)")
 _CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
+WAIVER_LABEL = "no-brief"  # a GitHub repo setting, not a file: see the procedure doc
 _KILL = "ORION_PULL_REQUEST_BRIEF_GATE"
 _ALLOW = "ORION_ALLOW_PR_NO_BRIEF"
 
@@ -407,9 +410,35 @@ def label_waiver(event: dict) -> Optional[str]:
         return None
     for item in labels:
         name = item.get("name") if isinstance(item, dict) else item
-        if name == "no-brief":
-            return "waived by label"
+        # GitHub treats label names as the same label whatever the case.
+        if isinstance(name, str) and name.strip().lower() == WAIVER_LABEL:
+            return (f"waived by label {WAIVER_LABEL}. "
+                    "The six parts and the issue lookup were not checked.")
     return None
+
+
+def checked_line(event: dict) -> str:
+    """What a passing run verified, in one line. Call only after check_event returned None."""
+    pull = event.get("pull_request") if isinstance(event.get("pull_request"), dict) else {}
+    numbers = issue_numbers(str(pull.get("body") or ""))
+    if not numbers:
+        return "checked: the six parts are present. Related tickets names no issue number, so nothing was looked up."
+    listed = ", ".join(f"issue #{n}" for n in numbers)
+    return f"checked: the six parts are present. Looked up in this repo and found as issues: {listed}."
+
+
+def _report(level: str, line: str) -> None:
+    """One outcome line: an annotation on the check run, and appended to the step summary."""
+    escaped = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::{level} title=pull-request-brief::{escaped}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary:
+        return
+    try:
+        with open(summary, "a", encoding="utf-8") as fh:  # append: other steps may write here too
+            fh.write(f"pull-request-brief: {line}\n")
+    except OSError:
+        pass
 
 
 def check_event(event: dict) -> Optional[str]:
@@ -449,17 +478,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             waived = label_waiver(event)
             if waived:
                 print(waived)
-                summary = os.environ.get("GITHUB_STEP_SUMMARY")
-                if summary:
-                    Path(summary).write_text(waived + "\n", encoding="utf-8")
+                _report("notice", waived)
                 return 0
             reason = check_event(event)
         except Exception as exc:  # noqa: BLE001 -- CI fail closed when the event cannot be read
             print(f"Could not read the pull request event ({type(exc).__name__}).", file=sys.stderr)
+            _report("error", f"failed: could not read the pull request event ({type(exc).__name__}).")
             return 1
         if reason:
             print(reason, file=sys.stderr)
+            _report("error", f"failed: {reason}")
             return 1
+        line = checked_line(event)
+        print(line)
+        _report("notice", line)
         return 0
     try:
         payload = json.loads(sys.stdin.read() or "{}")

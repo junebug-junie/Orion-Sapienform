@@ -79,6 +79,11 @@ jobs:
       - name: Stop hook labels GitHub numbers as PR or issue
         run: python -m pytest tests/test_stop_label_github_refs.py -q -p no:cacheprovider
 
+      # The pull-request-brief checker (client hook + the required GitHub check, with its
+      # no-brief label waiver). tests/scripts is not run as a folder anywhere, so name the file.
+      - name: Pull request brief checker and its label waiver
+        run: python -m pytest tests/scripts/test_pull_request_brief_gate.py -q -p no:cacheprovider
+
       - name: Env sync preserves overrides and reaches admission templates
         run: python -m pytest tests/scripts/test_sync_local_env_from_example.py scripts/tests/test_check_env_template_parity.py -q
 

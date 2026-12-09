@@ -306,20 +306,85 @@ def test_no_brief_label_waives_the_check_and_names_it(tmp_path, monkeypatch, cap
     calls = []
     monkeypatch.setattr(gate, "lookup_issue", lambda *a, **k: calls.append(a) or "issue")
     summary = tmp_path / "summary.md"
+    summary.write_text("an earlier step wrote this\n", encoding="utf-8")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     event = _event("no brief here")
     event["pull_request"]["labels"] = [{"name": "no-brief"}]
     path = tmp_path / "event.json"
     path.write_text(json.dumps(event), encoding="utf-8")
     assert gate.main(["--event", str(path)]) == 0
-    assert "waived by label" in capsys.readouterr().out
-    assert summary.read_text(encoding="utf-8") == "waived by label\n"
+    out = capsys.readouterr().out
+    assert "waived by label no-brief" in out
+    assert "::notice title=pull-request-brief::waived by label no-brief" in out
+    written = summary.read_text(encoding="utf-8").splitlines()
+    assert written[0] == "an earlier step wrote this"  # appended, not overwritten
+    assert written[1].startswith("pull-request-brief: waived by label no-brief.")
+    assert "were not checked" in written[1]
     assert calls == []
+
+    renamed = _event("no brief here")
+    renamed["pull_request"]["labels"] = [{"name": "No-Brief"}]
+    assert gate.label_waiver(renamed)
 
     other = _event("no brief here")
     other["pull_request"]["labels"] = [{"name": "documentation"}]
     reason = gate.check_event(other)
     assert reason and "Missing" in reason
+
+
+def test_removing_the_label_turns_the_check_red_again(tmp_path, monkeypatch, capsys):
+    """The unlabeled event: the label rides at the top level, and pull_request.labels no longer has it."""
+    monkeypatch.setattr(gate, "lookup_issue", lambda *a, **k: "issue")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    path = tmp_path / "event.json"
+
+    labeled = _event("no brief here")
+    labeled.update(action="labeled", label={"name": "no-brief"})
+    labeled["pull_request"]["labels"] = [{"name": "no-brief"}]
+    path.write_text(json.dumps(labeled), encoding="utf-8")
+    assert gate.main(["--event", str(path)]) == 0
+    capsys.readouterr()
+
+    unlabeled = _event("no brief here")
+    unlabeled.update(action="unlabeled", label={"name": "no-brief"})
+    unlabeled["pull_request"]["labels"] = [{"name": "documentation"}]
+    path.write_text(json.dumps(unlabeled), encoding="utf-8")
+    assert gate.main(["--event", str(path)]) == 1
+    captured = capsys.readouterr()
+    assert "Missing" in captured.err
+    assert "waived" not in captured.out
+    assert "::error title=pull-request-brief::failed: Missing" in captured.out
+    lines = summary.read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("pull-request-brief: waived by label")
+    assert lines[1].startswith("pull-request-brief: failed: Missing")
+
+    unlabeled["pull_request"]["labels"] = []
+    path.write_text(json.dumps(unlabeled), encoding="utf-8")
+    assert gate.main(["--event", str(path)]) == 1
+
+
+def test_a_checked_pass_says_what_it_verified(tmp_path, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(gate, "lookup_issue", lambda *a, **k: calls.append(a[1]) or "issue")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    path = tmp_path / "event.json"
+
+    path.write_text(json.dumps(_event(_related(
+        "The check was evidence only and now blocks, tracked as issue #4653 and issue #4654."))), encoding="utf-8")
+    assert gate.main(["--event", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert calls == ["4653", "4654"]
+    assert "::notice title=pull-request-brief::checked: the six parts are present." in out
+    assert "issue #4653, issue #4654" in out
+    assert "waived" not in out
+
+    path.write_text(json.dumps(_event(BRIEF)), encoding="utf-8")
+    assert gate.main(["--event", str(path)]) == 0
+    assert "nothing was looked up" in capsys.readouterr().out
+    lines = summary.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and all(line.startswith("pull-request-brief: checked:") for line in lines)
 
 
 def test_skills_match_and_hooks_are_wired():
@@ -333,9 +398,23 @@ def test_skills_match_and_hooks_are_wired():
     assert claude_settings.count("pull_request_brief_gate.py") >= 2
     assert "pull_request_brief_gate.py" in cursor_hooks
     workflow = (ROOT / ".github" / "workflows" / "pull-request-brief.yml").read_text(encoding="utf-8")
-    for word in ("opened", "edited", "synchronize", "reopened", "ready_for_review", "labeled", "unlabeled", "--event", "issues: read"):
+    for word in ("--event", "issues: read"):
         assert word in workflow
     assert "pull-request-brief" in workflow
+    # Parsed, not searched as text: a comment that mentions "labeled" must not pass.
+    import yaml
+    parsed = yaml.safe_load(workflow)
+    triggers = parsed.get("on", parsed.get(True))  # PyYAML reads a bare `on` key as True
+    types = triggers["pull_request"]["types"]
+    for kind in ("opened", "edited", "synchronize", "reopened", "ready_for_review", "labeled", "unlabeled"):
+        assert kind in types
+    assert "github.event.pull_request.number" in parsed["concurrency"]["group"]
+    assert parsed["concurrency"]["cancel-in-progress"] is True
+    job = parsed["jobs"]["pull-request-brief"]
+    assert job["name"] == "pull-request-brief"  # the name main's branch protection requires
+    assert any("pull_request_brief_gate.py --event" in str(step.get("run", "")) for step in job["steps"])
+    gates = (ROOT / ".github" / "workflows" / "orion-static-gates.yml").read_text(encoding="utf-8")
+    assert "tests/scripts/test_pull_request_brief_gate.py" in gates  # these tests run in CI
 
 
 def test_template_points_at_the_procedure():
@@ -344,7 +423,8 @@ def test_template_points_at_the_procedure():
     assert "docs/agent-contract/pull-request-brief.md" in template
     assert "## Why this exists" in template and "## What this does not do" in template
     assert "gh issue view" in procedure
-    assert "no-brief" in procedure and "waived by label" in procedure
+    assert f"`{gate.WAIVER_LABEL}`" in procedure and "waived by label" in procedure
+    assert gate.WAIVER_LABEL == "no-brief"
 
 
 def _related(line: str) -> str:

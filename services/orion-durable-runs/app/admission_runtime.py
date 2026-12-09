@@ -1372,6 +1372,10 @@ class AdmissionRuntime:
                 conn = await stack.enter_async_context(pool.connection(timeout=wait))
             except PoolTimeout:
                 logger.warning("durable_claim_lock_pool_exhausted run=%s wait_sec=%.1f", run_id, wait)
+                conn = None
+            if conn is None:
+                # Outside the except: an error later in the caller's body must not chain to this
+                # PoolTimeout (listener_absence follows __context__ and would call it POOL_TIMEOUT).
                 yield False
                 return
             cursor = await conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired", ("orion:durable:"+run_id,))

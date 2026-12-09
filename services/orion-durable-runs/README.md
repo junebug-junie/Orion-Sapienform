@@ -2091,7 +2091,7 @@ The existing `reading.lifecycle.v1` rail carries resonance start/completion/fail
 The service opens two psycopg pools on `POSTGRES_URI`.
 
 1. The shared pool (`DURABLE_RUNS_CHECKPOINT_POOL_MAX`, default 16) carries checkpoint reads and writes and every store (situation, regulation, self-monitor, physiology, temporal-self, personality). `/health` `checkpoint_pool` shows it.
-2. The claim pool (`DURABLE_RUNS_CLAIM_LOCK_POOL_MAX`, default 32) carries only run claims. A claim takes a session advisory lock and keeps its connection for the whole drive, which includes the run's model turn. `/health` `claim_lock_pool`: `pool_size - pool_available` is the number of runs being driven now.
+2. The claim pool (`DURABLE_RUNS_CLAIM_LOCK_POOL_MAX`, default 32) carries only run claims. A claim takes a session advisory lock and keeps its connection for the whole drive, which includes the run's model turn. Drives are already capped at about 7-9 (4 normal, 3 system, plus urgent drivers), so 32 is spare room. `/health` `claim_lock_pool`: `pool_size - pool_available` is the number of runs being driven now.
 
 Why two: until 2026-12-09 claims used the shared pool of 8. On 2026-12-08 13:00-18:00Z, 7-9 runs were driven at once, every shared connection sat under a claim, and 150 runs failed with `PoolTimeout: couldn't get a connection after 30.00 sec`.
 

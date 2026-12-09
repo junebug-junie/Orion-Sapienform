@@ -19,7 +19,7 @@ MUTANTS = [
  ("claim draws from the shared pool", "app/admission_runtime.py",
   "        pool = self.lock_pool if self.lock_pool is not None else self.pool\n", "        pool = self.pool\n"),
  ("exhausted claim pool raises", "app/admission_runtime.py",
-  "                yield False\n                return\n", "                raise\n"),
+  "                conn = None\n", "                raise\n"),
  ("claim waits the pool default", "app/admission_runtime.py",
   "pool.connection(timeout=wait)", "pool.connection()"),
  ("pool timeout not classified", "app/admitted_graph.py",

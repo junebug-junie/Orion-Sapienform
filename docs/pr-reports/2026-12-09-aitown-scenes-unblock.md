@@ -142,6 +142,6 @@ cd services/orion-ai-town && bash scripts/pre_rebuild.sh && bash scripts/post_re
 
 ## PR link
 
-<link>
+https://github.com/junebug-junie/Orion-Sapienform/pull/4824
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

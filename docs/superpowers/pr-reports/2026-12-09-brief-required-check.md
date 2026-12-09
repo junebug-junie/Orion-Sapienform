@@ -30,6 +30,7 @@ The label does not waive anything until this patch is on main. The client hook s
 - The label `no-brief` is on the repo.
 - The checker prints `waived by label` and skips the body and the issue lookup when that label is present.
 - The workflow also runs on `labeled` and `unlabeled`.
+- Fixes #4653.
 
 ## Outcome moved
 

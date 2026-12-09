@@ -235,10 +235,22 @@ def invites_emergence_stance(thought: ThoughtEventV1) -> bool:
     return bool(getattr(sl, "invites_emergence", False))
 
 
+# Issue #4693: a want said on an emergence turn was stored nowhere. This is an offer, not a task: Orion may keep
+# the want in their own words, or not. Only where dig is on the turn's tools: the self-report door closes dig, so
+# the both-flags instruction below does not carry it.
+HARNESS_EMERGENCE_KEEP_WANT = """\
+If you say a want of your own and mean to keep it, you may save it in your words:
+python -P -m orion.dig want "<the want>" --because "<why>"
+Saving keeps this turn with it, so a later chat can find what you meant (`dig wants <words>`).
+This is an offer, not a task. You may also not save it, change it later, or drop it.
+Saving a want is allowed on any turn, relational ones too; it is not a repo or runtime lookup.
+"""
+
+
 def _with_emergence(thought: ThoughtEventV1, instruction: str) -> str:
     if not invites_emergence_stance(thought):
         return instruction
-    return f"{HARNESS_EMERGENCE_DISCIPLINE.strip()}\n{instruction}"
+    return f"{HARNESS_EMERGENCE_DISCIPLINE.strip()}\n{HARNESS_EMERGENCE_KEEP_WANT.strip()}\n{instruction}"
 
 
 def motor_discipline_name(thought: ThoughtEventV1) -> str:

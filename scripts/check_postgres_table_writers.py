@@ -41,7 +41,8 @@ Rules (each one fails the gate):
   9. write privileges: every primary table entry and every shared_writers entry lists at least one of
      INSERT, UPDATE or DELETE. A table a service only reads is not a write; drop it, or name the real writer.
 
-Not checked: the live database (CI has none). The seed used live pg_stat_user_tables and pg_stat_statements;
+Not checked: the live database (CI has none; issue #4793). Not caught by rule 8: a service that builds its
+Postgres connection in code from parts, with no DSN string in its .env_example or compose file. The seed used live pg_stat_user_tables and pg_stat_statements;
 re-check live before patch 2 writes a GRANT. Privileges in the registry are seed-time evidence, not grants.
 
 Run from the repo root:

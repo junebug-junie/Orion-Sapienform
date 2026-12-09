@@ -145,7 +145,7 @@ No restart required.
 - Concern: after merge, every open PR that adds a table fails this gate until it adds one registry line. That is the point of rule 1. The failure text names the file and the shape. It already happened once here: main's body-car tables.
 - Decision for Juniper: the patch 2 pilot. The spec picked `orion-recall`. The inventory suggests `orion-exo-exploration` first: it reads and writes only its own 4 tables and nothing depends on it. Recall reads 3 tables `orion_readonly` cannot read, alters its table at boot, and sits on the chat path.
 - Concern: `ORION_AUTONOMY_STATE_DB_URL` in `services/orion-cortex-exec/.env_example` holds a superuser URL that no code reads. Left in place (env change is out of scope here); it still counts toward the ceiling.
-- Issues opened: issue #4782; issue #4793 (live roles vs registry drift); issue #4794 (per-service read roles, not `orion_readonly`); issue #4795 (boot DDL skips satisfied statements before each swap). Issues closed: none.
+- Issues opened: issue #4796 (dead superuser key ORION_AUTONOMY_STATE_DB_URL in cortex-exec), issue #4782; issue #4793 (live roles vs registry drift); issue #4794 (per-service read roles, not `orion_readonly`); issue #4795 (boot DDL skips satisfied statements before each swap). Issues closed: none.
 
 ## PR link
 

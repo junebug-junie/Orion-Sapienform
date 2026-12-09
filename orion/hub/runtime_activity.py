@@ -538,6 +538,8 @@ class RuntimeActivity:
         """A readable name for a turn's source tag on the marquee (e.g. the PRs a session round-up reviews). Kept for
         the newest 64 sources."""
         labels = self.__dict__.setdefault("_source_labels", {})
+        if labels.get(str(source)) == str(label):
+            return
         labels[str(source)] = str(label)
         while len(labels) > 64:
             labels.pop(next(iter(labels)))

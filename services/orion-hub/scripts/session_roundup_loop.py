@@ -67,7 +67,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 from orion.session_threads import core
 from orion.hub.runtime_activity import get_runtime_activity
 
-SESSION_ROUNDUP_TAG = "session_roundup"   # the round's harness source tag prefix (orion/harness/runner.py)
+from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG   # the round's harness source tag prefix
 
 logger = logging.getLogger("orion-hub.session_threads")
 
@@ -1012,7 +1012,6 @@ class SessionRoundupLoop:
         self._released_for_ask: Dict[str, datetime] = {}
         # Round-ups already told "your review is being tried again", per (round, attempt).
         self._retry_noted: set = set()
-        self._labeled: set = set()   # rounds named on the GPU marquee (_label_round)
 
     # -- lifecycle ------------------------------------------------------------------------------
 
@@ -1152,7 +1151,7 @@ class SessionRoundupLoop:
         seat_free = await self._cancel_run(roundup_id)
         # An outage reason (orion_run_cancelled:...): no strike on any thread of the round, quiet Hub line.
         released = await self._round(pool, roundup_id)
-        await self._fail(pool, roundup_id, f"{core.STUCK_CANCEL_REASON}:{why}:for_pr_{int(thread.get('pr_number') or 0)}")
+        await self._fail(pool, roundup_id, f"{core.STUCK_CANCEL_REASON}:{why}" + (f":for_pr_{int(thread['pr_number'])}" if thread.get("pr_number") else ""))
         # Its other threads lost their place for her ask, not by a failure of theirs: the next tick may read them in
         # this same bucket (in memory: after a restart they wait for the next bucket, at most one interval).
         now = self._clock()
@@ -2257,6 +2256,7 @@ class SessionRoundupLoop:
         if step.get("cut_short") or debug.get("harness_grounding_status") in CUT_SHORT_CODES or _CUT_SHORT_RE.match(text):
             # Never posted. Its work stays on this run, and the threads' next round continues from it.
             return await self._fail(pool, roundup_id, CUT_SHORT_REASON, carry_run_id=roundup_id)
+        self._retry_noted = {k for k in self._retry_noted if k[0] != roundup_id}   # the round ends here
         return await self._apply(pool, roundup_id, text, model=debug.get("fcc_model_label"),
                                  turn_correlation_id=step.get("turn_correlation_id"))
 
@@ -2273,14 +2273,18 @@ class SessionRoundupLoop:
     async def _note_review_retry(self, pool, roundup_id: str, run: Dict[str, Any]) -> None:
         """durable-runs is trying an asked-for round again after an attempt ended with no answer (a timeout, say).
         Not a failure, so no Hub line would say it: write one, once per (round, attempt), opened in her chat."""
-        attempt = int(run.get("attempt") or 0)
-        error = str(run.get("error") or "")
-        if attempt < 1 or not error or (roundup_id, attempt) in self._retry_noted:
+        # Live runs showed `attempt: 0` after a harness-step retry (session-roundup-20261209T0815-r4, 2026-12-09):
+        # count the run.retrying events too, so the retry is seen whichever field moves.
+        retries = sum(1 for e in run.get("history") or [] if str((e or {}).get("event") or "") == "run.retrying")
+        attempt = max(int(run.get("attempt") or 0), retries)
+        error = str(run.get("error") or "") or "the try ended with no answer"
+        if error.startswith(("listener_wait", "pool_wait")):
+            return   # a wait for the body or the pool, not a try that ran (code review)
+        if attempt < 1 or (roundup_id, attempt) in self._retry_noted:
             return
-        self._retry_noted.add((roundup_id, attempt))
         asked = await self._asked_threads(pool, roundup_id)
         if not asked:
-            return
+            return   # not marked handled: she may still ask while this attempt runs (code review)
         threads, _ = await self._round(pool, roundup_id)
         for thread in threads:
             if str(thread["thread_id"]) not in asked:
@@ -2295,13 +2299,12 @@ class SessionRoundupLoop:
                 "review_retry_of": roundup_id, "attempt": str(attempt), "reason": error[:300],
                 core.OPEN_IN_CHAT_META: True})
             self._push_turn(t, turn)
+            self._retry_noted.add((roundup_id, attempt))   # after the write: a failed write is tried next poll
             logger.info("session_review_retry_noted roundup=%s thread=%s attempt=%s error=%s",
                         roundup_id, thread["thread_id"], attempt, core.one_line(error, 120))
 
     async def _label_round(self, pool, roundup_id: str) -> None:
         """Name the round's PRs on the GPU marquee (runtime activity): its turn's source tag is only the round id."""
-        if roundup_id in self._labeled:
-            return
         try:
             threads, cands = await self._round(pool, roundup_id)
         except Exception:  # noqa: BLE001 -- a label only
@@ -2313,8 +2316,8 @@ class SessionRoundupLoop:
             {str(t["thread_id"]) for t in threads} & self._open_in_chat)
         what = ("PR " + ", ".join(f"#{p}" for p in prs)) if prs else f"{len(threads)} session thread(s)"
         label = f"Orion reviewing {what}" + (" (Juniper asked)" if asked else "")
+        # Every poll, so an ask made after the round started still adds "(Juniper asked)"; a no-op when unchanged.
         get_runtime_activity().set_source_label(f"{SESSION_ROUNDUP_TAG}:{roundup_id}", label)
-        self._labeled.add(roundup_id)
 
     async def _cancel_run(self, roundup_id: str) -> bool:
         """Best effort: ask durable-runs to cancel an abandoned round's run. A failure is logged, never raised.
@@ -2657,6 +2660,7 @@ class SessionRoundupLoop:
                 reason=reason, budget_chars=budget, next_at=next_at, tz_name=self.tz_name)
         meta_extra: Dict[str, Any] = {"carry_run_id": carry_run_id, "carry_heads": heads} if carry_run_id else {}
         asked = await self._asked_threads(pool, roundup_id)
+        self._retry_noted = {k for k in self._retry_noted if k[0] != roundup_id}   # the round ends here
         failed = await fail_round(
             pool, roundup_id, reason=reason, strike=strike,
             text_for=lambda n: core.failure_text(reason=reason, failures=n, next_at=next_at, tz_name=self.tz_name),

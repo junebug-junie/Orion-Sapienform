@@ -34,6 +34,18 @@ def test_table_columns_are_pinned():
     assert names == COLUMNS
 
 
+def test_no_other_file_changes_the_table():
+    """Orion's review of PR #4897, q1: the column pin reads the v1 migration only, so a later ALTER would widen
+    this grant unseen. Any other SQL or Python file that ALTERs the table fails here: update COLUMNS (and re-read
+    the new column for private text) in the same patch."""
+    hits = []
+    for path in list(ROOT.glob("services/*/manual_migration_*.sql")) + list(ROOT.glob("scripts/sql/*.sql")) + \
+            list(ROOT.glob("services/*/app/**/*.py")) + list(ROOT.glob("services/*/scripts/*.py")):
+        if re.search(r"ALTER\s+TABLE\s+(IF\s+EXISTS\s+)?(public\.)?curiosity_finding_bet\b", path.read_text(errors="ignore"), re.I):
+            hits.append(str(path.relative_to(ROOT)))
+    assert hits == []
+
+
 def test_writer_writes_exactly_these_columns():
     src = (ROOT / "services/orion-hub/scripts/curiosity_finding_bets.py").read_text()
     cols = re.search(r"INSERT INTO curiosity_finding_bet \(([^)]+)\)", src).group(1)

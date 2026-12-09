@@ -977,3 +977,15 @@ def test_a_retrying_run_with_a_scheduled_retry_is_never_called_dead():
 def test_the_started_receipt_says_how_long_a_review_takes():
     text = core.review_request_receipt(4797, "started")
     assert "PR #4797" in text and "half an hour" in text
+
+
+def test_a_retrying_run_that_still_shows_a_hold_is_left_alone():
+    # Out of scope on purpose (spec, "dead"): Hub cannot tell a live hold from a stale one (Orion, PR #4817 r3).
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    old = (now - timedelta(hours=4)).isoformat()
+    run = {"status": "retrying", "lease": None, "hold": {"request_id": "r:1"},
+           "history": [{"event": "run.checkpoint_resume_failed", "generated_at": old}]}
+    assert core.stuck_run_reason(run, now) is None
+    run["hold"] = None
+    assert core.stuck_run_reason(run, now) == "retrying_idle_240m"

@@ -1,8 +1,9 @@
 """Unified-chat early intercept for ``pr_review_claim``.
 
 Orion/Agent mode normally skips workflow aliases (it goes straight to the unified turn /
-FCC path). A chat ask like "review PR #1234" must stay deterministic: resolve the workflow,
-claim the PR on the session-roundup loop, and return Hub's receipt as the chat reply.
+FCC path). A chat ask like "review PR #1234" starts that PR's round-up review now
+(``SessionRoundupLoop.claim_pr_review``): the same review as any round-up, with no queue wait. Hub's
+reply says Orion is reviewing it; Orion's review then lands in the same chat window.
 """
 
 from __future__ import annotations
@@ -63,7 +64,6 @@ async def handle_pr_review_claim_chat(
         pr_number=matched["pr_number"],
         requested_by=requested_by,
         correlation_id=str(correlation_id or "")[:128],
-        allow_over_allot=True,
     )
     text = str(result.get("receipt") or result.get("error") or "Claim finished with no receipt.")
     logger.info(

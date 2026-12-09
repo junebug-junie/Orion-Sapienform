@@ -59,8 +59,6 @@
       case "asked": return "Orion asked questions.";
       case "no_questions": return "Orion read it. No questions.";
       case "closed": return "Orion read the answers. One round of questions per thread: done.";
-      case "deferred": return "Deferred. A chat claim displaced this queued review" +
-        (t.status_reason ? " (" + t.status_reason + ")" : "") + ".";
       case "failed": return "Failed" + (t.status_reason ? " (" + t.status_reason + ")" : "") + ". Orion did not read it.";
       default: return String(t.status || "unknown") + ".";
     }
@@ -164,6 +162,11 @@
     if (!entry) return null;
     // An opened thread that already loaded its turns gets the new one; a closed one loads all on its click.
     if (entry.loaded) appendTurn(entry, doc, frame);
+    if (frame.speaker === "orion" && frame.meta && frame.meta.open_in_chat === true) {
+      // Juniper asked for this review in chat: open the thread so Orion's review reads right where she asked.
+      entry.detail.style.display = "";
+      if (!entry.loaded) loadTurns(entry, doc, fetchFn || global.fetch.bind(global));
+    }
     if (frame.speaker === "orion") {
       // Orion's questions are the news: the line moves to the bottom of chat, where new things are.
       const container = conversation(doc);

@@ -74,6 +74,7 @@ class ClaimReviewBody(BaseModel):
     pr_number: int = Field(ge=1, le=10_000_000)
     requested_by: str = Field(default="chat", min_length=1, max_length=64)
     correlation_id: str = Field(default="", max_length=128)
+    # Ignored since the claim became "review now" (no seat cap to over-allot). Kept so old callers still validate.
     allow_over_allot: bool = True
 
 
@@ -142,14 +143,13 @@ async def post_message(request: Request, body: MessageBody) -> dict:
 
 @router.post("/api/session-threads/claim-review")
 async def claim_review(request: Request, body: ClaimReviewBody) -> dict:
-    """Chat-driven claim: Orion reviews PR ``pr_number`` now, within the soft 3-slot budget."""
+    """Juniper's ask: Orion reviews PR ``pr_number`` now (the PR's round-up, started at once)."""
     _pool(request)
     loop = _loop()
     result = await loop.claim_pr_review(
         pr_number=body.pr_number,
         requested_by=body.requested_by,
         correlation_id=body.correlation_id,
-        allow_over_allot=body.allow_over_allot,
     )
     status = 200 if result.get("ok") else 409
     if result.get("outcome") in ("pr_not_found", "pr_closed"):

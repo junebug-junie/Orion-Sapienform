@@ -287,6 +287,47 @@ def measure_only(items: List[MemoryItemV1], *, max_share: float, floor_chars: in
     }
 
 
+def no_thread_stamp(*, max_share: float, floor_chars: int, bound_enabled: bool) -> Dict[str, Any]:
+    """The stamp for a continuity render with no chat thread (issue #4792). Fusion selected no
+    chat line, so the bound had nothing to cap: every chat count is 0 and orion_share is None
+    (undefined, never a calm 0.0). The worker still stamps the turn, because the block can hold
+    lived memories, and a block with no stamp reads as a lost stamp to the harness-governor.
+    bound_enabled is the live setting: true when the bound would have run on a thread."""
+    stamp = measure_only([], max_share=max_share, floor_chars=floor_chars)
+    stamp.update(
+        bound_enabled=bool(bound_enabled),
+        over_allowance=False,
+        rendered_lines=0,
+        unknown_lines=0,
+        fusion_selected_ids=[],
+        duplicate_turn_ids=0,
+        rendered_ids=[],
+        not_rendered_ids=[],
+        latest_user_line_kept=True,
+    )
+    return stamp
+
+
+# What a continuity block can hold (stamp["block_holds"], issue #4792).
+HOLDS_CHAT_THREAD = "chat_thread"
+HOLDS_LIVED_MEMORIES = "lived_memories"
+
+
+def stamp_block_holds(stamp: Dict[str, Any], *, lived_rendered: bool, lived_lines: int) -> Dict[str, Any]:
+    """Name what the continuity block holds: the chat thread (lines the bound measured), the
+    lived memories appended after it, both, or nothing. The governor and
+    scripts/measure_continuity_self_echo.py read this to tell a lived-memory-only block from a
+    chat thread."""
+    holds: List[str] = []
+    if int(stamp.get("rendered_lines") or 0) > 0:
+        holds.append(HOLDS_CHAT_THREAD)
+    if lived_rendered:
+        holds.append(HOLDS_LIVED_MEMORIES)
+    stamp["block_holds"] = holds
+    stamp["lived_lines"] = int(lived_lines)
+    return stamp
+
+
 _OPENING = re.compile(r"^.*?[.!?](?=\s|$)", re.DOTALL)
 # Juniper's user-only line cap (render_transcript_user_only, snippet_dedupe): same here.
 USER_LINE_MAX_CHARS = 280

@@ -309,6 +309,30 @@ def _docker_ts(value: str) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _governor_started_at(container: str) -> str | None:
+    """When the governor container started (UTC, naive ISO), or None when docker cannot say.
+    docker logs holds only the current container's lines, so a restart inside the window cuts the
+    log count short; the acceptance block then compares turns from this moment on (issue #4792)."""
+    try:
+        out = subprocess.run(["docker", "inspect", "-f", "{{.State.StartedAt}}", container],
+                             capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    raw = (out.stdout or "").strip()
+    if out.returncode != 0 or not raw:
+        return None
+    m = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})?$", raw)
+    if not m:
+        return None
+    dt = datetime.fromisoformat(m.group(1) + (m.group(2) or "")[:7] + ("+00:00" if m.group(3) in (None, "Z") else m.group(3)))
+    return dt.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+
+
+def _naive_utc(value: str) -> datetime:
+    dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo is not None else dt
+
+
 def _governor_warning_lines(since: str, until: str | None, container: str) -> dict[str, Any]:
     """Count governor warning lines in the window from docker logs, or "unavailable"."""
     cmd = ["docker", "logs", "--since", _docker_ts(since)]
@@ -375,7 +399,12 @@ def main() -> int:
     tot = {k: sum(int(p.get(k, p.get(f"{k}_chars", 0)) or 0) for p in per_turn) for k in keys}
     orion = tot["orion_reply"] + tot["orion_unprompted"]
     shares = [p["orion_share"] for p in per_turn if p.get("orion_share") is not None]
-    with_block = sum(1 for p, t in zip(per_turn, traces) if p["from"] == "stamp" or (t.get("cd") or "").strip())
+    # A block is the digest text. Stamps before issue #4792 came only with a chat thread, so a
+    # stamp without block_holds still counts as a block; a newer stamp on an empty render does not.
+    with_block = sum(
+        1 for p, t in zip(per_turn, traces)
+        if (t.get("cd") or "").strip() or (p["from"] == "stamp" and "block_holds" not in p)
+    )
     stamped = [p for p in per_turn if p["from"] == "stamp"]
     summary = {
         "turns": len(per_turn),
@@ -383,6 +412,11 @@ def main() -> int:
         "turns_with_continuity_block": with_block,
         "turns_without_continuity_block": len(per_turn) - with_block,
         "stamped_turns": len(stamped),
+        # What the stamped blocks held (stamp block_holds, issue #4792): a chat thread, lived
+        # memories only (consult turns, PR round-ups), or nothing. Older stamps lack the field.
+        "stamped_turns_chat_thread": sum(1 for p in stamped if "chat_thread" in (p.get("block_holds") or [])),
+        "stamped_turns_lived_only": sum(1 for p in stamped if p.get("block_holds") == ["lived_memories"]),
+        "stamped_turns_empty_block": sum(1 for p in stamped if p.get("block_holds") == []),
         "turns_with_thread": len(shares),
         "turns_no_thread": len(per_turn) - len(shares),
         # Juniper had no words in the thread: share is undefined, not a failure (Orion r3 q3).
@@ -505,6 +539,16 @@ def main() -> int:
     if nothing:
         reasons = [r for r in reasons if not r.startswith("no turn had a continuity block")]
     gov_lines = _governor_warning_lines(args.since, args.until, args.governor_container)
+    # docker logs holds only the running container's lines. When the governor restarted inside the
+    # window, compare the log with the turns flagged since that restart (issue #4792: a restart at
+    # 04:01Z read as 0 log lines against 11 flagged turns).
+    gov_from = _governor_started_at(args.governor_container)
+    log_from = None
+    if gov_from and _naive_utc(gov_from) > _naive_utc(args.since):
+        log_from = gov_from
+    flagged_in_log = sum(
+        1 for p in per_turn if p.get("missing") and (log_from is None or _naive_utc(p["at"]) >= _naive_utc(log_from))
+    )
     summary["acceptance"] = {
         "verdict": "nothing_to_judge" if nothing and not reasons else ("pass" if not reasons else "fail"),
         **({"note": "no turn had a continuity block: nothing to judge"} if nothing else {}),
@@ -516,6 +560,10 @@ def main() -> int:
         "turns_flagged_stamp_missing": summary["turns_flagged_stamp_missing"],
         "governor_log_continuity_authorship_missing": gov_lines["continuity_authorship_missing"],
         "governor_log_continuity_without_pcr": gov_lines["continuity_without_pcr"],
+        # The log covers the window from here (the governor's start when it restarted after --since).
+        "governor_log_covers_from": log_from or args.since,
+        # Compare this one with governor_log_continuity_authorship_missing: same span, same rail.
+        "turns_flagged_stamp_missing_in_log_span": flagged_in_log,
     }
     if summary["acceptance"]["verdict"] == "nothing_to_judge":
         print("NOTE: no turn had a continuity block in this window: nothing to judge (not a pass, not a failure)",

@@ -1,0 +1,167 @@
+"""Issue #4792: a continuity block of lived memories alone still carries the stamp.
+
+Live evidence (2026-12-09): 14 harness_turn_trace rows since 2026-12-08 22:30Z carried
+recall_debug.continuity_authorship_missing (consult_orion_turn:t3/t5, session_roundup:*,
+pr_field_note). Every one had recall_telemetry backend_counts sql_chat_msgs 0, sql_chat_pairs 0,
+lived_memory 4, and a continuity_digest that opened with "[Lived memories that fit this turn".
+All 45 stamped rows opened with "[Recent thread". Cause: fusion._bound_continuity_self_echo
+returns None when fusion selected no chat line, then worker._add_lived_memories appends the
+lived block, so the bus reply carried a continuity block and no stamp.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+from test_continuity_stamp_bus_reply import _Bus, _executor_read, _request, _wire
+
+from app import continuity_authorship as ca
+from app import lived_memory as lm
+from orion.memory.lived_memory import LivedRecord
+
+NOW = datetime(2026, 12, 9, 1, 0, tzinfo=timezone.utc)
+
+
+class _LivedReader:
+    """Reader that returns two lived memories, as the live consult turns did."""
+
+    async def recall(self, _query, **_kw):
+        recs = [
+            LivedRecord(kind="episode_memory", record_id=f"m{i}", purpose="happened",
+                        text=f"Juniper asked me to chat with Claude ({i}).", occurred_at=NOW - timedelta(days=i),
+                        importance=0.8, is_correction=False, created_at=NOW - timedelta(days=i))
+            for i in (1, 2)
+        ]
+        chosen = [lm.Scored(rec=r, fit=0.9, score=0.9) for r in recs]
+        return lm.LivedRecall(lines=[lm.render_line(r) for r in recs], chosen=chosen, backend="hybrid")
+
+
+def _no_chat(monkeypatch, worker):
+    async def _empty(**kwargs):
+        return []
+
+    monkeypatch.setattr(worker, "fetch_chat_history_pairs", _empty)
+    monkeypatch.setattr(worker.settings, "RECALL_LIVED_MEMORY_ENABLED", True)
+
+
+def test_lived_memory_only_block_carries_the_stamp(monkeypatch):
+    worker = _wire(monkeypatch, falkor_calls=[])
+    _no_chat(monkeypatch, worker)
+    worker.set_lived_memory(_LivedReader())
+    try:
+        reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=False), bus=_Bus()))
+    finally:
+        worker.set_lived_memory(None)
+    rendered = reply.payload["bundle"]["rendered"]
+    assert rendered.startswith("[Lived memories that fit this turn")
+    stamp = _executor_read(reply.payload)
+    assert isinstance(stamp, dict), "a lived-memory block must carry the stamp (issue #4792)"
+    assert stamp["schema"] == ca.SCHEMA
+    assert stamp["block_holds"] == [ca.HOLDS_LIVED_MEMORIES]
+    assert stamp["lived_lines"] == 2
+    # No chat thread: every chat count is 0 and the share is undefined, never a calm 0.0.
+    assert stamp["user_chars"] == 0 and stamp["orion_reply_chars"] == 0 and stamp["orion_unprompted_chars"] == 0
+    assert stamp["orion_share"] is None
+    assert stamp["rendered_lines"] == 0 and stamp["fusion_selected_ids"] == []
+    assert stamp["bound_enabled"] is worker.settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED
+
+
+def test_chat_thread_plus_lived_memories_names_both(monkeypatch):
+    worker = _wire(monkeypatch, falkor_calls=[])
+    monkeypatch.setattr(worker.settings, "RECALL_LIVED_MEMORY_ENABLED", True)
+    worker.set_lived_memory(_LivedReader())
+    try:
+        reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=False), bus=_Bus()))
+    finally:
+        worker.set_lived_memory(None)
+    stamp = _executor_read(reply.payload)
+    assert stamp["block_holds"] == [ca.HOLDS_CHAT_THREAD, ca.HOLDS_LIVED_MEMORIES]
+    assert stamp["rendered_lines"] >= 1 and stamp["user_chars"] > 0
+
+
+def test_empty_render_is_stamped_with_an_empty_block(monkeypatch):
+    worker = _wire(monkeypatch, falkor_calls=[])
+    _no_chat(monkeypatch, worker)
+    monkeypatch.setattr(worker.settings, "RECALL_LIVED_MEMORY_ENABLED", False)
+    reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=False), bus=_Bus()))
+    assert reply.payload["bundle"]["rendered"] == ""
+    stamp = _executor_read(reply.payload)
+    assert stamp["block_holds"] == [] and stamp["orion_share"] is None
+
+
+
+# --- the measure script reads the same rail (issue #4792) -------------------------------------
+
+LIVED_STAMP = ca.stamp_block_holds(
+    ca.no_thread_stamp(max_share=0.25, floor_chars=280, bound_enabled=True), lived_rendered=True, lived_lines=4
+)
+EMPTY_STAMP = ca.stamp_block_holds(
+    ca.no_thread_stamp(max_share=0.25, floor_chars=280, bound_enabled=True), lived_rendered=False, lived_lines=0
+)
+
+
+def test_measure_script_passes_a_stamped_lived_only_consult_turn(monkeypatch):
+    from test_continuity_stamp_bus_reply import _main_with, _measure_module
+
+    mod = _measure_module()
+    traces = [{"c": "a", "t": "2026-12-09T01:07:00", "w": "consult_orion_turn:t3",
+               "cd": "[Lived memories that fit this turn -- kind, record id, date]\n- (episode_memory) x",
+               "stamp": dict(LIVED_STAMP)},
+              {"c": "b", "t": "2026-12-09T01:08:00", "w": "consult_orion_turn:t5", "cd": "", "stamp": dict(EMPTY_STAMP)}]
+    acc = _main_with(monkeypatch, mod, traces, full=True)
+    assert acc["verdict"] == "pass" and acc["reasons"] == []
+    assert acc["stamped_turns"] == 2 and acc["turns_flagged_stamp_missing"] == 0
+
+
+def test_measure_script_counts_an_empty_stamped_render_as_no_block(monkeypatch):
+    import contextlib
+    import io
+    import json as _json
+    import sys
+
+    from test_continuity_stamp_bus_reply import _measure_module
+
+    mod = _measure_module()
+    traces = [{"c": "b", "t": "2026-12-09T01:08:00", "w": "chat", "cd": "", "stamp": dict(EMPTY_STAMP)},
+              {"c": "a", "t": "2026-12-09T01:07:00", "w": "pr_field_note", "cd": "[Lived memories ...]",
+               "stamp": dict(LIVED_STAMP)}]
+    monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-09T00:00", "--json", "--workflow", "%"])
+    calls = iter([traces, [], 0])
+    monkeypatch.setattr(mod, "_q", lambda sql: next(calls))
+    monkeypatch.setattr(mod, "_governor_warning_lines", lambda *a: {k: 0 for k in mod.GOVERNOR_WARNINGS})
+    monkeypatch.setattr(mod, "_governor_started_at", lambda *a: None)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        mod.main()
+    summary = _json.loads(buf.getvalue())["summary"]
+    assert summary["turns_with_continuity_block"] == 1
+    assert summary["stamped_turns_lived_only"] == 1 and summary["stamped_turns_empty_block"] == 1
+    assert summary["stamped_turns_chat_thread"] == 0
+
+
+def test_measure_script_compares_the_log_from_a_governor_restart(monkeypatch):
+    """Live 2026-12-09: the governor restarted at 04:01:46Z; docker logs then read 0 warning lines
+    against 11 flagged turns since 00:05Z. The comparable count starts at the restart."""
+    from test_continuity_stamp_bus_reply import _main_with, _measure_module
+
+    mod = _measure_module()
+    traces = [{"c": "a", "t": "2026-12-09T01:07:00", "cd": "[Lived memories ...]", "stamp": None, "missing": True},
+              {"c": "b", "t": "2026-12-09T04:06:43", "cd": "[Lived memories ...]", "stamp": None, "missing": True}]
+    gov = {"continuity_authorship_missing": 1, "continuity_without_pcr": 0}
+    acc = _main_with(monkeypatch, mod, traces, full=True, gov=gov, gov_started="2026-12-09T04:01:46.309443")
+    assert acc["turns_flagged_stamp_missing"] == 2
+    assert acc["governor_log_covers_from"] == "2026-12-09T04:01:46.309443"
+    assert acc["turns_flagged_stamp_missing_in_log_span"] == acc["governor_log_continuity_authorship_missing"] == 1
+
+
+def test_governor_started_at_parses_docker_nanoseconds(monkeypatch):
+    import subprocess as _sp
+
+    from test_continuity_stamp_bus_reply import _measure_module
+
+    mod = _measure_module()
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda cmd, **kw: _sp.CompletedProcess(cmd, 0, stdout="2026-12-09T04:01:46.309443485Z\n"))
+    assert mod._governor_started_at("gov") == "2026-12-09T04:01:46.309443"
+    monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **kw: _sp.CompletedProcess(cmd, 1, stdout=""))
+    assert mod._governor_started_at("gov") is None

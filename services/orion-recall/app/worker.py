@@ -50,7 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
-    from .continuity_authorship import author_tags, reply_author_tags, reply_tags, row_line_author
+    from .continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -84,7 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
-        from app.continuity_authorship import author_tags, reply_author_tags, reply_tags, row_line_author  # type: ignore
+        from app.continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -126,6 +126,27 @@ def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
         return items, "post_bound_fallback"
     seen = set(fused)
     return list(fused) + [i for i in items if i not in seen], "fusion_pre_bound"
+
+
+def _stamp_continuity_block(bundle: Any, *, lived_rendered: bool, lived_lines: int) -> Dict[str, Any] | None:
+    """Make sure the continuity render carries the continuity_authorship stamp and name what the
+    block holds (issue #4792). Fusion's bound stamps the chat thread; with no chat line selected
+    it stamps nothing, so this adds the no-thread stamp (chat counts 0, orion_share None)."""
+    stats = getattr(bundle, "stats", None)
+    if stats is None:
+        return None
+    diag = dict(stats.diagnostic or {})
+    stamp = diag.get("continuity_authorship")
+    if not isinstance(stamp, dict):
+        stamp = no_thread_stamp(
+            max_share=settings.RECALL_CONTINUITY_MAX_ORION_SHARE,
+            floor_chars=settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS,
+            bound_enabled=settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED,
+        )
+    stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines)
+    diag["continuity_authorship"] = stamp
+    stats.diagnostic = diag
+    return stamp
 
 
 def set_recall_pg_pool(pool: Any) -> None:
@@ -2867,6 +2888,8 @@ async def process_recall(
             latency_ms=latency_ms,
             session_id=effective_session_id,
         )
+        rendered_before_lived = bundle.rendered or ""
+        lived_count = 0
         if lived_task is not None:
             # Started at intake (overlaps the fetch); once per chat turn: the continuity phase
             # runs on every turn the skip gate lets through, and phase 3 merges this digest.
@@ -2894,6 +2917,14 @@ async def process_recall(
             from .lived_memory import status_of
 
             lived_debug["status"] = status_of(lived_debug, lived_count)
+        # Issue #4792: every continuity render carries the stamp. Fusion stamps only a chat
+        # thread; a block of lived memories alone (consult turns, PR round-ups: no chat rows in
+        # the window) got none, and the harness-governor logged continuity_authorship_missing.
+        _stamp_continuity_block(
+            bundle,
+            lived_rendered=(bundle.rendered or "") != rendered_before_lived,
+            lived_lines=lived_count,
+        )
     elif settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         belief_budget = q.belief_digest_max_tokens or settings.RECALL_BELIEF_RENDER_BUDGET
         profile["render_budget_tokens"] = belief_budget

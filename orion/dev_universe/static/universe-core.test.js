@@ -135,11 +135,14 @@ test('baselineText reports this snapshot, not a remembered one', () => {
   const b = { status: 'ok', trials: 200, seed: 0,
     shared_ge_1: { seen: 17, shuffled_mean: 26.7, p_shuffled_ge_seen: 0.99 },
     shared_ge_2: { seen: 5, shuffled_mean: 1.3, p_shuffled_ge_seen: 0.01 } };
+  // Seen at or under the shuffled mean: numbers and the issue #4811 caveat, never "no more than chance".
   assert.equal(U.baselineText(b),
-    'In this snapshot, pairs sharing 1+ file: 17 seen, 26.7 by chance, no more than chance (p 0.99); ' +
-    'pairs sharing 2+ files: 5 seen, 1.3 by chance, more than chance (p 0.01). Shuffled 200 times.');
+    'In this snapshot, pairs sharing 1+ file: 17 seen, 26.7 by chance (p 0.99); ' +
+    'pairs sharing 2+ files: 5 seen, 1.3 by chance, more than chance (p 0.01). Shuffled 200 times. ' +
+    'Pair counts can hide overlap that clusters on a few pairs (issue #4811), so this does not show the threads are chance.');
+  assert.doesNotMatch(U.baselineText(b), /no more than chance/);
   // The method the snapshot used is named, so a per-pair fallback is never hidden (issue #4675).
-  assert.match(U.baselineText({ ...b, method: 'deal' }), /Shuffled 200 times \(method: files dealt out again\)\.$/);
+  assert.match(U.baselineText({ ...b, method: 'deal' }), /Shuffled 200 times \(method: files dealt out again\)\. Pair counts/);
   assert.match(U.baselineText({ ...b, method: 'deal+hypergeometric', trials_hypergeometric: 7 }), /\(method: deal\+hypergeometric, 7 of them drawn per pair\)/);
   assert.match(U.baselineText({ ...b, method: 'hypergeometric' }), /reads chance as lower/);
   const none = { ...b, shared_ge_2: { ...b.shared_ge_2, p_shuffled_ge_seen: 0 } };
@@ -147,6 +150,19 @@ test('baselineText reports this snapshot, not a remembered one', () => {
   assert.match(U.baselineText({ status: 'skipped', reason: 'could not deal files without repeats' }),
     /^No chance floor computed \(could not deal files without repeats; issue #4675\)/);
   assert.match(U.baselineText(undefined), /not in this snapshot/);
+});
+
+test('baselineText never says "no more than chance" while issue #4811 is open', () => {
+  const both = (x1, x2) => U.baselineText({ status: 'ok', trials: 200, shared_ge_1: x1, shared_ge_2: x2 });
+  // Equal to the shuffled mean still gets the caveat.
+  const eq = both({ seen: 4, shuffled_mean: 4, p_shuffled_ge_seen: 0.6 }, { seen: 3, shuffled_mean: 0.4, p_shuffled_ge_seen: 0.02 });
+  assert.match(eq, /4 seen, 4 by chance \(p 0\.6\)/);
+  assert.match(eq, /issue #4811\), so this does not show the threads are chance\.$/);
+  // Above the mean but not significant: no confident verdict either way, and no #4811 caveat.
+  const above = both({ seen: 30, shuffled_mean: 26.7, p_shuffled_ge_seen: 0.2 }, { seen: 3, shuffled_mean: 0.4, p_shuffled_ge_seen: 0.02 });
+  assert.match(above, /30 seen, 26\.7 by chance, not clearly more than chance \(p 0\.2\)/);
+  assert.doesNotMatch(above, /#4811/);
+  for (const t of [eq, above]) assert.doesNotMatch(t, /no more than chance/);
 });
 
 

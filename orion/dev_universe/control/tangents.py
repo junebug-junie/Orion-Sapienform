@@ -59,48 +59,54 @@ def reduce(events: Iterable[dict]) -> dict[str, dict[str, Any]]:
     """id -> {id, title, parent, parked_by[], sources[], lineages[], status, resolution, parked_at}."""
     state: dict[str, dict[str, Any]] = {}
     for ev in events:
-        kind = ev.get("kind")
-        tid = ev.get("tangent_id")
-        if not isinstance(tid, str) or not TANGENT_ID_RE.match(tid):
-            continue
-        sid = ev.get("session_id")
-        lineage = ev.get("lineage")
-        if kind == "tangent_parked":
-            if tid in state:
-                continue
-            parent = ev.get("parent")
-            if not (isinstance(parent, str) and parent in state and state[parent]["status"] == "open"):
-                parent = None
-            state[tid] = {"id": tid, "title": str(ev.get("title") or ""), "parent": parent,
-                          "parked_by": [sid] if isinstance(sid, str) else [],
-                          "sources": [s for s in [_source(ev)] if s],
-                          "lineages": [lineage] if isinstance(lineage, str) else [],
-                          "status": "open", "resolution": None, "parked_at": ev.get("at")}
-        elif kind == "tangent_seconded":
-            t = state.get(tid)
-            if t is None or t["status"] != "open":
-                continue
-            if isinstance(sid, str) and sid not in t["parked_by"]:
-                t["parked_by"].append(sid)
-            src = _source(ev)
-            if src and src not in t["sources"]:
-                t["sources"].append(src)
-            if isinstance(lineage, str) and lineage not in t["lineages"]:
-                t["lineages"].append(lineage)
-        elif kind == "tangent_resolved":
-            t = state.get(tid)
-            if t is None or t["status"] != "open":
-                continue
-            try:
-                how, ref = check_resolution(ev.get("how"), ev.get("ref"))
-            except ValueError:
-                continue
-            t["status"] = "resolved"
-            t["resolution"] = {"how": how, "ref": ref, "by": ev.get("actor"), "at": ev.get("at")}
-            for child in state.values():
-                if child["parent"] == tid and child["status"] == "open":
-                    child["parent"] = None
+        apply(state, ev)
     return state
+
+
+def apply(state: dict[str, dict[str, Any]], ev: dict) -> None:
+    """Fold one event into state, in place. reduce() is apply() over a list; the control
+    plane's cached fold (control/fold.py) calls it one new event at a time."""
+    kind = ev.get("kind")
+    tid = ev.get("tangent_id")
+    if not isinstance(tid, str) or not TANGENT_ID_RE.match(tid):
+        return
+    sid = ev.get("session_id")
+    lineage = ev.get("lineage")
+    if kind == "tangent_parked":
+        if tid in state:
+            return
+        parent = ev.get("parent")
+        if not (isinstance(parent, str) and parent in state and state[parent]["status"] == "open"):
+            parent = None
+        state[tid] = {"id": tid, "title": str(ev.get("title") or ""), "parent": parent,
+                      "parked_by": [sid] if isinstance(sid, str) else [],
+                      "sources": [s for s in [_source(ev)] if s],
+                      "lineages": [lineage] if isinstance(lineage, str) else [],
+                      "status": "open", "resolution": None, "parked_at": ev.get("at")}
+    elif kind == "tangent_seconded":
+        t = state.get(tid)
+        if t is None or t["status"] != "open":
+            return
+        if isinstance(sid, str) and sid not in t["parked_by"]:
+            t["parked_by"].append(sid)
+        src = _source(ev)
+        if src and src not in t["sources"]:
+            t["sources"].append(src)
+        if isinstance(lineage, str) and lineage not in t["lineages"]:
+            t["lineages"].append(lineage)
+    elif kind == "tangent_resolved":
+        t = state.get(tid)
+        if t is None or t["status"] != "open":
+            return
+        try:
+            how, ref = check_resolution(ev.get("how"), ev.get("ref"))
+        except ValueError:
+            return
+        t["status"] = "resolved"
+        t["resolution"] = {"how": how, "ref": ref, "by": ev.get("actor"), "at": ev.get("at")}
+        for child in state.values():
+            if child["parent"] == tid and child["status"] == "open":
+                child["parent"] = None
 
 
 def open_tangents(state: dict[str, dict[str, Any]], lineage: str | None = None) -> list[dict[str, Any]]:

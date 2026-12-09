@@ -188,16 +188,23 @@
   function baselineText(b) {
     if (!b) return 'No chance floor computed: not in this snapshot (an older server built it). Treat these overlaps as unchecked.';
     if (b.status !== 'ok') return 'No chance floor computed (' + (b.reason || b.status) + '; issue #4675), so these overlaps are not checked against chance: one shared file can be a coincidence.';
+    // Only "more than chance" is a verdict. Pair counts can miss overlap that clusters on a few
+    // pairs (issue #4811), so a count at or under the shuffled mean is shown as numbers with
+    // that caveat, never as "no more than chance".
+    let hidden = false;
     const parts = [1, 2].map((m) => {
       const x = b['shared_ge_' + m];
       if (!x) return null;
-      const verdict = x.p_shuffled_ge_seen <= 0.05 ? 'more than chance' : 'no more than chance';
-      return 'pairs sharing ' + m + (m === 1 ? '+ file: ' : '+ files: ') + x.seen + ' seen, ' + x.shuffled_mean +
-        ' by chance, ' + verdict + ' (' + (x.p_shuffled_ge_seen === 0 ? 'p < ' + (1 / b.trials) : 'p ' + x.p_shuffled_ge_seen) + ')';
+      const p = '(' + (x.p_shuffled_ge_seen === 0 ? 'p < ' + (1 / b.trials) : 'p ' + x.p_shuffled_ge_seen) + ')';
+      const head = 'pairs sharing ' + m + (m === 1 ? '+ file: ' : '+ files: ') + x.seen + ' seen, ' + x.shuffled_mean + ' by chance';
+      if (x.p_shuffled_ge_seen <= 0.05) return head + ', more than chance ' + p;
+      if (x.seen <= x.shuffled_mean) { hidden = true; return head + ' ' + p; }
+      return head + ', not clearly more than chance ' + p;
     }).filter(Boolean);
     const how = b.method === 'deal' ? 'files dealt out again' : b.method === 'hypergeometric' ? 'every trial drawn per pair (hypergeometric), which reads chance as lower'
       : b.method ? b.method + ', ' + (b.trials_hypergeometric || 0) + ' of them drawn per pair' : null;
-    return 'In this snapshot, ' + parts.join('; ') + '. Shuffled ' + b.trials + ' times' + (how ? ' (method: ' + how + ')' : '') + '.';
+    const caveat = hidden ? ' Pair counts can hide overlap that clusters on a few pairs (issue #4811), so this does not show the threads are chance.' : '';
+    return 'In this snapshot, ' + parts.join('; ') + '. Shuffled ' + b.trials + ' times' + (how ? ' (method: ' + how + ')' : '') + '.' + caveat;
   }
 
   function safeUrl(url) {

@@ -15,6 +15,11 @@ Who is acting: the Prime seat (ORION_DEV_UNIVERSE_SEAT=prime) acts as prime with
 Otherwise a Claude session acts as session:<id> (CLAUDE_CODE_SESSION_ID, or --session), and
 Juniper in a plain shell passes --actor juniper. Every write gets a fresh command_id, except
 handoff submit: its id comes from the page path and text, so a retry repeats, never doubles.
+
+When the control plane is not running (no token file, connection refused, or 503), every
+command that needs it prints one plain line and exits 2:
+"control plane not running: install with orion/dev_universe/systemd/install.sh", plus where
+the handoff page is saved for handoff submit. No traceback.
 """
 
 from __future__ import annotations
@@ -41,6 +46,13 @@ DEFAULT_URL = "http://127.0.0.1:8791"
 
 class CliError(Exception):
     pass
+
+
+class ControlDown(Exception):
+    """The control plane is not running: no token, nothing listening, or 503."""
+
+
+INSTALL_HINT = "control plane not running: install with orion/dev_universe/systemd/install.sh"
 
 
 def who(args: argparse.Namespace, env: dict[str, str] | None = None) -> tuple[str, str | None, str]:
@@ -71,6 +83,8 @@ class Client:
             raise CliError(f"{method} {path}: no answer from the control plane within 60 s. It may still be "
                            "working; run the same command again (a handoff retry is safe).") from None
         except urllib.error.HTTPError as exc:
+            if exc.code == 503:
+                raise ControlDown(f"{method} {path}: 503") from None
             try:
                 why = json.loads(exc.read() or b"{}").get("error")
             except ValueError:
@@ -80,15 +94,16 @@ class Client:
             if isinstance(exc.reason, TimeoutError):
                 raise CliError(f"{method} {path}: no answer from the control plane within 60 s. "
                                "Run the same command again (a handoff retry is safe).") from None
-            raise CliError(f"the control plane is not answering at {self.url} ({exc.reason}). "
-                           "Is orion-dev-universe-control running?") from None
+            raise ControlDown(f"{self.url}: {exc.reason}") from None
+        except OSError as exc:  # connection reset or refused mid-request
+            raise ControlDown(f"{self.url}: {exc}") from None
 
 
 def _token(state: Path, name: str) -> str:
     try:
         return (state / name).read_text().strip()
     except OSError:
-        raise CliError(f"no token at {state / name}: start the control plane first") from None
+        raise ControlDown(f"no token at {state / name}") from None
 
 
 def _post(client: Client, path: str, actor: str, cls: str, *, command_id: str | None = None, **body: Any) -> dict:
@@ -168,6 +183,7 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
     out = out or sys.stdout
     args = build_parser().parse_args(argv)
     state = state_dir()
+    page: Path | None = None
     try:
         actor, sid, token_name = who(args, env)
         if args.cmd == "handoff" and args.sub == "new":
@@ -175,9 +191,10 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
                 raise CliError("handoff new needs your session id (--session)")
             print(handoff_new(state, sid, os.getcwd()), file=out)
             return 0
-        client = client or Client(args.url, _token(state, token_name))
         if args.cmd == "handoff":
             page = Path(args.path).expanduser().resolve()
+        client = client or Client(args.url, _token(state, token_name))
+        if args.cmd == "handoff":
             r = _post(client, "/handoffs", actor, "coordinate", command_id=handoff_command_id(page),
                       page_path=str(page))
             print(f"handed off: successor in tmux {r.get('tmux')} (spawn {r.get('spawn_id')}); "
@@ -210,11 +227,17 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             r = _post(client, "/prime/start", actor, "execute")
             print(f"Prime seat started in tmux {r.get('tmux')}", file=out)
         return 0
+    except ControlDown:
+        print(INSTALL_HINT + (f"; your page is saved at {page}" if page is not None else ""), file=sys.stderr)
+        return 2
     except (CliError, ValueError, handoff_mod.HandoffError) as exc:
         print(f"universe: {exc}", file=sys.stderr)
         return 1
     except TimeoutError:
         print("universe: no answer from the control plane in time. Run the same command again.", file=sys.stderr)
+        return 1
+    except Exception as exc:  # never a traceback: say what broke in one line
+        print(f"universe: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
 

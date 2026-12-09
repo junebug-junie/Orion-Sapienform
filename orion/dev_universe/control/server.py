@@ -41,8 +41,9 @@ from orion.dev_universe import resume as resume_mod
 from orion.dev_universe.control import flags as flags_mod
 from orion.dev_universe.control import handoff as handoff_mod
 from orion.dev_universe.control import tangents as tangents_mod
-from orion.dev_universe.control.log import (AUTHORITY_CLASSES, SESSION_ID_RE, EventLog, state_dir as default_state_dir,
-                                            ts_of, valid_actor)
+from orion.dev_universe.control.fold import LogFold
+from orion.dev_universe.control.log import (AUTHORITY_CLASSES, SESSION_ID_RE, EditLog, EditTail, EventLog,
+                                            state_dir as default_state_dir, ts_of, valid_actor)
 
 PORT = 8791
 CLASS_RANK = {c: i for i, c in enumerate(AUTHORITY_CLASSES)}
@@ -50,8 +51,9 @@ PRIME_CLASSES = frozenset({"observe", "propose", "coordinate"})
 COMMAND_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,80}$")
 FLAG_SECONDS = 15.0
 PING_SECONDS = 60.0
-# Edits older than this are not compared again; must be more than the same-file window.
-EDIT_MEMORY_SECONDS = 180.0
+# The flagger keeps only edits younger than this in memory (10 minutes); must be more than
+# the same-file window.
+EDIT_MEMORY_SECONDS = 600.0
 # At start, events older than this raise no flag (a fresh install must not flood Prime).
 FLAG_LOOKBACK_SECONDS = 600.0
 MAX_MESSAGE_CHARS = 4000
@@ -240,9 +242,15 @@ class Control:
                  tmux_exists: Callable[[str], bool] = live_mod.tmux_exists, clock: Callable[[], float] = time.time,
                  main_checkout: str = MAIN_CHECKOUT,
                  settle: Callable[[str], tuple[bool, str | None]] = settle_check,
-                 kill_tmux: Callable[[str], None] = kill_tmux_server):
+                 kill_tmux: Callable[[str], None] = kill_tmux_server, projects_root: Path | str | None = None):
         self.state = default_state_dir(state)
         self.log = EventLog(self.state)
+        # One cached fold of log.jsonl, advanced from its last offset (control/fold.py).
+        self.fold = LogFold(self.log)
+        # Edits live in edits.jsonl; the flagger reads it from a remembered offset.
+        self.edit_tail = EditTail(EditLog(self.state))
+        # Where Claude Code keeps transcripts (~/.claude/projects); budget facts fall back to them.
+        self.projects_root = projects_root
         self.launch, self.type_text, self.live_source = launch, type_text, live
         self.snapshot_source = snapshot or self._read_snapshot
         self.tmux_exists, self.clock, self.main_checkout = tmux_exists, clock, main_checkout
@@ -270,13 +278,17 @@ class Control:
             return {"status": "unavailable", "error": str(exc)[:300], "sessions": []}
 
     def tangents(self) -> dict[str, dict]:
-        return tangents_mod.reduce(self.log.all(contains="tangent_"))
+        return self.fold.tangents()
 
     def spawn_bindings(self) -> dict[str, str]:
-        return handoff_mod.spawn_bindings(self.log.all(contains="session_bound"))
+        return self.fold.bindings()
 
     def handoffs(self) -> list[dict]:
-        return [e for e in self.log.all(contains='"handoff"') if e.get("kind") == "handoff"]
+        return self.fold.handoffs()
+
+    def find_command(self, command_id: str) -> dict | None:
+        """The first `command` event for this command_id, from the cached fold."""
+        return self.fold.find_command(command_id)
 
     def handoff_from(self) -> dict[str, str]:
         """successor session id -> predecessor session id."""
@@ -353,11 +365,7 @@ class Control:
         return {"live_status": live.get("status"), "sessions": out}
 
     def prime_cursor(self) -> int:
-        cur = 0
-        for e in self.log.all(contains="prime_read"):
-            if e.get("kind") == "prime_read" and isinstance(e.get("cursor"), int):
-                cur = e["cursor"]
-        return cur
+        return self.fold.prime_cursor()
 
     def digest(self, since: int | None) -> dict:
         since = self.prime_cursor() if since is None else max(int(since), 0)
@@ -457,14 +465,31 @@ class Control:
         self._append(kind, actor, cls, command_id, to_session=session_id, tmux=tmux, text=text[:500])
         return {"delivered": True, "tmux": tmux, "note": "delivered does not mean read"}
 
-    def _budget_facts(self, session_id: str) -> dict:
+    def _budget_facts(self, session_id: str, *, prime: bool = False) -> dict:
+        """The predecessor's budget kind, prompts and context share at handoff, and where they
+        came from (facts_source): the budget hook's state file ("hook_state"), else the
+        predecessor's own transcript read with budget.py ("transcript"), else nulls ("none")."""
+        from orion.dev_universe.control import budget as budget_mod
+
         try:
             st = json.loads((self.state / "budget" / f"{session_id}.json").read_text())
-            ev = st.get("last") or {}
-            return {"budget_kind": ev.get("kind"), "prompts": ev.get("prompts"),
-                    "context_share": ev.get("context_share")}
-        except (OSError, ValueError, AttributeError):
-            return {"budget_kind": None, "prompts": None, "context_share": None}
+            ev = st.get("last") if isinstance(st, dict) else None
+            if isinstance(ev, dict) and ev:
+                return {"budget_kind": ev.get("kind"), "prompts": ev.get("prompts"),
+                        "context_share": ev.get("context_share"), "facts_source": "hook_state"}
+        except (OSError, ValueError):
+            pass
+        try:
+            path = budget_mod.find_transcript(session_id, self.projects_root)
+            if path is not None:
+                scan = budget_mod.scan_transcript(path)
+                # The handoff prompts are already in the transcript, so none is pending.
+                ev = budget_mod.evaluate(scan, seat="prime" if prime else None, pending_prompt=False)
+                return {"budget_kind": ev["kind"], "prompts": ev["prompts"], "context_share": ev["context_share"],
+                        "facts_source": "transcript"}
+        except Exception as exc:  # the facts are a record, never a reason to fail a handoff
+            print(f"budget facts from transcript failed for {session_id}: {exc}", flush=True)
+        return {"budget_kind": None, "prompts": None, "context_share": None, "facts_source": "none"}
 
     def submit_handoff(self, page_path: str, *, actor: str, cls: str, command_id: str) -> dict:
         root = (self.state / "handoff").resolve()
@@ -556,7 +581,7 @@ class Control:
         self._append("handoff", actor, cls, command_id, session_id=from_session, from_session=from_session,
                      lineage=lineage, spawn_id=got["spawn_id"], tmux=got["tmux"], page_path=str(path), worktree=folder,
                      prs=meta.get("prs") or [], parked=parked, seconded=seconded, prime=prime_handoff,
-                     **self._budget_facts(from_session))
+                     **self._budget_facts(from_session, prime=prime_handoff))
         return self._handoff_result({"spawn_id": got["spawn_id"], "tmux": got["tmux"], "lineage": lineage,
                                      "parked": parked, "seconded": seconded, "page_path": str(path)})
 
@@ -564,8 +589,7 @@ class Control:
         """The submit result, from a result dict or a logged handoff event."""
         tmux = h.get("tmux")
         if not tmux and h.get("spawn_id"):  # a handoff logged before tmux was kept on it
-            tmux = next((e.get("tmux") for e in self.log.all(contains=h["spawn_id"])
-                         if e.get("kind") == "spawned" and e.get("spawn_id") == h["spawn_id"]), None)
+            tmux = self.fold.spawned_tmux(h["spawn_id"])
         return {"spawn_id": h.get("spawn_id"), "tmux": tmux, "lineage": h.get("lineage"),
                 "parked": list(h.get("parked") or []), "seconded": list(h.get("seconded") or []),
                 "page_path": h.get("page_path")}
@@ -625,16 +649,22 @@ class Control:
 
     # -- flags
     def flag_tick(self) -> list[dict]:
-        """Read new log lines, raise new flags, ping Prime at most once per PING_SECONDS."""
+        """Read new log and edit lines, raise new flags, ping Prime at most once per PING_SECONDS.
+        Both files are read from the offset the last tick reached; only the last
+        EDIT_MEMORY_SECONDS of edits stay in memory."""
         now = self.clock()
         with self.lock:
             if self.raised is None:
-                self.raised = flags_mod.raised_causes(self.log.all(contains='"flag"'))
+                self.raised = self.fold.flag_causes()
             lineages = self.lineage_map()
             events, self.flag_cursor = self.log.read_since(self.flag_cursor)
+            new_edits = self.edit_tail.read_new()
+            oldest = max(self.started - FLAG_LOOKBACK_SECONDS, now - EDIT_MEMORY_SECONDS)
             fresh = [e for e in events if (ts_of(e) or 0) >= self.started - FLAG_LOOKBACK_SECONDS]
             self.recent_edits = [e for e in self.recent_edits if (ts_of(e) or 0) >= now - EDIT_MEMORY_SECONDS]
-            self.recent_edits += [e for e in fresh if e.get("kind") == "edit"]
+            # Edit lines in log.jsonl come from before edits.jsonl existed; both are read.
+            self.recent_edits += [e for e in fresh + new_edits
+                                  if e.get("kind") == "edit" and (ts_of(e) or 0) >= oldest]
             others = [e for e in fresh if e.get("kind") != "edit"]
             live = self.live()
             live_ids = ({s.get("session_id") for s in live.get("sessions") or []}
@@ -705,7 +735,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
             return web.json_response({"error": f"this needs authority_class {need}, got {cls}"}, status=403)
         route = f"{request.method} {request.path}"
         async with cmd_lock:
-            prior = await asyncio.to_thread(control.log.find_command, cid)
+            prior = await asyncio.to_thread(control.find_command, cid)
             if prior is not None:
                 # A command_id belongs to one route, one actor and one token holder.
                 if (prior.get("route"), prior.get("actor"), prior.get("holder")) != (route, actor, holder):

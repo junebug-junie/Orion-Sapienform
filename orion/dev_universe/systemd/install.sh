@@ -7,6 +7,9 @@
 #   orion/dev_universe/systemd/install.sh --replace  # also stop a hand-started serve.py on the port first
 #   orion/dev_universe/systemd/install.sh --check    # say what is installed and running; change nothing
 #
+# Both --check and the install end by asking the control plane GET /health on 127.0.0.1:8791
+# (DU_CONTROL_URL overrides the address). If it does not answer, they say so and exit 1.
+#
 # Run it from the primary main checkout (/mnt/scripts/Orion-Sapienform) after merge.
 # It never runs sudo. Without linger, a user unit stops when the last login of the user
 # ends; the script prints the one sudo command that keeps it running.
@@ -21,6 +24,8 @@ CONTROL_UNIT=orion-dev-universe-control.service
 CONTROL_SRC="$(cd "$(dirname "$0")" && pwd)/$CONTROL_UNIT"
 CONTROL_DEST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$CONTROL_UNIT"
 HOST=100.92.216.81
+CONTROL_HEALTH="${DU_CONTROL_URL:-http://127.0.0.1:8791}"
+CONTROL_HEALTH="${CONTROL_HEALTH%/}/health"
 mode=install
 case "${1:-}" in
   --replace) mode=replace ;;
@@ -31,6 +36,18 @@ esac
 
 linger=$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo unknown)
 listener_pid() { ss -ltnpH "( sport = :$PORT )" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2; }
+# Prints "ok" when the control plane answers GET /health with 200 within 2 s, else the reason.
+control_health() {
+  python3 - "$CONTROL_HEALTH" <<'PY' 2>/dev/null || echo "not answering (no python3?)"
+import sys, urllib.request
+try:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(sys.argv[1], timeout=2) as r:
+        print("ok" if r.status == 200 else f"not answering (HTTP {r.status})")
+except Exception as exc:
+    print(f"not answering ({exc})")
+PY
+}
 
 if [ "$mode" = check ]; then
   echo "unit file: $( [ -f "$DEST" ] && echo "$DEST" || echo 'not installed')"
@@ -40,6 +57,9 @@ if [ "$mode" = check ]; then
   echo "linger for $USER: $linger"
   pid=$(listener_pid || true)
   echo "listening on :$PORT: ${pid:-nothing}$( [ -n "${pid:-}" ] && echo " ($(tr '\0' ' ' < /proc/"$pid"/cmdline 2>/dev/null))")"
+  health=$(control_health)
+  echo "control plane $CONTROL_HEALTH: $health"
+  [ "$health" = ok ] || exit 1
   exit 0
 fi
 
@@ -77,9 +97,18 @@ systemctl --user enable "$UNIT" "$CONTROL_UNIT" >/dev/null
 systemctl --user restart "$UNIT" "$CONTROL_UNIT"
 sleep 3
 systemctl --user --no-pager --lines=5 status "$UNIT" "$CONTROL_UNIT" || true
+health=$(control_health)
+for _ in 1 2 3 4 5; do [ "$health" = ok ] && break; sleep 1; health=$(control_health); done
+echo "control plane $CONTROL_HEALTH: $health"
+health_ok=1
+[ "$health" = ok ] || health_ok=0
 if [ "$linger" != yes ]; then
   echo
   echo "WARNING: linger is '$linger' for $USER, so this unit stops when $USER's last login session ends,"
   echo "and so does every session started with Resume (each runs in its own user scope)."
   echo "Juniper, run once:  sudo loginctl enable-linger $USER"
+fi
+if [ "$health_ok" != 1 ]; then
+  echo "FAILED: the control plane does not answer $CONTROL_HEALTH. See: journalctl --user -u $CONTROL_UNIT" >&2
+  exit 1
 fi

@@ -8,6 +8,10 @@ or deletes a line.
 A cursor is a byte offset into the file. A reader keeps the cursor it got back and asks
 for everything after it. Offsets only grow, because the file is append-only.
 
+Edit events live in their own file, edits.jsonl (EditLog), because there are many of them
+and the flagger needs only the last minutes. edits.jsonl moves to edits.jsonl.1 when it
+passes 5 MB; one old file is kept. Older logs may still hold edit lines in log.jsonl.
+
 ORION_DEV_UNIVERSE_STATE overrides the folder (tests), the same as the poke hook.
 """
 
@@ -24,6 +28,10 @@ from pathlib import Path
 from typing import Any, Iterable
 
 LOG_NAME = "log.jsonl"
+EDITS_NAME = "edits.jsonl"
+EDITS_LOCK_NAME = "edits.lock"
+# edits.jsonl moves to edits.jsonl.1 once it passes this size. One old file is kept.
+EDITS_ROTATE_BYTES = 5 * 1024 * 1024
 ACTORS_FIXED = ("juniper", "prime", "hook")
 AUTHORITY_CLASSES = ("observe", "propose", "coordinate", "execute")
 # A session id: no ']', space or newline, so an actor cannot fake a "[from ...]" header.
@@ -114,26 +122,8 @@ class EventLog:
             fh = self.path.open("rb")
         except OSError:
             return [], max(int(cursor or 0), 0)
-        out: list[dict] = []
         with fh:
-            size = os.fstat(fh.fileno()).st_size
-            cursor = max(0, min(int(cursor or 0), size))
-            fh.seek(cursor)
-            data = fh.read(size - cursor)
-        end = data.rfind(b"\n")
-        if end < 0:
-            return [], cursor
-        needle = contains.encode() if contains else None
-        for raw in data[: end + 1].splitlines():
-            if not raw.strip() or (needle is not None and needle not in raw):
-                continue
-            try:
-                obj = json.loads(raw)
-            except ValueError:
-                continue
-            if isinstance(obj, dict):
-                out.append(obj)
-        return out, cursor + end + 1
+            return read_lines(fh, cursor, contains=contains)
 
     def all(self, *, contains: str | None = None) -> list[dict]:
         return self.read_since(0, contains=contains)[0]
@@ -144,6 +134,125 @@ class EventLog:
             if ev.get("kind") == "command" and ev.get("command_id") == command_id:
                 return ev
         return None
+
+
+def read_lines(fh, cursor: int, *, contains: str | None = None) -> tuple[list[dict], int]:
+    """JSON objects in an open binary file after the byte offset cursor, and the new cursor.
+    The cursor is clamped to the file size. A torn last line is left for the next read."""
+    size = os.fstat(fh.fileno()).st_size
+    cursor = max(0, min(int(cursor or 0), size))
+    fh.seek(cursor)
+    data = fh.read(size - cursor)
+    end = data.rfind(b"\n")
+    if end < 0:
+        return [], cursor
+    needle = contains.encode() if contains else None
+    out: list[dict] = []
+    for raw in data[: end + 1].splitlines():
+        if not raw.strip() or (needle is not None and needle not in raw):
+            continue
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out, cursor + end + 1
+
+
+class EditLog:
+    """edits.jsonl: one `edit` event per Edit, Write, MultiEdit or NotebookEdit call.
+
+    Appends hold an exclusive lock on edits.lock, so a rotation never cuts a line in two and
+    no writer appends to the old file after the move. Past rotate_bytes the file moves to
+    edits.jsonl.1 (the one before that is dropped) and a new edits.jsonl starts."""
+
+    def __init__(self, state: Path | str | None = None, *, rotate_bytes: int = EDITS_ROTATE_BYTES):
+        self.dir = state_dir(state)
+        self.path = self.dir / EDITS_NAME
+        self.old = self.dir / (EDITS_NAME + ".1")
+        self.rotate_bytes = rotate_bytes
+
+    def append(self, *, session_id: str, at: float | None = None, **fields: Any) -> dict:
+        event: dict[str, Any] = {"v": 1, "id": uuid.uuid4().hex[:16], "at": iso(at), "kind": "edit",
+                                 "actor": "hook", "authority_class": "observe", "session_id": session_id}
+        for k, v in fields.items():
+            if k not in event:
+                event[k] = v
+        line = (json.dumps(event, sort_keys=True, default=str) + "\n").encode()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.dir, 0o700)
+        except OSError:
+            pass
+        lock = os.open(self.dir / EDITS_LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                size = self.path.stat().st_size
+            except OSError:
+                size = 0
+            if size and size >= self.rotate_bytes:
+                os.replace(self.path, self.old)
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, line)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(lock)
+        return event
+
+    def all(self) -> list[dict]:
+        """Every edit still on disk, old file first. For tests and one-off reads."""
+        out: list[dict] = []
+        for p in (self.old, self.path):
+            try:
+                with p.open("rb") as fh:
+                    out += read_lines(fh, 0)[0]
+            except OSError:
+                pass
+        return out
+
+
+class EditTail:
+    """Reads edits.jsonl from a remembered byte offset, so each call reads only new lines.
+
+    It follows a rotation: when edits.jsonl is a new file, it first reads the rest of the
+    file it was on (now edits.jsonl.1), then the new file from the start."""
+
+    def __init__(self, log: EditLog):
+        self.log = log
+        self.ino: int | None = None
+        self.offset = 0
+
+    def read_new(self) -> list[dict]:
+        out: list[dict] = []
+        try:
+            fh = self.log.path.open("rb")
+        except OSError:
+            fh = None
+        try:
+            ino = os.fstat(fh.fileno()).st_ino if fh else None
+            if self.ino is not None and ino != self.ino:
+                try:
+                    with self.log.old.open("rb") as ofh:
+                        if os.fstat(ofh.fileno()).st_ino == self.ino:
+                            out += read_lines(ofh, self.offset)[0]
+                except OSError:
+                    pass
+                self.ino, self.offset = None, 0
+            if fh is None:
+                return out
+            if self.ino is None:
+                self.ino, self.offset = ino, 0
+            if os.fstat(fh.fileno()).st_size < self.offset:  # cut short in place: start over
+                self.offset = 0
+            got, self.offset = read_lines(fh, self.offset)
+            return out + got
+        finally:
+            if fh:
+                fh.close()
 
 
 def of_kind(events: Iterable[dict], *kinds: str) -> list[dict]:

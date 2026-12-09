@@ -13,6 +13,10 @@ divided by the window: 1,000,000 when the model id ends in "[1m]" or the session
 went past 200,000 tokens, else 200,000 (DEV_UNIVERSE_CONTEXT_WINDOW overrides). The window
 is an assumption; the token sum is measured.
 
+Once the context trigger fires for a session it stays fired (the hook keeps a latch in the
+session's state file). Without the latch, a session at 130,000 of an assumed 200,000 fires,
+then at 210,000 the window guess flips to 1,000,000 and the trigger would go quiet again.
+
 The transcript is read incrementally: the caller keeps the scan state (byte offset and
 counts) between prompts, so each prompt reads only the new lines. Typed prompts use the
 same human-turn filter as orion.dev_economics.claude_code_ingest; edited files use the
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -37,6 +42,23 @@ WINDOW_1M = 1_000_000
 # keeps a scan of a large transcript fast.
 MAX_USER_LINE = 256 * 1024
 MAX_EDITS_KEPT = 500
+PROJECTS_ROOT = Path.home() / ".claude" / "projects"
+SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+
+def find_transcript(session_id: str, projects_root: Path | str | None = None) -> Path | None:
+    """The transcript of a Claude session in this repo, or None:
+    <projects_root>/*Orion-Sapienform*/<session id>.jsonl (newest when several match)."""
+    if not isinstance(session_id, str) or not SESSION_RE.match(session_id):
+        return None
+    root = Path(projects_root) if projects_root is not None else PROJECTS_ROOT
+    try:
+        hits = [p for p in root.glob(f"*Orion-Sapienform*/{session_id}.jsonl") if p.is_file()]
+    except OSError:
+        return None
+    if not hits:
+        return None
+    return max(hits, key=lambda p: p.stat().st_mtime)
 
 
 def classify_kind(edited_paths: Iterable[str]) -> str:
@@ -154,9 +176,11 @@ def scan_transcript(path: Path | str, scan: dict[str, Any] | None = None) -> dic
 
 
 def evaluate(scan: dict[str, Any], *, seat: str | None = None, pending_prompt: bool = True,
-             env: dict[str, str] | None = None) -> dict[str, Any]:
+             env: dict[str, str] | None = None, context_latched: bool = False) -> dict[str, Any]:
     """Where this session stands. pending_prompt: count the prompt being submitted now
-    (UserPromptSubmit runs before Claude Code writes it to the transcript)."""
+    (UserPromptSubmit runs before Claude Code writes it to the transcript).
+    context_latched: the context trigger fired on an earlier prompt; it stays fired even when
+    the window guess later grows. The result's context_latched says whether to keep the latch."""
     kind = "prime" if seat == "prime" else classify_kind(scan.get("edits") or [])
     budget = BUDGETS[kind]
     prompts = int(scan.get("prompts") or 0) + (1 if pending_prompt else 0)
@@ -166,10 +190,16 @@ def evaluate(scan: dict[str, Any], *, seat: str | None = None, pending_prompt: b
     reasons = []
     if prompts >= budget:
         reasons.append(f"prompt {prompts} of a {kind} budget of {budget}")
-    if share is not None and share >= CONTEXT_LIMIT:
+    context_hit = share is not None and share >= CONTEXT_LIMIT
+    if context_hit:
         reasons.append(f"context at {round(share * 100)}% of {window:,} tokens")
+    elif context_latched:
+        now = f"{round(share * 100)}%" if share is not None else "unknown"
+        reasons.append(f"context passed {round(CONTEXT_LIMIT * 100)}% earlier (now {now} of an assumed "
+                       f"{window:,} tokens)")
     return {"kind": kind, "budget": budget, "prompts": prompts, "context_tokens": tokens, "window": window,
-            "context_share": share, "over": bool(reasons), "reason": "; ".join(reasons)}
+            "context_share": share, "over": bool(reasons), "reason": "; ".join(reasons),
+            "context_latched": bool(context_hit or context_latched)}
 
 
 def nudge_due(prompts: int, first_nudge_at: int | None) -> bool:

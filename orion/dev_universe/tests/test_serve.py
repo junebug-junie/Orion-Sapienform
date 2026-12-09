@@ -481,7 +481,7 @@ def _control_upstream(seen: list):
     return app
 
 
-def _with_upstream(tmp_path, fn, *, control_url=None):
+def _with_upstream(tmp_path, fn, *, control_url=None, paired=True):
     seen: list = []
 
     async def go():
@@ -495,6 +495,8 @@ def _with_upstream(tmp_path, fn, *, control_url=None):
         client = TestClient(TestServer(app, host="127.0.0.1", port=PORT))
         await client.start_server()
         try:
+            if paired:
+                await client.get(f"/pair?key={KEY}", allow_redirects=False)
             return await fn(client)
         finally:
             await client.close()
@@ -513,6 +515,17 @@ def test_the_three_control_plane_reads_are_proxied(tmp_path):
     assert [s[:3] for s in seen] == [("GET", "/tangents", {"status": "open"}), ("GET", "/digest", {"since": "12"}),
                                      ("GET", "/events", {"since": "3"})]
     assert all(s[3] == "application/json" for s in seen)  # never the SSE stream
+
+
+def test_control_plane_reads_need_the_pairing_cookie(tmp_path):
+    async def fn(c):
+        for path in serve.CONTROL_READS:
+            r = await c.get(path + "?since=0")
+            assert r.status == 401, path
+            assert "not paired" in (await r.json())["error"]
+        c.session.cookie_jar.update_cookies({serve.COOKIE: "wrong" * 8})
+        assert (await c.get("/control/digest")).status == 401
+    assert _with_upstream(tmp_path, fn, paired=False) == []  # nothing reached the control plane
 
 
 def test_no_control_plane_post_goes_through_the_map(tmp_path):

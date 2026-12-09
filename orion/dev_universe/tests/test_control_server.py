@@ -25,7 +25,7 @@ from orion.dev_universe import serve as serve_mod
 from orion.dev_universe.control import cli as cli_mod
 from orion.dev_universe.control import flags as F
 from orion.dev_universe.control import server as S
-from orion.dev_universe.control.log import EventLog, iso
+from orion.dev_universe.control.log import EditLog, EditTail, EventLog, iso
 
 REPO = Path(__file__).resolve().parents[3]
 A = "aaaaaaaa-0000-0000-0000-000000000001"
@@ -418,17 +418,135 @@ def _hook(name, payload, env):
                           text=True, capture_output=True, timeout=20, env={"PATH": "/usr/bin:/bin", **env})
 
 
+def _installed(state):
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "control.token").write_text("t" * 40 + "\n")
+    return state
+
+
 def test_edit_log_hook_appends_an_edit(tmp_path):
+    _installed(tmp_path)
     p = _hook("dev_universe_edit_log.py", {"session_id": A, "tool_name": "Edit", "cwd": WT,
                                            "tool_input": {"file_path": "orion/x.py"}},
               {"ORION_DEV_UNIVERSE_STATE": str(tmp_path)})
     assert p.returncode == 0 and p.stdout == ""
-    ev = EventLog(tmp_path).all()
+    ev = EditLog(tmp_path).all()
     assert len(ev) == 1 and ev[0]["kind"] == "edit" and ev[0]["path"] == f"{WT}/orion/x.py"
     assert ev[0]["repo_path"] == "orion/x.py" and ev[0]["worktree"] == WT and ev[0]["session_id"] == A
+    assert not (tmp_path / "log.jsonl").exists()  # edits stay out of the main log
     _hook("dev_universe_edit_log.py", {"session_id": A, "tool_name": "Bash", "tool_input": {"command": "ls"}},
           {"ORION_DEV_UNIVERSE_STATE": str(tmp_path)})
-    assert len(EventLog(tmp_path).all()) == 1
+    assert len(EditLog(tmp_path).all()) == 1
+
+
+def test_edit_log_hook_does_nothing_before_install_or_when_switched_off(tmp_path):
+    edit = {"session_id": A, "tool_name": "Edit", "cwd": WT, "tool_input": {"file_path": "orion/x.py"}}
+    bare = tmp_path / "bare"  # no control.token: never installed, or Orion's container
+    assert _hook("dev_universe_edit_log.py", edit, {"ORION_DEV_UNIVERSE_STATE": str(bare)}).returncode == 0
+    assert not bare.exists()
+    state = _installed(tmp_path / "state")
+    _hook("dev_universe_edit_log.py", edit, {"ORION_DEV_UNIVERSE_STATE": str(state), "ORION_DEV_UNIVERSE_HANDOFF": "0"})
+    (state / "handoff.off").write_text("")
+    _hook("dev_universe_edit_log.py", edit, {"ORION_DEV_UNIVERSE_STATE": str(state)})
+    assert EditLog(state).all() == []
+    (state / "handoff.off").unlink()
+    _hook("dev_universe_edit_log.py", edit, {"ORION_DEV_UNIVERSE_STATE": str(state)})
+    assert len(EditLog(state).all()) == 1
+
+
+def test_edit_log_rotates_past_its_size_and_the_tail_follows(tmp_path):
+    log = EditLog(tmp_path, rotate_bytes=2000)
+    tail = EditTail(log)
+    seen = []
+    for i in range(40):
+        log.append(session_id=A, path=f"{MAIN}/f{i}.py", at=T0 + i)
+        if i % 7 == 0:
+            seen += tail.read_new()
+    seen += tail.read_new()
+    assert [e["path"] for e in seen] == [f"{MAIN}/f{i}.py" for i in range(40)]  # none lost, none twice
+    assert log.path.stat().st_size < 2000 + 400 and log.old.exists()
+    assert not (tmp_path / "edits.jsonl.2").exists()  # one old file only
+    assert tail.read_new() == []
+
+
+def test_flag_tick_reads_edits_jsonl_and_keeps_ten_minutes(tmp_path):
+    now = [T0]
+    live = {"status": "ok", "sessions": [{"session_id": A}, {"session_id": B}]}
+    c = S.Control(tmp_path, live=lambda: live, snapshot=lambda: {}, tmux_exists=lambda n: False,
+                  clock=lambda: now[0])
+    c.started = T0
+    edits = EditLog(tmp_path)
+    edits.append(session_id=A, path=f"{MAIN}/orion/x.py", repo_path="orion/x.py", worktree=MAIN, at=T0 - 5)
+    edits.append(session_id=B, path=f"{MAIN}/orion/x.py", repo_path="orion/x.py", worktree=MAIN, at=T0)
+    assert [f["flag"] for f in c.flag_tick()] == ["same_file"]
+    now[0] = T0 + 700
+    edits.append(session_id=A, path=f"{MAIN}/orion/y.py", repo_path="orion/y.py", worktree=MAIN, at=T0 + 700)
+    c.flag_tick()
+    assert [e["path"] for e in c.recent_edits] == [f"{MAIN}/orion/y.py"]  # older than 10 minutes: dropped
+
+
+def test_control_reducers_fold_the_log_once_not_per_call(tmp_path, monkeypatch):
+    log = EventLog(tmp_path)
+    log.append("session_bound", actor="hook", authority_class="observe", session_id=B, spawn_id="sp-1")
+    log.append("handoff", actor=f"session:{A}", authority_class="coordinate", lineage="lin-1", spawn_id="sp-1",
+               from_session=A)
+    log.append("tangent_parked", actor=f"session:{A}", authority_class="coordinate", tangent_id="t-aaaaaa",
+               title="x", session_id=A, lineage="lin-1")
+    log.append("command", actor="juniper", authority_class="execute", command_id="cmd-00000001", route="POST /x",
+               holder="full", status=200, result={"ok": 1})
+    log.append("prime_read", actor="prime", authority_class="observe", cursor=7)
+    log.append("flag", actor="hook", authority_class="observe", cause="blocked:x", flag="blocked", at=T0)
+    reads = []
+    real = EventLog.read_since
+    monkeypatch.setattr(EventLog, "all", lambda *a, **k: pytest.fail("a full log.all() in the control plane"))
+    monkeypatch.setattr(EventLog, "read_since", lambda self, cur=0, **k: (reads.append(cur), real(self, cur, **k))[1])
+    c = S.Control(tmp_path, live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False, clock=lambda: T0)
+    assert c.tangents()["t-aaaaaa"]["status"] == "open" and c.spawn_bindings() == {"sp-1": B}
+    assert c.lineage_map() == {A: "lin-1", B: "lin-1"} and c.handoff_from() == {B: A}
+    assert c.find_command("cmd-00000001")["result"] == {"ok": 1} and c.find_command("cmd-nope0000") is None
+    assert c.prime_cursor() == 7 and c.fold.flag_causes() == {"blocked:x": T0}
+    assert reads[0] == 0 and all(r == c.log.size() for r in reads[1:])  # one full read, then only the tail
+    log.append("tangent_resolved", actor="juniper", authority_class="execute", tangent_id="t-aaaaaa", how="killed",
+               ref="no")
+    assert c.tangents()["t-aaaaaa"]["status"] == "resolved"
+    c.flag_tick()
+    assert c.raised == {"blocked:x": T0}
+
+
+def test_the_fold_starts_over_when_the_log_is_replaced(tmp_path):
+    log = EventLog(tmp_path)
+    log.append("prime_read", actor="prime", authority_class="observe", cursor=99)
+    c = S.Control(tmp_path, live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False)
+    assert c.prime_cursor() == 99
+    (tmp_path / "log.jsonl").unlink()
+    log.append("prime_read", actor="prime", authority_class="observe", cursor=3)
+    assert c.prime_cursor() == 3
+
+
+def _transcript_line(kind, **kw):
+    if kind == "user":
+        return {"type": "user", "promptSource": "typed", "message": {"role": "user", "content": kw["text"]}}
+    content = [{"type": "tool_use", "name": "Edit", "id": "e", "input": {"file_path": p}} for p in kw.get("edits", [])]
+    return {"type": "assistant", "message": {"model": "claude-opus-5-5", "content": content or [{"type": "text", "text": "ok"}],
+                                             "usage": {"input_tokens": kw.get("tokens", 1000)}}}
+
+
+def test_budget_facts_fall_back_to_the_transcript(tmp_path):
+    projects = tmp_path / "projects" / "-mnt-scripts-Orion-Sapienform-foo"
+    projects.mkdir(parents=True)
+    with (projects / f"{A}.jsonl").open("w") as fh:
+        for rec in (_transcript_line("user", text="a"), _transcript_line("assistant", edits=[f"{WT}/orion/x.py"]),
+                    _transcript_line("user", text="b"), _transcript_line("assistant", tokens=50_000)):
+            fh.write(json.dumps(rec) + "\n")
+    c = S.Control(tmp_path / "state", live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False,
+                  projects_root=tmp_path / "projects")
+    assert c._budget_facts(A) == {"budget_kind": "build", "prompts": 2, "context_share": 0.25,
+                                  "facts_source": "transcript"}
+    assert c._budget_facts(B) == {"budget_kind": None, "prompts": None, "context_share": None, "facts_source": "none"}
+    (tmp_path / "state" / "budget").mkdir(parents=True)
+    (tmp_path / "state" / "budget" / f"{A}.json").write_text(json.dumps(
+        {"last": {"kind": "design", "prompts": 4, "context_share": 0.1}}))
+    assert c._budget_facts(A)["facts_source"] == "hook_state" and c._budget_facts(A)["budget_kind"] == "design"
 
 
 def test_poke_hook_binds_a_spawned_session_once(tmp_path):
@@ -842,6 +960,8 @@ def test_hooks_create_the_state_folder_owner_only(tmp_path):
     assert _hook("dev_universe_poke.py", {}, {"ORION_DEV_UNIVERSE_STATE": str(state)}).returncode == 0
     assert stat.S_IMODE(os.stat(state).st_mode) == 0o700
     state = tmp_path / "budget-state"
+    state.mkdir(mode=0o755)
+    (state / "control.token").write_text("t" * 40)
     transcript = tmp_path / "t.jsonl"
     transcript.write_text("")
     p = _hook("dev_universe_budget.py", {"session_id": A, "transcript_path": str(transcript)},
@@ -868,3 +988,47 @@ def test_cli_handoff_retry_reuses_its_command_id_and_a_timeout_is_plain(tmp_path
     assert cli_mod.run(["handoff", "submit", str(page)], env=env, client=Slow()) == 1
     err = capsys.readouterr().err
     assert "Traceback" not in err and "again" in err
+
+
+def test_cli_says_install_when_the_control_plane_is_not_running(tmp_path, monkeypatch, capsys):
+    """Connection refused, 503, or no token: one plain line, exit 2, no traceback, for every command."""
+    import http.server
+
+    monkeypatch.setenv("ORION_DEV_UNIVERSE_STATE", str(tmp_path))
+    page = _page(tmp_path, "- new: x")
+    env = {"CLAUDE_CODE_SESSION_ID": A}
+    commands = [["handoff", "submit", str(page)], ["tangent", "resolve", "t-abcdef", "--killed", "x"],
+                ["blocked", "x"], ["scope", "y"], ["log", "message", "--to", B, "hi"], ["digest"], ["prime", "start"]]
+    with __import__("socket").socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead = f"http://127.0.0.1:{s.getsockname()[1]}"
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def _503(self):
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(b'{"error": "starting"}')
+        do_GET = do_POST = _503
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for url, token in ((dead, True), (f"http://127.0.0.1:{srv.server_address[1]}", True), (dead, False)):
+            tok = tmp_path / "control.token"
+            if token:
+                tok.write_text("t" * 40)
+            elif tok.exists():
+                tok.unlink()
+            for argv in commands:
+                capsys.readouterr()
+                assert cli_mod.run(["--url", url, *argv], env=env) == 2, (url, token, argv)
+                err = capsys.readouterr().err
+                assert "Traceback" not in err and err.count("\n") == 1, err
+                assert err.startswith("control plane not running: install with orion/dev_universe/systemd/install.sh")
+                if argv[0] == "handoff":
+                    assert err.strip().endswith(f"; your page is saved at {page}")
+    finally:
+        srv.shutdown()
+        srv.server_close()

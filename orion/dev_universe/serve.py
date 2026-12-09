@@ -21,10 +21,12 @@ start when any peer belongs to another login or is shared in, or when it cannot 
 (--allow-foreign-peers overrides). The map is read-only but unauthenticated, and holds
 Juniper's prompts and Claude Code's cost estimates.
 
-It also proxies three reads of the control plane (127.0.0.1:8791) for the page and for
-Hub: GET /control/tangents, /control/digest and /control/events. Only GETs: no route here
-forwards a POST to the control plane, so nothing reached through the map can spawn,
-type into a session, or resolve a tangent. A down control plane answers 503 with a reason.
+It also proxies three reads of the control plane (127.0.0.1:8791): GET /control/tangents,
+/control/digest and /control/events. They need the pairing cookie, like /term, because the
+digest and events carry blocked reasons and logged message text; unpaired gets 401 JSON.
+Only GETs: no route here forwards a POST to the control plane, so nothing reached through
+the map can spawn, type into a session, or resolve a tangent. A down control plane answers
+503 with a reason.
 """
 
 from __future__ import annotations
@@ -89,6 +91,7 @@ CONTROL_URL = "http://127.0.0.1:8791"
 CONTROL_TIMEOUT_SECONDS = 5.0
 # map path -> (control plane path, query keys passed on). GET /digest on the control plane
 # never moves Prime's cursor (only a POST /events prime_read does), so no flag is needed.
+# Every one needs the pairing cookie (control_read answers 401 without it).
 CONTROL_READS = {
     "/control/tangents": ("/tangents", ("status",)),
     "/control/digest": ("/digest", ("since",)),
@@ -589,7 +592,11 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
         return ws
 
     async def control_read(request):
-        """A read-only GET of the control plane. JSON only: /events is asked without SSE."""
+        """A read-only GET of the control plane, for a paired browser only. JSON only: /events
+        is asked without SSE."""
+        if not paired(request):
+            return web.json_response({"error": "this browser is not paired; open the pairing link once"},
+                                     status=401, headers={"Cache-Control": "no-store"})
         upstream_path, keys = CONTROL_READS[request.path]
         if not control_url:
             return web.json_response({"error": "control plane proxy is off", "reason": "no control URL"}, status=503)

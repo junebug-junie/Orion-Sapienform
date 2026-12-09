@@ -161,6 +161,18 @@ Orion's review round 1 on PR #4797 (7 questions):
 - Finding (Q7): `link_restored` had no magnitude, so it sorted NULLS LAST and a felt `link_lost` could be shown without its answer. It now has magnitude 1, the same as `link_lost`. The 20-event floor is `orion/physiology/event_wants.py` `source_salience` (`MIN_SOURCE_HISTORY = 20`).
   - Evidence: `test_magnitude_rules_rank_body_rows_against_each_other`.
 
+Our own review of commit 7d25d83454 (three bugs):
+
+- Finding (severe): the revision never reached the store live. The chronicle's moved-row guard (`Chronicler._drop_moved`) dropped the re-emitted drive, because its `available_at` (sql-writer's `stored_at`) had moved, and logged `temporal_self_moved_rows`. The store's revision branch was only ever tested by calling `INSERT_EVENT_SQL` directly.
+  - Fix: a moved `embodied_action` (`REVISABLE_KINDS`) is now sent to the store as a revision (`WindowWrite.revisions`) and never folded a second time; the late probe does the same for a revision that lands late. Every other kind keeps the guard. A move with no data change only updates the stored `available_at`, so the guard stops seeing it as moved. `/health` reports `revision_candidates_total`.
+  - Evidence: `test_a_late_ack_revises_the_stored_drive_through_the_chronicle` (Chronicler + real store, postgres:15), `test_a_revised_drive_reaches_the_store_and_is_never_folded_twice`, `test_other_kinds_keep_the_moved_row_guard_beside_a_revised_drive`, `test_a_moved_stored_at_alone_moves_only_the_stored_available_time`. The chronicle tests fail on the old code (verdict stays `timeout`).
+- Finding: a revision wrote `salience = EXCLUDED.salience`, which is NULL for a re-read id (`SalienceBook._score` skips stored ids), so every revision erased the rank.
+  - Fix: `COALESCE(EXCLUDED.salience, temporal_self_event.salience)`.
+  - Evidence: `test_a_revision_without_a_salience_keeps_the_stored_salience`; the chronicle test above checks the rank survives.
+- Finding: `_REVISED` compared label text, so a deploy that only rewords labels would mark every re-read drive revised.
+  - Fix: compare data fields only (verdict, payload `status`, `reason`, `witness_reason`, `motion_observed`, `earlier_outcomes`). The label is still rewritten when one of them changes. `supersedes` entries now also keep `reason`.
+  - Evidence: `test_a_label_wording_change_alone_is_not_a_revision`.
+
 ## Restart required
 
 ```bash
@@ -174,7 +186,7 @@ Orion's review round 1 on PR #4797 (7 questions):
 
 - Severity: low
 - Concern: bumping `ingested_at` makes a revised drive show in the now a second time.
-- Mitigation: only embodied_action, only when label, verdict or witness fields really change; a refold with equal fields is a no-op (tested); the second showing reads "revised: " and the replaced words stay in `payload.supersedes`.
+- Mitigation: only embodied_action, only when a data field (status, reason, witness fields, earlier outcomes) really changes; a refold with equal fields is a no-op (tested); the second showing reads "revised: " and the replaced words stay in `payload.supersedes`.
 - Severity: low
 - Concern: camera fix and witness update are UNVERIFIED on the running system until deployed. Check: `cli status` camera leaf reads observed for 10 minutes; a failed-then-witnessed drive shows the witness words in `GET /temporal-self/now`.
 - Mitigation: issues close with `Fixes`; live proof goes in a comment after deploy.

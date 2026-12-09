@@ -629,3 +629,52 @@ def test_action_outcome_source_reads_act_rows_only():
         assert kinds == ["act:make", "self_regulate"]
 
     with_db(scenario_fn)
+
+
+def test_a_late_ack_revises_the_stored_drive_through_the_chronicle():
+    """PR #4797 review (commit 7d25d83454): the revision branch was only tested by calling INSERT_EVENT_SQL directly;
+    live, the chronicle's moved-row guard dropped the re-emitted drive first. This runs the Chronicler against the real
+    store: the drive is stored as timeout, the late ack moves stored_at, and the stored row becomes completed, keeps
+    its salience, keeps the replaced words, and is folded once."""
+    from app.temporal_self_chronicle import ChronicleConfig, SalienceBook
+    from orion.integration.organs import load_organs
+    from orion.temporal_self import ReducerConfig
+    from test_temporal_self_chronicle import ack_late, revised_drive_world
+
+    async def scenario_fn(pool):
+        w, eid = revised_drive_world()
+        store = ChronicleStore(pool)
+        ch = Chronicler(store=store, reader=FakeReader(w), now=lambda: w.now,
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0),
+                        salience=SalienceBook(load_organs().magnitude_rule, store.magnitude_history))
+
+        async def until(t):
+            while w.now < t:
+                w.now += STEP
+                assert (await ch.step())["error"] is None
+
+        async def row():
+            async with pool.connection() as conn:
+                return await (await conn.execute(
+                    "SELECT verdict, label, salience, payload_json, ingested_at, late_unfolded"
+                    " FROM temporal_self_event WHERE event_id = %s", (eid,))).fetchone()
+
+        await until(T0 + timedelta(minutes=40))
+        first = await row()
+        assert first["verdict"] == "timeout"
+        async with pool.connection() as conn:   # as if ranked and shown an hour ago
+            await conn.execute("UPDATE temporal_self_event SET salience = 0.6, ingested_at = ingested_at"
+                               " - interval '1 hour' WHERE event_id = %s", (eid,))
+        aged = await row()
+        ack_late(w)
+        await until(T0 + timedelta(hours=1, minutes=30))
+        after = await row()
+        assert after["verdict"] == "completed" and "after timeout" in after["label"]
+        assert after["salience"] == 0.6                      # a revision arrives unscored: keep the stored rank
+        assert after["ingested_at"] > aged["ingested_at"]     # the now shows it again
+        assert after["late_unfolded"] is False
+        (old,) = after["payload_json"]["supersedes"]
+        assert old["verdict"] == "timeout" and old["label"] == first["label"]
+        assert ch.moved_total == 0 and ch.revision_candidates_total == 1
+
+    with_db(scenario_fn)

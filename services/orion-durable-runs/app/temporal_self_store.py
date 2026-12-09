@@ -60,6 +60,10 @@ class WindowWrite:
     state_gz: Optional[bytes] = None   # pack_state(state), precomputed off the event loop
     # event_id -> salience (Orion's now, integration patch 1); absent ids are stored NULL.
     salience: dict[str, Optional[float]] = field(default_factory=dict)
+    # Stored embodied_action events re-read with a moved available time (chronicle REVISABLE_KINDS): written, never
+    # folded, so INSERT_EVENT_SQL's revision branch can update the stored words. Written with late=True so the
+    # stored late_unfolded flag is kept as it is (old AND true = old).
+    revisions: list[TemporalSelfEventV1] = field(default_factory=list)
 
 
 @dataclass
@@ -75,21 +79,24 @@ class StaleWriterError(RuntimeError):
 
 
 # The revision test for the one kind whose stored event may be updated (issue #4788; PR #4797 review, question 2).
-# The label carries status, reason and the witness words, and the verdict is the status, so a late ack (timeout ->
-# completed) or a second terminal outcome counts as well as a late witness. The payload's own witness fields are
-# compared too, for a witness change the label words do not show. available_at alone (stored_at moved, nothing
-# else) is not a revision.
-_REVISED = ("(temporal_self_event.source_kind = 'embodied_action'"
-            " AND (temporal_self_event.label IS DISTINCT FROM EXCLUDED.label"
-            " OR temporal_self_event.verdict IS DISTINCT FROM EXCLUDED.verdict"
-            " OR temporal_self_event.payload_json->'witness_reason'"
-            " IS DISTINCT FROM EXCLUDED.payload_json->'witness_reason'"
-            " OR temporal_self_event.payload_json->'motion_observed'"
-            " IS DISTINCT FROM EXCLUDED.payload_json->'motion_observed'))")
+# Data fields only: the verdict and payload status (a late ack, timeout -> completed, or a second terminal outcome),
+# the reason, the witness fields and the earlier outcomes. Never the label text: the label is code-written from these
+# fields, so a deploy that only changes its wording must not mark every re-read drive revised (PR #4797 review 2).
+# When a data field changed, the label is rewritten with the rest. available_at alone (stored_at moved, nothing else)
+# is not a revision: it only moves the stored available_at (_MOVED below), so the chronicle's moved-row test stops
+# seeing the row as moved.
+_EMBODIED = "temporal_self_event.source_kind = 'embodied_action'"
+_REVISED = ("(" + _EMBODIED + " AND (temporal_self_event.verdict IS DISTINCT FROM EXCLUDED.verdict"
+            + "".join(f" OR temporal_self_event.payload_json->'{k}' IS DISTINCT FROM EXCLUDED.payload_json->'{k}'"
+                      for k in ("status", "reason", "witness_reason", "motion_observed", "earlier_outcomes"))
+            + "))")
+_MOVED = ("(" + _EMBODIED + " AND temporal_self_event.payload_json->'available_at'"
+          " IS DISTINCT FROM EXCLUDED.payload_json->'available_at')")
 # The words being replaced, kept in payload.supersedes (oldest first) so a cite made against them stays auditable
 # (PR #4797 review, question 3). The SET expressions read the old row, so these are the superseded values.
 _SUPERSEDED_ENTRY = ("jsonb_build_object('label', temporal_self_event.label,"
                      " 'verdict', temporal_self_event.verdict,"
+                     " 'reason', temporal_self_event.payload_json->'reason',"
                      " 'witness_reason', temporal_self_event.payload_json->'witness_reason',"
                      " 'motion_observed', temporal_self_event.payload_json->'motion_observed',"
                      " 'ingested_at', temporal_self_event.ingested_at)")
@@ -106,18 +113,22 @@ ON CONFLICT (event_id) DO UPDATE SET
   late_unfolded = temporal_self_event.late_unfolded AND EXCLUDED.late_unfolded,
   label = CASE WHEN {_W} THEN EXCLUDED.label ELSE temporal_self_event.label END,
   verdict = CASE WHEN {_W} THEN EXCLUDED.verdict ELSE temporal_self_event.verdict END,
-  payload_json = CASE WHEN {_W} THEN {_P} ELSE temporal_self_event.payload_json END,
-  salience = CASE WHEN {_W} THEN EXCLUDED.salience ELSE temporal_self_event.salience END,
+  payload_json = CASE WHEN {_W} THEN {_P}
+    WHEN {_M} THEN jsonb_set(temporal_self_event.payload_json, '{available_at}', EXCLUDED.payload_json->'available_at')
+    ELSE temporal_self_event.payload_json END,
+  salience = CASE WHEN {_W} THEN COALESCE(EXCLUDED.salience, temporal_self_event.salience)
+    ELSE temporal_self_event.salience END,
   ingested_at = CASE WHEN {_W} THEN now() ELSE temporal_self_event.ingested_at END
-  WHERE (temporal_self_event.late_unfolded AND NOT EXCLUDED.late_unfolded) OR {_W}
-""".replace("{_P}", _REVISED_PAYLOAD).replace("{_W}", _REVISED)
+  WHERE (temporal_self_event.late_unfolded AND NOT EXCLUDED.late_unfolded) OR {_W} OR {_M}
+""".replace("{_P}", _REVISED_PAYLOAD).replace("{_W}", _REVISED).replace("{_M}", _MOVED)
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
 # Every other conflict keeps the first row: an event is written once.
 #
 # One exception, embodied_action only (issue #4788): a drive that was already consequential (failed, timeout, ...)
 # is stored from its first row. A camera witness or a later terminal outcome lands later (sql-writer folds it in and
-# moves stored_at, so the adapter emits the same event id again). When the label, verdict or witness fields differ,
-# the stored label, verdict, payload and salience take the new values, the replaced words are appended to
+# moves stored_at, so the adapter emits the same event id again). When a data field differs (_REVISED; never the label),
+# the stored label, verdict, payload and salience take the new values (salience only when the new row carries one:
+# the chronicle never re-scores a stored id, so a revision arrives NULL and keeps the stored salience), the replaced words are appended to
 # payload.supersedes, and ingested_at moves to now, so GET /temporal-self/now (which reads "new since you last looked"
 # by ingested_at) shows the drive again. now.now_label prefixes such a row "revised: ", so the second showing reads
 # as the same drive revised, not a second drive. A refold of the same row changes nothing (the fields are equal), so
@@ -193,7 +204,8 @@ def window_event_rows(w: WindowWrite) -> list[dict]:
     one cycle share occurred_at, so source-order inserts let anyone who can read the table recover the blinded arm
     from physical row order. event_id carries the random hypothesis id, so this order says nothing about the arm."""
     rows = ([event_row(e, salience=w.salience.get(e.event_id)) for e in w.events]
-            + [event_row(e, late=True, salience=w.salience.get(e.event_id)) for e in w.late_events])
+            + [event_row(e, late=True, salience=w.salience.get(e.event_id)) for e in w.late_events]
+            + [event_row(e, late=True, salience=w.salience.get(e.event_id)) for e in w.revisions])
     return sorted(rows, key=lambda r: r["event_id"])
 
 

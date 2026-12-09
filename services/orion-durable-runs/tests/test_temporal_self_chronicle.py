@@ -341,6 +341,71 @@ def test_a_row_whose_available_time_moves_later_is_not_folded_twice():
     assert ch.moved_total == 1 and ch.health()["moved_total"] == 1
 
 
+def drive_row(status: str, stored_at: datetime, **kw) -> dict:
+    row = {"action_id": "a-1", "body_id": "hermes-car", "node": "hermes", "source": "orion", "who": None,
+           "correlation_id": "drive-1", "requested": {"left": 40, "right": 40, "ttl_ms": 200}, "applied": {},
+           "status": status, "reason": "no_ack_from_uno", "motion_observed": None, "witness_reason": None,
+           "started_at": T0 + timedelta(minutes=10), "ended_at": T0 + timedelta(minutes=10, seconds=1),
+           "stored_at": stored_at}
+    row.update(kw)
+    return row
+
+
+def revised_drive_world() -> tuple[World, str]:
+    """A timeout drive stored first; a late ack then turns it completed and sql-writer moves stored_at 40 min on."""
+    from orion.temporal_self.sources import embodied_action
+    w = scenario()
+    first = drive_row("timeout", T0 + timedelta(minutes=10, seconds=2), timeline=[{"status": "timeout"}])
+    w.add("embodied_action", first)
+    return w, embodied_action(first, TZ).event_id
+
+
+def ack_late(w: World) -> None:
+    w.rows = [r for r in w.rows if r.kind != "embodied_action"]
+    w.add("embodied_action", drive_row("completed", T0 + timedelta(minutes=50), reason="applied_output_ttl_elapsed",
+                                       timeline=[{"status": "timeout"}, {"status": "completed"}]))
+
+
+def test_a_revised_drive_reaches_the_store_and_is_never_folded_twice(monkeypatch):
+    """PR #4797 review (commit 7d25d83454): the moved-row guard dropped the re-emitted drive before the store saw it,
+    so the store's revision branch never fired live. A moved embodied_action now goes to the store, not the fold."""
+    import app.temporal_self_chronicle as mod
+    folded: list[str] = []
+    real_fold = mod.fold
+    monkeypatch.setattr(mod, "fold", lambda s, t, ev, c: (folded.extend(e.event_id for e in ev), real_fold(s, t, ev, c))[1])
+    w, eid = revised_drive_world()
+    store = FakeStore()
+    ch = chronicler(w, store)
+    run(ch, w, T0 + timedelta(minutes=40))
+    assert store.events[eid][0].verdict == "timeout"
+    ack_late(w)
+    run(ch, w, T0 + timedelta(hours=1, minutes=30))
+    stored, late = store.events[eid]
+    assert stored.verdict == "completed" and "after timeout" in stored.label and late is False
+    assert folded.count(eid) == 1                      # folded once, at its first available time
+    assert ch.moved_total == 0 and ch.revision_candidates_total == 1
+    assert ch.health()["revision_candidates_total"] == 1
+
+
+def test_other_kinds_keep_the_moved_row_guard_beside_a_revised_drive():
+    def run_row(done):
+        return {"run_id": "run-x", "decided_at": T0, "turn_started_at": T0 + timedelta(minutes=1), "arm": "a",
+                "offered": [], "completed_at": done, "turn_ok": True, "n_tested": 1, "n_moved": 0, "n_formed": 0}
+
+    w, eid = revised_drive_world()
+    w.add("curiosity_run", run_row(T0 + timedelta(minutes=20)))
+    store = FakeStore()
+    ch = chronicler(w, store)
+    run(ch, w, T0 + timedelta(minutes=40))
+    ack_late(w)
+    w.rows = [r for r in w.rows if r.row.get("run_id") != "run-x"]
+    w.add("curiosity_run", run_row(T0 + timedelta(minutes=50)))
+    run(ch, w, T0 + timedelta(hours=1, minutes=30))
+    assert ch.moved_total == 1 and ch.revision_candidates_total == 1
+    assert store.events[eid][0].verdict == "completed"
+    assert [json.loads(v)["kind"] for v in store.arcs.values()].count("curiosity") == 1
+
+
 def test_reset_refold_still_folds_rows_it_had_stored():
     w1, s1 = scenario(), FakeStore()
     run(chronicler(w1, s1), w1, T0 + timedelta(hours=2))

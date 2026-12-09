@@ -234,3 +234,61 @@ def test_each_revision_keeps_the_words_it_replaced_and_the_now_marks_it():
         assert len((await _get(pool, first.event_id))["payload_json"]["supersedes"]) == 2
 
     with_db(scenario)
+
+
+def test_a_revision_without_a_salience_keeps_the_stored_salience():
+    """PR #4797 review: the chronicle never re-scores a stored id (SalienceBook._score skips it), so a revision
+    arrives with salience NULL. It must keep the stored rank, not erase it."""
+    from orion.temporal_self import sources as S
+
+    async def scenario(pool):
+        first = S.embodied_action(_row(status="timeout", timeline=_tl("accepted", "timeout")))
+        await _store(pool, first, salience=0.6)
+        await _store(pool, S.embodied_action(_row(status="completed", reason="applied_output_ttl_elapsed",
+                                                  timeline=_tl("accepted", "timeout", "completed"),
+                                                  stored_at=T + timedelta(minutes=1))), salience=None)
+        after = await _get(pool, first.event_id)
+        assert after["verdict"] == "completed" and after["salience"] == 0.6
+
+    with_db(scenario)
+
+
+def test_a_label_wording_change_alone_is_not_a_revision():
+    """PR #4797 review: a deploy that only rewords the label must not mark every re-read drive revised."""
+    from orion.temporal_self import sources as S
+
+    async def scenario(pool):
+        first = S.embodied_action(_row())
+        await _store(pool, first)
+        await _age_ingested(pool, first.event_id)
+        before = await _get(pool, first.event_id)
+        reworded = first.model_copy(update={"label": "new wording for the same drive"})
+        await _store(pool, reworded)
+        after = await _get(pool, first.event_id)
+        assert after["label"] == before["label"] and after["ingested_at"] == before["ingested_at"]
+        assert "supersedes" not in after["payload_json"]
+        # A data change still rewrites the label with it.
+        await _store(pool, S.embodied_action(_row(motion_observed=False, witness_reason="witnessed")))
+        assert "witness saw no motion" in (await _get(pool, first.event_id))["label"]
+
+    with_db(scenario)
+
+
+def test_a_moved_stored_at_alone_moves_only_the_stored_available_time():
+    """sql-writer moved stored_at with no data change: not a revision (no new words, no new ingest time), but the
+    stored available_at follows, so the chronicle's moved-row test stops seeing the row as moved."""
+    from orion.temporal_self import sources as S
+
+    async def scenario(pool):
+        first = S.embodied_action(_row())
+        await _store(pool, first)
+        await _age_ingested(pool, first.event_id)
+        before = await _get(pool, first.event_id)
+        moved = S.embodied_action(_row(stored_at=T + timedelta(minutes=9)))
+        await _store(pool, moved, late=True)
+        after = await _get(pool, first.event_id)
+        assert after["label"] == before["label"] and after["ingested_at"] == before["ingested_at"]
+        assert after["payload_json"]["available_at"] == moved.payload["available_at"]
+        assert "supersedes" not in after["payload_json"] and after["late_unfolded"] is False
+
+    with_db(scenario)

@@ -46,6 +46,10 @@ logger = logging.getLogger("orion-durable-runs.temporal_self_chronicle")
 MAX_WINDOW_SEC = 3600.0       # one window reads at most an hour of rows
 MAX_WINDOWS_PER_STEP = 48     # first-boot backfill (~1.5 days) finishes in one step
 LATE_PROBE_SEC = 1800.0       # rows written up to 30 min after their window was read are counted
+# Kinds whose stored event may be revised in place when its source row changes (issue #4788): a re-read with a moved
+# available time is not folded again, but it still goes to the store, whose INSERT_EVENT_SQL revision branch decides
+# whether the words changed. Every other kind keeps the moved-row guard (dropped, counted in moved_total).
+REVISABLE_KINDS = frozenset({"embodied_action"})
 LATE_PROBE_OVERRIDES = {
     # episode_memory needs none: it is read by its write time and folds when it lands (#3400).
     # A visual attempt reads `active` until it finishes; `abandoned` lands a median 5,398 s
@@ -197,6 +201,7 @@ class Chronicler:
         self.windows = 0
         self.late_total = 0
         self.moved_total = 0
+        self.revision_candidates_total = 0   # moved REVISABLE_KINDS rows sent to the store's revision branch
         self.days_closed: list[str] = []
         self.reset_reason: Optional[str] = None
         self.last_error: Optional[str] = None
@@ -260,7 +265,9 @@ class Chronicler:
         self.steps += 1
         return self.summary(now, windows=n)
 
-    async def _late(self, lo: datetime) -> list[TemporalSelfEventV1]:
+    async def _late(self, lo: datetime) -> tuple[list[TemporalSelfEventV1], list[TemporalSelfEventV1]]:
+        """Rows that became visible after their window was read: (never stored -> fold late, stored
+        revisable rows whose available time moved -> store-only revisions)."""
         assert self._origin is not None
         found: dict[str, TemporalSelfEventV1] = {}
         plo = max(lo - timedelta(seconds=self._cfg.late_probe_sec), self._origin)
@@ -273,34 +280,45 @@ class Chronicler:
                 _, cands = await self._reader.read(klo, plo, ticks=False, kinds=[kind])
                 found.update((e.event_id, e) for e in cands)
         if not found:
-            return []
+            return [], []
         stored = await self._store.stored_available(found)
-        return [found[i] for i in sorted(set(found) - set(stored))]
+        revisions = [found[i] for i in sorted(stored) if found[i].source_kind in REVISABLE_KINDS
+                     and stored[i] != available_at(found[i])]
+        return [found[i] for i in sorted(set(found) - set(stored))], revisions
 
-    async def _drop_moved(self, events: list[TemporalSelfEventV1]) -> list[TemporalSelfEventV1]:
+    async def _drop_moved(self, events: list[TemporalSelfEventV1]
+                          ) -> tuple[list[TemporalSelfEventV1], list[TemporalSelfEventV1]]:
         """An in-window event that is already stored had its available time moved later after it
         was folded (e.g. an upsert that rewrites ``completed_at``): folding it again would count
         it twice under a new order key. A re-fold after a reset reads the same rows at the SAME
-        available time, so those still fold."""
+        available time, so those still fold.
+
+        Returns (events to fold, store-only revisions). A moved REVISABLE_KINDS row (a drive whose
+        witness or late ack landed after it was stored) is never folded again, but it is written so
+        the store's revision branch can update the stored words (issue #4788, PR #4797 review)."""
         if not events:
-            return events
+            return events, []
         stored = await self._store.stored_available(e.event_id for e in events)
-        moved = [e for e in events if e.event_id in stored and stored[e.event_id] != available_at(e)]
+        moved_all = [e for e in events if e.event_id in stored and stored[e.event_id] != available_at(e)]
+        revisions = [e for e in moved_all if e.source_kind in REVISABLE_KINDS]
+        moved = [e for e in moved_all if e.source_kind not in REVISABLE_KINDS]
+        if moved_all:
+            ids = {e.event_id for e in moved_all}
+            events = [e for e in events if e.event_id not in ids]
         if moved:
             self.moved_total += len(moved)
             logger.warning("temporal_self_moved_rows count=%d ids=%s", len(moved),
                            ",".join(e.event_id for e in moved[:5]))
-            ids = {e.event_id for e in moved}
-            events = [e for e in events if e.event_id not in ids]
-        return events
+        return events, revisions
 
     async def _window(self, lo: datetime, hi: datetime, now: datetime) -> None:
         cfg = self._cfg.reducer
         prev = self._state
         assert prev is not None
         ticks, events = await self._reader.read(lo, hi)
-        events = await self._drop_moved(events)
-        late = await self._late(lo)
+        events, revisions = await self._drop_moved(events)
+        late, late_revisions = await self._late(lo)
+        revisions = list({e.event_id: e for e in revisions + late_revisions}.values())
 
         def reduce():
             # Pure and CPU-bound (deep copies of a state up to ~1.2 MB, p95 0.23 s per window
@@ -327,13 +345,14 @@ class Chronicler:
         await self._store.commit_window(WindowWrite(
             state=s, watermark=hi, frame=frame, events=events, late_events=late, arcs=list(arcs.values()),
             days=days, now=now, origin=self._origin, expected_prev=self._stored_watermark, state_gz=state_gz,
-            salience=salience))
+            salience=salience, revisions=revisions))
         if self._salience is not None:
             self._salience.commit(pending, now)
         self._state, self._watermark, self._stored_watermark = s, hi, hi
         self.frame = frame
         self.windows += 1
         self.late_total += len(late)
+        self.revision_candidates_total += len(revisions)
         for d in days:
             self.days_closed.append(d.day_id)
             logger.info("temporal_self_day_closed day=%s arcs=%d", d.day_id, len(d.arcs))
@@ -399,5 +418,6 @@ class Chronicler:
     def health(self) -> dict:
         now = self._now().astimezone(timezone.utc)
         return dict(self.summary(now, windows=self.windows), steps=self.steps, windows_total=self.windows,
-                    late_total=self.late_total, moved_total=self.moved_total, days_closed=self.days_closed[-7:], reset_reason=self.reset_reason,
+                    late_total=self.late_total, moved_total=self.moved_total,
+                    revision_candidates_total=self.revision_candidates_total, days_closed=self.days_closed[-7:], reset_reason=self.reset_reason,
                     origin=self._origin.isoformat() if self._origin else None, last_retention=self.last_retention)

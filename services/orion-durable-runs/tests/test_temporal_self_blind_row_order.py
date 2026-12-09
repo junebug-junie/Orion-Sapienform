@@ -33,7 +33,7 @@ def test_a_cycle_read_dream_arm_first_is_not_stored_dream_arm_first():
     # Source order: dream arm first. Ids are random hex, so here the control ids sort first.
     events = [_hyp("dh-f00000000001", dream), _hyp("dh-f00000000002", dream),
               _hyp("dh-000000000003", control), _hyp("dh-000000000004", control)]
-    w = SimpleNamespace(events=events, late_events=[], salience={})
+    w = SimpleNamespace(events=events, late_events=[], salience={}, revisions=[])
     rows = window_event_rows(w)
     assert [r["event_id"] for r in rows] == sorted(e.event_id for e in events)
     assert [r["event_id"] for r in rows] != [e.event_id for e in events]
@@ -41,7 +41,7 @@ def test_a_cycle_read_dream_arm_first_is_not_stored_dream_arm_first():
 
 def test_late_events_are_kept_and_flagged():
     dream, control = get_args(HypothesisArm)
-    w = SimpleNamespace(events=[_hyp("dh-b00000000001", dream)], late_events=[_hyp("dh-a00000000002", control)],
+    w = SimpleNamespace(revisions=[], events=[_hyp("dh-b00000000001", dream)], late_events=[_hyp("dh-a00000000002", control)],
                         salience={})
     rows = window_event_rows(w)
     assert [(r["event_id"].split(":")[-1], r["late"]) for r in rows] == [("dh-a00000000002", True),

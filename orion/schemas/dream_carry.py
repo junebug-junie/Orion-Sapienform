@@ -19,10 +19,10 @@ with no dream. A hand-started carry with zero hops has nothing to fall back to: 
 """
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 from uuid import NAMESPACE_URL, uuid5
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from orion.schemas.dream_day import DreamDayNowItemV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
@@ -128,6 +128,13 @@ class DreamCarryStepRequestV1(BaseModel):
     # Left out of the dump when empty, so a request without a now is byte-identical to the
     # pre-#3972 shape (an older orion-dream, extra="forbid", still accepts it).
     now: list[DreamDayNowItemV1] = Field(default_factory=list, max_length=NOW_MAX_ITEMS)
+
+    @field_validator("now", mode="before")
+    @classmethod
+    def _keep_first_now_items(cls, v: Any) -> Any:
+        """A longer now (a durable-runs built with more seats than this build, #4752) keeps its first NOW_MAX_ITEMS
+        items, the server's order, instead of refusing the whole step. Raising the cap then needs no deploy order."""
+        return v[:NOW_MAX_ITEMS] if isinstance(v, list) and len(v) > NOW_MAX_ITEMS else v
 
     @model_validator(mode="after")
     def step_shape(self):

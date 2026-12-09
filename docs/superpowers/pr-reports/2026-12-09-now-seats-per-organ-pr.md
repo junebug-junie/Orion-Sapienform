@@ -189,10 +189,44 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 
 orion-attention-runtime reads the raw JSON and needs no rebuild. The post-pull rebuild (scripts/rebuild_services_from_git_diff.sh) picks its own order from the diff; run these five by hand in this order, or check that its order puts orion-durable-runs last.
 
+## Live checks after deploy
+
+Run after orion-durable-runs is rebuilt. Set DEPLOY to its restart time (UTC).
+
+1. Readers get up to 24 items. Read-only SQL on stored reads (`scripts/orion_sql_read.py`):
+
+```sql
+SELECT reader_organ, count(*) AS reads, max(cardinality(event_ids)) AS max_items,
+       count(*) FILTER (WHERE cardinality(event_ids) > 12) AS reads_over_12
+FROM experience_shown WHERE shown_at > 'DEPLOY'::timestamptz GROUP BY reader_organ ORDER BY 3 DESC;
+```
+
+Pass: prime, dream or memory show max_items above 12 on reads with windows of 5 h or more. (Before: 12 for build_now readers; rows above 12 came from pinned or included rows.)
+
+2. Server-side total-cap drops for Prime over a day. This is an inspection read: it stores one experience_shown row but never moves Prime's cursor (`since=` given):
+
+```bash
+docker exec orion-athena-durable-runs python -c "import json,urllib.request,datetime as d;s=(d.datetime.now(d.timezone.utc)-d.timedelta(hours=24)).isoformat();b=json.load(urllib.request.urlopen('http://localhost:8121/temporal-self/now?organ=prime&since='+s.replace('+','%2B')));print(len(b['items']),b['dropped_by_total_cap'],b['dropped_by_organ_cap'],len({i['organ'] for i in b['items']}))"
+```
+
+Pass: 24 items, one seat for every organ with rows (4th number equals the organs present), and dropped_by_total_cap lower than before (replay: 477 per 100 day-long frames at 24 seats against 1677 at 12). At 1 h it should be 0.
+
+3. Prime renders and uses the extra items. Prime's frame text is not stored, so the proof is a cite of an item past seat 12:
+
+```sql
+SELECT count(*) FROM experience_use u JOIN experience_shown s ON s.shown_id = u.shown_id
+WHERE s.reader_organ = 'prime' AND s.shown_at > 'DEPLOY'::timestamptz
+  AND array_position(s.event_ids, u.event_id) > 12;
+```
+
+Pass: above 0 within a few days. Zero after a week means Prime does not see or use the extra seats; that would be UNVERIFIED, not proven.
+
+4. No reader lost its now: `docker logs orion-athena-thought --since DEPLOY 2>&1 | grep -c temporal_now_items_over_cap` stays 0 once all readers run this build (a hit means a reader still has the old cap).
+
 ## Risks / concerns
 
 - Severity: medium. Concern: the issue's locked bar still fails at 24 h windows at 24 seats: curiosity loses 19.9 % of its share (its second seat, ordered by the same rarity tie-break), and organ-cap drops rise 200 per 100 frames (true at every cap; it is the body rate over a day). Chat itself is seated in every 24 h frame. Mitigation: 28 seats passes the share part (chat -12.1 %, curiosity -1 %), 32 passes it with -6 %; each costs more tokens on long reads. Only ~25 of ~1,960 reads a week use a 24 h window. Juniper decides whether issue #4752 closes on "chat keeps its seat" or needs the share bar too.
-- Severity: medium. Concern: a reader deployed before this patch gets no now at all from a 24-item reply. Mitigation: the deploy order above; this patch makes later raises safe.
+- Severity: medium. Concern: a reader deployed before this patch gets no now at all from a 24-item reply, and an old orion-dream refuses a 24-item carry step. Mitigation: the deploy order above, for this one deploy only. After it, every reader keeps the first items of a longer now (coerce_temporal_now, and DreamCarryStepRequestV1.now cuts before validation), so a later raise needs no order.
 - Severity: low. Concern: the dream carry eval's real 24-item prompt is 6772 of its 7000-char budget; a worst case with every line at 260 chars would be ~9,700. The 7000 is the eval's own number, not a model limit. Mitigation: noted.
 - Severity: low. Concern: token counts are estimates (chars / 4). Mitigation: char counts are exact.
 - Issues opened: issue #4778. Issues closed: issue #4752 (on merge).

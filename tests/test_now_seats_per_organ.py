@@ -71,3 +71,12 @@ def test_an_older_reader_keeps_the_first_items_of_a_longer_now():
     assert now is not None
     assert [i.event_id for i in now.items] == [f"chat_turn:{j}" for j in range(NOW_MAX_ITEMS)]
     assert now.dropped_by_total_cap == 5
+
+
+def test_a_dream_carry_step_keeps_the_first_items_of_a_longer_now():
+    from orion.schemas.dream_carry import DreamCarryStepRequestV1
+
+    long = [{"event_id": f"chat_turn:{j}", "organ": "chat", "label": "x"} for j in range(NOW_MAX_ITEMS + 6)]
+    kept = DreamCarryStepRequestV1._keep_first_now_items(long)
+    assert [i["event_id"] for i in kept] == [f"chat_turn:{j}" for j in range(NOW_MAX_ITEMS)]
+    assert DreamCarryStepRequestV1.model_fields["now"].metadata  # max_length still guards the field after the cut

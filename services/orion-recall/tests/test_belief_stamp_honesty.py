@@ -192,7 +192,7 @@ def test_measure_script_reports_path_and_added_chars(monkeypatch):
         mod.main()
     s = json.loads(buf.getvalue())["summary"]
     assert s["belief_turns_bound_fired_injected"] == 1 and s["belief_turns_bound_fired_recency"] == 0
-    assert s["belief_turns_bound_added_orion_chars"] == 1 and s["belief_turns_multi_row_stamp"] == 1
+    assert s["belief_turns_bound_added_orion_chars"] == 1 and s["belief_turns_multi_recall"] == 1
 
 
 def test_measure_script_reports_belief_share_and_trace_gaps(monkeypatch):
@@ -267,3 +267,32 @@ def test_author_census_counts_rows_by_class():
     assert got["line_author"][ca.USER] == 2 and got["line_author"][ca.ORION_UNPROMPTED] == 1
     assert got["line_author"][ca.NPC] == 1
     assert sum(got["reply_author"].values()) == got["rows"]
+
+
+# --- Orion r1 on PR #4810, q6: path tags never lie ---------------------------------------------
+
+
+def test_tag_recency_keeps_an_injected_tag():
+    from app.fusion import _tag_recency
+
+    cand = {"id": "x", "source": "falkor_chat", "tags": ["chat", ba.BELIEF_PATH_INJECTED_TAG]}
+    assert _tag_recency(cand)["tags"] == ["chat", ba.BELIEF_PATH_INJECTED_TAG]
+    plain = _tag_recency({"id": "y", "source": "falkor_chat", "tags": ["chat"]})
+    assert plain["tags"] == ["chat", ba.BELIEF_PATH_RECENCY_TAG]
+
+
+def test_untagged_chat_line_is_unknown_path_not_recency():
+    line = _item(0, f'ExactUserText: "q0" OrionResponse: "{LONG}"', HUB)
+    _, stamp = ba.apply_belief_bound([line], max_share=0.25, floor_chars=280)
+    assert stamp["bound_fired"] is True
+    assert stamp["orion_lines_clamped_unknown_path"] == 1 and stamp["bound_fired_unknown_path"] is True
+    assert stamp["orion_lines_clamped_recency"] == 0 and stamp["bound_fired_recency"] is False
+
+
+def test_a_row_on_both_paths_is_charged_to_injected():
+    inj = _item(0, f'ExactUserText: "q0" OrionResponse: "{LONG}"', HUB + [ba.BELIEF_PATH_INJECTED_TAG])
+    same_id_recency = MemoryItemV1(id="t0", source="falkor_chat", snippet=inj.snippet, ts=TS,
+                                   tags=HUB + [ba.BELIEF_PATH_RECENCY_TAG])
+    _, stamp = ba.apply_belief_bound([inj, same_id_recency], max_share=0.25, floor_chars=280)
+    assert stamp["orion_lines_clamped_injected"] == stamp["orion_lines_clamped"]
+    assert stamp["orion_lines_clamped_recency"] == 0 and stamp["bound_fired_recency"] is False

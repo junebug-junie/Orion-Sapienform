@@ -130,22 +130,28 @@ def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
     return list(fused) + [i for i in items if i not in seen], ("fusion_pre_bound" if fused else "fusion_empty")
 
 
-def _stamp_continuity_block(bundle: Any, *, lived_rendered: bool, lived_lines: int) -> Dict[str, Any] | None:
+def _stamp_continuity_block(
+    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = ""
+) -> Dict[str, Any] | None:
     """Make sure the continuity render carries the continuity_authorship stamp and name what the
     block holds (issue #4792). Fusion's bound stamps the chat thread; with no chat line selected
-    it stamps nothing, so this adds the no-thread stamp (chat counts 0, orion_share None)."""
+    it stamps nothing, so this adds the no-thread stamp (chat counts 0, orion_share None).
+    thread_text is the block before the lived memories: when it holds text and fusion left no
+    stamp, the block says not_measured instead of "held nothing" (Orion r1 q2 on PR #4810)."""
     stats = getattr(bundle, "stats", None)
     if stats is None:
         return None
     diag = dict(stats.diagnostic or {})
     stamp = diag.get("continuity_authorship")
+    not_measured = False
     if not isinstance(stamp, dict):
+        not_measured = bool(str(thread_text or "").strip())
         stamp = no_thread_stamp(
             max_share=settings.RECALL_CONTINUITY_MAX_ORION_SHARE,
             floor_chars=settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS,
             bound_enabled=settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED,
         )
-    stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines)
+    stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines, not_measured=not_measured)
     diag["continuity_authorship"] = stamp
     stats.diagnostic = diag
     return stamp
@@ -2926,6 +2932,7 @@ async def process_recall(
             bundle,
             lived_rendered=(bundle.rendered or "") != rendered_before_lived,
             lived_lines=lived_count,
+            thread_text=rendered_before_lived,
         )
     elif settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         belief_budget = q.belief_digest_max_tokens or settings.RECALL_BELIEF_RENDER_BUDGET

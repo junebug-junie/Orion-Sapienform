@@ -302,7 +302,8 @@ def _belief_stamp_census(belief_stamps: dict[str, dict] | None, traces: list[dic
 
 
 def _merge_belief_stamp(acc: dict | None, stamp: dict) -> dict:
-    """One turn can run the belief recall more than once (Orion r2 on PR #4786): one stamp per
+    """Multi-recall turns only (none in the 7 days to 2026-12-09; a single-row turn passes through
+    unchanged). One turn can run the belief recall more than once (Orion r2 on PR #4786): one stamp per
     corr_id, summing the *_chars and line counts and OR-ing the flags, in row order (created_at,
     id). stamp_rows says how many rows were merged. Other fields keep the latest row's value."""
     if acc is None:
@@ -526,6 +527,8 @@ def main() -> int:
         "stamped_turns_chat_thread": sum(1 for p in stamped if "chat_thread" in (p.get("block_holds") or [])),
         "stamped_turns_lived_only": sum(1 for p in stamped if p.get("block_holds") == ["lived_memories"]),
         "stamped_turns_empty_block": sum(1 for p in stamped if p.get("block_holds") == []),
+        # Stamped, but nobody measured the text (counted as unstamped in acceptance).
+        "stamped_turns_not_measured": sum(1 for p in stamped if "not_measured" in (p.get("block_holds") or [])),
         "turns_with_thread": len(shares),
         "turns_no_thread": len(per_turn) - len(shares),
         # Juniper had no words in the thread: share is undefined, not a failure (Orion r3 q3).
@@ -592,8 +595,10 @@ def main() -> int:
         "belief_turns_bound_added_orion_chars": sum(
             1 for p in per_turn if (p.get("belief_stamp") or {}).get("bound_added_orion_chars")
         ),
-        # Turns whose belief stamp merged more than one recall_telemetry row.
-        "belief_turns_multi_row_stamp": sum(
+        # Multi-recall turns only: a turn that ran the belief recall more than once, so its stamp
+        # merged several recall_telemetry rows. Read 0 on every turn of the 7 days to 2026-12-09
+        # (Orion r1 q7 on PR #4810); kept so the merge rule shows the day it starts to apply.
+        "belief_turns_multi_recall": sum(
             1 for p in per_turn if int((p.get("belief_stamp") or {}).get("stamp_rows") or 1) > 1
         ),
         "belief_turns_over_allowance": sum(
@@ -640,12 +645,28 @@ def main() -> int:
     owed = with_block - nopcr
     # Counted per turn, never as len(stamped) < owed: since issue #4792 an empty render is stamped
     # too, and a stamp on a turn with no block must not cancel a block turn that has none.
+    # A stamp whose block_holds says not_measured counts as no stamp: recall stamped the block but
+    # nobody measured who wrote its text (Orion r1 q2 on PR #4810).
     unstamped = sum(
         1 for p, t in zip(per_turn, traces)
-        if (t.get("cd") or "").strip() and p["from"] != "stamp" and not p.get("nopcr")
+        if (t.get("cd") or "").strip() and not p.get("nopcr")
+        and (p["from"] != "stamp" or "not_measured" in (p.get("block_holds") or []))
     )
     if unstamped:
         reasons.append(f"{unstamped} turns with a continuity block carried no stamp")
+    # The digest text shows a chat thread but the stamp does not name one (Orion r1 q3 on PR #4810):
+    # a label that exists is not a label that is right (issue #4806's shape). Only stamps with
+    # block_holds (after issue #4792) are judged; older stamps came only with a thread.
+    text_label_disagree = sum(
+        1 for p, t in zip(per_turn, traces)
+        if p["from"] == "stamp" and "block_holds" in p
+        and "not_measured" not in (p.get("block_holds") or [])
+        and "[Recent thread" in (t.get("cd") or "")
+        and "chat_thread" not in (p.get("block_holds") or [])
+    )
+    summary["stamped_turns_text_label_disagree"] = text_label_disagree
+    if text_label_disagree:
+        reasons.append(f"{text_label_disagree} stamped turns whose digest shows a chat thread the stamp does not name")
     off = sum(1 for p in stamped if not p.get("bound_enabled"))
     if off:
         reasons.append(f"{off} stamped turns ran with the bound off (measure_only)")

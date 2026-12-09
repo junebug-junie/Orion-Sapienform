@@ -1279,9 +1279,16 @@ Every continuity render carries the stamp (issue #4792), not only a chat thread.
 lived memories alone (consult turns, PR round-ups, any turn with no chat rows in the window) gets
 a no-thread stamp: chat counts 0, `orion_share` null, `rendered_lines` 0. `block_holds` names
 what the block held: `["chat_thread"]`, `["lived_memories"]`, both, or `[]` (nothing rendered);
-`lived_lines` counts the lived lines. `lived_none_found` replaces `lived_memories` when the
-reader ran degraded and its block only says it found nothing; `other_lines` replaces `chat_thread`
-when rendered lines carry no chat author. `recall_debug.selected_ids_source` reads `fusion_empty`
+`lived_lines_in_reply` counts the lived lines recall put in the block it returned (recall does not
+trim the lived block afterwards; a cut made later by cortex-exec or the harness is not counted).
+`lived_none_found` replaces `lived_memories` when the reader ran degraded and its block only says
+it found nothing. `chat_thread` is set by any chat-author chars, unknown included (unknown lines
+fail acceptance on their own); `other_lines` is left for rendered lines with no chars at all.
+`not_measured` means the block had text before the lived memories and fusion left no stamp:
+nobody measured who wrote it. The governor still logs `continuity_authorship_missing`
+(`reason=not_measured`) and the measure script counts the turn as unstamped. The measure script
+also fails a stamped turn whose digest shows "[Recent thread" while `block_holds` has no
+`chat_thread` (`stamped_turns_text_label_disagree`). `recall_debug.selected_ids_source` reads `fusion_empty`
 on a no-thread turn (fusion picked no chat line; selected_ids are the lived ids). The measure script splits `stamped_turns` into
 `stamped_turns_chat_thread`, `stamped_turns_lived_only` and `stamped_turns_empty_block`; use
 `--workflow '%'` to read consult and round-up turns with chat.
@@ -1331,11 +1338,13 @@ the deploy; AI Town-shaped lines and role-labelled message lines still count as 
 `belief_turns_bound_fired`, `belief_turns_rendered_over_allowance` (the allowance re-checked on
 the lines that rendered; should be 0), `belief_turns_bound_fired_injected` / `_recency` (which
 path the cap landed on: chat lines carry a `belief_path:injected` or `belief_path:recency` tag, and
-the stamp has `orion_lines_clamped_injected` / `_recency`), and `belief_turns_bound_added_orion_chars`
+the stamp has `orion_lines_clamped_injected` / `_recency` / `_unknown_path`; a line with no path tag
+is `unknown_path`, never recency; a row that reached the bound by both routes is charged to injected), and `belief_turns_bound_added_orion_chars`
 (the stamp's `bound_added_orion_chars`: the capped digest rendered more Orion chars than the
 uncapped one, `orion_chars_rendered_if_bound_off`, at the same budget, because shorter replies let
-another Orion line fit; should be 0). A turn with more than one belief recall row gets one merged
-stamp: chars and line counts summed, flags OR-ed, `stamp_rows` the row count. Replay eval:
+another Orion line fit; should be 0). Multi-recall turns only (none in the 7 days to
+2026-12-09): a turn with more than one belief recall row gets one merged stamp, chars and line
+counts summed, flags OR-ed, `stamp_rows` the row count, counted as `belief_turns_multi_recall`. Replay eval:
 `python3 services/orion-recall/evals/run_belief_self_echo_replay_eval.py`. The live replay also prints an
 `author census`: the replayed chat rows by reply author and line author.
 

@@ -69,3 +69,18 @@ def test_no_alarm_on_a_stamped_lived_memory_block():
     recall_debug, _ = bus_listener._recall_fields_from_thought(make_thought(grounding_capsule=capsule))
     assert "continuity_authorship_missing" not in recall_debug
     assert recall_debug["continuity_authorship"]["block_holds"] == ["lived_memories"]
+
+
+def test_not_measured_stamp_still_warns(caplog):
+    # Orion r1 q2 on PR #4810: a block with text nobody measured is not "held nothing".
+    stamp = {"schema": "continuity_authorship.v1", "block_holds": ["not_measured"], "rendered_lines": 0}
+    capsule = make_grounding_capsule(
+        continuity_digest="[Recent thread - continuity only]\n- [sql_timeline] x",
+        provenance={"identity_source": "configured_yaml", "pcr_ran": True, "continuity_authorship": stamp},
+    )
+    thought = make_thought(grounding_capsule=capsule)
+    with caplog.at_level("WARNING", logger="orion-harness-governor.bus"):
+        recall_debug, _ = bus_listener._recall_fields_from_thought(thought)
+    assert recall_debug["continuity_authorship_missing"] is True
+    assert recall_debug["continuity_authorship"] == stamp
+    assert "reason=not_measured" in caplog.text

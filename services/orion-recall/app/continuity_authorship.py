@@ -347,16 +347,34 @@ HOLDS_LIVED_MEMORIES = "lived_memories"
 HOLDS_LIVED_NONE_FOUND = "lived_none_found"
 # Lines rendered that carry no chat author (no Juniper, Orion, peer or AI Town chars).
 HOLDS_OTHER_LINES = "other_lines"
+# The block has text from before the lived memories, but fusion's bound left no stamp: nobody
+# measured who wrote it. Never reported as "held nothing" (Orion r1 q2 on PR #4810); the
+# harness-governor still warns continuity_authorship_missing and the measure script counts the
+# turn as unstamped.
+HOLDS_NOT_MEASURED = "not_measured"
 
 
-def stamp_block_holds(stamp: Dict[str, Any], *, lived_rendered: bool, lived_lines: int) -> Dict[str, Any]:
+def stamp_block_holds(
+    stamp: Dict[str, Any], *, lived_rendered: bool, lived_lines: int, not_measured: bool = False
+) -> Dict[str, Any]:
     """Name what the continuity block holds: the chat thread (lines the bound measured), the
-    lived memories appended after it, both, or nothing. The governor and
-    scripts/measure_continuity_self_echo.py read this to tell a lived-memory-only block from a
-    chat thread."""
+    lived memories appended after it, both, nothing, or text nobody measured (not_measured).
+    The governor and scripts/measure_continuity_self_echo.py read this to tell a lived-memory-only
+    block from a chat thread.
+
+    chat_thread counts unknown_chars too (Orion r1 q4 on PR #4810): a thread whose lines all came
+    out with no author is still a thread, and its unknown lines fail acceptance on their own
+    (turns_with_unknown_lines). other_lines is left for rendered lines with no chars at all.
+
+    lived_lines_in_reply: the lived lines recall put in the block it returned (recall does not
+    trim the lived block after it renders it). A cut made later by cortex-exec or the harness is
+    not counted here."""
     holds: List[str] = []
+    if not_measured:
+        holds.append(HOLDS_NOT_MEASURED)
     chat_chars = sum(int(stamp.get(k) or 0) for k in (
-        "user_chars", "quoted_chars", "orion_reply_chars", "orion_unprompted_chars", "peer_chars", "npc_chars"))
+        "user_chars", "quoted_chars", "orion_reply_chars", "orion_unprompted_chars", "peer_chars", "npc_chars",
+        "unknown_chars"))
     if chat_chars > 0:
         holds.append(HOLDS_CHAT_THREAD)
     elif int(stamp.get("rendered_lines") or 0) > 0:
@@ -364,7 +382,7 @@ def stamp_block_holds(stamp: Dict[str, Any], *, lived_rendered: bool, lived_line
     if lived_rendered:
         holds.append(HOLDS_LIVED_MEMORIES if lived_lines > 0 else HOLDS_LIVED_NONE_FOUND)
     stamp["block_holds"] = holds
-    stamp["lived_lines"] = int(lived_lines)
+    stamp["lived_lines_in_reply"] = int(lived_lines)
     return stamp
 
 

@@ -1057,10 +1057,13 @@ def _window_injected(cand: Dict[str, Any], word_cap: int) -> Dict[str, Any]:
 
 
 def _tag_recency(cand: Dict[str, Any]) -> Dict[str, Any]:
-    """A belief chat candidate that did not come by the entity injector came by recency (whole row)."""
+    """A belief chat candidate that did not come by the entity injector came by recency (whole row).
+    Never overwrites a path tag already set: an injected tag stays injected (Orion r1 q6 on PR #4810)."""
     if str(cand.get("source") or "") not in belief_authorship.CHAT_SOURCES:
         return cand
-    tags = [t for t in (cand.get("tags") or []) if not str(t).startswith("belief_path:")]
+    tags = list(cand.get("tags") or [])
+    if any(str(t).startswith("belief_path:") for t in tags):
+        return cand
     return {**cand, "tags": [*tags, belief_authorship.BELIEF_PATH_RECENCY_TAG]}
 
 

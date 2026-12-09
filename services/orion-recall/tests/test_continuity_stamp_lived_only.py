@@ -58,7 +58,7 @@ def test_lived_memory_only_block_carries_the_stamp(monkeypatch):
     assert isinstance(stamp, dict), "a lived-memory block must carry the stamp (issue #4792)"
     assert stamp["schema"] == ca.SCHEMA
     assert stamp["block_holds"] == [ca.HOLDS_LIVED_MEMORIES]
-    assert stamp["lived_lines"] == 2
+    assert stamp["lived_lines_in_reply"] == 2
     # No chat thread: every chat count is 0 and the share is undefined, never a calm 0.0.
     assert stamp["user_chars"] == 0 and stamp["orion_reply_chars"] == 0 and stamp["orion_unprompted_chars"] == 0
     assert stamp["orion_share"] is None
@@ -189,7 +189,7 @@ def test_block_holds_names_degraded_none_found_and_non_chat_lines():
     )
     assert none_found["block_holds"] == [ca.HOLDS_LIVED_NONE_FOUND]
     other = ca.no_thread_stamp(max_share=0.25, floor_chars=280, bound_enabled=True)
-    other.update(rendered_lines=1, unknown_chars=40)
+    other.update(rendered_lines=1)  # rendered, but no chars of any author (unknown counts as chat)
     assert ca.stamp_block_holds(other, lived_rendered=False, lived_lines=0)["block_holds"] == [ca.HOLDS_OTHER_LINES]
     chat = ca.no_thread_stamp(max_share=0.25, floor_chars=280, bound_enabled=True)
     chat.update(rendered_lines=1, user_chars=12)
@@ -221,3 +221,40 @@ def test_governor_started_at_ignores_docker_zero_time(monkeypatch):
     started = mod._governor_started_at("gov")
     # Parsed, and older than any --since, so the log span stays the whole window.
     assert started is not None and mod._naive_utc(started) < mod._naive_utc("2026-12-09T00:00")
+
+
+# --- Orion r1 on PR #4810 ------------------------------------------------------------------------
+
+
+def test_text_with_no_fusion_stamp_is_not_measured_never_held_nothing(monkeypatch):
+    from types import SimpleNamespace
+
+    worker = _wire(monkeypatch, falkor_calls=[])
+    bundle = SimpleNamespace(stats=SimpleNamespace(diagnostic={}), rendered="[Recent thread]\n- [sql_timeline] x")
+    stamp = worker._stamp_continuity_block(bundle, lived_rendered=False, lived_lines=0, thread_text=bundle.rendered)
+    assert stamp["block_holds"] == [ca.HOLDS_NOT_MEASURED]
+    empty = SimpleNamespace(stats=SimpleNamespace(diagnostic={}), rendered="")
+    assert worker._stamp_continuity_block(empty, lived_rendered=False, lived_lines=0, thread_text="")["block_holds"] == []
+
+
+def test_unknown_chars_count_as_a_chat_thread():
+    s = ca.no_thread_stamp(max_share=0.25, floor_chars=280, bound_enabled=True)
+    s.update(rendered_lines=2, unknown_chars=80)
+    assert ca.stamp_block_holds(s, lived_rendered=False, lived_lines=0)["block_holds"] == [ca.HOLDS_CHAT_THREAD]
+
+
+def test_measure_script_counts_not_measured_as_unstamped_and_flags_text_label_disagreement(monkeypatch):
+    from test_continuity_stamp_bus_reply import _main_with, _measure_module
+
+    mod = _measure_module()
+    not_measured = {**EMPTY_STAMP, "block_holds": ["not_measured"]}
+    acc = _main_with(monkeypatch, mod, [{"c": "a", "t": "2026-12-09T01:00:00", "cd": "[Recent thread]\n- x",
+                                        "stamp": not_measured, "missing": True}], full=True)
+    assert acc["verdict"] == "fail"
+    assert "1 turns with a continuity block carried no stamp" in acc["reasons"]
+    # Digest text shows a chat thread; the stamp says lived memories only.
+    lied = _main_with(monkeypatch, mod, [{"c": "b", "t": "2026-12-09T01:00:00",
+                                         "cd": "[Recent thread — continuity only]\n- [sql_chat] hi",
+                                         "stamp": dict(LIVED_STAMP)}], full=True)
+    assert lied["verdict"] == "fail"
+    assert lied["reasons"] == ["1 stamped turns whose digest shows a chat thread the stamp does not name"]

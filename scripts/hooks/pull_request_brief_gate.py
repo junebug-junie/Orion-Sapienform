@@ -428,16 +428,18 @@ def checked_line(event: dict) -> str:
 
 
 def _report(level: str, line: str) -> None:
-    """One outcome line: an annotation on the check run, and appended to the step summary."""
-    escaped = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    print(f"::{level} title=pull-request-brief::{escaped}")
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if not summary:
-        return
+    """One outcome line: an annotation on the check run, and appended to the step summary.
+
+    Reporting never changes the verdict: a failure here is swallowed, and the caller's exit code stands.
+    """
     try:
-        with open(summary, "a", encoding="utf-8") as fh:  # append: other steps may write here too
-            fh.write(f"pull-request-brief: {line}\n")
-    except OSError:
+        escaped = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::{level} title=pull-request-brief::{escaped}")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as fh:  # append: other steps may write here too
+                fh.write(f"pull-request-brief: {line}\n")
+    except Exception:  # noqa: BLE001 -- e.g. an encoding error on stdout, or an unwritable summary file
         pass
 
 
@@ -512,4 +514,5 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except Exception as exc:  # noqa: BLE001
         _log(f"failed err={type(exc).__name__}: {str(exc)[:200]}")
-        raise SystemExit(0)
+        # The client hook never blocks on its own bug. The GitHub check fails closed.
+        raise SystemExit(1 if "--event" in sys.argv[1:] else 0)

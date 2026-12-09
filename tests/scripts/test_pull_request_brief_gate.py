@@ -19,6 +19,14 @@ import pr_draft_gate as draft  # noqa: E402
 import pull_request_brief_gate as gate  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "fixtures" / "pull_request_brief" / "pr-4638-body.md"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_step_summary(monkeypatch):
+    """On a GitHub runner the variable is set for every step. A test must not write the job's real summary."""
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+
 DOC = "docs/agent-contract/pull-request-brief.md"
 
 BRIEF = """## Why this exists
@@ -300,6 +308,21 @@ def test_event_file_main_fails_closed(tmp_path, capsys):
     assert gate.main(["--event", str(event)]) == 1
     assert "Missing" in capsys.readouterr().err
     assert gate.main(["--event", str(tmp_path / "absent.json")]) == 1
+    assert "::error title=pull-request-brief::failed: could not read the pull request event" in capsys.readouterr().out
+
+
+def test_a_report_that_cannot_print_does_not_turn_red_into_green(tmp_path, monkeypatch):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps(_event("nope")), encoding="utf-8")
+    real_print = print
+
+    def broken(*args, **kwargs):
+        if args and str(args[0]).startswith("::"):
+            raise UnicodeEncodeError("ascii", "x", 0, 1, "annotation cannot be printed")
+        real_print(*args, **kwargs)
+
+    monkeypatch.setattr("builtins.print", broken)
+    assert gate.main(["--event", str(event)]) == 1
 
 
 def test_no_brief_label_waives_the_check_and_names_it(tmp_path, monkeypatch, capsys):
@@ -308,7 +331,11 @@ def test_no_brief_label_waives_the_check_and_names_it(tmp_path, monkeypatch, cap
     summary = tmp_path / "summary.md"
     summary.write_text("an earlier step wrote this\n", encoding="utf-8")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    event = _event("no brief here")
+    # A full brief with an issue number: without the label this body reaches the lookup, so calls == [] means skipped.
+    body = _related("The check was evidence only and now blocks, tracked as issue #4653.")
+    assert gate.check_event(_event(body)) is None and calls
+    calls.clear()
+    event = _event(body)
     event["pull_request"]["labels"] = [{"name": "no-brief"}]
     path = tmp_path / "event.json"
     path.write_text(json.dumps(event), encoding="utf-8")

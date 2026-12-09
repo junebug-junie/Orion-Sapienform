@@ -29,10 +29,12 @@ Nothing yet: this PR is a design document only. Once it is built, every Orion ch
 ## Summary
 
 - A design for a Stop hook on every governor turn, with one push per turn.
-- A 50/50 canary between Kev and a review agent, chosen by a hash of the session id. Kev also runs in shadow on the agent arm, for paired comparison.
-- Fail closed: if Kev is down, the hook falls back to a plain checklist.
-- A replay gate on known failures and finished turns runs before go-live.
-- The winner is decided by paired catch rate (McNemar's test), false pushes, added time and Juniper's re-asks.
+- A 50/50 canary between Kev and a review agent, chosen by a hash of the turn's correlation id. Kev also runs in shadow on the agent arm, for paired comparison.
+- The governor writes a small per-turn record (correlation id, turn kind, Juniper's raw message, clock, dirty files at start) before each turn and deletes it after. A missing or stale record means the hook skips; it never guesses "chat".
+- Fail open: if Kev is down, slow, or answers off-contract, the stop passes and the record says `judged: false`. There is no checklist fallback. Unjudged stops never count as Arm A turns.
+- Kev's error rate is a gate: Patch 1 must show error at most 10% and p90 at most 2 s under real load, or the hook ships in agent-only mode.
+- A paired placebo replay gate (30 seeded pairs plus reverse pairs, both layouts) runs before go-live.
+- Live, the 3-week readout decides on false pushes, added time, the agent-run rate and coverage. Catches come mainly from the replay; live catches are counts, with no significance claim below 10 discordant pairs.
 
 ## Outcome moved
 
@@ -88,7 +90,9 @@ None (docs only).
 
 ## Review findings fixed
 
-- None yet. Orion reviews this design at the next round-up.
+- Orion r1: placebo pairs, fail-open on Kev outage, measured outcomes, turn-kind channel (commit 1f9bb6610a).
+- Orion r2: Juniper's text from the per-turn channel instead of the compiled prompt, own-edit provenance, Arm B time ceiling, off-contract Kev answers (commit b67d6a715c).
+- Orion r3: arm and record keyed on correlation id (sessions do carry several turns), per-turn record cleared between turns with skip on missing, Kev error rate as a ship gate with `judged` in the trace, coverage check, this report regenerated to match the spec.
 
 ## Restart required
 

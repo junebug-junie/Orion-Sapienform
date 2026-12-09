@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Install (or update) the Claude universe map server as a systemd user unit on athena.
+# Install (or update) the Claude universe map server and its control plane as systemd user
+# units on athena (orion-dev-universe.service on :8790, orion-dev-universe-control.service
+# on 127.0.0.1:8791).
 #
 #   orion/dev_universe/systemd/install.sh            # install, enable, start (or restart)
 #   orion/dev_universe/systemd/install.sh --replace  # also stop a hand-started serve.py on the port first
@@ -15,6 +17,9 @@ UNIT=orion-dev-universe.service
 SRC="$(cd "$(dirname "$0")" && pwd)/$UNIT"
 DEST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT"
 PORT=8790
+CONTROL_UNIT=orion-dev-universe-control.service
+CONTROL_SRC="$(cd "$(dirname "$0")" && pwd)/$CONTROL_UNIT"
+CONTROL_DEST="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$CONTROL_UNIT"
 HOST=100.92.216.81
 mode=install
 case "${1:-}" in
@@ -30,6 +35,8 @@ listener_pid() { ss -ltnpH "( sport = :$PORT )" 2>/dev/null | grep -o 'pid=[0-9]
 if [ "$mode" = check ]; then
   echo "unit file: $( [ -f "$DEST" ] && echo "$DEST" || echo 'not installed')"
   echo "unit state: $(systemctl --user is-active "$UNIT" 2>/dev/null || true)"
+  echo "control unit file: $( [ -f "$CONTROL_DEST" ] && echo "$CONTROL_DEST" || echo 'not installed')"
+  echo "control unit state: $(systemctl --user is-active "$CONTROL_UNIT" 2>/dev/null || true)"
   echo "linger for $USER: $linger"
   pid=$(listener_pid || true)
   echo "listening on :$PORT: ${pid:-nothing}$( [ -n "${pid:-}" ] && echo " ($(tr '\0' ' ' < /proc/"$pid"/cmdline 2>/dev/null))")"
@@ -64,11 +71,12 @@ fi
 
 mkdir -p "$(dirname "$DEST")"
 install -m 644 "$SRC" "$DEST"
+install -m 644 "$CONTROL_SRC" "$CONTROL_DEST"
 systemctl --user daemon-reload
-systemctl --user enable "$UNIT" >/dev/null
-systemctl --user restart "$UNIT"
+systemctl --user enable "$UNIT" "$CONTROL_UNIT" >/dev/null
+systemctl --user restart "$UNIT" "$CONTROL_UNIT"
 sleep 3
-systemctl --user --no-pager --lines=5 status "$UNIT" || true
+systemctl --user --no-pager --lines=5 status "$UNIT" "$CONTROL_UNIT" || true
 if [ "$linger" != yes ]; then
   echo
   echo "WARNING: linger is '$linger' for $USER, so this unit stops when $USER's last login session ends,"

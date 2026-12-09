@@ -1,0 +1,179 @@
+"""The handoff budget: when a session should hand off to a fresh one.
+
+A session's kind comes from its own edits so far (no word lists):
+
+- design: at least half of the repo files it edited are .md under docs/  -> 4 prompts
+- build: it edited code or config, and design does not hold              -> 7 prompts
+- unknown: no edits yet                                                    -> 5 prompts
+- prime: the Prime seat                                                    -> 10 prompts
+
+It hands off at its prompt budget or when context passes 60%, whichever comes first.
+Context use is the last assistant message's input + cache_creation + cache_read tokens,
+divided by the window: 1,000,000 when the model id ends in "[1m]" or the session already
+went past 200,000 tokens, else 200,000 (DEV_UNIVERSE_CONTEXT_WINDOW overrides). The window
+is an assumption; the token sum is measured.
+
+The transcript is read incrementally: the caller keeps the scan state (byte offset and
+counts) between prompts, so each prompt reads only the new lines. Typed prompts use the
+same human-turn filter as orion.dev_economics.claude_code_ingest; edited files use the
+same edit tools and path rules as orion.dev_universe.snapshot.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any, Iterable
+
+from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn
+from orion.dev_universe.snapshot import _EDIT_TOOLS, _resolve, worktree_of
+
+BUDGETS = {"design": 4, "build": 7, "unknown": 5, "prime": 10}
+CONTEXT_LIMIT = 0.60
+WINDOW_DEFAULT = 200_000
+WINDOW_1M = 1_000_000
+# A typed prompt is never this long; a tool-result line often is. Skipping long user lines
+# keeps a scan of a large transcript fast.
+MAX_USER_LINE = 256 * 1024
+MAX_EDITS_KEPT = 500
+
+
+def classify_kind(edited_paths: Iterable[str]) -> str:
+    """design, build or unknown, from the distinct repo-relative paths a session edited."""
+    rel: set[str] = set()
+    for p in edited_paths:
+        if not isinstance(p, str) or not p:
+            continue
+        wt = worktree_of(p) if p.startswith("/") else None
+        if p.startswith("/") and wt is None:
+            continue  # outside the repo (a handoff page, a scratch file): says nothing about the work
+        r = wt[1] if wt else p
+        if r:
+            rel.add(r)
+    if not rel:
+        return "unknown"
+    design = sum(1 for r in rel if r.startswith("docs/") and r.endswith(".md"))
+    return "design" if design * 2 >= len(rel) else "build"
+
+
+def context_window(model: str | None, env: dict[str, str] | None = None, max_seen: int | None = None) -> int:
+    """The env override, else 1,000,000 for a "[1m]" model id, else 200,000. A session that
+    already used more than 200,000 tokens must have the 1M window: checked 2026-12-09, the
+    transcripts never carry "[1m]" in the model id (requestedModel or message.model), yet
+    1,895 of the last 40 sessions' turns were past 200,000 tokens."""
+    env = os.environ if env is None else env
+    raw = (env.get("DEV_UNIVERSE_CONTEXT_WINDOW") or "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    if isinstance(model, str) and model.endswith("[1m]"):
+        return WINDOW_1M
+    return WINDOW_1M if isinstance(max_seen, int) and max_seen > WINDOW_DEFAULT else WINDOW_DEFAULT
+
+
+def context_tokens(usage: Any) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    total = 0
+    for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+        v = usage.get(k)
+        if isinstance(v, (int, float)):
+            total += int(v)
+    return total
+
+
+def new_scan() -> dict[str, Any]:
+    return {"offset": 0, "prompts": 0, "edits": [], "context_tokens": None, "model": None, "entrypoint": None,
+            "cwd": None}
+
+
+def scan_transcript(path: Path | str, scan: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read the transcript from scan["offset"] to the last complete line and update the
+    counts. Never raises on content. A transcript that shrank (rewritten) is read again."""
+    scan = dict(scan or new_scan())
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return scan
+    with fh:
+        size = os.fstat(fh.fileno()).st_size
+        if size < int(scan.get("offset") or 0):
+            scan = new_scan()
+        fh.seek(int(scan["offset"]))
+        data = fh.read(size - int(scan["offset"]))
+    end = data.rfind(b"\n")
+    if end < 0:
+        return scan
+    edits: list[str] = list(scan.get("edits") or [])
+    seen = set(edits)
+    for raw in data[: end + 1].splitlines():
+        is_user = b'"type":"user"' in raw or b'"type": "user"' in raw
+        is_asst = b'"type":"assistant"' in raw or b'"type": "assistant"' in raw
+        if not (is_user or is_asst):
+            continue
+        if is_user and not is_asst and len(raw) > MAX_USER_LINE:
+            continue
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or obj.get("isSidechain") is True:
+            continue
+        if scan.get("entrypoint") is None and isinstance(obj.get("entrypoint"), str):
+            scan["entrypoint"] = obj["entrypoint"]
+        if isinstance(obj.get("cwd"), str):
+            scan["cwd"] = obj["cwd"]
+        kind = obj.get("type")
+        if kind == "user":
+            if _is_real_typed_human_turn(obj):
+                scan["prompts"] = int(scan.get("prompts") or 0) + 1
+        elif kind == "assistant":
+            msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+            tokens = context_tokens(msg.get("usage"))
+            if tokens:
+                scan["context_tokens"] = tokens
+                scan["max_context_tokens"] = max(int(scan.get("max_context_tokens") or 0), tokens)
+            model = obj.get("requestedModel") if isinstance(obj.get("requestedModel"), str) else None
+            model = model or (msg.get("model") if isinstance(msg.get("model"), str) else None)
+            if model and not model.startswith("<"):
+                scan["model"] = model
+            content = msg.get("content")
+            for item in content if isinstance(content, list) else []:
+                if not isinstance(item, dict) or item.get("type") != "tool_use" or item.get("name") not in _EDIT_TOOLS:
+                    continue
+                inp = item.get("input") if isinstance(item.get("input"), dict) else {}
+                fp = inp.get("file_path") or inp.get("notebook_path")
+                if isinstance(fp, str):
+                    full = _resolve(fp, scan.get("cwd"))
+                    if full not in seen and len(edits) < MAX_EDITS_KEPT:
+                        seen.add(full)
+                        edits.append(full)
+    scan["edits"] = edits
+    scan["offset"] = int(scan["offset"]) + end + 1
+    return scan
+
+
+def evaluate(scan: dict[str, Any], *, seat: str | None = None, pending_prompt: bool = True,
+             env: dict[str, str] | None = None) -> dict[str, Any]:
+    """Where this session stands. pending_prompt: count the prompt being submitted now
+    (UserPromptSubmit runs before Claude Code writes it to the transcript)."""
+    kind = "prime" if seat == "prime" else classify_kind(scan.get("edits") or [])
+    budget = BUDGETS[kind]
+    prompts = int(scan.get("prompts") or 0) + (1 if pending_prompt else 0)
+    window = context_window(scan.get("model"), env, scan.get("max_context_tokens"))
+    tokens = scan.get("context_tokens")
+    share = round(tokens / window, 4) if isinstance(tokens, int) and window else None
+    reasons = []
+    if prompts >= budget:
+        reasons.append(f"prompt {prompts} of a {kind} budget of {budget}")
+    if share is not None and share >= CONTEXT_LIMIT:
+        reasons.append(f"context at {round(share * 100)}% of {window:,} tokens")
+    return {"kind": kind, "budget": budget, "prompts": prompts, "context_tokens": tokens, "window": window,
+            "context_share": share, "over": bool(reasons), "reason": "; ".join(reasons)}
+
+
+def nudge_due(prompts: int, first_nudge_at: int | None) -> bool:
+    """After the first nudge, repeat at most every second prompt."""
+    if first_nudge_at is None:
+        return True
+    return prompts >= first_nudge_at and (prompts - first_nudge_at) % 2 == 0

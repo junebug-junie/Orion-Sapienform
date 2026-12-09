@@ -209,6 +209,51 @@ def test_snapshot_carries_its_own_overlap_baseline():
     out = snap.build_snapshot(recs, gh, stats={}, window_days=14, branch_of=lambda r: None)
     assert out["overlap_baseline"]["status"] == "ok"
     assert out["overlap_baseline"]["shared_ge_2"]["seen"] == 3
+    assert b["method"] == "deal" and b["trials_hypergeometric"] == 0
+
+
+def test_overlap_baseline_survives_one_heavily_edited_file():
+    """Issue #4675: one file edited by 35 of 196 sessions (the live shape on 2026-12-08)
+    made every full reshuffle deal some session that file twice, so the baseline was
+    skipped. Dealing one session at a time, and retrying only that session, gets it."""
+    S = snap.SessionRecord
+    rnd = __import__("random").Random(7)
+    recs = []
+    for i in range(196):
+        k = rnd.choice([1, 2, 3, 5, 8, 13, 30])
+        files = [f"s{i}_{n}.py" for n in range(k)]
+        if i < 35:
+            files[0] = "services/orion-docker-door/app/door.py"
+        recs.append(S(id=f"s{i}", transcript_path="", files=files))
+    galaxy_of = {r.id: f"galaxy:{r.id}" for r in recs}
+    b = snap.overlap_baseline(recs, galaxy_of, trials=50)
+    assert b["status"] == "ok", b
+    assert b["method"] == "deal" and b["trials_hypergeometric"] == 0
+    assert b["shared_ge_1"]["seen"] == 35 * 34 // 2
+    assert snap.overlap_baseline(recs, galaxy_of, trials=50) == b  # fixed seed: same numbers
+
+
+def test_overlap_baseline_falls_back_per_pair_when_a_deal_is_impossible():
+    """Ten two-file sessions all share x.py. Late in a deal the pool left over is mostly
+    x.py, so a session cannot get two distinct files. That trial is drawn per pair from
+    the hypergeometric chance instead, and the result says so."""
+    S = snap.SessionRecord
+    recs = [S(id=f"s{i}", transcript_path="", files=["x.py", f"own{i}.py"]) for i in range(10)]
+    galaxy_of = {r.id: f"galaxy:{r.id}" for r in recs}
+    b = snap.overlap_baseline(recs, galaxy_of, trials=40)
+    assert b["status"] == "ok"
+    assert b["trials_hypergeometric"] > 0
+    assert b["method"] in {"deal+hypergeometric", "hypergeometric"}
+    assert b["shared_ge_1"]["seen"] == 45
+    assert 0 <= b["shared_ge_2"]["shuffled_mean"] <= b["shared_ge_1"]["shuffled_mean"]
+    assert snap.overlap_baseline(recs, galaxy_of, trials=40) == b
+
+
+def test_hypergeom_tail_matches_hand_count():
+    # Two one-file sessions picking from 4 files share one with chance 1/4, never two.
+    assert snap._hypergeom_tail(4, 1, 1) == (0.25, 0.0)
+    ge1, ge2 = snap._hypergeom_tail(4, 2, 2)  # 6 pairs of pairs: 1 same, 4 share one, 1 none
+    assert abs(ge1 - 5 / 6) < 1e-9 and abs(ge2 - 1 / 6) < 1e-9
 
 
 def test_run_uses_cache_and_writes_snapshot(tmp_path, monkeypatch):

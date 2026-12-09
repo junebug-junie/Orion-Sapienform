@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import re
@@ -550,6 +551,18 @@ def overlaps(sessions: list[SessionRecord], galaxy_of: dict[str, str], min_share
 
 
 OVERLAP_BASELINE_TRIALS = 200
+OVERLAP_DEAL_RETRIES = 50
+
+
+def _hypergeom_tail(n_files: int, ka: int, kb: int) -> tuple[float, float]:
+    """P(shared >= 1) and P(shared >= 2) when two sessions with ka and kb distinct files
+    each pick their files uniformly from n_files distinct files (hypergeometric)."""
+    if ka <= 0 or kb <= 0 or n_files <= 0:
+        return 0.0, 0.0
+    total = math.comb(n_files, kb)
+    p0 = math.comb(n_files - ka, kb) / total
+    p1 = ka * math.comb(n_files - ka, kb - 1) / total
+    return max(0.0, 1.0 - p0), max(0.0, 1.0 - p0 - p1)
 
 
 def overlap_baseline(sessions: list[SessionRecord], galaxy_of: dict[str, str],
@@ -561,42 +574,91 @@ def overlap_baseline(sessions: list[SessionRecord], galaxy_of: dict[str, str],
     random from the same pool. If the real count is no higher than the shuffled one,
     threads at that level are chance, not shared work. Uses each session's full file
     list (the snapshot trims files to MAX_FILES_PER_SESSION; this does not). Fixed seed,
-    so the same sessions give the same numbers. Reported, not gated."""
+    so the same sessions give the same numbers. Reported, not gated.
+
+    How a trial deals (issue #4675): sessions take their turn, biggest first. Each
+    session draws its k files one at a time from what is left of the pool. If a draw
+    gives a file this session already has, only that draw is retried, so no other
+    session is dealt again. A real session edits a file once, so a doubled file would
+    shrink the shuffled count. If a session cannot get k distinct files at all (the pool
+    left over holds only files it already has), that trial is drawn per pair instead: each cross-galaxy pair gets a shared count from the
+    hypergeometric chance of two sessions picking from the same distinct files.
+    That fallback ignores how popular a file is, so it reads chance overlap as lower.
+    "method" and "trials_hypergeometric" say how many trials used it."""
     sets = [(s.id, list(dict.fromkeys(s.files))) for s in sessions if s.files]
     levels = (1, 2)
+    cross = [(i, j) for i in range(len(sets)) for j in range(i + 1, len(sets))
+             if galaxy_of.get(sets[i][0]) != galaxy_of.get(sets[j][0])]
 
-    def cross_pairs(dealt: list[tuple[str, set]]) -> dict[int, int]:
+    def count_dealt(dealt: list[set]) -> dict[int, int]:
         counts = {m: 0 for m in levels}
-        for i in range(len(dealt)):
-            for j in range(i + 1, len(dealt)):
-                if galaxy_of.get(dealt[i][0]) == galaxy_of.get(dealt[j][0]):
-                    continue
-                n = len(dealt[i][1] & dealt[j][1])
-                for m in levels:
-                    if n >= m:
-                        counts[m] += 1
+        for i, j in cross:
+            n = len(dealt[i] & dealt[j])
+            for m in levels:
+                if n >= m:
+                    counts[m] += 1
         return counts
 
-    seen = cross_pairs([(i, set(fs)) for i, fs in sets])
-    pool = [f for _, fs in sets for f in fs]
+    seen = count_dealt([set(fs) for _, fs in sets])
+    full_pool = [f for _, fs in sets for f in fs]
+    n_files = len(set(full_pool))
+    tails: dict[tuple[int, int], tuple[float, float]] = {}
     rng = random.Random(seed)
+
+    def deal() -> list[set] | None:
+        pool = list(full_pool)
+        dealt: list[set] = [set() for _ in sets]
+        # Biggest sessions first, ties in random order. Then the last turns go to small
+        # sessions, and a one-file session can always take whatever file is left.
+        order = sorted(range(len(sets)), key=lambda i: (-len(sets[i][1]), rng.random()))
+        for idx in order:
+            got: set = set()
+            for _ in range(len(sets[idx][1])):
+                pick = -1
+                for _try in range(OVERLAP_DEAL_RETRIES):
+                    p = rng.randrange(len(pool))
+                    if pool[p] not in got:
+                        pick = p
+                        break
+                if pick < 0:  # the pool left is mostly files this session already has
+                    left = [p for p, f in enumerate(pool) if f not in got]
+                    if not left:
+                        return None
+                    pick = left[rng.randrange(len(left))]
+                got.add(pool[pick])
+                pool[pick] = pool[-1]  # swap-remove: O(1), not O(pool)
+                pool.pop()
+            dealt[idx] = got
+        return dealt
+
+    def per_pair() -> dict[int, int]:
+        counts = {m: 0 for m in levels}
+        for i, j in cross:
+            key = (len(sets[i][1]), len(sets[j][1]))
+            if key not in tails:
+                tails[key] = _hypergeom_tail(n_files, *key)
+            ge1, ge2 = tails[key]
+            u = rng.random()
+            if u < ge1:
+                counts[1] += 1
+            if u < ge2:
+                counts[2] += 1
+        return counts
+
     null: dict[int, list[int]] = {m: [] for m in levels}
+    fallback = 0
     for _ in range(trials):
-        # Redeal when a session gets the same file twice: a real session edits a file
-        # once, and a doubled file would shrink the shuffled count.
-        for _try in range(200):
-            rng.shuffle(pool)
-            k, dealt = 0, []
-            for sid, fs in sets:
-                dealt.append((sid, set(pool[k:k + len(fs)])))
-                k += len(fs)
-            if all(len(d) == len(fs) for (_, d), (_, fs) in zip(dealt, sets)):
-                break
+        dealt = deal()
+        if dealt is None:
+            fallback += 1
+            counts = per_pair()
         else:
-            return {"status": "skipped", "reason": "could not deal files without repeats"}
-        for m, v in cross_pairs(dealt).items():
+            counts = count_dealt(dealt)
+        for m, v in counts.items():
             null[m].append(v)
-    out: dict[str, Any] = {"status": "ok", "trials": trials, "seed": seed}
+    method = "deal" if fallback == 0 else ("hypergeometric" if fallback == trials else "deal+hypergeometric")
+    out: dict[str, Any] = {"status": "ok", "trials": trials, "seed": seed,
+                           "method": method, "trials_hypergeometric": fallback}
     for m in levels:
         out[f"shared_ge_{m}"] = {"seen": seen[m], "shuffled_mean": round(sum(null[m]) / trials, 2),
                                  "p_shuffled_ge_seen": round(sum(v >= seen[m] for v in null[m]) / trials, 3)}

@@ -6,9 +6,10 @@
   // live on the chat socket as kind "consult_turn"; the brief as
   // "consult_brief", with Yes / No / No-because buttons that POST to
   // /api/consults/{id}/decision. Live turns of one consult fold into a single
-  // line (who spoke last, how many turns, the first sentence). A click on that
-  // line opens the chain and a second click folds it. Clicks in the open text,
-  // double-clicks and drags select text and never fold it.
+  // line (who spoke last, how many turns, the first sentence). That line stays
+  // pinned to the top of the thread while the consult is open. A click on it,
+  // or a click in the open text, folds the chain. A double-click or a drag
+  // selects text and does not fold it.
   // A brief waiting for her answer stays open. Hub chat keeps no history
   // across a reload, so on page load GET /api/consults?recent_hours=48 brings
   // back: every brief still waiting for her answer (in full, with its
@@ -132,28 +133,49 @@
     if (!chain) {
       chain = doc.createElement("div");
       chain.className = "mb-3 pl-3 border-l-2 border-slate-600 cursor-pointer";
-      chain.title = "Click the top line to open or fold. Drag to copy.";
+      chain.title = "Click the text or the top line to fold. Drag to copy.";
       chain.dataset.role = "consult-chain";
       chain.dataset.consultId = consultId;
       const preview = doc.createElement("div");
       preview.className = "text-xs font-semibold";
       preview.dataset.consultPreview = consultId;
+      // Stays at the top of the scrolling thread, so a long consult does not
+      // make her scroll back up to find the close line.
+      preview.style.position = "sticky";
+      preview.style.top = "0";
+      preview.style.zIndex = "1";
+      preview.style.background = "#030712";
+      preview.style.padding = "4px 0";
       const detail = doc.createElement("div");
       detail.dataset.consultDetail = consultId;
       detail.style.display = "none";
       chain.appendChild(preview);
       chain.appendChild(detail);
-      // A click on the top line opens or folds. A click inside the open text
-      // never folds: that text is for reading and copying, and a double-click
-      // there must select a word, not fold the text out from under it. The
-      // 2nd and 3rd click of a double- or triple-click (event.detail, counted
-      // by the browser with the OS double-click time) never fold either, and
-      // neither does a click that ends a text selection in the chain.
+      // A click on the top line opens or folds at once. A click in the open
+      // text folds too, after the double-click window, so she can close it
+      // where she is reading. The 2nd and 3rd click of a double- or
+      // triple-click never fold, and neither does a click that ends a
+      // selection.
+      let pending = null;
       chain.addEventListener("click", function (e) {
         if (e && e.detail > 1) return;
-        if (e && e.target && typeof detail.contains === "function" && detail.contains(e.target)) return;
-        if (selectionInside(chain)) return;
-        detail.style.display = detail.style.display === "none" ? "" : "none";
+        if (selectionInside(chain)) {
+          if (pending) { clearTimeout(pending); pending = null; }
+          return;
+        }
+        const inBody = detail.style.display !== "none" && e && e.target &&
+          typeof detail.contains === "function" && detail.contains(e.target);
+        if (!inBody) {
+          if (pending) { clearTimeout(pending); pending = null; }
+          detail.style.display = detail.style.display === "none" ? "" : "none";
+          return;
+        }
+        if (pending) clearTimeout(pending);
+        pending = setTimeout(function () {
+          pending = null;
+          if (selectionInside(chain)) return;
+          detail.style.display = "none";
+        }, 400);
       });
     }
     // Each new turn moves the chain to the bottom of the thread, where the chat scrolls,

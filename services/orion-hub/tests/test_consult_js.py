@@ -142,6 +142,23 @@ def test_live_turns_of_one_consult_fold_into_one_line_and_a_click_opens_the_chai
     assert got[5] is True and got[6] is True and got[7] is False
 
 
+def test_a_click_in_the_open_text_folds_the_chain_without_scrolling_to_the_ribbon():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click({detail: 1, target: preview});
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      chain.handlers.click({detail: 1, target: body});
+      const stillOpenForADoubleClick = detail.style.display;
+      await new Promise(r => setTimeout(r, 450));
+      return [stillOpenForADoubleClick, detail.style.display, preview.style.position];
+    """)
+    assert got == ["", "none", "sticky"]
+
+
 def test_a_double_click_keeps_the_consult_open_so_a_word_can_be_copied():
     got = _node("""
       globalThis.document = doc;
@@ -152,9 +169,12 @@ def test_a_double_click_keeps_the_consult_open_so_a_word_can_be_copied():
       chain.handlers.click({detail: 1, target: preview});
       const opened = detail.style.display;
       const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      globalThis.getSelection = () => ({isCollapsed: false, anchorNode: body});
       chain.handlers.click({detail: 1, target: body});
       chain.handlers.click({detail: 2, target: body});
+      await new Promise(r => setTimeout(r, 450));
       const afterBodyDouble = detail.style.display;
+      globalThis.getSelection = () => null;
       chain.handlers.click({detail: 1, target: preview});
       return [opened, afterBodyDouble, detail.style.display];
     """)

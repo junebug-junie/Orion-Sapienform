@@ -489,3 +489,24 @@ def test_deep_grant_refuses_rollback_or_incomplete_hardware():
     for field, value in (("model_file", "qwen3-4b-instruct"), ("ctx_per_slot", 131072),
                          ("profile_name", "other"), ("cards", ["hecate-gpu0"])):
         assert not pool_placement.deep_grant_ready(SimpleNamespace(**{**good, field: value}))
+
+
+# ── a caller's own lease turn id (issue #4740) ────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_caller_lease_turn_id_is_stamped_on_the_lease_not_the_envelope_id(fake_pool, monkeypatch):
+    # Live 2026-12-08: topic_foundry.run (62 acts) and hub.retro_leisure (43) were charged no energy in
+    # 30 days: each LLM call leased under its own envelope id, never the act's. The option names the act.
+    monkeypatch.setattr(gateway, "run_llm_chat", _ok)
+    act = "retro_self_start:0f8fad5b-d9cb-469f-a165-70867728950e"
+    await gateway._dispatch_chat(_body("metacog", gateway_lease_turn_id=act), correlation_id="env-1", holder="h")
+    await gateway._dispatch_chat(_body("metacog"), correlation_id="env-2", holder="h")
+    assert [c["turn_correlation_id"] for c in fake_pool.calls] == [act, "env-2"]
+
+
+@pytest.mark.parametrize("raw", [None, "", "   ", 42, ["a"], "x" * 129])
+def test_unusable_lease_turn_ids_fall_back_to_the_envelope_id(raw):
+    assert pool_placement.caller_lease_turn_id({"gateway_lease_turn_id": raw}) is None
+    assert pool_placement.caller_lease_turn_id(None) is None
+    assert pool_placement.caller_lease_turn_id({"gateway_lease_turn_id": " run-1 "}) == "run-1"

@@ -703,6 +703,11 @@ def test_credit_commit_in_window() -> None:
     assert pr.credit_commit_in_window(before, window_start=start, window_end=end) == "outside"
     after = datetime(2026, 12, 8, 17, 0, tzinfo=timezone.utc)
     assert pr.credit_commit_in_window(after, window_start=start, window_end=end) == "outside"
+    # The end is the terminal event, written after the turn; only clock skew is tolerated there.
+    late_skew = end + timedelta(seconds=pr.WINDOW_END_SLACK_SEC - 5)
+    assert pr.credit_commit_in_window(late_skew, window_start=start, window_end=end) == "credit"
+    too_late = end + timedelta(seconds=pr.WINDOW_END_SLACK_SEC + 5)
+    assert pr.credit_commit_in_window(too_late, window_start=start, window_end=end) == "outside"
     # A few minutes of clock skew is tolerated; the run record and the committer clock differ.
     skewed = start - timedelta(seconds=pr.WINDOW_SLACK_SEC - 5)
     assert pr.credit_commit_in_window(skewed, window_start=start, window_end=end) == "credit"
@@ -719,7 +724,7 @@ def test_step_close_from_commit_subject_and_window() -> None:
               "committer_at": datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)}
     produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", inside,
                                                          window_start=start, window_end=end)
-    assert (produced, artifact, note) == (1, "bbb222", "vision game: three round kinds")
+    assert (produced, artifact, note) == (1, "bbb222", 'commit: "vision game: three round kinds"')
 
     # Done-when for #4714: a commit made before the run started is not credited to the step.
     old = {"subject": "someone else's work",
@@ -728,10 +733,22 @@ def test_step_close_from_commit_subject_and_window() -> None:
                                                          window_start=start, window_end=end)
     assert (produced, artifact, note) == (0, None, "commit outside this step's window")
 
-    # Unread commit clock: the head change is still credited, but the note says it is unverified.
-    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", {"subject": ""},
+    # Unread commit (packed, missing, git failed): credited on the head change, and the note says so.
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", None,
                                                          window_start=start, window_end=end)
     assert produced == 1 and artifact == "bbb222" and note == pr._UNTRUSTED_NOTE
+
+    # Read but no subject line: a different note from "unread" (Orion r1 on PR #4776, q6).
+    blank = {"subject": "", "committer_at": datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)}
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", blank,
+                                                         window_start=start, window_end=end)
+    assert produced == 1 and note == pr.NO_SUBJECT_NOTE
+
+    # Read subject, unread clock: the subject rides, and the note says the window was not checked.
+    produced, artifact, note = pr.step_close_from_commit(
+        "aaa111", "bbb222", {"subject": "built it", "committer_at": None},
+        window_start=start, window_end=end)
+    assert produced == 1 and note == 'commit: "built it"' + pr.WINDOW_UNCHECKED_SUFFIX
 
     # No trace stays no trace; the commit read never invents a produced.
     produced, artifact, note = pr.step_close_from_commit("aaa111", "aaa111", inside,
@@ -749,7 +766,7 @@ def test_close_project_step_with_commit_and_window(tmp_path: Path) -> None:
     step = pr.close_project_step(store, "proj_111111111111", "corr-a", "aaa111", "bbb222",
                                  workdir=str(tmp_path), commit_info=info,
                                  window_start=start, window_end=end)
-    assert step.produced == 1 and step.note == "built the guessing game"
+    assert step.produced == 1 and step.note == 'commit: "built the guessing game"'
 
     # Without a commit read or a window, the old head-compare verdict still closes the step.
     plain = pr.close_project_step(store, "proj_111111111111", "corr-b", "bbb222", "ccc333")

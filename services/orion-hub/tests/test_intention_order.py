@@ -441,6 +441,13 @@ _WINDOW_RUN = {
 }
 
 
+def _patch_desk_global(monkeypatch, name, value):
+    """Patch a name in the module IntentionDesk actually runs in. This suite's conftest clears
+    sys.modules['scripts.*'] before every test, so a string target like
+    "scripts.intention_order.read_commit_info" imports a fresh module the desk never reads."""
+    monkeypatch.setitem(IntentionDesk.deliver.__globals__, name, value)
+
+
 def _carry_windowed() -> dict:
     run = _carry()
     run.update(_WINDOW_RUN)
@@ -453,8 +460,7 @@ def test_notes_only_credits_a_commit_inside_the_run_window_with_its_subject(monk
     d = desk(run=_carry_windowed())
     d._project_store = store
     d._head_reader = lambda path: "bbb2222"
-    monkeypatch.setattr(
-        "scripts.intention_order.read_commit_info",
+    _patch_desk_global(monkeypatch, "read_commit_info",
         lambda workdir, sha: {"subject": "vision game: three round kinds",
                               "committer_at": datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)},
     )
@@ -462,8 +468,9 @@ def test_notes_only_credits_a_commit_inside_the_run_window_with_its_subject(monk
     assert res.stored and res.step_produced is True
     step = store.steps[-1]
     assert step.produced == 1 and step.artifact == "bbb2222"
-    assert step.note == "vision game: three round kinds"
-    assert "vision game" in (res.detail or "")
+    # The subject is quoted and labeled as the commit's words, in the row and in Prime's close.
+    assert step.note == 'commit: "vision game: three round kinds"'
+    assert 'commit: "vision game: three round kinds"' in (res.detail or "")
 
 
 def test_notes_only_does_not_credit_a_commit_made_before_the_run(monkeypatch):
@@ -472,8 +479,7 @@ def test_notes_only_does_not_credit_a_commit_made_before_the_run(monkeypatch):
     d = desk(run=_carry_windowed())
     d._project_store = store
     d._head_reader = lambda path: "bbb2222"
-    monkeypatch.setattr(
-        "scripts.intention_order.read_commit_info",
+    _patch_desk_global(monkeypatch, "read_commit_info",
         lambda workdir, sha: {"subject": "another turn's work",
                               "committer_at": datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)},
     )
@@ -490,7 +496,7 @@ def test_notes_only_unread_commit_still_closes_with_an_honest_note(monkeypatch):
     d = desk(run=_carry_windowed())
     d._project_store = store
     d._head_reader = lambda path: "bbb2222"
-    monkeypatch.setattr("scripts.intention_order.read_commit_info", lambda workdir, sha: None)
+    _patch_desk_global(monkeypatch, "read_commit_info", lambda workdir, sha: None)
     res = asyncio.run(d.deliver(_notes_req()))
     assert res.stored and res.step_produced is True
     step = store.steps[-1]
@@ -504,6 +510,15 @@ def test_run_window_reads_the_run_record():
     start, end = d._run_window(_WINDOW_RUN)
     assert start == datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
     assert end == datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    # Live stamps are timestamptz (durable_admission_runs.created_at, durable_resource_events.
+    # generated_at) and arrive as ISO with an offset; a non-UTC offset is converted, not dropped.
+    mt = d._run_window({"created_at": "2026-12-08T09:00:00-07:00",
+                        "history": [{"generated_at": "2026-12-08T09:30:00-07:00"}]})
+    assert mt == (datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc),
+                  datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc))
+    # A naive stamp is read as UTC (no producer writes one today; pinned so the choice is visible).
+    assert d._run_window({"created_at": "2026-12-08T16:00:00"})[0] == datetime(
+        2026, 12, 8, 16, 0, tzinfo=timezone.utc)
     # A run with no timestamps has no window: never assume a commit is inside it.
     assert d._run_window({"status": "completed"}) == (None, None)
 

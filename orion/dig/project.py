@@ -866,7 +866,20 @@ _COMMIT_OBJ_MAX = 2_000_000
 _COMMIT_SUBJECT_MAX = 500
 # A commit object is a loose zlib object; reading it never runs git, so repo-local hooks,
 # fsmonitor, and protocol helpers stay off, same rule as the HEAD readers above.
-_UNTRUSTED_NOTE = "commit unread: credited on head change alone"
+# Three different reasons a credited step's note is not a commit subject, kept apart (Orion r1
+# on PR #4776, q6): the object was not read (packed after gc, missing, or git failed), the
+# commit was read but its message has no subject line, or the clock/window could not be checked.
+_UNTRUSTED_NOTE = "commit unread (packed, missing, or git failed): credited on head change alone"
+NO_SUBJECT_NOTE = "commit read, no subject line"
+WINDOW_UNCHECKED_SUFFIX = " (window unchecked: credited on head change alone)"
+# The subject is typed by whoever made the commit (a coding session, Juniper), not by Orion.
+# The note quotes it and says where it came from, so it never reads as Orion's own account.
+COMMIT_NOTE_PREFIX = "commit: "
+
+
+def commit_subject_note(subject: str) -> str:
+    """The note for a credited commit: its subject, quoted and labeled as the commit's words."""
+    return f"{COMMIT_NOTE_PREFIX}{json.dumps(subject, ensure_ascii=False)}"
 
 
 def _loose_obj_path(git_dir: Path, sha: str) -> Path:
@@ -969,15 +982,20 @@ def _epoch_to_dt(value: Any) -> Optional[datetime]:
 # --- run-window credit (#4714) -----------------------------------------------------------------
 
 OUT_OF_WINDOW_NOTE = "commit outside this step's window"
-UNKNOWN_COMMIT_NOTE = "commit time unread; credited on head change alone"
 # A commit clocked at most this far before the run was created is still this step's: the
 # carry facts can lag object writes by seconds, and a few minutes of skew between the
 # committer clock and the run store is normal. Farther back is another turn's work.
 WINDOW_SLACK_SEC = 900.0
+# The end is the run's terminal event, written by durable-runs (Postgres clock_timestamp())
+# only after the turn finished — after its last commit. Its only error is clock skew between
+# the committer's host and Postgres, so the end gets a small slack, not the start's 15 min:
+# a commit minutes after the run completed is a later turn's work (Orion r1 on PR #4776, q2).
+WINDOW_END_SLACK_SEC = 120.0
 
 
 def credit_commit_in_window(committer_at: Optional[datetime], *, window_start: Optional[datetime],
                             window_end: Optional[datetime], slack_sec: float = WINDOW_SLACK_SEC,
+                            end_slack_sec: float = WINDOW_END_SLACK_SEC,
                             ) -> str:
     """``"credit"`` | ``"outside"`` | ``"unknown"`` for one commit against the step's run window.
 
@@ -985,7 +1003,8 @@ def credit_commit_in_window(committer_at: Optional[datetime], *, window_start: O
     """
     if committer_at is None or window_start is None or window_end is None:
         return "unknown"
-    if window_start - timedelta(seconds=slack_sec) <= committer_at <= window_end:
+    if (window_start - timedelta(seconds=slack_sec) <= committer_at
+            <= window_end + timedelta(seconds=end_slack_sec)):
         return "credit"
     return "outside"
 
@@ -999,7 +1018,8 @@ def step_close_from_commit(before_head: Optional[str], after_head: Optional[str]
     """(produced, artifact, note) with the commit read and the run window checked.
 
     Same produced/artifact verdict as ``step_close_from_heads``, plus:
-    - a credited commit's note is its subject (the experience label stops being only a hash);
+    - a credited commit's note is its subject, quoted and labeled ``commit: "..."`` so another
+      author's words never read as Orion's own account (the label stops being only a hash);
     - a commit clocked outside the step's run window is not this step's work — produced 0,
       note ``commit outside this step's window`` (#4714; the Done-when test pins exactly this);
     - an unread commit or window still credits the head change but says so in the note.
@@ -1012,10 +1032,13 @@ def step_close_from_commit(before_head: Optional[str], after_head: Optional[str]
         (commit_info or {}).get("committer_at"), window_start=window_start, window_end=window_end)
     if verdict == "outside":
         return 0, None, OUT_OF_WINDOW_NOTE
-    subject = _clean_subject((commit_info or {}).get("subject"))
-    if not subject:
-        subject = _UNTRUSTED_NOTE
-    return produced, artifact, subject
+    if commit_info is None:
+        return produced, artifact, _UNTRUSTED_NOTE
+    subject = _clean_subject(commit_info.get("subject"))
+    note = commit_subject_note(subject) if subject else NO_SUBJECT_NOTE
+    if verdict == "unknown":
+        note += WINDOW_UNCHECKED_SUFFIX
+    return produced, artifact, note
 
 
 def close_project_step(store: ProjectStore, project_id: str, correlation_id: str,

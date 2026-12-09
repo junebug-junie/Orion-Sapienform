@@ -67,9 +67,11 @@ temporal_self: Any = None
 claude_limits: Any = None   # app.physiology_store.ClaudeLimitCache while the physiology node runs
 market: Any = None          # app.physiology_market.Market while ORION_PHYSIOLOGY_BID_ENABLED (Patch C1)
 needs_reader: Any = None    # app.needs_reader.NeedsReader while ORION_PHYSIOLOGY_NEEDS_ENABLED (needs-not-cost Patch 1)
+relief_loop: Any = None     # app.relief_store.ReliefLoop while ORION_PHYSIOLOGY_RELIEF_ENABLED (needs-not-cost Patch 3)
 HTTP_EMBED_WAIT_SEC = 0.25  # personality care: the most an HTTP bid waits for its object text's embedding
 cooling_act: Any = None     # app.cooling_act.CoolingAct while ORION_COOLING_ACT_ENABLED (ladder retirement PR 5)
 _cooling_act_task: asyncio.Task | None = None
+_relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
 personality: Any = None
@@ -469,6 +471,23 @@ def _build_self_monitor() -> dict:
             "record_self_monitor_history": record_history, "record_faculty_events": record_events}
 
 
+def _build_relief_loop():
+    """needs-not-cost Patch 3: the relief learner on the checkpointer's pool (app.relief_store)."""
+    from app.relief_store import ReliefLoop
+    from orion.integration.organs import load_organs
+    from orion.physiology.families import load_families
+
+    s = _settings
+    fams, err = load_families(s.physiology_families_path)
+    if err:
+        logger.warning("physiology_relief_families_unavailable reason=%s", err)
+    registry = load_organs()
+    return ReliefLoop(pool_getter=lambda: _checkpointer_cm, families_getter=lambda: fams,
+                      tz=s.orion_situation_timezone, allowance=s.physiology_energy_activity_allowance_usd,
+                      interval_sec=s.physiology_relief_interval_sec, own_kinds=list(registry.kinds_of("prime")),
+                      registered_kinds=sorted(registry.organ_of))
+
+
 def _build_physiology():
     """Body economy Patch A3: the physiology node's reads and its projection. Reads run on the
     checkpointer's pool; the pool-capacity RPC and the projection on the long-lived rpc_bus."""
@@ -696,6 +715,7 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
+    global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
@@ -767,6 +787,10 @@ async def lifespan(app: FastAPI):
             # Warm the history + weights at boot and keep them warm, so no bid waits on a database read
             # (issue #3382: the inline refresh made 0.5 s HTTP callers time out).
             _market_refresh_task = asyncio.create_task(market.run_refresher(_stop))
+        if _settings.physiology_relief_enabled:
+            # needs-not-cost Patch 3 (SHADOW): learn relief per family x need once per interval.
+            relief_loop = _build_relief_loop()
+            _relief_task = asyncio.create_task(relief_loop.run_forever(_stop), name="physiology-relief")
         if _settings.cooling_act_enabled:
             if market is None or rpc_bus is None:
                 # Its bid binds: no market (or no bus for the shed RPC) means it could never act.
@@ -881,6 +905,8 @@ async def lifespan(app: FastAPI):
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
             _cooling_act_task.cancel()
+        if _relief_task is not None:
+            _relief_task.cancel()
         if _market_refresh_task is not None:
             _market_refresh_task.cancel()
             await asyncio.gather(_market_refresh_task, return_exceptions=True)
@@ -1224,6 +1250,27 @@ async def physiology_bid(want: dict, object_text: Optional[str] = Query(default=
     # HTTP_EMBED_WAIT_SEC here; past it, care 0 for this bid (the embed is cached once it lands).
     decision = await market.bid(parsed, object_text=object_text, embed_wait_sec=HTTP_EMBED_WAIT_SEC)
     return decision.model_dump(mode="json")
+
+
+@app.get("/physiology/relief")
+async def physiology_relief() -> dict:
+    """Read-only debug (needs-not-cost Patch 3, SHADOW): the newest learned relief batch from physiology_need_relief,
+    survivors first, and the learner's last run (where each need's series came from, sample counts, error).
+    r > 0: acts of the family are followed by a larger drop in the need than matched no-act windows. Nothing decides
+    from it yet (Patch 4)."""
+    from app.relief_store import read_latest
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        rows = await read_latest(_checkpointer_cm)
+    except Exception as exc:  # noqa: BLE001 - a debug route reports, never raises
+        return {"ok": False, "reason": f"read_failed:{type(exc).__name__}", "rows": [],
+                "learner": relief_loop.last if relief_loop is not None else None}
+    return {"ok": True, "shadow": True, "survivors": sum(1 for r in rows if r.get("bh_pass")),
+            "learned": sum(1 for r in rows if r.get("learned")), "tests": len(rows),
+            "rows": [{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in r.items()} for r in rows],
+            "learner": relief_loop.last if relief_loop is not None else {"enabled": False}}
 
 
 @app.get("/physiology/event-wants")

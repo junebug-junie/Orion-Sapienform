@@ -1367,6 +1367,31 @@ Known limits (review, 10-27):
   (7 days ahead) and `heat_sensitivity_stale:<host>` say when to refit.
 - `attention:juniper` paces the day only after 6 h of it; before that the use is the count itself.
 
+### Needs, energy charge and relief (2026-12-09, needs-not-cost Patches 1-3)
+
+Design: `docs/superpowers/specs/2026-12-08-needs-not-cost-drive-design.md`.
+
+- **Needs (Patch 1, SHADOW).** Every physiology tick also reads six needs (`orion/physiology/needs.py`,
+  fetched by `app/needs_reader.py`): horizon, surprise, connection, learning, heat, energy. Each is a deficit in
+  0..1, or a code word saying why it was not read. Connection rests at 0.5 of the gap distribution (a usual gap
+  is not a need). Drive D = (sum d^3)^(1/3). Held Prime concerns are counted by origin from `turn_who` and
+  `event_ref` only. Lands on `PhysiologyStateV1.needs`, the `physiology_state.needs` column and
+  `GET /physiology/state`. Nothing decides from it. Off: `ORION_PHYSIOLOGY_NEEDS_ENABLED=false`.
+- **Energy priced against the activity allowance.** With `ORION_PHYSIOLOGY_ENERGY_ACTIVITY_ALLOWANCE_USD` (30)
+  the energy price reads Orion's activity forecast (the bill above the always-on floor) against that allowance.
+- **Energy charge (Patch 2).** `POST /physiology/bid` charges a family (p90 of summed `wh_by_host` per act)
+  x tariff / (allowance share over the price horizon) at the posted energy price. NULL and 0.0 on a
+  slot-holding act are unmeasured. A family with no measured act gets `unpriced:energy:wh_by_host_unmeasured`
+  on that decision. Heat stays unpriced (`heat_c_by_host` is never filled). Off:
+  `ORION_PHYSIOLOGY_ENERGY_CHARGE=off`.
+- **Relief (Patch 3, SHADOW).** Once a day (`ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC`) `app/relief_store.py`
+  learns, per act family and need, how much more the need drops after an act than in matched windows with
+  no act (`orion/physiology/relief.py`: same lane bind state, 4-hour block, need tercile; shrinkage kappa 30;
+  Benjamini-Hochberg at 10%). Series come from stored needs, or are rebuilt from stored inputs
+  (`orion/physiology/need_history.py`); horizon and learning cannot be rebuilt. Writes `physiology_need_relief`.
+  Debug: `GET /physiology/relief`. Replay: `services/orion-durable-runs/evals/need_relief_replay.py`.
+  Off: `ORION_PHYSIOLOGY_RELIEF_ENABLED=false`.
+
 ### Appetite + Choice: `POST /physiology/bid` (2026-10-27, body economy Patch C1, SHADOW)
 
 A producer sends a `WantV1` (`orion/schemas/physiology_want.py`) and gets a `WantDecisionV1` back:

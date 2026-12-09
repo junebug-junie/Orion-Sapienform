@@ -94,6 +94,44 @@ def rhythm_clock_count() -> int:
     return len(load_clock_registry().clocks)
 
 
+@functools.lru_cache(maxsize=1)
+def _clock_bands() -> dict[str, tuple[int, Optional[float]]]:
+    from orion.rhythm.registry import load_clock_registry
+    return {cid: (e.band, e.configured_sec) for cid, e in load_clock_registry().clocks.items()}
+
+
+def census_band_verdicts(rows: list[dict], bands: Optional[dict] = None) -> list[dict]:
+    """Each measured clock in a census row gains ``band_verdict`` (orion.rhythm.bands.band_verdict, the same check the
+    measure pass logs as rhythm_band_alarm / rhythm_source_mismatch). The measure row stores no band, so the reader
+    adds it from the registry of this build. A clock in band, unchecked, or skipped gets no key."""
+    import json
+
+    from orion.rhythm.bands import band_verdict
+
+    bands = _clock_bands() if bands is None else bands
+    out: list[dict] = []
+    for row in rows:
+        clocks = row.get("clocks")
+        if isinstance(clocks, str):
+            try:
+                clocks = json.loads(clocks)
+            except ValueError:
+                clocks = None
+        if not isinstance(clocks, list):
+            out.append(row)
+            continue
+        marked = []
+        for c in clocks:
+            if isinstance(c, dict) and not c.get("skip_reason") and c.get("id") in bands:
+                band, configured = bands[c["id"]]
+                v = band_verdict(band, configured, c.get("median_tick_gap_sec"), bool(c.get("burst")))
+                if v is not None:
+                    c = dict(c, band_verdict=v)
+            marked.append(c)
+        out.append(dict(row, clocks=marked))
+    return out
+
+
 def complete_census_rows(rows: list[dict], need: int, warned: set) -> list[dict]:
     """The census windows that have a row for every registry clock. The measure pass writes one row per clock, one
     at a time (autocommit, about 43 s live for 46 clocks). A census read in the middle would be stored with some
@@ -803,7 +841,7 @@ class SourceReader:
                                                       "room_streams": sorted(ROOM_STREAMS),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})
                     if q.kind == "rhythm_measure":
-                        rows = complete_census_rows(rows, rhythm_clock_count(), self._warned_census)
+                        rows = census_band_verdicts(complete_census_rows(rows, rhythm_clock_count(), self._warned_census))
                     if q.kind == "replica_thought":
                         self._log_arm_guard_drops(rows)
                     if q.kind == "street_event" and q.optional_table == "vision_motion_story":

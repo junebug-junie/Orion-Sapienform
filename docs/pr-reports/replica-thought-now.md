@@ -159,6 +159,9 @@ No image built for this branch.
 - Finding (Orion, round 2): the 2026-12-09 graph-table grant could be lost silently.
   - Fix: `scripts/check_orion_readonly_blind_live.py` checks it forward with the 2026-12-02 files.
   - Evidence: `test_the_graph_table_grant_is_checked_forward`.
+- Finding (Orion, round 3): band alarms reached only the log; the census row carries no band.
+  - Fix: `orion.rhythm.bands.band_verdict` is the one band check; the measure pass logs it, and the chronicle reader adds it per clock (`census_band_verdicts`). The census label counts out-of-band clocks and source mismatches.
+  - Evidence: `test_band_verdict.py`, `test_census_reader_adds_the_band_verdict_from_the_registry`, `test_rhythm_census_carries_each_clock_band_verdict_and_counts_it`. Live replay of the 2026-12-09 window gives the same 4 band alarms and 5 source mismatches as that pass's log.
 - Not changed: each replica act now has both an `action_outcome` and a `replica_thought` experience, the same as Prime's acts. The largest replica surprise (0.88) is under Prime hunger's bar (2.30).
 
 ## Restart required

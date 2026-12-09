@@ -511,3 +511,22 @@ def test_a_replica_note_the_drift_guard_drops_is_logged_once(caplog):
         reader._log_arm_guard_drops([eaten])
     lines = [r.getMessage() for r in caplog.records if "temporal_self_replica_arm_guard_drop" in r.getMessage()]
     assert lines == ["temporal_self_replica_arm_guard_drop act_id=act_x actor=curiosity.replica"]
+
+
+def test_census_reader_adds_the_band_verdict_from_the_registry():
+    """Orion's review of PR #4859, round 3, question 3: the reader marks each measured clock with the band check the
+    measure pass logs. Skipped clocks and in-band clocks get no key; a JSON string from the driver is parsed."""
+    import json
+
+    from app.temporal_self_sources import census_band_verdicts
+
+    bands = {"phys": (1, 300.0), "inv": (1, 300.0), "ok": (1, 120.0), "ev": (1, None), "skip": (1, 300.0)}
+    clocks = [{"id": "phys", "median_tick_gap_sec": 720.0, "burst": False},
+              {"id": "inv", "median_tick_gap_sec": 3616.0, "burst": False},
+              {"id": "ok", "median_tick_gap_sec": 120.0, "burst": False},
+              {"id": "ev", "median_tick_gap_sec": 99999.0, "burst": False},
+              {"id": "skip", "median_tick_gap_sec": None, "skip_reason": "unverified_source"},
+              {"id": "gone", "median_tick_gap_sec": 5.0}]
+    (row,) = census_band_verdicts([{"window_end": "w", "clocks": json.dumps(clocks)}], bands)
+    got = {c["id"]: c.get("band_verdict") for c in row["clocks"]}
+    assert got == {"phys": "above_band", "inv": "source_mismatch", "ok": None, "ev": None, "skip": None, "gone": None}

@@ -1480,6 +1480,7 @@ _CENSUS_CLOCK_KEYS = (
 # Present only when the measure row has them. A null is left off so an old
 # row does not look like a measured empty span.
 _CENSUS_WHEN_PRESENT = (
+    "band_verdict",
     "source_first_tick_at",
     "source_coverage_sec",
     "phase_carried_from",
@@ -1569,8 +1570,14 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     skip_words = f"{skipped} skipped"
     if unwired:
         skip_words = f"{skipped} skipped ({unwired} with no verified source yet)"
+    # The band check the measure pass logs (orion.rhythm.bands.band_verdict), added per clock by the chronicle reader.
+    off_band = sum(1 for item in trimmed if item.get("band_verdict") in ("below_band", "above_band"))
+    mismatch = sum(1 for item in trimmed if item.get("band_verdict") == "source_mismatch")
+    band_words = ""
+    if off_band or mismatch:
+        band_words = f", {off_band} out of band, {mismatch} source mismatch"
     label = clip(
-        f"Clock census: {measured} measured, {phase_words}, {burst} burst, {skip_words}"
+        f"Clock census: {measured} measured, {phase_words}, {burst} burst{band_words}, {skip_words}"
     )
     load = row.get("load_holds_ge_10m")
     payload: dict[str, Any] = {
@@ -1579,6 +1586,8 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         "burst_count": burst,
         "skipped_count": skipped,
         "regular_count": regular,
+        "out_of_band_count": off_band,
+        "source_mismatch_count": mismatch,
         "load_holds_ge_10m": int(load) if isinstance(load, (int, float)) and not isinstance(load, bool) else None,
         "clocks": trimmed,
     }

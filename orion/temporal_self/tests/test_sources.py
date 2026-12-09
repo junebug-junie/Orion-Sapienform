@@ -411,6 +411,30 @@ def test_rhythm_census_says_a_skip_with_no_verified_source_is_unwired_not_dark()
     assert plain is not None and plain.label.endswith("1 skipped")
 
 
+def test_rhythm_census_carries_each_clock_band_verdict_and_counts_it():
+    """Orion's review of PR #4859, round 3, question 3: the band verdict reaches the now, not only the log."""
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 9, 7, 0, tzinfo=timezone.utc)
+    event = S.rhythm_measure({
+        "window_end": at, "clock_count": 4, "measured_count": 3, "burst_count": 0, "skipped_count": 1,
+        "clocks": [{"id": "a", "last_event_phase": 0.1, "band_verdict": "above_band"},
+                   {"id": "b", "last_event_phase": 0.1, "band_verdict": "source_mismatch"},
+                   {"id": "c", "last_event_phase": 0.1},
+                   {"id": "d", "skip_reason": "unverified_source"}],
+    })
+    assert event is not None
+    assert "3 measured" in event.label and "1 out of band, 1 source mismatch" in event.label
+    assert event.payload["out_of_band_count"] == 1 and event.payload["source_mismatch_count"] == 1
+    by_id = {c["id"]: c for c in event.payload["clocks"]}
+    assert by_id["a"]["band_verdict"] == "above_band" and "band_verdict" not in by_id["c"]
+    quiet = S.rhythm_measure({
+        "window_end": at, "clock_count": 1, "measured_count": 1, "burst_count": 0, "skipped_count": 0,
+        "clocks": [{"id": "c", "last_event_phase": 0.1}],
+    })
+    assert quiet is not None and "out of band" not in quiet.label
+
+
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():
     from typing import get_args
 

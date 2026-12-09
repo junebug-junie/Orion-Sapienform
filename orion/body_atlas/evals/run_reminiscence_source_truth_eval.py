@@ -161,6 +161,16 @@ def check_recheck() -> list[str]:
 
 
 ORACLE_THEN_HOPS = {"what_it_was", "what_it_was_like"}  # hardcoded: a THEN_HOPS mutation must not move the oracle
+# Hardcoded for the same reason: the day lived records start (the 2026-07-22 storage failure). check_oracle_dates
+# fails the eval when the code's LIVED_RECORDS_FROM moves without this line moving too (Orion's review, PR #4812).
+ORACLE_RECORDS_FROM = date(2026, 7, 23)
+
+
+def check_oracle_dates() -> list[str]:
+    if rm.LIVED_RECORDS_FROM != ORACLE_RECORDS_FROM:
+        return [f"oracle drift: the code starts lived records at {rm.LIVED_RECORDS_FROM}, "
+                f"the oracle at {ORACLE_RECORDS_FROM}; review both and move them together"]
+    return []
 
 
 def _oracle(ref: str, label: str, hop: str, period: tuple[date, date]) -> bool:
@@ -180,13 +190,13 @@ def _oracle(ref: str, label: str, hop: str, period: tuple[date, date]) -> bool:
     if ref in REVIEW_BRIEFS:
         day = REVIEW_BRIEFS[ref]
         return label in ("now", "lived_record", "reflection") and (
-            label != "lived_record" or (period[1] >= date(2026, 7, 23)
+            label != "lived_record" or (period[1] >= ORACLE_RECORDS_FROM
                                         and (not then or period[0] <= day <= period[1])))
     kind, _, rid = ref.partition(":")
     if (kind, rid) in LIVED:
         day = LIVED[(kind, rid)]
         return label in ("lived_record", "now", "reflection") and (
-            label != "lived_record" or (period[1] >= date(2026, 7, 23)
+            label != "lived_record" or (period[1] >= ORACLE_RECORDS_FROM
                                         and (not then or period[0] <= day <= period[1])))
     if label == "code_then":
         return ref in THEN
@@ -264,7 +274,7 @@ def _second_busy_pick(real):
 
 
 def evaluate() -> list[str]:
-    return check_cases() + check_recheck() + check_label_truth() + check_periods()
+    return check_oracle_dates() + check_cases() + check_recheck() + check_label_truth() + check_periods()
 
 
 @contextmanager

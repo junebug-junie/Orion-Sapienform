@@ -146,7 +146,8 @@ def test_build_now_caps_two_per_organ_and_twelve_in_all_every_organ_seated_befor
                        "vision_percept", "gpu_wait", "metacog_observation", "memory_episode", "chat_turn"):
         for j in range(3):
             rows.append(row(f"{organ_kind}:{j}", organ_kind, sal=round(0.1 * j + 0.01 * len(rows), 3)))
-    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG)
+    # A total cap below the default (24 seats since #4752) so it binds here: build_now takes any max_items up to it.
+    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG, max_items=12)
     assert len(now.items) == 12
     organs = [i.organ for i in now.items]
     assert max(organs.count(o) for o in set(organs)) == 2
@@ -519,7 +520,8 @@ def test_pinned_rows_come_first_outside_the_organ_cap_and_inside_the_total():
     own = row("prime_thought:mine", "prime_thought", sal=1.0)
     pins = [old_chat, row("chat_turn:2", "chat_turn"), own, row("reading_turn:x", "reading_turn"),
             row("reading_turn:y", "reading_turn")]
-    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG, pinned=pins)
+    # max_items=12: a total cap that binds here (the default is 24 since #4752).
+    now = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG, pinned=pins, max_items=12)
     ids = [i.event_id for i in now.items]
     # The reader's own organ is never pinned; at most NOW_MAX_PINNED; pins first, in order; no duplicates.
     assert ids[:NOW_MAX_PINNED] == ["chat_turn:old", "chat_turn:2", "reading_turn:x"]
@@ -652,7 +654,9 @@ def test_a_first_of_kind_patch7a_row_takes_a_seat_against_twelve_busy_organs():
     rows = [dict(row(f"{k}:{j}", k, at=T - timedelta(minutes=j)), kind_total=200) for k in busy for j in range(3)]
     lone = [dict(row(f"{k}:first", k, at=T - timedelta(hours=5)), kind_total=1)
             for k in ("day_letter", "intention_close", "personality_choice")]
-    now = build_now([*rows, *lone], "prime", since=T - timedelta(hours=6), as_of=T, shown_id="s", registry=REG)
+    # max_items=12: the old total cap, so the lone rows still compete for seats (the default is 24 since #4752).
+    now = build_now([*rows, *lone], "prime", since=T - timedelta(hours=6), as_of=T, shown_id="s", registry=REG,
+                    max_items=12)
     ids = [i.event_id for i in now.items]
     assert len(ids) == 12
     assert {"day_letter:first", "intention_close:first", "personality_choice:first"} <= set(ids)

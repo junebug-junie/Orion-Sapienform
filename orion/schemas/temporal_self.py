@@ -595,7 +595,11 @@ class DayCitationCheckV1(_Forbid):
 # and served by orion-durable-runs ``GET /temporal-self/now``. No bus channel: HTTP and Postgres only.
 
 NOW_LABEL_MAX = 200
-NOW_MAX_ITEMS = 12
+# Seats in one now (#4752). At least one per organ that emits (config/integration/organs.yaml: 19 today, 20 with the
+# body car) plus the NOW_MAX_PINNED rows a reader may pin, so a rare new organ never takes a busy organ's only seat.
+# tests/test_now_seats_per_organ.py fails when an organ is added past this. Raising it: readers (every service that
+# parses TemporalNowV1, max_length below) deploy before orion-durable-runs; an older reader blanks a longer now.
+NOW_MAX_ITEMS = 24
 NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3
 NOW_RELATED_REFS_CAP = 8
@@ -709,6 +713,9 @@ def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
     used to make ``model_validate`` throw and blank the whole now. Those items
     are dropped. A body that is still not a now returns None.
 
+    A now longer than this build's NOW_MAX_ITEMS (a server built with more seats, #4752) keeps its first
+    NOW_MAX_ITEMS items, the server's own order, instead of failing ``max_length`` and blanking the whole now.
+
     Lives here (schemas), not in ``orion.temporal_self.now``, so HTTP readers
     like orion-thought's held-now path stay clear of curiosity/physiology imports.
     """
@@ -730,6 +737,11 @@ def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
                 kept.append(TemporalNowItemV1.model_validate(item))
             except ValidationError:
                 dropped += 1
+        if len(kept) > NOW_MAX_ITEMS:
+            _logger.info("temporal_now_items_over_cap n=%s cap=%s", len(kept), NOW_MAX_ITEMS)
+            # The cut items were recorded and not shown to this reader: count them, so "N more" lines stay true.
+            body["dropped_by_total_cap"] = int(body.get("dropped_by_total_cap") or 0) + len(kept) - NOW_MAX_ITEMS
+            kept = kept[:NOW_MAX_ITEMS]
         body["items"] = kept
     elif items is not None:
         return None
@@ -834,7 +846,7 @@ class ArcUseResultV1(_Forbid):
 
     What an arc use means, and what it does not: the stance named an arc it was shown (the citation gate checked the
     id), and the experiences behind that arc are credited. It is NOT evidence that the reply depended on each of
-    those (up to 12) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
+    those (up to ARC_USE_MAX_EVENTS) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
     arc X sits in". Per-consumer refuse sets (#4120): headline rate and Prime hunger ignore arc uses; output_used
     path (a) accepts arc and refuses seed only (live join still needs experience correlation_id; issue #4317)."""
 

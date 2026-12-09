@@ -4343,6 +4343,59 @@ async def _causal_geometry_history_payload(*, limit: int = 20) -> Dict[str, Any]
     }
 
 
+# Causal geometry Layer 2 (Patch 4, issue #3291): hourly whole-body structure rows written by
+# orion-sql-writer from orion:causal_geometry:structure. Column list shared with the writer.
+from orion.schemas.causal_geometry import WHOLE_BODY_STRUCTURE_SQL_COLUMNS as _WBS_COLUMN_TUPLE
+
+_WBS_COLUMNS = ", ".join(_WBS_COLUMN_TUPLE)
+
+
+def _structure_row_to_dict(row: Any) -> Dict[str, Any]:
+    def ts(v: Any) -> Optional[str]:
+        return v.isoformat() if v is not None else None
+
+    return {
+        "structure_id": row["structure_id"],
+        "generated_at": ts(row["generated_at"]),
+        "window_start": ts(row["window_start"]),
+        "window_end": ts(row["window_end"]),
+        "span_start": ts(row["span_start"]),
+        "insufficient_data": row["insufficient_data"],
+        "body_coupling": _causal_geometry_parse_jsonb(row["body_coupling"]),
+        "body_mind_coupling": _causal_geometry_parse_jsonb(row["body_mind_coupling"]),
+        "source_row_counts": _causal_geometry_parse_jsonb(row["source_row_counts"]),
+        "notes": _causal_geometry_parse_jsonb(row["notes"]),
+    }
+
+
+async def _causal_geometry_structure_payload(*, limit: int = 48) -> Dict[str, Any]:
+    """Newest `limit` hourly Layer 2 rows. An empty table is an honest empty list, not degraded."""
+    from .main import app
+
+    pool = getattr(app.state, "memory_pg_pool", None)
+    if pool is None:
+        return {
+            "source": _source_meta(kind="unavailable", degraded=True, limit=limit, error="memory_pg_pool_unavailable"),
+            "data": [],
+        }
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                f"SELECT {_WBS_COLUMNS} FROM whole_body_structure_hourly ORDER BY window_end DESC LIMIT $1",
+                limit,
+            )
+        data = [_structure_row_to_dict(row) for row in rows]
+    except Exception as exc:  # noqa: BLE001 - must degrade gracefully, never 500
+        if _CausalGeometryUndefinedTableError is not None and isinstance(exc, _CausalGeometryUndefinedTableError):
+            logger.warning("causal_geometry_structure_table_missing error=%s", exc)
+            error = "whole_body_structure_hourly table does not exist yet"
+        else:
+            logger.warning("causal_geometry_structure_query_failed error=%s", exc)
+            error = str(exc)
+        return {"source": _source_meta(kind="unavailable", degraded=True, limit=limit, error=error), "data": []}
+    return {"source": _source_meta(kind="postgres", degraded=False, limit=limit, error=None), "data": data}
+
+
 def _causal_geometry_proposals_payload(*, limit: int = 50) -> Dict[str, Any]:
     store = CAUSAL_GEOMETRY_PROPOSAL_STORE
     pending = store.list_pending(limit=limit)
@@ -6810,6 +6863,12 @@ async def api_causal_geometry_snapshot() -> Dict[str, Any]:
 async def api_causal_geometry_history(limit: int = Query(default=20, ge=1, le=200)) -> Dict[str, Any]:
     """Bounded snapshot history. Degrades gracefully (never 500) if no live store exists."""
     return await _causal_geometry_history_payload(limit=limit)
+
+
+@router.get("/api/causal-geometry/structure")
+async def api_causal_geometry_structure(limit: int = Query(default=48, ge=1, le=720)) -> Dict[str, Any]:
+    """Hourly Layer 2 rows (whole_body_structure_hourly), newest first. Never 500s."""
+    return await _causal_geometry_structure_payload(limit=limit)
 
 
 @router.get("/api/causal-geometry/proposals")

@@ -27,7 +27,9 @@ unreviewed_ceiling:
 superuser_dsn_ceiling:
   # git ls-files '*.env_example' | xargs grep -l 'postgresql://postgres:'  -> 24 on 2026-12-03
   # (23 under services/*/ plus the root .env_example). D1 (per-service Postgres roles) lowers it.
-  count: 24
+  # 23 on 2026-12-09: D1 patch 2 moved orion-exo-exploration to its own role, orion_exo_exploration
+  # (22 under services/*/ plus the root .env_example).
+  count: 23
   why: 'Seeded at today''s count so it cannot grow. A new service gets its own Postgres role (D1), not the superuser.'
   ref: '#4360'
   decided_by: Juniper

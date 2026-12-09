@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -387,6 +388,15 @@ def _recall_fields_from_thought(thought: Any) -> tuple[dict[str, Any] | None, st
     authorship = provenance.get("continuity_authorship")
     if isinstance(authorship, dict):
         recall_debug["continuity_authorship"] = authorship
+        if "not_measured" in (authorship.get("block_holds") or []) and str(capsule.continuity_digest or "").strip():
+            # Recall stamped the block but nobody measured who wrote its text (Orion r1 q2 on
+            # PR #4810): the same alarm as a lost stamp, so it is counted on the same rail.
+            recall_debug["continuity_authorship_missing"] = True
+            logger.warning(
+                "continuity_authorship_missing corr_id=%s continuity_chars=%s reason=not_measured",
+                getattr(thought, "correlation_id", None),
+                len(str(capsule.continuity_digest or "")),
+            )
     elif str(capsule.continuity_digest or "").strip() and not provenance.get("pcr_ran"):
         # The bound and its stamp run only inside PCR recall (recall worker: RECALL_PCR_ENABLED
         # and the continuity phase). A thread without pcr_ran came from a path with no bound at
@@ -545,6 +555,8 @@ async def handle_harness_run_request(
     # reply that leaves through _gate_claims. Traced on run_artifact.lived_name_check.
     name_aliases, name_status = await load_turn_aliases()
     request, digest_name_hits = rewrite_request(request, name_aliases)
+    # Turn-end review (issue #4769): the Stop hook's per-turn record, written before the motor starts.
+    await _write_turn_end_record(request)
     motor = await motor_runner.run(
         request,
         repair_overlay=repair_overlay,
@@ -907,6 +919,64 @@ async def handle_harness_run_request(
     return run
 
 
+async def _write_turn_end_record(request: Any) -> None:
+    """The turn-end review hook's per-turn record (orion/fcc/turn_end_review_hook.py). Never raises.
+
+    Keyed by the motor's correlation id, which the hook reads from its env (spawned turns) or from the
+    warm slot's per-turn env file. Juniper's text, the dirty-file set and the folder are recorded only
+    for reviewed kinds (Juniper chat, which always runs in the shared checkout).
+    """
+    from orion.fcc.turn_end_review_hook import (
+        REVIEWED_KINDS, build_turn_record, git_dirty_paths, review_mode, write_turn_record,
+    )
+    from orion.harness.runner import self_report_scope_applies
+
+    if review_mode() == "off":
+        return
+    corr = str(getattr(request, "correlation_id", "") or "")
+    if not corr:
+        return
+    try:
+        kind = getattr(request, "workflow", None)
+        reviewed = kind in REVIEWED_KINDS
+        cwd = os.environ.get("HARNESS_FCC_WORKSPACE") or "/mnt/orion-fcc/repo"
+        budget = float(getattr(request, "inference_timeout_sec", None) or settings.fcc_timeout_sec)
+        dirty = await asyncio.to_thread(git_dirty_paths, cwd) if reviewed else None
+        record = build_turn_record(
+            correlation_id=corr, turn_kind=kind,
+            juniper_text=str(getattr(request, "user_message", "") or "") if reviewed else "",
+            budget_sec=budget, cwd=cwd if reviewed else None, shared_checkout=reviewed, dirty=dirty,
+            # Self-report and reading-only turns cannot call Task (their tool scope refuses it).
+            agent_tool_available=not (bool(getattr(request, "reading_only", False))
+                                      or bool(self_report_scope_applies(request))),
+        )
+        await asyncio.to_thread(write_turn_record, record)
+        logger.info("turn_end_review_record corr=%s kind=%s dirty_at_start=%s", corr, kind,
+                    None if dirty is None else len(dirty))
+    except Exception:  # noqa: BLE001 - the hook skips a turn with no record; the turn itself runs on
+        logger.warning("turn_end_review_record_failed corr=%s", corr, exc_info=True)
+
+
+async def _collect_turn_end_review(run: HarnessRunV1, *, key: str) -> None:
+    """Join this turn's decision lines onto run.turn_end_review and delete the record. Never raises."""
+    if run.turn_end_review is not None:
+        return
+    try:
+        from orion.fcc.turn_end_review_hook import collect_turn_review
+
+        review = await asyncio.to_thread(collect_turn_review, key, stop_reason=run.stop_reason)
+    except Exception:  # noqa: BLE001
+        logger.warning("turn_end_review_collect_failed corr=%s", key, exc_info=True)
+        return
+    if review:
+        run.turn_end_review = review
+        logger.info(
+            "turn_end_review corr=%s kind=%s arm=%s action=%s outcome=%s kev=%s kev_error=%s skipped=%s",
+            key, review.get("turn_kind"), review.get("arm"), review.get("action"), review.get("outcome"),
+            review.get("kev_choice"), review.get("kev_error"), review.get("skipped"),
+        )
+
+
 async def _reply_and_artifact(
     bus: OrionBusAsync,
     run: HarnessRunV1,
@@ -917,6 +987,8 @@ async def _reply_and_artifact(
     workflow: str | None = None,
     request: Any | None = None,
 ) -> None:
+    await _collect_turn_end_review(
+        run, key=str(getattr(request, "correlation_id", "") or corr) if request is not None else corr)
     # The caller's own label for what kind of turn this was (HarnessRunRequestV1.workflow),
     # copied onto the artifact so sql-writer can store it beside the stop reason (#3255).
     if workflow and run.workflow is None:

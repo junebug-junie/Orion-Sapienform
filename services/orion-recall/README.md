@@ -1270,6 +1270,45 @@ reply text removed from a user line, leaked pairs, over-allowance, unknown lines
 and a continuity thread without PCR (governor flag `continuity_without_pcr`). It also prints
 `stamped_turns`, `turns_flagged_stamp_missing` and the governor's `continuity_authorship_missing`
 log lines for the window (`docker logs`; `unavailable` where docker cannot be read).
+`docker logs` holds only the running container's lines, so after a governor restart inside the
+window it prints `governor_log_covers_from` (the restart) and `turns_flagged_stamp_missing_in_log_span`,
+the flagged turns in that same span: compare that one with the log count. A turn still running is
+in the log before its harness_turn_trace row exists, so the log can read one or two ahead.
+
+Every continuity render carries the stamp (issue #4792), not only a chat thread. A block of
+lived memories alone (consult turns, PR round-ups, any turn with no chat rows in the window) gets
+a no-thread stamp: chat counts 0, `orion_share` null, `rendered_lines` 0. `block_holds` names
+what the block held: `["chat_thread"]`, `["lived_memories"]`, both, or `[]` (nothing rendered);
+`lived_lines_in_reply` counts the lived lines recall put in the block it returned (recall does not
+trim the lived block afterwards; a cut made later by cortex-exec or the harness is not counted).
+`lived_none_found` replaces `lived_memories` when the reader ran degraded and its block only says
+it found nothing. `chat_thread` is set by any chat-author chars, unknown included (unknown lines
+fail acceptance on their own); `other_lines` is left for rendered lines with no chars at all.
+`not_measured` is a guard that does not fire live today: fusion always stamps when it rendered
+lines, and the one path that renders without the bound, the memory-browse shortcut, is off
+(`RECALL_BROWSE_SHORTCUT_ENABLED=false`; when switched on in the continuity phase it is stamped
+`not_measured`). So a count of 0 proves nothing about unmeasured blocks. It means the block had text before the lived memories and fusion left no stamp:
+nobody measured who wrote it. The governor still logs `continuity_authorship_missing`
+(`reason=not_measured`) and the measure script counts the turn as unstamped. The measure script
+also fails a stamped turn whose digest shows "[Recent thread" while `block_holds` has no
+`chat_thread` (`stamped_turns_text_label_disagree`), and the other way: a digest that opens "[Lived memories" while
+`block_holds` claims `chat_thread` (`stamped_turns_lived_label_disagree`).
+
+`lived_chars` counts the chars of the lived lines recall returned (each line with its `(kind · id · date)` prefix), with no author class. **The author audit
+covers chat lines only.** Lived lines are mostly Orion's own remembered prose and some are about
+Juniper; no rule tells them apart yet, so no author field and no cap reads them (issue #4857). Recall's continuity phase is the only producer of the capsule's `continuity_digest`
+(cortex-exec `pcr_chat_memory.py` copies it into ctx; nothing else writes it).
+
+**Share cap not binding.** The allowance is the largest of the share term, the floor (280 chars)
+and the sum of opening sentences. With few or no Juniper words the floor decides, so a stamp can
+sit well above `max_share` and still be within its allowance. The measure script prints
+`share_cap_continuity` / `share_cap_belief` (stamps over `max_share`, which term decided, and
+continuity threads with `user_chars` 0; thread stamps only, since a no-thread stamp reads `floor` by arithmetic) and a `share cap not binding` line in
+`acceptance.notes`: a note, not a failure, because the floor is working as designed. Whether the
+floor should scale with the digest is a design question for Juniper (issue #4856). `recall_debug.selected_ids_source` reads `fusion_empty`
+on a no-thread turn (fusion picked no chat line; selected_ids are the lived ids). The measure script splits `stamped_turns` into
+`stamped_turns_chat_thread`, `stamped_turns_lived_only` and `stamped_turns_empty_block`; use
+`--workflow '%'` to read consult and round-up turns with chat.
 `--strict` exits 1 on a fail. A window with no continuity block is verdict `nothing_to_judge`:
 a NOTE on stderr and exit 0, never exit 1.
 Run it with `--since` after a deploy. Every line the bound cuts ends with an ellipsis and is listed
@@ -1314,5 +1353,23 @@ Live replay on real text, read-only:
 `scripts/measure_continuity_self_echo.py` reports `belief_unknown_chars` (should read ~0 for FalkorDB pair lines after
 the deploy; AI Town-shaped lines and role-labelled message lines still count as unknown), `belief_orion_earlier_labels`, and the stamp numbers `belief_stamped_turns`,
 `belief_turns_bound_fired`, `belief_turns_rendered_over_allowance` (the allowance re-checked on
-the lines that rendered; should be 0). Replay eval:
-`python3 services/orion-recall/evals/run_belief_self_echo_replay_eval.py`.
+the lines that rendered; should be 0), `belief_turns_bound_fired_injected` / `_recency` (which
+path the cap landed on: chat lines carry a `belief_path:injected` or `belief_path:recency` tag, and
+the stamp has `orion_lines_clamped_injected` / `_recency` / `_unknown_path`; a line with no path tag
+is `unknown_path`, never recency (`belief_turns_bound_fired_unknown_path`, should be 0); a row that reached the bound by both routes is charged to injected), and `belief_turns_bound_added_orion_chars`
+(the stamp's `bound_added_orion_chars`: the capped digest rendered more Orion chars than the
+uncapped one, `orion_chars_rendered_if_bound_off`, at the same budget, because shorter replies let
+another Orion line fit; should be 0). Multi-recall turns only (none in the 7 days to
+2026-12-09): rows merge per corr_id and profile, so one allowance per turn and profile; a turn
+that ran two belief profiles is reported once per profile (`belief_turns_multi_profile`), never
+merged across them. A turn with more than one belief recall row of one profile gets one merged stamp, chars and line
+counts summed, flags OR-ed, `stamp_rows` the row count, counted as `belief_turns_multi_recall`. Replay eval:
+`python3 services/orion-recall/evals/run_belief_self_echo_replay_eval.py`. The live replay also prints an
+`author census`: the replayed chat rows by reply author and line author.
+
+**What these numbers do not prove.**
+- A chat_history_log reply is Orion's unless it is an AI Town row, an external_responder row, or
+  an unprompted one. That rests on how rows are written today, not on positive evidence (see
+  issue #4805).
+- `belief_unknown_chars` and `belief_stamp_unknown_chars` prove that every line has a label, not
+  that the label names the right author (see issue #4806).

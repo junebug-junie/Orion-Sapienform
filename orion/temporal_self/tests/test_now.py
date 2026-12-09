@@ -67,7 +67,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "dream_day", "reverie_question", "intention_close", "day_letter",
                                        "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                       "replica_thought"}
+                                       "replica_thought", "body_change_review"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -85,6 +85,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "event_id": "hub_browse:20261208T0100:/", "occurred_at": T,
             "event_type": "room_arrival", "stream_id": "cam0", "narrative": "someone came in",
             "bet_id": "curiosity.finding:ab12cd34", "run_id": "ab12cd34", "status": "happened", "stated_p": 0.9, "settled_at": T,
+            # body_change_review (Patch 3): a written brief needs a brief id, a PR number and written_at.
+            "brief_id": "rb:4781:1919c71bcf", "pr_number": 4781, "written_at": T,
             # orion_want (issue #4693)
             "action": "spoke", "want_id": "want_aaaaaaaaaaaa", "words": "a quiet hour", "at": T,
             # replica_thought (issue #4257): its adapter filters on the actor and needs a note
@@ -666,3 +668,22 @@ def test_a_first_of_kind_patch7a_row_takes_a_seat_against_twelve_busy_organs():
     assert len(ids) == 12
     assert {"day_letter:first", "intention_close:first", "personality_choice:first"} <= set(ids)
     assert all(i.salience is None for i in now.items if i.event_id.endswith(":first"))
+
+
+def test_a_busy_review_brief_kind_does_not_take_memorys_seats_from_episodes():
+    """Orion's review of PR #4812: about 65 briefs a day land in the memory organ beside memory_episode and
+    consolidation_window_close (all unscored). Each kind's best row comes before any kind's second, and at equal
+    standing the kind with fewer rows goes first, so the busy brief kind sits last in memory's two seats."""
+    briefs = [row(f"b{i}", "body_change_review", at=T - timedelta(minutes=i)) for i in range(60)]
+    for r in briefs:
+        r["kind_total"] = 60
+    episode = {**row("ep", "memory_episode", at=T - timedelta(hours=5)), "kind_total": 20}
+    window = {**row("cw", "consolidation_window_close", at=T - timedelta(hours=6)), "kind_total": 4}
+    now = build_now([*briefs, episode, window], "prime", since=T - timedelta(days=1), as_of=T, shown_id="s",
+                    registry=REG)
+    memory = [i.source_kind for i in now.items if i.organ == "memory"]
+    assert sorted(memory) == ["consolidation_window_close", "memory_episode"]
+    # With no episode in the window, one brief takes the free seat; never a second while another kind waits.
+    now = build_now([*briefs, window], "prime", since=T - timedelta(days=1), as_of=T, shown_id="s", registry=REG)
+    assert sorted(i.source_kind for i in now.items if i.organ == "memory") == ["body_change_review",
+                                                                               "consolidation_window_close"]

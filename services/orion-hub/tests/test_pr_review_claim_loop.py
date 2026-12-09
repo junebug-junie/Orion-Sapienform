@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -45,7 +46,7 @@ def test_the_ask_starts_the_review_now_even_with_every_seat_taken(mode, monkeypa
         w.durable.replies = [FakeDurable.PENDING]
         result = await w.loop.claim_pr_review(pr_number=10, requested_by="chat:test")
         assert result["ok"] is True and result["outcome"] == "started", result
-        assert result["receipt"].startswith("Orion is reviewing PR #10 now.")
+        assert result["receipt"].startswith("Orion started reviewing PR #10 now.")
         sub = w.durable.submits[-1]
         # Its own round, urgent on the GPU pool, no bucket wait (no clock move since the message).
         assert sub["thread_ids"] == [target] and sub["priority"] == "urgent"
@@ -157,6 +158,9 @@ def test_a_failed_asked_round_is_retried_at_the_next_round_up_not_every_tick(mod
         w.durable.replies = [RuntimeError("model fell over")]
         result = await w.loop.claim_pr_review(pr_number=21, requested_by="chat:test")
         assert result["outcome"] == "failed" and result["ok"] is False and "could not start" in result["receipt"]
+        # Her chat learns the asked-for review failed: the Hub line opens there.
+        pushed = [f for f in frames(w) if f.get("speaker") == "hub" and (f.get("meta") or {}).get("roundup_failed")]
+        assert pushed and pushed[-1]["meta"].get(core.OPEN_IN_CHAT_META) is True
         submits = len(w.durable.submits)
         thread, _ = await state(w, tid)
         assert thread["status"] == core.STATUS_HELD and thread["roundup_failures"] == 1
@@ -239,6 +243,127 @@ def test_an_asked_thread_that_fits_no_prompt_does_not_hold_up_the_others(mode, m
         assert [s["thread_ids"] for s in w.durable.submits] == [[small]]
         big_after, _ = await state(w, big)
         assert big_after["status"] == core.STATUS_HELD
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_ask_about_a_pr_whose_run_is_dead_cancels_it_and_starts_the_review_now(mode, monkeypatch):
+    async def scenario(w):
+        tid = await _busy_seat(w, pr=4797)
+        dead = w.durable.submits[-1]["run_id"]
+        # durable-runs left the run "retrying" with nothing held and no event since (issue #4816).
+        old = (w.clock.now - timedelta(hours=4)).isoformat()
+        w.durable.runs[dead] = {"status": "retrying", "lease": None, "hold": None,
+                                "history": [{"event": "run.checkpoint_resume_failed", "generated_at": old}]}
+        w.durable.replies = [FakeDurable.PENDING]
+        result = await w.loop.claim_pr_review(pr_number=4797, requested_by="chat:test")
+        assert result["outcome"] == "started", result
+        assert w.durable.cancels == [dead]
+        sub = w.durable.submits[-1]
+        assert sub["run_id"] != dead and sub["thread_ids"] == [tid] and sub["priority"] == "urgent"
+        thread, _ = await state(w, tid)
+        assert thread["roundup_failures"] == 0   # the dead run is durable-runs' fault, not a strike
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_ask_about_a_pr_whose_run_retries_recently_is_left_alone(mode, monkeypatch):
+    async def scenario(w):
+        await _busy_seat(w, pr=4798)
+        live = w.durable.submits[-1]["run_id"]
+        w.durable.runs[live] = {"status": "retrying", "lease": None, "hold": None,
+                                "history": [{"event": "run.retry", "generated_at": w.clock.now.isoformat()}]}
+        result = await w.loop.claim_pr_review(pr_number=4798, requested_by="chat:test")
+        assert result["outcome"] == "already_reading" and w.durable.cancels == []
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_ask_about_a_pr_whose_round_still_waits_for_a_gpu_runs_it_now_as_her_ask(mode, monkeypatch):
+    async def scenario(w):
+        tid = await _busy_seat(w, pr=4797)
+        queued = w.durable.submits[-1]["run_id"]
+        assert w.durable.submits[-1]["priority"] == "system"
+        w.durable.runs[queued] = {"status": "waiting_resource", "lease": None, "hold": {"id": "h"},
+                                  "history": [{"event": "run.accepted"}, {"event": "run.waiting_resource"}]}
+        w.durable.replies = [FakeDurable.PENDING]
+        result = await w.loop.claim_pr_review(pr_number=4797, requested_by="chat:test")
+        assert result["outcome"] == "started", result
+        assert w.durable.cancels == [queued]
+        mine = w.durable.submits[-1]
+        assert mine["thread_ids"] == [tid] and mine["priority"] == "urgent"
+        # Her own urgent round, also still queued: a second ask leaves it alone.
+        w.durable.runs[mine["run_id"]] = {"status": "waiting_resource", "lease": None,
+                                          "history": [{"event": "run.waiting_resource"}]}
+        again = await w.loop.claim_pr_review(pr_number=4797, requested_by="chat:test")
+        assert again["outcome"] == "already_reading" and w.durable.cancels == [queued]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_ask_never_cancels_a_round_whose_turn_has_begun(mode, monkeypatch):
+    async def scenario(w):
+        await _busy_seat(w, pr=4799)
+        rid = w.durable.submits[-1]["run_id"]
+        w.durable.runs[rid] = {"status": "waiting_resource", "lease": None,
+                               "history": [{"event": "run.started"}, {"event": "run.waiting_resource"}]}
+        result = await w.loop.claim_pr_review(pr_number=4799, requested_by="chat:test")
+        assert result["outcome"] == "already_reading" and w.durable.cancels == []
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_other_threads_of_a_round_cancelled_for_her_ask_are_read_in_the_same_bucket(mode, monkeypatch):
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=3)
+        mine = (await send_pr(w, pr=4797, body="hers"))["thread"]["thread_id"]
+        other = (await send_pr(w, pr=4784, body="someone else's"))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [FakeDurable.PENDING]
+        await w.loop.tick()
+        shared = w.durable.submits[-1]
+        assert sorted(shared["thread_ids"]) == sorted([mine, other])
+        w.durable.runs[shared["run_id"]] = {"status": "waiting_resource", "lease": None,
+                                            "history": [{"event": "run.waiting_resource"}]}
+        w.durable.replies = [FakeDurable.PENDING, FakeDurable.PENDING]
+        result = await w.loop.claim_pr_review(pr_number=4797, requested_by="chat:test")
+        assert result["outcome"] == "started" and w.durable.submits[-1]["thread_ids"] == [mine]
+        other_after, turns = await state(w, other)
+        assert other_after["status"] == core.STATUS_HELD and other_after["roundup_failures"] == 0
+        lines = [t for t in turns if t["speaker"] == "hub" and (t.get("meta") or {}).get("roundup_failed")]
+        assert any("so the review of PR #4797 Juniper asked for in chat could start now" in t["body"] for t in lines)
+        # Not her thread: its line stays a collapsed card (Orion, PR #4817 r1 Q3).
+        assert not any((t.get("meta") or {}).get(core.OPEN_IN_CHAT_META) for t in lines)
+        # Same bucket, no clock move: the next tick reads it anyway.
+        await w.loop.tick()
+        assert w.durable.submits[-1]["thread_ids"] == [other]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_retried_asked_round_tells_her_chat_once(mode, monkeypatch):
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=3)
+        tid = (await send_pr(w, pr=4797, body="hers"))["thread"]["thread_id"]
+        w.durable.replies = [FakeDurable.PENDING]
+        result = await w.loop.claim_pr_review(pr_number=4797, requested_by="chat:test")
+        assert result["outcome"] in ("started", "waiting")
+        rid = w.durable.submits[-1]["run_id"]
+        w.durable.runs[rid] = {"status": "admitted", "lease": {"role": "agent"}, "attempt": 1,
+                               "error": "HarnessStepFailed: harness_step_cut_short:turn:fcc_timeout", "history": []}
+        w.durable.replies = [FakeDurable.PENDING, FakeDurable.PENDING]
+        await w.loop.tick()
+        await w.loop.tick()
+        _, turns = await state(w, tid)
+        notes = [t for t in turns if (t.get("meta") or {}).get("review_retry_of") == rid]
+        assert len(notes) == 1 and notes[0]["meta"][core.OPEN_IN_CHAT_META] is True
+        assert "PR #4797" in notes[0]["body"] and "tried again" in notes[0]["body"]
 
     run(mode, monkeypatch, scenario)
 

@@ -81,6 +81,11 @@ from orion.mindloop.backoff import (  # noqa: F401 -- re-exports
 )
 from orion.schemas.promise_horizon import PROMISE_HORIZON_SEC
 
+# The event_ref prefix of a Prime concern about one of Orion's projects. One home for the three users
+# (orion/prime/project_concerns.py, orion/prime/slots.py, orion/prime/intention_sources/project_step.py); Orion's
+# review of PR #4851 asked for it, since slots.py cannot import project_concerns (import cycle).
+PROJECT_EVENT_PREFIX = "project:"
+
 MAX_CONCERNS = 3
 MAX_PENDING_CHANGES = 20
 MAX_RECENT_OUTCOMES = 10

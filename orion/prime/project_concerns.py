@@ -26,9 +26,9 @@ from typing import Any, Optional
 
 from orion.dig.project import MAX_ACTIVE
 from orion.prime.slots import known_ids, seat_or_wait
-from orion.prime.state import CONCERN_TEXT_CAP, PrimeConcernV1, PrimeStateV1, note_change
+from orion.prime.state import CONCERN_TEXT_CAP, PROJECT_EVENT_PREFIX, PrimeConcernV1, PrimeStateV1, note_change
 
-PREFIX = "project:"
+PREFIX = PROJECT_EVENT_PREFIX
 
 
 def event_ref_for(project_id: str) -> str:

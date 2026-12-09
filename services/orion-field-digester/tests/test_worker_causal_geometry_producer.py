@@ -102,9 +102,7 @@ def test_producer_loop_has_timeout_guard() -> None:
 
 def test_heartbeat_details_report_last_cycle(monkeypatch) -> None:
     worker = _make_worker(monkeypatch, producer_enabled="true")
-    assert worker.causal_geometry_heartbeat_details() == {
-        "causal_geometry": {"last_cycle": None}
-    }
+    assert worker.causal_geometry_heartbeat_details()["causal_geometry"] == {"last_cycle": None}
     worker._causal_geometry_last_cycle = {
         "ok": False,
         "stage": "timeout",

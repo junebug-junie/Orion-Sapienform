@@ -14,7 +14,8 @@ source of truth for registry counts.
 - 2 tables are written only by an operator script on the host (`operator_writes`).
 - 49 tables have no writer anywhere in the code (`unattributed`). Each entry says what was searched and
   what the live database showed. 31 of them show no writes in the stats window (see "Stats window" below), and 16 do not
-  exist in the live database at all (their migration was never applied).
+  exist in the live database at all. Correction (Orion, PR #4838 review): each was created by a migration and
+  later dropped on purpose by a `*_drop.sql` migration; they are retired, not unapplied. Do not recreate them.
 - 30 services are in the registry: 24 writers and 6 read-only services. The sixth read-only service,
   `orion-harness-governor`, already logs in as `orion_readonly` (`ORION_MESH_EDGE_PG_DSN`); it reads
   `self_concept_history` and four memory tables through `orion/memory/mesh_edge.py`.
@@ -109,3 +110,52 @@ create-role / grant / swap / ceiling / pg_hba steps work there, recall is the se
 - Shared-module writes are credited to the service that imports the writing function. A service that
   imports a writer but never calls it would be over-credited; a write reached through two layers of imports
   is credited by hand (`substrate_node_signal_history`, the policy-profile tables, `referent_alias`).
+
+## Patch 2 answers (2026-12-09)
+
+Pilot: `orion-exo-exploration` (Juniper's choice). PR report:
+`docs/superpowers/pr-reports/2026-12-09-d1-patch2-exo-pilot.md`.
+
+**Can a role without CREATE on `public` run `CREATE TABLE IF NOT EXISTS` on a table that exists? No.**
+Tested in a throwaway `postgres:15` container (15.19, the same build as live), never on the live sql-db.
+A role with USAGE on `public`, SELECT/INSERT on the table, and no CREATE:
+
+- `CREATE TABLE IF NOT EXISTS t_exist (...)` (table exists) -> `ERROR 42501: permission denied for schema public`.
+  Postgres checks the schema privilege before it looks for the table.
+- `CREATE INDEX IF NOT EXISTS ix_t_exist ON t_exist(id)` (index exists) -> `ERROR 42501: must be owner of table t_exist`.
+- `to_regclass('public.t_exist')` works, and INSERT works.
+
+So every service with boot DDL must check `to_regclass` first, for tables AND indexes, before its role swap
+(issue #4795). Exo-exploration does this now (`app/storage/ddl.py::missing_ddl`). A regression test runs the
+service's boot as a limited role against real Postgres; on the old code it fails with the error above.
+
+Live facts for the pilot (read-only as `orion_readonly`, 2026-12-09):
+
+- PUBLIC has no CREATE on schema `public` (`has_schema_privilege('public','public','CREATE')` = f), so a new role
+  gets none either.
+- The four `exo_exploration_*` tables and their 9 indexes all exist, owned by `postgres`. No sequence depends on
+  them (UUID / text keys), so the role needs no sequence grant.
+- `orion_readonly` cannot read the exo tables (`has_table_privilege` f): the pilot role is the only non-superuser
+  that will see them.
+
+**Live drift (issue #4793).** `make check-postgres-live-drift` diffs the registry against `pg_class` and
+`pg_roles` as `orion_readonly`. Before patch 2's lists, the diff was: 16 registry tables not live (all
+unattributed, all retired on purpose by a DROP migration) and 3 live roles outside the registry (`postgres`,
+`orion_analytics_reader`, `orion_analytics_transformer`). Patch 2 lists them in `meta.live_census`
+(`dropped_tables` with the dropping migration, `known_roles`). On the patch 2 branch the check first reported one difference:
+`orion_exo_exploration` is the pilot's current role and does not exist live yet. That is the intended alarm:
+it stays red until deploy step 1 (apply the role SQL), and it would catch a deploy that skipped that step.
+
+**After Orion's review of PR #4838 (2026-12-09, after the role was applied live at 09:44Z):**
+
+- The check now also compares live table grants (`pg_class.relacl`) with the registry for every writer role
+  that exists, and lists `pg_stat_activity` sessions per login role (`--require-sessions` makes a service role
+  with no session a failure). Live run: `orion_exo_exploration` grants match the registry exactly (no missing,
+  no extra). Sessions: `postgres=119`, `orion_readonly=1`, `orion_exo_exploration` none yet, because the
+  container still runs the old DSN until the merge deploy.
+- `public.orion_want_event` (PR #4787, a sql-writer model with no migration) is attributed to orion-sql-writer
+  by gate rule 2; census 409.
+- `dropped_tables` replaces `not_live_tables`: each entry names the migration that dropped it, the gate checks
+  that file still drops it, and the drift check fails if a retired table turns up live.
+
+**Round 2 (2026-12-09):** postgres:16.15 behaves the same as 15.19: `CREATE TABLE IF NOT EXISTS` on an existing table fails with `permission denied for schema public` for a role without CREATE (CI runs the integration test on 16). The exo service sets `application_name=orion-exo-exploration`; `orion_readonly` can read every session's `application_name` (not the query), so the drift check ties that name to the registry's `current_role`.

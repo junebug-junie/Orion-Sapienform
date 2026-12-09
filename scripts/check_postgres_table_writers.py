@@ -23,7 +23,8 @@ Rules (each one fails the gate):
   4. service exists: every services key (and every shared writer) is a directory services/orion-*;
   5. role name: a writer's role is orion_<short> (orion- stripped, - -> _), unless role_exception is
      {status: decided, why, ref, decided_by, decided_on}. A writer writes at least one table (primary or
-     shared). A read-only service has no role and no tables;
+     shared). A read-only service has no role and no tables, and its target_role is its own read role
+     orion_<short> (issue #4794), or orion_readonly only when its current_role is already orion_readonly;
   6. one primary writer per table: a table is never the primary of two services, never both a primary and
      unattributed or operator_writes, and a primary is never also its own shared writer;
   7. ratchet, against the merge base with origin/main: a NEW unattributed or operator_writes entry fails
@@ -107,6 +108,30 @@ def service_short(service: str) -> str:
 
 def expected_role(service: str) -> str:
     return "orion_" + service_short(service)
+
+
+READ_ROLE = "orion_readonly"
+
+
+def want_reader(service: str) -> str:
+    """A read-only service's own read role (issue #4794): same name pattern as a writer role."""
+    return expected_role(service)
+
+
+DROP_TABLE_RE = re.compile(r"(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([^;]+)")
+
+
+def dropped_names(sql: str) -> set[str]:
+    """Bare table names a SQL file drops with DROP TABLE (comments and string literals never count)."""
+    out: set[str] = set()
+    for st in split_statements(sql):
+        for text in [st.text, *st.bodies]:
+            for m in DROP_TABLE_RE.finditer(text):
+                for part in m.group(1).split(","):
+                    words = part.strip().split()
+                    if words:
+                        out.add(bare(qualify(words[0])))
+    return out
 
 
 def created_tables(sql: str) -> list[str]:
@@ -410,6 +435,11 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
         elif writer is False:
             if entry.get("role"):
                 fails.append(f"services.{svc}: a read-only service has no writer role (rule 5)")
+            target = entry.get("target_role")
+            if target != want_reader(svc) and not (target == READ_ROLE and entry.get("current_role") == READ_ROLE):
+                fails.append(f"services.{svc}: target_role {target!r} is not {want_reader(svc)!r} (rule 5, issue "
+                             f"#4794). A read-only service gets its own read role, not {READ_ROLE}; only a service "
+                             f"that already logs in as {READ_ROLE} (current_role) may keep it.")
             if entry.get("tables"):
                 fails.append(f"services.{svc}: writer: false but lists tables; a writer says writer: true")
         else:
@@ -463,6 +493,31 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
         if name not in migs and name not in models and e.get("live_only") is not True:
             fails.append(f"{where}: no migration or sql-writer model creates it (rule 3: stale). Delete the "
                          "entry, or mark live_only: true if the table exists only in the live database.")
+
+    # meta.live_census lists used by scripts/check_postgres_live_drift.py: shape and repo evidence only here.
+    census = ((reg.get("meta") or {}).get("live_census") or {})
+    if "not_live_tables" in census:
+        fails.append("meta.live_census.not_live_tables: renamed to dropped_tables ({table, dropped_by})")
+    all_tables = {a.lower() for a in set(ix.primary) | set(ix.unattributed) | set(ix.operator)}
+    for e in census.get("dropped_tables") or []:
+        e = e if isinstance(e, dict) else {}
+        name = str(e.get("table") or "").lower()
+        by = str(e.get("dropped_by") or "")
+        where = f"meta.live_census.dropped_tables[{name or '?'}]"
+        if name not in all_tables:
+            fails.append(f"{where}: not a registry table; remove it")
+            continue
+        text = files.text(by) if by else None
+        if text is None:
+            fails.append(f"{where}: dropped_by {by!r} is not a file (a migration that drops the table)")
+        elif bare(name) not in dropped_names(text):
+            fails.append(f"{where}: {by} has no DROP TABLE for {bare(name)} (comments do not count)")
+    for e in census.get("known_roles") or []:
+        if not (isinstance(e, dict) and str(e.get("role") or "").strip() and str(e.get("why") or "").strip()):
+            fails.append(f"meta.live_census.known_roles: {e!r} needs role and why")
+        for t in (e.get("must_read") or []) if isinstance(e, dict) else []:
+            if str(t).lower() not in all_tables:
+                fails.append(f"meta.live_census.known_roles[{e.get('role')}].must_read: {t} is not a registry table")
 
     # rule 1: coverage of migration tables that a service needs
     covered = set(ix.primary) | set(ix.unattributed) | set(ix.operator)

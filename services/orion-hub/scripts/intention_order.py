@@ -55,7 +55,9 @@ from orion.dig.project import (
     git_head,
     git_head_status,
     projects_root,
+    read_commit_info,
     resolve_before_head,
+    step_close_from_commit,
     step_close_from_heads,
 )
 from orion.dig.project_now import read_project_now
@@ -77,6 +79,8 @@ from orion.schemas.intention import (
 from scripts.orion_day_order import DurableUnavailable
 
 logger = logging.getLogger("orion-hub.intention_order")
+# A run's window ends at its first terminal line (#4714 review: later lines must not stretch it).
+_TERMINAL_RUN_EVENTS = frozenset({"run.completed", "run.failed", "run.abandon_acked"})
 
 DETAIL_MAX_CHARS = 500
 DOOR = "intention"
@@ -92,6 +96,20 @@ def _step_close_is_programming_error(exc: BaseException) -> bool:
         return True
     # Match by name so tests need no asyncpg import; live Hub raises asyncpg.exceptions.DataError.
     return type(exc).__name__ in {"DataError", "InterfaceError", "InternalClientError"}
+
+
+def _parse_ts(value: Any) -> Optional[datetime]:
+    """An ISO string or datetime as an aware UTC datetime, or None when unread."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 DELIVERED_SQL = "SELECT 1 FROM chat_history_log WHERE correlation_id = $1 AND session_id = $2 LIMIT 1"
 FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # Outreach reasons that refuse the reply's CONTENT (endogenous_outreach.offer_message): never written into the
@@ -437,14 +455,48 @@ class IntentionDesk:
             return "empty", None
         return "ok", head_s
 
+    def _run_window(self, run: Mapping[str, Any]) -> tuple[Optional[datetime], Optional[datetime]]:
+        """(start, end) for the carry's run window, from its own record.
+
+        Start is the run's ``created_at``. End is the first terminal event (completed, failed,
+        abandon acked), so a later line (a delivery receipt, a release) cannot stretch the window
+        over another turn's commit. With no terminal event, end is the newest event; with no
+        readable history, None — an unknown end never assumes a commit is inside. ISO strings
+        are parsed aware; naive stamps are read as UTC.
+        """
+        start = _parse_ts(run.get("created_at"))
+        newest: Optional[datetime] = None
+        terminal: Optional[datetime] = None
+        for event in run.get("history") or []:
+            if not isinstance(event, Mapping):
+                continue
+            at = _parse_ts(event.get("generated_at"))
+            if at is None:
+                continue
+            if newest is None or at > newest:
+                newest = at
+            if event.get("event") in _TERMINAL_RUN_EVENTS and (terminal is None or at < terminal):
+                terminal = at
+        return start, (terminal if terminal is not None else newest)
+
     async def _record_closed_step(self, project_id: str, correlation_id: str,
                                   before: Optional[str], after: Optional[str], *,
-                                  before_known: bool, workdir: str) -> Any:
+                                  before_known: bool, workdir: str,
+                                  commit_info: Optional[dict[str, Any]] = None,
+                                  window: tuple[Optional[datetime], Optional[datetime]] = (None, None),
+                                  ) -> Any:
+        credited = commit_info is not None or all(window)
         if self._project_store is not None:
             return close_project_step(
                 self._project_store, project_id, correlation_id, before, after,
-                before_known=before_known, workdir=workdir)
-        produced, artifact, note = step_close_from_heads(before, after, before_known=before_known)
+                before_known=before_known, workdir=workdir,
+                commit_info=commit_info, window_start=window[0], window_end=window[1])
+        if credited:
+            produced, artifact, note = step_close_from_commit(
+                before, after, commit_info, before_known=before_known,
+                window_start=window[0], window_end=window[1])
+        else:
+            produced, artifact, note = step_close_from_heads(before, after, before_known=before_known)
         return await self._pool_store().record_step(
             project_id, correlation_id, produced, artifact, note, workdir=workdir)
 
@@ -562,9 +614,15 @@ class IntentionDesk:
                 before, before_known = resolve_before_head(
                     facts.get("head_before"), await self._last_artifact(pid),
                     captured_ok=captured_before_ok(facts))
+                # #4707/#4714: read the commit Hub is about to credit, and credit it only if
+                # its own committer clock falls inside this run's window. A commit another
+                # turn made in the same folder is not this step's work. An unread commit or
+                # window still closes the step, with the note saying the credit was unverified.
+                commit_info = read_commit_info(workdir, after) if after else None
+                window = self._run_window(run)
                 existing = await self._record_closed_step(
                     pid, req.correlation_id, before, after, before_known=before_known,
-                    workdir=workdir)
+                    workdir=workdir, commit_info=commit_info, window=window)
         except ProjectError as exc:
             if str(exc) == "postgres_pool_unavailable":
                 return self._deliver_result(req, "unavailable", detail=str(exc))
@@ -578,10 +636,19 @@ class IntentionDesk:
                 return self._deliver_result(req, "failed", detail=detail)
             return self._deliver_result(req, "unavailable", detail=detail)
         produced = int(existing.produced) == 1
+        # The step's own note (the commit subject, or why the credit was refused) rides the
+        # detail so Prime's intention close carries the same words the experience row holds.
+        note_s = " ".join(str(existing.note or "").split())
         if produced:
-            detail = f"project step closed produced=1 artifact={existing.artifact}; no chat ping"
+            detail = f"project step closed produced=1 artifact={existing.artifact}"
+            if note_s:
+                detail += f" note={note_s!r}"
+            detail += "; no chat ping"
         else:
-            detail = "project step closed produced=0 (no lasting trace); no chat ping"
+            detail = "project step closed produced=0 (no lasting trace)"
+            if note_s and note_s != "no lasting trace":
+                detail += f" note={note_s!r}"
+            detail += "; no chat ping"
         return self._deliver_result(req, "already_delivered", stored=True, pinged=False, step_produced=produced,
                                     detail=detail)
 

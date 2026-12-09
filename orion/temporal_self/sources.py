@@ -1607,18 +1607,91 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
     p = _finite(row.get("stated_p"))
     if status not in ("happened", "not_happened") or p is None or not run_id:
         return None
+    # A p read from the real (4-byte) column is 0.9 -> 0.89999998; the clause states at most a few digits, so round
+    # back to them before scoring (a 90% miss must reach hunger's ln 10 bar).
+    p = round(p, 6)
     hit = status == "happened"
     payload: dict[str, Any] = {"run_id": run_id, "stated_p": p, "observed": _finite(row.get("observed")),
                                "expected": row.get("expected_text"), "deadline": _iso(row.get("deadline")),
                                "hit": hit, "surprise_nats": bet_surprisal(p, hit), "surprise_kind": "surprisal"}
     word = "held" if hit else "missed"
     expected = f" {row['expected_text']}" if row.get("expected_text") else ""
-    label = f"finding bet{expected} at {p:.0%} {word}: {row.get('why') or 'no why'}"
+    # now_label already prefixes the kind's words ("finding bet: "), so the label does not repeat them.
+    # A stated chance outside [P_MIN, P_MAX] is stored at the bound and scored there; the label says so, so the wake
+    # line never puts a number in Orion's mouth that Orion did not write (Orion's review of PR #4819, round 2, q3).
+    clamped = "stated_p" in (row.get("clamped") or ())
+    if clamped:
+        payload["stated_p_clamped"] = True
+    at = f"{p:.0%} (the {'most' if p >= 0.5 else 'least'} a bet can state; you wrote {'more' if p >= 0.5 else 'less'})" \
+        if clamped else f"{p:.0%}"
+    label = f"stated{expected} at {at}, {word}: {row.get('why') or 'no why'}"
     return _event(
         kind="finding_bet", table="prediction_turn_self_bet", ref=row.get("bet_id"), at=row.get("settled_at"),
         tz_name=tz_name, subject_ref=None, correlation_id=row.get("correlation_id") or f"finding:{run_id}",
         related_refs=[f"curiosity_run:{run_id}"], label=clip(label), verdict=word, payload=payload,
     )
+
+# --------------------------------------------------------------------------- code-review body-change briefs
+#
+# docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md section 3 (Patch 3, issue #4463).
+# The dig ledger holds Orion's words; the SQL mirror body_change_review_event is the index this reads (this module
+# never opens the ledger). The read selects the checked impact field and the flags only, never the whole payload:
+# words a claim check refused are never an impact (the body atlas's review-brief tests guard that).
+
+BODY_CHANGE_REVIEW_IMPACT_CHARS = 120
+BODY_CHANGE_CODE_RECORD = "code record"
+# Flags a reader needs to tell a doubt from a settled fact, or a tooling change from a body change.
+BODY_CHANGE_REVIEW_FLAGS = ("unverifiable", "empty_shell_risk", "atlas_gap", "atlas_unavailable", "tooling_only",
+                            "docs_only", "design_only", "no_body_impact", "fence_organs_rejected", "claims_refused")
+
+
+def body_change_review_label(pr_number: Any, impact: Any) -> str:
+    """``Reviewed body change on PR #N: <impact, first 120 chars>``, or ``... : code record`` when the brief kept no
+    impact words. A code record never reads as a noticed body change (acceptance check 8)."""
+    words = " ".join(str(impact or "").split())
+    if not words:
+        words = BODY_CHANGE_CODE_RECORD
+    elif len(words) > BODY_CHANGE_REVIEW_IMPACT_CHARS:
+        words = words[: BODY_CHANGE_REVIEW_IMPACT_CHARS - 1].rstrip() + "…"
+    return f"Reviewed body change on PR #{pr_number}: {words}"
+
+
+def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One written review brief: a ``body_change_review_event`` row with status written and a brief id. Time: occurred_at
+    (the round-up answer), ended at written_at (the brief landed in the dig ledger). Available at the row's
+    ``available_at`` (when the mirror turned written; AVAILABLE_AT_KINDS), never before written_at.
+    Ref: the brief id (``rb:<pr>:<hex>``). related_refs: ``pr:<n>``, ``session_thread:<thread_id>``, ``<brief_id>``.
+    Verdict: ``impact`` when Orion's checked words were kept, ``code_record`` when not. Rows that are pending or
+    failed, or have no brief id, are not experience."""
+    brief_id = str(row.get("brief_id") or "")
+    pr_number = row.get("pr_number")
+    if row.get("status") in ("pending", "failed") or not brief_id.startswith("rb:") or pr_number is None:
+        return None
+    written = row.get("written_at")
+    if written is None:
+        return None
+    impact = " ".join(str(row.get("impact") or "").split()) or None
+    flags = _json(row.get("flags")) or {}
+    if not isinstance(flags, Mapping):
+        flags = {}
+    organs = [str(o) for o in (_json(row.get("organ_ids")) or []) if o]
+    thread = row.get("thread_id")
+    refs = [f"pr:{pr_number}"] + ([f"session_thread:{thread}"] if thread else []) + [brief_id]
+    return _event(
+        kind="body_change_review", table="body_change_review_event", ref=brief_id,
+        at=row.get("occurred_at") or written, ended=written, tz_name=tz_name, subject_ref=None,
+        related_refs=refs, label=clip(body_change_review_label(pr_number, impact)),
+        verdict="impact" if impact else "code_record", correlation_id=row.get("correlation_id") or None,
+        payload={"available_at": _iso(row.get("available_at")),
+                 "pr_number": pr_number, "brief_id": brief_id, "thread_id": thread, "turn_id": row.get("turn_id"),
+                 "round_index": row.get("round_index"), "has_impact": impact is not None, "organ_ids": organs,
+                 # Which body map the organ ids came from: "prompt" (shown to Orion), "write" (mapped at write
+                 # time), or None (neither map held an entry).
+                 "organ_map": row.get("organ_map") if row.get("organ_map") in ("prompt", "write") else None,
+                 "live_checks_n": row.get("live_checks_n"),
+                 "flags": {k: bool(flags.get(k)) for k in BODY_CHANGE_REVIEW_FLAGS}},
+    )
+
 
 # --------------------------------------------------------------------------- the body car (Phase 4)
 #
@@ -1928,6 +2001,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "replica_thought": replica_thought,
     "embodied_action": embodied_action,
     "embodied_body_event": embodied_body_event,
+    "body_change_review": body_change_review,
     "orion_want": orion_want,
 }
 
@@ -1943,11 +2017,12 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                   "replica_thought"})
+                                   "replica_thought", "body_change_review"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
-                                    "hub", "prediction_turn_self_bet", "orion_want_event"})
+                                    "hub", "prediction_turn_self_bet", "orion_want_event",
+                                    "body_change_review_event"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

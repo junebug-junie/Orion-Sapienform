@@ -169,6 +169,18 @@ test('a turn on another seat than it asked for shows the seat, with the asked la
   assert.ok(html.includes('GPU seat it holds'));
 });
 
+test('a labelled round-up shows its PRs, not its round id', () => {
+  const t = { correlation_id: 'r1', lane: 'agent', pool_role: 'chat', group: 'chat', phase: 'running', elapsed_sec: 60, source: 'session_roundup:session-roundup-20261208T0630', label: 'Orion reviewing PR #4797 (Juniper asked)' };
+  const s = snapshot({ lanes: { chat: { running: [t], queued: [], recent: [] }, agent: { running: [], queued: [], recent: [] } } });
+  const items = marqueeItems(s, NOW, NOW);
+  assert.strictEqual(items.length, 1);
+  assert.strictEqual(items[0].key, 'lane:chat');
+  assert.strictEqual(items[0].text, 'chat lane · Orion reviewing PR #4797 (Juniper asked) running 1m 00s (asked agent)');
+  const html = renderModalBody(s, NOW, NOW);
+  assert.ok(html.includes('asked agent'));
+  assert.ok(html.includes('GPU seat it holds'));
+});
+
 test('turnSeat: seat wins, asked shown only when it differs, no seat falls back to the asked lane', () => {
   assert.deepStrictEqual(turnSeat({ lane: 'agent', pool_role: 'chat' }), { lane: 'chat', asked: 'agent' });
   assert.deepStrictEqual(turnSeat({ lane: 'agent', pool_role: 'agent' }), { lane: 'agent', asked: null });

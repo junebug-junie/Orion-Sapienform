@@ -727,6 +727,7 @@ clocks:
 # both the clocks above and this map, and when a key here names a period or
 # a kind that is gone.
 exemptions:
+  ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC: "daily SHADOW batch learner (needs-not-cost Patch 3): relearns need relief over 30 days into physiology_need_relief; not a mind loop, writes no temporal_self_event"
   ORION_HEARTBEAT_INTERVAL_SEC: "sql-writer process liveness, not the orion-heartbeat mind tick"
   CIRCE_QWEN_HEARTBEAT_INTERVAL_SEC: "vision-host model process liveness"
   HEALTH_INTERVAL_SECONDS: "vision frame-router and retina process health, not a mind loop"
@@ -893,6 +894,7 @@ exemptions:
   temporal_kind:project_step: "one closed project step; not a period loop. The experience is the step row, not a scheduler tick"
   temporal_kind:replica_thought: "one closed curiosity-replica act; it rides each replica-arm curiosity run and Prime's focus questions, not its own period loop"
   temporal_kind:finding_bet: "one graded curiosity finding bet; the grader pass is the poll, the experience is the settled bet row"
+  temporal_kind:body_change_review: "one written review brief per round-up answer on a PR; event-driven, the round-up is the clock"
   temporal_kind:embodied_action: "one finished body car drive action (terminal outcome row); event-driven, not a period loop. The runtime heartbeat is body state, not a mind clock"
   temporal_kind:embodied_body_event: "one body car state change (mode/owner/fault/leaf); event-driven, not a period loop"
   temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"

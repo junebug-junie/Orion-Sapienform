@@ -818,6 +818,8 @@ from orion.schemas.causal_geometry import (
     CausalGeometryEdgeV2,
     CausalGeometrySnapshotV1,
     CausalGeometrySnapshotV2,
+    StructureFeatureV1,
+    WholeBodyStructureV1,
 )
 from orion.schemas.bus_traffic import BusTrafficHopV1, BusTrafficRollupV1
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
@@ -1612,6 +1614,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CausalGeometryDivergenceEntryV1": CausalGeometryDivergenceEntryV1,
     "CausalGeometrySnapshotV1": CausalGeometrySnapshotV1,
     "CausalGeometrySnapshotV2": CausalGeometrySnapshotV2,
+    "StructureFeatureV1": StructureFeatureV1,
+    "WholeBodyStructureV1": WholeBodyStructureV1,
     "BusTrafficHopV1": BusTrafficHopV1,
     "BusTrafficRollupV1": BusTrafficRollupV1,
     "HeartbeatSeatRollupV1": HeartbeatSeatRollupV1,
@@ -2219,6 +2223,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "CausalGeometrySnapshotV2": SchemaRegistration(
         model=CausalGeometrySnapshotV2,
         kind="causal.geometry.snapshot.v2",
+    ),
+    "WholeBodyStructureV1": SchemaRegistration(
+        model=WholeBodyStructureV1,
+        kind="causal.geometry.structure.v1",
     ),
     "BusTrafficRollupV1": SchemaRegistration(
         model=BusTrafficRollupV1,

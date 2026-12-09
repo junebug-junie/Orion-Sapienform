@@ -513,6 +513,26 @@ runs the automatic half.
   orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
 - **Off:** `PR_FIELD_NOTES_ENABLED=false` and restart: no poll, no runs, no code records.
 
+### Review briefs become experiences: `body_change_review` (2026-12-09, body-change Patch 3)
+
+`pr.review_brief` (Patch 1) writes Orion's pre-merge review brief to the dig ledger and marks the SQL mirror
+`body_change_review_event` row `written`. There is no separate emit: the chronicle (`app/temporal_self_sources.py`,
+kind `body_change_review`) reads written rows by `written_at`, like every other SQL-backed source. One experience per
+brief, id `body_change_review:rb:<pr>:<hex>`, label `Reviewed body change on PR #N: <impact, first 120 chars>`, or
+`... : code record` when the brief kept no impact words. Related refs: `pr:<n>`, `session_thread:<id>`, `rb:<id>`.
+Experience only (no arc). Organ: memory (`config/integration/organs.yaml`). The read selects the impact field and the
+flags only, never the whole payload.
+
+Read-back: reminiscence hops may cite a brief as `rb:<pr>:<hex>` (`orion/body_atlas/reminiscence.py`, checked
+against the live review-brief ledger), and a field-note `[reflection]` may cite this PR's brief the same way.
+
+Kill switch: `BODY_CHANGE_REVIEW_TEMPORAL_ENABLED=false` (briefs and the mirror still write; no new experience rows).
+
+Deploy order: `TemporalNowItemV1` refuses unknown fields and kinds, so deploy the now's readers (orion-thought,
+orion-hub, orion-mind, orion-prediction) before this service writes the first `body_change_review` event.
+Available time is when the mirror row turned written (`updated_at`), because a retried run passes the ledger's first
+`written_at` back.
+
 ### The day dream: night tick + `dream.day` (2026-11-18, Patch 2a)
 
 Spec: `docs/superpowers/specs/2026-11-17-nightly-day-dream-design.md`, Patch 2 (2a: the plan is stored, not handed to
@@ -1371,6 +1391,31 @@ Known limits (review, 10-27):
   kept for a day for a constraint missing from a tick. Warnings `heat_sensitivity_stale_in_days:<host>:<d>`
   (7 days ahead) and `heat_sensitivity_stale:<host>` say when to refit.
 - `attention:juniper` paces the day only after 6 h of it; before that the use is the count itself.
+
+### Needs, energy charge and relief (2026-12-09, needs-not-cost Patches 1-3)
+
+Design: `docs/superpowers/specs/2026-12-08-needs-not-cost-drive-design.md`.
+
+- **Needs (Patch 1, SHADOW).** Every physiology tick also reads six needs (`orion/physiology/needs.py`,
+  fetched by `app/needs_reader.py`): horizon, surprise, connection, learning, heat, energy. Each is a deficit in
+  0..1, or a code word saying why it was not read. Connection rests at 0.5 of the gap distribution (a usual gap
+  is not a need). Drive D = (sum d^3)^(1/3). Held Prime concerns are counted by origin from `turn_who` and
+  `event_ref` only. Lands on `PhysiologyStateV1.needs`, the `physiology_state.needs` column and
+  `GET /physiology/state`. Nothing decides from it. Off: `ORION_PHYSIOLOGY_NEEDS_ENABLED=false`.
+- **Energy priced against the activity allowance.** With `ORION_PHYSIOLOGY_ENERGY_ACTIVITY_ALLOWANCE_USD` (30)
+  the energy price reads Orion's activity forecast (the bill above the always-on floor) against that allowance.
+- **Energy charge (Patch 2).** `POST /physiology/bid` charges a family (p90 of summed `wh_by_host` per act)
+  x tariff / (allowance share over the price horizon) at the posted energy price. NULL and 0.0 on a
+  slot-holding act are unmeasured. A family with no measured act gets `unpriced:energy:wh_by_host_unmeasured`
+  on that decision. Heat stays unpriced (`heat_c_by_host` is never filled). Off:
+  `ORION_PHYSIOLOGY_ENERGY_CHARGE=off`.
+- **Relief (Patch 3, SHADOW).** Once a day (`ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC`) `app/relief_store.py`
+  learns, per act family and need, how much more the need drops after an act than in matched windows with
+  no act (`orion/physiology/relief.py`: same lane bind state, 4-hour block, need tercile; shrinkage kappa 30;
+  Benjamini-Hochberg at 10%). Series come from stored needs, or are rebuilt from stored inputs
+  (`orion/physiology/need_history.py`); horizon and learning cannot be rebuilt. Writes `physiology_need_relief`.
+  Debug: `GET /physiology/relief`. Replay: `services/orion-durable-runs/evals/need_relief_replay.py`.
+  Off: `ORION_PHYSIOLOGY_RELIEF_ENABLED=false`.
 
 ### Appetite + Choice: `POST /physiology/bid` (2026-10-27, body economy Patch C1, SHADOW)
 

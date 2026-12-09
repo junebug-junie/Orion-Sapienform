@@ -168,6 +168,29 @@ docker compose \
   -f services/orion-harness-governor/docker-compose.yml config
 ```
 
+## Turn-end review (Stop hook, issue #4769)
+
+Orion sometimes ends a chat turn on a promise ("Now I'll make the edits") and the step never runs. Every
+governor turn now carries one Stop hook, `orion/fcc/turn_end_review_hook.py`, in the same `--settings`
+JSON as the PreToolUse hooks (warm slots get it at spawn).
+
+1. Before the motor starts, the governor writes `/mnt/orion-fcc/state/turn_end_review/<correlation_id>.json`
+   (kind, Juniper's message for chat turns, budget, dirty files at start).
+2. When Orion tries to end a Juniper chat turn, the hook blocks once. In `agent` mode (the default) it asks
+   Orion to start one review agent and finish what it finds. Kev answers in shadow. The second stop always
+   passes. Other kinds, a missing record, or less than 20% of the budget left: the stop passes.
+3. One line per stop goes to `/mnt/orion-fcc/state/turn_end_review.jsonl`. The governor joins it into
+   `harness_turn_trace.run_artifact.turn_end_review` and deletes the record.
+
+Switch: `ORION_TURN_END_REVIEW` = `off` | `canary` | `kev` | `agent`. `kev` and `canary` are not
+shipped: Kev failed the replay gate (`docs/reports/2026-12-09-turn-end-review-kev-replay.md`).
+
+```bash
+docker logs orion-athena-harness-governor 2>&1 | grep turn_end_review
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -c \
+  "select correlation_id, run_artifact->'turn_end_review' from harness_turn_trace where workflow='chat' order by created_at desc limit 5"
+```
+
 ## Health
 
 `GET http://localhost:7156/health`

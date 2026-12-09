@@ -183,6 +183,12 @@ TemporalSourceKind = Literal[
     # orion-prediction) before orion-durable-runs writes the first of these events (Phase 4 deploy step 1).
     "embodied_action",
     "embodied_body_event",
+    # Code-review body-change awareness Patch 3 (docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md
+    # section 3, issue #4463), organ memory: one written review brief, read from the SQL mirror body_change_review_event
+    # (status written). Label is Orion's checked impact words, or "code record" when the brief kept none. Experience only
+    # (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub,
+    # orion-mind, orion-prediction) before orion-durable-runs writes the first body_change_review event.
+    "body_change_review",
     # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one act on one want,
     # in Orion's own words (orion_want_event: spoke | changed | dropped), with the turn it was said in. Experience
     # only (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,

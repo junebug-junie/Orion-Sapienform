@@ -25,6 +25,7 @@ holds other threads' sections and stays only on the round's durable run.
 from __future__ import annotations
 
 import bisect
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,8 @@ from orion.session_threads.body_change_fence import (
     body_change_answer_format_line, body_change_fence_note, peel_body_change_fence_result,
     strip_public_body_change_fences,
 )
+
+logger = logging.getLogger(__name__)
 
 SPEAKER_SESSION = "session"
 SPEAKER_HUB = "hub"
@@ -817,6 +820,11 @@ class ThreadAnswer:
     body_change_fence: Optional[Dict[str, Any]] = None
     # Set when one closed fence was cut and did not parse. The public words stay in ``text``.
     body_change_fence_error: Optional[str] = None
+    # What Hub did to the reply's shape before reading it (PR #4855 r2 Q3/Q4), the same for every thread of
+    # the round: "unwrapped" [+fence_repaired:<n>] [+fence_left_flat:<n>] (the text was changed; left_flat: a
+    # bare body_change line Hub did not repair, so that section's impact claim was dropped), "refused:<guard>"
+    # (a whole-reply code block was left as it was; the round usually ends unparsed), or "" (nothing to do).
+    normalized: str = ""
 
 
 def is_no_questions(text: str) -> bool:
@@ -874,6 +882,91 @@ def _in_spans(pos: int, starts: List[int], spans: List[Tuple[int, int]]) -> bool
     return i >= 0 and spans[i][0] <= pos < spans[i][1]
 
 
+_BARE_ANSWER_HEADING_RE = re.compile(r"^###[^\S\n]*thread:([A-Za-z0-9_-]+)[^\S\n]*$")
+
+
+def _repair_flat_body_change(lines: List[str]) -> Tuple[List[str], int, int]:
+    """Inside a wrapping code block Orion cannot open an inner fence, so it wrote the ``body_change``
+    fence flat (live 2026-12-09 04:50): a line ``body_change`` and then the five ``key:`` lines in order.
+    Put the fence marks back so Hub peels it as a fence. Only that exact shape is repaired, and only
+    where Orion puts its own fence: at the END of a thread section (nothing but blank lines after it
+    before the next bare answer heading or the end), in a section that has no real ``body_change``
+    fence. A quote of Hub's format spec in the middle of an answer stays words (Orion, PR #4855 r2 Q2).
+    Returns the lines, how many fences were repaired, and how many sections still hold a bare
+    ``body_change`` line that was NOT repaired (a flat fence in another shape: Orion's impact claim
+    is then dropped, and that is said, never silent; Orion, PR #4855 r3 Q5)."""
+    from orion.session_threads.body_change_fence import FENCE_KEYS
+    width = 1 + len(FENCE_KEYS)
+    bounds = [i for i, ln in enumerate(lines) if _BARE_ANSWER_HEADING_RE.match(ln.strip())] + [len(lines)]
+    out: List[str] = list(lines[:bounds[0]])
+    repaired = left = 0
+    for a, b in zip(bounds, bounds[1:]):
+        section = lines[a:b]
+        real = any(_CODE_FENCE_RE.match(ln) and _CODE_FENCE_RE.match(ln).group(2).strip() == "body_change"
+                   for ln in section)
+        filled = [i for i, ln in enumerate(section) if ln.strip()]
+        i = filled[-1] - width + 1 if len(filled) > width else -1
+        if not real and i > 0 and section[i].strip() == "body_change" and all(
+                section[i + 1 + k].strip().startswith(f"{key}:") for k, key in enumerate(FENCE_KEYS)):
+            section = section[:i] + ["```body_change", *section[i + 1:i + width], "```"] + section[i + width:]
+            repaired += 1
+        elif not real and any(ln.strip() == "body_change" for ln in section):
+            left += 1
+        out += section
+    return out, repaired, left
+
+
+def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> Tuple[str, str]:
+    """Orion sometimes wraps its WHOLE answer in one code block (live 2026-12-09: rounds 0410 and 0450,
+    every thread unparsed). Unwrap it only when it reads as Orion's own answer, not a quote:
+    - the reply's last non-blank line closes a block, and the block opens on a fence line with no
+      thread heading before it, so its first non-blank line inside is the first round thread's heading;
+    - every heading inside is a bare answer heading (``### thread:<id>``, nothing else on the line: the
+      prompt's own headings are ``## thread:<id>`` and session text cannot write a heading line), one per
+      round thread, all of them, in prompt order;
+    - no session-data fence sits inside.
+    The outer fence lines are taken by position, so inner ``body_change`` fences with the same marks
+    survive (Orion, PR #4855 Q3). Otherwise the text is returned unchanged (the round stays unparsed).
+
+    Returns the text and what happened: "" (the reply does not end in a code block: nothing to do),
+    "unwrapped", plus "+fence_repaired:<n>" and/or "+fence_left_flat:<n>", or "refused:<guard>" naming the rule that kept the
+    block whole (Orion, PR #4855 r2 Q3/Q4: a normalization of Orion's words is never silent)."""
+    lines = text.split("\n")
+    nonblank = [i for i, ln in enumerate(lines) if ln.strip()]
+    close = _CODE_FENCE_RE.match(lines[nonblank[-1]]) if nonblank else None
+    if not close or close.group(2).strip():
+        return text, ""
+    if len(nonblank) < 3:
+        return text, "refused:too_short"
+    opening = next((i for i in nonblank if _CODE_FENCE_RE.match(lines[i])), None)
+    if opening is None or opening == nonblank[-1]:
+        return text, "refused:no_opening_fence"
+    if _HEADER_RE.search("\n".join(lines[:opening])):
+        return text, "refused:heading_before_block"
+    om = _CODE_FENCE_RE.match(lines[opening])
+    if om.group(2).strip() == "body_change":
+        return text, "refused:opens_as_body_change"
+    if om.group(1)[0] != close.group(1)[0] or len(close.group(1)) < len(om.group(1)):
+        return text, "refused:fence_marks_differ"
+    inner_lines = lines[opening + 1:nonblank[-1]]
+    inner = "\n".join(inner_lines)
+    if _ECHOED_DATA_RE.search(inner):
+        return text, "refused:session_data_inside"
+    first = next((ln for ln in inner_lines if ln.strip()), "")
+    if not _BARE_ANSWER_HEADING_RE.match(first.strip()):
+        return text, "refused:first_line_not_answer_heading"
+    heads = [m.group(0) for m in _HEADER_RE.finditer(inner)]
+    bare = [_BARE_ANSWER_HEADING_RE.match(h.strip()) for h in heads]
+    if not all(bare):
+        return text, "refused:heading_not_bare"
+    if [b.group(1).lower() for b in bare] != [str(t).lower() for t in round_ids]:
+        return text, "refused:headings_not_round_threads_in_order"
+    repaired_lines, repaired, left = _repair_flat_body_change(inner_lines)
+    how = "unwrapped" + ("+fence_repaired:%d" % repaired if repaired else "") \
+        + ("+fence_left_flat:%d" % left if left else "")
+    return "\n".join(lines[:opening] + repaired_lines), how
+
+
 def parse_roundup_reply(text: str, thread_ids: Sequence[str],
                         answer_phase_ids: Sequence[str] = ()) -> List[ThreadAnswer]:
     """Orion's reply as one answer per thread of the round.
@@ -905,6 +998,12 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
     ``unparsed``: Hub does not post an empty comment, and it does not call that ``NO QUESTIONS``."""
     wanted = {tid.lower(): tid for tid in thread_ids}
     whole = strip_echoed_data(str(text or ""), list(wanted)).strip()
+    whole, normalized = _unwrap_whole_reply_block(whole, list(thread_ids))
+    whole = whole.strip()
+    if normalized.startswith("unwrapped"):
+        logger.info("session_roundup_reply_normalized threads=%s how=%s", ",".join(thread_ids), normalized)
+    elif normalized:
+        logger.info("session_roundup_reply_unwrap_refused threads=%s why=%s", ",".join(thread_ids), normalized)
     if not _has_words(_HEADER_RE.sub("", whole)):
         raise ValueError("empty_reply")
     found: Dict[str, str] = {}
@@ -961,6 +1060,7 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
             answer.no_questions = False
             # An unparsed whole reply holds other threads' sections: its lines are not this thread's.
             answer.dropped_question_lines = 0 if answer.unparsed else question_lines(answer.text)
+        answer.normalized = normalized
         out.append(answer)
     return out
 
@@ -1063,6 +1163,12 @@ def is_outage_failure(reason: str) -> bool:
 def outage_text(*, reason: str, next_at: Optional[datetime], tz_name: str = "America/Denver") -> str:
     """Hub's line on a thread whose round-up durable-runs dropped (cancelled, abandoned, hold lost). Not a strike."""
     when = f" ({clock_text(next_at, tz_name)})" if next_at else ""
+    if str(reason or "").startswith(STUCK_CANCEL_REASON + ":"):
+        asked = re.search(r":for_pr_(\d+)$", str(reason))
+        target = f" of PR #{asked.group(1)}" if asked else ""
+        return (f"Hub stopped this round-up ({reason}) so the review{target} Juniper asked for in chat could start now. Orion "
+                "did NOT read this thread in it. This is not counted as a failure. It is held again and read by the "
+                f"next round-up{when}.")
     return (f"The round-up did not finish ({reason}): durable-runs dropped the run. Orion did NOT read this thread. "
             f"This is not counted as a failure. It is held again for the next round-up{when}; Hub writes this line "
             "again only after something else happens on the thread.")
@@ -1255,6 +1361,71 @@ def review_request_note(used: int) -> str:
             f"(its current code diff and spec). {limit} Your answer is shown to Juniper in chat.")
 
 
+# A durable run this long in ``retrying`` with no GPU lease or hold and no new event is dead, not waiting: durable-runs
+# never scheduled its next attempt (issue #4816: a failed checkpoint resume left 3 round-ups there for 4+ hours).
+STUCK_RUN_IDLE_SEC = 900.0
+# The reason Hub fails a round it cancelled for Juniper's ask: an outage (no strike), with its own Hub line.
+STUCK_CANCEL_REASON = "orion_run_cancelled:stuck"
+# durable-runs returns only this many newest history events (registry_store): past it, "never started" is unknown.
+RUN_HISTORY_WINDOW = 200
+
+
+def _parse_when(raw: Any) -> Optional[datetime]:
+    """An ISO time (a trailing Z allowed) as an aware datetime, or None."""
+    text = str(raw or "")
+    if not text:
+        return None
+    try:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def stuck_run_reason(run: Optional[Mapping[str, Any]], now: datetime, *,
+                     idle_sec: float = STUCK_RUN_IDLE_SEC) -> Optional[str]:
+    """Why a round's durable run is dead, or None. Only ``retrying`` counts: a run waiting for a GPU
+    (``waiting_resource``), paused, running or final is left alone. Dead = no lease, no hold, and its newest
+    history event at least ``idle_sec`` old. A run with no readable event time is not called dead."""
+    if not run or str(run.get("status") or "") != "retrying" or run.get("lease") or run.get("hold"):
+        return None
+    retry_at = _parse_when(run.get("retry_at"))
+    if retry_at is not None and retry_at > now:
+        # A retry is scheduled: alive, however long the backoff (Orion, PR #4817 r1 Q6). A run parked in retry_wait
+        # writes no event while it waits, so idle history alone would call a long backoff dead.
+        return None
+    newest: Optional[datetime] = None
+    for event in run.get("history") or []:
+        raw = str((event or {}).get("generated_at") or "")
+        try:
+            at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        newest = at if newest is None or at > newest else newest
+    if newest is None or (now - newest).total_seconds() < idle_sec:
+        return None
+    return f"retrying_idle_{int((now - newest).total_seconds() // 60)}m"
+
+
+def run_not_started(run: Optional[Mapping[str, Any]]) -> bool:
+    """True when a round's durable run is still waiting for a GPU and Orion's turn never began: status
+    ``waiting_resource``, no lease, and no ``run.started`` event. Cancelling it loses no work."""
+    if not run or str(run.get("status") or "") != "waiting_resource" or run.get("lease"):
+        return False
+    history = run.get("history") or []
+    if len(history) >= RUN_HISTORY_WINDOW or int(run.get("attempt") or 0) > 0:
+        return False   # a started event may have fallen out of the window, or an attempt already ran: not safe
+    return not any(str((e or {}).get("event") or "") == "run.started" for e in history)
+
+
+def review_retry_text(pr_number: int, error: str, attempt: int) -> str:
+    """Hub's chat line when the review Juniper asked for ran out of time or failed once and durable-runs tries it
+    again by itself. The retry is not a failure, so without this line she waits with no word."""
+    return (f"Orion's try {attempt} at the review of PR #{int(pr_number)} ended without an answer "
+            f"({one_line(error, 160)}). It is being tried again now. The review will show up here when Orion finishes.")
+
+
 def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "", check_every_sec: float = 60.0) -> str:
     """Hub's chat reply to "review PR #N". ``outcome``: started | already_reading | queued_after_current | waiting |
     failed | not_started."""
@@ -1262,7 +1433,9 @@ def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "", ch
     shows = "The review will show up here in chat when Orion finishes."
     why = f" ({one_line(detail, 160)})" if detail else ""
     if outcome == "started":
-        return f"Orion is reviewing PR #{pr} now. {shows}"
+        # "now" is when it starts, not when it lands: a full review took 25 min and 67+ min on 2026-12-09.
+        return (f"Orion started reviewing PR #{pr} now. A review usually takes Orion about half an hour, sometimes "
+                f"more than an hour. {shows}")
     if outcome == "already_reading":
         return f"Orion is already reviewing PR #{pr}. {shows}"
     if outcome == "queued_after_current":

@@ -124,6 +124,7 @@ export const begin = internalMutation({
       posted: 0,
       live: !!args.live,
       error: intent.remappedToBreeze ? 'remapped: empty legal -> breeze' : null,
+      remapped: intent.remappedToBreeze,
     });
     // Open a forecast keyed to this conversation id so commitScene can score it.
     // Same targetId join as quest forecasts (event id) — closes the dead lane.
@@ -516,7 +517,10 @@ export const resolveLive = internalAction({
       worldId: args.worldId,
     });
     if (!begun) return null;
-    if (begun.status === 'resolved' || begun.status === 'rejected' || begun.status === 'stale') {
+    // abandoned: an NPC scene row left from before the chat counted as live
+    // (deploy moment); commitLive would throw "live scene not open".
+    if (begun.status === 'resolved' || begun.status === 'rejected' || begun.status === 'stale'
+      || begun.status === 'abandoned') {
       return begun;
     }
     await ctx.runMutation(refs.claim, {

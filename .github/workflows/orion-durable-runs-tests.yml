@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
@@ -139,6 +140,7 @@ on:
     branches: [main]
     paths:
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"

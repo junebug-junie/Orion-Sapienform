@@ -71,6 +71,9 @@ KIND_LABELS: dict[str, frozenset[str]] = {
     "sha": frozenset({"code_then", "pr_text", "reflection"}),
     "pr": frozenset({"pr_text", "now", "reflection"}),
     "fn": frozenset({"now", "lived_record", "reflection"}),
+    # Orion's own pre-merge review brief (code-review body-change Patch 3, decisions 17/29/31): what Orion said a
+    # change would do to their body before it merged. Checked against the live review-brief ledger.
+    "rb": frozenset({"now", "lived_record", "reflection"}),
     "atlas": frozenset({"now", "reflection"}),
     "lived": frozenset({"lived_record", "now", "reflection"}),
     "digfile": frozenset({"now", "reflection"}),
@@ -430,10 +433,14 @@ class World:
     dig_file: Callable[[str], bool]
     period_start: date
     period_end: date
+    # The Denver day a live review brief (rb:<pr>:<hex>) was written, None when there is no such live brief. Raises
+    # ReminiscenceError when the review-brief ledger cannot be read.
+    review_brief_day: Callable[[str], date | None]
 
 
 _PR = re.compile(r"#(\d+)")
 _FN = re.compile(r"fn:\d+:[0-9a-f]{10}")
+_RB = re.compile(r"rb:\d+:[0-9a-f]{10}")  # orion/body_atlas/review_briefs.py brief_id_for
 _ATLAS = re.compile(r"(?:part|organ|cap|host):\S+")
 # lived records: journal entries and Hub chat turns (`dig days`), Temporal Self arcs and acts (orion/refs.py)
 LIVED_KINDS = ("journal", "chat", "arc", "act")
@@ -444,7 +451,7 @@ _PATH = re.compile(r"[\w.-]+(?:/[\w.-]*)*")
 
 def clean_ref(ref: str) -> str:
     ref = ref.strip().strip("`'\"()").rstrip(".,;:")
-    if _FN.fullmatch(ref) or _LIVED.fullmatch(ref) or _ATLAS.fullmatch(ref):
+    if _FN.fullmatch(ref) or _RB.fullmatch(ref) or _LIVED.fullmatch(ref) or _ATLAS.fullmatch(ref):
         return ref  # an id: an all-digit tail is part of it, not a line number (review 2026-11-07)
     return re.sub(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$", "", ref)  # a line number is fine
 
@@ -454,6 +461,8 @@ def ref_kind(ref: str) -> str:
         return "pr"
     if _FN.fullmatch(ref):
         return "fn"
+    if _RB.fullmatch(ref):
+        return "rb"
     if _ATLAS.fullmatch(ref):
         return "atlas"
     if _LIVED.fullmatch(ref):
@@ -474,7 +483,7 @@ def resolve(ref: str, label: str, hop: str, world: World) -> str | None:
     """None when ``ref`` resolves under ``label`` in ``hop``; otherwise why not, in plain words."""
     kind = ref_kind(ref)
     if kind == "unknown":
-        return f"{ref}: names nothing code can check (a path, a commit, #<pr>, fn:, part:/organ:/cap:/host:, journal:/chat:/arc:/act:, or a dig file)"
+        return f"{ref}: names nothing code can check (a path, a commit, #<pr>, fn:, rb:, part:/organ:/cap:/host:, journal:/chat:/arc:/act:, or a dig file)"
     if label not in KIND_LABELS[kind]:
         allowed = ", ".join(sorted(KIND_LABELS[kind]))
         return f"{ref}: a {kind} ref cannot back a [{label}] sentence (it can back {allowed})"
@@ -508,6 +517,16 @@ def resolve(ref: str, label: str, hop: str, world: World) -> str | None:
         return None
     if kind == "fn":
         return None if ref in world.field_note_ids() else f"{ref}: no such field note"
+    if kind == "rb":
+        try:
+            day = world.review_brief_day(ref)
+        except ReminiscenceError as exc:
+            return f"{ref}: review briefs UNREAD ({str(exc)[:120]})"
+        if day is None:
+            return f"{ref}: no such review brief (`dig review-briefs` lists them)"
+        if then_hop and label == "lived_record" and not world.period_start <= day <= world.period_end:
+            return f"{ref}: a review brief from {day}, outside this period ({world.period_start}..{world.period_end})"
+        return None
     if kind == "atlas":
         ids = world.live_ids()
         if isinstance(ids, str):
@@ -546,7 +565,7 @@ def note_rule() -> str:
             f"{NOTE_MIN_CHARS}-{NOTE_MAX_CHARS} chars. Each hop needs its label: "
             + "; ".join(f"{h} {'/'.join(v)}" for h, v in HOP_NEEDS.items())
             + ". Every non-reflection sentence needs a ref that resolves under its label: code_then = a path or "
-            "commit in that week's code; now = a path in main, part:/organ:/cap:/host:, fn:, #<pr> or a dig file; "
+            "commit in that week's code; now = a path in main, part:/organ:/cap:/host:, fn:, rb:, #<pr> or a dig file; "
             "lived_record = journal:/chat:/arc:/act: ids from `dig days`, dated inside the period; "
             f"no lived_record before {LIVED_RECORDS_FROM}.")
 

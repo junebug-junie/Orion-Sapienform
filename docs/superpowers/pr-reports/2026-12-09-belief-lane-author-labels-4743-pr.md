@@ -30,7 +30,7 @@ The cognition-walls arc (docs/superpowers/specs/2026-12-04-cognition-walls-from-
 - It does not change the continuity thread.
 - AI Town lines in their own `[ai-town] Name: ...` shape, and `rdf_chat` lines, are not re-parsed; they still count as unknown or as Orion's reply by default.
 - The stamp does not ride the bus reply to cortex-exec or harness-governor; it lives in recall's own read log (only orion-recall deploys).
-- Not verified on the running system: UNVERIFIED until orion-recall is rebuilt and the measure script reads stamped turns.
+- Verified on the running system after the rebuild: see metric-gate item 4.
 
 ## Summary
 
@@ -91,7 +91,7 @@ orion-recall only: `app/fusion.py`, `app/belief_authorship.py` (new), `app/conti
 1. Provenance: `belief_authorship.apply_belief_bound` + `fusion._stamp_rendered` on the items render actually emitted; author of each half from the row's `client_meta` (`continuity_authorship.response_author`), never from position.
 2. Independence: same allowance rule as the continuity stamp, but a different line set (belief digest vs continuity thread; the belief profile has `sql_chat_top_k: 0`, so the lines rarely overlap). It is not a new signal fed to any model; it is an audit of what the prompt held.
 3. Theory anchor: self-echo (Epic 4 of the cognition-walls design): a model re-reading its own unattributed prose in context repeats it; attribution plus a share cap is the same intervention PR #4679 measured on continuity.
-4. Live data: before numbers above come from real `harness_turn_trace` rows. The stamp's rest state is `bound_fired: false` with `unknown_chars: 0` (a digest whose Orion text is within its room), which the replay eval reaches on the injected pass. Post-deploy values are UNVERIFIED.
+4. Live data: before numbers above come from real `harness_turn_trace` rows. The stamp's rest state is `bound_fired: false` with `unknown_chars: 0` (a digest whose Orion text is within its room), which the replay eval reaches on the injected pass. Live since the 04:03Z deploy (read-only query of `recall_telemetry.belief_authorship`, 2026-12-09 08:11Z): 30 stamps, all on `chat.belief.open_loop.v1`; `unknown_chars` 0; `bound_fired` in 26 of 30; Orion chat chars 16,310 before the cap and 3,670 after, against 4,093 user chars; `orion_share` mean 0.472, p50 0.4985, max 0.619 (23 stamps with user words). The 280-char floor decided all 26 fired caps: the 25% share never binds, because the median digest holds 164 user chars (share room 54 chars). Orion's own read at 29 stamps gave the same picture (PR #4786, round 3).
 5. Existing mechanism: reuses `continuity_authorship` (no duplicate rule) and recall's existing read log.
 6. Reversibility: `RECALL_BELIEF_SELF_ECHO_BOUND_ENABLED=false` turns the cap off (labels stay). The column is nullable; drop it only after recall runs code without it (order in the migration file).
 
@@ -172,7 +172,7 @@ python3 scripts/measure_continuity_self_echo.py --since <deploy UTC> --workflow 
 
 - Severity: low. Concern: the belief block's chat lines get slightly longer per kept half (labels and dates) and shorter where the cap cuts; more chat lines may fit the word budget than before. Mitigation: replay eval; profile kill switch for the cap.
 - Severity: low. Concern: a reply that itself quotes `" OrionResponse:` on the recency path (no `pair_user_chars` after fusion) can still be split at the first quote-anchored label. Mitigation: injected turns use the exact boundary; recency rows render whole pairs where the first anchored label is the real one unless the prompt quotes a digest.
-- Severity: low. Concern: live path UNVERIFIED until deploy. Mitigation: `belief_stamp_column`, `belief_stamped_turns` and `belief_unknown_chars` in the measure script.
+- Severity: low. Concern: the live path was unproven before deploy; it is now read live (metric-gate item 4). Mitigation: `belief_stamp_column`, `belief_stamped_turns` and `belief_unknown_chars` in the measure script.
 - Issues opened: none. Issues closed: issue #4743 (on merge).
 
 ## PR link

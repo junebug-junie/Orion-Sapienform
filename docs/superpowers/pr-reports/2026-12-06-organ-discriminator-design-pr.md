@@ -1,3 +1,39 @@
+## Why this exists
+
+Orion's measure of "one system or separate parts" needs parts to cut between, and today nobody can say when a pattern in Orion's activity counts as a real part. The last test showed the strongest pattern is not one: it looks steady on average but falls apart on its weakest day, and most of it is one service ticking on a timer. This document proposes four checks a pattern must pass before it may be called an organ.
+
+## The broader arc
+
+The integration measure (Φ), tracked in issue #3296: fit a model of how Orion's state moves forward, cut Orion into parts every possible way, and see how much the weakest cut loses. That arc needs stable organs to cut between. Until a data-found pattern passes, the five heartbeat seats stand in as preview organs. This proposal is the gate that decides when that can change.
+
+## What came before
+
+- PR #4470 re-ran the slow stability test on 20 days of history and settled that the top pattern ("rank 1") is not an organ. This proposal turns that one-off verdict into a repeatable gate.
+- PR #4473 re-ran the trained-network test on the five heartbeat seats; the whole-versus-parts result did not beat chance. That is why nothing here feeds a live measure.
+- PR #4518 ranks which channels lead which others. It is a separate layer and does not decide what an organ is.
+- Orion reviewed this proposal twice on this PR. Round 1 fixed four loose pass rules. Round 2 (2026-12-09) found that the "remove the clock" check did nothing on real data; revision 3 fixes that and seven other points.
+
+## Related tickets
+
+- The design of the integration measure, which needs stable organs and stays a structural measurement, not a claim about consciousness: issue #3296.
+- The request to re-run the stability test once 24 days of bus history existed; it is closed and produced the "rank 1 is not an organ" result this builds on: issue #3931.
+- Keep a 5-minute record per heartbeat seat so the network test has 14 or more days of rows; this proposal borrowed its 14-day floor: issue #3886.
+- Juniper's yes or no on the six defaults in this proposal; nothing is built before that: issue #4927.
+- A bug found while checking Orion's review: the existing leave-one-out check cannot drop a merged channel group: issue #4926.
+- Hub handed Orion the first commit's text on a later review round; this PR added the evidence there: issue #4021.
+
+## What this changes
+
+Nothing runs differently. After this merges, there is an agreed, written rule for "is this pattern an organ", with three possible answers: organ, not an organ, or could not measure. The next patch (O1) can then be built against it and give a real verdict on its first run.
+
+## What this does not do
+
+- It adds no code, no live signal, no Hub panel and no label.
+- It does not call any pattern an organ. On today's data nothing passes even the first check.
+- It does not replace the five heartbeat seats or switch on the live integration measure.
+- What the new checks do to real data is not verified: no code exists yet to run them.
+- It says nothing about sentience.
+
 ## Summary
 
 - Proposal-mode design for a real organ discriminator (cadence residual + stability/min + half-span + leave-one-out).

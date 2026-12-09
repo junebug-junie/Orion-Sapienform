@@ -180,14 +180,14 @@ Not run. Pure Python and schema change; no compose, env or dependency change.
 Deploy readers first, durable-runs last (after merge, from the primary main checkout):
 
 ```bash
-scripts/safe_docker_build.sh orion-thought up -d
-scripts/safe_docker_build.sh orion-hub up -d
-scripts/safe_docker_build.sh orion-dream up -d
-scripts/safe_docker_build.sh orion-mind up -d
-scripts/safe_docker_build.sh orion-durable-runs up -d
+scripts/safe_docker_build.sh orion-thought up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
+scripts/safe_docker_build.sh orion-dream up -d --build
+scripts/safe_docker_build.sh orion-mind up -d --build
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ```
 
-orion-attention-runtime reads the raw JSON and needs no rebuild.
+orion-attention-runtime reads the raw JSON and needs no rebuild. The post-pull rebuild (scripts/rebuild_services_from_git_diff.sh) picks its own order from the diff; run these five by hand in this order, or check that its order puts orion-durable-runs last.
 
 ## Risks / concerns
 

@@ -898,84 +898,33 @@ def test_quote_breaks_every_long_run_of_angle_brackets():
     assert _quote("<<<x") == "<\N{ZERO WIDTH SPACE}<<x"   # the 3-run reads as it always did
 
 
-# --- chat-driven PR review claim -----------------------------------------------------------------
+# --- Juniper's chat ask: review a PR now --------------------------------------------------------
 
 
-def _claim_thread(tid, pr, status, *, created_at=None, updated_at=None):
-    return _thread(
-        tid=tid,
-        pr_number=pr,
-        status=status,
-        created_at=created_at or NOW,
-        updated_at=updated_at or created_at or NOW,
-    )
+def test_only_a_session_turn_marked_true_is_a_review_request():
+    mark = {core.REVIEW_REQUEST_META: True}
+    assert core.is_review_request([{"speaker": "session", "meta": mark}])
+    assert not core.is_review_request([{"speaker": "hub", "meta": mark}])
+    assert not core.is_review_request([{"speaker": "session", "meta": {core.REVIEW_REQUEST_META: "yes"}}])
+    assert not core.is_review_request([{"speaker": "session", "meta": {}}, {"speaker": "session"}])
 
 
-def test_review_claim_cancels_newest_held_when_slots_full():
-    # 1 reading + 2 held (A older, B newer). Claim new PR C → cancel B.
-    older = NOW - timedelta(hours=2)
-    newer = NOW - timedelta(minutes=5)
-    threads = [
-        _claim_thread("ta", 100, core.STATUS_READING, created_at=older),
-        _claim_thread("tb-old", 101, core.STATUS_HELD, created_at=older, updated_at=older),
-        _claim_thread("tb-new", 102, core.STATUS_HELD, created_at=newer, updated_at=newer),
-    ]
-    plan = core.plan_review_claim(threads, pr_number=200)
-    assert plan.slot_count_before == 3
-    assert plan.cancel_thread_id == "tb-new"
-    assert plan.cancel_pr_number == 102
-    assert not plan.over_allot
-    assert plan.force
-    assert "Canceled the newest queued" in "\n".join(plan.receipt_lines())
+def test_the_review_request_note_counts_the_round_and_lifts_the_limit_past_three():
+    assert "2 will be left after it" in core.review_request_note(0)
+    assert "0 will be left after it" in core.review_request_note(2)
+    past = core.review_request_note(3)
+    assert "but Juniper asked, so this round is a full review" in past and "will be left" not in past
 
 
-def test_review_claim_over_allots_when_three_reading():
-    threads = [
-        _claim_thread("r1", 1, core.STATUS_READING),
-        _claim_thread("r2", 2, core.STATUS_READING),
-        _claim_thread("r3", 3, core.STATUS_READING),
-    ]
-    plan = core.plan_review_claim(threads, pr_number=99)
-    assert plan.cancel_thread_id is None
-    assert plan.over_allot
-    assert plan.force
-    assert "over-allot" in "\n".join(plan.receipt_lines()).lower()
+def test_a_requested_thread_gets_the_request_note_not_the_answer_phase_note():
+    thread = {"thread_id": "t1", "title": "x", "answer_phase": False, "question_rounds_used": 3,
+              "review_request": True}
+    text = core.thread_section(thread, [{"speaker": "session", "body": "go", "meta": {}}], [], nonce="n")
+    assert "Juniper asked in Hub chat" in text and core.ANSWER_PHASE_NOTE not in text
 
 
-def test_review_claim_under_cap_force_only_no_cancel():
-    threads = [
-        _claim_thread("h1", 10, core.STATUS_HELD, created_at=NOW - timedelta(hours=1)),
-    ]
-    plan = core.plan_review_claim(threads, pr_number=10)
-    assert plan.target_already_claimed
-    assert plan.cancel_thread_id is None
-    assert not plan.over_allot
-    assert plan.force
-
-
-def test_review_claim_reading_target_is_noop():
-    threads = [_claim_thread("r1", 55, core.STATUS_READING)]
-    plan = core.plan_review_claim(threads, pr_number=55)
-    assert plan.noop_reason
-    assert not plan.force
-    assert plan.cancel_thread_id is None
-
-
-def test_deferred_does_not_count_toward_claim_slots():
-    threads = [
-        _claim_thread("d1", 1, core.STATUS_DEFERRED),
-        _claim_thread("h1", 2, core.STATUS_HELD),
-    ]
-    assert core.review_claim_slot_count(threads) == 1
-    assert core.newest_held_to_cancel(threads)["thread_id"] == "h1"
-
-
-def test_review_claim_refuses_over_allot_when_disallowed():
-    threads = [
-        _claim_thread("r1", 1, core.STATUS_READING),
-        _claim_thread("r2", 2, core.STATUS_READING),
-        _claim_thread("r3", 3, core.STATUS_READING),
-    ]
-    plan = core.plan_review_claim(threads, pr_number=99, allow_over_allot=False)
-    assert not plan.force
-    assert plan.noop_reason and "over-allot is not allowed" in plan.noop_reason
+def test_the_chat_receipt_says_what_happens_in_plain_words():
+    assert core.review_request_receipt(7, "started").startswith("Orion is reviewing PR #7 now.")
+    assert core.review_request_receipt(7, "already_reading").startswith("Orion is already reviewing PR #7.")
+    waiting = core.review_request_receipt(7, "waiting", detail="durable_runs")
+    assert "could not start" in waiting and "durable_runs" in waiting

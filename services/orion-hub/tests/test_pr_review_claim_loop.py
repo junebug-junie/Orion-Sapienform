@@ -1,4 +1,4 @@
-"""Chat-driven PR review claim on SessionRoundupLoop (Phase 1)."""
+"""Juniper's chat ask "review PR #N": the PR's round-up review, started now (SessionRoundupLoop.claim_pr_review)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ for _p in (str(REPO_ROOT), str(HUB_ROOT), str(HUB_ROOT / "tests")):
 
 from orion.session_threads import core  # noqa: E402
 from scripts import session_roundup_loop as srl  # noqa: E402
-from test_session_roundup_loop import BOTH, run, send_pr, state  # noqa: E402
+from session_thread_fakes import FakeDurable  # noqa: E402
+from test_session_roundup_loop import BOTH, answer, frames, run, send_pr, state  # noqa: E402
 
 # Do not purge sys.modules["scripts*"] here: in the full Hub suite that leaves
 # session_thread_routes.store pointing at a different module object than FakeStore
@@ -23,104 +24,119 @@ from test_session_roundup_loop import BOTH, run, send_pr, state  # noqa: E402
 # Hub path isolation belongs to tests/conftest.py.
 
 
+async def _busy_seat(w, pr=1):
+    """One round in flight that never ends: every seat of a max_concurrent=1 loop is taken."""
+    tid = (await send_pr(w, pr=pr, body=f"busy {pr}"))["thread"]["thread_id"]
+    w.clock.to_next_hour()
+    w.durable.replies = [FakeDurable.PENDING]
+    await w.loop.tick()
+    thread, _ = await state(w, tid)
+    assert thread["status"] == core.STATUS_READING
+    return tid
+
+
 @pytest.mark.parametrize("mode", BOTH)
-def test_claim_cancels_newest_held_and_forces_target(mode, monkeypatch):
+def test_the_ask_starts_the_review_now_even_with_every_seat_taken(mode, monkeypatch):
     async def scenario(w):
-        w.loop = w.make_loop(max_concurrent=3, interval_sec=3600.0)
-        older = await send_pr(w, pr=101, body="older held")
-        w.clock.advance(hours=1)
-        newer = await send_pr(w, pr=102, body="newer held")
-        reading = await send_pr(w, pr=100, body="will read")
-        # Occupy a claim slot as reading without submitting a durable round (fake-friendly).
-        if mode == "fake":
-            w.store.threads[reading["thread"]["thread_id"]].update(
-                status=core.STATUS_READING, last_roundup_id="session-roundup-20260101T000000Z")
-        else:
-            await w.pool.execute(
-                "UPDATE orion_session_thread SET status = $2, last_roundup_id = $3, updated_at = now() "
-                "WHERE thread_id = $1",
-                reading["thread"]["thread_id"], core.STATUS_READING, "session-roundup-20260101T000000Z")
-
-        async def ensure(_pool, pr_number, *, requested_by):
-            sent = await send_pr(w, pr=pr_number, body="claim me")
-            return {"ok": True, "thread": sent["thread"], "created": True}
-
-        monkeypatch.setattr(w.loop, "_ensure_pr_thread_for_claim", ensure)
-        result = await w.loop.claim_pr_review(pr_number=200, requested_by="test")
-        assert result["ok"] is True
-        assert result["canceled"]["pr_number"] == 102
-        assert result["canceled"]["thread_id"] == newer["thread"]["thread_id"]
-
-        newer_after, _ = await state(w, newer["thread"]["thread_id"])
-        older_after, _ = await state(w, older["thread"]["thread_id"])
-        target_after, _ = await state(w, result["thread_id"])
-        assert newer_after["status"] == core.STATUS_DEFERRED
-        assert older_after["status"] == core.STATUS_HELD
-        assert target_after["status"] in (core.STATUS_READING, core.STATUS_HELD)
-        assert result["forced"] or result["thread_id"] in w.loop._force_claims
+        w.loop = w.make_loop(max_concurrent=1)
+        await _busy_seat(w)
+        other = (await send_pr(w, pr=11, body="also waiting"))["thread"]["thread_id"]
+        target = (await send_pr(w, pr=10, body="the one Juniper wants"))["thread"]["thread_id"]
+        w.durable.replies = [FakeDurable.PENDING]
+        result = await w.loop.claim_pr_review(pr_number=10, requested_by="chat:test")
+        assert result["ok"] is True and result["outcome"] == "started", result
+        assert result["receipt"].startswith("Orion is reviewing PR #10 now.")
+        sub = w.durable.submits[-1]
+        # Its own round, urgent on the GPU pool, no bucket wait (no clock move since the message).
+        assert sub["thread_ids"] == [target] and sub["priority"] == "urgent"
+        assert "Juniper asked in Hub chat for you to review this pull request now" in sub["prompt"]
+        target_after, turns = await state(w, target)
+        assert target_after["status"] == core.STATUS_READING
+        assert any((t.get("meta") or {}).get(core.REVIEW_REQUEST_META) for t in turns if t["speaker"] == "session")
+        # Nobody else's review was pushed out of the queue.
+        other_after, _ = await state(w, other)
+        assert other_after["status"] == core.STATUS_HELD
 
     run(mode, monkeypatch, scenario)
 
 
 @pytest.mark.parametrize("mode", BOTH)
-def test_claim_over_allots_when_three_reading(mode, monkeypatch):
+def test_a_pr_already_being_read_starts_nothing_new(mode, monkeypatch):
     async def scenario(w):
-        w.loop = w.make_loop(max_concurrent=3, interval_sec=3600.0)
-        for i, pr in enumerate((1, 2, 3), start=1):
-            sent = await send_pr(w, pr=pr, body=f"reading {pr}")
-            rid = f"session-roundup-2026010{i}T000000Z"
-            if mode == "fake":
-                w.store.threads[sent["thread"]["thread_id"]].update(
-                    status=core.STATUS_READING, last_roundup_id=rid)
-            else:
-                await w.pool.execute(
-                    "UPDATE orion_session_thread SET status = $2, last_roundup_id = $3, updated_at = now() "
-                    "WHERE thread_id = $1",
-                    sent["thread"]["thread_id"], core.STATUS_READING, rid)
-
-        async def ensure(_pool, pr_number, *, requested_by):
-            sent = await send_pr(w, pr=pr_number, body="over allot me")
-            return {"ok": True, "thread": sent["thread"], "created": True}
-
-        monkeypatch.setattr(w.loop, "_ensure_pr_thread_for_claim", ensure)
-        result = await w.loop.claim_pr_review(pr_number=99, requested_by="test", allow_over_allot=True)
-        assert result["ok"] is True
-        assert result["canceled"] is None
-        assert result["over_allot"] is True
-        assert result["forced"] or result["thread_id"] in w.loop._force_claims
+        tid = await _busy_seat(w, pr=55)
+        submits = len(w.durable.submits)
+        result = await w.loop.claim_pr_review(pr_number=55, requested_by="chat:test")
+        assert result["outcome"] == "already_reading" and result["thread_id"] == tid
+        assert result["receipt"].startswith("Orion is already reviewing PR #55.")
+        assert len(w.durable.submits) == submits
 
     run(mode, monkeypatch, scenario)
 
 
 @pytest.mark.parametrize("mode", BOTH)
-def test_claim_under_cap_no_cancel(mode, monkeypatch):
+def test_the_asked_round_is_one_of_the_three_and_the_ask_goes_past_three(mode, monkeypatch):
     async def scenario(w):
-        w.loop = w.make_loop(max_concurrent=3, interval_sec=3600.0)
-        sent = await send_pr(w, pr=10, body="only one")
-        result = await w.loop.claim_pr_review(pr_number=10, requested_by="test")
-        assert result["ok"] is True
-        assert result["canceled"] is None
-        assert result["over_allot"] is False
-        after, _ = await state(w, sent["thread"]["thread_id"])
-        assert after["status"] in (core.STATUS_READING, core.STATUS_HELD)
-
-    run(mode, monkeypatch, scenario)
-
-
-@pytest.mark.parametrize("mode", BOTH)
-def test_deferred_threads_are_not_roundup_candidates(mode, monkeypatch):
-    async def scenario(w):
-        w.loop = w.make_loop(max_concurrent=3, interval_sec=60.0)
-        sent = await send_pr(w, pr=7, body="defer me")
-        tid = sent["thread"]["thread_id"]
-        await srl.defer_thread(w.pool, tid)
-        after, _ = await state(w, tid)
-        assert after["status"] == core.STATUS_DEFERRED
-        held = await srl.threads_with_status(w.pool, core.STATUS_HELD)
-        assert tid not in {t["thread_id"] for t in held}
-        w.clock.advance(minutes=2)
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        # Round 1 is Juniper's ask: it counts as one of the three.
+        w.durable.replies = [answer((tid, "1. Asked-for question?"))]
+        result = await w.loop.claim_pr_review(pr_number=3456, requested_by="chat:test")
+        assert result["outcome"] == "started"
+        assert "This round counts as one of your 3 rounds of questions here; 2 will be left after it." \
+            in w.durable.submits[-1]["prompt"]
+        assert len(w.commenter.posts) == 1
+        # Rounds 2 and 3 are ordinary round-ups.
+        for k in (2, 3):
+            await w.loop.intake(session_id="sess-A", title="reply", body=f"Answers {k}.", thread_id=tid)
+            w.clock.to_next_hour()
+            w.durable.replies = [answer((tid, f"1. Round {k}?"))]
+            await w.loop.tick()
+            assert f"you have {3 - (k - 1)} round(s) of questions left" in w.durable.submits[-1]["prompt"]
+            assert w.durable.submits[-1]["priority"] == "system"
+        assert len(w.commenter.posts) == 3
+        # All three used: Juniper's ask is still a full review, and Hub still posts its questions.
+        frames(w)
+        w.durable.replies = [answer((tid, "1. A fourth question, because Juniper asked?"))]
+        result = await w.loop.claim_pr_review(pr_number=3456, requested_by="chat:test")
+        assert result["outcome"] == "started"
+        prompt = w.durable.submits[-1]["prompt"]
+        assert core.ANSWER_PHASE_NOTE not in prompt and "but Juniper asked, so this round is a full review" in prompt
+        assert len(w.commenter.posts) == 4
+        thread, turns = await state(w, tid)
+        assert thread["status"] == core.STATUS_ASKED
+        assert core.question_rounds_used(turns) == 4
+        orion = [t for t in turns if t["speaker"] == "orion"][-1]
+        assert orion["meta"].get(core.REVIEW_REQUEST_META) is True
+        # The answer reaches chat marked as the asked-for review (Hub chat opens it there).
+        pushed = [f for f in frames(w) if f.get("speaker") == "orion"]
+        assert pushed and pushed[-1]["meta"].get(core.REVIEW_REQUEST_META) is True
+        # The next ordinary round after that is the answer phase again.
+        await w.loop.intake(session_id="sess-A", title="reply", body="Answers 4.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "Thanks."))]
         tick = await w.loop.tick()
-        assert tick.get("skipped") in ("nothing_held", "nothing_due", "nothing_started") or not tick.get("started")
+        assert tick["closed"] == 1 and len(w.commenter.posts) == 4
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_ask_that_could_not_start_is_started_by_the_next_tick_even_after_a_restart(mode, monkeypatch):
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+        await _busy_seat(w)
+        target = (await send_pr(w, pr=10, body="the one Juniper wants"))["thread"]["thread_id"]
+        w.durable.down = True
+        result = await w.loop.claim_pr_review(pr_number=10, requested_by="chat:test")
+        assert result["outcome"] == "waiting" and "could not start" in result["receipt"]
+        # Hub restarts: the ask lives on the stored turn, not in memory.
+        w.durable.down = False
+        w.loop = w.make_loop(max_concurrent=1)
+        w.durable.replies = [FakeDurable.PENDING]
+        await w.loop.tick()
+        sub = w.durable.submits[-1]
+        assert sub["thread_ids"] == [target] and sub["priority"] == "urgent"
+        after, _ = await state(w, target)
+        assert after["status"] == core.STATUS_READING
 
     run(mode, monkeypatch, scenario)
 

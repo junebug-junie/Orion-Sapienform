@@ -126,7 +126,7 @@ After merge: orion-mind (Prime's hunger) and orion-durable-runs (the chronicle q
 
 - Severity: low. Concern: live proof waits for the first graded bet (12-11 23:01Z), and that bet's p is 0.7, so it will not wake Prime even if it misses. Mitigation: the test chain covers p 0.9 and 0.95; live proof needs a bet at p 0.9 or more.
 - Cross-session: f7 confirmed no collision on `hunger.py`. Session 62 confirmed by code search that act-consequence code never reads `prediction_turn_self_bet` (no live query).
-- Issues opened: none. Issues closed: none.
+- Issues opened: issue #4853 (verify-live: grading and a confident-miss wake), issue #4854 (Orion's read role cannot read its own bets and experience; needs Juniper). Issues closed: none.
 
 ## PR link
 

@@ -119,6 +119,27 @@ the mechanical-sawtooth mechanism described above; it does **not** by itself add
 separate fold-batch clamp collapse (see the autonomy retrospective §5b/§6 item 5), which is
 explicitly deferred pending live data on whether tension volume drops enough after this fix alone.
 
+## Causal geometry Layer 2: hourly whole-body structure (2026-12-09, issue #3291 Patch 4)
+
+A few minutes after each hour, `_structure_producer_loop` runs
+`orion/substrate/whole_body_structure_producer.py`. It loads 21 days of 5-minute buckets (the
+same loader Layer 1 uses), turns each channel into surprise (value minus its own hour-of-day
+average over the previous 14 days), and scores the last 24 h against 20 shifted copies drawn from
+the last 7 days. It publishes one `WholeBodyStructureV1` on `orion:causal_geometry:structure`;
+orion-sql-writer stores it in `whole_body_structure_hourly`; Hub shows it on `/causal-geometry`.
+
+Only the features the Patch 2 replay gate kept are published
+(`docs/superpowers/evidence/2026-11-24-whole-body-structure-replay/report.md`):
+
+- `body_coupling`: how much the body pressures move together, above chance. Kept.
+- `body_mind_coupling`: how tied mind traffic is to body state. Provisional and display only:
+  its strongest pair may be one source read twice (bus body telemetry and the spark signal).
+
+Each feature carries the observed value (nats), the null mean and spread, z, and P(real) (share of
+shifted copies it beats). Nothing reads these to decide yet. Settings:
+`CAUSAL_GEOMETRY_STRUCTURE_ENABLED` (default true), `CAUSAL_GEOMETRY_STRUCTURE_INTERVAL_MINUTES`
+(60). The heartbeat's `details.causal_geometry_structure` reports the last cycle.
+
 ## `capability_provenance` vs. attention salience (Phase 4, 2026-07-12)
 
 `FieldStateV1.capability_provenance` records which edge source contributed the largest weighted amount to each capability channel this tick (`app/digestion/diffusion.py`) — a magnitude-comparison primitive, distinct from `orion-attention-runtime`'s salience scoring (which factors in novelty/urgency/confidence too, threshold-gated). Cross-checked against live data

@@ -1027,6 +1027,9 @@ services:
     - name: public.causal_geometry_snapshots
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/causal_geometry_snapshot.py
+    - name: public.whole_body_structure_hourly
+      privileges: [INSERT, SELECT, DELETE]
+      ref: services/orion-sql-writer/app/models/whole_body_structure.py
     - name: public.chat_gpt_conversation
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/chat_gpt_conversation.py

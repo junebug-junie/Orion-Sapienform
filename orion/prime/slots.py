@@ -155,16 +155,17 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
     if len(state.concerns) < MAX_CONCERNS:
         return _seat(state, promise, now), True, None
     if contest:
-        # A promise from a chat with Juniper first takes the slot of a promise that can never be carried (issue
-        # #3777): that promise is dead weight, while the weakest non-promise may be Orion's live project.
-        dead = _never_carried_victim(state, promise, now, taken_on=taken_on)
+        victim = intake_victim([entry(c, state, now, taken_on=taken_on) for c in state.concerns], now)
+        # A promise from a chat with Juniper takes the slot of a promise that can never be carried (issue #3777)
+        # before a live non-promise (it may be Orion's project). A held concern that is already done goes first.
+        dead = None if victim is not None and victim.done else _never_carried_victim(
+            state, promise, now, taken_on=taken_on)
         if dead is not None:
             state = displace(state, dead, promise, now=now,
                              held_score=score(entry(dead, state, now, taken_on=taken_on), now), by_score=None,
                              reason="a promise I made in a chat with Juniper takes the slot of a promise that can "
                                     "never be carried (it has no chat thread to answer in)")
             return _seat(state, promise, now), True, None
-        victim = intake_victim([entry(c, state, now, taken_on=taken_on) for c in state.concerns], now)
         if victim is not None:
             held = next(c for c in state.concerns if c.concern_id == victim.concern_id)
             state = displace(state, held, promise, now=now, held_score=score(victim, now), by_score=None,
@@ -187,7 +188,13 @@ def _never_carried_victim(state: PrimeStateV1, promise: PrimeConcernV1, now: dat
             if promise_never_carried(c) and c.graded is None and c.concern_id not in taken_on]
     if not dead:
         return None
-    return min(dead, key=lambda c: strength(entry(c, state, now, taken_on=taken_on), now))
+
+    def key(c: PrimeConcernV1) -> tuple:
+        # Like ``concern_contest.intake_victim``: a concern with a question in flight goes last.
+        e = entry(c, state, now, taken_on=taken_on)
+        return (e.in_flight is not None and not e.done, strength(e, now))
+
+    return min(dead, key=key)
 
 
 @dataclass
@@ -201,9 +208,9 @@ class ContestReport:
 def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] = frozenset(), contest: bool = True,
                 margin: float = DEFAULT_MARGIN, max_displacements: int = MAX_DISPLACEMENTS_PER_TICK,
                 promise_bound: Optional[PromiseBound] = None) -> tuple[PrimeStateV1, ContestReport]:
-    """One pass over the waiting list, on Prime's tick. Order: expire, waiting promises (oldest first: a free slot,
-    else the intake rule), free slots for the rest (best first), then the contest. ``promise_bound(state, promise)``:
-    why a waiting promise may not open yet (the hand-back's loop guard, orion/prime/handback.py), or None.
+    """One pass over the waiting list, on Prime's tick. Order: expire, waiting promises (those from a chat with
+    Juniper first, then oldest first: a free slot, else the intake rule), free slots for the rest (best first), then
+    the contest. ``promise_bound(state, promise)``: why a waiting promise may not open yet (the hand-back's loop guard, orion/prime/handback.py), or None.
     ``contest`` off: no displacement; waiting concerns still take free slots."""
     rep = ContestReport()
     ended = {r.concern_id for r in state.concern_record} | {c.concern_id for c in state.concerns}

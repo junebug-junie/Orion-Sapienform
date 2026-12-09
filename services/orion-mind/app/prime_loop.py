@@ -1576,10 +1576,17 @@ class PrimeRuntime(MindLoopRuntime):
         toward the 4 a day."""
         taken_on = self._taken_on()
         bound = None
+        held_before = {c.concern_id for c in self.state.concerns}
         if self._handback_on():
             def bound(state: PrimeStateV1, promise: PrimeConcernV1) -> Optional[str]:
-                return thread_refusal(state, self.turn_record, now, exempt=taken_on, room=False,
-                                      for_who=promise.turn_who)
+                # Promises seated earlier in this same pass count toward the 4 a day: the tally below is written
+                # only after the pass, so without this one pass could open more than the cap.
+                seated = sum(1 for c in state.concerns if c.concern_id not in held_before and is_promise_concern(c))
+                turns = self.turn_record
+                if seated:
+                    turns = turns.model_copy(update={"turn_concerns_opened_at": [
+                        *turns.turn_concerns_opened_at, *([now] * seated)]})
+                return thread_refusal(state, turns, now, exempt=taken_on, room=False, for_who=promise.turn_who)
         self.state, rep = slots.run_contest(self.state, now, taken_on=taken_on, contest=self._contest_on(),
                                             margin=self._contest_margin(), promise_bound=bound)
         held = {c.concern_id: c for c in self.state.concerns}

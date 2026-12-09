@@ -500,5 +500,21 @@ def test_the_waiting_list_opens_a_chat_promise_before_older_dead_promises():
         return hb.thread_refusal(st, turns, T0, room=False, for_who=p.turn_who)
 
     state, rep = slots.run_contest(state, T0, promise_bound=bound)
-    # The chat promise opens first; the dead promises' evidence is past 24 h, so they hold no turn slot and seat too.
-    assert rep.seated[0] == "308dee41f68ce2b6"
+    # The chat promise opens first. Once seated it holds the one turn slot, so the dead promises keep waiting.
+    assert rep.seated == ["308dee41f68ce2b6"]
+    assert {w.concern_id for w in state.waiting} == {"ac8b14a6513c30a6", "360ddfc7a1440350"}
+
+
+def test_a_chat_promise_spares_a_dead_promise_with_a_question_in_flight():
+    from orion.prime import slots
+    from orion.prime.state import PrimeNominationV1
+    asked = _dead_promise("aaaaaaaaaaaaaaaa", "asked", evidence_h=9)  # the weaker one, but Prime asked about it
+    quiet = _dead_promise("bbbbbbbbbbbbbbbb", "quiet", evidence_h=2)
+    nom = PrimeNominationV1(act_id="act_1", thought_id="th_1", focus_id="f_1", question="what did it find?",
+                            why="test", arm="treated", opened_at=T0 - timedelta(hours=1),
+                            concern_id="aaaaaaaaaaaaaaaa")
+    state = PrimeStateV1(concerns=[asked, quiet, _concern("cccccccccccccccc")]).model_copy(
+        update={"open_nominations": [nom]})
+    chat = _dead_promise("dddddddddddddddd", "chat", who="chat_juniper", evidence_h=0)
+    state, seated, _ = slots.seat_promise(state, chat, T0)
+    assert seated and state.concern_record[-1].concern_id == "bbbbbbbbbbbbbbbb"

@@ -776,3 +776,41 @@ def test_every_thought_records_why_it_woke():
     asyncio.run(rt.tick())
     closed = [a for k, a in rt.bus.acts() if k == "act_closed" and a["verb"] == "infer"][0]
     assert closed["outcome"]["note"].startswith("woke: first wake")
+
+
+
+# --- issue #3777: the runtime's contest pass, with the hand-back's loop guard wired in --------------------------
+
+
+def _promise_concern(cid, *, who, evidence):
+    from orion.prime.state import PrimeConcernV1
+    return PrimeConcernV1(concern_id=cid, text=f"a promise ({who})", event_ref=f"turn:{cid}", opened_at=evidence,
+                          last_evidence_at=evidence, turn_who=who)
+
+
+def _contest_rt():
+    on = SimpleNamespace(**{**vars(SETTINGS), "PRIME_TURN_HANDBACK_ENABLED": True,
+                            "PRIME_CONCERN_CONTEST_ENABLED": True})
+    return PrimeRuntime(settings=on, bus=Bus(), llm=LLM(MOVE))
+
+
+def test_the_runtime_contest_seats_a_chat_promise_past_dead_promises():
+    rt = _contest_rt()
+    rt.state = PrimeStateV1(concerns=[_promise_concern("1111111111111111", who="curiosity", evidence=T0 - timedelta(hours=7)),
+                                      _promise_concern("2222222222222222", who="curiosity", evidence=T0 - timedelta(hours=6))],
+                            waiting=[_promise_concern("3333333333333333", who="chat_juniper",
+                                                      evidence=T0 - timedelta(hours=8))])
+    rep = rt._run_contest(T0)
+    assert rep.seated == ["3333333333333333"]
+    assert len(rt.turn_record.turn_concerns_opened_at) == 1
+
+
+def test_one_runtime_contest_pass_cannot_open_more_than_four_promises_a_day():
+    rt = _contest_rt()
+    rt.turn_record = rt.turn_record.model_copy(update={"turn_concerns_opened_at": [T0 - timedelta(hours=1)] * 3})
+    old = T0 - timedelta(hours=30)  # past the 24 h turn-slot hold: only the day cap can stop the second one
+    rt.state = PrimeStateV1(waiting=[_promise_concern("4444444444444444", who="chat_juniper", evidence=old),
+                                     _promise_concern("5555555555555555", who="chat_juniper", evidence=old)])
+    rep = rt._run_contest(T0)
+    assert rep.seated == ["4444444444444444"]
+    assert [w.concern_id for w in rt.state.waiting] == ["5555555555555555"]

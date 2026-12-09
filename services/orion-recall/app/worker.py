@@ -50,7 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
-    from .continuity_authorship import author_tags, row_line_author
+    from .continuity_authorship import author_tags, reply_author_tags, row_line_author
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -84,7 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
-        from app.continuity_authorship import author_tags, row_line_author  # type: ignore
+        from app.continuity_authorship import author_tags, reply_author_tags, row_line_author  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -1119,7 +1119,9 @@ async def _compute_entity_relatedness_boost_map(
                         "tags": chat_source_tags(
                             client_meta, ["falkor", "chat", "chatturn", "entity_relatedness_injected"]
                         )
-                        + author_tags(*row_line_author(prompt, response, client_meta)),
+                        + author_tags(*row_line_author(prompt, response, client_meta))
+                        # Who wrote the reply half (belief lane renders both, issue #4743).
+                        + reply_author_tags(client_meta),
                         "score": 0.50,
                         "meta": {},
                     }
@@ -2007,6 +2009,9 @@ _TELEMETRY_BOUNDED_RETRIEVAL_COLUMNS = (
     # services/orion-sql-db/manual_migration_recall_telemetry_lived_status_v1.sql.
     "lived_status text",
     "lived_trace jsonb",
+    # Belief-lane authorship stamp (issue #4743). Also in
+    # services/orion-sql-db/manual_migration_recall_telemetry_belief_authorship_v1.sql.
+    "belief_authorship jsonb",
 )
 
 
@@ -2084,6 +2089,13 @@ def _lived_columns(decision: RecallDecisionV1, json_wrap: Any) -> Dict[str, Any]
     return {"lived_status": status, "lived_trace": json_wrap(trace_of(lived))}
 
 
+def _belief_authorship_column(decision: RecallDecisionV1, json_wrap: Any) -> Any:
+    """recall_telemetry.belief_authorship (issue #4743): the belief stamp, NULL when the call was not
+    a purposeful (belief) recall or its digest held no chat line."""
+    stamp = ((decision.recall_debug or {}).get("pcr") or {}).get("belief_authorship")
+    return json_wrap(stamp) if isinstance(stamp, dict) else None
+
+
 def _persist_decision(decision: RecallDecisionV1) -> None:
     """
     Durable log to Postgres if available. Best-effort, blocking (psycopg2):
@@ -2124,6 +2136,7 @@ def _persist_decision(decision: RecallDecisionV1) -> None:
                 "deadline_hit": decision.deadline_hit,
                 "timings_ms": Json(dict(decision.timings_ms or {})),
                 **_lived_columns(decision, Json),
+                "belief_authorship": _belief_authorship_column(decision, Json),
             }
             base_cols = [
                 "id", "corr_id", "session_id", "node_id", "verb", "profile", "query",
@@ -2994,6 +3007,13 @@ async def process_recall(
             **(
                 {"continuity_authorship": (bundle.stats.diagnostic or {}).get("continuity_authorship")}
                 if recall_phase == "continuity" and (bundle.stats.diagnostic or {}).get("continuity_authorship")
+                else {}
+            ),
+            # Issue #4743: who wrote the belief digest's chat lines and whether the bound fired.
+            # Persisted as recall_telemetry.belief_authorship.
+            **(
+                {"belief_authorship": (bundle.stats.diagnostic or {}).get("belief_authorship")}
+                if recall_phase == "purposeful" and bundle.stats and (bundle.stats.diagnostic or {}).get("belief_authorship")
                 else {}
             ),
             "belief_item_count": belief_count if recall_phase == "purposeful" else len(bundle.items),

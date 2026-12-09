@@ -1279,3 +1279,32 @@ in the stamp's `orion_cut_line_ids`; a floor below 40 chars is treated as 40.
 relabel off. Gate write-up and live numbers:
 `docs/superpowers/evidence/2026-12-08-continuity-self-echo-gate/README.md`. Measure live with
 `python3 scripts/measure_continuity_self_echo.py --since <UTC time>`.
+
+## Belief-lane author labels and self-echo bound (issue #4743)
+
+`app/belief_authorship.py`. The belief digest ("Durable beliefs", purposeful recall) keeps Orion's
+past replies, because that is where Orion recalls "what did I tell you about X". It now:
+
+- keeps both author labels when an entity-injected turn is cut to a word window
+  (`fusion._window_with_labels`). The old cut often removed `ExactUserText:` and
+  `OrionResponse:`, so the line no longer said who wrote which half (7,525 unlabelled chars in
+  session_roundup digests on 2026-12-08). Each kept half is re-labelled and re-quoted, with an
+  ellipsis where it was cut; the label counts inside the word window;
+- renders each reply half as Orion's own earlier words with the row's date:
+  `ExactUserText: "..." Orion (earlier, 2026-11-30): "..."` (`Orion (reached out unprompted, ...)`,
+  `<name> (in the room, not Orion, ...)` for the other authors). The reply's author comes from
+  the row's `client_meta` (`reply_author:*` tags on FalkorDB candidates);
+- caps Orion's share of the digest's chat text with the continuity allowance
+  (`continuity_authorship.orion_allowance`: the largest of 25% share, 280 chars, and the sum of
+  each reply's opening sentence), before the render budget cut. No reply is dropped;
+- stamps `belief_authorship.v1` on `bundle.stats.diagnostic`, `recall_debug.pcr.belief_authorship`,
+  and the recall read log `recall_telemetry.belief_authorship` (counts and ids only; migration
+  `services/orion-sql-db/manual_migration_recall_telemetry_belief_authorship_v1.sql`). The
+  `*_before_bound` numbers cover every selected chat line; the rest cover the lines that rendered.
+
+Profile keys `belief_max_orion_share`, `belief_orion_floor_chars` and
+`belief_self_echo_bound_enabled` (default on; off keeps the labels, drops the cap) tune it.
+`scripts/measure_continuity_self_echo.py` reports `belief_unknown_chars` (should read ~0 after the
+deploy), `belief_orion_earlier_labels`, and the stamp numbers `belief_stamped_turns`,
+`belief_turns_bound_fired`, `belief_turns_over_allowance` (must be 0). Replay eval:
+`python3 services/orion-recall/evals/run_belief_self_echo_replay_eval.py`.

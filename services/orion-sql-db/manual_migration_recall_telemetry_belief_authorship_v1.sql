@@ -1,0 +1,13 @@
+-- ORION-MIGRATION-REQUIRED-BY: orion-recall
+-- Belief-lane authorship stamp on the recall read log (issue #4743).
+-- belief_authorship holds, per purposeful (belief) recall call, who wrote the chat lines in the
+-- "Durable beliefs" digest (Juniper's chars, Orion's earlier-reply chars, unlabelled chars), the
+-- allowance that capped Orion's share, and whether the cap fired. Counts and line ids only, never
+-- memory text. NULL = not a belief call, or its digest held no chat line; NULL on older rows.
+-- Writer: orion-recall (services/orion-recall/app/worker.py, _persist_decision).
+-- Reader: scripts/measure_continuity_self_echo.py (belief_* numbers).
+--
+-- Apply BEFORE deploying orion-recall:
+--   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < services/orion-sql-db/manual_migration_recall_telemetry_belief_authorship_v1.sql
+-- Additive, nullable, idempotent. Rollback: ALTER TABLE recall_telemetry DROP COLUMN belief_authorship;
+ALTER TABLE recall_telemetry ADD COLUMN IF NOT EXISTS belief_authorship jsonb;

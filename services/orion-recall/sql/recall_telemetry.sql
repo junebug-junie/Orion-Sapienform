@@ -29,3 +29,7 @@ ALTER TABLE recall_telemetry ADD COLUMN IF NOT EXISTS timings_ms jsonb;
 -- candidate ids that reached the rerank, injected ids, backend (ids only, no memory text).
 ALTER TABLE recall_telemetry ADD COLUMN IF NOT EXISTS lived_status text;
 ALTER TABLE recall_telemetry ADD COLUMN IF NOT EXISTS lived_trace jsonb;
+
+-- Belief-lane authorship stamp (issue #4743, 2026-12-09). Nullable, additive. Who wrote the chat
+-- lines of the belief digest and whether Orion's share was capped (counts and ids, no text).
+ALTER TABLE recall_telemetry ADD COLUMN IF NOT EXISTS belief_authorship jsonb;

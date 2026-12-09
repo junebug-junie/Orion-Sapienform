@@ -23,6 +23,13 @@ The acceptance block also prints stamped_turns, turns_flagged_stamp_missing and 
 harness-governor log lines "continuity_authorship_missing" in the same window (docker logs; the
 value is "unavailable" where docker cannot be read, e.g. inside Orion's container).
 
+Belief lane (issue #4743): belief_* numbers read the chat lines of the belief digest. After the
+orion-recall deploy with #4743, belief_unknown_chars should read ~0 (every kept half carries an
+author label) and belief_stamp_* come from recall_telemetry.belief_authorship (joined on corr_id):
+belief_turns_bound_fired says how often Orion's share was capped, belief_turns_over_allowance
+must be 0. belief_stamp_column reads "unavailable" until that column exists. The belief numbers
+are reported, not part of the acceptance verdict (which is about the continuity thread).
+
 For acceptance after a deploy, --since must be after the deploy: older turns carry no stamp (or an
 older stamp without bound_enabled) and fail the acceptance block by design.
 
@@ -124,12 +131,21 @@ def _q(sql: str) -> Any:
     return json.loads(out) if out else None
 
 
+# Reply labels in the belief digest. Before issue #4743: "OrionResponse:". After: the labels
+# services/orion-recall/app/belief_authorship.py renders (reply_label): "Orion (earlier, <date>):",
+# "Orion (reached out unprompted, <date>):", "<name> (in the room, not Orion, <date>):".
+BELIEF_ORION_LABEL = re.compile(r'OrionResponse:\s*|Orion \((?:earlier|reached out unprompted)[^)]*\):\s*')
+BELIEF_PEER_LABEL = re.compile(r'[^":]{1,48} \(in the room, not Orion[^)]*\):\s*')
+
+
 def _belief(digest: str) -> dict:
-    """Chat turns inside the belief digest, reported apart from the continuity share. The belief
-    lane cuts each turn to a window around the matched words, so a line may hold the user part,
-    the Orion part, both, or neither label ("... text ..."): text after "OrionResponse:" is
-    Orion's, text before it after "ExactUserText:" is the user's, a line with no label is unknown."""
-    c = {"belief_chat_lines": 0, "belief_user_chars": 0, "belief_orion_reply_chars": 0, "belief_unknown_chars": 0}
+    """Chat turns inside the belief digest, reported apart from the continuity share. Text after an
+    Orion reply label is Orion's, after a peer label the peer's, text after "ExactUserText:" (and
+    before a reply label) is the user's. A line with no label at all is unknown: before issue
+    #4743 the window cut often removed both labels ("... text ..."); after it, every kept half
+    carries its label, so belief_unknown_chars should read ~0."""
+    c = {"belief_chat_lines": 0, "belief_user_chars": 0, "belief_orion_reply_chars": 0, "belief_peer_chars": 0,
+         "belief_unknown_chars": 0, "belief_orion_earlier_labels": 0}
     for line in (digest or "").split("\n"):
         if not line.startswith("- [") or "] " not in line:
             continue
@@ -138,18 +154,43 @@ def _belief(digest: str) -> dict:
             continue
         body = line.split("] ", 1)[1]
         c["belief_chat_lines"] += 1
-        before, sep, after = body.partition("OrionResponse:")
-        if sep:
-            c["belief_orion_reply_chars"] += len(after.strip().strip('"'))
+        reply = BELIEF_ORION_LABEL.search(body)
+        peer = BELIEF_PEER_LABEL.search(body)
+        if peer and (not reply or peer.start() < reply.start()):
+            reply, reply_key = peer, "belief_peer_chars"
+        else:
+            reply_key = "belief_orion_reply_chars"
+        before, after = (body[: reply.start()], body[reply.end():]) if reply else (body, "")
+        if reply:
+            c[reply_key] += len(after.strip().strip('"'))
+            if reply.group(0).startswith("Orion ("):
+                c["belief_orion_earlier_labels"] += 1
         user_part = before.partition("ExactUserText:")
         if user_part[1]:
             c["belief_user_chars"] += len(user_part[2].strip().strip('"'))
-        elif not sep:
+        elif not reply:
             c["belief_unknown_chars"] += len(body)
         elif before.strip():
             # "... tail of the user's words" OrionResponse: ...: the head was cut by the window.
             c["belief_user_chars"] += len(before.strip().strip('"').lstrip(".").strip())
     return c
+
+
+def _belief_stamps(since: str, until: str | None) -> dict[str, dict] | None:
+    """recall_telemetry.belief_authorship by corr_id (issue #4743), or None before the column exists
+    (the migration is not applied yet): then the belief numbers come from the digest text only."""
+    has = _q(
+        "select count(*) from information_schema.columns "
+        "where table_name = 'recall_telemetry' and column_name = 'belief_authorship'"
+    )
+    if not has:
+        return None
+    until_sql = f"and created_at <= '{until}'" if until else ""
+    rows = _q(
+        "select json_agg(json_build_object('c',corr_id,'s',belief_authorship)) from recall_telemetry "
+        f"where belief_authorship is not null and created_at >= '{since}' {until_sql}"
+    ) or []
+    return {str(r["c"]): r["s"] for r in rows if isinstance(r.get("s"), dict)}
 
 
 def _norm(s: str) -> str:
@@ -288,10 +329,14 @@ def main() -> int:
         "select json_agg(json_build_object('p',prompt,'r',response,'m',client_meta)) from chat_history_log "
         f"where created_at >= timestamp '{args.since}' - interval '1 day'"
     ) or []
+    belief_stamps = _belief_stamps(args.since, args.until)
     per_turn = []
     for t in traces:
         stamp = t.get("stamp")
         belief = _belief(t.get("bd") or "")
+        bs = (belief_stamps or {}).get(str(t["c"]))
+        if isinstance(bs, dict):
+            belief["belief_stamp"] = bs
         if isinstance(stamp, dict):
             per_turn.append({"corr": t["c"], "at": t["t"], "from": "stamp", **stamp, **belief})
         else:
@@ -355,6 +400,31 @@ def main() -> int:
         "belief_user_chars": sum(p.get("belief_user_chars", 0) for p in per_turn),
         "belief_orion_reply_chars": sum(p.get("belief_orion_reply_chars", 0) for p in per_turn),
         "belief_unknown_chars": sum(p.get("belief_unknown_chars", 0) for p in per_turn),
+        "belief_peer_chars": sum(p.get("belief_peer_chars", 0) for p in per_turn),
+        # Lines whose reply carries the post-#4743 label (Orion's earlier words, with a date).
+        "belief_orion_earlier_labels": sum(p.get("belief_orion_earlier_labels", 0) for p in per_turn),
+        # The live stamp (recall_telemetry.belief_authorship, joined on corr_id). "unavailable"
+        # until the column exists (migration not applied, so recall has not deployed with #4743).
+        "belief_stamp_column": "present" if belief_stamps is not None else "unavailable",
+        "belief_stamped_turns": sum(1 for p in per_turn if p.get("belief_stamp")),
+        "belief_turns_bound_fired": sum(1 for p in per_turn if (p.get("belief_stamp") or {}).get("bound_fired")),
+        "belief_turns_over_allowance": sum(
+            1 for p in per_turn if (p.get("belief_stamp") or {}).get("over_allowance")
+        ),
+        "belief_stamp_orion_chars_before_bound": sum(
+            int((p.get("belief_stamp") or {}).get("orion_chars_before_bound") or 0) for p in per_turn
+        ),
+        "belief_stamp_orion_chars_after_bound": sum(
+            int((p.get("belief_stamp") or {}).get("orion_reply_chars") or 0)
+            + int((p.get("belief_stamp") or {}).get("orion_unprompted_chars") or 0)
+            for p in per_turn
+        ),
+        "belief_stamp_unknown_chars": sum(
+            int((p.get("belief_stamp") or {}).get("unknown_chars") or 0) for p in per_turn
+        ),
+        "belief_stamp_labels_reattached": sum(
+            int((p.get("belief_stamp") or {}).get("labels_reattached") or 0) for p in per_turn
+        ),
         **{f"{k}_chars": v for k, v in tot.items()},
     }
     # Acceptance (Orion r2 on PR #4741, q3). A measure_only stamp (bound off) or a removed leak is a fail.

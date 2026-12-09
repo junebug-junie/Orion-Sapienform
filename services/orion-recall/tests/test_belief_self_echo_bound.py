@@ -1,0 +1,213 @@
+"""Issue #4743: the belief lane keeps Orion's past replies but labels them and caps their share.
+
+Live (2026-12-08): entity-injected falkor_chat turns were cut to a word window that removed the
+"ExactUserText:" / "OrionResponse:" labels, so Orion's old replies sat in the "Durable beliefs"
+digest with no sign of who said them (7,525 unattributed chars), and nothing capped them.
+"""
+
+from __future__ import annotations
+
+from app import belief_authorship as ba
+from app import continuity_authorship as ca
+from app.chat_source_tagging import render_quoted_chat_text
+from app.fusion import (
+    ENTITY_INJECTED_TAG,
+    _window_around_terms,
+    _window_with_labels,
+    pcr_fuse_belief_candidates,
+)
+from app.profiles import get_profile
+from orion.core.contracts.recall import MemoryItemV1
+
+# Real shape of the live line (session_roundup digests, 2026-12-08): a long prompt, a long reply,
+# and the entity named only in the prompt's tail, so the window opens mid-prompt.
+PROMPT = (
+    "hey hey, what's up with Retro? I let Sim Earth run so we could let a few eras go by while I was "
+    "away from the desk and I wanted to know how the planet did. Also can you test your indy play "
+    "capabilities in Retro?"
+)
+REPLY = (
+    "Access works. Queued on the first try, no permission prompts this time. Sim Earth ran for about "
+    "four hours of wall time and the biosphere made it to the Cambrian. I can play on my own now, "
+    "so I will take a turn when the queue is quiet and tell you what I see. The cooling on the "
+    "cabinet held steady the whole time, so the long run did not cost much heat."
+)
+TS = 1_764_547_200.0  # 2025-12-01 00:00 UTC
+
+
+def _falkor_text(prompt: str = PROMPT, reply: str = REPLY) -> str:
+    return render_quoted_chat_text(prompt, reply, {})
+
+
+def test_window_cut_mid_label_reattaches_both_labels():
+    text = _falkor_text()
+    plain_style = _window_around_terms(text, ["indy"], 24)
+    out, reattached = _window_with_labels(text, ["indy"], 24)
+    assert out == plain_style
+    # The cut opened past "ExactUserText:" and still holds the reply: both halves keep a label.
+    assert out.startswith('ExactUserText: "…')
+    assert 'OrionResponse: "Access works.' in out
+    assert reattached == 1
+    assert len(out.split()) <= 24 + 2
+    user, reply = ba.split_chat_line(out)
+    assert "indy play" in user and "OrionResponse" not in user
+    assert reply.startswith("Access works.")
+
+
+def test_window_inside_reply_reattaches_orion_label():
+    text = _falkor_text()
+    out, reattached = _window_with_labels(text, ["cambrian"], 12)
+    assert out.startswith('OrionResponse: "…')
+    assert "Cambrian" in out
+    assert reattached == 1
+
+
+def test_window_without_cut_is_untouched():
+    text = _falkor_text("short", "also short")
+    assert _window_with_labels(text, ["short"], 40) == (text, 0)
+
+
+def _item(i: int, snippet: str, *, ts: float = TS, tags=None, source: str = "falkor_chat") -> MemoryItemV1:
+    return MemoryItemV1(id=f"t{i}", source=source, snippet=snippet, ts=ts, tags=list(tags or []))
+
+
+def test_reply_is_labelled_as_orions_earlier_words_with_date():
+    items, stamp = ba.apply_belief_bound(
+        [_item(0, 'ExactUserText: "what is up with Retro?" OrionResponse: "Access works."')],
+        max_share=0.25,
+        floor_chars=280,
+    )
+    assert items[0].snippet == 'ExactUserText: "what is up with Retro?" Orion (earlier, 2025-12-01): "Access works."'
+    assert stamp["unknown_chars"] == 0
+    assert stamp["orion_reply_chars"] == len("Access works.")
+    assert stamp["bound_fired"] is False
+
+
+def test_reply_author_tags_drive_the_label():
+    peer = _item(0, 'ExactUserText: "hi" OrionResponse: "hello from claude"',
+                 tags=ca.reply_author_tags({"external_responder": {"participant_id": "claude", "participant_name": "Claude"}}))
+    unprompted = _item(1, 'ExactUserText: "" OrionResponse: "I noticed the fan."',
+                       tags=ca.author_tags(ca.ORION_UNPROMPTED))
+    items, stamp = ba.apply_belief_bound([peer, unprompted], max_share=0.25, floor_chars=280)
+    assert 'Claude (in the room, not Orion, 2025-12-01): "hello from claude"' in items[0].snippet
+    assert items[1].snippet == 'Orion (reached out unprompted, 2025-12-01): "I noticed the fan."'
+    assert stamp["peer_chars"] == len("hello from claude")
+    assert stamp["orion_unprompted_chars"] == len("I noticed the fan.")
+
+
+def test_bound_caps_orion_share_with_the_continuity_allowance():
+    long_reply = " ".join(f"Sentence number {i} about the cabinet fans and the heat." for i in range(40))
+    items = [_item(i, f'ExactUserText: "q{i} about fans" OrionResponse: "{long_reply}"', ts=TS + i) for i in range(3)]
+    out, stamp = ba.apply_belief_bound(items, max_share=0.25, floor_chars=280)
+    assert stamp["bound_fired"] is True
+    assert stamp["orion_chars_before_bound"] == 3 * len(long_reply)
+    # Same rule as the continuity bound: the allowance comes from continuity_authorship.
+    bodies = {i: long_reply for i in range(3)}
+    room = ca.orion_allowance(stamp["user_chars"], bodies, max_share=0.25, floor_chars=280)
+    assert stamp["allowance_chars"] == room["allowed"]
+    orion_after = stamp["orion_reply_chars"]
+    assert orion_after <= stamp["allowance_chars"]
+    assert stamp["over_allowance"] is False
+    assert stamp["orion_lines_clamped"] == 3
+    # Every reply keeps its opening sentence and a label; none is dropped.
+    for it in out:
+        assert 'Orion (earlier, ' in it.snippet
+        assert "Sentence number 0 about the cabinet fans and the heat." in it.snippet
+
+
+def test_unlabelled_chat_text_counts_as_unknown_and_passes_through():
+    item = _item(0, "Pip said hi")
+    out, stamp = ba.apply_belief_bound([item], max_share=0.25, floor_chars=280)
+    assert out[0].snippet == "Pip said hi"
+    assert stamp["unknown_chars"] == len("Pip said hi")
+
+
+def test_non_chat_items_are_untouched():
+    card = _item(0, "Orion: a card that happens to start like this", source="cards")
+    out, stamp = ba.apply_belief_bound([card], max_share=0.25, floor_chars=280)
+    assert out[0].snippet == card.snippet
+    assert stamp["chat_lines"] == 0
+
+
+def test_belief_digest_end_to_end_has_no_unlabelled_chat_text():
+    """A real-shaped entity-injected falkor_chat turn, cut mid-label by the window, renders with
+    an author on every half and a belief stamp on the bundle."""
+    profile = dict(get_profile("chat.belief.open_loop.v1"))
+    turn = {
+        "id": "turn-retro", "source": "falkor_chat", "source_ref": "falkordb", "uri": "turn-retro",
+        "text": _falkor_text(), "ts": TS, "score": 0.5,
+        "tags": ["falkor", "chat", "chatturn", ENTITY_INJECTED_TAG, *ca.author_tags(ca.USER), *ca.reply_author_tags({})],
+        "meta": {"entity_terms": ["indy"]},
+    }
+    bundle, _ = pcr_fuse_belief_candidates(
+        candidates=[turn], profile=profile, retrieval_intent="open_loop",
+        query_text="how did your indy play go", entity_boost_map={"turn-retro": 1.0},
+    )
+    line = next(ln for ln in bundle.rendered.splitlines() if ln.startswith("- [falkor_chat"))
+    assert "OrionResponse:" not in line
+    assert 'ExactUserText: "…' in line
+    assert 'Orion (earlier, 2025-12-01): "Access works.' in line
+    stamp = bundle.stats.diagnostic["belief_authorship"]
+    assert stamp["schema"] == "belief_authorship.v1"
+    assert stamp["unknown_chars"] == 0
+    assert stamp["labels_reattached"] == 1
+    assert stamp["rendered_chat_lines"] == 1
+    assert stamp["bound_enabled"] is True
+
+
+def test_belief_digest_without_injection_also_labels_and_stamps():
+    profile = dict(get_profile("chat.belief.open_loop.v1"))
+    turn = {
+        "id": "turn-plain", "source": "falkor_chat", "uri": "turn-plain", "text": _falkor_text(),
+        "ts": TS, "score": 0.5, "tags": ["falkor", "chat", "chatturn"],
+    }
+    bundle, _ = pcr_fuse_belief_candidates(
+        candidates=[turn], profile=profile, retrieval_intent="open_loop", query_text="retro sim earth",
+    )
+    assert "Orion (earlier, 2025-12-01):" in bundle.rendered
+    assert "OrionResponse:" not in bundle.rendered
+    assert bundle.stats.diagnostic["belief_authorship"]["unknown_chars"] == 0
+
+
+def _measure_script():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[3] / "scripts" / "measure_continuity_self_echo.py"
+    spec = importlib.util.spec_from_file_location("measure_continuity_self_echo", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_measure_script_reads_old_unlabelled_and_new_labelled_lines():
+    m = _measure_script()
+    old = (
+        "[Durable beliefs — purposeful recall: open_loop]\nRecent context:\n"
+        "- [falkor_chat:falkordb] ... comments while I've been playing Zelda :) Nice to have you with me. I need to ...\n"
+        '- [falkor_chat:falkordb] ... your indy play capabilities in Retro?" OrionResponse: "Access works. Queued ...'
+    )
+    c = m._belief(old)
+    assert c["belief_unknown_chars"] > 0 and c["belief_orion_earlier_labels"] == 0
+    new = (
+        "[Durable beliefs — purposeful recall: open_loop]\nRecent context:\n"
+        '- [falkor_chat:falkordb] ExactUserText: "… playing Zelda :) Nice to have you with me. I need to …"\n'
+        '- [falkor_chat:falkordb] ExactUserText: "… your indy play capabilities in Retro?" '
+        'Orion (earlier, 2025-12-01): "Access works. Queued …"\n'
+        '- [falkor_chat:falkordb] Claude (in the room, not Orion, 2025-12-01): "hello"'
+    )
+    c = m._belief(new)
+    assert c["belief_unknown_chars"] == 0
+    assert c["belief_orion_earlier_labels"] == 1
+    assert c["belief_orion_reply_chars"] == len("Access works. Queued …")
+    assert c["belief_peer_chars"] == len("hello")
+
+
+def test_bound_off_keeps_labels_and_says_so():
+    long_reply = " ".join(["A sentence about fans."] * 80)
+    out, stamp = ba.apply_belief_bound(
+        [_item(0, f'ExactUserText: "fans?" OrionResponse: "{long_reply}"')],
+        max_share=0.25, floor_chars=280, enabled=False,
+    )
+    assert stamp["bound_enabled"] is False and stamp["bound_fired"] is False
+    assert long_reply in out[0].snippet and "Orion (earlier" in out[0].snippet

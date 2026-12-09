@@ -28,6 +28,13 @@ on:
       - "services/orion-recall/tests/test_lived_time_window.py"
       - "services/orion-recall/app/lived_links.py"
       - "services/orion-recall/app/lived_entities.py"
+      - "services/orion-recall/app/belief_authorship.py"
+      - "services/orion-recall/app/continuity_authorship.py"
+      - "services/orion-recall/app/fusion.py"
+      - "services/orion-recall/app/snippet_dedupe.py"
+      - "services/orion-recall/app/storage/falkor_chat_adapter.py"
+      - "services/orion-recall/tests/test_belief_self_echo_bound.py"
+      - "scripts/measure_continuity_self_echo.py"
       - "services/orion-recall/app/worker.py"
       - "services/orion-recall/app/main.py"
       - "services/orion-recall/app/settings.py"
@@ -113,6 +120,13 @@ jobs:
             tests/test_lived_memory.py tests/test_lived_memory_step2.py evals/test_lived_memory_replay_eval.py \
             tests/test_lived_know_and_status.py tests/test_recall_telemetry_persist.py \
             tests/test_lived_short_gate.py tests/test_lived_time_window.py evals/test_dig_know_bank_eval.py
+      - name: Belief-lane author labels + self-echo bound (issue #4743)
+        working-directory: services/orion-recall
+        run: |
+          PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
+            tests/test_belief_self_echo_bound.py tests/test_pcr_purposeful_entity_injection.py \
+            tests/test_pcr_belief.py tests/test_continuity_self_echo_bound.py \
+            evals/test_belief_self_echo_replay_eval.py
       - name: Recall passes Orion's Docker door (read-only code bind, issue #4149)
         working-directory: services/orion-recall
         run: |

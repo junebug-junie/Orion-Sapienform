@@ -461,7 +461,9 @@ class AdmissionRuntime:
                 self.pool, refs, full=True,
                 self_dir=getattr(self.settings, "reminiscence_ledger_dir", "/mnt/orion-fcc/self")),
             known_referents=lambda: store.known_referents(self.pool),
-            persist=lambda fields, result, route: store.persist_dream_day(self.pool, fields, result, route),
+            # Forward supersede_plan / supersede_links (dream_day_graph persist_kw); live TypeError without **kw.
+            persist=lambda fields, result, route, **kw: store.persist_dream_day(
+                self.pool, fields, result, route, **kw),
             record_cites=lambda shown_id, cites, ref: store.record_cites(shown_id, cites, ref),
             judge=self._dream_day_judge(runner)
             if getattr(self.settings, "dream_day_grounding_gate_enabled", True) else None,

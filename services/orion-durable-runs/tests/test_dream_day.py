@@ -502,6 +502,37 @@ def test_supersede_check_runs_on_the_hold_and_its_plan_reaches_persist():
     asyncio.run(scenario())
 
 
+def test_admission_persist_forwards_supersede_kwargs(monkeypatch):
+    """Live failure after PR #4553: _dream_day_deps persist lambda rejected supersede_plan/links."""
+    from app import dream_day_store as store
+    from app.admission_runtime import AdmissionRuntime
+
+    seen: dict = {}
+
+    async def fake_persist(pool, fields, result, route, **kw):
+        seen["args"] = (pool, fields, result, route)
+        seen["kw"] = kw
+        return {"outcome": "written"}
+
+    monkeypatch.setattr(store, "persist_dream_day", fake_persist)
+    rt = SimpleNamespace(
+        settings=SimpleNamespace(
+            field_note_ledger_dir="/tmp",
+            reminiscence_ledger_dir="/tmp",
+            dream_day_grounding_gate_enabled=False,
+        ),
+        pool=object(),
+    )
+    deps = AdmissionRuntime._dream_day_deps(rt, runner=SimpleNamespace(_run_turn=lambda r: None))
+    plan = {"apply": "refused", "links": [], "checked_memory_ids": ["m1"]}
+    links = [{"old_id": "old-1", "new_id": "m1"}]
+    asyncio.run(deps.persist({"day": DAY}, object(), "memory_distill",
+                             supersede_plan=plan, supersede_links=links))
+    assert seen["kw"]["supersede_plan"] == plan
+    assert seen["kw"]["supersede_links"] == links
+    assert seen["args"][0] is rt.pool and seen["args"][3] == "memory_distill"
+
+
 def test_dream_day_prepare_twice_yields_identical_memory_ids():
     """PR #4553 r3: same inputs → same ids across the two prepare calls in one run."""
     from app.dream_day_graph import dream_day_prepare

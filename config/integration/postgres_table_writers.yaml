@@ -958,6 +958,12 @@ services:
     dsn_env_keys: [DATABASE_URL, POSTGRES_URI]
     superuser_dsn: true
     tables:
+    - name: public.embodied_action
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/embodied_body.py
+    - name: public.embodied_body_event
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/models/embodied_body.py
     - name: public.act_downstream_use
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/act_downstream_use.py

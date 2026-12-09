@@ -20,7 +20,7 @@ The safe-sandbox and mesh least-privilege arc, Swing D, item D1: per-service Pos
 
 ## What this changes
 
-- `config/integration/postgres_table_writers.yaml` lists 422 tables: every migration table, every sql-writer model and every live table. 371 have a named primary writer, 46 of them shared. 2 are written only by host operator scripts. 49 are unattributed, each with its evidence.
+- `config/integration/postgres_table_writers.yaml` lists 422 tables: every migration table, every sql-writer model and every live table. 373 have a named primary writer, 46 of them shared. 2 are written only by host operator scripts. 49 are unattributed, each with its evidence.
 - It classifies the 29 services that use Postgres: 24 writers and 5 read-only.
 - `scripts/check_postgres_table_writers.py` fails CI when a new migration table has no writer entry, a table has two primary writers, a registry table is stale, a service dir does not exist, a role name breaks `orion_<service_short>`, or a service holding a superuser login is not classified.
 - The gate also counts services that get the superuser login from the root `.env` through compose. The D2 ceiling cannot see those six.
@@ -80,7 +80,8 @@ A new registry and a new static CI gate. No service, bus, schema or env change.
 ## Tests run
 
 ```text
-python scripts/check_postgres_table_writers.py -> ok (371 tables with a writer, 46 shared, 49 unattributed, 29 services)
+python scripts/check_postgres_table_writers.py --require-base -> ok (373 tables with a writer, 46 shared, 49 unattributed, 29 services)
+(After merging main: the gate caught 2 new body-car tables, embodied_action and embodied_body_event, from manual_migration_embodied_body_v1.sql. Both are now listed under orion-sql-writer.)
 pytest tests/test_check_postgres_table_writers.py tests/test_agent_contract_docs.py -> 32 passed
 python scripts/check_host_reach.py -> ok (24 superuser DSN files)
 python scripts/check_cortex_routing.py -> ok

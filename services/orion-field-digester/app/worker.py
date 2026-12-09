@@ -42,6 +42,9 @@ from orion.substrate.whole_body_structure_producer import (
 # (the hour is ~17 min old at the last one, which publishes anyway with a note).
 STRUCTURE_CLOSE_ATTEMPTS = 4
 STRUCTURE_CLOSE_RETRY_SECONDS = 300.0
+# A failed load or a bus blip is retried the same way, so one blip does not leave a hole.
+# A timeout is not: a 10-minute cycle retried 3 times would run into the next hour.
+STRUCTURE_RETRY_STAGES = frozenset({"window_incomplete", "measurement", "publish"})
 
 logger = logging.getLogger("orion.field.digester")
 
@@ -299,11 +302,11 @@ class FieldDigesterWorker:
             await self._structure_hour()
 
     async def _structure_hour(self) -> None:
-        """One hour's row: retry while the bus mirror's last bucket is not stored yet."""
+        """One hour's row: retry while the window is not closed, the load failed or the publish failed."""
         for attempt in range(STRUCTURE_CLOSE_ATTEMPTS):
             # The last try publishes even if the bus writer never caught up (with a note).
             await self._structure_attempt(require_closed=attempt < STRUCTURE_CLOSE_ATTEMPTS - 1)
-            if (getattr(self, "_structure_last_cycle", None) or {}).get("stage") != "window_incomplete":
+            if (getattr(self, "_structure_last_cycle", None) or {}).get("stage") not in STRUCTURE_RETRY_STAGES:
                 return
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=STRUCTURE_CLOSE_RETRY_SECONDS)

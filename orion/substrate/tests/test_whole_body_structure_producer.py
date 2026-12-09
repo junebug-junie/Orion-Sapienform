@@ -108,7 +108,9 @@ def test_cycle_loads_profile_plus_span_and_publishes_the_hour(monkeypatch):
     assert seen["until"] == END  # floored to the hour
     assert seen["since"] == END - timedelta(days=30)
     assert out["ok"] and out["structure_id"] == "wbs:2026-12-09T09:00:00+00:00"
-    assert published[0]["structure"].source_row_counts == {"orion_biometrics_summary": 9}
+    counts = published[0]["structure"].source_row_counts
+    assert counts["orion_biometrics_summary"] == 9
+    assert counts["meta:window_bus_buckets_missing"] == 0 and counts["meta:window_body_buckets_missing"] == 0
 
 
 def _patch_load(monkeypatch, raw, names, group, idx):
@@ -140,3 +142,24 @@ def test_closed_hour_is_published_without_a_note(monkeypatch):
     published = _patch_load(monkeypatch, raw, names, group, idx)
     prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
     assert not any("never stored" in n for n in published[0]["structure"].notes)
+
+
+def test_hour_with_its_last_body_bucket_missing_is_not_closed():
+    """Orion's round 2: body_coupling reads body:* alone, so the body source is gated too."""
+    raw, names, group, idx = _levels()
+    raw = raw.copy()
+    raw[-1, [j for j, n in enumerate(names) if n.startswith("body:")]] = np.nan
+    assert not prod.window_closed(raw, names, idx, END)
+
+
+def test_degraded_hour_records_how_much_is_missing(monkeypatch):
+    """Orion's round 2: 5 minutes lost and 3 hours lost must not look the same."""
+    raw, names, group, idx = _levels()
+    raw = raw.copy()
+    raw[-36:, [j for j, n in enumerate(names) if n.startswith("bus:")]] = np.nan  # 3 h of bus lost
+    published = _patch_load(monkeypatch, raw, names, group, idx)
+    prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=17), require_closed=False)
+    row = published[0]["structure"]
+    assert row.source_row_counts["meta:window_bus_buckets_missing"] == 36
+    assert row.source_row_counts["meta:window_body_buckets_missing"] == 0
+    assert any("36 bus and 0 body buckets of 288 missing" in n for n in row.notes)

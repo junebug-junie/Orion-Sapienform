@@ -121,3 +121,24 @@ def test_heartbeat_details_shape_is_pinned(monkeypatch) -> None:
         "causal_geometry_structure": {"ok": True, "stage": "completed", "error": None, "structure_id": "wbs:a",
                                       "insufficient_data": False, "elapsed_seconds": 2.0},
     }
+
+
+def test_failed_publish_is_retried_not_left_as_a_hole(monkeypatch) -> None:
+    """Orion's round 2: one bus blip must not leave a permanent missing hour."""
+    import asyncio
+
+    worker = _make_worker(monkeypatch)
+    worker._stop = asyncio.Event()
+    worker._structure_last_cycle = None
+    monkeypatch.setattr(worker_module, "STRUCTURE_CLOSE_RETRY_SECONDS", 0.0)
+    results = iter([
+        {"ok": False, "stage": "publish", "error": "bus", "structure_id": "wbs:p", "published": False,
+         "elapsed_seconds": 0.0},
+        {"ok": True, "stage": "completed", "error": None, "structure_id": "wbs:p", "published": True,
+         "elapsed_seconds": 0.0},
+    ])
+    cycle = MagicMock(side_effect=lambda **kw: next(results))
+    monkeypatch.setattr(worker_module, "run_structure_cycle", cycle)
+    asyncio.run(worker._structure_hour())
+    assert cycle.call_count == 2
+    assert worker._structure_last_cycle["ok"] is True

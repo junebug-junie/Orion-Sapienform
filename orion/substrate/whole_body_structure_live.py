@@ -9,8 +9,9 @@ Only the features the Patch 2 gate kept are computed:
   replay's body-only block). Kept: beat its null in 54% of windows and reached rest on 7 of 15
   quiet nights over 30 days.
 * **body-mind coupling** -- mutual information between the body group and the mind group of the
-  whole-body block. Kept provisional, display only: its strongest pair (bus body telemetry <->
-  spark signal) may be two readings of one source, and that chain is not traced yet.
+  whole-body block. Kept provisional, display only: its replay rest test rests on only 3 quiet
+  nights (2 of 3 within 1 SD). The spark-signal question is settled: orion-biometrics computes it,
+  so it is body (issue #3794, PR #4846), and the coupling still beats its null without it.
 
 Held (beat null, never rest): whole-body coupling, O-information. Dropped: effective modes,
 leading share, structure drift. None of them is computed here.

@@ -202,3 +202,6 @@ def test_causal_geometry_page_renders_the_hourly_structure_panel() -> None:
     # Orion's review of PR #4846: 20 draws shown as draws beaten, not as a probability.
     assert "body draws beaten" in js and "body P(real)" not in js
     assert "function drawsBeaten" in js
+    # Orion's round 2: the intro text matches the column, and says the two z values differ in strictness.
+    assert "P(real) = share" not in html and "draws beaten" in html
+    assert "not comparable" in html

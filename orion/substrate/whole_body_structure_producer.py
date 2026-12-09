@@ -40,16 +40,38 @@ STRUCTURE_TIMEOUT_SECONDS = 10 * 60
 
 
 def window_closed(raw: np.ndarray, names: list[str], idx: np.ndarray, window_end: datetime) -> bool:
-    """True when the bus mirror's last 5-minute bucket before window_end is stored.
+    """True when both sources of the two features have their last 5-minute bucket before
+    window_end stored: the bus mirror rollup and the biometrics body pressures.
 
     Rows are insert-only, so an hour scored on a half-written window would stay wrong. The worker
-    waits and retries while this is False (Orion's review of PR #4846)."""
+    waits and retries while this is False (Orion's review of PR #4846). `.any()` per source is
+    exact: one rollup row fills every bus column of a bucket (a partial or missing row leaves all
+    of them NaN), and the body columns come from one summary row. Count channels (turns, acts) are
+    zero-filled, so a missing row there cannot be told from a quiet bucket."""
     last = bucket_index(window_end) - 1
-    bus_cols = [j for j, n in enumerate(names) if n.startswith("bus:")]
     hit = np.flatnonzero(idx == last)
-    if not bus_cols or not hit.size:
+    if not hit.size:
         return False
-    return bool(np.isfinite(raw[hit[0], bus_cols]).any())
+    for prefix in ("bus:", "body:"):
+        cols = [j for j, n in enumerate(names) if n.startswith(prefix)]
+        if not cols or not np.isfinite(raw[hit[0], cols]).any():
+            return False
+    return True
+
+
+def window_missing_buckets(
+    raw: np.ndarray, names: list[str], idx: np.ndarray, window_end: datetime, window: int
+) -> dict[str, int]:
+    """How many of the window's buckets have no bus row / no body row, so a degraded hour can be
+    filtered in SQL, not only read in a note."""
+    b_end = bucket_index(window_end)
+    rows = (idx >= b_end - window) & (idx < b_end)
+    out: dict[str, int] = {}
+    for prefix, key in (("bus:", "meta:window_bus_buckets_missing"), ("body:", "meta:window_body_buckets_missing")):
+        cols = [j for j, n in enumerate(names) if n.startswith(prefix)]
+        present = int(np.isfinite(raw[rows][:, cols]).any(axis=1).sum()) if cols and rows.any() else 0
+        out[key] = window - present
+    return out
 
 
 def _feature(reading: live.FeatureReading, verdict: str) -> StructureFeatureV1:
@@ -163,9 +185,15 @@ def run_structure_cycle(
             return {"ok": False, "stage": "window_incomplete", "error": "last bus bucket not stored yet",
                     "structure_id": None, "published": False,
                     "elapsed_seconds": round(time.monotonic() - started, 3)}
-        row = build_structure(raw, names, group, idx, window_end=window_end, source_row_counts=counts)
+        missing = window_missing_buckets(raw, names, idx, window_end, live.WINDOW_BUCKETS)
+        row = build_structure(raw, names, group, idx, window_end=window_end,
+                              source_row_counts={**counts, **missing})
         if not closed:
-            row.notes.append("window's last bus bucket was never stored; scored on what was there")
+            row.notes.append(
+                "window's last bucket was never stored (bus or body); scored on what was there: "
+                f"{missing['meta:window_bus_buckets_missing']} bus and "
+                f"{missing['meta:window_body_buckets_missing']} body buckets of {live.WINDOW_BUCKETS} missing"
+            )
     except Exception as exc:
         logger.warning("whole_body_structure_cycle_failed: %s", exc, exc_info=True)
         return {"ok": False, "stage": "measurement", "error": str(exc), "structure_id": None,

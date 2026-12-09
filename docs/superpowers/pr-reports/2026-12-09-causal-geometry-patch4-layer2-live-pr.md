@@ -28,7 +28,7 @@ Each hour, a few minutes past the hour, Orion gets one stored row that says how 
 
 - Nothing reads these numbers to decide. Attention, curiosity and prompts do not use them (spec non-goal until a feature passes the gate for wiring).
 - It does not publish the held or dropped measures (whole-body coupling, O-information, effective modes, leading share, drift).
-- Body-mind coupling is provisional. Its strongest pair may be one source read twice (bus body telemetry and the spark signal). That chain is not traced yet.
+- Body-mind coupling is provisional. Its replay rest test rests on only 3 quiet nights (2 of 3 within 1 SD). The spark-signal question is settled: orion-biometrics computes it, so it is now body (issue #3794), and the coupling still beats its null.
 - No panels on the sentience program or attention organ tabs. The spec put them there for `leading_mode` and whole-body coupling, which the gate dropped or held.
 - Not verified on the running system yet: it needs merge and deploy. The math was run against live data read-only (below).
 
@@ -125,7 +125,7 @@ Check images removed afterwards. No live deploy (that waits for merge).
 ## Metric gate (CLAUDE.md 0A)
 
 1. Provenance: `body_coupling` = `total_correlation(correlation(window))` over `body:*` surprise (`whole_body_structure_live.body_coupling`); inputs from `orion_biometrics_summary.pressures` via `causal_geometry_channels.load`. `body_mind_coupling` = `cross_total_correlation` body vs mind over the merged whole-body block (bus rollup, salience traces, acts, turns, curiosity).
-2. Independence: both come from correlation matrices over overlapping body channels, so they are not independent of each other; neither is fed into a model, so no redundancy enters one. Body-mind's top pair (bus body telemetry and spark signal) may share a source: provisional, display only.
+2. Independence: both come from correlation matrices over overlapping body channels, so they are not independent of each other; neither is fed into a model, so no redundancy enters one. Body-mind's former top pair (bus body telemetry and spark signal) was one source: both are now body (issue #3794). Body-mind stays provisional, display only, because its rest test rests on 3 quiet nights.
 3. Theory anchor: total correlation / multi-information (Watanabe 1960); Gaussian mutual information between groups.
 4. Live data: dry run above. Neither is flat or saturated; body coupling reads at chance on these hours, which the replay showed it can (rest on 7 of 15 quiet nights).
 5. Existing mechanism: the replay's math is reused, not rebuilt; no other Layer 2 producer exists.
@@ -162,6 +162,22 @@ Check images removed afterwards. No live deploy (that waits for merge).
 - Finding: the exemption had no review date.
   - Fix: review by 2027-03-09. If an organ reads the channel as evidence, the exemption ends.
 
+### Orion's second review (round 2)
+
+- Finding: the hour-complete check gated only the bus, though body_coupling reads body pressures alone.
+  - Fix: `window_closed` needs both the bus and the body last bucket. Live 7 days: body present in 100% of buckets, so this costs nothing. `.any()` per source is exact: one rollup row fills all bus columns (checked live: any == all in every bucket).
+  - Evidence: `test_hour_with_its_last_body_bucket_missing_is_not_closed`.
+- Finding: a degraded hour's note had no size.
+  - Fix: every row stores `meta:window_bus_buckets_missing` and `meta:window_body_buckets_missing` in `source_row_counts`, and the note names the counts.
+  - Evidence: `test_degraded_hour_records_how_much_is_missing` (36 bus buckets lost -> 36).
+- Finding: a failed load or publish left a permanent hole.
+  - Fix: those stages retry like an incomplete window (4 tries, 5 min apart). A timeout does not retry.
+  - Evidence: `test_failed_publish_is_retried_not_left_as_a_hole`.
+- Finding: the panel text still said "P(real)" and did not say the two z values differ in strictness.
+  - Fix: text explains draws beaten and gap, and says body z and body-mind z are not comparable (gap ~230 vs ~16).
+- Finding: the provisional reason still cited the untraced spark link.
+  - Fix: docstring and report now give the remaining reason: 3 quiet nights.
+
 ## Restart required
 
 After merge, from the clean primary `main` checkout (the pull auto-applies the migration). sql-writer first:
@@ -174,7 +190,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 
 ## Risks / concerns
 
-- Severity: low. Concern: body-mind coupling may be one source read twice. Mitigation: labelled provisional and display only; nothing reads it.
+- Severity: low. Concern: body-mind coupling's rest test rests on 3 quiet nights. Mitigation: labelled provisional and display only; nothing reads it; issue #4870 re-checks on live rows.
 - Severity: low. Concern: count-channel outages read as quiet, not missing. Mitigation: same as the replay; documented.
 - Severity: low (process). Concern: while PR #4787 was open, `sync_local_env_from_example.py --check` failed on a list key that held that PR's live item, and its only fix would have deleted it. Mitigation: waited for PR #4787 to merge and rebased; opened issue #4836 so the check handles this next time.
 - Issues opened: issue #4836. Issues closed: none. A `verify-live` issue for 48 h of rows is filed with this PR.

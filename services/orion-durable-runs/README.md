@@ -542,7 +542,8 @@ run), `app/dream_day_store.py` (reads + the one write), `orion/memory/dream_day.
 - **Boot check.** When the service builds its graphs it checks that the persist wiring can take every keyword the
   persist node sends (`check_persist_wiring`, `PERSIST_KW`). On: a failed check stops the boot with
   `dream.day persist wiring cannot take the persist node's call`. Off: the same finding is the error line
-  `dream_day_persist_wiring_broken`, the service starts, and a `dream.day` run is refused at submit.
+  `dream_day_persist_wiring_broken`, the service starts, and a new `dream.day` run is refused at submit. A run
+  already queued before the restart still runs and fails at its persist step.
 
 ### Daily reminiscence: overnight tick + `reminiscence.episode` (2026-11-07, design Patch 2)
 

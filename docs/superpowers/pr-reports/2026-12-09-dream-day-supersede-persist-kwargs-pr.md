@@ -84,7 +84,7 @@ Does not flip `MEMORY_SUPERSEDE_APPLY`. Does not prove a live successful `dream.
   orion/memory/episode/tests/test_episode_memory_supersede_writers.py \
   services/orion-durable-runs/tests/test_dream_day_citable_facts.py \
   services/orion-durable-runs/tests/test_dream_carry_graph.py -q
-→ 167 passed (2026-12-09, after merging origin/main at c5bea8b0aa; the off-switch test added)
+→ 168 passed (2026-12-09, after merging origin/main at c5bea8b0aa; two off-switch tests added)
 ```
 
 ## Evals run
@@ -121,8 +121,12 @@ Review ran in a subagent on `origin/main...HEAD` (by hand; the code-review skill
   - Fix: `test_a_drifted_store_stops_the_real_runtime_from_being_built`.
   - Evidence: passes; fails if the check in `_dream_day_deps` is removed.
 - Finding (design note, kept): one workflow's wiring check now stops the whole service at boot.
-  - Fix (changed after Orion's round 3, question 1): with the day dream on, the check still stops the boot. It is the point of the check, and CI builds the runtime first (`test_dream_carry_graph.py` and the new tests), so drift fails a PR before it fails a boot. With `DREAM_DAY_ENABLED=false` (the documented off switch) the same finding is now an error line `dream_day_persist_wiring_broken`, the service starts with every other workflow, and a `dream.day` run is refused at submit.
-  - Evidence: `test_a_drifted_store_stops_the_real_runtime_from_being_built`, `test_the_off_switch_starts_the_service_on_drifted_wiring_and_refuses_dream_day_runs`.
+  - Fix (changed after Orion's round 3, question 1): with the day dream on, the check still stops the boot. It is the point of the check, and CI builds the runtime first (`test_dream_carry_graph.py` and the new tests), so drift fails a PR before it fails a boot. With `DREAM_DAY_ENABLED=false` (the documented off switch) the same finding is now an error line `dream_day_persist_wiring_broken`, the service starts with every other workflow, and a new `dream.day` run is refused at submit. Not covered: a `dream.day` run already queued before that restart still runs and fails at its persist step (the same end as before this PR, bounded by the run's deadline).
+  - Evidence: `test_a_drifted_store_stops_the_real_runtime_from_being_built`, `test_the_off_switch_starts_the_service_on_drifted_wiring_and_refuses_dream_day_runs`, `test_the_off_switch_also_covers_a_drifted_lambda_in_the_runtime`.
+- Finding (second review, on commit `689a886576`): the `wiring_fatal` argument the runtime passes to the graph build had no test; the submit-refusal test could fail for the wrong reason.
+  - Fix: one new test for the drifted lambda with the switch off; the refusal test now also shows the same request is accepted once the flag is true.
+  - Evidence: the two tests above.
+- Not fixed (second review): a refused bus submit gets no receipt (`main.py` bus handler does not catch `ValueError`). Nothing submits `dream.day` over the bus, and the older `ValueError`s on that path behave the same.
 - Not fixed (nits): the static lambda-text assert breaks on a reformat; `memories_checked` in the run summary and `counts.checked` use one word for two counts.
 
 ## Restart required

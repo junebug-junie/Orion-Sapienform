@@ -683,11 +683,15 @@ def test_the_off_switch_starts_the_service_on_drifted_wiring_and_refuses_dream_d
         return {"run_id": payload["run_id"], "status": "queued"}
 
     runtime.store.submit = store_submit
-    request = SimpleNamespace(workflow=DREAM_DAY_WORKFLOW, admission=object(), run_id="dream-day-x",
+    runtime.bids = None
+    request = SimpleNamespace(workflow=DREAM_DAY_WORKFLOW, run_id="dream-day-x",
+                              admission=SimpleNamespace(resource="llm.route.memory_distill", deadline_at=None),
                               model_dump=lambda mode="json": {"run_id": "dream-day-x"})
     with pytest.raises(ValueError, match="persist wiring is broken"):
         asyncio.run(runtime.submit(request))
     assert stored == []                                              # refused before anything was stored
+    runtime.dream_day_wiring_ok = True                               # the premise: only the flag refused it
+    assert asyncio.run(runtime.submit(request))["status"] == "waiting_resource" and len(stored) == 1
 
     # The same check on a callable: not fatal -> False and no raise; a fitting callable -> True.
     async def live_on_12_08(fields, result, route):
@@ -703,6 +707,30 @@ def test_the_off_switch_starts_the_service_on_drifted_wiring_and_refuses_dream_d
     assert world.graph(None, wiring_fatal=False) is not None        # the graph build follows the same switch
     with pytest.raises(TypeError, match="persist wiring"):
         world.graph(None)
+
+
+def test_the_off_switch_also_covers_a_drifted_lambda_in_the_runtime(monkeypatch):
+    """The 2026-12-08 shape (the admission lambda itself lost ``**kw``) with the switch off: the runtime must hand
+    the switch to ``build_dream_day_graph`` too, or that build raises and the boot dies (review of 689a886576)."""
+    pytest.importorskip("langgraph")
+    from app.admission_runtime import AdmissionRuntime
+
+    real = AdmissionRuntime._dream_day_deps
+
+    def drifted_lambda(self, runner):
+        import dataclasses
+
+        async def three_args(fields, result, route):
+            return {}
+
+        deps = dataclasses.replace(real(self, runner), persist=three_args)
+        self.dream_day_wiring_ok = False
+        return deps
+
+    monkeypatch.setattr(AdmissionRuntime, "_dream_day_deps", drifted_lambda)
+    assert _real_runtime(dream_day_enabled=False).dream_day_wiring_ok is False
+    with pytest.raises(TypeError, match="persist wiring"):
+        _real_runtime()
 
 
 def test_the_persist_nodes_call_fits_the_real_admission_wiring_and_the_real_store_signature(monkeypatch):

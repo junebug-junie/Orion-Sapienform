@@ -483,6 +483,9 @@ class Settings(BaseSettings):
     review_brief_not_before: datetime = Field(datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc),
                                               alias="BODY_CHANGE_REVIEW_NOT_BEFORE")
     review_brief_ledger_dir: str = Field("/mnt/orion-fcc/self", alias="BODY_CHANGE_REVIEW_LEDGER_DIR")
+    # Patch 3: written briefs become body_change_review experiences (the chronicle reads the SQL mirror).
+    # false -> the brief and the mirror still write, the chronicle reads no new body_change_review rows.
+    body_change_review_temporal_enabled: bool = Field(True, alias="BODY_CHANGE_REVIEW_TEMPORAL_ENABLED")
     # Deployed main, read-only in this container, so the body map can scan importers. The live atlas
     # still needs FALKORDB_URI; without it service paths map as atlas_gap, atlas_unavailable is set,
     # and they carry no organ id.

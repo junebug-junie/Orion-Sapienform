@@ -171,13 +171,15 @@ organs:
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
-    temporal_sources: [memory_episode, consolidation_window_close]
+    temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
     families: [memory.consolidation, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
     workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
     # pr.review_brief (code-review body-change Patch 1, 2026-12-05): memory owns the workflow. Durable-runs
-    # writes the dig ledger and the SQL mirror (body_change_review_event). Temporal source body_change_review
-    # lands in Patch 3; Patch 1 does not emit it. Dig and SQL are the Patch 1 surfaces. Not an exempt_workflows
+    # writes the dig ledger and the SQL mirror (body_change_review_event). Patch 3 (2026-12-09): the chronicle reads
+    # written mirror rows as temporal source body_change_review. Brief-specific read-back (decisions 17/29/31): a
+    # reminiscence hop or a field-note [reflection] cites the brief as rb:<pr>:<hex>, checked against the
+    # review-brief ledger (orion/body_atlas/reminiscence.py, field_notes.py). Not an exempt_workflows
     # entry: the seam forbids a workflow that is both owned and exempt. Memory already emits other kinds, so
     # exempt_emit is not available either (an organ cannot both emit and be exempt).
     # Integration patch 7b (#3429): reminiscence.episode's where_i_am_now hop (the one hop about the present) is

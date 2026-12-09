@@ -520,6 +520,22 @@ LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9)   --
 WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened')   -- void is not experience
   AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
 """, optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
+    # Code-review body-change Patch 3 (#4463): one written review brief, available at written_at (durable-runs sets it
+    # once when the dig append succeeds; live 2026-12-09: at most 7 min after occurred_at). Only the checked impact
+    # field, the flags, the organ ids of the prompt-time map and the live-check count are read from payload_json:
+    # never the whole payload. optional_table: manual_migration_body_change_review_event_v1.sql (Patch 1).
+    SourceQuery("body_change_review", """
+SELECT turn_id, brief_id, pr_number, thread_id, round_index, status, correlation_id, occurred_at, written_at,
+  payload_json->>'impact' AS impact,
+  payload_json->'flags' AS flags,
+  (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)
+     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload_json->'body_map') = 'array'
+                                    THEN payload_json->'body_map' ELSE '[]'::jsonb END) e) AS organ_ids,
+  CASE WHEN jsonb_typeof(payload_json->'live_checks') = 'array'
+       THEN jsonb_array_length(payload_json->'live_checks') END AS live_checks_n
+FROM body_change_review_event
+WHERE status = 'written' AND brief_id IS NOT NULL AND written_at >= %(lo)s AND written_at < %(hi)s
+""", optional_table="body_change_review_event"),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

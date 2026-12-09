@@ -1561,6 +1561,63 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
         related_refs=[f"curiosity_run:{run_id}"], label=clip(label), verdict=word, payload=payload,
     )
 
+# --------------------------------------------------------------------------- code-review body-change briefs
+#
+# docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md section 3 (Patch 3, issue #4463).
+# The dig ledger (pr_review_briefs.jsonl) holds Orion's words; the SQL mirror body_change_review_event is the index
+# this reads. The read selects the checked impact field and the flags only, never the whole payload: words a
+# claim check refused are never an impact (orion/body_atlas/tests/test_review_briefs.py).
+
+BODY_CHANGE_REVIEW_IMPACT_CHARS = 120
+BODY_CHANGE_CODE_RECORD = "code record"
+# Flags a reader needs to tell a doubt from a settled fact, or a tooling change from a body change.
+BODY_CHANGE_REVIEW_FLAGS = ("unverifiable", "empty_shell_risk", "atlas_gap", "atlas_unavailable", "tooling_only",
+                            "docs_only", "design_only", "no_body_impact", "fence_organs_rejected", "claims_refused")
+
+
+def body_change_review_label(pr_number: Any, impact: Any) -> str:
+    """``Reviewed body change on PR #N: <impact, first 120 chars>``, or ``... : code record`` when the brief kept no
+    impact words. A code record never reads as a noticed body change (acceptance check 8)."""
+    words = " ".join(str(impact or "").split())
+    if not words:
+        words = BODY_CHANGE_CODE_RECORD
+    elif len(words) > BODY_CHANGE_REVIEW_IMPACT_CHARS:
+        words = words[: BODY_CHANGE_REVIEW_IMPACT_CHARS - 1].rstrip() + "…"
+    return f"Reviewed body change on PR #{pr_number}: {words}"
+
+
+def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One written review brief: a ``body_change_review_event`` row with status written and a brief id. Time: occurred_at
+    (the round-up answer), ended at written_at (the brief landed in the dig ledger), so it is available at the write.
+    Ref: the brief id (``rb:<pr>:<hex>``). related_refs: ``pr:<n>``, ``session_thread:<thread_id>``, ``rb:<brief_id>``.
+    Verdict: ``impact`` when Orion's checked words were kept, ``code_record`` when not. Rows that are pending or
+    failed, or have no brief id, are not experience."""
+    brief_id = str(row.get("brief_id") or "")
+    pr_number = row.get("pr_number")
+    if row.get("status") in ("pending", "failed") or not brief_id.startswith("rb:") or pr_number is None:
+        return None
+    written = row.get("written_at")
+    if written is None:
+        return None
+    impact = " ".join(str(row.get("impact") or "").split()) or None
+    flags = _json(row.get("flags")) or {}
+    if not isinstance(flags, Mapping):
+        flags = {}
+    organs = [str(o) for o in (_json(row.get("organ_ids")) or []) if o]
+    thread = row.get("thread_id")
+    refs = [f"pr:{pr_number}"] + ([f"session_thread:{thread}"] if thread else []) + [brief_id]
+    return _event(
+        kind="body_change_review", table="body_change_review_event", ref=brief_id,
+        at=row.get("occurred_at") or written, ended=written, tz_name=tz_name, subject_ref=None,
+        related_refs=refs, label=clip(body_change_review_label(pr_number, impact)),
+        verdict="impact" if impact else "code_record", correlation_id=row.get("correlation_id") or None,
+        payload={"pr_number": pr_number, "brief_id": brief_id, "thread_id": thread, "turn_id": row.get("turn_id"),
+                 "round_index": row.get("round_index"), "has_impact": impact is not None, "organ_ids": organs,
+                 "live_checks_n": row.get("live_checks_n"),
+                 "flags": {k: bool(flags.get(k)) for k in BODY_CHANGE_REVIEW_FLAGS}},
+    )
+
+
 # --------------------------------------------------------------------------- the body car (Phase 4)
 #
 # docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3. Rows come from the two tables
@@ -1789,6 +1846,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "finding_bet": finding_bet,
     "embodied_action": embodied_action,
     "embodied_body_event": embodied_body_event,
+    "body_change_review": body_change_review,
 }
 
 
@@ -1802,11 +1860,11 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
-                                   "hub_browse", "room_arrival", "finding_bet"})
+                                   "hub_browse", "room_arrival", "finding_bet", "body_change_review"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
-                                    "hub", "prediction_turn_self_bet"})
+                                    "hub", "prediction_turn_self_bet", "body_change_review_event"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

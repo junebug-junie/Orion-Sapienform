@@ -91,7 +91,10 @@ PYTHONPATH=<wt> .venv/bin/python -m pytest orion/prime -q            -> 431 pass
 
 ```text
 .venv/bin/python orion/prime/evals/run_concern_contest_replay.py -> all checks PASS (fidelity, threads_held, promise_3656,
-  no_promise_lost, no_churn, never_a_promise, notes)
+  no_promise_lost, no_churn, never_a_promise, notes). On the live 11-17..11-24 replay, the 11-23 chat promise 1a25cb9a
+  (one of the six from issue #3777's original evidence) now opens at once, taking the slot of never-carried curiosity
+  promise ba9b129bcdd06506. The check never_a_promise now allows exactly that case (DEAD_PROMISE_INTAKE).
+All steps of the CI "prime" job run locally: pass.
 .venv/bin/python orion/prime/evals/run_turn_handback_replay.py   -> max_turn_concerns_24h 1 (bounded)
 Live read-only dry run (scratch script over orion:prime:state / orion:prime:turns / orion:prime:intentions):
   old: seated [] ; new: seated ['308dee41f68ce2b6'], displaced [('3859e80b792dd7af', '308dee41f68ce2b6')]

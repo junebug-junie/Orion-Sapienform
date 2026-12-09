@@ -64,6 +64,8 @@ LETTER_EVENT_PREFIX = "orion_day_letter:"
 LETTER_GROUP_CAP = 2
 
 PromiseBound = Callable[[PrimeStateV1, PrimeConcernV1], Optional[str]]
+# The close-note reason when a promise from a chat with Juniper takes a never-carried promise's slot (issue #3777).
+DEAD_PROMISE_INTAKE = "takes the slot of a promise that can never be carried"
 
 
 def _outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
@@ -163,8 +165,8 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
         if dead is not None:
             state = displace(state, dead, promise, now=now,
                              held_score=score(entry(dead, state, now, taken_on=taken_on), now), by_score=None,
-                             reason="a promise I made in a chat with Juniper takes the slot of a promise that can "
-                                    "never be carried (it has no chat thread to answer in)")
+                             reason=f"a promise I made in a chat with Juniper {DEAD_PROMISE_INTAKE} (it has no "
+                                    "chat thread to answer in)")
             return _seat(state, promise, now), True, None
         if victim is not None:
             held = next(c for c in state.concerns if c.concern_id == victim.concern_id)
@@ -295,6 +297,7 @@ def waiting_lines(state: PrimeStateV1, now: datetime) -> list[str]:
 
 __all__ = [
     "ContestReport",
+    "DEAD_PROMISE_INTAKE",
     "LETTER_EVENT_PREFIX",
     "LETTER_GROUP_CAP",
     "WAITING_MAX",

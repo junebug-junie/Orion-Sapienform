@@ -85,7 +85,9 @@ organs:
     # finding_bet (swing A, PR #4603): one settled bet a curiosity run stated on a measurement it did not write,
     # graded by orion-prediction at its deadline (prediction_turn_self_bet, faculty curiosity.finding). Magnitude
     # surprise_nats = outcome_surprisal(stated_p, hit): a stated chance's own -ln q, which does not drift with age.
-    temporal_sources: [curiosity_run, finding_bet]
+    # replica_thought (issue #4257): one closed act of the curiosity replica (a plan, a reply thought, or its answer
+    # to Prime). No magnitude: its act surprisal falls with the family posterior's age, like reading_turn.
+    temporal_sources: [curiosity_run, finding_bet, replica_thought]
     salience_magnitude:
       curiosity_run: curiosity_moved_formed
       finding_bet: surprise_nats

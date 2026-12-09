@@ -1105,6 +1105,37 @@ def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     )
 
 
+REPLICA_ACTORS = ("curiosity.replica", "curiosity.replica.answer")
+REPLICA_STANCES = ("support", "challenge", "refuse")
+
+
+def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One curiosity-replica thought (issue #4257): a CLOSED act of the replica (grammar_acts). Actor
+    ``curiosity.replica``: a plan for a replica-arm run (object_ref ``curiosity_replica_plan:<id>``, closed when the
+    run's outcome is known) or a reply thought to Prime (``curiosity_replica_reply:<id>``). Actor
+    ``curiosity.replica.answer``: its support / challenge / refuse to Prime's focus (``curiosity_focus:<id>``).
+    Time: opened_at .. closed_at. Label: the act's own outcome note, which the replica wrote. The plan's pick
+    reasons (curiosity_offer_plans) are never read here: the replica design keeps them out of Orion's prompt.
+    Verdict: the stance word of an answer; none for a plan. subject_ref: the act's object_ref."""
+    if row.get("closed_at") is None or row.get("actor") not in REPLICA_ACTORS:
+        return None
+    note = clip(row.get("outcome_note") or "")
+    if not note.strip():
+        return None  # a closed act with no note carries no thought: no empty-shell experience
+    head = note.split(":", 1)[0].strip().lower() if ":" in note else ""
+    verdict = head if row.get("actor") == "curiosity.replica.answer" and head in REPLICA_STANCES else None
+    obj = str(row["object_ref"])[:300] if row.get("object_ref") else None
+    return _event(
+        kind="replica_thought", table="grammar_acts", ref=row.get("act_id"), at=row.get("opened_at"),
+        ended=row.get("closed_at"), tz_name=tz_name, correlation_id=row.get("correlation_id") or None,
+        subject_ref=obj, related_refs=[f"act:{row.get('act_id')}"] + ([obj] if obj else []),
+        label=note, verdict=verdict,
+        payload={"actor": row.get("actor"), "verb": row.get("verb"),
+                 "outcome_value": _finite(row.get("outcome_value")), "surprise_nats": _finite(row.get("surprise_nats")),
+                 **_surprise_kind(row)},
+    )
+
+
 def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One finished randomised experiment run: orion-prediction's pooled result row
     (``prediction_effect_estimate``, ``details.estimator = family_c_pooled_run``). Time: created_at, when the run
@@ -1787,6 +1818,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "project_step": project_step,
     "rhythm_measure": rhythm_measure,
     "finding_bet": finding_bet,
+    "replica_thought": replica_thought,
     "embodied_action": embodied_action,
     "embodied_body_event": embodied_body_event,
 }
@@ -1802,7 +1834,7 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
-                                   "hub_browse", "room_arrival", "finding_bet"})
+                                   "hub_browse", "room_arrival", "finding_bet", "replica_thought"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",

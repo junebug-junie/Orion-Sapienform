@@ -408,6 +408,16 @@ FROM grammar_acts
 WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
   AND closed_at >= %(lo)s::timestamptz + interval '3 days' AND closed_at < %(hi)s
 """, slack=timedelta(days=3), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
+    # One curiosity-replica thought (issue #4257): a closed act of the replica (a plan, a reply thought, or an answer
+    # to Prime), available at closed_at. A plan closes when its run's outcome is known: live 30 days, median 25 min
+    # and max 6.7 h open, so opened_at (the indexed column) is widened by a day.
+    SourceQuery("replica_thought", """
+SELECT act_id, actor, verb, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note,
+  surprise_nats, surprise_kind
+FROM grammar_acts
+WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer') AND opened_at >= %(lo)s
+  AND closed_at >= %(lo)s::timestamptz + interval '1 day' AND closed_at < %(hi)s
+""", slack=timedelta(days=1), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
     # One reverie (reveries that ask, Patch 1): one reverie_question row, available at created_at. The question
     # text is the label (orion-thought checked it before writing); seed_material is never read here.
     SourceQuery("reverie_question", """

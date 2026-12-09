@@ -323,6 +323,17 @@ def test_abandoned_deferral_finalised_ninety_minutes_later_is_counted_late():
     assert json.loads(store.frame)["skipped_at_or_before_watermark"] == 1
 
 
+def test_census_written_three_hours_after_its_window_end_is_counted_late():
+    """The measure pass runs 24 h from boot, not at a fixed hour: live 2026-12-09 the row for the 07:00Z window landed
+    ~3 h later. Beyond the 30-min probe it was never read, so Orion never saw a census."""
+    w, store = scenario(), FakeStore()
+    w.add("rhythm_measure", {"window_end": T0 + timedelta(minutes=10), "clock_count": 46, "measured_count": 28,
+                             "burst_count": 0, "skipped_count": 18, "load_holds_ge_10m": 0, "clocks": []},
+          delay=timedelta(hours=3))
+    run(chronicler(w, store), w, T0 + timedelta(hours=3, minutes=30))
+    assert any(i.startswith("rhythm_measure:") for i in event_ids(store, late=True))
+
+
 def test_a_row_whose_available_time_moves_later_is_not_folded_twice():
     """An upsert that rewrites completed_at (curiosity_offer_decisions.py's outcome upsert) makes
     the same run available again later; it must not become a second arc."""

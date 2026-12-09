@@ -21,7 +21,9 @@ def test_compute_folds_stored_rows_and_rows_for_matches_the_insert():
     est, source, counts = rs.compute(inputs, lo=T0, hi=T0 + timedelta(days=3), tz=ZoneInfo("UTC"), allowance=30.0,
                                      family_lanes={"prime": []})
     assert counts["ticks"] == len(ticks) and counts["closes"] == 1
-    assert {e.need for e in est} == {"heat", "surprise", "connection"} or {e.need for e in est} >= {"heat"}
+    # heat rebuilt from ticks; connection and surprise rebuilt (as all-rest / no-history) from empty reads.
+    assert {e.need for e in est} == {"heat", "surprise"}
+    assert source["connection"] == "none:reconstructed:chat_history_log"
     assert all(e.r == 0.0 for e in est)          # one close proves nothing
     rows = rs.rows_for(est, source, computed_at=T0, lo=T0, hi=T0 + timedelta(days=3))
     import re

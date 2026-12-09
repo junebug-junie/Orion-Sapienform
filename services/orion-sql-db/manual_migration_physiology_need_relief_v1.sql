@@ -4,8 +4,10 @@
 -- physiology_need_relief: the learned relief of each act family on each need, one batch per learner run
 -- (orion-durable-runs app.relief_store, pure math orion/physiology/relief.py). r > 0 means acts of the family are
 -- followed by a larger drop in the need than matched windows with no such act (same lane bind state, same 4-hour
--- block, same tercile of the need). r is shrunk toward 0 (kappa 30) and is 0 unless the pair survives
--- Benjamini-Hochberg at 10% across every family x need test of the batch. learned = bh_pass and n >= 30.
+-- block, same tercile of the need). n counts EPISODES (closes within one horizon of an episode's first close
+-- collapse into it); closes is the raw count. r is shrunk toward 0 (kappa 30) and is 0 unless the pair survives
+-- Benjamini-Hochberg at 10% across every family x need test of the batch. learned = bh_pass and r > 0 and n >= 30
+-- (a surviving r < 0 means the need ROSE after the act; kept signed, never learned).
 -- SHADOW: nothing decides from it yet (Patch 4). Numbers and code words only. Additive only.
 
 CREATE TABLE IF NOT EXISTS physiology_need_relief (
@@ -21,6 +23,8 @@ CREATE TABLE IF NOT EXISTS physiology_need_relief (
     learned       boolean NOT NULL,
     horizon_sec   double precision NOT NULL,
     unmatched     integer NOT NULL DEFAULT 0,
+    n_controls    integer NOT NULL DEFAULT 0,
+    closes        integer NOT NULL DEFAULT 0,
     window_start  timestamptz NOT NULL,
     window_end    timestamptz NOT NULL,
     need_source   text NOT NULL DEFAULT '',

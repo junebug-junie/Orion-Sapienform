@@ -14,7 +14,7 @@ SQL = (ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_physiology_need_relie
 BODY = "\n".join(line for line in SQL.splitlines() if not line.lstrip().startswith("--")).strip()
 DDL = (ROOT / "services/orion-sql-db/manual_migration_physiology_need_relief_v1.sql").read_text()
 COLUMNS = ["computed_at", "family", "need", "r", "mean_drop", "n", "se", "p_value", "bh_pass", "learned",
-           "horizon_sec", "unmatched", "window_start", "window_end", "need_source"]
+           "horizon_sec", "unmatched", "n_controls", "closes", "window_start", "window_end", "need_source"]
 
 
 def test_one_transaction_one_select_grant():

@@ -576,7 +576,7 @@ def _build_physiology():
 
         global needs_reader
         needs_reader = NeedsReader(redis_getter=lambda: rpc_bus.redis if rpc_bus is not None else None,
-                                   hunger_inputs=lambda: hunger_inputs_body("prime"), event_wants=event_wants,
+                                   hunger_inputs=lambda: hunger_inputs_body("prime", reader="physiology_needs"), event_wants=event_wants,
                                    prediction_url=s.physiology_prediction_url)
         read_needs = needs_reader
 
@@ -907,6 +907,7 @@ async def lifespan(app: FastAPI):
             _cooling_act_task.cancel()
         if _relief_task is not None:
             _relief_task.cancel()
+            await asyncio.gather(_relief_task, return_exceptions=True)
         if _market_refresh_task is not None:
             _market_refresh_task.cancel()
             await asyncio.gather(_market_refresh_task, return_exceptions=True)
@@ -1541,7 +1542,7 @@ async def temporal_self_hunger(organ: str):
     return await hunger_inputs_body(organ)
 
 
-async def hunger_inputs_body(organ: str) -> dict:
+async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     """The body of GET /temporal-self/hunger for a registered ``organ`` (raises on a failed read)."""
     from datetime import datetime, timedelta, timezone
 
@@ -1563,8 +1564,9 @@ async def hunger_inputs_body(organ: str) -> dict:
     scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
-    logger.info("temporal_self_hunger organ=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
-                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d", organ, len(rows), len(surprises),
+    logger.info("temporal_self_hunger organ=%s reader=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
+                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d", organ, reader, len(rows),
+                len(surprises),
                 len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"],
                 skipped.get("output_used", 0))
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]

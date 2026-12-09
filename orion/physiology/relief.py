@@ -17,7 +17,10 @@ is a control for f when no act of f closed within one horizon of it. An act and 
 * the 4-hour block of the local day (Juniper's rhythm: morning writes are not caused by morning outreach),
 * the tercile of d_i at the start (a deep need falls further than a shallow one by itself).
 
-Each act's change minus its stratum's control mean is one paired difference. An act whose stratum has fewer than
+Acts are first collapsed into EPISODES (a close, then the next close at least one horizon later): most families
+fire in bursts, and overlapping windows are near-copies, not independent samples. Each episode's change minus its
+stratum's control mean is one paired difference; the standard error adds each stratum's control-mean variance
+(control windows overlap on the 15-min grid, so a stratum's effective count is len x grid / H). An act whose stratum has fewer than
 ``MIN_CONTROLS`` controls is dropped (unmatched), never compared against the pooled mean.
 
 Shrinkage (like orion/physiology/weights.py): r = mean x n / (n + KAPPA), KAPPA = 30: with no evidence a family
@@ -25,7 +28,8 @@ relieves nothing, and at n = 30 evidence and prior weigh the same.
 
 Multiple tests: Benjamini-Hochberg at a false discovery rate of 10% across EVERY family x need test computed (a test
 with too few pairs counts with p = 1, so it cannot be skipped to shrink m). A pair that does not survive reads r = 0,
-not noise. ``learned`` (Patch 4's gate): survives BH AND has at least KAPPA paired closes.
+not noise; a surviving r < 0 (the need rose after the act) stays signed and visible but is never learned.
+``learned`` (Patch 4's gate): survives BH AND r > 0 AND has at least KAPPA paired episodes.
 
 The horizon is the family's median act horizon (grammar_acts.horizon_sec, clipped to 15 min .. 24 h; 1 h when the
 family states none), one per family so acts and controls are measured over the same span.
@@ -91,13 +95,15 @@ class ReliefEstimate:
     need: str
     r: float                       # shrunk relief that prices work: 0 unless bh_pass
     mean_drop: Optional[float]     # unshrunk mean paired drop (act minus matched control); None with no pair
-    n: int                         # paired closes
+    n: int                         # paired EPISODES (closes within one horizon of the episode start collapse)
     se: Optional[float]
     p_value: float
     bh_pass: bool
-    learned: bool                  # bh_pass and n >= KAPPA (Patch 4's gate)
+    learned: bool                  # bh_pass and r > 0 and n >= KAPPA (Patch 4's gate)
     horizon_sec: float
-    unmatched: int = 0             # closes dropped: no reading at an edge, or too few controls in the stratum
+    unmatched: int = 0             # episodes dropped: no reading at an edge, or too few controls in the stratum
+    n_controls: int = 0            # control windows behind the matched episodes' strata
+    closes: int = 0                # raw closes in the window (n counts episodes: bursts collapsed)
 
 
 # --- statistics ------------------------------------------------------------------------------------------------
@@ -204,24 +210,38 @@ def _grid(start: datetime, end: datetime, step_sec: float) -> list[datetime]:
 
 @dataclass
 class _Paired:
-    diffs: list[float] = field(default_factory=list)
+    diffs: list[float] = field(default_factory=list)        # one per matched EPISODE: act change - control mean
+    ctrl_var_terms: list[tuple[int, float]] = field(default_factory=list)  # per stratum: (episodes in it, var/n_eff)
     unmatched: int = 0
+    n_controls: int = 0
+
+
+def episodes(closes: Sequence[datetime], horizon_sec: float) -> list[datetime]:
+    """Collapse bursts: the first close, then the next close at least one horizon later. Acts inside one window
+    are one episode (their windows overlap, so their changes are near-copies, never independent samples)."""
+    out: list[datetime] = []
+    for t in sorted(closes):
+        if not out or (t - out[-1]).total_seconds() >= horizon_sec:
+            out.append(t)
+    return out
 
 
 def paired_differences(series: NeedSeries, closes: Sequence[datetime], horizon_sec: float, *,
                        bind_of: Callable[[datetime], str], tz: ZoneInfo, start: datetime, end: datetime,
                        all_closes: Optional[Sequence[datetime]] = None, grid_sec: float = GRID_SEC,
                        min_controls: int = MIN_CONTROLS) -> _Paired:
-    """Act change minus its stratum's control-mean change, one per matched close (change = d(t+H) - d(t))."""
+    """Per episode: act change minus its stratum's control-mean change (change = d(t+H) - d(t)). Also each
+    stratum's control-mean variance, so the test does not treat the control mean as exact."""
     h = timedelta(seconds=horizon_sec)
     span = series.span()
     out = _Paired()
+    eps = episodes(closes, horizon_sec)
     if span is None:
-        out.unmatched = len(closes)
+        out.unmatched = len(eps)
         return out
     lo, hi = max(start, span[0]), min(end, span[1]) - h
     if hi <= lo:
-        out.unmatched = len(closes)
+        out.unmatched = len(eps)
         return out
     cuts = terciles(series.values)
     marks = sorted(all_closes if all_closes is not None else closes)
@@ -243,7 +263,8 @@ def paired_differences(series: NeedSeries, closes: Sequence[datetime], horizon_s
         got = change(t)
         if got is not None:
             ctrl.setdefault(got[1], []).append(got[0])
-    for t0 in closes:
+    used: dict[tuple, int] = {}
+    for t0 in eps:
         if not (lo <= t0 <= hi):
             out.unmatched += 1
             continue
@@ -256,6 +277,15 @@ def paired_differences(series: NeedSeries, closes: Sequence[datetime], horizon_s
             out.unmatched += 1
             continue
         out.diffs.append(got[0] - sum(cs) / len(cs))
+        used[got[1]] = used.get(got[1], 0) + 1
+    for key, k in used.items():
+        cs = ctrl[key]
+        out.n_controls += len(cs)
+        m = sum(cs) / len(cs)
+        var = sum((x - m) ** 2 for x in cs) / max(1, len(cs) - 1)
+        # Control windows on a grid finer than H overlap: about len * grid / H of them are independent.
+        n_eff = max(1.0, min(len(cs), len(cs) * grid_sec / horizon_sec))
+        out.ctrl_var_terms.append((k, var / n_eff))
     return out
 
 
@@ -264,7 +294,10 @@ def estimate_relief(series: Mapping[str, NeedSeries], closes: Sequence[ActClose]
                     tz: ZoneInfo = ZoneInfo("America/Denver"), families: Optional[Iterable[str]] = None,
                     kappa: float = KAPPA, q: float = FDR_Q, grid_sec: float = GRID_SEC,
                     min_controls: int = MIN_CONTROLS, min_pairs: int = MIN_PAIRS) -> list[ReliefEstimate]:
-    """Every family x need test, BH across all of them. ``bind_of(family, t)``: the family's lane bind state."""
+    """Every family x need test, BH across all of them. ``bind_of(family, t)``: the family's lane bind state.
+
+    n counts EPISODES (bursts collapsed), not closes. se = sqrt(var(diffs)/n + sum_s (n_s/n)^2 var_ctrl_s/n_eff_s).
+    Zero spread is no test (p = 1), never certainty."""
     by_fam: dict[str, list[ActClose]] = {}
     for c in closes:
         if start <= c.closed_at <= end:
@@ -283,25 +316,31 @@ def estimate_relief(series: Mapping[str, NeedSeries], closes: Sequence[ActClose]
             se = p = None
             if n >= max(2, min_pairs):
                 var = sum((x - mean) ** 2 for x in pr.diffs) / (n - 1)
-                se = math.sqrt(var / n)
-                p = (t_two_sided_p(mean / se, n - 1) if se > 0 else (1.0 if mean == 0 else 0.0))
+                ctrl = sum((k / n) ** 2 * v for k, v in pr.ctrl_var_terms)
+                se = math.sqrt(var / n + ctrl)
+                p = t_two_sided_p(mean / se, n - 1) if se > 0 else 1.0
             rows.append({"family": f, "need": need, "n": n, "mean": mean, "se": se,
-                         "p": 1.0 if p is None else p, "h": hz, "unmatched": pr.unmatched})
+                         "p": 1.0 if p is None else p, "h": hz, "unmatched": pr.unmatched,
+                         "n_controls": pr.n_controls, "closes": len(times)})
     passed = benjamini_hochberg([r["p"] for r in rows], q)
     out = []
     for r, ok in zip(rows, passed):
         ok = bool(ok and r["mean"] is not None and r["n"] >= max(2, min_pairs))
         drop = None if r["mean"] is None else -r["mean"]
+        rr = round(shrink(drop, r["n"], kappa), 6) if ok else 0.0
         out.append(ReliefEstimate(
-            family=r["family"], need=r["need"], r=round(shrink(drop, r["n"], kappa), 6) if ok else 0.0,
+            family=r["family"], need=r["need"], r=rr,
             mean_drop=None if drop is None else round(drop, 6), n=r["n"],
             se=None if r["se"] is None else round(r["se"], 6), p_value=round(r["p"], 8), bh_pass=ok,
-            learned=ok and r["n"] >= kappa, horizon_sec=r["h"], unmatched=r["unmatched"]))
+            # Patch 4's gate is relief only: a surviving r < 0 (the need ROSE after the act) is kept signed and
+            # visible here, but it is never "learned" relief.
+            learned=ok and rr > 0 and r["n"] >= kappa, horizon_sec=r["h"], unmatched=r["unmatched"],
+            n_controls=r["n_controls"], closes=r["closes"]))
     return out
 
 
 __all__ = [
     "ActClose", "BLOCK_HOURS", "FDR_Q", "KAPPA", "MIN_CONTROLS", "NeedSeries", "ReliefEstimate",
-    "benjamini_hochberg", "block_of", "estimate_relief", "family_horizon", "paired_differences", "shrink",
+    "benjamini_hochberg", "block_of", "episodes", "estimate_relief", "family_horizon", "paired_differences", "shrink",
     "t_two_sided_p", "terciles",
 ]

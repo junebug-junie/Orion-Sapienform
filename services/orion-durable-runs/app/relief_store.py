@@ -34,6 +34,7 @@ from orion.schemas.temporal_self import sql_model_cite
 logger = logging.getLogger("orion-durable-runs.relief_store")
 
 WINDOW = timedelta(days=30)
+RETRY_AFTER_ERROR_SEC = 3600.0   # a failed run retries in an hour, not a whole interval later
 STATEMENT_TIMEOUT = "120s"
 
 TICKS_SQL = """
@@ -82,9 +83,10 @@ SELECT e.occurred_at, e.surprise_nats,
 """
 INSERT_SQL = """
 INSERT INTO physiology_need_relief (computed_at, family, need, r, mean_drop, n, se, p_value, bh_pass, learned,
-                                    horizon_sec, unmatched, window_start, window_end, need_source)
+                                    horizon_sec, unmatched, n_controls, closes, window_start, window_end, need_source)
 VALUES (%(computed_at)s, %(family)s, %(need)s, %(r)s, %(mean_drop)s, %(n)s, %(se)s, %(p_value)s, %(bh_pass)s,
-        %(learned)s, %(horizon_sec)s, %(unmatched)s, %(window_start)s, %(window_end)s, %(need_source)s)
+        %(learned)s, %(horizon_sec)s, %(unmatched)s, %(n_controls)s, %(closes)s, %(window_start)s, %(window_end)s,
+        %(need_source)s)
 ON CONFLICT (computed_at, family, need) DO NOTHING
 """
 LAST_RUN_SQL = "SELECT max(computed_at) AS at FROM physiology_need_relief"
@@ -177,7 +179,10 @@ async def write_rows(pool: Any, rows: Sequence[Mapping[str, Any]]) -> int:
 
 async def read_latest(pool: Any) -> list[dict]:
     async with pool.connection() as conn:
-        return await _rows(conn, LATEST_SQL, {})
+        async with conn.transaction():
+            await conn.execute("SET TRANSACTION READ ONLY")
+            await conn.execute("SET LOCAL statement_timeout = '10s'")
+            return await _rows(conn, LATEST_SQL, {})
 
 
 class ReliefLoop:
@@ -233,13 +238,15 @@ class ReliefLoop:
     async def run_forever(self, stop: asyncio.Event) -> None:
         await self._wait_for_due(stop)
         while not stop.is_set():
+            wait = self._interval
             try:
                 await self.run_once()
             except Exception as exc:  # noqa: BLE001 -- the learner never takes the service down
                 self.last = {**self.last, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
                 logger.warning("physiology_relief_failed", exc_info=True)
+                wait = min(self._interval, RETRY_AFTER_ERROR_SEC)
             try:
-                await asyncio.wait_for(stop.wait(), timeout=self._interval)
+                await asyncio.wait_for(stop.wait(), timeout=wait)
             except asyncio.TimeoutError:
                 pass
 

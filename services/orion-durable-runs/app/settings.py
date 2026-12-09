@@ -291,7 +291,7 @@ class Settings(BaseSettings):
     physiology_lane_window_sec: float = Field(3600.0, gt=0.0, alias="ORION_PHYSIOLOGY_LANE_WINDOW_SEC")
     # needs-not-cost M5 (Juniper 2026-12-08, Q1): dollars a month of ACTIVITY (spend above the always-on body)
     # Juniper allows. The energy price charges activity against it, and the energy need is activity past it.
-    # Empty: the old rule (whole forecast vs the envelope; energy need reads no_allowance).
+    # 0 (or empty outside compose): the old rule (whole forecast vs the envelope; energy need reads no_allowance).
     physiology_energy_activity_allowance_usd: Optional[float] = Field(
         30.0, ge=0.0, alias="ORION_PHYSIOLOGY_ENERGY_ACTIVITY_ALLOWANCE_USD")
     # needs-not-cost Patch 1 (M1 + M2, SHADOW): each physiology tick also computes the need vector and its drive
@@ -303,7 +303,8 @@ class Settings(BaseSettings):
     physiology_prediction_url: str = Field("http://orion-athena-prediction:8132", alias="ORION_PHYSIOLOGY_PREDICTION_URL")
     # needs-not-cost Patch 2 (M5): charge each want its family's measured energy (p90 of summed wh_by_host over
     # its last 30 days of acts) at the posted energy price. off -> energy stays unpriced on every decision.
-    physiology_energy_charge: str = Field("on", alias="ORION_PHYSIOLOGY_ENERGY_CHARGE")
+    # on | off only: a typo (true, ON with a space) fails at boot instead of silently turning the charge off.
+    physiology_energy_charge: Literal["on", "off"] = Field("on", alias="ORION_PHYSIOLOGY_ENERGY_CHARGE")
     # needs-not-cost Patch 3 (M3, SHADOW): learn each family's relief on each need (orion/physiology/relief.py)
     # from the stored need history and act closes, once per interval, into table physiology_need_relief.
     # Debug: GET /physiology/relief. Nothing decides from it yet. false -> no learner (the route reads the table).

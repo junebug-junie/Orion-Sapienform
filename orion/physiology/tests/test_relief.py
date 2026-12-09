@@ -87,6 +87,26 @@ def test_known_limit_a_clock_rhythm_inside_the_block_reads_as_relief():
     assert est[0].bh_pass and est[0].r > 0
 
 
+def test_a_burst_of_acts_is_one_episode_not_six_samples():
+    """20 relief events, each followed by a burst of 6 closes 5 min apart: n counts 20 episodes, never 120, so
+    the burst cannot buy the n >= 30 'learned' gate."""
+    starts = [T0 + timedelta(days=d, hours=13, minutes=7) for d in range(1, 21)]
+    burst = [ActClose("bursty", s + timedelta(minutes=5 * k), 3600.0) for s in starts for k in range(6)]
+    series = {"connection": NeedSeries.of("connection", sawtooth(days=22, drops_at=[s + timedelta(minutes=2)
+                                                                                    for s in starts], noise=0.01))}
+    est = estimate_relief(series, burst, bind_of=lambda f, t: "no_lane", start=T0, end=T0 + timedelta(days=22),
+                          tz=UTC)[0]
+    assert est.closes == 120 and est.n <= 20
+    assert not est.learned
+
+
+def test_zero_spread_is_no_test_not_certainty():
+    flat = {"heat": NeedSeries.of("heat", [(T0 + timedelta(minutes=15 * i), 0.0) for i in range(4 * 24 * 10)])}
+    acts = acts_every(7, "still", days=10)
+    est = estimate_relief(flat, acts, bind_of=lambda f, t: "no_lane", start=T0, end=T0 + timedelta(days=10), tz=UTC)[0]
+    assert est.p_value == 1.0 and not est.bh_pass and est.r == 0.0
+
+
 def test_too_few_pairs_still_counts_in_bh_as_p_one():
     series = {"heat": NeedSeries.of("heat", sawtooth())}
     est = estimate_relief(series, [ActClose("rare", T0 + timedelta(days=3), 3600.0)],

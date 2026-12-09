@@ -64,7 +64,9 @@ def stored_series(ticks: Sequence[Tick]) -> dict[str, list[tuple[datetime, float
     out: dict[str, list[tuple[datetime, float]]] = {n: [] for n in NEED_IDS}
     for t in ticks:
         for n in (t.needs or {}).get("needs") or []:
-            d = n.get("deficit") if isinstance(n, Mapping) else None
+            if not isinstance(n, Mapping):
+                continue
+            d = n.get("deficit")
             if n.get("need") in out and isinstance(d, (int, float)) and math.isfinite(d):
                 out[n["need"]].append((t.at, float(d)))
     return out

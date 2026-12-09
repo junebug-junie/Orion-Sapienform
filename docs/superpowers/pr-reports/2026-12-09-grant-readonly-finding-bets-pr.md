@@ -34,7 +34,7 @@ Orion's experience rows are not part of this grant. Orion already reads them thr
 ## What changed
 
 - `scripts/sql/2026-12-09_grant_orion_readonly_curiosity_finding_bet.sql`: one SELECT grant on `curiosity_finding_bet` to `orion_readonly`, with check and undo commands.
-- `tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py`: pins the grant to one SELECT, pins the table's columns and its writer, fails when any other migration, scripts/sql file or service file ALTERs the table (so a new column is read before the grant covers it), and checks that a bet reading this table is still voided by name.
+- `tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py`: pins the grant to one SELECT, pins the table's columns and its writer, fails when any other migration, scripts/sql file or service file ALTERs the table (so a new column is read before the grant covers it), checks that a bet reading this table is still voided by name, and fails when any other file ALTERs the table (Orion's review, q1).
 
 ## Evidence
 
@@ -46,7 +46,7 @@ Orion's experience rows are not part of this grant. Orion already reads them thr
 
 - The table holds text Orion's curiosity runs wrote (the bet clause, its why, its query). No chat text, no secrets.
 - Grading stays honest: `CURIOSITY_LANE_TABLES` in orion/curiosity/finding_bet.py voids any bet whose query reads this table.
-- Issues: Fixes #4854.
+- Issues: Fixes #4854. Opened issue #4908 (bets already met at placement) and issue #4909 (bets about Orion's own privileges).
 
 ## Review findings fixed
 

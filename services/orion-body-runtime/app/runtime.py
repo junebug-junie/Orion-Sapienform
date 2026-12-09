@@ -29,9 +29,11 @@ import uuid
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from app.body_state import ActiveCommand, BodyTracker, signature
-from app.bus import OUTCOME_CHANNEL, STATE_CHANNEL, BusPublisher, envelope_json
+from app import senses
+from app.body_state import ActiveCommand, BodyTracker, _ts, change_events, signature, with_change
+from app.bus import OUTCOME_CHANNEL, STATE_CHANNEL, AckListener, BusPublisher, envelope_json
 from app.motion_gate import Admission, GateView, MotionRequest, admit
+from app.retina_link import RetinaLink, interpret_witness
 from app.serial_protocol import (
     BootBanner, HelloReply, MotorAck, MotorNak, Telemetry, format_hello, format_motor_v2,
     format_stop, parse_line,
@@ -50,6 +52,13 @@ SETTLE_AFTER_TTL_S = 0.4
 REOPEN_BACKOFF_S = 2.0
 NETWORK_UP_WINDOW_S = 15.0
 CLIENT_IDLE_S = 5.0
+AUDIO_PROBE_EVERY_S = 5.0
+WITNESS_JOIN_S = 4.0     # shutdown waits this long for witness threads to enqueue their witness follow-up
+# Outbox id suffix of the witness follow-up outcome (same action_id and status, its own row and ack).
+WITNESS_EVENT_SUFFIX = "-witness"
+
+# (witness_reason, motion_observed, witness dict) attached to a terminal outcome.
+Witness = tuple[str, Optional[bool], dict]
 
 
 def log(msg: str) -> None:
@@ -68,13 +77,17 @@ class Pending:
     acked: bool = False
     ack_mono: Optional[float] = None
     applied: Optional[tuple[int, int]] = None
+    applied_wall: Optional[float] = None  # Pi wall clock when telemetry first showed it applied
+    sent_wall: Optional[float] = None     # Pi wall clock when the motor line was written
 
 
 class Runtime:
     def __init__(
         self, *, transport: Transport, store: BodyStore, publisher: BusPublisher, port: str,
         wall: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic,
-        node: Optional[str] = None,
+        node: Optional[str] = None, require_durable_ack: bool = True,
+        ack_listener: Optional[AckListener] = None,
+        retina: Optional[RetinaLink] = None, proc_asound_root: Optional[str] = None,
     ) -> None:
         self.t = transport
         self.store = store
@@ -96,6 +109,21 @@ class Runtime:
         self._clients: dict[socket.socket, bytes] = {}
         self._client_since: dict[socket.socket, float] = {}
         self._next_prune = 0.0
+        # Phase 4 durable ack. Off (ORION_BODY_REQUIRE_DURABLE_ACK=0): a row is done at PUBLISH.
+        self.require_ack = require_durable_ack
+        self.ack_listener = ack_listener
+        self._prev_snap = None
+        self._bus_up: Optional[bool] = None   # None until the first ping/publish result
+        self._reconcile_due = False
+        self.acks_received = 0
+        self.rejects_received = 0
+        # Phase 3 senses. retina None = camera not wired (no camera leaf, no witness
+        # fields); proc_asound_root None = no audio leaf.
+        self.retina = retina
+        self.proc_asound_root = proc_asound_root
+        self._audio_next = -1e9
+        self._witness_threads: set[threading.Thread] = set()
+        self._witness_lock = threading.Lock()
 
     # ------------------------------------------------------------------ link
     def _ensure_link(self) -> None:
@@ -194,6 +222,7 @@ class Runtime:
             self._finish("interrupted_manual_takeover", "rc sticks took over")
         elif t.mode == "pi" and t.seq == pd.seq and pd.applied is None:
             pd.applied = (t.left, t.right)
+            pd.applied_wall = self.wall()
             self._outcome(pd, "applied", "uno telemetry shows command applied")
 
     # --------------------------------------------------------------- motion
@@ -217,7 +246,8 @@ class Runtime:
                 # A duplicate must not publish under the original action_id:
                 # it would shadow that action's own outcome for readers.
                 self.store.record_action(req.action_id, req.source, "rejected")
-                self._emit_outcome(req, None, "rejected", f"gate:{adm.reason}")
+                self._emit_outcome(req, None, "rejected", f"gate:{adm.reason}",
+                                   witness=self._no_call_witness("gate_refused"))
             if on_done:
                 on_done({"status": "rejected", "reason": f"gate:{adm.reason}", "action_id": req.action_id})
             return adm
@@ -227,7 +257,7 @@ class Runtime:
         cmd_id = uuid.uuid4().hex[:12]
         self.store.record_action(req.action_id, req.source, "in_flight")
         self.pending = Pending(req=req, seq=seq, cmd_id=cmd_id, session=session, sent_mono=self.mono(),
-                               ttl_s=req.ttl_ms / 1000.0, on_done=on_done)
+                               ttl_s=req.ttl_ms / 1000.0, on_done=on_done, sent_wall=self.wall())
         self.tracker.active = ActiveCommand(req.source, req.action_id, req.who, req.correlation_id)
         log(f"motion send action_id={req.action_id} seq={seq} cmd={cmd_id} l={req.left} r={req.right} ttl={req.ttl_ms}")
         self._send(format_motor_v2(session, seq, cmd_id, req.left, req.right, req.ttl_ms))
@@ -257,7 +287,7 @@ class Runtime:
         if self.tracker.link_open:
             self._send(format_stop())
         self.store.record_action(pd.req.action_id, pd.req.source, status)
-        self._outcome(pd, status, reason)
+        self._terminal_outcome(pd, status, reason)
         log(f"motion {status} action_id={pd.req.action_id} reason={reason}")
         if pd.on_done:
             pd.on_done({"status": status, "reason": reason, "action_id": pd.req.action_id,
@@ -267,7 +297,96 @@ class Runtime:
     def _outcome(self, pd: Pending, status: str, reason: str) -> None:
         self._emit_outcome(pd.req, pd, status, reason)
 
-    def _emit_outcome(self, req: MotionRequest, pd: Optional[Pending], status: str, reason: str) -> None:
+    # --------------------------------------------------------------- witness
+    def _no_call_witness(self, reason: str) -> Optional[Witness]:
+        return None if self.retina is None else (reason, None, {})
+
+    def _terminal_outcome(self, pd: Pending, status: str, reason: str) -> None:
+        """Emit the terminal outcome, with the camera witness when the camera is wired.
+
+        The terminal outcome is enqueued at once, before any witness call, so a power cut
+        while Retina answers cannot lose the drive (Orion review 2 on PR #4763). It carries
+        no witness fields (motion_observed and witness_reason NULL). The witness call (local
+        HTTP to Retina, up to 2 s) then runs on a worker thread, never on the control loop,
+        and its answer goes out as a second outcome for the same action_id and status with
+        its own outbox id (pbo-<action_id>-<status>-witness). sql-writer folds it into the
+        same row: same status and observed_at, so no second timeline entry."""
+        if self.retina is None:
+            self._outcome(pd, status, reason)
+            return
+        if status == "rejected":
+            # The Uno refused it (or it never reached the Uno): nothing to witness.
+            self._emit_outcome(pd.req, pd, status, reason, witness=("gate_refused", None, {}))
+            return
+        if not self.retina.policy_enabled():
+            self._emit_outcome(pd.req, pd, status, reason, witness=("policy_off", None, {}))
+            return
+        ended = self.wall()
+        self._emit_outcome(pd.req, pd, status, reason, observed_wall=ended)
+        # applied_at is when telemetry showed the command applied; without it, the send
+        # time (motion cannot start before the line is written).
+        anchor = pd.applied_wall if pd.applied_wall is not None else (pd.sent_wall or ended)
+        th = threading.Thread(target=self._witness_then_emit, name=f"witness-{pd.req.action_id}",
+                              args=(pd, status, reason, anchor, ended,
+                                    "applied_at" if pd.applied_wall is not None else "sent_at"),
+                              daemon=True)
+        with self._witness_lock:
+            self._witness_threads.add(th)
+        th.start()
+
+    def _witness_then_emit(self, pd: Pending, status: str, reason: str, anchor: float, ended: float,
+                           anchor_kind: str) -> None:
+        witness: Witness = ("device_down", None, {"error": "witness thread did not finish"})
+        try:
+            answer = self.retina.witness(pd.req.action_id, anchor, ended)
+            wr, mo, detail = interpret_witness(answer)
+            detail = dict(detail, anchor=anchor_kind, anchor_at=anchor, ended_at=ended)
+            witness = (wr, mo, detail)
+        except Exception as exc:  # noqa: BLE001 - a witness failure must not lose the outcome
+            witness = ("device_down", None, {"error": f"{type(exc).__name__}: {exc}"})
+        finally:
+            try:
+                # observed_at stays the drive's end (the same instant as the terminal outcome
+                # already queued), not the time the witness answered.
+                self._emit_outcome(pd.req, pd, status, reason, witness=witness, observed_wall=ended,
+                                   event_suffix=WITNESS_EVENT_SUFFIX)
+            except Exception as exc:  # noqa: BLE001
+                log(f"witness outcome rejected ({exc!r}); emitting device_down")
+                self._emit_outcome(pd.req, pd, status, reason, observed_wall=ended,
+                                   witness=("device_down", None, {"error": f"witness invalid: {exc}"}),
+                                   event_suffix=WITNESS_EVENT_SUFFIX)
+            log(f"motion witness action_id={pd.req.action_id} reason={witness[0]} motion_observed={witness[1]}")
+            with self._witness_lock:
+                self._witness_threads.discard(threading.current_thread())
+
+    def wait_witnesses(self, timeout: float = WITNESS_JOIN_S) -> bool:
+        """Join witness threads (tests, shutdown). True when none is left."""
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._witness_lock:
+                threads = list(self._witness_threads)
+            if not threads:
+                return True
+            for th in threads:
+                th.join(timeout=max(0.0, deadline - time.monotonic()))
+            if time.monotonic() >= deadline:
+                with self._witness_lock:
+                    return not self._witness_threads
+
+    def _refresh_senses(self) -> None:
+        """Camera leaf from the cached Retina health (never blocks); audio leaf from
+        /proc/asound at most every AUDIO_PROBE_EVERY_S."""
+        tr = self.tracker
+        now = _ts(self.wall())
+        if self.retina is not None:
+            tr.camera = senses.camera_leaf(self.retina.health(), self.retina.policy_enabled(), now=now)
+        if self.proc_asound_root is not None and self.mono() >= self._audio_next:
+            self._audio_next = self.mono() + AUDIO_PROBE_EVERY_S
+            tr.audio = senses.audio_leaf(self.proc_asound_root, now=now)
+
+    def _emit_outcome(self, req: MotionRequest, pd: Optional[Pending], status: str, reason: str,
+                      witness: Optional[Witness] = None, observed_wall: Optional[float] = None,
+                      event_suffix: str = "") -> None:
         applied = pd.applied if pd else None
         if status in ("applied", "completed") and applied is None:
             status = "unknown"
@@ -278,12 +397,22 @@ class Runtime:
             action_id=req.action_id, command_id=pd.cmd_id if pd else None,
             correlation_id=req.correlation_id, status=status, reason=reason,
             applied_left=applied[0] if applied else None, applied_right=applied[1] if applied else None,
+            observed_at=_ts(self.wall() if observed_wall is None else observed_wall),
             evidence_refs=ev,
+            # Phase 4 typed copies of the evidence_refs strings. who is self-declared (issue #4511).
+            # motion_observed comes only from the camera witness: the Uno ack is not motion.
+            source=req.source, who=req.who,
+            requested_left=req.left, requested_right=req.right, requested_ttl_ms=req.ttl_ms,
+            uno_session=pd.session if pd else None, seq=pd.seq if pd else None,
+            applied_at=_ts(pd.applied_wall) if pd and pd.applied_wall is not None and applied else None,
+            **({} if witness is None else
+               {"witness_reason": witness[0], "motion_observed": witness[1], "witness": witness[2]}),
         )
-        event_id = f"pbo-{req.action_id}-{status}"
+        event_id = f"pbo-{req.action_id}-{status}{event_suffix}"
         self.store.enqueue(event_id, OUTCOME_CHANNEL,
                            envelope_json(out, event_id=event_id, node=self.tracker.node,
-                                         correlation_id=req.correlation_id))
+                                         correlation_id=req.correlation_id),
+                           needs_ack=self.require_ack, now=self.wall())
 
     # -------------------------------------------------------------- publish
     def network_up(self) -> bool:
@@ -298,9 +427,18 @@ class Runtime:
         tr.network_up = self.network_up()
         tr.outbox_unsent = self.store.unsent_count()
         tr.outbox_dropped = self.store.dropped_total()
+        tr.durable_lag_s = self.durable_lag_s()
+        # Durability health on the state channel (Orion review 3 on PR #4763): the same numbers
+        # `cli status` prints. None when durable acks are off (not measured).
+        tr.outbox_unacked = self.store.unacked_count() if self.require_ack else None
+        tr.acks_received = self.acks_received if self.require_ack else None
+        tr.rejects_received = self.rejects_received if self.require_ack else None
+        self._refresh_senses()
         snap = tr.snapshot(self.wall(), now)
+        prev, self._prev_snap = self._prev_snap, snap
+        events = change_events(prev, snap) if prev is not None else []
         sig = signature(snap)
-        changed = sig != self._last_sig
+        changed = sig != self._last_sig or bool(events)
         every = IDLE_HEARTBEAT_S if snap.control_mode == "SAFE_IDLE" else ACTIVE_HEARTBEAT_S
         if not changed and now - self._last_pub < every:
             return
@@ -309,29 +447,97 @@ class Runtime:
                 f"serial={snap.serial.availability} ready={(snap.serial.value or {}).get('ready')}")
         self._last_sig = sig
         self._last_pub = now
+        if changed and events:
+            snap = with_change(snap, events)
+            log(f"change {snap.change_kind} {snap.change_from} -> {snap.change_to} event_id={snap.event_id}")
+        # Only change rows sql-writer stores (change_kind set) wait for a durable ack. Other
+        # changes (e.g. a new active_action_id) are publish-only, like heartbeats.
         self.store.enqueue(snap.event_id, STATE_CHANNEL,
                            envelope_json(snap, event_id=snap.event_id, node=tr.node,
                                          correlation_id=snap.correlation_id),
-                           droppable=not changed)
+                           droppable=not changed,
+                           needs_ack=self.require_ack and snap.change_kind is not None,
+                           now=self.wall())
+
+    def durable_lag_s(self) -> Optional[float]:
+        """Age of the oldest row still waiting for a durable ack (0.0 when none). None when off."""
+        if not self.require_ack:
+            return None
+        oldest = self.store.oldest_unacked_created_at()
+        return 0.0 if oldest is None else round(max(0.0, self.wall() - oldest), 1)
+
+    def on_stored_ack(self, ack: dict) -> int:
+        """sql-writer's PhysicalBodyStoredV1 payload: mark the named rows done (rejects too).
+
+        Called on the ack-listener thread. Only touches the store (its own lock)."""
+        ids = list(ack.get("event_ids") or [])
+        rejected = ack.get("rejected") or {}
+        for eid, why in rejected.items():
+            log(f"durable ack REJECTED event_id={eid} reason={why}")
+            self.rejects_received += 1
+        n = self.store.mark_acked(ids + [e for e in rejected if e not in ids], now=self.wall())
+        self.acks_received += 1
+        return n
+
+    def _note_bus(self, up: bool) -> None:
+        if up and self._bus_up is not True and self.require_ack:
+            # Reconnect (or first contact after start): every unacked row goes out once, now,
+            # so a missed ack heals in one round trip instead of one backoff per row.
+            self._reconcile_due = True
+        self._bus_up = up
+
+    def _send_row(self, row) -> bool:
+        if not self.pub.publish(row.channel, row.body):
+            self._note_bus(False)
+            return False
+        self._last_bus_ok = self.mono()
+        self._note_bus(True)
+        self.store.mark_sent(row.rowid, now=self.wall())
+        return True
 
     def pump_once(self) -> int:
-        """Publish waiting outbox rows oldest first. Returns rows handled."""
+        """Publish waiting outbox rows oldest first, then republish unacked rows that are due.
+        Returns rows handled."""
         if not self.pub.enabled:
             return 0
+        started = self.wall()
         if self.mono() - self._last_ping > 5.0:
             self._last_ping = self.mono()
-            if self.pub.ping():
+            up = self.pub.ping()
+            if up:
                 self._last_bus_ok = self.mono()
+            self._note_bus(up)
         handled = 0
         for row in self.store.pending(50):
             if row.droppable and self.wall() - row.created_at > HEARTBEAT_MAX_AGE_S:
                 self.store.drop_stale_heartbeat(row.rowid)
                 handled += 1
                 continue
-            if not self.pub.publish(row.channel, row.body):
+            if not self._send_row(row):
                 return handled
-            self._last_bus_ok = self.mono()
-            self.store.mark_sent(row.rowid)
+            handled += 1
+        if not self.require_ack:
+            return handled
+        if self._reconcile_due:
+            self._reconcile_due = False
+            after, sent = 0, 0
+            while True:
+                batch = self.store.unacked_sent(after_id=after, limit=200, sent_before=started)
+                if not batch:
+                    break
+                for row in batch:
+                    after = row.rowid
+                    if not self._send_row(row):
+                        self._reconcile_due = True  # bus dropped mid-way: finish on the next reconnect
+                        return handled
+                    handled += 1
+                    sent += 1
+            if sent:
+                log(f"outbox reconcile: republished {sent} unacked rows after bus reconnect")
+            return handled
+        for row in self.store.due_republish(now=self.wall(), limit=50):
+            if not self._send_row(row):
+                return handled
             handled += 1
         return handled
 
@@ -412,7 +618,14 @@ class Runtime:
         if op == "status":
             snap = self.tracker.snapshot(self.wall(), self.mono())
             self._reply(c, {"status": "ok", "state": snap.model_dump(mode="json"),
-                            "outbox_unsent": self.store.unsent_count(), "bus_up": self.network_up()})
+                            "outbox_unsent": self.store.unsent_count(), "bus_up": self.network_up(),
+                            # Phase 4: rows still waiting for sql-writer's durable ack, and the
+                            # age of the oldest. With no bus URL the lag grows (issue #4695).
+                            "require_durable_ack": self.require_ack,
+                            "outbox_unacked": self.store.unacked_count(),
+                            "durable_lag_s": self.durable_lag_s(),
+                            "acks_received": self.acks_received,
+                            "rejects_received": self.rejects_received})
             return
         if op != "nudge":
             self._reply(c, {"status": "rejected", "reason": "unknown_op"})
@@ -463,7 +676,11 @@ class Runtime:
 
         th = threading.Thread(target=pump, name="outbox-pump", daemon=True)
         th.start()
-        log(f"run bus={'on' if self.pub.enabled else 'OFF (ORION_BUS_URL empty)'} node={self.tracker.node}")
+        ack_th = self.ack_listener.start(stop) if (self.ack_listener and self.require_ack) else None
+        if self.retina is not None:
+            self.retina.start(stop)
+        log(f"run bus={'on' if self.pub.enabled else 'OFF (ORION_BUS_URL empty)'} node={self.tracker.node} "
+            f"durable_ack={'on' if self.require_ack else 'off'}")
         try:
             while not stop.is_set():
                 try:
@@ -479,6 +696,8 @@ class Runtime:
         finally:
             self.shutdown()
             th.join(timeout=2.0)
+            if ack_th is not None:
+                ack_th.join(timeout=2.0)
 
     def shutdown(self) -> None:
         """Clean exit (docker stop / SIGTERM): fail any in-flight command,
@@ -487,6 +706,8 @@ class Runtime:
             self._finish("failed", "runtime_shutdown")
         elif self.tracker.link_open:
             self._send(format_stop())
+        if not self.wait_witnesses(WITNESS_JOIN_S):
+            log("shutdown: a witness thread is still running; its outcome may be lost")
         try:
             self.t.close()
         except OSError:

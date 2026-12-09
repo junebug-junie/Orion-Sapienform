@@ -130,6 +130,13 @@ services:
         Docker needs devices: so the container can open ORION_BODY_SERIAL_PORT and run app.cli listen for real.
         athena/circe stay excluded. Attended-only m until E_STOP (issue #4449); this entry is host reach, not
         unattended drive authority.', ref: '#4485', decided_by: Juniper, decided_on: '2026-12-06'}
+    mount:/proc/asound: {status: decided, why: 'Read-only bind so the runtime can list sound cards and report the C920 mic leaf (Phase 3 D1).
+        Docker hides the container''s own /proc/asound. Nothing records audio; the runtime reads only /proc/asound/cards and
+        card*/stream0. Hermes only.', ref: '#4763', decided_by: Juniper, decided_on: '2026-12-08'}
+  services/orion-vision-retina/docker-compose.yml:orion-body-retina:
+    devices:/dev/video0: {status: decided, why: 'Hermes-only Logitech C920 for the body camera RAM ring (issue #4746 option A).
+        Frames stay in memory for 3 s; only the two drive-window frames upload to percept-store.
+        Other hosts are refused by the NODE_NAME guard.', ref: '#4746', decided_by: Juniper, decided_on: '2026-12-08'}
   services/orion-mesh-guardian/docker-compose.yml:mesh-guardian:
     socket:/var/run/docker.sock: {status: decided, why: 'Mesh guardian restarts unhealthy organs. Spec non-goal: it keeps the socket; listed so D3 can show it.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-office-env/docker-compose.yml:orion-office-env:

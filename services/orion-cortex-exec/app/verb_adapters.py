@@ -1055,6 +1055,32 @@ class PhysiologyStateVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                metadata={"skill_name": name, "skill_result": result}), []
 
 
+@verb("skills.body.inspect.v1")
+class BodyInspectVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion's car body read (body car Phase 3 spec §3.4): Hub GET /api/physical-body/state
+    passed through unchanged, plus the latest orion-body frame pointer with look=true.
+    final_text is the deterministic one-line summary (orion/embodiment/body_inspect.py).
+    Hub unreachable -> status hub_unreachable, ok False; never a cached live."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_inspect as bi
+
+        name = "skills.body.inspect.v1"
+        args = _skill_args(payload)
+        result = await asyncio.to_thread(
+            bi.inspect, hub_base_url=str(settings.body_inspect_hub_url),
+            look=bi.parse_look(args.get("look")), timeout_sec=float(settings.body_inspect_timeout_sec))
+        if result["status"] == "hub_unreachable":
+            return SkillVerbOutput(ok=False, status="unavailable", final_text=result["summary"],
+                                   metadata={"skill_name": name, "skill_result": result},
+                                   error={"message": result.get("reason") or "hub_unreachable"}), []
+        return SkillVerbOutput(ok=True, status="success", final_text=result["summary"],
+                               metadata={"skill_name": name, "skill_result": result}), []
+
+
 @verb("skills.biometrics.raw_recent.v1")
 class BiometricsRawRecentVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     input_model = PlanExecutionRequest

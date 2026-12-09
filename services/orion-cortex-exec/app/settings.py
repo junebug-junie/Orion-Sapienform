@@ -372,6 +372,10 @@ class Settings(BaseSettings):
     # skills.physiology.state.v1: orion-durable-runs' read-only GET /physiology/report (app-net, port 8121).
     physiology_report_url: str = Field("http://orion-athena-durable-runs:8121", alias="ORION_PHYSIOLOGY_REPORT_URL")
     physiology_report_timeout_sec: float = Field(10.0, alias="ORION_PHYSIOLOGY_REPORT_TIMEOUT_SEC")
+    # skills.body.inspect.v1: Hub GET /api/physical-body/state (+ latest orion-body frame pointer).
+    # Hub runs with network_mode host on athena; from app-net it is the docker bridge gateway.
+    body_inspect_hub_url: str = Field("http://172.18.0.1:8080", alias="ORION_BODY_INSPECT_HUB_URL")
+    body_inspect_timeout_sec: float = Field(5.0, alias="ORION_BODY_INSPECT_TIMEOUT_SEC")
     # skills.perception.look_at_camera.v1 -- reads orion-vision-window's already-
     # projected current-window snapshot (GET /api/vision-window/current). Does
     # NOT trigger a fresh capture; that would need a direct vision-host RPC, out

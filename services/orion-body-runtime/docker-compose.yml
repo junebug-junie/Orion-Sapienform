@@ -12,6 +12,10 @@ services:
       context: ../..
       dockerfile: services/orion-body-runtime/Dockerfile
     restart: unless-stopped
+    # Phase 3: orion-body-retina (services/orion-vision-retina compose) joins this
+    # network, so only the two body containers reach its /health and /witness.
+    networks:
+      - orion-body-net
     # Prefer environment: / defaults. Optional .env when present (compose v2.24+).
     env_file:
       - path: .env
@@ -27,8 +31,18 @@ services:
       ORION_BODY_STORE_PATH: /data/body.sqlite
       ORION_BODY_CONTROL_SOCKET: /run/orion-body/control.sock
       ORION_BODY_DRIVE_LOG: /data/body_drive_log.jsonl
+      # Phase 4: rows wait for sql-writer's stored ack (0 = publish-only, Phase 2 behavior).
+      ORION_BODY_REQUIRE_DURABLE_ACK: ${ORION_BODY_REQUIRE_DURABLE_ACK:-1}
+      # Phase 3 camera: orion-body-retina's local ring (camera leaf + motion witness).
+      # 0 = camera off by policy (leaf expected_offline, witness policy_off). Same key
+      # as orion-body-retina's.
+      ORION_BODY_CAMERA_ENABLED: ${ORION_BODY_CAMERA_ENABLED:-1}
+      ORION_BODY_RETINA_URL: http://orion-body-retina:8000
+      # Docker masks the container's own /proc/asound; read the host's copy (D1 audio leaf).
+      ORION_BODY_PROC_ASOUND: /host/proc/asound
     volumes:
       - orion-body-data:/data
+      - /proc/asound:/host/proc/asound:ro
     # Hermes CH340 → Uno. Decided host_reach: issue #4485 (Juniper 2026-12-06).
     # Literal path (not env): gate + mount stay devices:/dev/ttyUSB0. A different
     # host path needs a new decided host_reach entry — do not override via .env.
@@ -41,3 +55,8 @@ services:
 
 volumes:
   orion-body-data:
+
+networks:
+  # Bridge network shared with orion-body-retina (no published ports).
+  orion-body-net:
+    name: orion-body-net

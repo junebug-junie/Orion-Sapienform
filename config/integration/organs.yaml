@@ -314,15 +314,18 @@ organs:
   physical_body:
     # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
     # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).
-    # Phase 1: contracts + state channel only. embodied_* TemporalSourceKind values and
-    # adapters land in Phase 4 (readers before first Pi emission). Cortex-side reads_now
-    # provisional path orion/embodiment/physical_now.py is planned then; until adapters
-    # exist this organ neither emits experience nor reads the now.
-    temporal_sources: []
-    exempt_emit: "Phase 1 contracts only (PhysicalBodyStateV1 + action/command/outcome). embodied_action / embodied_episode / embodied_observation / embodied_body_event TemporalSourceKind values + adapters ship in Phase 4 after Athena readers exist; Pi must not emit first (architecture v2 §16 deploy order)"
+    # Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3): orion-sql-writer
+    # stores embodied_action / embodied_body_event rows; orion-durable-runs adapts the consequential ones
+    # (orion/temporal_self/sources.py embodied_action / embodied_body_event). Rollback: drop the two kinds here
+    # (rows stay in their tables).
+    temporal_sources: [embodied_action, embodied_body_event]
+    salience_magnitude:
+      embodied_action: action_outcome_magnitude
+      embodied_body_event: body_event_magnitude
+    families: [embodiment.active]
     reads_now: null
-    exempt_read: "Phase 1 has no Cortex physical-goal path yet; reads_now module orion/embodiment/physical_now.py is planned for Phase 4/6 with high-level physical goals. The Pi control loop must never wait on Temporal Self (architecture v2 §16)"
-    channels: ["orion:physical_body:state", "orion:physical_body:outcome"]
+    exempt_read: "Phase 4 emits only. The Cortex-side reader orion/embodiment/physical_now.py ships in Phase 6, when Cortex first opens a physical goal. The Pi never reads the now: its control loop must never wait on Temporal Self (architecture v2 §16)"
+    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

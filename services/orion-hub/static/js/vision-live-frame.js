@@ -40,6 +40,15 @@
       pollMs: 1500,
       hint: "the doorbell only sends frames for ~15 s after motion or a ring; if it never does, check orion-vision-retina-doorbell on athena (Ring login).",
     },
+    // Body car (2026-12-08, body car Phase 3 spec §3.1): the Hermes car's C920,
+    // stream orion-body. Frames are sent only around a drive or a body.inspect
+    // look (no idle capture, D2), so STALE while the car sits idle is normal.
+    "body-live": {
+      streamId: "orion-body",
+      label: "Body car",
+      pollMs: 1500,
+      hint: "the car camera only sends frames around a drive or a body.inspect look; if it never does, check orion-body-retina on hermes.",
+    },
   };
 
   function formatAge(ageSec) {

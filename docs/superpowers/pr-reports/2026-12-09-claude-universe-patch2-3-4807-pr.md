@@ -86,8 +86,8 @@ Host only. No service, bus channel, schema registry, env file, or Orion cognitio
 ## Tests run
 
 ```text
-PYTHONPATH=. .venv/bin/python -m pytest -q orion/dev_universe/tests     -> 257 passed
-node --test orion/dev_universe/static/                                 -> 25 pass, 0 fail
+PYTHONPATH=. .venv/bin/python -m pytest -q orion/dev_universe/tests     -> 275 passed
+node --test orion/dev_universe/static/                                 -> 26 pass, 0 fail
 PYTHONPATH=. .venv/bin/python -m pytest -q services/orion-hub/tests/test_dev_sessions_hub_tab.py -> 14 passed
 git diff --check                                                       -> clean
 ```
@@ -148,7 +148,8 @@ This installs and starts `orion-dev-universe-control` and restarts `orion-dev-un
 - Severity: low. Concern: typing into a pane lands in the transcript as a typed turn. Mitigation: each delivery is prefixed with actor and command id and logged; at most once per command id.
 - Severity: low. Concern: the Prime token and the session token sit in the same home folder, so the split guards against mistakes, not against the same user.
 - UNVERIFIED: a real Prime seat run end to end with a real flag ping; a real budget nudge in a real session (the hook is tested on real transcripts, not watched in a live session).
-- Issues opened: issue #4811. Issues closed: issue #4675.
+- Orion's review (10 questions) answered; fixes in 0c5770d77d: hooks gated on install, cc-* tmux only, context latch, edits.jsonl with rotation and incremental fold, paired control reads, handoff eval, install health check. Third review pass: no material findings. Live smoke ok again 08:46Z on 0c5770d77d.
+- Issues opened: issue #4811, issue #4825 (Orion's checkout not covered; needs Juniper), issue #4826 (verify-live after deploy). Issues closed: issue #4675.
 
 ## PR link
 

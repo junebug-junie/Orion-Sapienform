@@ -95,6 +95,27 @@ def test_finished_checkpoint_recovery_delivers_full_completion_through_outbox():
     asyncio.run(with_database(scenario))
 
 
+def test_a_graph_that_ended_without_an_end_status_is_failed_not_retried_forever():
+    """Live 2026-12-09: a PoolTimeout mid-resume left runs at status "retrying" with no next node.
+    _terminal raised "invalid terminal graph status" every tick, so the run never ended."""
+    async def scenario(pool, saver, store):
+        rt = runtime(pool, saver, store)
+        req = request("review-nonterminal-end")
+        await rt.submit(req)
+        state = {"run_id": req.run_id, "correlation_id": req.correlation_id,
+                 "brief": req.brief.model_dump(mode="json"), "admission": req.admission.model_dump(mode="json"),
+                 "requested_at": req.requested_at.isoformat(), "attempt": 1, "status": "retrying", "lease": None}
+        await rt.graph.aupdate_state(rt.config(req.run_id), state, as_node="finish")
+        assert not (await rt.graph.aget_state(rt.config(req.run_id))).next
+        await rt._drive(await store.get_run(req.run_id))
+        assert (await store.get_run(req.run_id))["terminal"] == "failed"
+        status = await rt.status(req.run_id)
+        assert status["status"] == "failed"
+        assert "graph_ended_nonterminal:retrying" in str(status)
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
 @pytest.mark.parametrize("control", ["paused", "cancelled"])
 def test_control_wins_at_terminal_commit_without_false_completion(monkeypatch, control):
     async def scenario(pool, saver, store):

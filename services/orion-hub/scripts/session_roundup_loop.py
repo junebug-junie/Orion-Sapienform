@@ -1094,6 +1094,10 @@ class SessionRoundupLoop:
                 return done(ok=bool(note), outcome=outcome, thread_id=tid, started=None,
                             receipt=core.review_request_receipt(pr, outcome, detail="" if note else "intake_refused"))
             note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id)
+            if note is None:
+                # No marked ask turn (intake refused it, e.g. the thread holds the unread maximum): the round still
+                # starts, so remember the thread here, or her answer would land as a collapsed line (Orion, PR #4815 r3 Q3).
+                self._open_in_chat.add(tid)
             try:
                 force = await self._force_start_thread(pool, tid)
             except Exception as exc:  # noqa: BLE001 -- the ask stays unread: the next tick starts it

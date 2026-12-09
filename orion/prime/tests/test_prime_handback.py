@@ -684,3 +684,70 @@ def test_a_never_carried_promise_the_loop_guard_queued_still_gets_its_line_once(
         assert not rep.seated and not rep.displaced
     assert len([o for o in state.recent_outcomes if "did not push my project out" in o]) == 1
     assert "4ae6ca29d94aff9c" in {c.concern_id for c in state.concerns}
+
+
+# --- issue #4864: a waiting concern never pushes out Orion's live project in the contest -------------------------------
+
+
+def _letter_thread(cid="4ca6bdc59af63e66", *, evidence_h=1.0):
+    at = T0 - timedelta(hours=evidence_h)
+    return PrimeConcernV1(concern_id=cid, text="a thread from my day letter", event_ref="orion_day_letter:2026-12-09#1",
+                          opened_at=at, last_evidence_at=at)
+
+
+def _fresh(cid, *, evidence_h=2.0):
+    at = T0 - timedelta(hours=evidence_h)
+    return _concern(cid).model_copy(update={"opened_at": at, "last_evidence_at": at, "act_opened_at": at})
+
+
+def test_a_waiting_letter_thread_does_not_displace_a_quiet_live_project():
+    # Live 2026-12-09 08:15:49Z: project 4ae6ca29 (quiet 16.2 h, unscored) lost its slot to letter thread 4ca6bdc5
+    # ("both unscored, newer evidence"); act act_14f631499c5b65e88b8a92be closed. Now the project stays.
+    from orion.prime import slots
+    held = [_project(evidence_h=16.2), _fresh("aaaaaaaaaaaaaaaa"), _fresh("bbbbbbbbbbbbbbbb", evidence_h=3)]
+    state = PrimeStateV1(concerns=held, waiting=[_letter_thread()], last_thought_at=T0)
+    for i in range(3):
+        state, rep = slots.run_contest(state, T0 + timedelta(minutes=i))
+        assert not rep.displaced and not rep.seated
+    assert "4ae6ca29d94aff9c" in {c.concern_id for c in state.concerns} and not state.concern_record
+    assert [w.concern_id for w in state.waiting] == ["4ca6bdc59af63e66"]
+    lines = [o for o in state.recent_outcomes if "did not take my project's slot" in o]
+    assert len(lines) == 1 and "4ca6bdc59af63e66" in lines[0] and "4ae6ca29d94aff9c" in lines[0]
+    assert "it waits for a slot" in lines[0]
+    # Prime's frame says so too.
+    assert "my live project" in slots.standing_lines(state, T0)["4ae6ca29d94aff9c"]
+
+
+def test_the_contest_takes_the_next_weakest_displaceable_slot_not_the_project():
+    from orion.prime import slots
+    held = [_project(evidence_h=16.2), _fresh("cccccccccccccccc", evidence_h=14), _fresh("aaaaaaaaaaaaaaaa")]
+    state = PrimeStateV1(concerns=held, waiting=[_letter_thread()], last_thought_at=T0)
+    state, rep = slots.run_contest(state, T0)
+    assert rep.displaced == [("cccccccccccccccc", "4ca6bdc59af63e66")]
+    assert {c.concern_id for c in state.concerns} == {"4ae6ca29d94aff9c", "aaaaaaaaaaaaaaaa", "4ca6bdc59af63e66"}
+    assert not any("did not take my project's slot" in o for o in state.recent_outcomes)
+
+
+@pytest.mark.parametrize("graded", ["settled", "lapsed"])
+def test_a_closed_project_is_displaceable_in_the_contest(graded):
+    # The converse: once the project's own act closed or lapsed, it is not live work and goes as before.
+    from orion.prime import slots
+    held = [_project(evidence_h=16.2).model_copy(update={"graded": graded}), _fresh("aaaaaaaaaaaaaaaa"),
+            _fresh("bbbbbbbbbbbbbbbb", evidence_h=3)]
+    state = PrimeStateV1(concerns=held, waiting=[_letter_thread()], last_thought_at=T0)
+    state, rep = slots.run_contest(state, T0)
+    assert rep.displaced == [("4ae6ca29d94aff9c", "4ca6bdc59af63e66")]
+    assert not any("did not take my project's slot" in o for o in state.recent_outcomes)
+
+
+def test_a_waiting_chat_promise_still_displaces_the_project_through_seat_promise():
+    # Juniper 2026-12-09: a promise from a chat with Juniper still can end the project (seat_promise rule).
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", who="chat_juniper", evidence_h=7),
+            _dead_promise("56c63b5affb9fd6b", "c2", who="chat_juniper", evidence_h=6), _project(evidence_h=16.2)]
+    chat = PrimeConcernV1(concern_id="dddddddddddddddd", text="a promise I made in a chat with Juniper (chat)",
+                          event_ref="turn:chat", opened_at=T0, last_evidence_at=T0, turn_who="chat_juniper")
+    state = slots.queue(PrimeStateV1(concerns=held, last_thought_at=T0), chat)
+    state, rep = slots.run_contest(state, T0)
+    assert rep.displaced == [("4ae6ca29d94aff9c", "dddddddddddddddd")]
+    assert state.concern_record[-1].end == "displaced"

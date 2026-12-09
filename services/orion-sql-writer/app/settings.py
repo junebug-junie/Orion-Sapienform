@@ -88,6 +88,8 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "harness.run.step.v1": "OrionTurnStepSQL",
     "host.reach.census.v1": "OrionHostReachCensusSQL",
     "orion.project.v1": "OrionProjectSQL",
+    # Orion's wants (issue #4693): dig want, insert-only orion_want_event.
+    "orion.want.v1": "OrionWantEventSQL",
     # Per-call token ledger (2026-10-29): one row per LLM call (llm-gateway, harness relay).
     "llm.call.usage.v1": "LlmCallUsageSQL",
     # Claude's tools in Hub chat (Patch 1b): one row per phase of each tool call (governor broker).
@@ -1198,6 +1200,8 @@ class Settings(BaseSettings):
         for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state"):
             if body_channel not in channels:
                 channels.append(body_channel)
+        if "orion:dig:want" not in channels:
+            channels.append("orion:dig:want")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:

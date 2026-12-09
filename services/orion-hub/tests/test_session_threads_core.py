@@ -923,6 +923,36 @@ def test_a_requested_thread_gets_the_request_note_not_the_answer_phase_note():
     assert "Juniper asked in Hub chat" in text and core.ANSWER_PHASE_NOTE not in text
 
 
+def test_only_an_idle_retrying_run_with_nothing_held_is_stuck():
+    old = (NOW - timedelta(minutes=20)).isoformat()
+    fresh = (NOW - timedelta(minutes=5)).isoformat()
+
+    def run(status="retrying", at=old, **kw):
+        return {"status": status, "lease": None, "hold": None, "history": [{"generated_at": at}], **kw}
+
+    assert core.stuck_run_reason(run(), NOW) == "retrying_idle_20m"
+    assert core.stuck_run_reason(run(at=old.replace("+00:00", "Z")), NOW) == "retrying_idle_20m"
+    assert core.stuck_run_reason(run(at=fresh), NOW) is None
+    for status in ("waiting_resource", "running", "paused", "completed", "failed"):
+        assert core.stuck_run_reason(run(status=status), NOW) is None
+    assert core.stuck_run_reason(run(lease={"lease_id": "x"}), NOW) is None
+    assert core.stuck_run_reason(run(hold={"id": "h"}), NOW) is None
+    assert core.stuck_run_reason({"status": "retrying", "history": []}, NOW) is None
+    assert core.stuck_run_reason(None, NOW) is None
+
+
+def test_a_run_not_started_is_queued_for_a_gpu_with_no_turn_begun():
+    waiting = {"status": "waiting_resource", "lease": None, "history": [{"event": "run.waiting_resource"}]}
+    assert core.run_not_started(waiting)
+    assert not core.run_not_started({**waiting, "history": [{"event": "run.started"}]})
+    assert not core.run_not_started({**waiting, "lease": {"lease_id": "l"}})
+    assert not core.run_not_started({**waiting, "status": "running"})
+    assert not core.run_not_started(None)
+    # A full history window may have lost the run.started event; an attempt counter says a turn already ran.
+    assert not core.run_not_started({**waiting, "history": [{"event": "pool.refused"}] * core.RUN_HISTORY_WINDOW})
+    assert not core.run_not_started({**waiting, "attempt": 1})
+
+
 def test_the_chat_receipt_says_what_happens_in_plain_words():
     assert core.review_request_receipt(7, "started").startswith("Orion is reviewing PR #7 now.")
     assert core.review_request_receipt(7, "already_reading").startswith("Orion is already reviewing PR #7.")

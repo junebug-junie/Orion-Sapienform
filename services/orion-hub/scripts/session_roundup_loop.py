@@ -997,6 +997,8 @@ class SessionRoundupLoop:
         self.last_claim: Dict[str, Any] = {}
         # Threads whose round in flight Juniper asked about in chat: their next Orion answer opens in chat.
         self._open_in_chat: set = set()
+        # Threads whose round Hub cancelled for Juniper's ask (_release_if_run_stuck): exempt from the bucket rule once.
+        self._released_for_ask: set = set()
 
     # -- lifecycle ------------------------------------------------------------------------------
 
@@ -1061,6 +1063,8 @@ class SessionRoundupLoop:
         async with self._lock:
             thread = await get_thread(pool, tid) or thread
             if thread.get("status") == core.STATUS_READING:
+                thread = await self._release_if_run_stuck(pool, thread)
+            if thread.get("status") == core.STATUS_READING:
                 turns = await thread_turns(pool, [tid])
                 used = core.question_rounds_used(turns, exclude_roundup=thread.get("last_roundup_id"))
                 if used < core.MAX_QUESTION_ROUNDS_PER_THREAD:
@@ -1104,6 +1108,43 @@ class SessionRoundupLoop:
                     started=force.get("started"), created_thread=bool(ensure.get("created")), receipt=receipt,
                     force={k: force.get(k) for k in ("started", "waiting", "for", "skipped", "error", "failed", "why")
                            if k in force})
+
+    async def _release_if_run_stuck(self, pool, thread: Dict[str, Any]) -> Dict[str, Any]:
+        """A thread Juniper asks about is ``reading``: is its round really reviewing it? Two cases are not:
+        - a dead run (``core.stuck_run_reason``: retrying with no lease and no event for 15 min, issue #4816). Without
+          this Hub would answer "already reviewing" until the run's deadline (5 h);
+        - a run still queued for a GPU whose turn never began (``core.run_not_started``), unless it is already her
+          own asked-for round. It waits at system priority; her ask is urgent and runs now.
+        Either is cancelled and its round failed with no strike, so its threads are held again and her ask starts a
+        real review now. The round's other threads skip the once-a-bucket rule, so the next tick reads them. A run
+        whose turn began is never cancelled. Any error: the thread as it was."""
+        roundup_id = str(thread.get("last_roundup_id") or "")
+        if not roundup_id:
+            return thread
+        try:
+            run = await self._durable.get_run(roundup_id)
+        except Exception as exc:  # noqa: BLE001 -- unreadable: trust the round as before
+            logger.warning("session_review_claim_run_unreadable roundup=%s err=%s", roundup_id, type(exc).__name__)
+            return thread
+        why = core.stuck_run_reason(run, self._clock())
+        if why is None and core.run_not_started(run):
+            turns = await thread_turns(pool, [str(thread["thread_id"])])
+            if not core.is_review_request([t for t in turns if t.get("roundup_id") == roundup_id]):
+                why = "not_started_on_gpu"
+        if why is None:
+            return thread
+        seat_free = await self._cancel_run(roundup_id)
+        # An outage reason (orion_run_cancelled:...): no strike on any thread of the round, quiet Hub line.
+        released = await self._round(pool, roundup_id)
+        await self._fail(pool, roundup_id, f"{core.STUCK_CANCEL_REASON}:{why}")
+        # Its other threads lost their place for her ask, not by a failure of theirs: the next tick may read them in
+        # this same bucket (in memory: after a restart they wait for the next bucket, at most one interval).
+        self._released_for_ask.update(str(t["thread_id"]) for t in released[0] if t["thread_id"] != thread["thread_id"])
+        if not seat_free:
+            self._draining[roundup_id] = self._clock()
+        logger.warning("session_review_claim_released_stuck_run roundup=%s thread=%s why=%s seat_free=%s",
+                       roundup_id, thread["thread_id"], why, seat_free)
+        return await get_thread(pool, str(thread["thread_id"])) or thread
 
     async def _store_review_request(self, pool, thread: Dict[str, Any], pr: int, requested_by: str,
                                     correlation_id: str) -> Optional[Dict[str, Any]]:
@@ -1495,7 +1536,8 @@ class SessionRoundupLoop:
         # Also a thread Juniper asked for: a failed round puts its ask back unread, and without this rule it would
         # be retried every tick (its 3 strikes gone in minutes, or a heat refusal retried for ever at urgent).
         # claim_pr_review's own start does not pass here, so the ask itself never waits for a bucket.
-        fresh = [c for c in due if session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
+        fresh = [c for c in due if session_roundup_bucket(c[0].get("last_roundup_id") or "") != start
+                 or c[0]["thread_id"] in self._released_for_ask]
         # A thread with a strike waits core.STRUCK_THREAD_RETRY_SEC after it before its next round (asked-for too).
         spaced = [c for c in fresh if _waits_after_strike(c[0], now)]
         fresh = [c for c in fresh if c not in spaced]
@@ -1533,6 +1575,7 @@ class SessionRoundupLoop:
                     continue
                 break
             chosen = set(selection.thread_ids)
+            self._released_for_ask.difference_update(chosen)
             taken += len(chosen)
             await mark_round(pool, roundup_id, selection.thread_ids,
                              [t["turn_id"] for c in pick if c[0]["thread_id"] in chosen for t in c[1]])

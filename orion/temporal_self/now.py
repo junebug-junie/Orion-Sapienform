@@ -7,7 +7,7 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
   in the 30 days before it that were strictly smaller, by the kind's declared magnitude
   (``MAGNITUDE_RULES``; the rule itself is ``orion.physiology.event_wants.source_salience``). Under 20
   past events, or a kind with no magnitude: salience is None, never 0. Use never feeds salience.
-* ``build_now`` picks at most 12 items, at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
+* ``build_now`` picks at most NOW_MAX_ITEMS items (24: a seat for every organ, #4752), at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
   every organ gets a seat before any gets a second; inside an organ every kind's best row comes before any kind's
   second; then salience (an unscored row stands at 0.5, its expected place in its own history, never 0), fewer rows
   of the kind in the window, newest. Rows about what the reader holds (``held`` refs, exact id match) come first.
@@ -55,6 +55,9 @@ from orion.schemas.temporal_self import (
 
 logger = logging.getLogger(__name__)
 
+# A related ref longer than this is not an id (stored consolidation_window_close rows hold whole chat turns, #4752);
+# it is left out of the item, never cut. Reading URLs run to ~225 chars.
+NOW_REF_MAX = 256
 NOW_MAX_PINNED = 3  # a need's content rows a reader may pin into its now (build_now ``pinned``)
 USE_WINDOW = timedelta(hours=24)  # a use counts for the metric when cited within 24 h of the event
 EXPERIENCE_PREFIX = "experience:"
@@ -529,7 +532,8 @@ def build_now(
             event_id=str(c["event_id"]), organ=registry.organ_of[c["source_kind"]], source_kind=c["source_kind"],
             label=now_label(c["source_kind"], c.get("label"), c.get("verdict"), c.get("payload") or {}),
             occurred_at=c["occurred_at"], salience=c.get("salience"), surprise_nats=_num(c.get("surprise_nats")),
-            related_refs=[str(r) for r in (c.get("related_refs") or [])][:NOW_RELATED_REFS_CAP],
+            related_refs=[str(r) for r in (c.get("related_refs") or [])
+                          if len(str(r)) <= NOW_REF_MAX][:NOW_RELATED_REFS_CAP],
             held_refs=held_refs_of(c, lookup)[:NOW_HELD_REFS_CAP],
         )
 

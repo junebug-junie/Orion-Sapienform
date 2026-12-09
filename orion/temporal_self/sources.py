@@ -305,10 +305,13 @@ def consolidation_window_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalS
     if row.get("closed_at") is None:
         return None
     turns = _json(row.get("turn_correlation_ids")) or []
+    # Live rows hold one object per turn (correlation_id, prompt, response, ...), not bare ids: str() of one put a
+    # whole chat turn into a ref (7.5k chars in Prime's frame, #4752 measurement). Keep the id only.
+    ids = (t.get("correlation_id") if isinstance(t, dict) else t for t in turns)
     return _event(
         kind="consolidation_window_close", table="memory_consolidation_windows",
         ref=row.get("memory_window_id"), at=row.get("closed_at"), tz_name=tz_name,
-        related_refs=sorted({str(t) for t in turns if t}),
+        related_refs=sorted({str(t) for t in ids if t and not isinstance(t, (dict, list))}),
         payload={"close_reason": row.get("close_reason"), "source_platform": row.get("source_platform")},
     )
 

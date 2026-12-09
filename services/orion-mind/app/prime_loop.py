@@ -117,7 +117,7 @@ Redis key (orion:prime:intentions). Flag off: no move, no frame section, nothing
 
 Orion's now (integration design Part A, patch 3; docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md):
 each thought reads GET /temporal-self/now?organ=prime&since=<last thought time> on durable-runs (the experiences of
-other organs since Prime last thought, at most 12) into the frame section WHAT YOUR ORGANS LIVED SINCE YOUR LAST
+other organs since Prime last thought, at most NOW_MAX_ITEMS, 24) into the frame section WHAT YOUR ORGANS LIVED SINCE YOUR LAST
 THOUGHT, and keeps the returned ``shown_id``. At the thought's close, the experiences it cited (``refs`` of kind
 ``experience``, only ones the frame showed, at most 3) go to POST /temporal-self/now/use with that ``shown_id``;
 durable-runs checks them again and stores the valid ones (``experience_use``). The now off (404,

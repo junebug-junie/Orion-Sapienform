@@ -1330,7 +1330,7 @@ async def _now_read(coro):
 
 # The cursor (#3498) is the cut-off of the organ's newest CLOSED read (POST /temporal-self/now/use). The bound on
 # re-offer: an organ that never closed a read sees a rolling last day; one that stopped closing sees everything
-# since its last close, at most NOW_MAX_LOOKBACK_DAYS. Either way the now still shows at most 12 rows.
+# since its last close, at most NOW_MAX_LOOKBACK_DAYS. Either way the now still shows at most NOW_MAX_ITEMS rows.
 NOW_DEFAULT_LOOKBACK_HOURS = 24.0  # a reader that never closed a read sees the last day
 NOW_MAX_LOOKBACK_DAYS = 30  # temporal_self_event retention
 # The read's cut-off sits this far before the clock: ingested_at is the chronicle commit's START time, so a
@@ -1345,7 +1345,7 @@ NOW_HELD_LOOKBACK_HOURS = 24.0  # held-concern rows (#3783) are read from the la
 async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Optional[str] = None,
                             include: Optional[str] = None,
                             held: Annotated[Optional[list[str]], Query()] = None):
-    """Orion's now for one reading organ: at most 12 experiences of OTHER organs recorded since ``since``
+    """Orion's now for one reading organ: at most NOW_MAX_ITEMS (24) experiences of OTHER organs recorded since ``since``
     (default: the organ's cursor, the cut-off of its last CLOSED read, else 24 h), at most 2 per organ, every organ a seat before any gets a
     second (orion.temporal_self.now.build_now). Every call stores one ``experience_shown`` row; its ``shown_id`` is
     what cites are checked against, and closing it (``POST /temporal-self/now/use``, zero or more cites) is what

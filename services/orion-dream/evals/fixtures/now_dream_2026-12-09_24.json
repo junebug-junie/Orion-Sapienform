@@ -1,0 +1,125 @@
+{
+ "source": "built read-only 2026-12-09 by build_now (24 seats, #4752) from live temporal_self_event rows, reader dream, 24 h window ending 2026-12-08T22:00:00Z; labels via orion.temporal_self.now.now_label, organs via config/integration/organs.yaml",
+ "items": [
+  {
+   "event_id": "curiosity_run:a9d0a2b99628",
+   "organ": "curiosity",
+   "label": "curiosity run: tested 1, moved 1, formed 5"
+  },
+  {
+   "event_id": "field_dominance_run:field-dominance-run:attention.frame:tick_e4e3fc4e229d:field_attention_policy.v1",
+   "organ": "metacognition",
+   "label": "field dominance run: node:prediction.room_joint"
+  },
+  {
+   "event_id": "gpu_wait:3addcb9cb5744a2db8e0d987ea6a4823",
+   "organ": "body",
+   "label": "durable-runs:reverie-visual-71468566649c5625a062a85641e26941 waited 1515074 ms for a GPU [granted]"
+  },
+  {
+   "event_id": "retro_play:627bc58a-3399-4bb5-8868-ea9b941663c1",
+   "organ": "play",
+   "label": "retro play: The Legend of Zelda solo, 12 of 14 predictions met, 2 unknown"
+  },
+  {
+   "event_id": "day_letter:2026-12-07",
+   "organ": "day_letter",
+   "label": "day letter: wrote the letter for 2026-12-07, carrying 5 threads; first: **The branch ask is still open and it gates the code.** \"Branch and start Patches 0+1, or hold until you've read it\" (9d9482bf)…"
+  },
+  {
+   "event_id": "visual_deferral:758a74c8-4299-4ebe-a7fb-5652974e74c2",
+   "organ": "painting",
+   "label": "painting deferred (run_abandoned)"
+  },
+  {
+   "event_id": "project_step:step_6bd466ca3bbf4c0e",
+   "organ": "projects",
+   "label": "project step: Slice2 post-deploy smoke (Prove step close + readonly read after grant): commit 93b4195fe4c50cb0d65ff932fdf4f6a559ffb160 [produced]"
+  },
+  {
+   "event_id": "intention_close:act_25db112f64b992ac95355ba2",
+   "organ": "intention",
+   "label": "intention close: project step closed produced=1 artifact=93b4195fe4c50cb0d65ff932fdf4f6a559ffb160; no chat ping"
+  },
+  {
+   "event_id": "presence_transition:8280e01defd7f871cd7b5832cdca6ebc",
+   "organ": "camera",
+   "label": "room presence None -> absent"
+  },
+  {
+   "event_id": "goal_episode:episode-artifact-62404104-290b-49df-a9eb-62ede649edb7",
+   "organ": "field_goals",
+   "label": "goal episode: I wanted world:chat for 50 min; 2 act(s) served it, 1 landed: completed (an act of mine landed; shadow grade, my attention does not use it yet)"
+  },
+  {
+   "event_id": "consolidation_window_close:9b58e6d5-5e14-457c-9e60-1cbd5f0d7505",
+   "organ": "memory",
+   "label": "memory window closed (legacy:time_gap)"
+  },
+  {
+   "event_id": "reverie_question:c2d5d236-42ee-4925-8714-bd813d137ea7",
+   "organ": "reverie",
+   "label": "reverie question: Are the 8 unrecognized person sightings from Tuesday 2026-12-08 visually consistent with Addy's usual appearance and timing? [asked]"
+  },
+  {
+   "event_id": "reading_turn:act_6b126cc0158099eeee9e9af4",
+   "organ": "reading",
+   "label": "reading turn: turn_exception:PoolTimeout: couldn't get a connection after 30.00 sec: How Should We Scale Visual Generation at Test Time? Depth, Breadth, and Hybrid Strategies"
+  },
+  {
+   "event_id": "chat_turn:920f5112-47ec-4c13-a842-8058ac9dc0a3",
+   "organ": "chat",
+   "label": "chat turn by orion_outreach"
+  },
+  {
+   "event_id": "personality_choice:choice:prime:ccbc2c478df942cf",
+   "organ": "personality",
+   "label": "personality choice: Prime waits instead of acting (declined all 3 options) [declined_all]"
+  },
+  {
+   "event_id": "prime_thought:act_2fb5d3d929cd02164b4666b4",
+   "organ": "prime",
+   "label": "prime thought: woke: a consult with Claude turn (41fc1af4-db81-5156-8e99-067b7718f867) made a promise; it waits for a slot as concern c65077a275c197a5 (waiting: already holding 1... | concerns +0 -0 …"
+  },
+  {
+   "event_id": "action_outcome:156620",
+   "organ": "prediction",
+   "label": "act outcome durable.session_roundup (act:ask), act_id act_a04f18134b71fff416272b6d; surprise = -ln chance (pooled, n=532) [claim_upheld=true]"
+  },
+  {
+   "event_id": "metacog_observation:metacog_002f5ce5-6590-45ac-84b1-527107f93871",
+   "organ": "metacognition",
+   "label": "metacog trigger transport [critical]"
+  },
+  {
+   "event_id": "visual_run:45473b04-e191-4635-9e1e-57d930de815a",
+   "organ": "painting",
+   "label": "visual run"
+  },
+  {
+   "event_id": "memory_episode:86772de0-c042-5342-a2eb-1f7406ecc65b",
+   "organ": "memory",
+   "label": "memory episode (orion_view)"
+  },
+  {
+   "event_id": "arousal_transition:2026-12-08T21:56:45.405074+00:00:engaged",
+   "organ": "body",
+   "label": "arousal transition: engaged"
+  },
+  {
+   "event_id": "hub_browse:20261208T2156:/#hub",
+   "organ": "chat",
+   "label": "hub browse: browsing /#hub"
+  },
+  {
+   "event_id": "vision_percept:c86bbc3c-b37d-47e5-81f9-cdc0fdfa231b",
+   "organ": "camera",
+   "label": "saw chair, desk, door, table"
+  },
+  {
+   "event_id": "prediction_surprise:27777",
+   "organ": "prediction",
+   "label": "prediction surprise: athena.cabinet_temp_c shed > 34.0: forecast 0%, not crossed (max 20.09) [not_crossed]"
+  }
+ ]
+}

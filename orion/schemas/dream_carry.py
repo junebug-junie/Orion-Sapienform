@@ -27,7 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_valid
 from orion.schemas.dream_day import DreamDayNowItemV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.telemetry.dream import DreamSleepDigestV1
-from orion.schemas.temporal_self import NOW_MAX_CITES
+from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_ITEMS
 
 DREAM_CARRY_WORKFLOW = "dream.carry"
 DREAM_CARRY_STEP_CHANNEL = "orion:dream:carry:step:request"
@@ -40,8 +40,8 @@ DREAM_CARRY_LLM_ROUTE = "metacog_background"
 # per word once punctuation and word pieces count, so 45 words stays inside it.
 IMAGE_PROMPT_MAX_WORDS = 45
 
-# The most now items one opening hop is shown (GET /temporal-self/now returns at most 12).
-NOW_MAX_ITEMS = 12
+# The most now items one opening hop is shown is NOW_MAX_ITEMS, imported above: all GET /temporal-self/now returns.
+# One definition (orion.schemas.temporal_self), so the carry never cuts a now the server built (#4752).
 
 HopKind = Literal["text", "image"]
 DreamCarryStep = Literal["text", "finish"]

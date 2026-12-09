@@ -520,6 +520,14 @@ LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9)   --
 WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened')   -- void is not experience
   AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
 """, optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
+    # Orion's wants (issue #4693): one experience per act on a want (spoke / changed / dropped), available at
+    # `at`. Insert-only (sql-writer from orion:dig:want), so the window is exact. optional_table: a database
+    # without manual_migration_orion_want_v1.sql skips this kind and never fails the chronicle window.
+    SourceQuery("orion_want", """
+SELECT event_id, want_id, action, words, status, at, turn_corr, supersedes_event_id
+FROM orion_want_event
+WHERE at >= %(lo)s AND at < %(hi)s
+""", optional_table="orion_want_event"),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

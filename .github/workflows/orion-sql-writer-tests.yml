@@ -280,6 +280,26 @@ jobs:
             echo "Orion energy rollup Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # Orion's wants (issue #4693): the real migration's column defaults (stored_at per row by clock_timestamp(),
+      # also_supersedes), the real writer model, and dig's head / count SQL on a raced want that one change settles.
+      # Creates and drops its own schema in a database of its own.
+      - name: Run Orion's wants Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_want_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE orion_want_test")
+          PY
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_orion_want_pg.py | tee orion_want_pg.out
+          if grep -q "SKIPPED" orion_want_pg.out; then
+            echo "Orion's wants Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
       # Act downstream use (body economy weight source (a)): act -> output -> cited arc -> decision.
       # Drops and recreates narrowed source tables, so it gets its own database.
       - name: Run act downstream use Postgres tests (must not skip)

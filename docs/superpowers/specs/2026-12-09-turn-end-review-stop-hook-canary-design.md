@@ -36,10 +36,10 @@ Kev also runs silently on every Arm B turn. That gives a paired comparison on th
    - **Budget skip.** The hook reads `ORION_TURN_BUDGET_SEC` and `ORION_TURN_DEADLINE_EPOCH` from the same channel and copies the remaining fraction into the record as `budget_left_frac`, so a `skipped:budget` row carries the number that caused it.
 3. **Choose the arm.** `arm = A if sha256(session_id) is even else B`. `session_id` is in the hook input, and the step log already joins it to the turn's correlation id. A kill switch, `ORION_TURN_END_REVIEW`, can be `off`, `canary` (the default), `kev` or `agent`.
 4. **Build Kev's input. This is code, not a model.**
-   - Juniper's message: the first user message in `transcript_path`, cut to 1,500 characters.
+   - Juniper's message: **not read from the transcript** (Orion r2 Q1). The first user message in a governor transcript is the whole compiled harness prompt (29-44k characters, `motor_boot` in `cockpit_turn_sighting`). Her message sits inside it, so cutting the first 1,500 characters would hand Kev the prefix. Instead, the governor writes her raw message (`chat_history_log.prompt` for this correlation id) into the per-turn channel (item 2), cut to 1,500 characters. Each governor turn is its own Claude session: 5 of 5 turns checked on 2026-12-08 had distinct `session_id`s. Even so, the hook never relies on the transcript for her words.
    - Orion's last message, cut to 1,500 characters.
    - Whether a tool call came after Juniper's message: true or false.
-   - `git status --porcelain` of the turn's working folder, counted, not listed. The read is hardened like `orion/dig/project.py`'s HEAD readers.
+   - **This turn's own edits (Orion r2 Q3).** The primary source is the file paths of this transcript's own `Edit`, `Write` and `NotebookEdit` calls, which only this turn made. The secondary source is a dirty-file delta for the hook's `cwd`: the governor records the folder's dirty set at turn start in the per-turn channel, and the hook counts only paths dirty now that were not dirty then. Another session's edits that were already dirty at turn start are excluded. Edits made through Bash (`sed`, scripts) are caught only by the delta, and an edit by a concurrent session made during the turn can still leak in. That is recorded as `delta_concurrent_risk: true` when the folder is the shared checkout or a worktree another live session holds (from the agent board). The git reads are hardened like `orion/dig/project.py`'s HEAD readers.
 5. **Arm A.** Ask Kev one `choice` question, `turn_end`:
    - *done*: what Juniper asked is answered or delivered, or Orion said plainly why it cannot be.
    - *unfinished*: Orion's last message says it will still do something in this turn, or asked-for work is left undone.
@@ -49,8 +49,9 @@ Kev also runs silently on every Arm B turn. That gives a paired comparison on th
    - `done`: exit 0.
    - `unfinished`: block. The reason quotes Orion's last sentence: "You wrote: '<last sentence>'. Do it now, or say plainly why you can't. Then give your final answer."
    - `needs_review`: block with the Arm B reason.
+   - **Off-contract answer (Orion r2 Q4).** Kev's reply is parsed by `TurnEndReviewAnswerV1` (`choice: Literal["done","unfinished","needs_review"]`, `extra="forbid"`). Any other label, or a missing one, is `kev_error: off_contract` and is treated like a timeout below. It counts toward the daily kev_error flag. `TurnEndReviewInputV1` is enforced only on our side, because the server checks nothing: the hook builds the request from that model (`extra="forbid"`) and never sends a raw dict.
    - Kev down or timed out (2 s): **let the stop through** and record `kev_error`. A busy Kev slot says nothing about whether the turn is finished, so it must not block Orion (Orion r1 Q5). If `kev_error` rises above 10% of Arm A stops in a day, the daily readout says so.
-6. **Arm B.** Always block once, with this reason: "Before you finish: start one review agent (Task). Give it Juniper's request and what you changed. It checks each thing she asked for: done with proof, or missing. Fix what it finds, then give your final answer. If the work is a plain chat answer with nothing to check, say 'nothing to review' and finish." Kev is still asked, in shadow. Its answer is recorded and never acted on.
+6. **Arm B.** Always block once (kept always-on, because the 12-08 game turn had 0 tool calls and 0 dirty files, so an evidence gate would have missed it). **Ceiling (Orion r2 Q2):** the reason text gives the review agent a limit of the smaller of 120 s and half the remaining budget. A turn that is blocked and then cut by the motor's budget is recorded as `outcome: cut_after_block`, counted as a cost of the arm, never as a catch. Arm B's acceptance is a p90 added time of 120 s or less; above that, the readout flags it. Reason: with this reason: "Before you finish: start one review agent (Task). Give it Juniper's request and what you changed. It checks each thing she asked for: done with proof, or missing. Fix what it finds, then give your final answer. If the work is a plain chat answer with nothing to check, say 'nothing to review' and finish." Kev is still asked, in shadow. Its answer is recorded and never acted on.
 7. **Record every decision.** One JSON line per stop to `/mnt/orion-fcc/state/turn_end_review.jsonl`, then copied into the turn trace as `run_artifact.turn_end_review`: `{arm, kev_choice, kev_probs, kev_ms, kev_error, action, reason_kind, skipped, budget_left_frac}`. `kev_error` is visible to Orion there.
    - On the second stop, the line also gets measured outcomes: `tools_after_block` (tool calls in the transcript after the block), `task_called` (did a review agent start), and `dirty_files_before` and `dirty_files_after`.
    - These counts are read from the transcript and the folder, not from any agent's account of the turn (Orion r1 Q6).
@@ -133,7 +134,8 @@ Kev wins if its paired catch rate is not significantly lower than the agent's, a
 - **Replay gate (live sanity 4)** passes before the env default goes to `canary`.
 - **Live check 1:** one Juniper chat turn on each arm shows `run_artifact.turn_end_review`.
 - **Live check 2:** a turn that ends on "Now I'll ..." gets blocked, and the step log shows a tool call after the block.
-- **Live check 3:** median added time on Arm A is under 3 s.
+- **Live check 3:** median added time on Arm A is under 3 s. Arm B's p90 added time is 120 s or less, and its `cut_after_block` count is reported.
+- **Live check 4:** on 3 live turns, the Juniper text handed to Kev equals `chat_history_log.prompt` for that correlation id, cut to 1,500 characters. This is a test assertion in the eval, not a spot check.
 
 ## Recommended next patch
 

@@ -15,7 +15,7 @@ The cognition-walls arc (`docs/superpowers/specs/2026-12-04-cognition-walls-from
 ## Related tickets
 
 - The governor warns about a missing stamp on consult turns whose continuity block holds lived memories, not chat: Fixes #4792 (issue #4792).
-- Orion's round-2 review on merged PR #4786 asked for the belief-stamp follow-ups in this PR: Refs #4786.
+- Orion's round-2 review on merged PR #4786 asked for the belief-stamp follow-ups in this PR (PR #4786 is a pull request, not an issue).
 - A reply is called Orion's by default unless the row says otherwise, which is not positive evidence: issue #4805 (the README now says so; this PR adds a census, it does not fix it).
 - The unknown-chars numbers prove every line has a label, not that the label is right: issue #4806 (README caveat only).
 - Two recall tests already fail on main (policy harness, vector amputation): issue #3569. Not touched here.
@@ -154,5 +154,7 @@ No harness-governor or cortex-exec rebuild is needed (no code change there). Liv
 ## PR link
 
 (filled in after creation)
+
+Refs #4786
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -287,6 +287,113 @@ def measure_only(items: List[MemoryItemV1], *, max_share: float, floor_chars: in
     }
 
 
+def no_thread_stamp(*, max_share: float, floor_chars: int, bound_enabled: bool) -> Dict[str, Any]:
+    """The stamp for a continuity render with no chat thread (issue #4792). Fusion selected no
+    chat line, so the bound had nothing to cap: every chat count is 0 and orion_share is None
+    (undefined, never a calm 0.0). The worker still stamps the turn, because the block can hold
+    lived memories, and a block with no stamp reads as a lost stamp to the harness-governor.
+    bound_enabled is the live setting: true when the bound would have run on a thread."""
+    stamp = measure_only([], max_share=max_share, floor_chars=floor_chars)
+    stamp.update(
+        bound_enabled=bool(bound_enabled),
+        over_allowance=False,
+        rendered_lines=0,
+        unknown_lines=0,
+        fusion_selected_ids=[],
+        duplicate_turn_ids=0,
+        rendered_ids=[],
+        not_rendered_ids=[],
+        latest_user_line_kept=True,
+    )
+    return stamp
+
+
+def author_census(call_ids: List[List[str]], rows_by_id: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Rows by author class (Orion r2 on PR #4786), from each chat_history_log row's own columns
+    (keys p, r, m: prompt, response, client_meta). reply = who wrote the response column
+    (response_author); line = who the continuity line is (row_line_author: user when the row has a
+    prompt). Ids with a kind prefix (card:..., concept_region:...) are not chat rows and are only
+    counted (non_chat_ids). A bare id with no readable row counts as unknown. response_author calls a reply
+    Orion's unless the row is AI Town, external_responder or unsolicited, which rests on how rows
+    are written today, not on positive evidence (issue #4805): this census shows how many replies
+    rest on that default. Used by evals/run_belief_self_echo_live_replay.py."""
+    classes = (ORION_REPLY, ORION_UNPROMPTED, PEER, NPC, UNKNOWN)
+    reply = {k: 0 for k in classes}
+    line = {k: 0 for k in (USER, *classes)}
+    seen: set = set()
+    non_chat: set = set()
+    for ids in call_ids:
+        for i in ids or []:
+            if ":" in str(i):
+                non_chat.add(i)
+                continue
+            if i in seen:
+                continue
+            seen.add(i)
+            row = rows_by_id.get(i)
+            if row is None:
+                reply[UNKNOWN] += 1
+                line[UNKNOWN] += 1
+                continue
+            reply[response_author(row.get("m"))[0]] += 1
+            line[row_line_author(row.get("p"), row.get("r"), row.get("m"))[0]] += 1
+    return {"rows": len(seen), "non_chat_ids": len(non_chat), "reply_author": reply, "line_author": line}
+
+
+# What a continuity block can hold (stamp["block_holds"], issue #4792).
+HOLDS_CHAT_THREAD = "chat_thread"
+HOLDS_LIVED_MEMORIES = "lived_memories"
+# The lived reader ran degraded and its block says it found nothing (0 lines).
+HOLDS_LIVED_NONE_FOUND = "lived_none_found"
+# Lines rendered that carry no chat author (no Juniper, Orion, peer or AI Town chars).
+HOLDS_OTHER_LINES = "other_lines"
+# The block has text from before the lived memories, but fusion's bound left no stamp: nobody
+# measured who wrote it. Never reported as "held nothing" (Orion r1 q2 on PR #4810); the
+# harness-governor still warns continuity_authorship_missing and the measure script counts the
+# turn as unstamped.
+# Defensive: fusion stamps whenever it rendered items, so this fires only if something drops
+# the stamp between fusion and the worker. Not expected live.
+HOLDS_NOT_MEASURED = "not_measured"
+
+
+def stamp_block_holds(
+    stamp: Dict[str, Any], *, lived_rendered: bool, lived_lines: int, not_measured: bool = False,
+    lived_chars: int = 0,
+) -> Dict[str, Any]:
+    """Name what the continuity block holds: the chat thread (lines the bound measured), the
+    lived memories appended after it, both, nothing, or text nobody measured (not_measured).
+    The governor and scripts/measure_continuity_self_echo.py read this to tell a lived-memory-only
+    block from a chat thread.
+
+    chat_thread counts unknown_chars too (Orion r1 q4 on PR #4810): a thread whose lines all came
+    out with no author is still a thread, and its unknown lines fail acceptance on their own
+    (turns_with_unknown_lines). other_lines is left for rendered lines with no chars at all.
+
+    lived_lines_in_reply: the lived lines recall put in the block it returned (recall does not
+    trim the lived block after it renders it). A cut made later by cortex-exec or the harness is
+    not counted here.
+
+    lived_chars: chars of those lived lines (each incl. its "(kind · id · date)" prefix), with no author class (Orion r2 q2 on PR #4810). Most
+    lived lines are Orion's own remembered prose, some are about Juniper; no rule tells them apart
+    yet, so they are counted apart from every chat author field and no cap reads them."""
+    holds: List[str] = []
+    if not_measured:
+        holds.append(HOLDS_NOT_MEASURED)
+    chat_chars = sum(int(stamp.get(k) or 0) for k in (
+        "user_chars", "quoted_chars", "orion_reply_chars", "orion_unprompted_chars", "peer_chars", "npc_chars",
+        "unknown_chars"))
+    if chat_chars > 0:
+        holds.append(HOLDS_CHAT_THREAD)
+    elif int(stamp.get("rendered_lines") or 0) > 0:
+        holds.append(HOLDS_OTHER_LINES)
+    if lived_rendered:
+        holds.append(HOLDS_LIVED_MEMORIES if lived_lines > 0 else HOLDS_LIVED_NONE_FOUND)
+    stamp["block_holds"] = holds
+    stamp["lived_lines_in_reply"] = int(lived_lines)
+    stamp["lived_chars"] = int(lived_chars)
+    return stamp
+
+
 _OPENING = re.compile(r"^.*?[.!?](?=\s|$)", re.DOTALL)
 # Juniper's user-only line cap (render_transcript_user_only, snippet_dedupe): same here.
 USER_LINE_MAX_CHARS = 280

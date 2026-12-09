@@ -353,7 +353,7 @@ def test_measure_script_dsn_env_order(monkeypatch):
     assert mod._dsn().endswith("localhost:55432/conjourney")
 
 
-def _main_with(monkeypatch, mod, traces, *extra, full=False, gov=None):
+def _main_with(monkeypatch, mod, traces, *extra, full=False, gov=None, gov_started=None):
     import contextlib
     import io
     import json as _json
@@ -364,6 +364,7 @@ def _main_with(monkeypatch, mod, traces, *extra, full=False, gov=None):
     monkeypatch.setattr(mod, "_q", lambda sql: next(calls))
     monkeypatch.setattr(mod, "_governor_warning_lines",
                         lambda *a: gov or {k: "unavailable" for k in mod.GOVERNOR_WARNINGS})
+    monkeypatch.setattr(mod, "_governor_started_at", lambda *a: gov_started)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
         code = mod.main()

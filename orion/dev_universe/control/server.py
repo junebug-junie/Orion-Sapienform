@@ -566,6 +566,19 @@ class Control:
             raise Refused(403, f"only the session itself ({from_session}) or juniper can submit its handoff")
         # The Prime seat always starts in the main checkout, whatever the page says.
         folder = self.check_folder(self.main_checkout if prime_handoff else self._folder_of(meta.get("worktree")))
+        # A successor in a checkout whose own hooks cannot log session_bound (a branch older than
+        # this feature) would never join its predecessor on the map and nothing would flag it.
+        if not can_bind(folder):
+            raise Refused(409, f"{folder} has no hook that binds a successor (its branch predates the Claude "
+                               "universe handoff); merge main into that worktree first")
+        # One live successor per session. A predecessor left open must not start a second worker
+        # in the same lineage: same_file exempts one lineage, so the two could clobber unseen.
+        for h in self.handoffs():
+            if h.get("from_session") == from_session:
+                prev = self._handoff_result(h).get("tmux")
+                if prev and self.tmux_exists(prev):
+                    raise Refused(409, f"this session already handed off to tmux {prev}, which still runs; "
+                                       "stop it first or continue there")
         taken = set(tangents)
         plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
         for t in page["tangents"]:
@@ -623,6 +636,13 @@ class Control:
                      lineage=lineage, spawn_id=got["spawn_id"], tmux=got["tmux"], page_path=str(path), worktree=folder,
                      prs=meta.get("prs") or [], parked=parked, seconded=seconded, prime=prime_handoff,
                      **self._budget_facts(from_session, prime=prime_handoff))
+        # The budget hook reads this and stops nudging the predecessor.
+        try:
+            mark = self.state / "budget" / f"{from_session}.handed_off"
+            mark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _write_private(mark, got["spawn_id"] + "\n")
+        except OSError as exc:
+            print(f"handed-off marker for {from_session} not written: {exc}", flush=True)
         return self._handoff_result({"spawn_id": got["spawn_id"], "tmux": got["tmux"], "lineage": lineage,
                                      "parked": parked, "seconded": seconded, "page_path": str(path)})
 

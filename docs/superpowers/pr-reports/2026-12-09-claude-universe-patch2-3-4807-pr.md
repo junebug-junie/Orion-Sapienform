@@ -86,9 +86,9 @@ Host only. No service, bus channel, schema registry, env file, or Orion cognitio
 ## Tests run
 
 ```text
-PYTHONPATH=. .venv/bin/python -m pytest -q orion/dev_universe/tests     -> 284 passed
+PYTHONPATH=. .venv/bin/python -m pytest -q orion/dev_universe/tests     -> 286 passed
 node --test orion/dev_universe/static/                                 -> 26 pass, 0 fail
-PYTHONPATH=. .venv/bin/python -m pytest -q services/orion-hub/tests/test_dev_sessions_hub_tab.py -> 14 passed (298 together)
+PYTHONPATH=. .venv/bin/python -m pytest -q services/orion-hub/tests/test_dev_sessions_hub_tab.py -> 14 passed (300 together)
 git diff --check                                                       -> clean
 ```
 
@@ -135,6 +135,7 @@ Two review passes by a code-review subagent. Every fix has a regression test tha
   - Review of the round-2 fix (subagent): spawn_unbound would fire for worktrees on older branches (their hook never binds) — fixed with `binds`; a file cut short in place was read as a rotation (duplicate edits, false gap) — fixed by remembering the file finished at the last rotation; `install.sh --check` did not retry the first pass — fixed.
   - Finding: two rotations between checks lost lines with no trace, and a reused inode could make the tail read the wrong file. Fix: the tail knows a file by inode plus first line, reads the newer old file whole, and the flagger logs an `edit_gap` flag with the byte offset. `/health` reports `flag_ticks`; install.sh waits for the first pass.
   - Finding: the handoff record dropped the window, reason and latch. Fix: `window`, `reason`, `context_latched` and `machine_prompts` are on the handoff event, in the digest and in the eval rows.
+- Orion review round 3: the prompt-counting guard test restated literals (fixed: it calls `from_line`/`ping_line`, commit d9a5fd901c). A handoff into an old-branch worktree was invisible, the nudge kept firing after a submit, and an open predecessor could start a second successor that same_file exempts (fixed: submit refuses both with 409, and a `handed_off` marker silences the hook; issue #4880).
 - Smaller: Prime could post events for other sessions; unbounded ping list; prime.json written non-atomically; state folders created 755; ids skipped in commented pages and for sub-ideas; same-file flag fired for a predecessor and its own successor and never re-fired. All fixed with tests.
 
 ## Restart required

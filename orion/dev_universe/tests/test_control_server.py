@@ -123,6 +123,17 @@ def test_seeded_two_sessions_same_file_shared_pr_digest_names_both(tmp_path):
 # ----- HTTP routes -----------------------------------------------------------------------
 
 TOKEN = "t" * 40
+
+
+REAL_CAN_BIND = {"test_can_bind_reads_the_checkouts_own_poke_hook",
+                 "test_a_handoff_into_a_checkout_that_cannot_bind_is_refused"}
+
+
+@pytest.fixture(autouse=True)
+def _every_tmp_checkout_can_bind(monkeypatch, request):
+    """Test folders have no poke hook; the real check has its own tests below."""
+    if request.node.name not in REAL_CAN_BIND:
+        monkeypatch.setattr(S, "can_bind", lambda folder: True)
 PRIME = "p" * 40
 
 
@@ -1138,3 +1149,44 @@ def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path):
     bare = tmp_path / "bare"
     (bare / ".git").mkdir(parents=True)
     assert S.can_bind(str(bare)) is False
+
+
+# ----- issue #4880 (Orion review round 3) ---------------------------------------------------
+
+def test_a_handoff_into_a_checkout_that_cannot_bind_is_refused(tmp_path):
+    fakes = Fakes(tmp_path)
+    page = _page(tmp_path, "- new: x")
+    before = page.read_text()
+    try:
+        _control(tmp_path, fakes).submit_handoff(str(page), actor=f"session:{A}", cls="coordinate",
+                                                 command_id="cmd-bind-0009")
+        raise AssertionError("a handoff into a checkout with no binding hook was accepted")
+    except S.Refused as exc:
+        assert exc.status == 409 and "merge main" in exc.reason
+    assert fakes.launches == [] and page.read_text() == before
+
+
+def test_one_live_successor_per_session_and_the_nudge_stops(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    got = control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                                 command_id="cmd-two-00001")
+    assert (tmp_path / "budget" / f"{A}.handed_off").read_text().strip() == got["spawn_id"]
+    second = _page(tmp_path, "- new: y", num=2)
+    try:
+        control.submit_handoff(str(second), actor=f"session:{A}", cls="coordinate", command_id="cmd-two-00002")
+        raise AssertionError("a second live successor was started")
+    except S.Refused as exc:
+        assert exc.status == 409 and got["tmux"] in exc.reason
+    fakes.tmux.discard(got["tmux"])  # the first successor ended: a new handoff is allowed
+    assert control.submit_handoff(str(second), actor=f"session:{A}", cls="coordinate",
+                                  command_id="cmd-two-00003")["tmux"] != got["tmux"]
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("".join(json.dumps({"type": "user", "promptSource": "typed",
+                                              "message": {"role": "user", "content": str(i)}}) + "\n"
+                                  for i in range(9)))
+    (tmp_path / "control.token").write_text("t" * 40)
+    p = _hook("dev_universe_budget.py", {"session_id": A, "transcript_path": str(transcript)},
+              {"ORION_DEV_UNIVERSE_STATE": str(tmp_path), "TMUX": "/tmp/tmux-1000/cc-main-0001,1,0"})
+    assert p.returncode == 0 and p.stdout == ""
+    assert not (tmp_path / "budget" / f"{A}.json").exists()  # not even counted after its handoff

@@ -94,6 +94,8 @@ def decide(payload: dict, env) -> dict | None:
     sid, transcript = payload.get("session_id"), payload.get("transcript_path")
     if not isinstance(sid, str) or not SESSION_RE.match(sid) or not isinstance(transcript, str):
         return None
+    if (state / "budget" / f"{sid}.handed_off").exists():  # its handoff succeeded: no more nudges
+        return None
     if str(REPO) not in sys.path:
         sys.path.insert(0, str(REPO))
     from orion.dev_universe.control import budget

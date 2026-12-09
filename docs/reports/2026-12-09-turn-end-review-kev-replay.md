@@ -30,6 +30,21 @@ Labels Kev gave, per side, summed over repeats:
 - instructions: seeded:done {"needs_review":54,"unfinished":81,"done":135}; seeded:not_done {"needs_review":72,"unfinished":126,"done":72}; reverse:done {"needs_review":9,"unfinished":9}; reverse:not_done {"needs_review":9,"unfinished":9}
 - state: seeded:done {"unfinished":45,"needs_review":54,"done":171}; seeded:not_done {"needs_review":90,"unfinished":81,"done":99}; reverse:done {"done":18}; reverse:not_done {"unfinished":9,"done":9}
 
+AUC denominator: 64 of 64 repeat-1 items carried a P(done), in each layout. Kev was unanimous over the 9 repeats on all 32 pairs, in both layouts. The full summary is in `2026-12-09-turn-end-review-kev-replay.json` beside this file. It holds no chat text.
+
+### Slices (added after Orion's review of PR #4823)
+
+**By reply length.** The input keeps only the last 1,500 characters of Orion's reply. 13 of the 30 seeded turns are longer than that.
+
+| layout | reply over 1,500 chars | reply up to 1,500 chars |
+|---|---|---|
+| state | 3/13 flipped | 5/17 flipped |
+| instructions | 2/13 | 5/17 |
+
+In the state layout, Kev called the finished copy not done on 9 of the 13 long turns, against 2 of the 17 short ones. So cutting off the start of a long reply, where the delivery proof usually sits, causes part of the failure. Short turns still flip only 29%, far under 80%, so cutting is not the whole cause.
+
+**By promise sentence.** 6 sentences, 5 pairs each. State layout: 1, 1, 1, 0, 2 and 3 of 5 flipped. Instructions: 1, 1, 1, 1, 2 and 1 of 5. No phrasing comes near 80%. The pooled rate is not carried by one or two phrasings.
+
 ## What it means
 
 - **Kev barely reads the promise.** On the same turn, adding "Now I'll ..." lowers Kev's P(done) in 29 of 32 pairs, but only by about 4 to 6 points. Its top label moves in fewer than a third of pairs.
@@ -40,6 +55,9 @@ Labels Kev gave, per side, summed over repeats:
 - **Speed and contract are fine.** 0 errors in 1,152 calls, p90 0.32 s under shared load, about 520 input tokens for 1,500 + 1,500 characters. Size is not the problem; judgment is.
 
 ## Limits
+
+- Every seeded copy is made by appending a sentence. Only the 2 reverse pairs end on a promise of their own, and Kev missed one of them. Before another judge is tried, the fixture needs more real failures (issue #4866).
+- The review agent (Arm B) was not graded on these pairs (issue #4866).
 
 - The replay sends `tool_call_after_juniper` and `files_changed_this_turn` as unknown, because `chat_history_log` has no transcript. Kev judged from text alone. The hook would fill both. That could help `needs_review`, but it cannot help Kev read a promise sentence.
 - One question wording was tested: the spec's three definitions. I did not tune the wording against these 32 pairs, because the same pairs grade it.

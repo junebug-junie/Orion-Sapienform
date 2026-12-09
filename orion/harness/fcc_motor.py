@@ -223,6 +223,22 @@ def _served_model_from_assistant(event: Dict[str, Any]) -> Optional[str]:
     return _weights_file_basename(model)
 
 
+async def _resolve_cut_answer(
+    correlation_id: Optional[str], accumulated: str, pre_block_answer: Optional[str], saw_result: bool,
+) -> Optional[str]:
+    """The reply on a cut path (timeout, stall, line limit, context ceiling). After a turn-end review
+    push it also writes the answer line (answer_rule "cut"), so cut turns are countable on the artifact."""
+    from orion.fcc.turn_end_review_hook import keep_answer, record_answer
+
+    resolved = keep_answer(accumulated, pre_block_answer, completed=saw_result)
+    if pre_block_answer is not None:
+        await asyncio.to_thread(
+            record_answer, correlation_id, earlier=pre_block_answer, after_push=accumulated,
+            resolved=resolved, completed=saw_result,
+        )
+    return resolved
+
+
 def extract_final_from_stream_event(
     event: Dict[str, Any],
     *,
@@ -2117,7 +2133,7 @@ async def _drive_fcc_turn(
                     "error": error_msg,
                     "error_code": error_code,
                     "steps_seen": steps_seen,
-                    "llm_response": keep_answer(accumulated, pre_block_answer, completed=saw_result) or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
                     # Carry forward any served_model already discovered from an
                     # earlier assistant event this turn -- a stall/timeout after
                     # partial progress shouldn't lose identity that was already
@@ -2133,7 +2149,7 @@ async def _drive_fcc_turn(
                     "type": "error",
                     "error": f"fcc stream line exceeded read limit: {exc}",
                     "error_code": "fcc_stream_line_limit",
-                    "llm_response": keep_answer(accumulated, pre_block_answer, completed=saw_result) or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
                     "metadata": {"fcc_served_model": served_model, "fcc_result_seen": saw_result},
                 }
                 return
@@ -2247,7 +2263,7 @@ async def _drive_fcc_turn(
                     ),
                     "error_code": FCC_CONTEXT_CEILING_ERROR_CODE,
                     "steps_seen": steps_seen,
-                    "llm_response": keep_answer(accumulated, pre_block_answer, completed=saw_result) or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
                     "metadata": {
                         "fcc_served_model": served_model,
                         "fcc_compactions": compactions,

@@ -117,3 +117,26 @@ def test_the_answer_line_reaches_the_turn_review(monkeypatch, tmp_path):
     review = h.collect_turn_review("corr-ter", root=tmp_path)
     assert review["stops"] == 1 and review["kept_earlier"] is True and review["answer_rule"] == "keep_token"
     assert review["earlier_chars"] == len(ANSWER)
+
+
+def test_a_stall_after_the_push_keeps_the_earlier_answer_and_writes_a_cut_line(monkeypatch, tmp_path):
+    lines = [_assistant(ANSWER), _feedback(PUSH), _assistant("Reviewing now, starting the agent")]
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> _FakeProc:
+        return _FakeProc(lines, block_after_stdout=True)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(motor, "_preflight_fcc_server", lambda *a, **k: None)
+    monkeypatch.setattr(motor, "load_fcc_env", _fake_fcc_env)
+    monkeypatch.setattr(motor, "_maybe_render_mcp_config", lambda **k: None)
+    monkeypatch.setenv("HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC", "0.01")
+
+    async def run():
+        return [f async for f in motor.run_fcc_turn(
+            prompt="hello", fcc_model_label="MODEL_HAIKU", correlation_id="corr-cut", workspace="/tmp",
+            fcc_server_url="http://127.0.0.1:8082", auth_token="tok", claude_bin="claude", timeout_sec=30.0)]
+
+    final = _final(asyncio.run(run()))
+    assert final["type"] == "error" and final["llm_response"] == ANSWER
+    row = json.loads((tmp_path / h.DECISIONS_FILE).read_text().splitlines()[-1])
+    assert row["correlation_id"] == "corr-cut" and row["answer_rule"] == "cut" and row["kept_earlier"] is True

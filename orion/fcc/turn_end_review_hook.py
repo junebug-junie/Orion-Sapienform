@@ -208,16 +208,22 @@ def build_turn_record(
 
 
 def read_decisions(correlation_id: str, *, root: Path | None = None, max_bytes: int = 4_000_000) -> list[dict]:
-    """This turn's decision lines (tail of the file only; it grows by one line per stop)."""
-    path = (root or state_dir()) / DECISIONS_FILE
-    try:
-        with path.open("rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            size = fh.tell()
-            fh.seek(max(0, size - max_bytes))
-            data = fh.read().decode("utf-8", "replace")
-    except OSError:
-        return []
+    """This turn's decision lines: the tail of the rotated file, then the tail of the live one, in order.
+
+    Both files, so a rotation between a turn's block line and its collect cannot drop the block and
+    relabel a pushed turn as passed.
+    """
+    live = (root or state_dir()) / DECISIONS_FILE
+    data = ""
+    for path in (live.with_suffix(".jsonl.1"), live):
+        try:
+            with path.open("rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+                fh.seek(max(0, size - max_bytes))
+                data += fh.read().decode("utf-8", "replace") + "\n"
+        except OSError:
+            continue
     out = []
     for line in data.splitlines():
         if correlation_id not in line:
@@ -278,6 +284,10 @@ def collect_turn_review(
     if answer:
         summary.update({k: answer[-1].get(k) for k in ("earlier_chars", "after_push_chars", "kept_earlier",
                                                        "answer_rule")})
+    elif blocked:
+        # Blocked but the motor never saw the push (or was killed before writing): the reply may be
+        # the post-push text. A live check treats this as the replacement bug, not a coverage gap.
+        summary["answer_rule"] = "missing"
     if second:
         last = second[-1]
         summary.update({k: last.get(k) for k in (

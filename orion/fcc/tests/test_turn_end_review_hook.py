@@ -410,3 +410,16 @@ def test_replace_token_rules():
     assert h.keep_answer("**REPLACE_ANSWER**\nShort fix.", long, completed=True) == "Short fix."
     assert h.keep_answer("REPLACE_ANSWER", long, completed=True) == long   # no text after the token
     assert h.REPLACE_ANSWER_TOKEN in h.agent_reason(60) and h.REPLACE_ANSWER_TOKEN in h.unfinished_reason("x.")
+
+
+def test_a_rotation_between_block_and_collect_keeps_the_block(tmp_path, monkeypatch):
+    monkeypatch.setattr(h, "DECISIONS_ROTATE_BYTES", 10)
+    h._append_line({"correlation_id": "c-r", "ts": 1.0, "action": "block", "stop_index": 1, "arm": "B"}, tmp_path)
+    h._append_line({"correlation_id": "other", "ts": 2.0, "action": "pass"}, tmp_path)   # rotates
+    review = h.collect_turn_review("c-r", root=tmp_path)
+    assert review["outcome"] != "passed" and review["arm"] == "B"
+
+
+def test_blocked_without_an_answer_line_reads_missing(tmp_path):
+    h._append_line({"correlation_id": "c-m", "ts": 1.0, "action": "block", "stop_index": 1, "arm": "B"}, tmp_path)
+    assert h.collect_turn_review("c-m", root=tmp_path)["answer_rule"] == "missing"

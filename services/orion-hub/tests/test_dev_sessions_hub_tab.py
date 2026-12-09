@@ -200,3 +200,53 @@ def test_proxy_passes_the_headless_filter_upstream(monkeypatch) -> None:
 
     _, _, seen = _call_route(monkeypatch, handler, headless="show")
     assert "headless=show" in seen["url"]
+
+
+
+# The control plane (orion/dev_universe/control/server.py, 127.0.0.1:8791) spawns sessions,
+# types into them and resolves tangents. Hub never reaches it: no Hub route under /control,
+# no Hub code that names its port, and no POST from the Sessions tab's server route. The map
+# server proxies only three control-plane GETs (/control/tangents, /control/digest,
+# /control/events); Hub may read those later through the map server, never write.
+CONTROL_PLANE_WRITES = ("/handoffs", "/prime/start", "/resolve", "/message", "/handoff")
+
+
+def _hub_sources() -> list[Path]:
+    out = sorted((HUB / "scripts").rglob("*.py")) + sorted((HUB / "app").rglob("*.py"))
+    out += [p for p in sorted((HUB / "static/js").rglob("*.js")) if not p.name.endswith(".test.js")]
+    out += sorted((HUB / "templates").rglob("*.html"))
+    return [p for p in out if "node_modules" not in p.parts]
+
+
+def test_hub_has_no_route_reaching_the_control_plane_or_resume() -> None:
+    routes = _hub_route_paths()
+    assert routes  # the scan sees real routes
+    for name, path in routes:
+        segments = "/" + path.strip("/")
+        # The map server's /control/* reads, mounted at Hub's root or under a dev-universe path.
+        # (Other Hub routes such as /api/gpu-pool/control are Hub's own and unrelated.)
+        assert not re.match(r"/control(/|$)", segments), (name, path)
+        if "dev-universe" in path or name == "dev_universe_routes.py":
+            assert not re.search(r"/control(/|$)", segments), (name, path)
+        assert not re.search(r"/resume(/|$|\?)", segments), (name, path)
+        for bad in CONTROL_PLANE_WRITES:
+            if "dev-universe" in path or name == "dev_universe_routes.py":
+                assert bad not in segments, (name, path)
+
+
+def test_no_hub_code_names_the_control_plane() -> None:
+    for src in _hub_sources():
+        text = src.read_text(encoding="utf-8", errors="replace")
+        assert ":8791" not in text, src
+        assert "dev_universe.control" not in text, src
+        assert "X-DU-Token" not in text, src
+
+
+def test_the_sessions_route_never_posts_to_the_map_server() -> None:
+    tree = ast.parse(ROUTES_PY.read_text(encoding="utf-8"))
+    methods = {n.func.attr for n in ast.walk(tree)
+               if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+               and n.func.attr in ("post", "put", "patch", "delete", "request", "stream", "send")}
+    assert methods == set(), methods
+    for s in _code_strings(ROUTES_PY):
+        assert "/control/" not in s and "/resume" not in s, s

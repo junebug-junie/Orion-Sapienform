@@ -461,3 +461,95 @@ def test_detach_is_logged_with_a_reason_when_the_bridge_fails(tmp_path):
             await asyncio.sleep(0.02)
     _run(app, fn)
     assert [e.get("reason") for e in events if e["event"] == "detach"] == ["bridge_error"]
+
+
+
+# ----- the control plane reads (Patch 2 + 3) -------------------------------------------------
+
+def _control_upstream(seen: list):
+    """A fake control plane that records every request it gets."""
+    from aiohttp import web as _web
+
+    async def any_route(request):
+        seen.append((request.method, request.path, dict(request.query), request.headers.get("Accept")))
+        if request.method != "GET":
+            return _web.json_response({"error": "a POST reached the control plane"}, status=418)
+        return _web.json_response({"path": request.path, "query": dict(request.query)})
+
+    app = _web.Application()
+    app.router.add_route("*", "/{tail:.*}", any_route)
+    return app
+
+
+def _with_upstream(tmp_path, fn, *, control_url=None, paired=True):
+    seen: list = []
+
+    async def go():
+        upstream = TestServer(_control_upstream(seen), host="127.0.0.1", port=0)
+        await upstream.start_server()
+        snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7,
+                                    builder=lambda **_: (tmp_path / "snapshot.json").write_text("{}"))
+        app = serve.make_app(snapshots=snaps, lives=serve.LiveCache(source=lambda: {"status": "ok", "sessions": []}),
+                             key=KEY, allowed_hosts={"127.0.0.1", "localhost"}, allowed_origins={ORIGIN},
+                             control_url=control_url or f"http://127.0.0.1:{upstream.port}")
+        client = TestClient(TestServer(app, host="127.0.0.1", port=PORT))
+        await client.start_server()
+        try:
+            if paired:
+                await client.get(f"/pair?key={KEY}", allow_redirects=False)
+            return await fn(client)
+        finally:
+            await client.close()
+            await upstream.close()
+    asyncio.run(go())
+    return seen
+
+
+def test_the_three_control_plane_reads_are_proxied(tmp_path):
+    async def fn(c):
+        r = await c.get("/control/tangents?status=open&junk=1")
+        assert r.status == 200 and await r.json() == {"path": "/tangents", "query": {"status": "open"}}
+        assert (await (await c.get("/control/digest?since=12")).json()) == {"path": "/digest", "query": {"since": "12"}}
+        assert (await (await c.get("/control/events?since=3")).json()) == {"path": "/events", "query": {"since": "3"}}
+    seen = _with_upstream(tmp_path, fn)
+    assert [s[:3] for s in seen] == [("GET", "/tangents", {"status": "open"}), ("GET", "/digest", {"since": "12"}),
+                                     ("GET", "/events", {"since": "3"})]
+    assert all(s[3] == "application/json" for s in seen)  # never the SSE stream
+
+
+def test_control_plane_reads_need_the_pairing_cookie(tmp_path):
+    async def fn(c):
+        for path in serve.CONTROL_READS:
+            r = await c.get(path + "?since=0")
+            assert r.status == 401, path
+            assert "not paired" in (await r.json())["error"]
+        c.session.cookie_jar.update_cookies({serve.COOKIE: "wrong" * 8})
+        assert (await c.get("/control/digest")).status == 401
+    assert _with_upstream(tmp_path, fn, paired=False) == []  # nothing reached the control plane
+
+
+def test_no_control_plane_post_goes_through_the_map(tmp_path):
+    async def fn(c):
+        for path in ("/control/tangents/t-aaaaaa/resolve", "/control/handoffs", "/control/events",
+                     "/control/sessions", "/control/prime/start", "/control/tangents"):
+            r = await c.post(path, json={"command_id": "x" * 10, "actor": "juniper", "authority_class": "execute"})
+            assert r.status in (404, 405), (path, r.status)
+    assert _with_upstream(tmp_path, fn) == []  # the fake control plane saw nothing at all
+
+
+def test_the_map_has_no_route_that_forwards_a_post_to_the_control_plane(tmp_path):
+    app = _app(tmp_path)
+    posts = sorted(r.resource.canonical for r in app.router.routes() if r.method not in ("GET", "HEAD"))
+    assert posts == ["/resume"]  # the one POST the map has starts a resume, never a control-plane call
+    control = {r.resource.canonical for r in app.router.routes() if r.resource.canonical.startswith("/control")}
+    assert control == set(serve.CONTROL_READS) == {"/control/tangents", "/control/digest", "/control/events"}
+
+
+def test_a_down_control_plane_answers_503_with_a_reason(tmp_path):
+    dead = f"http://127.0.0.1:{_free_port()}"
+
+    async def fn(c):
+        r = await c.get("/control/digest")
+        body = await r.json()
+        assert r.status == 503 and "not answering" in body["error"] and body["reason"]
+    _with_upstream(tmp_path, fn, control_url=dead)

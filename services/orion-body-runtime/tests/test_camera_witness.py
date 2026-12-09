@@ -274,11 +274,125 @@ def test_camera_leaf_observed_from_retina_health(rig):
     assert _camera(rt, pub).availability == "observed"
 
 
-def test_camera_leaf_ages_forward_between_polls(rig):
+def test_a_camera_leaf_flip_logs_one_line(rig, capsys):
+    """PR #4797 review round 2, question 9: a flip writes no durable row yet (issue #4799), so the runtime logs one
+    line per availability change, and nothing while the availability holds."""
     clock, tr, pub, rt, fake, link = rig
     link.poll_once()
-    clock.advance(5.0)  # no poll since: the cached age grows with the clock
-    assert _camera(rt, pub).availability == "stale"
+    _camera(rt, pub)
+    clock.advance(0.5)
+    _camera(rt, pub)
+    fake.down = True
+    clock.advance(61.0)                       # past CAMERA_POLL_MAX_AGE_S and the one-line-a-minute limit
+    link.poll_once()
+    assert _camera(rt, pub).availability == "unreachable"
+    _camera(rt, pub)
+    flips = [ln for ln in capsys.readouterr().out.splitlines() if "camera leaf" in ln]
+    assert len(flips) == 2, flips
+    assert "camera leaf unset -> observed" in flips[0]
+    assert "camera leaf observed -> unreachable: retina health last answered" in flips[1]
+
+
+def test_a_flapping_camera_logs_at_most_one_flip_line_a_minute(rig, capsys):
+    """Review of the flip log: a camera alternating 1.9 s / 2.1 s frame ages crosses observed/stale every poll.
+    One line a minute, and the next line counts the flips it skipped."""
+    from app.runtime import CAMERA_FLIP_LOG_EVERY_S
+    clock, tr, pub, rt, fake, link = rig
+    for i in range(30):                       # 60 s of 2 s polls, flipping each time
+        fake.health = dict(fake.health, ring_last_frame_age_s=1.9 if i % 2 == 0 else 2.1)
+        link.poll_once()
+        _camera(rt, pub)
+        clock.advance(2.0)
+    clock.advance(CAMERA_FLIP_LOG_EVERY_S)
+    fake.health = dict(fake.health, ring_last_frame_age_s=1.9)   # the last loop poll left it stale
+    link.poll_once()
+    _camera(rt, pub)
+    flips = [ln for ln in capsys.readouterr().out.splitlines() if "camera leaf" in ln]
+    assert len(flips) == 2, flips
+    assert "earlier flips not logged" in flips[1]
+
+
+def test_camera_leaf_stays_observed_between_polls(rig):
+    """Issue #4790: Retina said 0.2 s; 1.9 s later (just before the next 2 s poll) the leaf must
+    still read observed. Adding the poll age gave 2.1 s and a stale flip on a live ring."""
+    clock, tr, pub, rt, fake, link = rig
+    link.poll_once()
+    clock.advance(1.9)
+    leaf = _camera(rt, pub)
+    assert leaf.availability == "observed"
+    assert leaf.value["ring_last_frame_age_s"] == 0.2
+
+
+def test_camera_leaf_never_flaps_over_ten_minutes_of_live_ring(rig):
+    """The issue's check: car idle, ring running, polls every 2 s, leaf read every 0.5 s ->
+    observed the whole time, and no change event (no embodied_body_event row) from the camera."""
+    from app.body_state import change_events
+    clock, tr, pub, rt, fake, link = rig
+    seen = set()
+    prev = None
+    kinds = []
+    for i in range(1200):  # 600 s at 0.5 s
+        if i % 4 == 0:
+            fake.health = dict(fake.health, ring_last_frame_age_s=0.01 + (i % 3) * 0.1)
+            link.poll_once()
+        clock.advance(0.5)
+        rt._refresh_senses()
+        snap = rt.tracker.snapshot(rt.wall(), rt.mono())
+        seen.add(snap.camera.availability)
+        if prev is not None:
+            kinds += [e["kind"] for e in change_events(prev, snap)]
+        prev = snap
+    assert seen == {"observed"}
+    assert kinds == []
+
+
+def test_camera_leaf_unreachable_when_polls_stop_answering(rig):
+    """A cached answer older than 10 s means Retina is not answering: unreachable, not stale."""
+    clock, tr, pub, rt, fake, link = rig
+    link.poll_once()
+    clock.advance(10.5)  # no poll since
+    leaf = _camera(rt, pub)
+    assert leaf.availability == "unreachable" and "last answered" in leaf.reason
+
+
+def test_two_missed_polls_keep_the_camera_observed(rig):
+    """PR #4797 review, question 4: a good poll, then two failed polls at the worst-case cycle (2 s wait +
+    1 s timeout each): the camera stays observed until the third poll. A third failure in a row reads
+    unreachable and names the poll error."""
+    clock, tr, pub, rt, fake, link = rig
+    link.poll_once()  # good, at t0
+    fake.down = True
+    for _ in range(2):
+        clock.advance(3.0)
+        link.poll_once()  # fails; the last good answer is kept
+        assert _camera(rt, pub).availability == "observed"
+    clock.advance(3.0)  # t0 + 9 s: the third poll is due and has not landed yet
+    assert _camera(rt, pub).availability == "observed"
+    link.poll_once()  # third failure in a row
+    clock.advance(1.5)  # t0 + 10.5 s
+    leaf = _camera(rt, pub)
+    assert leaf.availability == "unreachable"
+    assert "last answered" in leaf.reason and "last poll error" in leaf.reason
+    fake.down = False
+    link.poll_once()  # Retina answers again
+    assert _camera(rt, pub).availability == "observed"
+
+
+def test_camera_flip_is_a_state_publish_never_a_change_row(rig):
+    """Camera availability is in signature() (a flip publishes the state now) but never in
+    change_events(): a camera flip writes no embodied_body_event row."""
+    from app.body_state import change_events, signature
+    clock, tr, pub, rt, fake, link = rig
+    link.poll_once()
+    rt._refresh_senses()
+    a = rt.tracker.snapshot(rt.wall(), rt.mono())
+    fake.health = dict(fake.health, ring_last_frame_age_s=10.0)
+    link.poll_once()
+    rt._refresh_senses()
+    b = rt.tracker.snapshot(rt.wall(), rt.mono())
+    assert (a.camera.availability, b.camera.availability) == ("observed", "stale")
+    assert signature(a) != signature(b)
+    assert change_events(a, b) == []
 
 
 def test_camera_leaf_unreachable_when_retina_down(rig):

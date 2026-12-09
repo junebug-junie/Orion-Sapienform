@@ -19,8 +19,9 @@ How one stop goes:
     carries the measured outcome: tool calls after the block, a Task call, dirty files after.
  3. Skip kinds other than "chat" (skipped:kind), and turns with < 20% budget left (skipped:budget).
  4. Arm: canary = sha256(correlation_id) parity (even -> A, Kev; odd -> B, agent); kev = A; agent = B.
- 5. Kev is asked on every judged turn (state layout, the one the replay gate picked). On Arm B it is
-    shadow only. A timeout or off-contract answer lets an Arm A stop through, judged false.
+ 5. agent mode (shipped) asks Kev nothing: kev_error "not_asked", and the Kev module is not imported.
+    canary/kev modes ask Kev (state layout): shadow only on Arm B; on Arm A a timeout or off-contract
+    answer lets the stop through, judged false.
  6. One JSON line per stop to <state>/turn_end_review.jsonl. The governor joins it by correlation id
     into run_artifact.turn_end_review (collect_turn_review), then deletes the record.
 

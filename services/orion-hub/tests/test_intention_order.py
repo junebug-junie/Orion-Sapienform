@@ -432,6 +432,82 @@ def test_notes_only_unread_before_head_is_not_credited():
     assert store.steps[-1].note == "before head unread"
 
 
+# --- #4707 / #4714: the commit is read, and credited only inside the run's window --------------
+
+_WINDOW_RUN = {
+    "created_at": "2026-12-08T16:00:00+00:00",
+    "history": [{"event": "run.started", "generated_at": "2026-12-08T16:01:00+00:00"},
+                {"event": "run.completed", "generated_at": "2026-12-08T16:30:00+00:00"}],
+}
+
+
+def _carry_windowed() -> dict:
+    run = _carry()
+    run.update(_WINDOW_RUN)
+    return run
+
+
+def test_notes_only_credits_a_commit_inside_the_run_window_with_its_subject(monkeypatch):
+    """#4707 Done-when: a produced=1 row carries the commit subject as its note."""
+    store = _project_store()
+    d = desk(run=_carry_windowed())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    monkeypatch.setattr(
+        "scripts.intention_order.read_commit_info",
+        lambda workdir, sha: {"subject": "vision game: three round kinds",
+                              "committer_at": datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)},
+    )
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is True
+    step = store.steps[-1]
+    assert step.produced == 1 and step.artifact == "bbb2222"
+    assert step.note == "vision game: three round kinds"
+    assert "vision game" in (res.detail or "")
+
+
+def test_notes_only_does_not_credit_a_commit_made_before_the_run(monkeypatch):
+    """#4714 Done-when: a commit made before the run started is not credited to the step."""
+    store = _project_store()
+    d = desk(run=_carry_windowed())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    monkeypatch.setattr(
+        "scripts.intention_order.read_commit_info",
+        lambda workdir, sha: {"subject": "another turn's work",
+                              "committer_at": datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)},
+    )
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is False
+    step = store.steps[-1]
+    assert step.produced == 0 and step.artifact is None
+    assert step.note == "commit outside this step's window"
+
+
+def test_notes_only_unread_commit_still_closes_with_an_honest_note(monkeypatch):
+    """A commit Hub cannot read closes the step, but the note says the credit was unverified."""
+    store = _project_store()
+    d = desk(run=_carry_windowed())
+    d._project_store = store
+    d._head_reader = lambda path: "bbb2222"
+    monkeypatch.setattr("scripts.intention_order.read_commit_info", lambda workdir, sha: None)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is True
+    step = store.steps[-1]
+    assert step.produced == 1 and step.artifact == "bbb2222"
+    # The note says the credit rests on the head change alone — no commit clock was read.
+    assert "credited on head change alone" in (step.note or "")
+
+
+def test_run_window_reads_the_run_record():
+    d = desk(run=_carry())
+    start, end = d._run_window(_WINDOW_RUN)
+    assert start == datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    assert end == datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    # A run with no timestamps has no window: never assume a commit is inside it.
+    assert d._run_window({"status": "completed"}) == (None, None)
+
+
 def test_order_reads_the_projects_now_before_a_project_step(monkeypatch, tmp_path):
     monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
     monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))

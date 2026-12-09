@@ -191,9 +191,13 @@ def run(args: list[str], *, environ: Optional[dict] = None,
             raise LibraryError('usage: library open <passage_id>')
         found = open_passage(passages, documents, args[1])
         if found is None:
-            payload = {"status": "no_hits", "passage_id": args[1], "kind": None}
+            payload = {"status": "no_hits", "passage_id": args[1], "kind": None, "refused": refused_payload}
+            miss = [f"library open {args[1]}: no passage with that id."]
+            if refused:
+                miss += [f"library: {len(refused)} file(s) refused and skipped; the passage may sit in one."]
+                miss += render_refused(refused)
             return _with_receipts(
-                [f"library open {args[1]}: no passage with that id."],
+                miss,
                 payload, env=env, dig_id=dig_id, connect=connect,
             )
         passage, document = found

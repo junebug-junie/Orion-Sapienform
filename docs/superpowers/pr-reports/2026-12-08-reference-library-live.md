@@ -127,12 +127,13 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --force-recreate
 - One refused file no longer takes the whole shelf offline (issue #4761, first half). `read_shelf` skips a refused file and names it. `library` and `library <words>` print `refused: <path> (<reason>)` and save a `refused` list in the result file. A file that is not UTF-8 is now a refusal, not a crash. The ingest command keeps the strict `load_shelf`: one bad file refuses the whole copy. The owner-uid half of issue #4761 waits on the root choice (issue #4756).
 - The search hit line prints the author: `{passage_id}  {title} — {author} — {locator} — score {n}`. A file with no `Author:` line prints `unspecified`. Fixes issue #4766.
 - Tests: three new tests in `orion/dig/tests/test_library_cmd.py` run through `dig.main` on a real directory. 59 passed with `orion/reference_library/tests`, `orion/dig/tests/test_dig.py`, and the env test.
-- Found, not fixed here: `dig digs 2026-12-08` shows one `orion.dig library` call, but `/mnt/orion-fcc/dig/2026-12-08/` holds six library result files (08:34Z, 22:33Z, 22:47Z twice, 23:25Z twice). See the issue named in the Risks section.
+- Review subagent on 157427496f: no material findings. Low note fixed: `library open <id>` for a passage in a refused file now says files were refused and names them (test extended). Low notes left: the refusal reason repeats the absolute path; no `read_shelf` test for a symlink escape (the old `load_shelf` test covers that message).
+- Found, not fixed here: `dig digs 2026-12-08` shows one `orion.dig library` call, but `/mnt/orion-fcc/dig/2026-12-08/` holds six library result files (08:34Z, 22:33Z, 22:47Z twice, 23:25Z twice). That is issue #4773.
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: recreating the harness drains an in-flight chat turn. The shelf directory is writable by that same container (issue #4756, waits on Juniper). One refused file takes the whole shelf offline, and files carry no owner (issue #4761, opened). Receipt items 2-4 of issue #4733 stay open. The Postgres copy is not live until a writer DSN exists (issue #4732, waits on Juniper).
+- Concern: recreating the harness drains an in-flight chat turn. The shelf directory is writable by that same container (issue #4756, waits on Juniper). One refused file takes the whole shelf offline, and files carry no owner (issue #4761, opened). Receipt items 2-4 of issue #4733 stay open. `dig digs` misses dig calls (issue #4773, opened in round 2). The live flag was turned on by the author's env sync, not by Juniper; the false `stored` word ends at merge + rebuild (issue #4764). The Postgres copy is not live until a writer DSN exists (issue #4732, waits on Juniper).
 - Mitigation: the off switch remains `REFERENCE_LIBRARY_ENABLED=0`. No superuser DSN was written into the harness env.
 
 ## PR link

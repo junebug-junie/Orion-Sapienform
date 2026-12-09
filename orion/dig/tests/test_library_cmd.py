@@ -351,6 +351,10 @@ def test_one_refused_file_is_named_and_the_rest_of_the_shelf_still_reads(home, t
     saved = json.loads(next(Path(home).glob("dig/*/library-2.json")).read_text(encoding="utf-8"))
     assert saved["status"] == "hits" and len(saved["refused"]) == 2
 
+    assert dig.main(["library", "open", "refpsg:0000000000000000"]) == 0
+    out = capsys.readouterr().out
+    assert "no passage with that id" in out and "refused: mine.md" in out
+
 
 def test_strict_load_shelf_still_refuses_the_whole_shelf_for_ingest(tmp_path):
     from orion.reference_library.shelf import ShelfError

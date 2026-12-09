@@ -75,5 +75,3 @@ Tests: `services/orion-hub/tests/test_pr_review_claim_loop.py`, `test_session_th
 2. The reply says "Orion is reviewing PR #N now."
 3. Log `session_review_claim_force_started`; the round's durable run has priority `urgent`.
 4. Orion's answer opens in chat; a PR comment is posted.
-
-**Out of scope: a dead run that still holds a GPU hold.** Hub calls a run dead only with no lease and no hold (`core.stuck_run_reason`). A run that holds a hold may be about to use it, and from Hub's side a stale hold cannot be told apart from a live one. Cancelling it could kill real work, so Hub waits for the run deadline in that case. Detecting a stale hold belongs to durable-runs, under issue #4816 (Orion, PR #4817 r3).

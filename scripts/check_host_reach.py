@@ -438,7 +438,8 @@ def evaluate(registry: Mapping[str, Any], found: list[ServiceReach], spawns: Map
             if s.key not in cws:
                 res.failures.append(f"{s.key}: mounts a runtime socket and runs code that starts claude "
                                     f"({spawns[s.key][0]}). A shell of Orion's must not sit next to the real "
-                                    f"socket: move the spawn out, or add a claude_with_socket entry.")
+                                    f"socket: move the spawn out. An exception is a claude_with_socket entry Juniper decides "
+                                    f"(status decided, ref, decided_by, decided_on; CI prints it for review).")
     for key, entry in sorted(cws.items()):
         for problem in entry_problems(entry, root, key.rsplit(":", 1)[0]):
             res.failures.append(f"claude_with_socket {key}: {problem}")

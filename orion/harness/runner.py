@@ -55,9 +55,8 @@ from orion.gpu_pool.placement import (
 from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
-from orion.harness.attachment_staging import describe_for_prompt
 from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report
-from orion.harness.prefix import compile_harness_prefix, harness_motor_instruction
+from orion.harness.prompt_build import build_harness_prompt  # noqa: F401  (re-exported: governor, evals, tests)
 from orion.harness.reading_receipts import (
     ReadingReceiptTracker,
     enforce_reading_receipt_grounding,
@@ -68,14 +67,12 @@ from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
 from orion.harness.task_anchor import build_focus_anchor, build_task_anchor, compose_task_anchor
 from orion.harness.tool_provenance_audit import detect_tool_provenance_mismatch, fetch_shaped_tool_names
-from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.harness_finalize import (
     GrammarReceiptV1,
     HarnessDraftMoleculeV1,
     HarnessRepairOverlayV1,
     HarnessRunRequestV1,
 )
-from orion.schemas.pre_turn_appraisal import TurnWindowMessageV1
 from orion.schemas.reading import ReadingRecommendationOutcomeV1, SourceFetchEvidenceV1
 from orion.schemas.thought import CoalitionSnapshotV1, ThoughtEventV1
 
@@ -333,51 +330,6 @@ def resolve_fcc_workspace(override: str | None) -> str | None:
 
     assert_workdir_under_root(Path(override), projects_root())
     return override
-
-
-def build_harness_prompt(
-    *,
-    thought: ThoughtEventV1,
-    user_message: str,
-    repair_overlay: HarnessRepairOverlayV1,
-    answer_contract: AnswerContract | None = None,
-    workspace: str | None = None,
-    prior_tool_fetch_names: list[str] | None = None,
-    attachments: list[Any] | None = None,
-    serving_placement: ServingPlacement | None = None,
-    recent_turns: list[TurnWindowMessageV1] | None = None,
-    situation_prompt_fragment: str | None = None,
-    reading_binding: Any = None,
-    reading_only: bool = False,
-    working_notes_block: str | None = None,
-    prime_block: str | None = None,
-) -> str:
-    prefix = compile_harness_prefix(
-        thought,
-        repair_overlay=repair_overlay,
-        user_message=user_message,
-        answer_contract=answer_contract,
-        workspace=workspace or os.environ.get("HARNESS_FCC_WORKSPACE"),
-        prior_tool_fetch_names=prior_tool_fetch_names,
-        serving_placement=serving_placement,
-        recent_turns=recent_turns,
-        situation_prompt_fragment=situation_prompt_fragment,
-        reading_binding=reading_binding,
-        reading_only=reading_only,
-        working_notes_block=working_notes_block,
-        prime_block=prime_block,
-    )
-    instruction = harness_motor_instruction(
-        thought=thought,
-        answer_contract=answer_contract,
-    )
-    # Appended last so it sits closest to the instruction, and only when there
-    # is something to say -- a text-only turn's prompt is unchanged byte for
-    # byte, which is what keeps this safe for every existing turn.
-    attachment_block = describe_for_prompt(attachments or [])
-    if user_message.strip():
-        return f"{prefix}\n\n{instruction}{attachment_block}"
-    return f"{prefix}{attachment_block}"
 
 
 def build_draft_molecule(

@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from orion.cockpit.markers import COCKPIT_WORKING_NOTES_MARKER
-from orion.harness.fcc_motor import _extract_tool_name, summarize_harness_step
+from orion.harness.step_summary import _extract_tool_name, summarize_harness_step
 from orion.llm.routes import is_agent_route_model_label
 
 ACTIVE_RUN_STATUSES = frozenset({"running", "resumed"})

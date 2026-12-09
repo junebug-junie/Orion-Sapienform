@@ -274,7 +274,7 @@ jobs:
       - name: Postgres table-writer gate (every table has a named writer service)
         run: |
           python scripts/check_postgres_table_writers.py --require-base
-          python -m pytest tests/test_check_postgres_table_writers.py tests/test_check_postgres_live_drift.py tests/test_d1_exo_role_sql.py -q -p no:cacheprovider
+          python -m pytest tests/test_check_postgres_table_writers.py tests/test_check_postgres_live_drift.py tests/test_d1_exo_role_sql.py tests/test_pg_scram_verifier.py -q -p no:cacheprovider
 
       # Alarms (cabinet / strain / street) ride the node prediction_error field but mean "it fired", not a
       # surprise size (#3307). Every file that reads node prediction_error skips them (is_alarm_node) or is

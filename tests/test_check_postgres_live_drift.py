@@ -229,3 +229,13 @@ def test_a_service_that_names_itself_must_log_in_as_its_current_role() -> None:
                                                                 ("postgres", "orion-hub", 15)])
     assert not d.failed and d.wrong_login == []
     assert "orion-pilot as orion_pilot: 1" in drift.render(d, _reg())
+
+
+def test_a_known_role_must_read_its_listed_tables() -> None:
+    reg = _reg()
+    reg["meta"]["live_census"]["known_roles"][1]["must_read"] = ["public.pilot_rows"]
+    exact = [("orion_pilot", "public.pilot_rows", "INSERT"), ("orion_pilot", "public.pilot_rows", "SELECT")]
+    d = drift.diff(reg, LIVE_TABLES, LIVE_ROLES, live_grants=exact)
+    assert d.failed and d.missing_reads == ["orion_readonly: SELECT on public.pilot_rows"]
+    d = drift.diff(reg, LIVE_TABLES, LIVE_ROLES, live_grants=exact + [("orion_readonly", "public.pilot_rows", "SELECT")])
+    assert not d.failed

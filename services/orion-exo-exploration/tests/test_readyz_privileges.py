@@ -26,8 +26,10 @@ class Cur:
         elif "has_table_privilege" in sql:
             self.rows = self.answers["has_table_privilege"]
 
+    superuser = False
+
     def fetchone(self):
-        return ("orion_exo_exploration",)
+        return ("postgres", True) if self.superuser else ("orion_exo_exploration", False)
 
     def fetchall(self):
         return self.rows
@@ -75,3 +77,13 @@ def test_a_missing_index_is_named_as_an_object(monkeypatch):
     assert resp.status_code == 503
     assert b'"missing_objects":["ix_exo_exploration_crawl_runs_started_at"]' in resp.body
     assert b'"missing_privileges":[]' in resp.body
+
+
+def test_a_superuser_login_is_not_ready(monkeypatch):
+    # A rollback to the superuser DSN shows here, durably, not only in a pg_stat_activity sample.
+    cur = Cur([], [])
+    cur.superuser = True
+    _patch(monkeypatch, cur)
+    resp = health.readyz()
+    assert resp.status_code == 503
+    assert b'"superuser":true' in resp.body and b'"role":"postgres"' in resp.body

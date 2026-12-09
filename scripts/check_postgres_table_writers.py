@@ -515,6 +515,9 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
     for e in census.get("known_roles") or []:
         if not (isinstance(e, dict) and str(e.get("role") or "").strip() and str(e.get("why") or "").strip()):
             fails.append(f"meta.live_census.known_roles: {e!r} needs role and why")
+        for t in (e.get("must_read") or []) if isinstance(e, dict) else []:
+            if str(t).lower() not in all_tables:
+                fails.append(f"meta.live_census.known_roles[{e.get('role')}].must_read: {t} is not a registry table")
 
     # rule 1: coverage of migration tables that a service needs
     covered = set(ix.primary) | set(ix.unattributed) | set(ix.operator)

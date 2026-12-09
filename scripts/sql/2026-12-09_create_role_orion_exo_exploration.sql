@@ -9,17 +9,21 @@
 -- sequence depends on an exo_exploration_* table).
 --
 -- Idempotent: creates the role, or resets its password if it exists; GRANT repeats are no-ops.
--- Hand-applied (CREATE ROLE is not on the post-pull auto-apply allowlist). The password comes from the
--- psql variable pw, never from this file. Apply (one line, from the primary checkout root; reads the
--- password from the DSN in the gitignored services/orion-exo-exploration/.env and sends it on psql's
--- input, not on a command line, so ps cannot show it):
---   { printf '\\set pw %s\n' "$(sed -nE 's|^EXO_EXPLORATION_PG_DSN=postgresql://orion_exo_exploration:([^@]+)@.*|\1|p' services/orion-exo-exploration/.env)"; cat scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql; } | docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1
+-- Hand-applied (CREATE ROLE is not on the post-pull auto-apply allowlist). The psql variable pw carries a
+-- SCRAM-SHA-256 VERIFIER (a salted hash), never the plain password: scripts/pg_scram_verifier.py computes it
+-- client-side, the way psql's \password does, so no statement text (server log, pg_stat_activity,
+-- pg_stat_statements) ever holds the password itself (PR #4838, Orion round 3). The file refuses a value that
+-- is not a verifier. Apply (one line, from the primary checkout root; reads the password from the DSN in the
+-- gitignored services/orion-exo-exploration/.env and pipes it, never on a command line, so ps cannot show it):
+--   { printf '\\set pw %s\n' "$(sed -nE 's|^EXO_EXPLORATION_PG_DSN=postgresql://orion_exo_exploration:([^@]+)@.*|\1|p' services/orion-exo-exploration/.env | python3 scripts/pg_scram_verifier.py)"; cat scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql; } | docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1
 --
 -- This is the ONLY supported apply path. The durable home of the password is that gitignored .env (written
--- 2026-12-09; nowhere else). Re-running the file resets the role's password to whatever the .env holds, which
--- is the intended idempotent behavior: to rotate, change the .env DSN first, re-apply, then redeploy. If the
--- .env still holds another user's DSN, the sed prints nothing and the file refuses (empty password).
--- Applied live 2026-12-09 09:44Z with Juniper's OK (grants verified with has_table_privilege).
+-- 2026-12-09; nowhere else). Re-running the file resets the role's password to whatever the .env holds (a new
+-- salt, the same password), which is the intended idempotent behavior: to rotate, change the .env DSN first,
+-- re-apply, then redeploy. If the .env still holds another user's DSN, the sed prints nothing, the verifier
+-- script refuses, and so does this file.
+-- Applied live 2026-12-09 09:44Z with Juniper's OK (grants verified with has_table_privilege). That first apply
+-- used the older plain-password form; live log_statement was none, so nothing logged it.
 --
 -- The password: hex only, at least 24 characters (python3 -c 'import secrets;print(secrets.token_hex(24))').
 -- Hex needs no URL encoding, so the DSN and the role hold the same text.
@@ -27,29 +31,28 @@
 -- Lost password: no data is lost. The superuser re-runs this file with a freshly generated password (the
 -- ALTER ROLE path): write the new DSN into the .env first, re-apply with the command above, then redeploy.
 --
--- Server log: live log_statement = none and log_min_duration_statement = -1 (read 2026-12-09 09:19Z), so the
--- set_config line that carries the password is not logged today. Nothing in this file guards that: if someone
--- turns on log_statement = all, a re-apply writes the password into the server log. Check those two settings
--- before re-applying. A failed CREATE/ALTER ROLE does not echo its statement: the DO block re-raises with the
--- SQLSTATE only.
+-- Who can see statement text: orion_readonly sees '<insufficient privilege>' in pg_stat_activity.query and
+-- pg_stat_statements.query for every other role's session (it is not a member of pg_read_all_stats; checked live
+-- 2026-12-09). Superusers and the server log can see statement text, so only the verifier ever goes there.
+-- A failed CREATE/ALTER ROLE re-raises with the SQLSTATE only.
 
 \set ON_ERROR_STOP on
 \if :{?pw}
 \else
-  DO $$ BEGIN RAISE EXCEPTION 'refused: pass the password with -v pw=...'; END $$;
+  DO $$ BEGIN RAISE EXCEPTION 'refused: pass the SCRAM verifier with \set pw (see the header)'; END $$;
 \endif
 
 BEGIN;
 
--- "IS NOT NULL" so psql prints t, not the password.
+-- "IS NOT NULL" so psql prints t, not the verifier.
 SELECT set_config('orion_d1.pw', :'pw', true) IS NOT NULL AS pw_received;
 
 DO $$
 DECLARE
   pw text := current_setting('orion_d1.pw');
 BEGIN
-  IF pw IS NULL OR length(pw) < 24 THEN
-    RAISE EXCEPTION 'refused: the password is empty or shorter than 24 characters';
+  IF pw IS NULL OR pw !~ '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$' THEN
+    RAISE EXCEPTION 'refused: pw is not a SCRAM-SHA-256 verifier (pipe the password through scripts/pg_scram_verifier.py)';
   END IF;
   BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_exo_exploration') THEN
@@ -58,7 +61,7 @@ BEGIN
       EXECUTE format('CREATE ROLE orion_exo_exploration WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
     END IF;
   EXCEPTION WHEN OTHERS THEN
-    -- Re-raise without the statement text, which holds the password.
+    -- Re-raise without the statement text.
     RAISE EXCEPTION 'create/alter role orion_exo_exploration failed (SQLSTATE %)', SQLSTATE;
   END;
 END

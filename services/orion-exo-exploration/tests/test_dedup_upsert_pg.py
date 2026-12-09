@@ -44,7 +44,9 @@ def repo(monkeypatch):
         conn = psycopg2.connect(_pg_dsn())
         conn.close()
     except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"Postgres unreachable: {exc}")
+        # RUN_INTEGRATION=1 means "these tests must run": an unreachable database is a failure, not a skip,
+        # or the CI job could go green with zero assertions (PR #4838, Orion round 3).
+        pytest.fail(f"RUN_INTEGRATION=1 but Postgres is unreachable at the test DSN: {exc}")
 
     from app.storage import repository
 
@@ -302,11 +304,21 @@ _ROLE_SQL = (Path(__file__).resolve().parents[3] / "scripts" / "sql"
              / "2026-12-09_create_role_orion_exo_exploration.sql")
 
 
+def _scram_verifier(password: str) -> str:
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[3] / "scripts" / "pg_scram_verifier.py"
+    spec = importlib.util.spec_from_file_location("pg_scram_verifier", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.scram_sha256_verifier(password)
+
+
 def _role_sql_for_test(db: str) -> str:
     text = _ROLE_SQL.read_text(encoding="utf-8")
     body = text[text.index("BEGIN;"):text.index("COMMIT;") + len("COMMIT;")]
     body = re.sub(r"\borion_exo_exploration\b", _LIMITED_ROLE, body)
-    body = body.replace(":'pw'", "'" + _LIMITED_PW + "'")
+    body = body.replace(":'pw'", "'" + _scram_verifier(_LIMITED_PW) + "'")  # the file takes a verifier only
     return body.replace("DATABASE conjourney", f'DATABASE "{db}"')
 
 

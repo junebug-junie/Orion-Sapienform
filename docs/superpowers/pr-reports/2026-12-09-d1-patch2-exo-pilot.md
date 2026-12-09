@@ -208,6 +208,15 @@ Code review ran in a subagent against `origin/main...HEAD`. No material findings
 - orion_want_event: created by `manual_migration_orion_want_v1.sql` (gate rule 1) and a sql-writer model (rule 2). Hub only SELECTs it, so it is a reader, not a shared writer. Census comment corrected.
 - Password in the log, backup, recovery, pg_hba: see Risks.
 
+### Orion's review (round 3), answered on this branch
+
+- Wrong login only fires when a session is open: /readyz now answers 503 with `superuser: true` when the service logs in as a superuser, and reports `role` always. A rollback to a superuser DSN reads red at readyz, durably. The gate rule "every DSN service sets application_name" is in issue #4890 (comment).
+- `superuser_dsn` reads templates, not logins: registry header now says so and names orion-hardware-watch and orion-prediction as live counterexamples (also commented on issue #4890).
+- `--require-sessions` stays off the issue #4865 schedule (connection-per-call). The smoke reads /readyz `role`.
+- Step 3 before the merge deploy is now enforced: `known_roles[orion_readonly].must_read` lists the 4 exo tables, and the drift check fails "missing reads" until the grant file is applied. Live today: FAIL with exactly those 4 lines.
+- Query text: checked live 16:33Z. orion_readonly sees `<insufficient privilege>` in pg_stat_activity.query for all 105 postgres sessions; the column is not NULL, but the text is masked. It is not a member of pg_read_all_stats or pg_monitor. pg_stat_statements is masked the same way (4504 masked rows; the 298 visible rows are its own). No security bug, so no ticket. The comment now says this precisely. The role SQL now takes a SCRAM-SHA-256 verifier computed client-side (`scripts/pg_scram_verifier.py`, like psql's \password) and refuses a plain password, so no statement text holds the password.
+- CI with zero assertions: with RUN_INTEGRATION=1 the fixture now fails, not skips, when Postgres is unreachable. Tested on postgres 15.19 and 16.15: 48 passed on each, same behavior.
+
 ## Restart required
 
 Deploy order. Each step waits for the one before it.
@@ -216,7 +225,7 @@ Deploy order. Each step waits for the one before it.
 
 2. DONE 2026-12-09 (orchestrator): the password written into the gitignored primary-checkout `services/orion-exo-exploration/.env` (backup `exo_env.bak.1796809484380`, mode 600, in the session scratchpad on host athena; that scratchpad is cleared on reboot). A TCP login as the role returned `current_user = orion_exo_exploration`. The scratchpad copy was deleted; the `.env` is the password's only home.
 
-3. WAITING on Juniper's OK (the orchestrator asked her). Apply Orion's read grant (Orion asked to see this service's output):
+3. WAITING on Juniper's OK (the orchestrator asked her). Apply Orion's read grant BEFORE steps 4-5 (Orion asked to see this service's output). The drift check enforces the order: it fails "missing reads" until this is applied:
 ```bash
 docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_exo_exploration.sql
 ```
@@ -230,11 +239,11 @@ scripts/safe_docker_build.sh orion-exo-exploration up -d --build
 
 6. Smoke:
 ```bash
-curl -fsS localhost:8622/readyz   # expect {"ok": true, "postgres": "reachable", "role": "orion_exo_exploration"}; a lost grant answers 503 with missing_privileges
+curl -fsS localhost:8622/readyz   # expect {"ok": true, "postgres": "reachable", "role": "orion_exo_exploration"}; a superuser login answers 503 with superuser: true; a lost grant answers 503 with missing_privileges
 docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select max(started_at), count(*) from exo_exploration_crawl_runs where started_at > now() - interval '10 minutes'"   # expect a new run (EXO_EXPLORATION_CRAWL_RUN_AT_STARTUP=true)
-make check-postgres-live-drift ARGS=--require-sessions   # during the startup crawl: orion-exo-exploration sessions log in as orion_exo_exploration; any other login fails as "wrong login"
+make check-postgres-live-drift   # ok: no missing reads, no wrong login (add ARGS=--require-sessions only during the startup crawl)
 ```
-   The session row only shows while a connection is open (the service opens one per call). A new crawl-run row shows the service writes, but it does NOT prove which role wrote it: the four exo tables stay writable by every superuser session, and the row records no user. The proof of the swap is the drift check: every connection sets `application_name=orion-exo-exploration`, and the check fails if those sessions log in as anyone but `orion_exo_exploration`.
+   The session row only shows while a connection is open (the service opens one per call). A new crawl-run row shows the service writes, but it does NOT prove which role wrote it: the four exo tables stay writable by every superuser session, and the row records no user. The proof of the swap is /readyz `role` (current_user of a real service connection). The drift check adds a second view: every connection sets `application_name=orion-exo-exploration`, and the check fails if an open session logs in as anyone but `orion_exo_exploration`.
 
 Rollback: put the old DSN back in `services/orion-exo-exploration/.env` from the step 2 backup and redeploy. The role can stay.
 
@@ -242,7 +251,7 @@ Rollback: put the old DSN back in `services/orion-exo-exploration/.env` from the
 
 - Severity: low. Concern: the drift check is run by hand only. Mitigation: issue #4865 wires it into a scheduled watch.
 - Severity: low. Concern: KSL returns 403 on some pages today (seen in the live log), so a smoke crawl run may finish `partial`. Mitigation: the smoke checks that a run row is written, not that the crawl succeeded.
-- Severity: low. Concern: the role SQL passes the password through `set_config`, which a server with `log_statement = all` would log. Reading: live `log_statement = none`, `log_min_duration_statement = -1` (2026-12-09 09:19Z). Nothing in the file guards this if logging is turned on; the header says to check both settings before a re-apply.
+- Closed: the role SQL now takes a client-side SCRAM-SHA-256 verifier and refuses a plain password, so a server log with `log_statement = all` would hold only a salted hash. The first apply (09:44Z) used the plain form while live `log_statement = none`, so nothing logged it.
 - Lost password: no data is lost. The superuser re-runs the role SQL with a freshly generated password (ALTER ROLE path) after writing the new DSN into the `.env`, then redeploys. Written in the SQL header and the README.
 - pg_hba break-glass (issue #4833): the pilot does not need it. Recommend landing it before the swaps of the remaining writers, since each swap adds one more password that the trust rule makes moot.
 - Severity: low. Concern: PR #4787 (open) also edits `config/integration/postgres_table_writers.yaml`. Mitigation: different sections; a rebase may be needed.

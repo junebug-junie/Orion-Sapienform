@@ -27,6 +27,8 @@ What it compares:
             missing grant  the registry lists the privilege, the role lacks it         -> fails
             extra grant    the role holds a table privilege the registry does not list -> fails
           Read-only target roles are not compared: their reads are not inventoried.
+            missing read   a known_roles entry's must_read table the role cannot SELECT -> fails
+                           (orion_readonly must read the exo tables: PR #4838 deploy step 3)
   sessions  pg_stat_activity backends per login role, printed every run. A service whose current_role
           is its own role but has no backend is listed. --require-sessions makes that a failure; it is
           opt-in because a service that opens a connection per call can have none at a given moment.
@@ -89,7 +91,10 @@ CROSS JOIN LATERAL aclexplode(c.relacl) a
 JOIN pg_roles r ON r.oid = a.grantee
 WHERE c.relkind IN ('r', 'p') AND c.relacl IS NOT NULL AND r.rolname = ANY(%s)
 """
-# application_name is visible to orion_readonly for every session (checked live 2026-12-09); the query text is not.
+# usename and application_name are visible to orion_readonly for every session (checked live 2026-12-09). The query
+# column is not NULL for other roles' sessions, but it reads '<insufficient privilege>' (105 of 105 postgres rows,
+# 16:33Z): orion_readonly is not a member of pg_read_all_stats or pg_monitor (pg_has_role USAGE false). Its own
+# session's text is visible to it, as Postgres always allows. This script never reads the query column.
 LIVE_SESSIONS_SQL = """
 SELECT usename, coalesce(application_name, ''), count(*) FROM pg_stat_activity
 WHERE usename IS NOT NULL AND datname = current_database()
@@ -157,6 +162,16 @@ def service_roles(reg: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
     return required, planned
 
 
+def must_read(reg: dict[str, Any]) -> dict[str, list[str]]:
+    """known role -> tables it must be able to SELECT (meta.live_census.known_roles[].must_read)."""
+    out: dict[str, list[str]] = {}
+    for e in _census(reg).get("known_roles") or []:
+        e = e or {}
+        if e.get("role") and e.get("must_read"):
+            out[str(e["role"])] = [str(t).lower() for t in e["must_read"]]
+    return out
+
+
 def expected_grants(reg: dict[str, Any]) -> dict[str, set[tuple[str, str]]]:
     """writer role -> {(table, privilege)} the registry says it holds (primary and shared writes)."""
     services = reg.get("services") or {}
@@ -191,6 +206,7 @@ class Drift:
     planned_but_live: list[str] = field(default_factory=list)
     grants_compared: list[str] = field(default_factory=list)
     missing_grants: list[str] = field(default_factory=list)
+    missing_reads: list[str] = field(default_factory=list)
     extra_grants: list[str] = field(default_factory=list)
     sessions: dict[str, int] = field(default_factory=dict)
     app_sessions: list[str] = field(default_factory=list)
@@ -203,6 +219,7 @@ class Drift:
     def failed(self) -> bool:
         return bool(self.new_tables or self.missing_tables or self.resurrected or self.unknown_roles
                     or self.missing_roles or self.missing_grants or self.extra_grants or self.wrong_login
+                    or self.missing_reads
                     or (self.require_sessions and self.roles_without_sessions))
 
 
@@ -241,6 +258,11 @@ def diff(reg: dict[str, Any], live_tables: Iterable[str], live_roles: Iterable[s
             have = held.get(role, set())
             d.missing_grants += [f"{role}: {p} on {t}" for t, p in sorted(want - have)]
             d.extra_grants += [f"{role}: {p} on {t}" for t, p in sorted(have - want)]
+        # A known role's must_read list: e.g. orion_readonly must read the exo tables before exo deploys as its
+        # own role, or Orion loses sight of the service (PR #4838 deploy step 3). Only SELECT is checked.
+        for role, tables in sorted(must_read(reg).items()):
+            have = held.get(role, set())
+            d.missing_reads += [f"{role}: SELECT on {t}" for t in tables if (t, "SELECT") not in have]
 
     # A service that names itself (application_name = its services/ directory) must log in as the registry's
     # current_role. This is what catches a rollback to the superuser DSN that the registry still calls swapped.
@@ -290,6 +312,7 @@ def render(d: Drift, reg: dict[str, Any]) -> str:
     lines.append("grants compared for live writer roles: " + (", ".join(d.grants_compared) or "none"))
     lines += block("missing grants (registry lists it, role lacks it)", d.missing_grants)
     lines += block("extra grants (role holds it, registry does not list it)", d.extra_grants)
+    lines += block("missing reads (known_roles must_read; apply that role's grant file)", d.missing_reads)
     lines.append("sessions by login role: " + (", ".join(f"{r}={n}" for r, n in d.sessions.items()) or "none"))
     lines.append("sessions by application_name: " + ("; ".join(d.app_sessions) or "none set"))
     lines += block("wrong login (a service's sessions use another role than its current_role)", d.wrong_login)
@@ -411,7 +434,7 @@ def main(argv: Optional[list[str]] = None) -> int:
               file=sys.stderr)
         return 2
     try:
-        live = read_live(dsn, expected_grants(reg))
+        live = read_live(dsn, set(expected_grants(reg)) | set(must_read(reg)))
     except CannotCheck as exc:
         print(f"check_postgres_live_drift: cannot check: {exc}", file=sys.stderr)
         return 2

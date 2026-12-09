@@ -24,6 +24,10 @@
 #     reads               optional, cheap hints only. Reads are NOT inventoried: this registry lists writers only.
 #     dsn_env_keys        the env keys that hold its Postgres DSN (in its .env_example or compose file).
 #     superuser_dsn       its .env_example holds postgresql://postgres: (counted by host_reach superuser_dsn_ceiling).
+#                         A TEMPLATE fact, not a login fact: false does not mean the service logs in as a limited
+#                         role. Only current_role says that, and only the live drift check / issue #4890 prove it.
+#                         Live counterexamples 2026-12-09: orion-hardware-watch and orion-prediction (superuser_dsn
+#                         false, dsn_from_root_env true) have backends named for them logging in as postgres.
 #     dsn_from_root_env   its compose file takes POSTGRES_URI from the root .env (superuser today, NOT counted by
 #                         the ceiling, which only reads service .env_example files).
 #     tables[]            tables this service is the PRIMARY writer of. One primary per table.
@@ -87,6 +91,11 @@ meta:
       why: superuser; operator break-glass and migrations. D1 removes it from service DSNs one service at a time.
     - role: orion_readonly
       why: Orion's own read role (governor, dig, analysis scripts); blind arms hide columns via orion_scope views.
+      # must_read: tables this role must be able to SELECT; the drift check fails until they are granted. The exo
+      # tables: Orion keeps sight of orion-exo-exploration after its role swap (PR #4838, deploy step 3, applied
+      # BEFORE the merge deploy: scripts/sql/2026-12-09_grant_orion_readonly_exo_exploration.sql).
+      must_read: [public.exo_exploration_crawl_runs, public.exo_exploration_interest_rules, public.exo_exploration_listings_current,
+        public.exo_exploration_listings_observed]
     - role: orion_analytics_reader
       why: services/orion-analytics/scripts/bootstrap_analytics_roles.sql; limited analytics role, outside D1.
     - role: orion_analytics_transformer

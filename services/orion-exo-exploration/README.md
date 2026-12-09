@@ -85,6 +85,11 @@ table.
   `orion_exo_exploration` (a rollback to the superuser fails that check).
 - `/readyz` answers 503 with `missing_objects` (a table or index that needs a
   migration) and `missing_privileges` (a lost grant: re-apply the role SQL).
+  It reports `role` (current_user) on every answer and answers 503 with
+  `superuser: true` if the service logged in as a superuser (a DSN rollback).
+  The deploy smoke reads this, not a pg_stat_activity sample.
+- The role SQL takes a SCRAM-SHA-256 verifier, never the plain password:
+  `scripts/pg_scram_verifier.py` hashes it client-side (see the SQL header).
 - `EXO_EXPLORATION_PG_DSN` has no default and no `POSTGRES_URI` fallback. If it
   is unset, boot fails with a clear error instead of reaching for the superuser.
 - Boot DDL skips tables and indexes that already exist (`to_regclass` first;

@@ -122,9 +122,13 @@ async def main() -> int:
     # (a cost, or a confound the strata miss), not that the act relieves it.
     relief = [e for e in survivors if e.r > 0]
     tested = [e for e in est if e.n >= 3]
+    real = [e for e in est if e.status in ("tested", "too_few_pairs")]   # the BH family (m)
+    by_status = {s: sum(1 for e in est if e.status == s) for s in ("tested", "too_few_pairs", "no_closes", "no_series")}
+    unlearnable = sum(1 for e in real if not e.learnable)
     report = {
         "window": [lo.isoformat(), hi.isoformat()], "counts": counts, "need_sources": source, "rest_check": gate,
-        "tests_total": len(est), "tests_with_3_pairs": len(tested), "bh_survivors": len(survivors), "relief_survivors": len(relief),
+        "tests_total": len(real), "rows_total": len(est), "by_status": by_status,
+        "unlearnable_in_window": unlearnable, "tests_with_3_pairs": len(tested), "bh_survivors": len(survivors), "relief_survivors": len(relief),
         "worsening_survivors": len(survivors) - len(relief),
         "learned": sum(1 for e in est if e.learned), "accept_min_survivors": ACCEPT_SURVIVORS,
         "survivors": [e.__dict__ for e in sorted(survivors, key=lambda e: e.p_value)],
@@ -138,7 +142,9 @@ async def main() -> int:
     print("metric gate step 4 (rest point) per reconstructed need:")
     for n, g in gate.items():
         print(f"  {n:<11} {json.dumps(g)}")
-    print(f"tests: {len(est)} family x need ({len(tested)} with >= 3 matched closes); "
+    print(f"rows by status: {json.dumps(by_status)}; tests that can never reach n >= 30 in this window "
+          f"(slow families): {unlearnable}")
+    print(f"tests: {len(real)} family x need in BH ({len(tested)} with >= 3 matched episodes); "
           f"BH survivors at FDR 10%: {len(survivors)} ({len(relief)} relief r>0, {len(survivors) - len(relief)} "
           f"worsening r<0); learned (BH and n >= 30): {report['learned']}")
     print("relief survivors (family, need, n, r):")

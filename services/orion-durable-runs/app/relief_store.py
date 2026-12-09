@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 from orion.physiology.body import EnergyHour, EnergyPrice
 from orion.physiology.need_history import Tick, bind_lookup, build_series
-from orion.physiology.relief import ActClose, ReliefEstimate, estimate_relief
+from orion.physiology.relief import ActClose, ReliefEstimate, estimate_relief, untested_rows
 from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_NATS
 from orion.schemas.temporal_self import sql_model_cite
 
@@ -83,10 +83,11 @@ SELECT e.occurred_at, e.surprise_nats,
 """
 INSERT_SQL = """
 INSERT INTO physiology_need_relief (computed_at, family, need, r, mean_drop, n, se, p_value, bh_pass, learned,
-                                    horizon_sec, unmatched, n_controls, closes, window_start, window_end, need_source)
+                                    horizon_sec, unmatched, n_controls, closes, status, max_episodes, learnable,
+                                    window_start, window_end, need_source)
 VALUES (%(computed_at)s, %(family)s, %(need)s, %(r)s, %(mean_drop)s, %(n)s, %(se)s, %(p_value)s, %(bh_pass)s,
-        %(learned)s, %(horizon_sec)s, %(unmatched)s, %(n_controls)s, %(closes)s, %(window_start)s, %(window_end)s,
-        %(need_source)s)
+        %(learned)s, %(horizon_sec)s, %(unmatched)s, %(n_controls)s, %(closes)s, %(status)s, %(max_episodes)s,
+        %(learnable)s, %(window_start)s, %(window_end)s, %(need_source)s)
 ON CONFLICT (computed_at, family, need) DO NOTHING
 """
 LAST_RUN_SQL = "SELECT max(computed_at) AS at FROM physiology_need_relief"
@@ -150,8 +151,12 @@ def compute(inputs: Mapping[str, Any], *, lo: datetime, hi: datetime, tz: ZoneIn
     closes = [ActClose(str(r["actor"]), _utc(r["closed_at"]),
                        float(r["horizon_sec"]) if r.get("horizon_sec") is not None else None)
               for r in inputs["closes"] if r.get("closed_at") is not None and r.get("actor")]
+    # Every configured family gets a row (a family that never acted reads no_closes, not absent), plus any actor
+    # that closed acts without a families.yaml entry.
+    fams = sorted(set(families if families is not None else family_lanes) | {c.family for c in closes})
     est = estimate_relief(series, closes, bind_of=bind_lookup(ticks, family_lanes), start=lo, end=hi, tz=tz,
-                          families=families)
+                          families=fams)
+    est += untested_rows(fams, [n for n, s in source.items() if s.startswith("none:")])
     counts = {"ticks": len(ticks), "closes": len(closes), "energy_hours": len(hours), "juniper_msgs": len(inputs["msgs"]),
               "surprise_rows": len(inputs["surprises"]), **{f"samples_{n}": len(s.times) for n, s in series.items()}}
     return est, source, counts

@@ -104,6 +104,16 @@ class ReliefEstimate:
     unmatched: int = 0             # episodes dropped: no reading at an edge, or too few controls in the stratum
     n_controls: int = 0            # control windows behind the matched episodes' strata
     closes: int = 0                # raw closes in the window (n counts episodes: bursts collapsed)
+    # Why r reads what it reads (a 0 that was never testable is not a measured null):
+    #   tested            a t-test ran (r is 0 unless BH passed)
+    #   too_few_pairs     fewer than MIN_PAIRS matched episodes (counted in BH at p = 1)
+    #   no_closes         the family did not act in the window (NOT counted in BH: no test)
+    #   no_series         the need has no stored or rebuilt series (NOT counted in BH; see need_source)
+    status: str = "tested"
+    # How many episodes the window can hold at this horizon (window / H). Below KAPPA, "learned" is impossible
+    # in this window however the family acts: learnable False means untestable-in-window, not null.
+    max_episodes: int = 0
+    learnable: bool = False
 
 
 # --- statistics ------------------------------------------------------------------------------------------------
@@ -321,8 +331,15 @@ def estimate_relief(series: Mapping[str, NeedSeries], closes: Sequence[ActClose]
                 p = t_two_sided_p(mean / se, n - 1) if se > 0 else 1.0
             rows.append({"family": f, "need": need, "n": n, "mean": mean, "se": se,
                          "p": 1.0 if p is None else p, "h": hz, "unmatched": pr.unmatched,
-                         "n_controls": pr.n_controls, "closes": len(times)})
-    passed = benjamini_hochberg([r["p"] for r in rows], q)
+                         "n_controls": pr.n_controls, "closes": len(times),
+                         "max_episodes": int((end - start).total_seconds() // hz)})
+    # BH counts every family that ACTED (too-few-pairs at p = 1, so m cannot be shrunk by skipping them). A family
+    # with no close in the window is no test at all (status no_closes), like a need with no series.
+    idx = [i for i, r in enumerate(rows) if r["closes"] > 0]
+    got = benjamini_hochberg([rows[i]["p"] for i in idx], q)
+    passed = [False] * len(rows)
+    for i, ok in zip(idx, got):
+        passed[i] = ok
     out = []
     for r, ok in zip(rows, passed):
         ok = bool(ok and r["mean"] is not None and r["n"] >= max(2, min_pairs))
@@ -335,12 +352,25 @@ def estimate_relief(series: Mapping[str, NeedSeries], closes: Sequence[ActClose]
             # Patch 4's gate is relief only: a surviving r < 0 (the need ROSE after the act) is kept signed and
             # visible here, but it is never "learned" relief.
             learned=ok and rr > 0 and r["n"] >= kappa, horizon_sec=r["h"], unmatched=r["unmatched"],
-            n_controls=r["n_controls"], closes=r["closes"]))
+            n_controls=r["n_controls"], closes=r["closes"],
+            status=("no_closes" if r["closes"] == 0 else "tested" if r["se"] is not None else "too_few_pairs"),
+            max_episodes=r["max_episodes"], learnable=r["max_episodes"] >= kappa))
+    return out
+
+
+def untested_rows(families: Iterable[str], needs: Iterable[str]) -> list[ReliefEstimate]:
+    """One row per family x need that has NO series: status no_series, r 0, outside BH (never a test)."""
+    out = []
+    for f in sorted(set(families)):
+        for need in sorted(set(needs)):
+            out.append(ReliefEstimate(family=f, need=need, r=0.0, mean_drop=None, n=0, se=None, p_value=1.0,
+                                      bh_pass=False, learned=False, horizon_sec=0.0, status="no_series",
+                                      max_episodes=0, learnable=False))
     return out
 
 
 __all__ = [
     "ActClose", "BLOCK_HOURS", "FDR_Q", "KAPPA", "MIN_CONTROLS", "NeedSeries", "ReliefEstimate",
-    "benjamini_hochberg", "block_of", "episodes", "estimate_relief", "family_horizon", "paired_differences", "shrink",
+    "benjamini_hochberg", "block_of", "episodes", "untested_rows", "estimate_relief", "family_horizon", "paired_differences", "shrink",
     "t_two_sided_p", "terciles",
 ]

@@ -125,6 +125,8 @@ inputs: 18,273 ticks, 7,677 act closes, 1,677 energy hours, 396 Juniper messages
 need sources: heat, energy, connection, surprise rebuilt; horizon and learning NOT rebuilt (no stored history)
 tests: 112 family x need (91 with >= 3 matched episodes)
 BH survivors at FDR 10%: 0 (0 relief, 0 worsening); learned: 0
+(after Orion's review: rerun 2026-12-09 13:18Z: 1 survivor, durable.journal_compose x energy, n=16 episodes,
+ only 7 control windows, not learned; 112 tests in BH; every row now carries a status)
 smallest p: hub.chat_reply x energy p=0.0034; BH bar at rank 1 = 0.00089
 acceptance (>= 3 relief survivors): FAIL   -> issue #4844
 ```
@@ -181,17 +183,15 @@ Do not deploy before merge. After merge, run from the clean primary `main` check
 # 1. Migrations (both fit the post-pull auto-apply allowlist: ALTER ADD COLUMN, CREATE TABLE on a new table)
 #    manual_migration_physiology_state_needs_v1.sql   (REQUIRED-BY orion-sql-writer)
 #    manual_migration_physiology_need_relief_v1.sql   (REQUIRED-BY orion-durable-runs)
-# 2. Consumers of PhysiologyStateV1 first:
+# 2. The only live validator of PhysiologyStateV1 payloads first (bus orion:physiology:state):
 scripts/safe_docker_build.sh orion-sql-writer up -d --build
-scripts/safe_docker_build.sh orion-hub up -d --build
-scripts/safe_docker_build.sh orion-dream up -d --build
 # 3. The producer last:
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
 # 4. Hand-applied grant (Juniper):
 docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_physiology_need_relief.sql
 ```
 
-UNVERIFIED: whether any other running service imports the `orion/metrics` modules that parse `PhysiologyStateV1`.
+Who validates `PhysiologyStateV1` live (Orion's review, question 6): only sql-writer (`app/worker.py` via the bus route) and durable-runs itself (`physiology_market.py`, `main.py` read Redis with `parse_physiology_state`). orion-mind reads `GET /physiology/state` as plain JSON. `orion/inner_state_registry.py` and `orion/schemas/registry.py` name the model as metadata and validate no live payload. The other importers are evals and `scripts/analysis` replays. So hub and dream need no redeploy for this field.
 
 ## Risks / concerns
 

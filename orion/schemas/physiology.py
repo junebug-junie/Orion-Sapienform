@@ -172,6 +172,9 @@ class PhysiologyNeedsV1(BaseModel):
     unread: int = Field(default=0, ge=0)
     # Held Prime concerns counted by origin (OriginKey). None: Prime's state was not read this tick.
     concern_origins: Optional[Dict[OriginKey, int]] = None
+    # Needs read this tick but left OUT of ``drive``, with a code word why (e.g. learning: metric_gate_pending,
+    # issue #4845). None: every read need is in the drive.
+    excluded_from_drive: Optional[Dict[NeedId, OriginKey]] = None
 
 
 class PhysiologyStateV1(BaseModel):

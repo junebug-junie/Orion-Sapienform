@@ -22,7 +22,9 @@ def test_compute_folds_stored_rows_and_rows_for_matches_the_insert():
                                      family_lanes={"prime": []})
     assert counts["ticks"] == len(ticks) and counts["closes"] == 1
     # heat rebuilt from ticks; connection and surprise rebuilt (as all-rest / no-history) from empty reads.
-    assert {e.need for e in est} == {"heat", "surprise"}
+    assert {e.need for e in est if e.status != "no_series"} == {"heat", "surprise"}
+    # Needs with no series still get one row per family, marked no_series (never a test, never in BH).
+    assert {e.need for e in est if e.status == "no_series"} == {"connection", "energy", "horizon", "learning"}
     assert source["connection"] == "none:reconstructed:chat_history_log"
     assert all(e.r == 0.0 for e in est)          # one close proves nothing
     rows = rs.rows_for(est, source, computed_at=T0, lo=T0, hi=T0 + timedelta(days=3))

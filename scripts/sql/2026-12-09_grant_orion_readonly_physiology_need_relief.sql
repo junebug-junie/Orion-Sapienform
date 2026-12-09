@@ -5,7 +5,7 @@
 --
 -- What the table holds: computed_at, family (an act family id from config/physiology/families.yaml or a
 -- grammar_acts actor), need (one of six code words), r, mean_drop, n, se, p_value, bh_pass, learned, horizon_sec,
--- unmatched, n_controls, closes, window_start, window_end, need_source (a code string naming where each need's series came from).
+-- unmatched, n_controls, closes, status (a code word), max_episodes, learnable, window_start, window_end, need_source (a code string naming where each need's series came from).
 -- Numbers and code words only: no message text, no secrets, no tokens.
 -- tests/test_orion_readonly_physiology_need_relief_grant_sql.py pins the columns.
 --

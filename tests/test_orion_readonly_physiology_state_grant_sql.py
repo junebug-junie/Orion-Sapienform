@@ -80,7 +80,8 @@ def test_jsonb_field_names_are_pinned():
     # Everything inside the constraints jsonb comes from these models (extra="forbid" on each).
     assert list(PhysiologyStateV1.model_fields) == [
         "schema_version", "tick_id", "generated_at", "constraints", "warnings", "strain", "needs"]
-    assert list(PhysiologyNeedsV1.model_fields) == ["needs", "drive", "p", "unread", "concern_origins"]
+    assert list(PhysiologyNeedsV1.model_fields) == ["needs", "drive", "p", "unread", "concern_origins",
+                                                    "excluded_from_drive"]
     assert list(PhysiologyNeedV1.model_fields) == ["need", "deficit", "raw", "source_at", "no_reading"]
     assert list(PhysiologyConstraintReadingV1.model_fields) == [
         "constraint", "unit", "level", "budget", "budget_kind", "state", "source_at", "no_reading", "detail", "price"]

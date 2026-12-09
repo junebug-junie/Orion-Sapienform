@@ -8,6 +8,8 @@
 -- collapse into it); closes is the raw count. r is shrunk toward 0 (kappa 30) and is 0 unless the pair survives
 -- Benjamini-Hochberg at 10% across every family x need test of the batch. learned = bh_pass and r > 0 and n >= 30
 -- (a surviving r < 0 means the need ROSE after the act; kept signed, never learned).
+-- status says why r reads what it reads: tested | too_few_pairs | no_closes | no_series. learnable = the window
+-- holds at least 30 episodes at this horizon; false means "untestable in this window", never a measured null.
 -- SHADOW: nothing decides from it yet (Patch 4). Numbers and code words only. Additive only.
 
 CREATE TABLE IF NOT EXISTS physiology_need_relief (
@@ -25,6 +27,9 @@ CREATE TABLE IF NOT EXISTS physiology_need_relief (
     unmatched     integer NOT NULL DEFAULT 0,
     n_controls    integer NOT NULL DEFAULT 0,
     closes        integer NOT NULL DEFAULT 0,
+    status        text NOT NULL DEFAULT 'tested',
+    max_episodes  integer NOT NULL DEFAULT 0,
+    learnable     boolean NOT NULL DEFAULT false,
     window_start  timestamptz NOT NULL,
     window_end    timestamptz NOT NULL,
     need_source   text NOT NULL DEFAULT '',

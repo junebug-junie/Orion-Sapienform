@@ -135,3 +135,31 @@ def test_need_vector_order_unread_count_and_drive():
                           learning={"series": []})
     assert calm.unread == 0 and calm.drive == 0.0   # every need can rest at 0
     assert nd.deficits(calm) == {n: 0.0 for n in NEED_IDS}
+
+
+def test_learning_is_a_deficit_only_when_worse_and_stays_out_of_the_drive():
+    """Orion's review of PR #4852, question 1: an improvement is rest, not a deficit; learning is kept out of D
+    until it passes the metric gate (issue #4845)."""
+    from datetime import datetime, timezone
+
+    from orion.physiology import needs as nd
+
+    better = {"as_of": "2026-12-09", "series": [{"direction": "better", "p_value": 0.001}]}
+    worse = {"as_of": "2026-12-09", "series": [{"direction": "worse", "p_value": 0.02}]}
+    assert nd.learning_need(better).deficit == 0.0
+    assert abs(nd.learning_need(worse).deficit - 0.98) < 1e-9
+    v = nd.need_vector(datetime(2026, 12, 9, tzinfo=timezone.utc), [], prime_state=None, hunger_inputs=None,
+                       learning=worse)
+    assert v.excluded_from_drive == {"learning": "metric_gate_pending"}
+    assert v.drive is None          # learning is the only read need, and it is excluded
+
+
+def test_energy_first_hours_of_a_month_read_no_history_not_no_price():
+    from orion.physiology import needs as nd
+    from orion.schemas.physiology import PhysiologyConstraintReadingV1 as R
+
+    r = R(constraint="energy", unit="usd", level=0.4, budget=100.0, budget_kind="envelope",
+          detail={"activity_no_reading": "forecast_needs_24h"})
+    assert nd.energy_need(r).no_reading == "no_history"
+    r2 = R(constraint="energy", unit="usd", level=0.4, budget=100.0, budget_kind="envelope")
+    assert nd.energy_need(r2).no_reading == "no_price"

@@ -232,7 +232,8 @@ def energy_ask(reading: PhysiologyConstraintReadingV1, body: BodyInputs, now: da
     usd = [h.kwh * rate for h, rate, how in priced_hours(hours, body.energy.prices) if rate is not None]
     if len(usd) < cfg.energy_min_hours:
         return _Ask(None, env, None, f"{len(usd)} priced hours this month (< {cfg.energy_min_hours})",
-                    no_reading=f"forecast_needs_{cfg.energy_min_hours}h")
+                    no_reading=f"forecast_needs_{cfg.energy_min_hours}h",
+                    detail={"activity_no_reading": f"forecast_needs_{cfg.energy_min_hours}h"})
     trail = usd[-cfg.energy_trailing_hours:]
     rate = sum(trail) / len(trail)
     floor_rate = sorted(trail)[int(0.1 * (len(trail) - 1))]

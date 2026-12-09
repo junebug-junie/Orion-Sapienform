@@ -107,11 +107,26 @@ def test_zero_spread_is_no_test_not_certainty():
     assert est.p_value == 1.0 and not est.bh_pass and est.r == 0.0
 
 
+def test_status_says_why_r_is_zero_and_slow_families_are_unlearnable_in_window():
+    """Orion's review of PR #4852, questions 4 and 5."""
+    from orion.physiology.relief import untested_rows
+
+    series = {"heat": NeedSeries.of("heat", sawtooth())}
+    slow = [ActClose("slow", T0 + timedelta(days=2 * k + 1), 86400.0) for k in range(8)]
+    est = {e.family: e for e in estimate_relief(series, slow, bind_of=lambda f, t: "no_lane", start=T0,
+                                                end=T0 + timedelta(days=20), tz=UTC, families=["slow", "idle"])}
+    assert est["idle"].status == "no_closes" and est["idle"].p_value == 1.0
+    assert est["slow"].max_episodes == 20 and not est["slow"].learnable      # 20 days / 24 h < 30
+    rows = untested_rows(["slow"], ["learning"])
+    assert rows[0].status == "no_series" and rows[0].r == 0.0 and not rows[0].learnable
+
+
 def test_too_few_pairs_still_counts_in_bh_as_p_one():
     series = {"heat": NeedSeries.of("heat", sawtooth())}
     est = estimate_relief(series, [ActClose("rare", T0 + timedelta(days=3), 3600.0)],
                           bind_of=lambda f, t: "no_lane", start=T0, end=T0 + timedelta(days=20), tz=UTC)
     assert est[0].n <= 1 and est[0].p_value == 1.0 and not est[0].bh_pass and est[0].r == 0.0
+    assert est[0].status == "too_few_pairs"
 
 
 def test_a_gap_in_the_series_is_no_sample_not_a_stale_value():

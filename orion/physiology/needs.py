@@ -51,6 +51,9 @@ from orion.schemas.physiology import (
 )
 
 DRIVE_P = 3.0  # [Juniper 2026-12-08, Q2]
+# Needs computed and stored but kept OUT of the drive until they pass the metric gate (step 4: seen to return to
+# rest on live data). learning: two prediction series, both read "worse" for the whole first week (issue #4845).
+DRIVE_EXCLUDED = {"learning": "metric_gate_pending"}
 HEAT_REFLEX_C = 34.0  # the spinal heat reflex (orion/physiology/body.py docstring): deficit 1 there
 CONNECTION_REST = 0.5  # Juniper's median gap: connection_drive's value at her usual silence
 # Energy activity numbers the Budget organ writes on the energy reading's detail (budget.energy_activity).
@@ -133,10 +136,15 @@ def connection_need(inputs: Optional[Mapping[str, Any]], now: datetime) -> Physi
 
 
 def learning_need(learning: Optional[Mapping[str, Any]]) -> PhysiologyNeedV1:
-    """orion-prediction GET /learning-progress as read. None: unread (off or failed)."""
+    """orion-prediction GET /learning-progress as read. None: unread (off or failed).
+
+    A DEFICIT only when skill is getting WORSE (1 - p of the drop). Prime's hunger.learning_drive also wakes on a
+    significant improvement (salience: something changed); as a homeostatic deficit an improvement is rest, so
+    "better" and "flat" read 0 here (Orion's review of PR #4852, question 1)."""
     if learning is None:
         return _need("learning", no_reading="unread")
-    drives = [hg.learning_drive(s.get("direction"), s.get("p_value")) for s in learning.get("series") or []]
+    drives = [hg.learning_drive(s.get("direction"), s.get("p_value")) for s in learning.get("series") or []
+              if s.get("direction") == "worse"]
     top = max(drives, default=0.0)
     as_of = learning.get("as_of")
     return _need("learning", top, raw=top, source_at=_when(f"{as_of}T00:00:00+00:00") if as_of else None)
@@ -161,7 +169,10 @@ def energy_need(reading: Optional[PhysiologyConstraintReadingV1]) -> PhysiologyN
     fc = reading.detail.get(ACTIVITY_FORECAST_KEY)
     allow = reading.detail.get(ACTIVITY_ALLOWANCE_KEY)
     if not isinstance(fc, (int, float)) or isinstance(fc, bool):
-        return _need("energy", source_at=reading.source_at, no_reading="no_price")
+        # The first ~24 h of a local month: too few priced hours to forecast (budget.energy_ask says so).
+        why = str(reading.detail.get("activity_no_reading") or "")
+        return _need("energy", source_at=reading.source_at,
+                     no_reading="no_history" if why.startswith("forecast_needs") else "no_price")
     if not isinstance(allow, (int, float)) or isinstance(allow, bool) or allow <= 0:
         return _need("energy", raw=float(fc), source_at=reading.source_at, no_reading="no_allowance")
     return _need("energy", (float(fc) - float(allow)) / float(allow), raw=float(fc), source_at=reading.source_at)
@@ -218,10 +229,11 @@ def need_vector(now: datetime, constraints: Sequence[PhysiologyConstraintReading
         heat_need(by.get(HEAT)),
     ]
     assert tuple(n.need for n in needs) == NEED_IDS
-    d = drive((n.deficit for n in needs), p)
+    excluded = {n.need: DRIVE_EXCLUDED[n.need] for n in needs if n.need in DRIVE_EXCLUDED and n.deficit is not None}
+    d = drive((n.deficit for n in needs if n.need not in DRIVE_EXCLUDED), p)
     return PhysiologyNeedsV1(needs=needs, drive=None if d is None else round(d, 6), p=p,
                              unread=sum(1 for n in needs if n.deficit is None),
-                             concern_origins=concern_origins(prime_state))
+                             concern_origins=concern_origins(prime_state), excluded_from_drive=excluded or None)
 
 
 def deficits(needs: Optional[PhysiologyNeedsV1]) -> dict[str, Optional[float]]:

@@ -1269,7 +1269,11 @@ async def physiology_relief() -> dict:
         return {"ok": False, "reason": f"read_failed:{type(exc).__name__}", "rows": [],
                 "learner": relief_loop.last if relief_loop is not None else None}
     return {"ok": True, "shadow": True, "survivors": sum(1 for r in rows if r.get("bh_pass")),
-            "learned": sum(1 for r in rows if r.get("learned")), "tests": len(rows),
+            "learned": sum(1 for r in rows if r.get("learned")), "rows_total": len(rows),
+            "tests": sum(1 for r in rows if r.get("status") != "no_series"),
+            "by_status": {s: sum(1 for r in rows if r.get("status") == s)
+                          for s in ("tested", "too_few_pairs", "no_closes", "no_series")},
+            "unlearnable_in_window": sum(1 for r in rows if r.get("status") != "no_series" and not r.get("learnable")),
             "rows": [{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in r.items()} for r in rows],
             "learner": relief_loop.last if relief_loop is not None else {"enabled": False}}
 

@@ -269,6 +269,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Swing A: used only when a stored finding bet carries no label of its own.
     "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
                               else "a finding bet"),
+    # Issue #4693: used only when a stored want event carries no label of its own.
+    "orion_want": lambda p: f"want {p['want_id']} {p.get('action') or 'event'}" if p.get("want_id") else "a want",
 }
 
 

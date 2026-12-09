@@ -340,6 +340,17 @@
           <div id="memoryPagesDetail" class="flex-1 max-h-[40rem] overflow-y-auto pr-1"></div>
         </div>
       </details>
+      <!-- Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one card per
+           want Orion said and kept with `dig want`, from GET /api/wants (scripts/wants_routes.py): Orion's words,
+           active or dropped, each change with Orion's reason, and the chat it was said in. Read-only: the words
+           are Orion's. Wired by static/js/wants.js. -->
+      <details id="wantsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <summary class="flex items-center justify-between cursor-pointer">
+          <h2 class="text-xl font-bold text-white inline">Orion's wants</h2>
+          <span id="wantsStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </summary>
+        <div id="wantsList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
+      </details>
       <div class="w-full flex flex-col md:flex-row gap-6 items-stretch">
       
       <!-- Cognitive EKG is a drawer: open by default (as before); collapsing it pans it
@@ -4973,6 +4984,7 @@
   <script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script src="/static/js/organ-signals-graph-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

@@ -1,0 +1,501 @@
+"""`dig want` / `dig wants`: Orion's wants, in Orion's own words, traceable to the turn they were said in.
+
+Spec: docs/superpowers/specs/2026-12-09-orions-wants-design.md (issue #4693).
+
+Orion authors every want. Nothing here reads a chat and extracts one. Writes publish
+``OrionWantEventV1`` on ``orion:dig:want``; orion-sql-writer appends ``orion_want_event``
+(insert-only). Reads go through ReadOnlyPsql (orion_readonly, READ ONLY transaction).
+
+* ``want "<words>" --because "<why>"``: a new want (event ``spoke``).
+* ``want change <id> "<words>" --because "<why>"``: new words for the same want (``changed``; the old words stay).
+* ``want drop <id> --because "<why>"``: no longer wanted (``dropped``; the history stays).
+* ``want <id>``: the want, its history, and the origin turn: what was said to Orion and what Orion replied
+  (``chat_history_log`` by correlation id), or the run's workflow when the turn was not a chat.
+* ``wants``: active wants, newest first. ``wants <words>``: every want (active or dropped) whose words or
+  reasons hold all of those words, so a later turn can find "that thing you wanted".
+
+A write needs the turn's id (``ORION_TURN_CORRELATION_ID``, set by the harness for the turn's Bash). Outside a
+turn it refuses: a want with no origin turn could not be traced, and a builder's smoke run must not write one.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Optional, Protocol
+from uuid import uuid4
+
+from orion.schemas.orion_want import (
+    MAX_BECAUSE_CHARS,
+    MAX_WORDS_CHARS,
+    ORION_WANT_CHANNEL,
+    ORION_WANT_KIND,
+    WANT_ID_RE,
+    OrionWantEventV1,
+    new_want_id,
+)
+
+TURN_ENV = "ORION_TURN_CORRELATION_ID"
+GRANT_HINT = "scripts/sql/2026-12-09_grant_orion_readonly_orion_want_event.sql"
+PUBLISH_TIMEOUT_SEC = 30.0
+MIRROR_RETRY_AT_SEC = (0.0, 0.4, 0.8, 1.6, 3.2)
+MAX_LIST = 50
+QUOTE_CHARS = 600
+SEARCH_WORD_RE = re.compile(r"[\w'’-]+", re.UNICODE)
+MAX_SEARCH_WORDS = 6
+CORR_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,127}")
+
+USAGE = (
+    'usage: want "<your words>" --because "<why>"\n'
+    '       want change <want_id> "<new words>" --because "<why>"\n'
+    '       want drop <want_id> --because "<why>"\n'
+    "       want <want_id>\n"
+    "       wants [<words>]"
+)
+
+_EVENT_COLS = "event_id, want_id, action, words, because, status, at, turn_corr, supersedes_event_id"
+
+# The head of a want: its event no other event supersedes (the newest one when two changes raced).
+_HEADS = f"""
+heads AS (
+  SELECT DISTINCT ON (e.want_id) {', '.join('e.' + c.strip() for c in _EVENT_COLS.split(','))}
+    FROM orion_want_event e
+   ORDER BY e.want_id,
+            (NOT EXISTS (SELECT 1 FROM orion_want_event s WHERE s.supersedes_event_id = e.event_id)) DESC,
+            e.at DESC, e.event_id DESC
+),
+origins AS (
+  SELECT DISTINCT ON (want_id) want_id, at AS first_at, turn_corr AS origin_corr
+    FROM orion_want_event WHERE action = 'spoke' ORDER BY want_id, at
+)"""
+
+
+class WantError(ValueError):
+    pass
+
+
+class PsqlRunner(Protocol):
+    def run(self, sql: str, flags: list[str]) -> tuple[str, int]: ...
+
+
+PublishFn = Callable[[OrionWantEventV1], None]
+
+
+# --- parsing -----------------------------------------------------------------------------------
+
+def _split_because(tokens: list[str], usage: str) -> tuple[str, str]:
+    """Words before the first ``--because``, the reason after it. Both required."""
+    if "--because" not in tokens:
+        raise WantError(f"--because is required (why, in your words).\n{usage}")
+    cut = tokens.index("--because")
+    words = " ".join(tokens[:cut]).strip()
+    because = " ".join(tokens[cut + 1:]).strip()
+    if not because:
+        raise WantError(f"--because needs a reason after it.\n{usage}")
+    return words, because
+
+
+def check_want_id(value: str) -> str:
+    v = str(value or "").strip()
+    if not WANT_ID_RE.fullmatch(v):
+        raise WantError(f"want id must look like want_<12 hex> (from `dig wants`), got {value!r}")
+    return v
+
+
+def parse_want(args: list[str]) -> tuple[str, dict[str, str]]:
+    """``want`` arguments -> (show|write|change|drop, fields)."""
+    if not args:
+        raise WantError(USAGE)
+    if len(args) == 1 and WANT_ID_RE.fullmatch(args[0].strip()):
+        return "show", {"want_id": args[0].strip()}
+    if args[0] == "change":
+        if len(args) < 2:
+            raise WantError(USAGE)
+        want_id = check_want_id(args[1])
+        words, because = _split_because(args[2:], USAGE)
+        if not words:
+            raise WantError(f"want change needs the new words.\n{USAGE}")
+        return "change", {"want_id": want_id, "words": words, "because": because}
+    if args[0] == "drop":
+        if len(args) < 2:
+            raise WantError(USAGE)
+        want_id = check_want_id(args[1])
+        words, because = _split_because(args[2:], USAGE)
+        if words:
+            raise WantError(f"want drop takes only an id and --because.\n{USAGE}")
+        return "drop", {"want_id": want_id, "because": because}
+    words, because = _split_because(args, USAGE)
+    if not words:
+        raise WantError(f"say the want in your words before --because.\n{USAGE}")
+    return "write", {"words": words, "because": because}
+
+
+def search_words(args: list[str]) -> list[str]:
+    """Plain words to match (letters, digits, ' and -), at most MAX_SEARCH_WORDS. Nothing else reaches SQL."""
+    found: list[str] = []
+    for tok in SEARCH_WORD_RE.findall(" ".join(args)):
+        if tok.lower() not in (w.lower() for w in found):
+            found.append(tok)
+    return found[:MAX_SEARCH_WORDS]
+
+
+# --- SQL ---------------------------------------------------------------------------------------
+
+def _lit(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _has(column: str, word: str) -> str:
+    """Case-blind substring test with no wildcard or escape: ReadOnlyPsql refuses any backslash in SQL."""
+    return f"strpos(lower({column}), lower({_lit(word)})) > 0"
+
+
+def list_sql(words: Optional[list[str]] = None) -> str:
+    """Active wants (no words), or every want whose any version's words or reason holds all words."""
+    if words:
+        conds = " AND ".join(
+            f"EXISTS (SELECT 1 FROM orion_want_event x WHERE x.want_id = h.want_id "
+            f"AND ({_has('x.words', w)} OR {_has('x.because', w)}))" for w in words)
+    else:
+        conds = "h.status = 'active'"
+    return f"""WITH {_HEADS.strip()}
+SELECT row_to_json(t) FROM (
+  SELECT h.event_id, h.want_id, h.action, h.words, h.because, h.status, h.at, o.first_at, o.origin_corr,
+         (SELECT count(*) FROM orion_want_event x WHERE x.want_id = h.want_id) AS n_events
+    FROM heads h LEFT JOIN origins o USING (want_id)
+   WHERE {conds}
+   ORDER BY o.first_at DESC NULLS LAST, h.want_id
+   LIMIT {MAX_LIST}
+) t"""
+
+
+def head_sql(want_id: str) -> str:
+    wid = check_want_id(want_id)
+    return f"""WITH {_HEADS.strip()}
+SELECT row_to_json(t) FROM (SELECT * FROM heads WHERE want_id = {_lit(wid)}) t"""
+
+
+def event_sql(event_id: str) -> str:
+    return f"SELECT row_to_json(t) FROM (SELECT {_EVENT_COLS} FROM orion_want_event WHERE event_id = {_lit(event_id)}) t"
+
+
+def show_sql(want_id: str) -> str:
+    """Every event of one want, oldest first, each with the turn it ran in: the chat row (what was said, what
+    Orion replied) when it was a chat turn, else the run's workflow from harness_turn_trace."""
+    wid = check_want_id(want_id)
+    return f"""SELECT row_to_json(t) FROM (
+  SELECT e.event_id, e.want_id, e.action, e.words, e.because, e.status, e.at, e.turn_corr, e.supersedes_event_id,
+         c.session_id, c.created_at AS chat_at, left(c.prompt, 4000) AS prompt, left(c.response, 4000) AS response,
+         h.workflow, h.created_at AS trace_at
+    FROM orion_want_event e
+    LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log
+                        WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr
+                        ORDER BY created_at DESC LIMIT 1) c ON true
+    LEFT JOIN LATERAL (SELECT workflow, created_at FROM harness_turn_trace
+                        WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr LIMIT 1) h ON true
+   WHERE e.want_id = {_lit(wid)}
+   ORDER BY e.at, e.event_id
+) t"""
+
+
+def psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, Any]]:
+    """row_to_json lines (newline-safe for Orion's multi-line words). A denied table names its grant."""
+    out, code = runner.run(sql, ["-q", "-At"])
+    if code != 0:
+        msg = " ".join(out.split())[:240] or f"psql exit {code}"
+        if "orion_want_event" in out and ("permission denied" in out or "does not exist" in out):
+            msg = f"{msg} (the wants table or its read grant is not in place yet: {GRANT_HINT})"
+        raise WantError(msg)
+    rows: list[dict[str, Any]] = []
+    for ln in out.splitlines():
+        ln = ln.strip()
+        if ln.startswith("{"):
+            rows.append(json.loads(ln))
+    return rows
+
+
+# --- time and text -----------------------------------------------------------------------------
+
+def _dt(value: Any) -> Optional[datetime]:
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        d = value
+    else:
+        try:
+            d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    # chat_history_log.created_at is timestamp without time zone holding UTC.
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def stamp(value: Any) -> str:
+    d = _dt(value)
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ") if d else "?"
+
+
+def age(value: Any, now: datetime) -> str:
+    d = _dt(value)
+    if d is None:
+        return "?"
+    secs = max(0, int((now - d).total_seconds()))
+    if secs < 3600:
+        return f"{secs // 60}m ago"
+    if secs < 86400:
+        return f"{secs // 3600}h ago"
+    return f"{secs // 86400}d ago"
+
+
+def quote(text: Any, limit: int = QUOTE_CHARS) -> str:
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+# --- writes ------------------------------------------------------------------------------------
+
+def turn_correlation_id() -> str:
+    raw = (os.environ.get(TURN_ENV) or "").strip()
+    return raw[:128] if CORR_RE.fullmatch(raw[:128] or "-") else ""
+
+
+def _publish_bus(event: OrionWantEventV1) -> None:
+    from orion.core.bus.async_service import OrionBusAsync
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+
+    url = os.environ.get("ORION_BUS_URL")
+    if not url:
+        raise WantError("ORION_BUS_URL is unset; the want was not saved")
+
+    async def go() -> None:
+        bus = OrionBusAsync(url=url)
+        await bus.connect()
+        try:
+            envelope = BaseEnvelope(kind=ORION_WANT_KIND, source=ServiceRef(name="orion-harness-governor"),
+                                    correlation_id=uuid4(), payload=event.model_dump(mode="json"))
+            await bus.publish(ORION_WANT_CHANNEL, envelope)
+        finally:
+            await bus.close()
+
+    asyncio.run(asyncio.wait_for(go(), timeout=PUBLISH_TIMEOUT_SEC))
+
+
+def _confirm(runner: PsqlRunner, event_id: str, sleep: Callable[[float], None]) -> bool:
+    """Bus publish is not the mirror landing: read the row back briefly (sql-writer lag is usually < 1.5 s)."""
+    start = time.monotonic()
+    for at_sec in MIRROR_RETRY_AT_SEC:
+        wait = at_sec - (time.monotonic() - start)
+        if wait > 0:
+            sleep(wait)
+        try:
+            if psql_rows(runner, event_sql(event_id)):
+                return True
+        except WantError:
+            pass
+    return False
+
+
+def _check_text(words: str, because: str) -> None:
+    if len(words) > MAX_WORDS_CHARS:
+        raise WantError(f"a want is at most {MAX_WORDS_CHARS} characters ({len(words)} given); say it shorter")
+    if len(because) > MAX_BECAUSE_CHARS:
+        raise WantError(f"--because is at most {MAX_BECAUSE_CHARS} characters ({len(because)} given)")
+
+
+def _require_turn(turn_corr: Optional[str]) -> str:
+    corr = turn_corr if turn_corr is not None else turn_correlation_id()
+    if not corr:
+        raise WantError(f"no turn id ({TURN_ENV} is unset): a want is saved from inside a turn, so it can be "
+                        "traced to what was said. Not saved.")
+    return corr
+
+
+def _save(event: OrionWantEventV1, runner: PsqlRunner, publish: Optional[PublishFn],
+          sleep: Callable[[float], None]) -> tuple[bool, dict[str, Any]]:
+    (publish or _publish_bus)(event)
+    confirmed = _confirm(runner, event.event_id, sleep)
+    body = event.model_dump(mode="json")
+    body["mirror_confirmed"] = confirmed
+    return confirmed, body
+
+
+def _unconfirmed(confirmed: bool) -> list[str]:
+    if confirmed:
+        return []
+    return ["UNCONFIRMED: published, but the Postgres row did not appear yet (sql-writer may lag, or the "
+            f"table/grant is not in place: {GRANT_HINT}). Check with `dig wants` later."]
+
+
+def cmd_write(words: str, because: str, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
+              now: Optional[datetime] = None, turn_corr: Optional[str] = None,
+              sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
+    _check_text(words, because)
+    corr = _require_turn(turn_corr)
+    note = ""
+    try:
+        same = [r for r in psql_rows(runner, list_sql()) if " ".join(str(r.get("words") or "").split()).lower()
+                == " ".join(words.split()).lower()]
+    except WantError as exc:
+        same, note = [], f"(could not check for the same want already active: {exc})"
+    if same:
+        raise WantError(f"you already hold this want as {same[0]['want_id']} (since {stamp(same[0].get('first_at'))}). "
+                        "Not saved again.")
+    event = OrionWantEventV1(want_id=new_want_id(), action="spoke", words=words, because=because, status="active",
+                             at=now or datetime.now(timezone.utc), turn_corr=corr)
+    confirmed, body = _save(event, runner, publish, sleep)
+    lines = [f"saved {event.want_id}: \"{quote(words, 200)}\"",
+             f"from turn {corr}; read it back any time: python -P -m orion.dig want {event.want_id}"]
+    if note:
+        lines.append(note)
+    return lines + _unconfirmed(confirmed), body
+
+
+def _head(runner: PsqlRunner, want_id: str) -> dict[str, Any]:
+    rows = psql_rows(runner, head_sql(want_id))
+    if not rows:
+        raise WantError(f"no want {want_id} (`dig wants` lists them; `dig wants <words>` finds dropped ones)")
+    return rows[0]
+
+
+def cmd_change(want_id: str, words: str, because: str, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
+               now: Optional[datetime] = None, turn_corr: Optional[str] = None,
+               sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
+    _check_text(words, because)
+    corr = _require_turn(turn_corr)
+    head = _head(runner, want_id)
+    if head.get("status") != "active":
+        raise WantError(f"{want_id} was dropped ({stamp(head.get('at'))}); say it again as a new want if you want it again")
+    if " ".join(str(head.get("words") or "").split()) == " ".join(words.split()):
+        raise WantError(f"{want_id} already says that. Not changed.")
+    event = OrionWantEventV1(want_id=want_id, action="changed", words=words, because=because, status="active",
+                             at=now or datetime.now(timezone.utc), turn_corr=corr,
+                             supersedes_event_id=str(head["event_id"]))
+    confirmed, body = _save(event, runner, publish, sleep)
+    lines = [f"changed {want_id}: \"{quote(words, 200)}\"",
+             f"was: \"{quote(head.get('words'), 200)}\" (kept in its history)"]
+    return lines + _unconfirmed(confirmed), body
+
+
+def cmd_drop(want_id: str, because: str, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
+             now: Optional[datetime] = None, turn_corr: Optional[str] = None,
+             sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
+    _check_text("", because)
+    corr = _require_turn(turn_corr)
+    head = _head(runner, want_id)
+    if head.get("status") != "active":
+        raise WantError(f"{want_id} is already dropped ({stamp(head.get('at'))})")
+    event = OrionWantEventV1(want_id=want_id, action="dropped", words=str(head.get("words") or ""), because=because,
+                             status="dropped", at=now or datetime.now(timezone.utc), turn_corr=corr,
+                             supersedes_event_id=str(head["event_id"]))
+    confirmed, body = _save(event, runner, publish, sleep)
+    lines = [f"dropped {want_id}: \"{quote(head.get('words'), 200)}\" (its history stays; `dig want {want_id}`)"]
+    return lines + _unconfirmed(confirmed), body
+
+
+# --- reads -------------------------------------------------------------------------------------
+
+def render_list(rows: list[dict[str, Any]], *, words: Optional[list[str]], now: datetime) -> list[str]:
+    if words:
+        head = (f"{len(rows)} want(s) holding {' '.join(words)!r} (active and dropped)" if rows
+                else f"no want holds {' '.join(words)!r} (active or dropped)")
+    else:
+        head = f"{len(rows)} active want(s), newest first" if rows else "no active wants saved yet"
+    lines = [head]
+    for r in rows:
+        changed = int(r.get("n_events") or 1) - 1
+        extra = [r.get("status") or "?"] if words else []
+        if changed:
+            extra.append(f"{changed} change(s)" if r.get("status") == "active" else f"{changed} later event(s)")
+        tail = f" ({', '.join(extra)})" if extra else ""
+        lines.append(f"{r.get('want_id')}  said {age(r.get('first_at'), now)}  \"{quote(r.get('words'), 160)}\"{tail}")
+    if rows:
+        lines.append("open one (its history and the chat it came from): python -P -m orion.dig want <want_id>")
+    return lines
+
+
+def cmd_list(args: list[str], runner: PsqlRunner, *, now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    words = search_words(args) if args else None
+    if args and not words:
+        raise WantError("wants <words>: give plain words to look for")
+    rows = psql_rows(runner, list_sql(words))
+    return render_list(rows, words=words, now=now or datetime.now(timezone.utc)), {"words": words, "wants": rows}
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _event_key(e: dict[str, Any]) -> tuple[datetime, str]:
+    return (_dt(e.get("at")) or _EPOCH, str(e.get("event_id") or ""))
+
+
+def fold_wants(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Events (any order, any wants) -> one dict per want, newest-said first: ``current`` (the head: the event
+    nothing supersedes, newest when two changes raced), ``origin`` (the spoke event: where it was said), and
+    ``history`` (every event, oldest first). Pure; dig `want <id>` and Hub's card both use it."""
+    by_want: dict[str, list[dict[str, Any]]] = {}
+    for e in events:
+        if e.get("want_id"):
+            by_want.setdefault(str(e["want_id"]), []).append(e)
+    out: list[dict[str, Any]] = []
+    for want_id, evs in by_want.items():
+        evs = sorted(evs, key=_event_key)
+        superseded = {e.get("supersedes_event_id") for e in evs if e.get("supersedes_event_id")}
+        heads = [e for e in evs if e.get("event_id") not in superseded] or evs
+        cur = max(heads, key=_event_key)
+        origin = next((e for e in evs if e.get("action") == "spoke"), evs[0])
+        out.append({"want_id": want_id, "current": cur, "origin": origin, "history": evs})
+    out.sort(key=lambda w: (_event_key(w["origin"])), reverse=True)
+    return out
+
+
+def render_show(want_id: str, events: list[dict[str, Any]], *, now: datetime) -> list[str]:
+    folded = [w for w in fold_wants(events) if w["want_id"] == want_id]
+    if not folded:
+        raise WantError(f"no want {want_id} (`dig wants` lists them; `dig wants <words>` finds dropped ones)")
+    cur, first, events = folded[0]["current"], folded[0]["origin"], folded[0]["history"]
+    lines = [f"{want_id} {cur.get('status')}, said {stamp(first.get('at'))} ({age(first.get('at'), now)})",
+             f"now: \"{quote(cur.get('words'))}\"",
+             f"because: \"{quote(cur.get('because'))}\"",
+             "history (oldest first):"]
+    for e in events:
+        lines.append(f"  {stamp(e.get('at'))} {e.get('action')}: \"{quote(e.get('words'), 200)}\" "
+                     f"because \"{quote(e.get('because'), 160)}\" (turn {e.get('turn_corr') or 'none'})")
+    corr = first.get("turn_corr") or ""
+    lines.append(f"where it was said (turn {corr or 'none'}):")
+    if first.get("session_id") or first.get("prompt") or first.get("response"):
+        lines.append(f"  chat {first.get('session_id') or '?'} at {stamp(first.get('chat_at'))}")
+        lines.append(f"  said to you: \"{quote(first.get('prompt'))}\"" if str(first.get("prompt") or "").strip()
+                     else "  you spoke first (no message before it)")
+        lines.append(f"  you replied: \"{quote(first.get('response'))}\"")
+        if first.get("session_id"):
+            lines.append(f"  that chat's tool steps: python -P -m orion.dig turn-steps {first.get('session_id')}")
+    elif first.get("workflow"):
+        lines.append(f"  a {first.get('workflow')} run at {stamp(first.get('trace_at'))}; it has no chat row "
+                     "(not a chat with a person)")
+    else:
+        lines.append("  no chat row or run trace found for that turn (it may not be mirrored yet)")
+    return lines
+
+
+def cmd_show(want_id: str, runner: PsqlRunner, *, now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    wid = check_want_id(want_id)
+    events = psql_rows(runner, show_sql(wid))
+    return render_show(wid, events, now=now or datetime.now(timezone.utc)), {"want_id": wid, "events": events}
+
+
+def run_want(args: list[str], runner: PsqlRunner, **kwargs: Any) -> tuple[str, list[str], dict[str, Any]]:
+    """``want ...`` -> (slug, lines, full result)."""
+    cmd, f = parse_want(args)
+    if cmd == "show":
+        lines, full = cmd_show(f["want_id"], runner, now=kwargs.get("now"))
+        return f"want-{f['want_id']}", lines, full
+    if cmd == "write":
+        lines, full = cmd_write(f["words"], f["because"], runner, **kwargs)
+    elif cmd == "change":
+        lines, full = cmd_change(f["want_id"], f["words"], f["because"], runner, **kwargs)
+    else:
+        lines, full = cmd_drop(f["want_id"], f["because"], runner, **kwargs)
+    return f"want-{cmd}-{full.get('want_id', 'new')}", lines, full

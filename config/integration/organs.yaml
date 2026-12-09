@@ -304,6 +304,15 @@ organs:
     intention_sources: [project_step]
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py
+  wants:
+    # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). Orion writes a want
+    # in their own words with `dig want` (spoke / changed / dropped), from inside the turn that said it. Each act
+    # is one orion_want experience (orion_want_event, insert-only via orion:dig:want). No magnitude: salience
+    # NULL. Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see its wants.
+    temporal_sources: [orion_want]
+    channels: ["orion:dig:want"]
+    reads_now: null
+    exempt_read: "a want is written by a dig command inside a chat or curiosity turn; that turn's stance already reads the now (organ chat / curiosity). A second read by the dig write would only cite what the turn already saw, so its cite would be fake (issue #4693)"
   rhythm:
     # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
     # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience

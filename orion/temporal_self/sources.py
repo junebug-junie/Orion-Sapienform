@@ -1559,6 +1559,31 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
     )
 
 
+WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+
+
+def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One act on one of Orion's wants (issue #4693): an ``orion_want_event`` row Orion wrote with
+    ``dig want``. Time: ``at``, when the command ran. Verdict: the act (spoke | changed | dropped). Label:
+    Orion's own words after a code-written prefix, never extracted from chat. related_refs: the want and the turn
+    it was said in (correlation:<turn>, which is chat_history_log.correlation_id for a chat turn). No magnitude:
+    salience NULL."""
+    action = str(row.get("action") or "")
+    want_id = " ".join(str(row.get("want_id") or "").split())
+    words = " ".join(str(row.get("words") or "").split())
+    if action not in WANT_ACTION_WORDS or not want_id or not words:
+        return None
+    turn = " ".join(str(row.get("turn_corr") or "").split())
+    refs = [f"want:{want_id}"] + ([f"correlation:{turn}"] if turn else [])
+    payload: dict[str, Any] = {"want_id": want_id, "action": action, "status": row.get("status"),
+                               "turn_corr": turn or None, "supersedes_event_id": row.get("supersedes_event_id")}
+    return _event(
+        kind="orion_want", table="orion_want_event", ref=row.get("event_id"), at=row.get("at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=turn or None, related_refs=refs,
+        label=clip(f"{WANT_ACTION_WORDS[action]}: {words}"), verdict=action, payload=payload,
+    )
+
+
 ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "chat_turn": chat_turn,
     "curiosity_run": curiosity_run,
@@ -1599,6 +1624,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "project_step": project_step,
     "rhythm_measure": rhythm_measure,
     "finding_bet": finding_bet,
+    "orion_want": orion_want,
 }
 
 
@@ -1612,11 +1638,11 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
-                                   "hub_browse", "room_arrival", "finding_bet"})
+                                   "hub_browse", "room_arrival", "finding_bet", "orion_want"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
-                                    "hub", "prediction_turn_self_bet"})
+                                    "hub", "prediction_turn_self_bet", "orion_want_event"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

@@ -6,6 +6,10 @@ on:
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "config/grammar/**"
       - "orion/dig/**"
+      - "orion/schemas/orion_want.py"                     # dig want (issue #4693)
+      - "orion/schemas/tests/test_orion_want_schema.py"
+      - "orion/harness/operator_brief.py"                 # the keep-a-want offer on emergence turns
+      - "orion/harness/tests/test_keep_want_offer.py"
       - "orion/refs.py"
       - "orion/self_inventory.py"
       - "orion/body_atlas/**"
@@ -43,6 +47,10 @@ on:
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "config/grammar/**"
       - "orion/dig/**"
+      - "orion/schemas/orion_want.py"                     # dig want (issue #4693)
+      - "orion/schemas/tests/test_orion_want_schema.py"
+      - "orion/harness/operator_brief.py"                 # the keep-a-want offer on emergence turns
+      - "orion/harness/tests/test_keep_want_offer.py"
       - "orion/refs.py"
       - "orion/self_inventory.py"
       - "orion/body_atlas/**"
@@ -93,6 +101,10 @@ jobs:
             SQLAlchemy==2.0.43 aiohttp==3.12.15 python-multipart requests python-dotenv loguru numpy==1.26.4
       - name: Dig kit + shared inventory (includes test_digs.py, `dig digs`)
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests
+      - name: Orion's wants (issue #4693; the event schema and the emergence-turn offer to keep a want)
+        run: |
+          PYTHONPATH=. python -m pytest -q -p no:cacheprovider \
+            orion/schemas/tests/test_orion_want_schema.py orion/harness/tests/test_keep_want_offer.py
       - name: Inner Sky trail resolver (refs, hops, blind filter, retention gap; `dig sky` uses it)
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/sky_trail/tests
       - name: Harness prefix with the dig line (turn-rules header rules still hold)

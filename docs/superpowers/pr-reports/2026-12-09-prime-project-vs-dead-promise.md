@@ -36,7 +36,7 @@ Juniper decided on 2026-12-09: a promise Hub can never carry does not push out a
 
 ## Outcome moved
 
-Failure mode removed: Orion's live project lost its slot to a promise nobody could carry.
+One path closed: promise intake can no longer push Orion's live project out for a promise Hub can never carry. A forward simulation of live Prime state (2026-12-09 15:34Z, 24 h, the hand-back's loop guard applied, no new events or renewals modeled) shows the difference. On main, waiting consult promise `360ddfc7a1440350` displaces the project `3f0f7a59a32ff0cf` at +13 h. With this patch the project keeps its slot until it fades at +17 h, if nothing renews it. Another path stays open: the waiting-concern contest can still close a quiet live project (it did live at 2026-12-09 08:15Z, a letter thread). That is issue #4864, waiting on Juniper.
 
 ## Current architecture
 
@@ -117,7 +117,8 @@ scripts/safe_docker_build.sh orion-mind up -d --build   # after merge, from the 
 - Mitigation: the displacement keeps its usual close note, which wakes Prime.
 - Live path UNVERIFIED until orion-mind is redeployed.
 - The waiting-concern contest can still close a live project after 12 quiet hours; it did live at 2026-12-09 08:15Z. Not in Juniper's decision, so ticketed: issue #4864 (needs-juniper).
-- Issues opened: issue #4864. Issues closed: issue #4777.
+- A promise that waits because of the project leaves no durable trace yet; only Redis state and recent outcomes show it. Live proof of the wait path is UNVERIFIED until issue #4878 lands. The take-the-next-slot path does leave one: the close note in `grammar_acts.outcome_note` names the spared project.
+- Issues opened: issue #4864, issue #4878. Issues closed: issue #4777.
 
 ## PR link
 

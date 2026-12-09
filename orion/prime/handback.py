@@ -74,22 +74,15 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.prime.acts import settle_concern
 from orion.prime.slots import known_ids, queue, seat_promise
-from orion.prime.state import (CARRIED_PROMISE_WHO, CONCERN_TTL, MAX_CONCERNS, PROMISE_EVENT_PREFIX, PROMISE_TEXT_CAP,
-                               PrimeConcernV1, PrimeStateV1, note_change, promise_never_carried)
+from orion.prime.state import (CARRIED_PROMISE_WHO, CONCERN_TTL, MAX_CONCERNS, PROMISE_CONCERN_LEAD,
+                               PROMISE_EVENT_PREFIX, PROMISE_TEXT_CAP, WHO_WORDS, PrimeConcernV1, PrimeStateV1,
+                               concern_turn_who, note_change, promise_concern_who, promise_never_carried)
 from orion.regulation.juniper_turns import is_browser_surface_turn
 
 TURNS_KEY = "orion:prime:turns"
 HANDBACK_CHANNEL = "orion:cockpit:hop"
 
 TurnWho = Literal["chat_juniper", "curiosity", "consult", "letter", "intention", "play"]
-WHO_WORDS: dict[str, str] = {
-    "chat_juniper": "chat with Juniper",
-    "curiosity": "curiosity run",
-    "consult": "consult with Claude",
-    "letter": "day letter",
-    "intention": "carry turn for something I took on",
-    "play": "game sitting",
-}
 
 CURIOSITY_SESSION_ID = "orion_curiosity"
 # orion/consult/core.py ORION_SESSION_PREFIX (a test pins the two together).
@@ -343,28 +336,6 @@ PROMISE_TO: dict[str, str] = {
     "intention": "in a carry turn",
     "play": "during a game sitting",
 }
-
-
-# A promise concern's ``text`` opens with this, then the turn's ``WHO_WORDS`` and " (" (``fold_turn_signals``).
-# Since #3785 the concern also carries ``turn_who``; the text read below is only the fallback for a concern saved
-# before that field (in Redis orion:prime:state, up to its 72 h life).
-PROMISE_CONCERN_LEAD = "a promise I made in a "
-
-
-def promise_concern_who(text: str) -> Optional[str]:
-    """Which kind of turn made the promise a concern holds, read back from the text ``fold_turn_signals`` wrote
-    (#3772: the take-on must know whether the turn had a chat thread). None when the text is not one this module
-    writes today (e.g. the pre-11-12 "a thread I opened ..." wording). Fallback only: read ``concern_turn_who``."""
-    if not text.startswith(PROMISE_CONCERN_LEAD):
-        return None
-    rest = text[len(PROMISE_CONCERN_LEAD):]
-    return next((who for who, words in WHO_WORDS.items() if rest.startswith(f"{words} (")), None)
-
-
-def concern_turn_who(concern: PrimeConcernV1) -> Optional[str]:
-    """Which kind of turn made a promise concern's promise: the typed ``turn_who`` field (#3785), else the text a
-    concern saved before that field still carries (``promise_concern_who``)."""
-    return concern.turn_who or promise_concern_who(concern.text)
 
 
 def promise_text(who: TurnWho, quotes: Sequence[str], at: datetime) -> Optional[str]:

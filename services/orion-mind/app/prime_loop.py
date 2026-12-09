@@ -1596,9 +1596,10 @@ class PrimeRuntime(MindLoopRuntime):
                 *self.turn_record.turn_concerns_opened_at, *([now] * len(opened_promises))]})
             for cid in opened_promises:
                 self.turn_record = note_opened_later(self.turn_record, cid)
-        if rep.seated or rep.displaced or rep.expired:
-            logger.info("prime_concern_contest seated=%s displaced=%s expired=%s waiting=%d",
+        if rep.seated or rep.displaced or rep.moved or rep.expired:
+            logger.info("prime_concern_contest seated=%s displaced=%s moved=%s expired=%s waiting=%d",
                         ",".join(rep.seated) or "-", ",".join(f"{h}>{b}" for h, b in rep.displaced) or "-",
+                        ",".join(f"{h}>{b}" for h, b in rep.moved) or "-",
                         ",".join(rep.expired) or "-", len(self.state.waiting))
         return rep
 

@@ -13,8 +13,9 @@ orion/attention/concern_contest.py; this module applies them to ``PrimeStateV1``
 * **A new promise always gets a slot** (#3656, Juniper 2026-11-24). Live 11-17 21:55Z and six times on 11-23 a promise
   was refused with "already holding 3 concerns" and lost. It now pushes out the weakest held concern that is not a
   promise and was not taken on (``concern_contest.intake_victim``); no quiet rule. A promise never pushes out a
-  promise, with one exception (issue #3777): a promise made in a chat with Juniper may push out a promise that can
-  never be carried (made in a curiosity run, consult, letter or game sitting; ``state.promise_never_carried``).
+  promise. One exception (issue #3777): a promise made in a chat with Juniper moves a promise Hub can never carry (made
+  in a curiosity run, consult, letter or game sitting; ``state.promise_never_carried``) back to waiting, before it
+  would push out a non-promise. That promise is not closed: its life keeps running and it opens again when it can.
   If every slot holds a promise or something Prime took on, the promise waits, and the turn says so.
 * **Waiting promises from a chat with Juniper open first.** Live 12-08, Orion's "I'm going to build it." waited 9th
   of 9 behind promises the take-on always refuses.
@@ -64,8 +65,8 @@ LETTER_EVENT_PREFIX = "orion_day_letter:"
 LETTER_GROUP_CAP = 2
 
 PromiseBound = Callable[[PrimeStateV1, PrimeConcernV1], Optional[str]]
-# The close-note reason when a promise from a chat with Juniper takes a never-carried promise's slot (issue #3777).
-DEAD_PROMISE_INTAKE = "takes the slot of a promise that can never be carried"
+# The frame line when a promise from a chat with Juniper moves a never-carried promise back to waiting (issue #3777).
+DEAD_PROMISE_INTAKE = "took the slot of a promise Hub can never carry"
 
 
 def _outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
@@ -158,15 +159,18 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
         return _seat(state, promise, now), True, None
     if contest:
         victim = intake_victim([entry(c, state, now, taken_on=taken_on) for c in state.concerns], now)
-        # A promise from a chat with Juniper takes the slot of a promise that can never be carried (issue #3777)
-        # before a live non-promise (it may be Orion's project). A held concern that is already done goes first.
-        dead = None if victim is not None and victim.done else _never_carried_victim(
+        # A promise from a chat with Juniper takes the slot of a promise Hub can never carry (issue #3777) before a live
+        # non-promise (it may be Orion's project). A held concern that is already done goes first. The promise it
+        # moves is not closed: it goes back to waiting with its own life, since Orion's next run may still keep it.
+        dead = None if victim is not None and victim.done else _never_carried_to_move(
             state, promise, now, taken_on=taken_on)
         if dead is not None:
-            state = displace(state, dead, promise, now=now,
-                             held_score=score(entry(dead, state, now, taken_on=taken_on), now), by_score=None,
-                             reason=f"a promise I made in a chat with Juniper {DEAD_PROMISE_INTAKE} (it has no "
-                                    "chat thread to answer in)")
+            age_h = max(0.0, (now - dead.last_evidence_at).total_seconds() / 3600.0)
+            state = state.model_copy(update={"concerns": [c for c in state.concerns if c.concern_id != dead.concern_id]})
+            state = note_change(queue(state, dead),
+                                f"a promise I made in a chat with Juniper ({promise.concern_id}) {DEAD_PROMISE_INTAKE}"
+                                f" ({dead.concern_id}, evidence {age_h:.1f} h old, the oldest of those); it waits "
+                                f"for a slot again and is not closed: my own next run may still keep it")
             return _seat(state, promise, now), True, None
         if victim is not None:
             held = next(c for c in state.concerns if c.concern_id == victim.concern_id)
@@ -180,23 +184,23 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
     return queue(state, promise), False, why
 
 
-def _never_carried_victim(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
-                          taken_on: frozenset[str]) -> Optional[PrimeConcernV1]:
-    """For a promise made in a chat with Juniper: the weakest held promise that can never be carried and that Prime
-    did not take on, or None (issue #3777). Any other promise gets None: a promise never pushes out a promise."""
+def _never_carried_to_move(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
+                           taken_on: frozenset[str]) -> Optional[PrimeConcernV1]:
+    """For a promise made in a chat with Juniper: the held promise Hub can never carry that goes back to waiting, or
+    None (issue #3777). Only one the contest itself protects as "a promise" (``entry``: not done, not taken on), with no
+    question in flight (moving it would orphan the answer). The oldest evidence goes: live promise concerns are
+    unscored, so ``strength`` orders them by evidence age. Any other promise gets None: a promise never moves a
+    promise."""
     if promise.turn_who != CARRIED_PROMISE_WHO:
         return None
-    dead = [c for c in state.concerns
-            if promise_never_carried(c) and c.graded is None and c.concern_id not in taken_on]
-    if not dead:
-        return None
-
-    def key(c: PrimeConcernV1) -> tuple:
-        # Like ``concern_contest.intake_victim``: a concern with a question in flight goes last.
+    movable = []
+    for c in state.concerns:
         e = entry(c, state, now, taken_on=taken_on)
-        return (e.in_flight is not None and not e.done, strength(e, now))
-
-    return min(dead, key=key)
+        if promise_never_carried(c) and e.never_displaced == "a promise" and e.in_flight is None:
+            movable.append((strength(e, now), c))
+    if not movable:
+        return None
+    return min(movable, key=lambda sc: sc[0])[1]
 
 
 @dataclass
@@ -204,6 +208,8 @@ class ContestReport:
     seated: list[str] = field(default_factory=list)
     # (held id, by id)
     displaced: list[tuple[str, str]] = field(default_factory=list)
+    # (held id, by id): a promise Hub can never carry, moved back to waiting by a chat promise (issue #3777); not closed.
+    moved: list[tuple[str, str]] = field(default_factory=list)
     expired: list[str] = field(default_factory=list)
 
 
@@ -238,7 +244,9 @@ def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] 
         state, seated, _why = seat_promise(state, p, now, taken_on=taken_on, contest=contest)
         if seated:
             rep.seated.append(p.concern_id)
-            rep.displaced.extend((cid, p.concern_id) for cid in before - {c.concern_id for c in state.concerns})
+            waiting_now = {w.concern_id for w in state.waiting}
+            for cid in before - {c.concern_id for c in state.concerns}:
+                (rep.moved if cid in waiting_now else rep.displaced).append((cid, p.concern_id))
 
     def ranked_rest() -> list[PrimeConcernV1]:
         rest = [w for w in state.waiting if not is_promise_concern(w)]

@@ -39,11 +39,12 @@ Checks (exit 1 on any failure):
 * promise_3656  -- ON: the 11-17 21:55Z promise (d391d241) opens at once, displacing a non-promise concern;
 * no_promise_lost -- ON: every promise opens or is still waiting at the end; none is dropped. A promise that waited
                    until its 72 h ran out would be counted as expired and fail this;
-* no_churn      -- ON: no contest displacement (promise intake, including issue #3777's, is exempt) of a concern quiet
-                   for less than half its life, with a question open,
+* no_churn      -- ON: no contest displacement of a concern quiet for less than half its life, with a question open,
                    or that Prime had not thought about since it went quiet and got its slot (acceptance check 4);
-* never_a_promise -- ON: no promise is ever displaced (Q3), except a promise that can never be carried, which a promise
-                   from a chat with Juniper may displace (issue #3777);
+* never_a_promise -- ON: no promise is ever displaced (Q3): closed by the contest. A never-carried promise a chat
+                   promise moves back to waiting (issue #3777) is not closed, so it does not count;
+* chat_promise_3777 -- ON: the 11-23 chat promise 1a25cb9a opens at once over never-carried curiosity promise
+                   ba9b129bcdd06506, which is moved back to waiting, never closed and never expired;
 * notes         -- ON: every displacement's close note starts "displaced: by <id>; score <held> held vs <new> new;".
 
 Run: ``PYTHONPATH=. python orion/prime/evals/run_concern_contest_replay.py``.
@@ -60,10 +61,9 @@ from typing import Any
 
 from orion.prime import handback as hb
 from orion.prime import slots
-from orion.prime.slots import DEAD_PROMISE_INTAKE
 from orion.prime.acts import settle_concern
 from orion.prime.day_letter import thread_concern_id, thread_concerns
-from orion.prime.state import (MAX_CONCERNS, promise_never_carried, PrimeConcernV1, PrimeNominationV1, PrimeSnapshotV1,
+from orion.prime.state import (MAX_CONCERNS, PrimeConcernV1, PrimeNominationV1, PrimeSnapshotV1,
                                PrimeStateV1, close_concern, concern_ttl, is_promise_concern, observe, touch_concern)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "concern_contest_live_2026-11-17_24.json"
@@ -158,9 +158,7 @@ def replay(fx: dict[str, Any], *, contest: bool) -> Run:
             c = held[r.concern_id]
             run.displaced.append({"concern_id": r.concern_id, "at": at, "note": r.note,
                                   "quiet": at - c.last_evidence_at, "half_life": concern_ttl(c) / 2,
-                                  "intake": ("a new promise always gets a slot" in r.note
-                                             or DEAD_PROMISE_INTAKE in r.note),
-                                  "dead_intake": DEAD_PROMISE_INTAKE in r.note and promise_never_carried(c),
+                                  "intake": "a new promise always gets a slot" in r.note,
                                   "promise": is_promise_concern(c),
                                   "question_open": any(n.concern_id == c.concern_id for n in before.open_nominations),
                                   "seen": (before.last_thought_at is not None and before.last_thought_at
@@ -274,7 +272,12 @@ def main() -> int:
                                     for c, how in on.promise_open.items())),
         "no_churn": all(d["intake"] or (d["quiet"] >= d["half_life"] and not d["question_open"] and d["seen"])
                         for d in on.displaced),
-        "never_a_promise": not any(d["promise"] and not d["dead_intake"] for d in on.displaced),
+        "never_a_promise": not any(d["promise"] for d in on.displaced),
+        # Issue #3777: the 11-23 02:02Z chat promise (corr 1a25cb9a) opens at once by moving never-carried curiosity
+        # promise ba9b129bcdd06506 back to waiting. That promise is never closed: it opens again or still waits.
+        "chat_promise_3777": (any(c.startswith("1a25cb9a") and how == "at once" for c, how in on.promise_open.items())
+                              and "ba9b129bcdd06506" not in {d["concern_id"] for d in on.displaced}
+                              and "ba9b129bcdd06506" not in on.expired),
         "notes": all(d["note"].startswith("displaced: by ") and " held vs " in d["note"] for d in on.displaced),
     }
     settled_live = {x["concern_id"]: _t(x["at"]) for x in fx["settles"]}

@@ -438,6 +438,21 @@ def _dead_promise(cid, corr, *, who="curiosity", evidence_h=1.0):
                           opened_at=at, last_evidence_at=at, turn_who=who)
 
 
+@pytest.mark.parametrize("who", [*hb.WHO_WORDS, "some_new_kind", None])
+@pytest.mark.parametrize("typed", [True, False])
+def test_never_carried_reads_who_exactly_like_the_take_on(who, typed):
+    # Orion's review, PR #4770 Q8: the slot rule and the take-on must agree for every kind of turn, an unknown kind,
+    # no kind, and a concern saved before turn_who (its kind is read from the text).
+    from orion.prime.intention_sources import turn_promise
+    from orion.prime.state import promise_never_carried
+    words = hb.WHO_WORDS.get(who or "", "")
+    text = f"{hb.PROMISE_CONCERN_LEAD}{words} (1 promise)" if words else "a promise (no kind in its text)"
+    c = PrimeConcernV1(concern_id="aaaaaaaaaaaaaaaa", text=text, event_ref="turn:x", opened_at=T0, last_evidence_at=T0,
+                       turn_who=who if typed else None)
+    assert promise_never_carried(c) == (turn_promise.take_on_refusal(c) is not None)
+    assert not promise_never_carried(c.model_copy(update={"event_ref": "project:p"}))
+
+
 def test_the_carried_kind_is_the_take_on_adapters_thread_kind():
     from orion.prime.intention_sources import turn_promise
     from orion.prime.state import CARRIED_PROMISE_WHO
@@ -471,11 +486,12 @@ def test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back
     assert folded[0].opened_concern_id == cid and folded[0].thread_refused is None
     ids = {c.concern_id for c in state.concerns}
     assert cid in ids and "4ae6ca29d94aff9c" in ids and len(ids) == MAX_CONCERNS
-    rec = state.concern_record[-1]
-    # The weaker dead promise (older evidence) gave its slot, with a close note that says why.
-    assert rec.concern_id == "3859e80b792dd7af" and rec.end == "displaced"
-    assert "can never be carried" in rec.note
-    assert any("gave its slot" in c for c in state.pending_changes)
+    # The never-carried promise with the oldest evidence went back to waiting. It is not closed: Orion's next run
+    # may still keep it (Orion's review, PR #4770 Q1).
+    assert "3859e80b792dd7af" not in ids and [w.concern_id for w in state.waiting] == ["3859e80b792dd7af"]
+    assert not state.concern_record
+    assert any("took the slot of a promise Hub can never carry (3859e80b792dd7af" in c and "not closed" in c
+               for c in state.pending_changes)
 
 
 def test_a_dead_promise_never_pushes_out_a_promise_it_waits():
@@ -517,4 +533,6 @@ def test_a_chat_promise_spares_a_dead_promise_with_a_question_in_flight():
         update={"open_nominations": [nom]})
     chat = _dead_promise("dddddddddddddddd", "chat", who="chat_juniper", evidence_h=0)
     state, seated, _ = slots.seat_promise(state, chat, T0)
-    assert seated and state.concern_record[-1].concern_id == "bbbbbbbbbbbbbbbb"
+    # The promise with a question in flight is never moved (its answer would land on nothing).
+    assert seated and [w.concern_id for w in state.waiting] == ["bbbbbbbbbbbbbbbb"]
+    assert "aaaaaaaaaaaaaaaa" in {c.concern_id for c in state.concerns}

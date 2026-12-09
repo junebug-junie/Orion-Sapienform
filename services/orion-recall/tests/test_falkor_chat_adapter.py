@@ -56,9 +56,11 @@ def test_fetch_falkor_chatturn_fragments_full_shape(monkeypatch) -> None:
     assert frag["text"] == 'ExactUserText: "hi Circe"\nOrionResponse: "hello"'
     assert frag["ts"] > 0
     # Author tag from the row's columns (continuity_authorship.row_line_author), same rule as sql_chat.
-    assert frag["tags"] == ["falkor", "chat", "chatturn", "author:user"]
+    assert frag["tags"] == ["falkor", "chat", "chatturn", "author:user", "reply_author:orion_reply"]
     assert frag["score"] == 0.50
-    assert frag["meta"] == {}
+    # Where the prompt ends in "text": the belief window splits the pair there (issue #4743).
+    assert frag["meta"] == {"pair_user_chars": len('ExactUserText: "hi Circe"')}
+    assert frag["text"][: frag["meta"]["pair_user_chars"]] == 'ExactUserText: "hi Circe"'
 
     # LIMIT is bounded (not passed through raw) -- confirms the max(1, min(...,100)) clamp.
     cypher, params = fake_client.calls[0]
@@ -106,7 +108,7 @@ def test_fetch_falkor_chatturn_fragments_aitown_row_gets_marker_and_tag(monkeypa
     assert len(out) == 1
     frag = out[0]
     assert frag["text"] == '[ai-town] Sable: "hi there"\nOrion (in ai-town): "hello traveler"'
-    assert frag["tags"] == ["falkor", "chat", "chatturn", "aitown", "author:npc"]
+    assert frag["tags"] == ["falkor", "chat", "chatturn", "aitown", "author:npc", "reply_author:npc"]
 
 
 def test_fetch_falkor_chatturn_fragments_drops_turns_with_no_postgres_row(monkeypatch) -> None:

@@ -107,6 +107,16 @@ def row_line_author(prompt: Any, response: Any, client_meta: Any) -> Tuple[str, 
         return NPC, None
     if str(prompt or "").strip():
         return USER, None
+    return response_author(client_meta)
+
+
+def response_author(client_meta: Any) -> Tuple[str, Optional[str]]:
+    """(author, responder name) of a chat_history_log row's response column: who wrote the reply
+    half of the row, whether or not the row also has a prompt. Same rule as an empty-prompt row
+    in row_line_author (the belief lane renders both halves, issue #4743)."""
+    platform, _ = chat_source_platform(client_meta)
+    if platform == AITOWN_TAG:
+        return NPC, None
     meta = _meta_dict(client_meta)
     responder = meta.get("external_responder")
     if isinstance(responder, dict) and (responder.get("participant_kind") or responder.get("participant_id")):
@@ -132,6 +142,42 @@ def author_tags(author: str, name: Optional[str] = None) -> List[str]:
     if name:
         tags.append(f"{AUTHOR_NAME_TAG}{name}")
     return tags
+
+
+REPLY_AUTHOR_TAG = "reply_author:"
+REPLY_AUTHOR_NAME_TAG = "reply_author_name:"
+
+
+def reply_tags(author: str, name: Optional[str] = None) -> List[str]:
+    tags = [f"{REPLY_AUTHOR_TAG}{author}"]
+    if name:
+        tags.append(f"{REPLY_AUTHOR_NAME_TAG}{name}")
+    return tags
+
+
+def reply_author_tags(client_meta: Any) -> List[str]:
+    """Tags naming who wrote the response half of a row (belief lane, issue #4743)."""
+    return reply_tags(*response_author(client_meta))
+
+
+def item_reply_author(item: MemoryItemV1) -> Tuple[str, Optional[str]]:
+    """(author, name) of the response half of a chat item. A row whose prompt is empty carries its
+    reply author in the author tag; a row with a prompt carries it in reply_author. No tag that
+    names the reply's author (rdf_chat, any fetch path without client_meta) reads as `unknown`:
+    the author comes from the row or not at all, never from a default (Orion r1 q3 on PR #4786)."""
+    author, name = None, None
+    for tag in item.tags or []:
+        t = str(tag)
+        if t.startswith(REPLY_AUTHOR_TAG):
+            author = t[len(REPLY_AUTHOR_TAG):] or None
+        elif t.startswith(REPLY_AUTHOR_NAME_TAG):
+            name = t[len(REPLY_AUTHOR_NAME_TAG):] or None
+    if author:
+        return author, name
+    row_author, row_name = item_author(item)
+    if row_author in (*ORION_AUTHORS, PEER, NPC):
+        return row_author, row_name
+    return UNKNOWN, None
 
 
 def item_author(item: MemoryItemV1) -> Tuple[str, Optional[str]]:
@@ -294,6 +340,65 @@ def _cut(body: str, budget: int, opening: int) -> str:
     return cut
 
 
+def orion_allowance(
+    user_chars: int,
+    bodies: Dict[Any, str],
+    *,
+    max_share: float,
+    floor_chars: int,
+) -> Dict[str, Any]:
+    """Orion's room in a thread: the largest of max_share of the thread (from Juniper's chars),
+    floor_chars, and the sum of every Orion line's opening sentence (each capped at floor_chars).
+    One rule for the continuity bound and the belief bound (issue #4743). `bodies` maps a line key
+    to that Orion line's text. Callers pass a clamped share and a floor already at
+    MIN_FLOOR_CHARS or more."""
+    share = clamp_share(max_share)
+    floor = int(floor_chars)
+    share_allowance = int(share / (1.0 - share) * int(user_chars))
+    # A line longer than its opening keeps the opening plus room for the cut mark, and the two
+    # together stay within floor_chars.
+    openings: Dict[Any, int] = {}
+    for i, body in bodies.items():
+        whole = opening_sentence_len(body, floor)
+        openings[i] = whole if len(body) <= whole else opening_sentence_len(body, max(1, floor - len(_MARK)))
+    base = {
+        i: len(body) if len(body) <= openings[i] else min(len(body), openings[i] + len(_MARK))
+        for i, body in bodies.items()
+    }
+    openings_total = sum(base.values())
+    allowed = max(share_allowance, floor, openings_total)
+    return {
+        "allowed": allowed,
+        "share_allowance": share_allowance,
+        "openings_total": openings_total,
+        "openings": openings,
+        "base": base,
+        "floor": floor,
+        "allowance_from": (
+            "share" if share_allowance >= max(floor, openings_total)
+            else "openings" if openings_total > floor
+            else "floor"
+        ),
+    }
+
+
+def cut_bodies(bodies: Dict[Any, str], room: Dict[str, Any], newest_first: List[Any]) -> Dict[Any, str]:
+    """The Orion lines the allowance shortens, key -> cut text. Each line keeps its opening; room
+    left after the openings goes to `newest_first` in that order."""
+    budget = dict(room["base"])
+    remaining = room["allowed"] - room["openings_total"]
+    for key in newest_first:
+        extra = min(remaining, len(bodies[key]) - budget[key])
+        budget[key] += extra
+        remaining -= extra
+    out: Dict[Any, str] = {}
+    for key, body in bodies.items():
+        if budget[key] >= len(body):
+            continue
+        out[key] = _cut(body, budget[key], room["openings"][key])
+    return out
+
+
 def apply_self_echo_bound(
     items: List[MemoryItemV1],
     *,
@@ -339,36 +444,17 @@ def apply_self_echo_bound(
 
     mid = measure(out)
     orion_total = mid["orion_reply_chars"] + mid["orion_unprompted_chars"]
-    share_allowance = int(share / (1.0 - share) * mid["user_chars"])
     bodies = {i: str(out[i].snippet).partition(": ")[2] for i in orion_idx}
-    # A line longer than its opening keeps the opening plus room for the cut mark, and the two
-    # together stay within floor_chars.
-    openings = {}
-    for i in orion_idx:
-        whole = opening_sentence_len(bodies[i], floor)
-        openings[i] = whole if len(bodies[i]) <= whole else opening_sentence_len(bodies[i], max(1, floor - len(_MARK)))
-    base = {
-        i: len(bodies[i]) if len(bodies[i]) <= openings[i] else min(len(bodies[i]), openings[i] + len(_MARK))
-        for i in orion_idx
-    }
-    floor_total = sum(base.values())
-    allowed = max(share_allowance, floor, floor_total)
+    room = orion_allowance(mid["user_chars"], bodies, max_share=share, floor_chars=floor)
+    allowed, floor_total, share_allowance = room["allowed"], room["openings_total"], room["share_allowance"]
     clamped = 0
     cut_ids: List[str] = []
     fired = bool(orion_idx) and orion_total > allowed
     if fired:
-        budget = dict(base)
-        remaining = allowed - floor_total
-        for idx in _newest_first(out, orion_idx):
-            extra = min(remaining, len(bodies[idx]) - budget[idx])
-            budget[idx] += extra
-            remaining -= extra
-        for idx in orion_idx:
-            body = bodies[idx]
-            if budget[idx] >= len(body):
-                continue
+        cut = cut_bodies(bodies, room, _newest_first(out, orion_idx))
+        for idx, text in cut.items():
             label = str(out[idx].snippet).partition(": ")[0]
-            out[idx] = out[idx].model_copy(update={"snippet": f"{label}: {_cut(body, budget[idx], openings[idx])}"})
+            out[idx] = out[idx].model_copy(update={"snippet": f"{label}: {text}"})
             clamped += 1
             cut_ids.append(str(out[idx].id))
 
@@ -388,11 +474,7 @@ def apply_self_echo_bound(
         # Which term set Orion's room this turn: the share of Juniper's words, the floor, or the
         # sum of every Orion line's opening sentence (each capped at floor_chars).
         "allowance_chars": allowed,
-        "allowance_from": (
-            "share" if share_allowance >= max(floor, floor_total)
-            else "openings" if floor_total > floor
-            else "floor"
-        ),
+        "allowance_from": room["allowance_from"],
         "orion_openings_chars": floor_total,
         "bound_fired": fired,
         "bound_enabled": True,

@@ -1,0 +1,31 @@
+# Claude universe control plane (orion/dev_universe/control/server.py): handoffs, tangents,
+# flags for Prime, the Prime seat, and typed delivery into cc-* tmux panes. Loopback only
+# (127.0.0.1:8791). A systemd *user* unit, because it drives the user's tmux servers and
+# starts claude, which no container can.
+#
+# Install or update: orion/dev_universe/systemd/install.sh (from the primary main checkout).
+# State, coordination log and tokens: ~/.orion/dev-universe/ (mode 700; never mount it into
+# a container). control.token and prime.token are created at start, mode 600.
+
+[Unit]
+Description=Orion Claude universe control plane (handoffs, tangents, Prime seat)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/scripts/Orion-Sapienform
+Environment=PYTHONPATH=/mnt/scripts/Orion-Sapienform
+Environment=PYTHONUNBUFFERED=1
+# claude (~/.local/bin), tmux, systemd-run.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/mnt/scripts/Orion-Sapienform/.venv/bin/python -m orion.dev_universe.control.server --host 127.0.0.1 --port 8791
+Restart=on-failure
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=300
+# Workers and the Prime seat run in their own systemd-run scopes, so a restart of this
+# unit does not kill them.
+
+[Install]
+WantedBy=default.target

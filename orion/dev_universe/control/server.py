@@ -1,0 +1,985 @@
+"""The Claude universe control plane: 127.0.0.1:8791, loopback only.
+
+It spawns workers, types messages into their tmux panes, records handoffs and tangents,
+raises flags for Prime every 15 s, and serves Prime's digest. Every write is a POST that
+needs the X-DU-Token header and a JSON body with command_id, actor and authority_class.
+A repeated command_id returns the first successful result and does nothing again.
+
+Two tokens, both created at start with mode 600 in ~/.orion/dev-universe/:
+
+- control.token: Juniper and her sessions. All authority classes.
+- prime.token: the Prime seat. observe, propose and coordinate only; execute is refused.
+
+Both live in the same user's home, so the split is a guard against mistakes, not a wall.
+
+Nothing here merges, pushes or closes a PR. Design: docs/superpowers/specs/
+2026-12-02-claude-prime-universe-design.md, section "Patch 2 + 3".
+
+    python -m orion.dev_universe.control.server            # 127.0.0.1:8791
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+from aiohttp import web
+
+from orion.dev_universe import live as live_mod
+from orion.dev_universe import resume as resume_mod
+from orion.dev_universe.control import flags as flags_mod
+from orion.dev_universe.control import handoff as handoff_mod
+from orion.dev_universe.control import tangents as tangents_mod
+from orion.dev_universe.control.fold import LogFold
+from orion.dev_universe.control.log import (AUTHORITY_CLASSES, SESSION_ID_RE, EditLog, EditTail, EventLog,
+                                            state_dir as default_state_dir, ts_of, valid_actor)
+
+PORT = 8791
+CLASS_RANK = {c: i for i, c in enumerate(AUTHORITY_CLASSES)}
+PRIME_CLASSES = frozenset({"observe", "propose", "coordinate"})
+COMMAND_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,80}$")
+FLAG_SECONDS = 15.0
+PING_SECONDS = 60.0
+# The flagger keeps only edits younger than this in memory (10 minutes); must be more than
+# the same-file window.
+EDIT_MEMORY_SECONDS = 600.0
+# At start, events older than this raise no flag (a fresh install must not flood Prime).
+FLAG_LOOKBACK_SECONDS = 600.0
+# A spawn with no session_bound after this long is flagged spawn_unbound: claude is up but never
+# ran a turn (for example it waits at "Do you trust the files in this folder?").
+UNBOUND_SECONDS = 60.0
+# Spawns logged up to this long before the control plane started are still checked once.
+UNBOUND_LOOKBACK_SECONDS = 600.0
+MAX_MESSAGE_CHARS = 4000
+# tmux refuses a command line much over ~16 KB. A spawn's prompt, extra args and folder must
+# fit under this, encoded as UTF-8. A handoff prompt is short: it points at the page on disk.
+MAX_SPAWN_ARG_BYTES = 12_000
+# After a launch, wait this long and check the pane again. claude that exits at once (a bad
+# argument, a crash) leaves no session, and the caller must hear about it.
+SETTLE_SECONDS = 2.0
+MAIN_CHECKOUT = "/mnt/scripts/Orion-Sapienform"
+PRIME_ROLE = (
+    "You are Claude Prime, the one supervising seat of the Claude universe. Your role: observe, propose, "
+    "coordinate. Never merge, push or close a PR. Act only through scripts/universe "
+    "(python3 -m orion.dev_universe.control.cli): read `scripts/universe digest` when you start, at your own "
+    "handoff, and when a line '[flag <kind>] run: scripts/universe digest' is typed to you. Talk to a worker "
+    "with Claude Code's SendMessage when you want a conversation, and record what you sent with "
+    "`scripts/universe log message`."
+)
+PRIME_FIRST_PROMPT = "Run scripts/universe digest and tell Juniper, in plain short sentences, what needs a manager."
+
+
+def handoff_prompt(lineage: str, page: Path | str) -> str:
+    """The successor's first prompt. Short, so it never hits tmux's command limit; the page stays on disk."""
+    return (f"You are continuing lineage {lineage} after a handoff. Read your handoff page first: {page}. "
+            "Then continue from its Doing and Open sections.")
+
+
+def from_line(actor: str, command_id: str, text: str) -> str:
+    """The line typed into a pane for a delivered message."""
+    return f"[from {actor}, command {command_id}] {text}"
+
+
+def ping_line(kind: str) -> str:
+    """The line typed into Prime's pane for a flag."""
+    return f"[flag {kind}] run: scripts/universe digest"
+
+
+def can_bind(folder: str) -> bool:
+    """True when the checkout claude starts in has a SessionStart hook that logs session_bound.
+    Claude Code loads hooks from the folder's own checkout, so a worktree on a branch older
+    than this feature never binds; spawn_unbound skips those spawns instead of crying wolf."""
+    p = Path(folder)
+    for d in (p, *p.parents):
+        hook = d / "scripts" / "hooks" / "dev_universe_poke.py"
+        if hook.is_file():
+            try:
+                return b"session_bound" in hook.read_bytes()
+            except OSError:
+                return False
+        if (d / ".git").exists():
+            return False
+    return False
+
+
+# ----- tokens ---------------------------------------------------------------------------
+
+def load_or_create_token(path: Path) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    if path.exists():
+        os.chmod(path, 0o600)
+        tok = path.read_text().strip()
+        if len(tok) >= 32:
+            return tok
+    tok = secrets.token_urlsafe(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(tok + "\n")
+    os.chmod(path, 0o600)
+    return tok
+
+
+# ----- launching and typing into tmux ---------------------------------------------------
+
+# cd inside the shell, not tmux -c: tmux expands #(...) in a -c folder and runs it.
+CD_AND_EXEC = 'cd -- "$1" && shift && exec "$@"'
+
+
+def spawn_argv(name: str, folder: str, claude_args: list[str], env_extra: dict[str, str], *,
+               conf: Path | None, scope: bool, program: str = "claude") -> list[str]:
+    tmux = ["tmux", "-L", name]
+    if conf is not None:
+        tmux += ["-f", str(conf)]
+    envs = [f"{k}={v}" for k, v in sorted(env_extra.items())]
+    # Same layout as resume.launch_argv: an argv list, a login shell for PATH, exec so the
+    # claude() wrapper function is skipped and no second tmux is nested. The folder is a
+    # plain argument to the shell, so tmux never reads it as a format.
+    tmux += ["new-session", "-d", "-s", name, "-n", name, "--",
+             "bash", "-lic", CD_AND_EXEC, "_", folder, "env", *envs, program, *claude_args]
+    if scope:
+        return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit=orion-{name}", *tmux]
+    return tmux
+
+
+def launch_claude(claude_args: list[str], folder: str, env_extra: dict[str, str], *, name: str | None = None,
+                  run=resume_mod._run, conf: Path | None = resume_mod.DEFAULT_CONF,
+                  exists: Callable[[str], bool] | None = None, use_scope: bool | None = None) -> dict:
+    """Start `claude <args>` in a new cc-* tmux server in its own systemd scope (resume.launch's
+    pattern). Returns {"tmux", "scope"}. ValueError for bad input, RuntimeError when tmux did not come up."""
+    if not folder or not os.path.isabs(folder) or not os.path.isdir(folder):
+        raise ValueError(f"folder does not exist: {folder}")
+    conf = conf if conf is not None and conf.is_file() else None
+    exists = exists or (lambda n: run(["tmux", "-L", n, "has-session"]).returncode == 0)
+    pick = (lambda: name) if name else (lambda: resume_mod.cc_name(folder))
+    tmux_name = pick()
+    for _ in range(5):
+        if not exists(tmux_name):
+            break
+        if name:
+            raise RuntimeError(f"tmux {name} already runs")
+        tmux_name = pick()
+    if not live_mod.TMUX_NAME_RE.match(tmux_name):
+        raise ValueError(f"bad tmux name {tmux_name}")
+    under_systemd = bool(os.environ.get("INVOCATION_ID"))
+    scope = (under_systemd or shutil.which("systemd-run") is not None) if use_scope is None else use_scope
+    proc = run(spawn_argv(tmux_name, folder, claude_args, env_extra, conf=conf, scope=scope))
+    err = proc.stderr or proc.stdout or ""
+    if (proc.returncode != 0 and scope and not under_systemd and not exists(tmux_name)
+            and any(w in err for w in resume_mod._NO_USER_BUS)):
+        scope = False
+        proc = run(spawn_argv(tmux_name, folder, claude_args, env_extra, conf=conf, scope=False))
+    if proc.returncode != 0 and not exists(tmux_name):
+        raise RuntimeError(((proc.stderr or proc.stdout or "").strip() or f"tmux exit {proc.returncode}")[:300])
+    if not exists(tmux_name):
+        raise RuntimeError("tmux started but the session is gone (the command exited at once)")
+    return {"tmux": tmux_name, "scope": scope}
+
+
+def pane_alive(tmux: str, *, run=resume_mod._run) -> tuple[bool, str | None]:
+    """(alive, last output). Alive: the session exists and its pane is not dead. The last
+    output is read only while the pane still exists (a dead pane kept by remain-on-exit)."""
+    if run(["tmux", "-L", tmux, "has-session", "-t", tmux]).returncode != 0:
+        return False, None
+    dead = run(["tmux", "-L", tmux, "display-message", "-p", "-t", tmux, "#{pane_dead}"])
+    if dead.returncode == 0 and (dead.stdout or "").strip() != "1":
+        return True, None
+    cap = run(["tmux", "-L", tmux, "capture-pane", "-p", "-t", tmux])
+    tail = "\n".join((cap.stdout or "").rstrip().split("\n")[-20:]) if cap.returncode == 0 else None
+    run(["tmux", "-L", tmux, "kill-server"])
+    return False, (tail or None)
+
+
+def settle_check(tmux: str, *, sleep=time.sleep, alive=pane_alive) -> tuple[bool, str | None]:
+    sleep(SETTLE_SECONDS)
+    return alive(tmux)
+
+
+_PANE_LOCKS: dict[str, threading.Lock] = {}
+_PANE_LOCKS_GUARD = threading.Lock()
+
+
+def _pane_lock(tmux: str) -> threading.Lock:
+    with _PANE_LOCKS_GUARD:
+        return _PANE_LOCKS.setdefault(tmux, threading.Lock())
+
+
+def type_into(tmux: str, text: str, *, run=resume_mod._run) -> None:
+    """Type one line into the pane, then Enter. Literal mode, so nothing in the text is a key name.
+    Text and Enter go in one tmux call, under one lock per pane, so two messages never interleave."""
+    if not live_mod.TMUX_NAME_RE.match(tmux or ""):
+        raise ValueError(f"bad tmux name {tmux!r}")
+    one_line = " ".join(text.split())
+    if one_line.endswith(";"):
+        # tmux reads an argument that ends in ';' as a command separator; '\;' keeps the ';'.
+        one_line = one_line[:-1] + "\\;"
+    # "--" ends tmux's options, so text that starts with '-' is typed, not read as a flag.
+    argv = ["tmux", "-L", tmux, "send-keys", "-t", tmux, "-l", "--", one_line, ";", "send-keys", "-t", tmux, "Enter"]
+    with _pane_lock(tmux):
+        proc = run(argv)
+    if proc.returncode != 0:
+        raise RuntimeError(((proc.stderr or proc.stdout or "").strip() or "send-keys failed")[:300])
+
+
+def kill_tmux_server(tmux: str, *, run=resume_mod._run) -> None:
+    """Stop a cc-* tmux server and everything in it. Quiet when it is already gone."""
+    if live_mod.TMUX_NAME_RE.match(tmux or ""):
+        run(["tmux", "-L", tmux, "kill-server"])
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Replace a file's text through a temp file and a rename; mode 600."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+# ----- the control plane state and actions ----------------------------------------------
+
+class Refused(Exception):
+    def __init__(self, status: int, reason: str):
+        super().__init__(reason)
+        self.status, self.reason = status, reason
+
+
+class Control:
+    """Everything the routes do, without HTTP. launch, type_text, live, snapshot and
+    tmux_exists are injected so tests never start tmux or claude."""
+
+    def __init__(self, state: Path | str | None = None, *, launch=launch_claude, type_text=type_into,
+                 live: Callable[[], dict] = live_mod.live_sessions, snapshot: Callable[[], dict] | None = None,
+                 tmux_exists: Callable[[str], bool] = live_mod.tmux_exists, clock: Callable[[], float] = time.time,
+                 main_checkout: str = MAIN_CHECKOUT,
+                 settle: Callable[[str], tuple[bool, str | None]] = settle_check,
+                 kill_tmux: Callable[[str], None] = kill_tmux_server, projects_root: Path | str | None = None):
+        self.state = default_state_dir(state)
+        self.log = EventLog(self.state)
+        # One cached fold of log.jsonl, advanced from its last offset (control/fold.py).
+        self.fold = LogFold(self.log)
+        # Edits live in edits.jsonl; the flagger reads it from a remembered offset.
+        self.edit_tail = EditTail(EditLog(self.state))
+        # Where Claude Code keeps transcripts (~/.claude/projects); budget facts fall back to them.
+        self.projects_root = projects_root
+        self.launch, self.type_text, self.live_source = launch, type_text, live
+        self.snapshot_source = snapshot or self._read_snapshot
+        self.tmux_exists, self.clock, self.main_checkout = tmux_exists, clock, main_checkout
+        self.settle, self.kill_tmux = settle, kill_tmux
+        self.lock = threading.Lock()
+        self.flag_cursor = 0
+        self.recent_edits: list[dict] = []
+        self.raised: dict[str, float] | None = None
+        # flag kind -> count waiting for the next ping. A dict, so it stays small however many flags wait.
+        self.pending_ping: dict[str, int] = {}
+        self.last_ping = 0.0
+        self.started = clock()
+        self.ticks = 0  # finished flag ticks; /health reports it, install.sh waits for the first
+
+    # -- reads
+    def _read_snapshot(self) -> dict:
+        try:
+            return json.loads((self.state / "snapshot.json").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def live(self) -> dict:
+        try:
+            return self.live_source() or {}
+        except Exception as exc:  # the live list is a convenience; never fatal
+            return {"status": "unavailable", "error": str(exc)[:300], "sessions": []}
+
+    def tangents(self) -> dict[str, dict]:
+        return self.fold.tangents()
+
+    def spawn_bindings(self) -> dict[str, str]:
+        return self.fold.bindings()
+
+    def handoffs(self) -> list[dict]:
+        return self.fold.handoffs()
+
+    def find_command(self, command_id: str) -> dict | None:
+        """The first `command` event for this command_id, from the cached fold."""
+        return self.fold.find_command(command_id)
+
+    def handoff_from(self) -> dict[str, str]:
+        """successor session id -> predecessor session id."""
+        bound = self.spawn_bindings()
+        out = {}
+        for h in self.handoffs():
+            sid = bound.get(h.get("spawn_id"))
+            if sid and h.get("from_session"):
+                out[sid] = h["from_session"]
+        return out
+
+    def prime(self) -> dict:
+        try:
+            seat = json.loads((self.state / "prime.json").read_text())
+        except (OSError, ValueError):
+            return {"running": False}
+        if not isinstance(seat, dict):
+            return {"running": False}
+        seat["running"] = bool(seat.get("tmux")) and self.tmux_exists(seat["tmux"])
+        if not seat.get("session_id") and seat.get("spawn_id"):
+            seat["session_id"] = self.spawn_bindings().get(seat["spawn_id"])
+        return seat
+
+    def _write_prime(self, seat: dict) -> None:
+        """Temp file, then rename, so a reader never sees a half-written seat."""
+        _write_private(self.state / "prime.json", json.dumps(seat, sort_keys=True))
+
+    def lineage_map(self) -> dict[str, str]:
+        """session id -> lineage, for every session that wrote or received a handoff."""
+        bound = self.spawn_bindings()
+        out: dict[str, str] = {}
+        for h in self.handoffs():
+            lineage = h.get("lineage")
+            if not isinstance(lineage, str):
+                continue
+            if h.get("from_session"):
+                out.setdefault(h["from_session"], lineage)
+            sid = bound.get(h.get("spawn_id"))
+            if sid:
+                out.setdefault(sid, lineage)
+        return out
+
+    def pane_of(self, session_id: str) -> str | None:
+        for s in self.live().get("sessions") or []:
+            if s.get("session_id") == session_id and isinstance(s.get("open"), dict):
+                return s["open"].get("tmux")
+        seat = self.prime()
+        if seat.get("running") and seat.get("session_id") == session_id:
+            return seat["tmux"]
+        return None
+
+    def sessions_view(self) -> dict:
+        snap = self.snapshot_source() or {}
+        live = self.live()
+        live_by = {s.get("session_id"): s for s in live.get("sessions") or [] if s.get("session_id")}
+        frm = self.handoff_from()
+        out = []
+        seen = set()
+        for s in snap.get("sessions") or []:
+            sid = s.get("id")
+            if not isinstance(sid, str):
+                continue
+            seen.add(sid)
+            lv = live_by.get(sid)
+            out.append({"session_id": sid, "title": s.get("display_title") or s.get("title"),
+                        "workstream": s.get("workstream"), "cwd": s.get("cwd"), "prs": s.get("prs") or [],
+                        "state": (lv.get("status") or "live") if lv else "ended",
+                        "tmux": (lv.get("open") or {}).get("tmux") if lv else None, "handoff_from": frm.get(sid)})
+        for sid, lv in live_by.items():
+            if sid not in seen:
+                out.append({"session_id": sid, "title": lv.get("name"), "workstream": None, "cwd": lv.get("cwd"),
+                            "prs": [], "state": lv.get("status") or "live",
+                            "tmux": (lv.get("open") or {}).get("tmux"), "handoff_from": frm.get(sid)})
+        return {"live_status": live.get("status"), "sessions": out}
+
+    def prime_cursor(self) -> int:
+        return self.fold.prime_cursor()
+
+    def digest(self, since: int | None) -> dict:
+        since = self.prime_cursor() if since is None else max(int(since), 0)
+        new_events, cursor = self.log.read_since(since)
+        view = self.sessions_view()
+        live_sessions = [s for s in view["sessions"] if s["state"] != "ended"]
+        return flags_mod.digest(since=since, cursor=cursor, new_events=new_events, tangents=self.tangents(),
+                                sessions=live_sessions)
+
+    # -- actions
+    def _append(self, kind: str, actor: str, cls: str, command_id: str | None, **fields) -> dict:
+        return self.log.append(kind, actor=actor, authority_class=cls, command_id=command_id,
+                               at=self.clock(), **fields)
+
+    def check_folder(self, folder: Any) -> str:
+        """The real path of a folder a session may start in: this repo's main checkout or one of
+        its worktrees (snapshot.worktree_of), and it must exist. Anything else is refused."""
+        from orion.dev_universe.snapshot import worktree_of
+
+        if not isinstance(folder, str) or not folder.strip() or not os.path.isabs(folder):
+            raise Refused(400, "folder must be an absolute path")
+        real = os.path.realpath(folder)
+        if not os.path.isdir(real):
+            raise Refused(400, f"folder does not exist: {folder}")
+        main = os.path.realpath(self.main_checkout)
+        wt = worktree_of(real)
+        roots = [main]
+        # A worktree root must hold a .git (a file in a linked worktree), so a stray folder named
+        # like a worktree is not enough.
+        if wt and os.path.exists(os.path.join(wt[2], ".git")):
+            roots.append(wt[2])
+        if not any(real == r or real.startswith(r + "/") for r in roots):
+            raise Refused(400, f"folder {folder} is not this repo's main checkout or one of its worktrees")
+        return real
+
+    def spawn(self, prompt: str, folder: str, *, actor: str, cls: str, command_id: str,
+              from_node: str | None = None, seat: str | None = None, claude_extra: list[str] | None = None,
+              name: str | None = None, fail_kind: str = "spawn_failed", fail_fields: dict | None = None) -> dict:
+        """Start claude with this first prompt in a new cc-* tmux. Refused(502) when tmux did not
+        start or claude died within SETTLE_SECONDS; a death is logged as fail_kind."""
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise Refused(400, "prompt is empty")
+        folder = self.check_folder(folder)
+        args = [*(claude_extra or []), "--", prompt]  # "--": a prompt that starts with '-' is not an option
+        size = sum(len(a.encode()) for a in args) + len(folder.encode())
+        if size > MAX_SPAWN_ARG_BYTES:
+            raise Refused(400, f"prompt, extra args and folder are {size} bytes; the limit is {MAX_SPAWN_ARG_BYTES}")
+        spawn_id = "sp-" + uuid.uuid4().hex[:12]
+        env = {"ORION_DEV_UNIVERSE_SPAWN": spawn_id}
+        if seat == "prime":
+            env["ORION_DEV_UNIVERSE_SEAT"] = "prime"
+        try:
+            got = self.launch(args, folder, env, **({"name": name} if name else {}))
+        except ValueError as exc:
+            raise Refused(400, str(exc)) from None
+        except RuntimeError as exc:
+            raise Refused(502, f"tmux did not start: {exc}") from None
+        except Exception as exc:  # any other launch failure: nothing started that we know of
+            raise Refused(502, f"tmux did not start: {type(exc).__name__}: {exc}"[:300]) from None
+        tmux = got.get("tmux") if isinstance(got, dict) else None
+        try:
+            alive, last = self.settle(tmux) if tmux else (False, None)
+            if not alive:
+                self._append(fail_kind, actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=tmux,
+                             seat=seat, last_output=(last or "")[-2000:] or None, **(fail_fields or {}))
+                raise Refused(502, f"claude exited within {SETTLE_SECONDS:g} s of starting in tmux {tmux}"
+                              + (f"; last output: {last[-500:]}" if last else "; its last output is gone"))
+            self._append("spawned", actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=tmux,
+                         from_node=from_node, seat=seat, binds=can_bind(folder))
+        except Refused:
+            raise
+        except Exception as exc:
+            # The check or the log write broke after tmux started. Stop that tmux, so no
+            # unrecorded worker keeps running, and tell the caller.
+            if tmux:
+                try:
+                    self.kill_tmux(tmux)
+                except Exception:
+                    pass
+            raise Refused(502, f"spawn failed after tmux {tmux} started: {type(exc).__name__}: {exc}"[:300]) from None
+        return {"spawn_id": spawn_id, "tmux": tmux, "scope": got.get("scope")}
+
+    def deliver(self, session_id: str, text: str, *, actor: str, cls: str, command_id: str,
+                kind: str = "message_delivered") -> dict:
+        if not isinstance(text, str) or not text.strip():
+            raise Refused(400, "text is empty")
+        if len(text) > MAX_MESSAGE_CHARS:
+            raise Refused(400, f"text is longer than {MAX_MESSAGE_CHARS} characters")
+        tmux = self.pane_of(session_id)
+        if not tmux:
+            raise Refused(409, "that session is not in a cc-* tmux pane, so it cannot receive typed text")
+        line = from_line(actor, command_id, text)
+        try:
+            self.type_text(tmux, line)
+        except (ValueError, RuntimeError) as exc:
+            raise Refused(502, f"could not type into {tmux}: {exc}") from None
+        self._append(kind, actor, cls, command_id, to_session=session_id, tmux=tmux, text=text[:500])
+        return {"delivered": True, "tmux": tmux, "note": "delivered does not mean read"}
+
+    def _budget_facts(self, session_id: str, *, prime: bool = False) -> dict:
+        """The predecessor's budget kind, prompts, context share, the window that share was taken
+        over, the reason the trigger fired, whether the context latch held, the prompts the
+        control plane typed (not counted), and where they
+        came from (facts_source): the budget hook's state file ("hook_state"), else the
+        predecessor's own transcript read with budget.py ("transcript"), else nulls ("none")."""
+        from orion.dev_universe.control import budget as budget_mod
+
+        try:
+            st = json.loads((self.state / "budget" / f"{session_id}.json").read_text())
+            ev = st.get("last") if isinstance(st, dict) else None
+            if isinstance(ev, dict) and ev:
+                return {"budget_kind": ev.get("kind"), "prompts": ev.get("prompts"),
+                        "context_share": ev.get("context_share"), "window": ev.get("window"),
+                        "reason": ev.get("reason"),
+                        "context_latched": bool(st.get("context_latched") or ev.get("context_latched")),
+                        "machine_prompts": (st.get("scan") or {}).get("machine_prompts"),
+                        "facts_source": "hook_state"}
+        except (OSError, ValueError):
+            pass
+        try:
+            path = budget_mod.find_transcript(session_id, self.projects_root)
+            if path is not None:
+                scan = budget_mod.scan_transcript(path)
+                # The handoff prompts are already in the transcript, so none is pending.
+                ev = budget_mod.evaluate(scan, seat="prime" if prime else None, pending_prompt=False)
+                return {"budget_kind": ev["kind"], "prompts": ev["prompts"], "context_share": ev["context_share"],
+                        "window": ev["window"], "reason": ev["reason"], "context_latched": ev["context_latched"],
+                        "machine_prompts": scan.get("machine_prompts"), "facts_source": "transcript"}
+        except Exception as exc:  # the facts are a record, never a reason to fail a handoff
+            print(f"budget facts from transcript failed for {session_id}: {exc}", flush=True)
+        return {"budget_kind": None, "prompts": None, "context_share": None, "window": None, "reason": None,
+                "context_latched": None, "machine_prompts": None, "facts_source": "none"}
+
+    def submit_handoff(self, page_path: str, *, actor: str, cls: str, command_id: str) -> dict:
+        root = (self.state / "handoff").resolve()
+        try:
+            path = Path(page_path).expanduser().resolve()
+        except (OSError, RuntimeError, TypeError):
+            raise Refused(400, "page_path is not a path") from None
+        if root not in path.parents or path.suffix != ".md":
+            raise Refused(400, f"the page must be a .md file under {root}")
+        # Checked before the page is read: a successful submit rewrites '- new:' lines into ids, so
+        # a retry after a CLI timeout carries a new command_id. The same actor gets the first result.
+        done = [h for h in self.handoffs() if h.get("page_path") == str(path)]
+        if done:
+            if done[0].get("actor") == actor:
+                return {**self._handoff_result(done[0]), "repeat": True}
+            raise Refused(409, f"this page already handed off (spawn {done[0].get('spawn_id')}); "
+                               "write a new page with scripts/universe handoff new")
+        try:
+            text = path.read_text()
+        except OSError as exc:
+            raise Refused(400, f"cannot read the page: {exc}") from None
+        tangents = self.tangents()
+        open_ids = {t["id"] for t in tangents.values() if t["status"] == "open"}
+        try:
+            page = handoff_mod.validate(text, open_ids=open_ids)
+        except handoff_mod.HandoffError as exc:
+            raise Refused(400, f"page refused: {exc}") from None
+        meta = page["meta"]
+        from_session = str(meta["from_session"])
+        seat = self.prime()
+        prime_handoff = bool(seat.get("session_id")) and seat.get("session_id") == from_session
+        if actor not in ("juniper", f"session:{from_session}") and not (actor == "prime" and prime_handoff):
+            raise Refused(403, f"only the session itself ({from_session}) or juniper can submit its handoff")
+        # The Prime seat always starts in the main checkout, whatever the page says.
+        folder = self.check_folder(self.main_checkout if prime_handoff else self._folder_of(meta.get("worktree")))
+        taken = set(tangents)
+        plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
+        for t in page["tangents"]:
+            tid = t["id"] if t["op"] == "second" else tangents_mod.new_id(taken)
+            taken.add(tid)
+            subs = []
+            for _ in t["subs"]:
+                subs.append(tangents_mod.new_id(taken))
+                taken.add(subs[-1])
+            plan.append((t, tid, subs))
+        # Ids for every '- new:' and '  - sub:' line, in page order, so the successor can second any of them.
+        line_ids = [i for t, tid, subs in plan for i in ([tid] if t["op"] == "new" else []) + subs]
+        text_out = handoff_mod.assign_ids(text, line_ids)
+        lineage = str(meta["lineage"])
+        # The successor reads the page from disk, so the ids go in before it starts.
+        _write_private(path, text_out)
+        prompt = handoff_prompt(lineage, path)
+        fail = {"lineage": lineage, "from_session": from_session, "page_path": str(path), "prime": prime_handoff}
+        try:
+            if prime_handoff:
+                got = self.spawn(prompt, folder, actor=actor, cls=cls, command_id=command_id, seat="prime",
+                                 claude_extra=["--append-system-prompt", PRIME_ROLE], name=self._prime_name(),
+                                 fail_kind="handoff_failed", fail_fields=fail)
+            else:
+                got = self.spawn(prompt, folder, actor=actor, cls=cls, command_id=command_id,
+                                 fail_kind="handoff_failed", fail_fields=fail)
+        except Exception as exc:
+            # Nothing was handed off: put the page back as written, so a retry parses the same lines.
+            # spawn already stopped any tmux it started; no tangent is parked.
+            try:
+                _write_private(path, text)
+            except OSError:
+                pass
+            if isinstance(exc, Refused):
+                raise
+            raise Refused(502, f"handoff spawn failed: {type(exc).__name__}: {exc}"[:300]) from None
+        if prime_handoff:
+            self._write_prime({"tmux": got["tmux"], "spawn_id": got["spawn_id"], "started_at": self.clock(),
+                               "follows": from_session})
+        parked, seconded = [], []
+        for t, tid, subs in plan:
+            if t["op"] == "new":
+                self._append("tangent_parked", actor, cls, command_id, session_id=from_session, tangent_id=tid,
+                             title=t["title"], parent=None, lineage=lineage, source=t["source"])
+                parked.append(tid)
+            else:
+                self._append("tangent_seconded", actor, cls, command_id, session_id=from_session, tangent_id=tid,
+                             lineage=lineage, source=t["source"])
+                seconded.append(tid)
+            for sub, sub_id in zip(t["subs"], subs):
+                self._append("tangent_parked", actor, cls, command_id, session_id=from_session, tangent_id=sub_id,
+                             title=sub["title"], parent=tid, lineage=lineage, source=sub["source"])
+                parked.append(sub_id)
+        self._append("handoff", actor, cls, command_id, session_id=from_session, from_session=from_session,
+                     lineage=lineage, spawn_id=got["spawn_id"], tmux=got["tmux"], page_path=str(path), worktree=folder,
+                     prs=meta.get("prs") or [], parked=parked, seconded=seconded, prime=prime_handoff,
+                     **self._budget_facts(from_session, prime=prime_handoff))
+        return self._handoff_result({"spawn_id": got["spawn_id"], "tmux": got["tmux"], "lineage": lineage,
+                                     "parked": parked, "seconded": seconded, "page_path": str(path)})
+
+    def _handoff_result(self, h: dict) -> dict:
+        """The submit result, from a result dict or a logged handoff event."""
+        tmux = h.get("tmux")
+        if not tmux and h.get("spawn_id"):  # a handoff logged before tmux was kept on it
+            tmux = self.fold.spawned_tmux(h["spawn_id"])
+        return {"spawn_id": h.get("spawn_id"), "tmux": tmux, "lineage": h.get("lineage"),
+                "parked": list(h.get("parked") or []), "seconded": list(h.get("seconded") or []),
+                "page_path": h.get("page_path")}
+
+    def _folder_of(self, worktree: Any) -> str:
+        if not isinstance(worktree, str) or not worktree.strip():
+            return self.main_checkout
+        w = worktree.strip()
+        if not os.path.isabs(w):
+            w = os.path.normpath(os.path.join(self.main_checkout, w))
+        return w
+
+    def _prime_name(self) -> str:
+        return f"cc-prime-{secrets.randbelow(0x10000):04x}"
+
+    def prime_start(self, *, actor: str, cls: str, command_id: str) -> dict:
+        seat = self.prime()
+        if seat.get("running"):
+            raise Refused(409, f"the Prime seat already runs in tmux {seat.get('tmux')}")
+        got = self.spawn(PRIME_FIRST_PROMPT, self.main_checkout, actor=actor, cls=cls, command_id=command_id,
+                         seat="prime", claude_extra=["--append-system-prompt", PRIME_ROLE], name=self._prime_name())
+        self._write_prime({"tmux": got["tmux"], "spawn_id": got["spawn_id"], "started_at": self.clock()})
+        self._append("prime_started", actor, cls, command_id, tmux=got["tmux"], spawn_id=got["spawn_id"])
+        return got
+
+    def own_session(self, actor: str, session_id: Any) -> str | None:
+        """The session an event is about. A session and Prime may speak only for themselves;
+        juniper and hook may name any session."""
+        if session_id is not None and (not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id)):
+            raise Refused(400, "session_id must be letters, digits, '_' or '-'")
+        if actor.startswith("session:"):
+            own = actor[len("session:"):]
+        elif actor == "prime":
+            own = self.prime().get("session_id")
+            if not own:
+                if session_id is None:
+                    return None
+                raise Refused(403, "the Prime seat's session id is not known yet, so prime cannot name a session")
+        else:
+            return session_id
+        if session_id is not None and session_id != own:
+            raise Refused(403, f"{actor} may post only for its own session")
+        return own
+
+    def resolve_tangent(self, tid: str, how: Any, ref: Any, *, actor: str, cls: str, command_id: str) -> dict:
+        try:
+            how, ref = tangents_mod.check_resolution(how, ref)
+        except ValueError as exc:
+            raise Refused(400, str(exc)) from None
+        t = self.tangents().get(tid)
+        if t is None:
+            raise Refused(404, f"no tangent {tid}")
+        if t["status"] != "open":
+            raise Refused(409, f"{tid} is already resolved")
+        self._append("tangent_resolved", actor, cls, command_id, tangent_id=tid, how=how, ref=ref)
+        return {"tangent_id": tid, "how": how, "ref": ref}
+
+    # -- flags
+    def flag_tick(self) -> list[dict]:
+        """Read new log and edit lines, raise new flags, ping Prime at most once per PING_SECONDS.
+        Both files are read from the offset the last tick reached; only the last
+        EDIT_MEMORY_SECONDS of edits stay in memory."""
+        now = self.clock()
+        with self.lock:
+            if self.raised is None:
+                self.raised = self.fold.flag_causes()
+            lineages = self.lineage_map()
+            events, self.flag_cursor = self.log.read_since(self.flag_cursor)
+            new_edits = self.edit_tail.read_new()
+            extra: list[dict] = []
+            gap = self.edit_tail.gap
+            if gap:
+                self.edit_tail.gap = None
+                extra.append({"flag": "edit_gap", "cause": f"edit_gap:{gap['file_inode']}:{gap['lost_after_byte']}",
+                              "sessions": [], "text": gap["note"], "lost_after_byte": gap["lost_after_byte"]})
+            for sp in self.fold.unbound_spawns(older_than=now - UNBOUND_SECONDS,
+                                               newer_than=self.started - UNBOUND_LOOKBACK_SECONDS):
+                extra.append({"flag": "spawn_unbound", "cause": f"spawn_unbound:{sp['spawn_id']}", "sessions": [],
+                              "spawn_id": sp["spawn_id"], "tmux": sp["tmux"],
+                              "text": f"spawn {sp['spawn_id']} in tmux {sp['tmux']} has run no turn after "
+                                      f"{int(UNBOUND_SECONDS)} s (a trust prompt, or stuck)"})
+            oldest = max(self.started - FLAG_LOOKBACK_SECONDS, now - EDIT_MEMORY_SECONDS)
+            fresh = [e for e in events if (ts_of(e) or 0) >= self.started - FLAG_LOOKBACK_SECONDS]
+            self.recent_edits = [e for e in self.recent_edits if (ts_of(e) or 0) >= now - EDIT_MEMORY_SECONDS]
+            # Edit lines in log.jsonl come from before edits.jsonl existed; both are read.
+            self.recent_edits += [e for e in fresh + new_edits
+                                  if e.get("kind") == "edit" and (ts_of(e) or 0) >= oldest]
+            others = [e for e in fresh if e.get("kind") != "edit"]
+            live = self.live()
+            live_ids = ({s.get("session_id") for s in live.get("sessions") or []}
+                        if live.get("status") == "ok" else None)
+            found = flags_mod.new_flags(self.recent_edits + others, live_ids=live_ids, raised=self.raised, now=now,
+                                        lineages=lineages)
+            for f in extra:  # raised once per cause, like every non-same_file flag
+                if f["cause"] not in self.raised:
+                    self.raised[f["cause"]] = now
+                    found.append(f)
+            for f in found:
+                self._append("flag", "hook", "observe", None, **f)
+                # Move the kind to the end, so the ping names the newest kind.
+                self.pending_ping[f["flag"]] = self.pending_ping.pop(f["flag"], 0) + 1
+            if self.pending_ping and now - self.last_ping >= PING_SECONDS:
+                seat = self.prime()
+                if seat.get("running"):
+                    kind = next(reversed(self.pending_ping))
+                    try:
+                        self.type_text(seat["tmux"], ping_line(kind))
+                        self.last_ping = now
+                        self.pending_ping = {}
+                        self._append("prime_pinged", "hook", "observe", None, flag=kind, tmux=seat["tmux"])
+                    except (ValueError, RuntimeError) as exc:
+                        print(f"prime ping failed: {exc}", flush=True)
+            self.ticks += 1
+            return found
+
+
+# ----- HTTP -------------------------------------------------------------------------------
+
+def allowed_hosts(port: int) -> frozenset[str]:
+    return frozenset({f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"})
+
+
+def make_app(control: Control, *, token: Callable[[], str], prime_token: Callable[[], str],
+             flag_seconds: float | None = FLAG_SECONDS) -> web.Application:
+    cmd_lock = asyncio.Lock()
+
+    def who(request: web.Request) -> str | None:
+        got = request.headers.get("X-DU-Token", "")
+        if got and hmac.compare_digest(got.encode(), token().encode()):
+            return "full"
+        if got and hmac.compare_digest(got.encode(), prime_token().encode()):
+            return "prime"
+        return None
+
+    async def command(request: web.Request, required: str | Callable[[dict], str],
+                      fn: Callable[[dict, str, str, str], dict]) -> web.Response:
+        holder = who(request)
+        if holder is None:
+            return web.json_response({"error": "missing or wrong X-DU-Token"}, status=401)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict):
+            return web.json_response({"error": "the body must be a JSON object"}, status=400)
+        cid, actor, cls = body.get("command_id"), body.get("actor"), body.get("authority_class")
+        if not isinstance(cid, str) or not COMMAND_ID_RE.match(cid):
+            return web.json_response({"error": "command_id is missing or malformed"}, status=400)
+        if not valid_actor(actor):
+            return web.json_response({"error": "actor must be juniper, prime, hook or session:<id>"}, status=400)
+        if cls not in CLASS_RANK:
+            return web.json_response({"error": f"authority_class must be one of {list(AUTHORITY_CLASSES)}"}, status=400)
+        if holder == "prime":
+            if cls not in PRIME_CLASSES:
+                return web.json_response({"error": f"the Prime token is refused for {cls}"}, status=403)
+            if actor != "prime":
+                return web.json_response({"error": "the Prime token acts only as actor prime"}, status=403)
+        need = required(body) if callable(required) else required
+        if CLASS_RANK[cls] < CLASS_RANK[need]:
+            return web.json_response({"error": f"this needs authority_class {need}, got {cls}"}, status=403)
+        route = f"{request.method} {request.path}"
+        async with cmd_lock:
+            prior = await asyncio.to_thread(control.find_command, cid)
+            if prior is not None:
+                # A command_id belongs to one route, one actor and one token holder.
+                if (prior.get("route"), prior.get("actor"), prior.get("holder")) != (route, actor, holder):
+                    return web.json_response({"error": "this command_id was used for another route, actor or "
+                                                       "token"}, status=409)
+                return web.json_response({**(prior.get("result") or {}), "repeat": True},
+                                         status=int(prior.get("status") or 200))
+            try:
+                result, status = await asyncio.to_thread(fn, body, actor, cls, cid), 200
+            except Refused as exc:
+                result, status = {"error": exc.reason}, exc.status
+            # Only a success is remembered. Every 4xx is refused before any side effect, and a
+            # 5xx is transient, so a retry of either runs again (a missing folder made later, say).
+            if 200 <= status < 300:
+                await asyncio.to_thread(control.log.append, "command", actor=actor, authority_class=cls,
+                                        command_id=cid, route=route, holder=holder, status=status, result=result)
+        return web.json_response(result, status=status)
+
+    async def health(_):
+        return web.json_response({"ok": True, "cursor": control.log.size(), "flag_ticks": control.ticks})
+
+    async def get_sessions(_):
+        return web.json_response(await asyncio.to_thread(control.sessions_view))
+
+    async def post_sessions(request):
+        def fn(body, actor, cls, cid):
+            return control.spawn(body.get("prompt"), body.get("folder"), actor=actor, cls=cls, command_id=cid,
+                                 from_node=body.get("from_node"))
+        return await command(request, "execute", fn)
+
+    async def post_message(request):
+        sid = request.match_info["sid"]
+        return await command(request, "coordinate", lambda b, a, c, i: control.deliver(
+            sid, b.get("text"), actor=a, cls=c, command_id=i))
+
+    async def post_ask_handoff(request):
+        sid = request.match_info["sid"]
+        return await command(request, "coordinate", lambda b, a, c, i: control.deliver(
+            sid, handoff_mod.HANDOFF_INSTRUCTION, actor=a, cls=c, command_id=i, kind="handoff_asked"))
+
+    async def post_handoffs(request):
+        return await command(request, "coordinate", lambda b, a, c, i: control.submit_handoff(
+            b.get("page_path"), actor=a, cls=c, command_id=i))
+
+    async def get_tangents(request):
+        state = await asyncio.to_thread(control.tangents)
+        status = request.query.get("status")
+        items = sorted((t for t in state.values() if status in (None, t["status"])),
+                       key=lambda t: (t.get("parked_at") or "", t["id"]))
+        return web.json_response({"tangents": items})
+
+    async def post_resolve(request):
+        tid = request.match_info["tid"]
+        return await command(request, lambda b: "execute" if b.get("how") == "killed" else "coordinate",
+                             lambda b, a, c, i: control.resolve_tangent(tid, b.get("how"), b.get("ref"),
+                                                                        actor=a, cls=c, command_id=i))
+
+    event_class = {"blocked": "propose", "scope_change": "propose", "message_sent": "coordinate",
+                   "prime_read": "observe"}
+
+    async def post_events(request):
+        def fn(body, actor, cls, cid):
+            kind = body.get("kind")
+            sid = control.own_session(actor, body.get("session_id"))
+            if kind == "blocked":
+                reason = (body.get("reason") or "").strip() if isinstance(body.get("reason"), str) else ""
+                if not reason:
+                    raise Refused(400, "blocked needs a reason")
+                return control._append("blocked", actor, cls, cid, session_id=sid, reason=reason[:1000])
+            if kind == "scope_change":
+                scope = (body.get("scope") or "").strip() if isinstance(body.get("scope"), str) else ""
+                if not scope:
+                    raise Refused(400, "scope_change needs a scope")
+                return control._append("scope_change", actor, cls, cid, session_id=sid, scope=scope[:1000])
+            if kind == "message_sent":
+                to, text = body.get("to_session"), body.get("text")
+                if not isinstance(to, str) or not to or not isinstance(text, str) or not text.strip():
+                    raise Refused(400, "message_sent needs to_session and text")
+                return control._append("message_sent", actor, cls, cid, session_id=sid, to_session=to,
+                                       text=text[:MAX_MESSAGE_CHARS])
+            if kind == "prime_read":
+                cur = body.get("cursor")
+                if not isinstance(cur, int) or isinstance(cur, bool) or cur < 0:
+                    raise Refused(400, "prime_read needs an integer cursor")
+                return control._append("prime_read", actor, cls, cid, cursor=cur)
+            raise Refused(400, f"kind must be one of {sorted(event_class)}")
+        return await command(request, lambda b: event_class.get(b.get("kind"), "execute"), fn)
+
+    async def post_prime_start(request):
+        return await command(request, "execute", lambda b, a, c, i: control.prime_start(actor=a, cls=c, command_id=i))
+
+    async def get_prime(_):
+        return web.json_response(await asyncio.to_thread(control.prime))
+
+    def _since(request) -> int | None:
+        raw = request.query.get("since")
+        if raw is None or raw == "":
+            return None
+        if not raw.isdigit():
+            raise web.HTTPBadRequest(text="since must be a byte cursor (an integer)")
+        return int(raw)
+
+    async def get_digest(request):
+        return web.json_response(await asyncio.to_thread(control.digest, _since(request)))
+
+    async def get_events(request):
+        since = _since(request) or 0
+        if "text/event-stream" not in request.headers.get("Accept", ""):
+            events, cursor = await asyncio.to_thread(control.log.read_since, since)
+            return web.json_response({"events": [e for e in events if e.get("kind") != "command"], "cursor": cursor})
+        resp = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"})
+        await resp.prepare(request)
+        cursor = since
+        try:
+            while True:
+                events, cursor = await asyncio.to_thread(control.log.read_since, cursor)
+                for e in events:
+                    if e.get("kind") != "command":
+                        await resp.write(f"id: {cursor}\ndata: {json.dumps(e, sort_keys=True)}\n\n".encode())
+                await resp.write(b": keepalive\n\n")
+                await asyncio.sleep(2.0)
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        return resp
+
+    async def flag_loop(app):
+        async def loop():
+            while True:
+                try:
+                    await asyncio.to_thread(control.flag_tick)
+                except Exception as exc:  # one bad tick must not stop the loop
+                    print(f"flag tick failed: {exc}", flush=True)
+                await asyncio.sleep(flag_seconds)
+        app["flag_task"] = asyncio.create_task(loop())
+
+    async def stop_flag_loop(app):
+        task = app.get("flag_task")
+        if task:
+            task.cancel()
+
+    @web.middleware
+    async def host_check(request, handler):
+        # Only a loopback Host for the port this server listens on. A web page that rebinds a
+        # name to 127.0.0.1 sends its own name as Host, so it is refused (DNS rebinding).
+        sock = request.transport.get_extra_info("sockname") if request.transport else None
+        port = sock[1] if isinstance(sock, tuple) and len(sock) >= 2 else PORT
+        if request.host not in allowed_hosts(port):
+            return web.json_response({"error": f"Host {request.host!r} is not allowed"}, status=403)
+        return await handler(request)
+
+    app = web.Application(middlewares=[host_check])
+    if flag_seconds:
+        app.on_startup.append(flag_loop)
+        app.on_cleanup.append(stop_flag_loop)
+    app.add_routes([
+        web.get("/health", health),
+        web.get("/sessions", get_sessions), web.post("/sessions", post_sessions),
+        web.post("/sessions/{sid}/message", post_message), web.post("/sessions/{sid}/handoff", post_ask_handoff),
+        web.post("/handoffs", post_handoffs),
+        web.get("/tangents", get_tangents), web.post("/tangents/{tid}/resolve", post_resolve),
+        web.post("/events", post_events), web.get("/events", get_events), web.get("/digest", get_digest),
+        web.get("/prime", get_prime), web.post("/prime/start", post_prime_start),
+    ])
+    return app
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Claude universe control plane (loopback only)")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=PORT)
+    ap.add_argument("--state-dir", type=Path, default=None)
+    args = ap.parse_args(argv)
+    if args.host not in ("127.0.0.1", "::1", "localhost"):
+        print(f"refusing to serve on {args.host}: the control plane is loopback only", flush=True)
+        return 2
+    state = default_state_dir(args.state_dir)
+    tok_path, prime_path = state / "control.token", state / "prime.token"
+    load_or_create_token(tok_path)
+    load_or_create_token(prime_path)
+    control = Control(state)
+    app = make_app(control, token=lambda: load_or_create_token(tok_path),
+                   prime_token=lambda: load_or_create_token(prime_path))
+    print(f"Claude universe control plane on http://{args.host}:{args.port}/ (tokens in {state})", flush=True)
+    web.run_app(app, host=args.host, port=args.port, print=None)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

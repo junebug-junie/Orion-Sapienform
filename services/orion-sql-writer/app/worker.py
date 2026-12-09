@@ -88,6 +88,7 @@ from app.models import (
     OrionDockerCallSQL,
     OrionHostReachCensusSQL,
     OrionProjectSQL,
+    OrionWantEventSQL,
     OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
@@ -155,8 +156,10 @@ from app.models.orion_record import (
     orion_turn_step_row,
 )
 from app.models.orion_project import orion_project_row, prepare_project_write
+from app.models.orion_want import orion_want_event_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
 from orion.schemas.orion_project import OrionProjectV1
+from orion.schemas.orion_want import OrionWantEventV1
 from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
 from orion.schemas.llm_call_usage import LlmCallUsageV1
@@ -300,6 +303,7 @@ VISION_CROP_OBSERVATION_KIND = "vision.crop.observation.v1"
 SOCIAL_TURN_STORED_KIND = "social.turn.stored.v1"
 INSERT_ONLY_MODELS = {
     JournalEntrySQL,
+    OrionWantEventSQL,  # issue #4693: a change or drop is a new row, never an update
     GpuPoolEventSQL,
     GpuPoolStateSQL,
     PhysiologyStateSQL,
@@ -612,6 +616,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
     "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
     "OrionProjectSQL": (OrionProjectSQL, OrionProjectV1),
+    "OrionWantEventSQL": (OrionWantEventSQL, OrionWantEventV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
@@ -2359,6 +2364,7 @@ async def _write(
                 orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
                 orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
                 orion_project_row(obj) if sql_model_cls is OrionProjectSQL else
+                orion_want_event_row(obj) if sql_model_cls is OrionWantEventSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
         # Cockpit markers (step_index < 0) are not durable audit rows.
         if sql_model_cls is OrionTurnStepSQL and data is None:

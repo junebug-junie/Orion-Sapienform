@@ -52,6 +52,7 @@ path of a file with the full result; read only what you need from that file.
   body [<date>|<organ>|<part>]  your body: machines, services, stores, ... -> organs. None =
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
+  body car [<n>]         car drives and body changes.
   capacities [gaps]      VSM jobs your parts do: by rule, by Juniper's confirmation, claimed.
   capacity claim <part> <job> because <reason>   claim a job for a live part (a lasting write);
                          cite one of its flows by full id or a repo file. `capacity help`: rule.
@@ -95,6 +96,8 @@ path of a file with the full result; read only what you need from that file.
                          init + orion_project row via bus mirror). Refuses if the Docker wall is down
                          or 3 are active.
   project list|close <id>   list projects, or close one by id.
+  want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
+                         want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   --dig <id>             before the command: group results under one dig (default: today).
@@ -645,6 +648,23 @@ def _flow_line(arrow: str, row: dict) -> str:
     more = f" +{len(chans) - PART_CHANNELS_SHOWN}" if len(chans) > PART_CHANNELS_SHOWN else ""
     on = f" [{', '.join(chans[:PART_CHANNELS_SHOWN])}{more}]" if chans else ""
     return f"  {arrow} {row['part']} {row['relation']}{on} w={row['weight']:g}"
+
+
+def cmd_body_car(args: list[str], out: Out, runner=None) -> str:
+    """`body car [<n>]`: recent embodied_action and embodied_body_event rows, read-only (orion/dig/body_car.py)."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import body_car
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    try:
+        n = body_car.parse_n(args)
+        runner = runner or ReadOnlyPsql(timeout_sec=30.0)
+        actions, events, felt = body_car.read(n, lambda sql: psql_rows(runner, sql))
+    except body_car.BodyCarError as exc:
+        raise DigError(f"body car: {exc}") from exc
+    path = out.write("body-car", {"embodied_action": actions, "embodied_body_event": events,
+                                  "temporal_self_event": felt})
+    return capped(body_car.render(actions, events, n, felt), tail=f"full result: {path}")
 
 
 def cmd_body_part(atlas, part, out: Out) -> str:
@@ -2513,6 +2533,30 @@ def _project_psql():
     return ReadOnlyPsql(timeout_sec=30.0)
 
 
+def cmd_want(args: list[str], out: Out, runner=None, **kwargs) -> str:
+    """`want`: save, change, drop, or open one of Orion's wants (orion/dig/wants.py; issue #4693)."""
+    from orion.dig import wants
+
+    try:
+        slug, lines, full = wants.run_want(args, runner or _project_psql(), **kwargs)
+    except wants.WantError as exc:
+        raise DigError(f"want: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_wants(args: list[str], out: Out, runner=None) -> str:
+    """`wants [<words>]`: Orion's active wants, or every want holding those words."""
+    from orion.dig import wants
+
+    try:
+        lines, full = wants.cmd_list(args, runner or _project_psql())
+    except wants.WantError as exc:
+        raise DigError(f"wants: {exc}") from exc
+    path = out.write("wants" if not args else "wants-search", full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_project(args: list[str], out: Out, runner=None) -> str:
     """`project`: Orion's project sandboxes (orion/dig/project.py; safe-sandbox Swing B slice 1)."""
     from orion.dig import project
@@ -2562,6 +2606,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_history(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "history" and len(a) == 1:
             text = cmd_history(*_last_days(a[0]), out)
+        elif ns.command == "body" and a[:1] == ["car"]:
+            text = cmd_body_car(a[1:], out)
         elif ns.command == "body" and len(a) <= 1:
             text = cmd_body(a[0] if a else None, out)
         elif ns.command == "capacities" and (not a or a == ["gaps"]):
@@ -2651,6 +2697,10 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_record(a, out)
         elif ns.command == "project":
             text = cmd_project(a, out)
+        elif ns.command == "want" and a:
+            text = cmd_want(a, out)
+        elif ns.command == "wants":
+            text = cmd_wants(a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
             text = cmd_ref(ns.command, a[0], out)
         elif ns.command == "notes" and (not a or a[0] == "append"):

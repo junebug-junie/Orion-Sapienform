@@ -48,6 +48,16 @@
           "source": "orion/dig/__main__.py:cmd_body"
         },
         {
+          "id": "body-car",
+          "title": "What has the car been doing?",
+          "description": "Orion lists the car's recent drives (how each ended, what the camera witness said, and who sent it, as claimed) and its body changes (link lost or back, power-on, control changes, faults). It shows every row, including the ones Orion did not feel.",
+          "message": "Look at your car's recent drives and body changes. Did anything go wrong, and did the camera see it move?",
+          "hint": "(dig: `python -P -m orion.dig body car [<n>]`)",
+          "keywords": ["car", "drive", "witness", "embodied", "power-on", "rc"],
+          "covers": {"dig": ["body"]},
+          "source": "orion/dig/__main__.py:cmd_body_car; orion/dig/body_car.py"
+        },
+        {
           "id": "name-organs",
           "title": "Name your organs",
           "description": "Orion lists the organs that have no name yet and names them by what each one takes in and gives out. The names are saved and show up everywhere Orion reads their body.",
@@ -437,6 +447,26 @@
           "keywords": ["project", "sandbox", "orion_project", "wall", "git init"],
           "covers": {"dig": ["project"]},
           "source": "orion/dig/__main__.py:cmd_project; orion/dig/project.py"
+        },
+        {
+          "id": "dig-want",
+          "title": "Keep a want you said, in your own words",
+          "description": "When Orion says a want of their own, they can keep it: dig want saves Orion's exact words, a reason, and the turn it was said in (orion_want_event, insert-only). A change or a drop is a new line; the old words stay as history. Orion chooses; nothing extracts a want from chat. Hub's \"Orion's wants\" card shows them.",
+          "message": "That game idea you said you wanted to build: do you want to keep that as a want?",
+          "hint": "(dig: `python -P -m orion.dig want \"<want>\" --because \"<why>\"` / `want change <id> \"<words>\" --because \"<why>\"` / `want drop <id> --because \"<why>\"`)",
+          "keywords": ["want", "wish", "keep", "desire", "change", "drop"],
+          "covers": {"dig": ["want"]},
+          "source": "orion/dig/__main__.py:cmd_want; orion/dig/wants.py"
+        },
+        {
+          "id": "dig-wants",
+          "title": "What do you want, and where did you say it?",
+          "description": "Lists the wants Orion kept, newest first, with their ids. With words, finds every want (also dropped ones) whose words or reason hold them, so a new chat can find \"that thing you wanted\". dig want <id> opens one: its history and the chat it was said in (the message and Orion's reply).",
+          "message": "Last week you said you wanted something about the cameras. Can you find it and tell me where it came from?",
+          "hint": "(dig: `python -P -m orion.dig wants [<words>]` / `want <id>`)",
+          "keywords": ["wants", "wanted", "find", "history", "origin", "chat"],
+          "covers": {"dig": ["wants"]},
+          "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"
         },
         {
           "id": "dig-take-ons",

@@ -1083,6 +1083,12 @@ async def record_run(conn: Any, *, run_id: str, source: str, plan: Mapping[str, 
     if plan.get("prep_id_mismatch"):
         # supersede_node vs persist dream_day_prepare disagreed on memory ids (Orion PR #4553 r3).
         counts["prep_id_mismatch"] = True
+    if "checked_memory_ids" in plan:
+        # dream.day: how many new memories the check was given (Orion PR #4808 r2 Q4). With ``asked`` the row reads
+        # "given N memories, asked the model about M pairs". The rule for a reader: ``error`` present means the
+        # check did not finish (a node-level skip has no ``checked``; a timeout part-way has both). No ``error``,
+        # ``checked`` > 0 and ``asked`` > 0 means the model was really asked about this night's memories.
+        counts["checked"] = len(plan.get("checked_memory_ids") or [])
     if started_at is None and plan.get("started_at"):
         # The distill path passes no start: the plan carries when its checks began (Orion, #4101:
         # every distill row had started_at NULL, so a window query on it read zero runs).

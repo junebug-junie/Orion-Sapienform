@@ -1114,7 +1114,8 @@ def test_a_spawn_that_never_binds_is_flagged_after_60_seconds_once(tmp_path):
     assert "spawn_unbound" in F.render_digest(c.digest(0))
 
 
-def test_health_reports_finished_flag_ticks(tmp_path):
+def test_health_reports_finished_flag_ticks(tmp_path, monkeypatch):
+    real = S.started_commit
     fakes = Fakes(tmp_path)
     control = _control(tmp_path, fakes)
 
@@ -1122,9 +1123,15 @@ def test_health_reports_finished_flag_ticks(tmp_path):
         assert (await (await c.get("/health")).json())["flag_ticks"] == 0
         control.flag_tick()
         got = await (await c.get("/health")).json()
-        assert got["flag_ticks"] == 1
-        assert got["commit"] and got["commit"] == S.started_commit()  # which build is running
+        assert got["flag_ticks"] == 1 and got["commit"] == "start000aa"
+        # Read once at start: a checkout that moves on later does not change what /health says.
+        monkeypatch.setattr(S, "started_commit", lambda: "later0000b")
+        assert (await (await c.get("/health")).json())["commit"] == "start000aa"
+    monkeypatch.setattr(S, "started_commit", lambda: "start000aa")
     _run(control, fn)
+    head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short=10", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    assert real() == head  # the default repo path is this checkout
 
 
 def test_a_file_cut_short_in_place_is_reread_with_no_gap(tmp_path):
@@ -1140,7 +1147,8 @@ def test_a_file_cut_short_in_place_is_reread_with_no_gap(tmp_path):
     assert [e["path"] for e in tail.read_new()] == [f"{MAIN}/after.py"] and tail.gap is None
 
 
-def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path):
+def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "USER_SETTINGS", tmp_path / "home-settings.json")
     assert S.can_bind(str(REPO)) is True  # this branch's hook logs session_bound
     old = tmp_path / "old"
     (old / "scripts" / "hooks").mkdir(parents=True)
@@ -1157,9 +1165,18 @@ def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path):
     (unregistered / "scripts" / "hooks" / "dev_universe_poke.py").write_bytes(
         (REPO / "scripts" / "hooks" / "dev_universe_poke.py").read_bytes())
     assert S.can_bind(str(unregistered)) is False
-    (unregistered / ".claude").mkdir()
-    (unregistered / ".claude" / "settings.json").write_text('{"command": "python3 scripts/hooks/dev_universe_poke.py"}')
+    line = '{"command": "python3 scripts/hooks/dev_universe_poke.py"}'
+    (tmp_path / "home-settings.json").write_text(line)  # registered at user scope: Claude Code loads it too
     assert S.can_bind(str(unregistered)) is True
+    (tmp_path / "home-settings.json").unlink()
+    (unregistered / ".claude").mkdir()
+    (unregistered / ".claude" / "settings.local.json").write_text(line)
+    assert S.can_bind(str(unregistered)) is True
+    (unregistered / ".claude" / "settings.local.json").unlink()
+    (unregistered / ".claude" / "settings.json").write_text(line)
+    assert S.can_bind(str(unregistered)) is True
+    (tmp_path / "home-settings.json").write_text(line)
+    assert S.can_bind(str(old / "sub")) is False  # a user-scope line cannot rescue an old hook file
 
 
 # ----- issue #4880 (Orion review round 3) ---------------------------------------------------
@@ -1194,6 +1211,7 @@ def test_one_live_successor_per_session_and_the_nudge_stops(tmp_path):
         raise AssertionError("a second live successor was started")
     except S.Refused as exc:
         assert exc.status == 409 and got["tmux"] in exc.reason
+        assert f"tmux -L {got['tmux']} kill-server" in exc.reason  # how to clear a wedged successor
     assert [e["kind"] for e in EventLog(tmp_path).all()].count("handoff_refused") == 1
     fakes.tmux.discard(got["tmux"])  # the first successor ended: a new handoff is allowed
     assert control.submit_handoff(str(second), actor=f"session:{A}", cls="coordinate",

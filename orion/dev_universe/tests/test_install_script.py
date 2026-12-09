@@ -28,9 +28,9 @@ def _stub_bin(tmp_path: Path) -> Path:
     return bin_dir
 
 
-def _run_check(tmp_path: Path, url: str) -> subprocess.CompletedProcess:
+def _run_check(tmp_path: Path, url: str, repo: Path | None = None) -> subprocess.CompletedProcess:
     env = {"PATH": f"{_stub_bin(tmp_path)}:/usr/bin:/bin", "HOME": str(tmp_path), "USER": "x",
-           "DU_CONTROL_URL": url}
+           "DU_CONTROL_URL": url, "DU_REPO": str(repo or tmp_path / "no-repo")}
     return subprocess.run(["bash", str(SCRIPT), "--check"], capture_output=True, text=True, timeout=30, env=env)
 
 
@@ -47,12 +47,13 @@ def test_check_fails_when_the_control_plane_does_not_answer(tmp_path):
 @pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
 def test_check_passes_when_health_answers(tmp_path):
     ticks = [0]
+    commit: list = ["abcdef1234"]
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200 if self.path == "/health" else 404)
             self.end_headers()
-            self.wfile.write(json.dumps({"ok": True, "flag_ticks": ticks[0]}).encode())
+            self.wfile.write(json.dumps({"ok": True, "flag_ticks": ticks[0], "commit": commit[0]}).encode())
 
         def log_message(self, *a):
             pass
@@ -67,6 +68,23 @@ def test_check_passes_when_health_answers(tmp_path):
         p = _run_check(tmp_path / "two", url + "/")
         assert p.returncode == 0, p.stdout + p.stderr
         assert f"control plane {url}/health: ok" in p.stdout
+        repo = tmp_path / "repo"  # a main checkout whose HEAD the running build must match
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        head = subprocess.run(git[:3] + ["rev-parse", "--short=10", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        (tmp_path / "three").mkdir()
+        p = _run_check(tmp_path / "three", url + "/", repo)
+        assert p.returncode == 1 and f"stale: it runs commit abcdef1234, main is at {head}" in p.stdout
+        commit[0] = head
+        (tmp_path / "four").mkdir()
+        assert _run_check(tmp_path / "four", url + "/", repo).returncode == 0
+        commit[0] = None  # a build from before /health named its commit
+        (tmp_path / "five").mkdir()
+        p = _run_check(tmp_path / "five", url + "/", repo)
+        assert p.returncode == 1 and "stale: it does not report its commit" in p.stdout
     finally:
         srv.shutdown()
         srv.server_close()

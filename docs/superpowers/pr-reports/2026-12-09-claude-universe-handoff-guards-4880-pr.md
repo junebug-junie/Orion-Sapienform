@@ -39,7 +39,7 @@ This is commit 2e0f325fad, which landed on the PR #4807 branch after it merged. 
 ## Risks
 
 - A handoff into an old worktree now fails loudly instead of quietly. That is the point, but a caller must merge main first.
-- Issues: closes issue #4880; opened issue #4915 (services need a manual install.sh after a merge). Issue #4826 (live checks for PR #4807) stays open.
+- Issues: closes issue #4880; opened issue #4915 (services need a manual install.sh after a merge) and issue #4923 (map shows no refusals; no stop verb). Issue #4826 (live checks for PR #4807) stays open.
 
 ## Review findings fixed
 
@@ -48,7 +48,10 @@ This is commit 2e0f325fad, which landed on the PR #4807 branch after it merged. 
 - Orion round 1: a refused handoff left no trace. Fix: a `handoff_refused` event, shown in the digest as "handoff refused: ...". Evidence: the two refusal tests.
 - Orion round 1: `can_bind` passed a checkout whose hook file exists but is not registered. Fix: it also needs `dev_universe_poke.py` in that checkout's `.claude/settings.json`. Evidence: `test_can_bind_reads_the_checkouts_own_poke_hook`.
 - Orion round 1: nothing proved which build runs. Fix: `/health` reports `commit`. Evidence: `test_health_reports_finished_flag_ticks`.
-- Not fixed here: services are not restarted after a merge (issue #4915).
+- Orion round 2: `can_bind` ignored user and local settings scope. Fix: it also reads `.claude/settings.local.json` and `~/.claude/settings.json`. On athena neither registers the hook today (checked). Evidence: the can_bind test.
+- Orion round 2: `/health.commit` had no reader. Fix: `install.sh --check` reports "stale" when the running commit differs from main or is missing. Evidence: `test_check_passes_when_health_answers`. The health test now pins the start-time value.
+- Orion round 2: a stuck successor blocks every later handoff with no stop path. Fix here: the 409 names the exact `tmux -L <name> kill-server` command. A stop verb and map view are issue #4923.
+- Not fixed here: services are not restarted after a merge (issue #4915); the map does not show refusals (issue #4923).
 
 Fixes #4880
 

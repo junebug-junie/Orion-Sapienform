@@ -97,9 +97,20 @@ def ping_line(kind: str) -> str:
     return f"[flag {kind}] run: scripts/universe digest"
 
 
+USER_SETTINGS = Path.home() / ".claude" / "settings.json"
+
+
+def _mentions_poke(settings: Path) -> bool:
+    try:
+        return b"dev_universe_poke.py" in settings.read_bytes()
+    except OSError:
+        return False
+
+
 def can_bind(folder: str) -> bool:
     """True when the checkout claude starts in has a SessionStart hook that logs session_bound,
-    registered in that checkout's .claude/settings.json.
+    registered in that checkout's .claude/settings.json or settings.local.json, or in ~/.claude/settings.json
+    (Claude Code loads all three).
     Claude Code loads hooks from the folder's own checkout, so a worktree on a branch older
     than this feature never binds; spawn_unbound skips those spawns instead of crying wolf."""
     p = Path(folder)
@@ -107,10 +118,12 @@ def can_bind(folder: str) -> bool:
         hook = d / "scripts" / "hooks" / "dev_universe_poke.py"
         if hook.is_file():
             try:
-                return (b"session_bound" in hook.read_bytes()
-                        and b"dev_universe_poke.py" in (d / ".claude" / "settings.json").read_bytes())
+                if b"session_bound" not in hook.read_bytes():
+                    return False
             except OSError:
                 return False
+            return any(_mentions_poke(s) for s in (d / ".claude" / "settings.json",
+                                                   d / ".claude" / "settings.local.json", USER_SETTINGS))
         if (d / ".git").exists():
             return False
     return False
@@ -583,7 +596,7 @@ class Control:
                 if prev and self.tmux_exists(prev):
                     raise self._refuse_handoff(actor, cls, command_id, from_session, meta, folder,
                                                f"this session already handed off to tmux {prev}, which still "
-                                               "runs; stop it first or continue there")
+                                               f"runs; continue there, or stop it with: tmux -L {prev} kill-server")
         taken = set(tangents)
         plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
         for t in page["tangents"]:

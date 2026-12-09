@@ -167,9 +167,30 @@ def _passages(relative: str, document_id_: str, body: str) -> list[Passage]:
     return out
 
 
+@dataclass(frozen=True)
+class Refused:
+    path: str
+    reason: str
+
+
 def load_shelf(root: Path, forbidden: list[Path]) -> tuple[tuple[Document, ...], tuple[Passage, ...]]:
-    """Read UTF-8 ``.txt`` and ``.md`` files under ``root``. Follow symlinks and refuse escapes."""
+    """Read UTF-8 ``.txt`` and ``.md`` files under ``root``. One refused file refuses the whole shelf.
+
+    The ingest command uses this strict form. The dig command uses ``read_shelf``.
+    """
+    documents, passages, refused = read_shelf(root, forbidden)
+    if refused:
+        raise ShelfError(refused[0].reason)
+    return documents, passages
+
+
+def read_shelf(root: Path, forbidden: list[Path]) -> tuple[tuple[Document, ...], tuple[Passage, ...], tuple[Refused, ...]]:
+    """Like ``load_shelf``, but a refused file is skipped and named, not fatal (issue #4761).
+
+    A bad root still raises: there is no shelf to read.
+    """
     resolved = assert_library_root(root, forbidden)
+    refused: list[Refused] = []
     documents: list[Document] = []
     passages: list[Passage] = []
     files = sorted(
@@ -177,15 +198,13 @@ def load_shelf(root: Path, forbidden: list[Path]) -> tuple[tuple[Document, ...],
         if p.is_file() and p.suffix.lower() in TEXT_SUFFIXES and not any(part.startswith(".") for part in p.parts)
     )
     for path in files:
-        real = path.resolve()
-        if not _is_inside(real, resolved):
-            raise ShelfError(f"refusing {path}: it resolves outside the library root")
-        for blocked in forbidden:
-            if _is_inside(real, blocked):
-                raise ShelfError(f"refusing {path}: it resolves inside {blocked}")
-        relative = real.relative_to(resolved).as_posix()
-        raw = real.read_text(encoding="utf-8")
-        title, author, source_class, body = _header_and_body(raw, path.stem.replace("-", " ").replace("_", " "))
+        shown = path.relative_to(resolved).as_posix()
+        try:
+            real, relative, raw, header = _read_one(path, resolved, forbidden)
+        except ShelfError as exc:
+            refused.append(Refused(path=shown, reason=str(exc)))
+            continue
+        title, author, source_class, body = header
         doc_id = document_id(relative)
         documents.append(Document(
             document_id=doc_id,
@@ -197,7 +216,26 @@ def load_shelf(root: Path, forbidden: list[Path]) -> tuple[tuple[Document, ...],
         ))
         passages.extend(_passages(relative, doc_id, body))
     documents.sort(key=lambda d: (d.title.lower(), d.document_id))
-    return tuple(documents), tuple(passages)
+    return tuple(documents), tuple(passages), tuple(refused)
+
+
+def _read_one(path: Path, resolved: Path, forbidden: list[Path]) -> tuple[Path, str, str, tuple[str, str, str, str]]:
+    real = path.resolve()
+    if not _is_inside(real, resolved):
+        raise ShelfError(f"refusing {path}: it resolves outside the library root")
+    for blocked in forbidden:
+        if _is_inside(real, blocked):
+            raise ShelfError(f"refusing {path}: it resolves inside {blocked}")
+    relative = real.relative_to(resolved).as_posix()
+    try:
+        raw = real.read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as exc:
+        raise ShelfError(f"refusing {path}: not readable as UTF-8 text ({type(exc).__name__})") from exc
+    try:
+        header = _header_and_body(raw, path.stem.replace("-", " ").replace("_", " "))
+    except ShelfError as exc:
+        raise ShelfError(f"refusing {path}: {exc}") from exc
+    return real, relative, raw, header
 
 
 def search(documents: tuple[Document, ...] | list[Document],

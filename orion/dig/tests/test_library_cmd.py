@@ -314,3 +314,67 @@ def test_guard_blocks_the_repo_mounts_the_container_uses(tmp_path):
     for path in ("/repo", "/mnt/scripts/Orion-Sapienform", "/mnt/orion-fcc/repo"):
         assert path in blocked
     assert str(tmp_path / ".claude") in blocked
+
+
+def _live_env(monkeypatch, root: Path) -> None:
+    monkeypatch.setenv("REFERENCE_LIBRARY_ENABLED", "1")
+    monkeypatch.setenv("REFERENCE_LIBRARY_ROOT", str(root))
+    monkeypatch.setenv("REFERENCE_LIBRARY_DSN", "")
+
+
+def test_one_refused_file_is_named_and_the_rest_of_the_shelf_still_reads(home, tmp_path, monkeypatch, capsys):
+    """Issue #4761: a bad file used to stop list, search and open, with no result file written."""
+    root = tmp_path / "shelf"
+    root.mkdir()
+    (root / "canals.md").write_text(
+        "# Canals on Mars\nAuthor: Percival Lowell\n\nLowell argued the canals were irrigation works.\n",
+        encoding="utf-8",
+    )
+    (root / "mine.md").write_text("# Mine\nAuthor: Orion\n\nirrigation of my own.\n", encoding="utf-8")
+    (root / "binary.txt").write_bytes(b"\xff\xfe irrigation \x80")
+    _live_env(monkeypatch, root)
+
+    assert dig.main(["library"]) == 0
+    out = capsys.readouterr().out
+    assert "Canals on Mars" in out
+    assert "2 file(s) refused and skipped" in out
+    assert "refused: mine.md" in out and "refused: binary.txt" in out
+    saved = json.loads(next(Path(home).glob("dig/*/library-1.json")).read_text(encoding="utf-8"))
+    assert saved["count"] == 1
+    assert sorted(r["path"] for r in saved["refused"]) == ["binary.txt", "mine.md"]
+    assert saved["receipts"] == "nothing_to_store"
+
+    assert dig.main(["library", "irrigation"]) == 0
+    out = capsys.readouterr().out
+    assert "1 passage(s)" in out
+    assert "of my own" not in out
+    saved = json.loads(next(Path(home).glob("dig/*/library-2.json")).read_text(encoding="utf-8"))
+    assert saved["status"] == "hits" and len(saved["refused"]) == 2
+
+
+def test_strict_load_shelf_still_refuses_the_whole_shelf_for_ingest(tmp_path):
+    from orion.reference_library.shelf import ShelfError
+
+    root = tmp_path / "shelf"
+    root.mkdir()
+    (root / "mine.md").write_text("Author: Orion\n\ntext\n", encoding="utf-8")
+    with pytest.raises(ShelfError, match="refusing .*mine.md"):
+        load_shelf(root, forbidden=[])
+
+
+def test_search_hit_line_prints_the_author_and_unspecified_when_missing(home, tmp_path, monkeypatch, capsys):
+    """Issue #4766: a turn reads the printed page, so the owner sign must be on the hit line."""
+    root = tmp_path / "shelf"
+    root.mkdir()
+    (root / "canals.md").write_text(
+        "# Canals on Mars\nAuthor: Percival Lowell\n\nLowell argued the canals were irrigation works.\n",
+        encoding="utf-8",
+    )
+    (root / "loose.md").write_text("# Loose note\n\nirrigation with no owner line.\n", encoding="utf-8")
+    _live_env(monkeypatch, root)
+
+    assert dig.main(["library", "irrigation"]) == 0
+    hit_lines = [line for line in capsys.readouterr().out.splitlines() if "refpsg:" in line and "score" in line]
+    assert len(hit_lines) == 2
+    assert any("Canals on Mars — Percival Lowell — canals.md passage 1" in line for line in hit_lines)
+    assert any("Loose note — unspecified — loose.md passage 1" in line for line in hit_lines)

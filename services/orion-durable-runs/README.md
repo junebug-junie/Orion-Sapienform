@@ -2105,3 +2105,16 @@ See the dream README and the 2026-10-14 PR report for activation and migration o
 `reading.resonance` accepts `ReadingResonanceRunBriefV1` with frozen evidence and a background resource requirement. The checkpointed graph waits for a GPU hold, makes a tool-free gateway judgment, checks quotes/citations, stores `ReadingResonanceResultV1`, releases the hold and finishes. Invalid output is a terminal rejected receipt. Persistence retries reuse the saved answer; transport attempts are bounded. Hub must have bound the request in `reading_resonance` first; the first completed result wins.
 
 The existing `reading.lifecycle.v1` rail carries resonance start/completion/failure. Apply `manual_migration_reading_resonance.sql` before deployment. Tests in `test_reading_resonance_pg.py` need `TEST_POSTGRES_DSN` pointing to an isolated test database; the runtime image gains no dependency. [Implementation and rollout report](../../docs/superpowers/pr-reports/2026-11-11-reading-resonance-runtime-pr.md).
+
+## Postgres connection pools
+
+The service opens two psycopg pools on `POSTGRES_URI`.
+
+1. The shared pool (`DURABLE_RUNS_CHECKPOINT_POOL_MAX`, default 16) carries checkpoint reads and writes and every store (situation, regulation, self-monitor, physiology, temporal-self, personality). `/health` `checkpoint_pool` shows it.
+2. The claim pool (`DURABLE_RUNS_CLAIM_LOCK_POOL_MAX`, default 32) carries only run claims. A claim takes a session advisory lock and keeps its connection for the whole drive, which includes the run's model turn. Drives are already capped at about 7-9 (4 normal, 3 system, plus urgent drivers), so 32 is spare room. `/health` `claim_lock_pool`: `pool_size - pool_available` is the number of runs being driven now.
+
+Why two: until 2026-12-09 claims used the shared pool of 8. On 2026-12-08 13:00-18:00Z, 7-9 runs were driven at once, every shared connection sat under a claim, and 150 runs failed with `PoolTimeout: couldn't get a connection after 30.00 sec`.
+
+When the claim pool is full, a claim waits `DURABLE_RUNS_CLAIM_LOCK_WAIT_SEC` (default 5), then skips the run for this tick (log `durable_claim_lock_pool_exhausted`). The next reconcile tick drives it. Nothing fails.
+
+A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_error`, case `pool_timeout` on `run.listener_wait`), but only in a workflow that declares its step duplicate-safe (`in_flight_resends`, today `reading.turn` and `session_roundup`), under that same cap. Other workflows spend an attempt as before.

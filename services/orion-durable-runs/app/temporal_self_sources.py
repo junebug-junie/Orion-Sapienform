@@ -551,6 +551,14 @@ CROSS JOIN LATERAL (SELECT CASE
 WHERE status = 'written' AND brief_id IS NOT NULL
   AND GREATEST(updated_at, written_at) >= %(lo)s AND GREATEST(updated_at, written_at) < %(hi)s
 """, optional_table="body_change_review_event"),
+    # Orion's wants (issue #4693): one experience per act on a want (spoke / changed / dropped), available at
+    # `at`. Insert-only (sql-writer from orion:dig:want), so the window is exact. optional_table: a database
+    # without manual_migration_orion_want_v1.sql skips this kind and never fails the chronicle window.
+    SourceQuery("orion_want", """
+SELECT event_id, want_id, action, words, status, at, turn_corr, supersedes_event_id
+FROM orion_want_event
+WHERE at >= %(lo)s AND at < %(hi)s
+""", optional_table="orion_want_event"),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

@@ -895,3 +895,4 @@ exemptions:
   temporal_kind:body_change_review: "one written review brief per round-up answer on a PR; event-driven, the round-up is the clock"
   temporal_kind:embodied_action: "one finished body car drive action (terminal outcome row); event-driven, not a period loop. The runtime heartbeat is body state, not a mind clock"
   temporal_kind:embodied_body_event: "one body car state change (mode/owner/fault/leaf); event-driven, not a period loop"
+  temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"

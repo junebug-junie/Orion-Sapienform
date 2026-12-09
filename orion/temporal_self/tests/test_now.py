@@ -66,7 +66,8 @@ def test_new_kinds_never_fold_into_an_arc():
     assert S.EXPERIENCE_ONLY_KINDS == {"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                        "dream_day", "reverie_question", "intention_close", "day_letter",
                                        "personality_choice", "goal_episode", "project_step", "rhythm_measure",
-                                       "hub_browse", "room_arrival", "finding_bet", "body_change_review"}
+                                       "hub_browse", "room_arrival", "finding_bet", "orion_want",
+                                       "body_change_review"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -85,7 +86,9 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "event_type": "room_arrival", "stream_id": "cam0", "narrative": "someone came in",
             "bet_id": "curiosity.finding:ab12cd34", "run_id": "ab12cd34", "status": "happened", "stated_p": 0.9, "settled_at": T,
             # body_change_review (Patch 3): a written brief needs a brief id, a PR number and written_at.
-            "brief_id": "rb:4781:1919c71bcf", "pr_number": 4781, "written_at": T}
+            "brief_id": "rb:4781:1919c71bcf", "pr_number": 4781, "written_at": T,
+            # orion_want (issue #4693)
+            "action": "spoke", "want_id": "want_aaaaaaaaaaaa", "words": "a quiet hour", "at": T}
 
     tables = {S.ADAPTERS[k](base).source_table for k in S.EXPERIENCE_ONLY_KINDS}
     # room_arrival reuses vision_events (also street/office arc rows), so that table stays

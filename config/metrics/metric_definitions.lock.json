@@ -1,14 +1,11 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 757,
+  "metric_count": 758,
   "_last_change": {
-    "change_count": 4,
-    "high_severity_count": 3,
+    "change_count": 1,
+    "high_severity_count": 0,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-actions/orion:grammar:event (all_producers: \u2026s', 'orion-bus', 'orion-\u2026 -> \u2026s', 'orion-body-runtime', 'orion-bus', 'orion-\u2026)",
-      "high   routing_changed metric://bus_channel/orion-body-runtime/orion:physical_body:outcome (declared_consumers: ['orion-hub'] -> ['orion-hub', 'orion-sql-writer'])",
-      "high   routing_changed metric://bus_channel/orion-body-runtime/orion:physical_body:state (declared_consumers: ['orion-hub'] -> ['orion-hub', 'orion-sql-writer'])",
-      "medium added metric://bus_channel/orion-sql-writer/orion:physical_body:stored"
+      "medium added metric://bus_channel/orion-harness-governor/orion:dig:want"
     ]
   },
   "definitions": {
@@ -1963,6 +1960,17 @@
     },
     "metric://bus_channel/orion-harness-governor/orion:dig:project": {
       "schema_id": "OrionProjectV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:want": {
+      "schema_id": "OrionWantEventV1",
       "all_producers": [
         "orion-harness-governor"
       ],

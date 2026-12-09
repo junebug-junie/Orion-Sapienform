@@ -27,7 +27,7 @@ from typing import Any, Callable, Iterable, Mapping
 from orion.dream.correlation import cycle_correlation_id
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
-from orion.schemas.temporal_self import LABEL_MAX, TemporalSelfEventV1
+from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
 from orion.vision.motion_story_gate import gate_passed, tally_from_counts
 
@@ -1809,6 +1809,52 @@ def embodied_body_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
     )
 
 
+def clip_at_word_end(text: Any, limit: int) -> str:
+    """At most `limit` characters, cut at a sentence end in the last 40%, else at a word end, then "…"
+    (orion.dig.wants.clip_words has the same rule). Only a single word longer than half the limit is cut inside."""
+    s = " ".join(str(text or "").split())
+    if len(s) <= limit:
+        return s
+    cut = s[: max(1, limit - 1)]
+    end = max(cut.rfind(p) for p in (". ", "! ", "? "))
+    if end >= int(limit * 0.6):
+        return cut[: end + 1] + "…"
+    space = cut.rfind(" ")
+    if space >= limit // 2:
+        return cut[:space].rstrip(" ,;:-—") + "…"
+    return cut + "…"
+
+
+WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+
+
+def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One act on one of Orion's wants (issue #4693): an ``orion_want_event`` row Orion wrote with
+    ``dig want``. Time: ``at``, when the command ran. Verdict: the act (spoke | changed | dropped). Label:
+    Orion's own words after a code-written prefix, never extracted from chat. related_refs: the want and the turn
+    it was said in (correlation:<turn>, which is chat_history_log.correlation_id for a chat turn). No magnitude:
+    salience NULL."""
+    action = str(row.get("action") or "")
+    want_id = " ".join(str(row.get("want_id") or "").split())
+    words = " ".join(str(row.get("words") or "").split())
+    if action not in WANT_ACTION_WORDS or not want_id or not words:
+        return None
+    # The now prints "orion want: <label> [<act>]" in at most NOW_LABEL_MAX characters. Clip Orion's words here, at a
+    # sentence or word end, so the now never has to cut one mid-word.
+    prefix = f"{WANT_ACTION_WORDS[action]}: "
+    room = NOW_LABEL_MAX - len("orion want: ") - len(prefix) - len(f" [{action}]")
+    shown = clip_at_word_end(words, room)
+    turn = " ".join(str(row.get("turn_corr") or "").split())
+    refs = [f"want:{want_id}"] + ([f"correlation:{turn}"] if turn else [])
+    payload: dict[str, Any] = {"want_id": want_id, "action": action, "words": shown, "status": row.get("status"),
+                               "turn_corr": turn or None, "supersedes_event_id": row.get("supersedes_event_id")}
+    return _event(
+        kind="orion_want", table="orion_want_event", ref=row.get("event_id"), at=row.get("at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=turn or None, related_refs=refs,
+        label=prefix + shown, verdict=action, payload=payload,
+    )
+
+
 ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "chat_turn": chat_turn,
     "curiosity_run": curiosity_run,
@@ -1852,6 +1898,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "embodied_action": embodied_action,
     "embodied_body_event": embodied_body_event,
     "body_change_review": body_change_review,
+    "orion_want": orion_want,
 }
 
 
@@ -1865,11 +1912,13 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
-                                   "hub_browse", "room_arrival", "finding_bet", "body_change_review"})
+                                   "hub_browse", "room_arrival", "finding_bet", "orion_want",
+                                   "body_change_review"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
-                                    "hub", "prediction_turn_self_bet", "body_change_review_event"})
+                                    "hub", "prediction_turn_self_bet", "orion_want_event",
+                                    "body_change_review_event"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

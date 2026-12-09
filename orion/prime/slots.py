@@ -354,25 +354,26 @@ def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] 
 
 
 def _project_kept_line(state: PrimeStateV1, d: Displacement) -> PrimeStateV1:
-    """Once per (waiting concern, project): the contest's only victim was my live project, so the waiting concern
-    waits (issue #4864). The waiting list retries every tick; the line is keyed on the lines already there."""
-    key = f"({d.by_id}) did not take my project's slot ({d.held_id}"
+    """Once per project: the contest's only victim was my live project, so the waiting concern waits (issue #4864).
+    The waiting list retries every tick, and the top waiting concern can change between ticks; the line is keyed on
+    the project in the lines already there, so it does not fill my recent outcomes."""
+    key = f"my project kept its slot against a waiting concern ({d.held_id}"
     if any(key in o for o in state.recent_outcomes):
         return state
     project = next(c for c in state.concerns if c.concern_id == d.held_id)
-    return _outcome_line(state, f"a waiting concern {key}, {project.text[:100]!r}): the project is live work, and only "
-                                f"a promise from a chat with Juniper or its own act closing ends it; it waits for "
-                                f"a slot ({d.reason})")
+    return _outcome_line(state, f"{key}, {project.text[:100]!r}): {d.by_id} would have taken it ({d.reason}); the "
+                                f"project is live work, and only a promise from a chat with Juniper or its own act "
+                                f"closing ends it, so that concern waits for a slot")
 
 
 def standing_lines(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] = frozenset()) -> dict[str, str]:
     """concern_id -> its standing in the contest, for Prime's frame."""
     out = {}
-    for s in standings([entry(c, state, now, taken_on=taken_on) for c in state.concerns], now):
+    # The contest's own view: a live project is never displaced by a waiting non-promise (issue #4864).
+    entries = _spare_live_projects(state.concerns, [entry(c, state, now, taken_on=taken_on) for c in state.concerns],
+                                   PROJECT_KEPT)
+    for s in standings(entries, now):
         out[s.concern_id] = f"contest: score {score_words(s.score)}, quiet {s.quiet_h:.1f} h, {s.why}"
-    for c in state.concerns:
-        if c.concern_id in out and _live_project(c) and c.concern_id not in taken_on:
-            out[c.concern_id] += "; my live project: a waiting concern never takes its slot (issue #4864)"
     return out
 
 

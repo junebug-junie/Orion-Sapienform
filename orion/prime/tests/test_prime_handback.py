@@ -711,11 +711,48 @@ def test_a_waiting_letter_thread_does_not_displace_a_quiet_live_project():
         assert not rep.displaced and not rep.seated
     assert "4ae6ca29d94aff9c" in {c.concern_id for c in state.concerns} and not state.concern_record
     assert [w.concern_id for w in state.waiting] == ["4ca6bdc59af63e66"]
-    lines = [o for o in state.recent_outcomes if "did not take my project's slot" in o]
+    lines = [o for o in state.recent_outcomes if "my project kept its slot" in o]
     assert len(lines) == 1 and "4ca6bdc59af63e66" in lines[0] and "4ae6ca29d94aff9c" in lines[0]
-    assert "it waits for a slot" in lines[0]
-    # Prime's frame says so too.
-    assert "my live project" in slots.standing_lines(state, T0)["4ae6ca29d94aff9c"]
+    assert "waits for a slot" in lines[0]
+    # Prime's frame says so too, without also calling it displaceable (review finding).
+    line = slots.standing_lines(state, T0)["4ae6ca29d94aff9c"]
+    assert "never displaced: my live project" in line and "can be displaced" not in line
+
+
+def test_a_new_top_waiting_concern_does_not_repeat_the_project_line():
+    # Review finding: the line is keyed on the project, so a different waiting concern on the next tick adds none.
+    from orion.prime import slots
+    held = [_project(evidence_h=16.2), _fresh("aaaaaaaaaaaaaaaa"), _fresh("bbbbbbbbbbbbbbbb", evidence_h=3)]
+    state = PrimeStateV1(concerns=held, waiting=[_letter_thread(evidence_h=2)], last_thought_at=T0)
+    state, _ = slots.run_contest(state, T0)
+    state = slots.queue(state, _letter_thread("5555555555555555", evidence_h=0))
+    state, rep = slots.run_contest(state, T0 + timedelta(minutes=1))
+    assert not rep.displaced
+    assert len([o for o in state.recent_outcomes if "my project kept its slot" in o]) == 1
+
+
+def test_one_tick_can_take_another_slot_and_still_keep_the_project():
+    # Review finding: with 2 displacements per tick, the first takes a quiet plain concern, the second is blocked.
+    from orion.prime import slots
+    held = [_project(evidence_h=16.2), _fresh("cccccccccccccccc", evidence_h=14), _fresh("aaaaaaaaaaaaaaaa")]
+    waiting = [_letter_thread(evidence_h=1), _concern("6666666666666666").model_copy(
+        update={"last_evidence_at": T0 - timedelta(hours=2), "opened_at": T0 - timedelta(hours=2)})]
+    state = PrimeStateV1(concerns=held, waiting=waiting, last_thought_at=T0)
+    state, rep = slots.run_contest(state, T0, max_displacements=2)
+    assert rep.displaced == [("cccccccccccccccc", "4ca6bdc59af63e66")]
+    assert "4ae6ca29d94aff9c" in {c.concern_id for c in state.concerns}
+    assert len([o for o in state.recent_outcomes if "my project kept its slot" in o]) == 1
+
+
+@pytest.mark.parametrize("case", ["settled", "lapsed", "taken_on", "not_a_project"])
+def test_the_standing_line_marks_only_a_live_project(case):
+    from orion.prime import slots
+    p = _project(evidence_h=16.2)
+    p = p.model_copy(update={"graded": case}) if case in ("settled", "lapsed") else p
+    p = p.model_copy(update={"event_ref": None}) if case == "not_a_project" else p
+    taken = frozenset({p.concern_id}) if case == "taken_on" else frozenset()
+    line = slots.standing_lines(PrimeStateV1(concerns=[p], last_thought_at=T0), T0, taken_on=taken)[p.concern_id]
+    assert "my live project" not in line
 
 
 def test_the_contest_takes_the_next_weakest_displaceable_slot_not_the_project():
@@ -725,7 +762,7 @@ def test_the_contest_takes_the_next_weakest_displaceable_slot_not_the_project():
     state, rep = slots.run_contest(state, T0)
     assert rep.displaced == [("cccccccccccccccc", "4ca6bdc59af63e66")]
     assert {c.concern_id for c in state.concerns} == {"4ae6ca29d94aff9c", "aaaaaaaaaaaaaaaa", "4ca6bdc59af63e66"}
-    assert not any("did not take my project's slot" in o for o in state.recent_outcomes)
+    assert not any("my project kept its slot" in o for o in state.recent_outcomes)
 
 
 @pytest.mark.parametrize("graded", ["settled", "lapsed"])
@@ -737,7 +774,7 @@ def test_a_closed_project_is_displaceable_in_the_contest(graded):
     state = PrimeStateV1(concerns=held, waiting=[_letter_thread()], last_thought_at=T0)
     state, rep = slots.run_contest(state, T0)
     assert rep.displaced == [("4ae6ca29d94aff9c", "4ca6bdc59af63e66")]
-    assert not any("did not take my project's slot" in o for o in state.recent_outcomes)
+    assert not any("my project kept its slot" in o for o in state.recent_outcomes)
 
 
 def test_a_waiting_chat_promise_still_displaces_the_project_through_seat_promise():

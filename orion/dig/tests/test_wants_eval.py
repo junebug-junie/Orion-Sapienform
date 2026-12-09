@@ -33,3 +33,23 @@ def test_score_counts_chat_run_and_broken():
     got = E.score(by_want, rows, NOW)
     assert got["traced_chat"] == 2 and got["traced_run"] == 1
     assert [b["turn"] for b in got["broken"]] == ["d"] and got["pass"] is False
+
+
+def test_race_check_needs_sql_and_fold_to_agree_on_the_drop():
+    from orion.dig.evals import run_wants_trace_eval as E
+
+    base = {"want_id": E.RACE_WANT, "because": "eval", "turn_corr": "t"}
+    events = [
+        {**base, "event_id": "wantev_fffffffffff0", "action": "spoke", "words": "w", "status": "active",
+         "at": "2026-12-09T00:00:00+00:00", "supersedes_event_id": None, "session_id": None},
+        {**base, "event_id": "wantev_fffffffffff1", "action": "dropped", "words": "w", "status": "dropped",
+         "at": "2026-12-09T00:01:00+00:00", "supersedes_event_id": "wantev_fffffffffff0", "session_id": None},
+        {**base, "event_id": "wantev_fffffffffff2", "action": "changed", "words": "w2", "status": "active",
+         "at": "2026-12-09T00:02:00+00:00", "supersedes_event_id": "wantev_fffffffffff0", "session_id": None},
+    ]
+    head = {k: v for k, v in events[1].items() if k != "session_id"}
+    assert E.race_check([head, *events])["pass"] is True
+    wrong = {k: v for k, v in events[2].items() if k != "session_id"}  # newest-wins would pick the change
+    assert E.race_check([wrong, *events])["pass"] is False
+    body, _ = E.replay_sql([{"correlation_id": "c1", "workflow": "chat"}])
+    assert "\\" not in body and body.count(E.RACE_WANT) >= 3 and body.rstrip().endswith("ROLLBACK;")

@@ -162,7 +162,83 @@ def test_the_turn_id_comes_from_the_harness_env(monkeypatch):
     _l, body = W.cmd_write("x", "y", s, publish=s.publish, now=T, sleep=lambda _s: None)
     assert body["turn_corr"] == CHAT_TURN
     monkeypatch.setenv(W.TURN_ENV, "bad id; rm")
-    assert W.turn_correlation_id() == ""
+    with pytest.raises(W.WantError, match="not a turn id"):
+        W.cmd_write("x2", "y", s, publish=s.publish, now=T, sleep=lambda _s: None)
+    monkeypatch.setenv(W.TURN_ENV, "a" * 129)  # refused, never cut: a cut id would not join to its chat
+    with pytest.raises(W.WantError, match="not a turn id"):
+        W.cmd_write("x3", "y", s, publish=s.publish, now=T, sleep=lambda _s: None)
+    assert len(s.events) == 1
+
+
+def test_the_turn_id_falls_back_to_the_motor_header(monkeypatch):
+    # A warm slot spawned before the env key existed still has the correlation header (same as dig look).
+    monkeypatch.delenv(W.TURN_ENV, raising=False)
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", f"X-Other: 1\nX-Orion-Correlation-Id: {CHAT_TURN}")
+    s = Store()
+    _l, body = W.cmd_write("x", "y", s, publish=s.publish, now=T, sleep=lambda _s: None)
+    assert body["turn_corr"] == CHAT_TURN
+
+
+def test_a_bus_error_is_said_in_words_and_nothing_is_kept():
+    s = Store()
+
+    def boom(_ev):
+        raise ConnectionError("redis refused")
+
+    with pytest.raises(W.WantError, match="bus did not take the want .*redis refused.*check `dig wants`"):
+        W.cmd_write("x", "y", s, **{**_kw(s), "publish": boom})
+    assert s.events == []
+
+
+def test_a_timeout_after_the_bus_took_it_still_reads_as_saved():
+    # The close (or the wait) failed after the publish: the row is there, so it is saved, not said again.
+    s = Store()
+
+    def late(ev):
+        s.publish(ev)
+        raise TimeoutError()
+
+    lines, body = W.cmd_write("x", "y", s, **{**_kw(s), "publish": late})
+    assert body["mirror_confirmed"] is True and lines[0].startswith("saved want_")
+
+
+def test_two_changes_on_one_version_take_the_newest_and_say_they_raced():
+    s = Store()
+    _l, b = W.cmd_write("one", "r", s, **_kw(s))
+    wid, e0 = b["want_id"], b["event_id"]
+    for i, words in enumerate(["two", "three"]):
+        s.events.append(OrionWantEventV1(want_id=wid, action="changed", words=words, because="r", status="active",
+                                         at=T + timedelta(minutes=i + 1), turn_corr=CHAT_TURN,
+                                         supersedes_event_id=e0).model_dump(mode="json"))
+    (w,) = W.fold_wants(s.events)
+    assert w["current"]["words"] == "three" and w["heads"] == 2
+    assert any("raced" in l for l in W.cmd_show(wid, s, now=T + timedelta(hours=1))[0])
+
+
+def test_a_change_racing_a_drop_never_undoes_the_drop():
+    s = Store()
+    _l, b = W.cmd_write("one", "r", s, **_kw(s))
+    wid, e0 = b["want_id"], b["event_id"]
+    s.events.append(OrionWantEventV1(want_id=wid, action="dropped", words="one", because="done", status="dropped",
+                                     at=T + timedelta(minutes=1), turn_corr=CHAT_TURN,
+                                     supersedes_event_id=e0).model_dump(mode="json"))
+    s.events.append(OrionWantEventV1(want_id=wid, action="changed", words="one, louder", because="r",
+                                     status="active", at=T + timedelta(minutes=2), turn_corr=CHAT_TURN,
+                                     supersedes_event_id=e0).model_dump(mode="json"))
+    (w,) = W.fold_wants(s.events)
+    assert w["current"]["status"] == "dropped"
+    # The SQL head uses the same rule (pinned live by the eval's race replay).
+    assert "(e.status = 'dropped') DESC, e.at DESC" in W.head_sql(wid)
+
+
+def test_the_same_want_check_sees_every_active_want_and_ignores_case():
+    assert "LIMIT" not in W.active_sql() and "h.status = 'active'" in W.active_sql()
+    s = Store()
+    _l, b = W.cmd_write("A quiet  hour", "r", s, **_kw(s))
+    with pytest.raises(W.WantError, match="already hold this want"):
+        W.cmd_write("a quiet hour", "r", s, **_kw(s))
+    with pytest.raises(W.WantError, match="already says that"):
+        W.cmd_change(b["want_id"], "A QUIET HOUR", "r", s, **_kw(s))
 
 
 def test_mirror_lag_is_said_unconfirmed_never_silent():

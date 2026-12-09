@@ -41,6 +41,7 @@ from orion.schemas.orion_want import (
 TURN_ENV = "ORION_TURN_CORRELATION_ID"
 GRANT_HINT = "scripts/sql/2026-12-09_grant_orion_readonly_orion_want_event.sql"
 PUBLISH_TIMEOUT_SEC = 30.0
+CLOSE_TIMEOUT_SEC = 3.0
 MIRROR_RETRY_AT_SEC = (0.0, 0.4, 0.8, 1.6, 3.2)
 MAX_LIST = 50
 QUOTE_CHARS = 600
@@ -58,14 +59,15 @@ USAGE = (
 
 _EVENT_COLS = "event_id, want_id, action, words, because, status, at, turn_corr, supersedes_event_id"
 
-# The head of a want: its event no other event supersedes (the newest one when two changes raced).
+# The head of a want: its event no other event supersedes. When two writes raced onto the same event, a drop
+# wins over a change (a later change must not silently undo a drop), then the newest. fold_wants uses the same rule.
 _HEADS = f"""
 heads AS (
   SELECT DISTINCT ON (e.want_id) {', '.join('e.' + c.strip() for c in _EVENT_COLS.split(','))}
     FROM orion_want_event e
    ORDER BY e.want_id,
             (NOT EXISTS (SELECT 1 FROM orion_want_event s WHERE s.supersedes_event_id = e.event_id)) DESC,
-            e.at DESC, e.event_id DESC
+            (e.status = 'dropped') DESC, e.at DESC, e.event_id DESC
 ),
 origins AS (
   SELECT DISTINCT ON (want_id) want_id, at AS first_at, turn_corr AS origin_corr
@@ -172,6 +174,20 @@ SELECT row_to_json(t) FROM (
 ) t"""
 
 
+def active_sql() -> str:
+    """Every active want's words, no limit (the same-want check must see them all, not the newest MAX_LIST)."""
+    return f"""WITH {_HEADS.strip()}
+SELECT row_to_json(t) FROM (
+  SELECT h.want_id, h.words, h.status, o.first_at FROM heads h LEFT JOIN origins o USING (want_id)
+   WHERE h.status = 'active'
+) t"""
+
+
+def active_count_sql() -> str:
+    """How many wants are active now (Hub's count; the card list itself is capped)."""
+    return f"WITH {_HEADS.strip()}\nSELECT count(*) FROM heads WHERE status = 'active'"
+
+
 def head_sql(want_id: str) -> str:
     wid = check_want_id(want_id)
     return f"""WITH {_HEADS.strip()}
@@ -195,7 +211,8 @@ def show_sql(want_id: str) -> str:
                         WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr
                         ORDER BY created_at DESC LIMIT 1) c ON true
     LEFT JOIN LATERAL (SELECT workflow, created_at FROM harness_turn_trace
-                        WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr LIMIT 1) h ON true
+                        WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr
+                        ORDER BY created_at DESC LIMIT 1) h ON true
    WHERE e.want_id = {_lit(wid)}
    ORDER BY e.at, e.event_id
 ) t"""
@@ -258,8 +275,16 @@ def quote(text: Any, limit: int = QUOTE_CHARS) -> str:
 # --- writes ------------------------------------------------------------------------------------
 
 def turn_correlation_id() -> str:
-    raw = (os.environ.get(TURN_ENV) or "").strip()
-    return raw[:128] if CORR_RE.fullmatch(raw[:128] or "-") else ""
+    """The turn's id as the harness gave it: the env var, else the correlation header the motor sets on every
+    model call (orion.dig.look.turn_id, same fallback). Not validated here; _require_turn refuses a bad one."""
+    from orion.dig.look import turn_id
+
+    return (turn_id() or "").strip()
+
+
+def same_words(a: Any, b: Any) -> bool:
+    """One rule for "the same want": spacing and case do not count."""
+    return " ".join(str(a or "").split()).casefold() == " ".join(str(b or "").split()).casefold()
 
 
 def _publish_bus(event: OrionWantEventV1) -> None:
@@ -272,15 +297,23 @@ def _publish_bus(event: OrionWantEventV1) -> None:
 
     async def go() -> None:
         bus = OrionBusAsync(url=url)
-        await bus.connect()
         try:
-            envelope = BaseEnvelope(kind=ORION_WANT_KIND, source=ServiceRef(name="orion-harness-governor"),
-                                    correlation_id=uuid4(), payload=event.model_dump(mode="json"))
-            await bus.publish(ORION_WANT_CHANNEL, envelope)
-        finally:
-            await bus.close()
+            # The timeout covers connect + publish only: a slow close after a good publish must not read as
+            # "not saved" (Orion would say it again and keep two).
+            async def send() -> None:
+                await bus.connect()
+                envelope = BaseEnvelope(kind=ORION_WANT_KIND, source=ServiceRef(name="orion-harness-governor"),
+                                        correlation_id=uuid4(), payload=event.model_dump(mode="json"))
+                await bus.publish(ORION_WANT_CHANNEL, envelope)
 
-    asyncio.run(asyncio.wait_for(go(), timeout=PUBLISH_TIMEOUT_SEC))
+            await asyncio.wait_for(send(), timeout=PUBLISH_TIMEOUT_SEC)
+        finally:
+            try:
+                await asyncio.wait_for(bus.close(), timeout=CLOSE_TIMEOUT_SEC)
+            except Exception:  # noqa: BLE001 - the publish already happened or already failed
+                pass
+
+    asyncio.run(go())
 
 
 def _confirm(runner: PsqlRunner, event_id: str, sleep: Callable[[float], None]) -> bool:
@@ -310,13 +343,25 @@ def _require_turn(turn_corr: Optional[str]) -> str:
     if not corr:
         raise WantError(f"no turn id ({TURN_ENV} is unset): a want is saved from inside a turn, so it can be "
                         "traced to what was said. Not saved.")
+    if not CORR_RE.fullmatch(corr):
+        # Refused, never cut: a shortened id would no longer join to the chat it came from.
+        raise WantError(f"the turn id {quote(corr, 60)!r} is not a turn id this command can trace. Not saved.")
     return corr
 
 
 def _save(event: OrionWantEventV1, runner: PsqlRunner, publish: Optional[PublishFn],
           sleep: Callable[[float], None]) -> tuple[bool, dict[str, Any]]:
-    (publish or _publish_bus)(event)
-    confirmed = _confirm(runner, event.event_id, sleep)
+    try:
+        (publish or _publish_bus)(event)
+    except Exception as exc:  # noqa: BLE001 - a bus error must reach Orion as words, not a traceback
+        # A timeout can hit after the bus took the event: look for the row before saying "not saved".
+        if not _confirm(runner, event.event_id, sleep):
+            why = " ".join(str(exc).split())[:200] or type(exc).__name__
+            raise WantError(f"the bus did not take the want ({why}). It may still land: check `dig wants` "
+                            "before you say it again.") from exc
+        confirmed = True
+    else:
+        confirmed = _confirm(runner, event.event_id, sleep)
     body = event.model_dump(mode="json")
     body["mirror_confirmed"] = confirmed
     return confirmed, body
@@ -336,8 +381,7 @@ def cmd_write(words: str, because: str, runner: PsqlRunner, *, publish: Optional
     corr = _require_turn(turn_corr)
     note = ""
     try:
-        same = [r for r in psql_rows(runner, list_sql()) if " ".join(str(r.get("words") or "").split()).lower()
-                == " ".join(words.split()).lower()]
+        same = [r for r in psql_rows(runner, active_sql()) if same_words(r.get("words"), words)]
     except WantError as exc:
         same, note = [], f"(could not check for the same want already active: {exc})"
     if same:
@@ -368,7 +412,7 @@ def cmd_change(want_id: str, words: str, because: str, runner: PsqlRunner, *, pu
     head = _head(runner, want_id)
     if head.get("status") != "active":
         raise WantError(f"{want_id} was dropped ({stamp(head.get('at'))}); say it again as a new want if you want it again")
-    if " ".join(str(head.get("words") or "").split()) == " ".join(words.split()):
+    if same_words(head.get("words"), words):
         raise WantError(f"{want_id} already says that. Not changed.")
     event = OrionWantEventV1(want_id=want_id, action="changed", words=words, because=because, status="active",
                              at=now or datetime.now(timezone.utc), turn_corr=corr,
@@ -444,9 +488,9 @@ def fold_wants(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         evs = sorted(evs, key=_event_key)
         superseded = {e.get("supersedes_event_id") for e in evs if e.get("supersedes_event_id")}
         heads = [e for e in evs if e.get("event_id") not in superseded] or evs
-        cur = max(heads, key=_event_key)
+        cur = max(heads, key=lambda e: (e.get("status") == "dropped", _event_key(e)))
         origin = next((e for e in evs if e.get("action") == "spoke"), evs[0])
-        out.append({"want_id": want_id, "current": cur, "origin": origin, "history": evs})
+        out.append({"want_id": want_id, "current": cur, "origin": origin, "history": evs, "heads": len(heads)})
     out.sort(key=lambda w: (_event_key(w["origin"])), reverse=True)
     return out
 
@@ -463,6 +507,9 @@ def render_show(want_id: str, events: list[dict[str, Any]], *, now: datetime) ->
     for e in events:
         lines.append(f"  {stamp(e.get('at'))} {e.get('action')}: \"{quote(e.get('words'), 200)}\" "
                      f"because \"{quote(e.get('because'), 160)}\" (turn {e.get('turn_corr') or 'none'})")
+    if folded[0].get("heads", 1) > 1:
+        lines.append(f"note: {folded[0]['heads']} writes answered the same earlier version (they raced); "
+                     "the one shown as now is the drop if there was one, else the newest")
     corr = first.get("turn_corr") or ""
     lines.append(f"where it was said (turn {corr or 'none'}):")
     if first.get("session_id") or first.get("prompt") or first.get("response"):

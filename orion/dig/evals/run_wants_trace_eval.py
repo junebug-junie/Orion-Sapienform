@@ -13,7 +13,8 @@ Per turn it scores:
   traced_run       no chat row, and the render names the run's workflow (a curiosity or outreach turn);
   broken           anything else, or a turn whose workflow is ``chat`` with no chat row (the join key failed).
 
-Pass: broken == 0 and at least one chat turn traced. Run on the host (docker exec into the DB container):
+Pass: broken == 0, at least one chat turn traced, and the raced want (a drop and a later change answering the same
+version) has the same head in the real head_sql as in fold_wants: the drop. Run on the host (docker exec into the DB container):
 
     .venv/bin/python orion/dig/evals/run_wants_trace_eval.py [--limit 20]
 """
@@ -50,8 +51,32 @@ def psql(sql: str) -> list[dict]:
     return [json.loads(ln) for ln in p.stdout.splitlines() if ln.startswith("{")]
 
 
+RACE_WANT = "want_ffffffffffff"
+# A raced want: one spoke, then a change and a drop that both answer it. The drop is older, the change newer, so
+# a newest-wins head would undo the drop. The real head_sql and fold_wants must both pick the drop.
+RACE_ROWS = [
+    ("wantev_fffffffffff0", "spoke", "race want", "active", "now() - interval '3 minutes'", "NULL"),
+    ("wantev_fffffffffff1", "dropped", "race want", "dropped", "now() - interval '2 minutes'", "'wantev_fffffffffff0'"),
+    ("wantev_fffffffffff2", "changed", "race want, changed", "active", "now() - interval '1 minute'",
+     "'wantev_fffffffffff0'"),
+]
+
+
+def race_check(rows: list[dict]) -> dict:
+    """Pure: does the SQL head (rows with no session_id key) agree with fold_wants over the show rows?"""
+    mine = [r for r in rows if r.get("want_id") == RACE_WANT]
+    sql_head = [r for r in mine if "session_id" not in r]
+    events = [r for r in mine if "session_id" in r]
+    folded = W.fold_wants(events)
+    fold_head = folded[0]["current"]["event_id"] if folded else None
+    sql_id = sql_head[0]["event_id"] if sql_head else None
+    return {"sql_head": sql_id, "fold_head": fold_head,
+            "pass": sql_id is not None and sql_id == fold_head and fold_head == "wantev_fffffffffff1"}
+
+
 def replay_sql(turns: list[dict]) -> tuple[str, dict[str, dict]]:
-    """One rolled-back script: temp table, one spoke want per turn, then each want's real show_sql."""
+    """One rolled-back script: temp table, one spoke want per turn, then each want's real show_sql, plus the
+    raced want's real head_sql and show_sql."""
     by_want: dict[str, dict] = {}
     inserts, shows = [], []
     for i, t in enumerate(turns):
@@ -60,6 +85,10 @@ def replay_sql(turns: list[dict]) -> tuple[str, dict[str, dict]]:
         corr = str(t["correlation_id"]).replace("'", "''")
         inserts.append(f"('{eid}', '{wid}', 'spoke', 'replay want {i}', 'eval', 'active', now(), '{corr}', NULL)")
         shows.append(W.show_sql(wid) + ";")
+    corr0 = str(turns[0]["correlation_id"]).replace("'", "''")
+    for eid, action, words, status, at, sup in RACE_ROWS:
+        inserts.append(f"('{eid}', '{RACE_WANT}', '{action}', '{words}', 'eval', '{status}', {at}, '{corr0}', {sup})")
+    shows += [W.head_sql(RACE_WANT) + ";", W.show_sql(RACE_WANT) + ";"]
     body = (f"BEGIN;\n{TEMP_TABLE};\nINSERT INTO orion_want_event VALUES {', '.join(inserts)};\n"
             + "\n".join(shows) + "\nROLLBACK;\n")
     return body, by_want
@@ -99,7 +128,10 @@ def main(argv: list[str] | None = None) -> int:
         print("no emergence-flagged turns found: nothing to replay (UNVERIFIED)")
         return 2
     body, by_want = replay_sql(turns)
-    result = score(by_want, psql(body), datetime.now(timezone.utc))
+    rows = psql(body)
+    result = score(by_want, [r for r in rows if r.get("want_id") != RACE_WANT], datetime.now(timezone.utc))
+    result["race"] = race_check(rows)
+    result["pass"] = result["pass"] and result["race"]["pass"]
     print(json.dumps(result, indent=2, default=str))
     return 0 if result["pass"] else 1
 

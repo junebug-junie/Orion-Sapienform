@@ -35,9 +35,13 @@
       return "The wants table is not set up yet.";
     }
     if (!wants.length) return "Orion has not kept a want yet.";
-    const active = wants.filter(function (w) { return w.status === "active"; }).length;
+    // The server counts active wants over all of them; the list holds only the newest shown_cap.
+    const shownActive = wants.filter(function (w) { return w.status === "active"; }).length;
+    const active = typeof body.active === "number" ? body.active : shownActive;
+    const letGo = wants.length - shownActive;
+    const capped = body.shown_cap && wants.length >= body.shown_cap ? " (newest " + body.shown_cap + " shown)" : "";
     return active + (active === 1 ? " want" : " wants") + " held" +
-      (wants.length > active ? ", " + (wants.length - active) + " let go" : "") + ".";
+      (letGo > 0 ? ", " + letGo + " let go" + (capped ? " among those shown" : "") : "") + "." + capped;
   }
 
   // Where it was said, in plain words: [heading, the message, Orion's reply] (empty strings when absent).

@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
-from orion.dig.wants import fold_wants
+from orion.dig.wants import active_count_sql, fold_wants
 
 from scripts import ask_routes
 
@@ -41,7 +41,8 @@ LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_his
                     WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr
                     ORDER BY created_at DESC LIMIT 1) c ON true
 LEFT JOIN LATERAL (SELECT workflow, created_at FROM harness_turn_trace
-                    WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr LIMIT 1) h ON true
+                    WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr
+                    ORDER BY created_at DESC LIMIT 1) h ON true
 WHERE e.want_id IN (SELECT want_id FROM orion_want_event GROUP BY want_id ORDER BY min(at) DESC LIMIT $1)
 ORDER BY e.want_id, e.at, e.event_id
 """
@@ -90,14 +91,16 @@ async def list_wants(request: Request) -> dict[str, Any]:
         async with pool.acquire() as conn:
             try:
                 rows = [dict(r) for r in await conn.fetch(_SQL, MAX_WANTS)]
+                # Counted over every want, not just the newest MAX_WANTS on the card list.
+                active = int(await conn.fetchval(active_count_sql()) or 0)
             except _SCHEMA_ERRORS as exc:
                 # manual_migration_orion_want_v1.sql not applied yet: say so, never an empty all-clear.
                 logger.warning("wants_table_missing error=%s", exc)
-                rows, notes = [], ["orion_want_event_unavailable"]
+                rows, active, notes = [], 0, ["orion_want_event_unavailable"]
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("wants_list_failed error=%s", exc)
         raise HTTPException(status_code=503, detail="wants_unavailable") from exc
     cards = build_cards(rows)
-    return {"ok": True, "wants": cards, "active": sum(1 for c in cards if c["status"] == "active"), "notes": notes}
+    return {"ok": True, "wants": cards, "active": active, "shown_cap": MAX_WANTS, "notes": notes}

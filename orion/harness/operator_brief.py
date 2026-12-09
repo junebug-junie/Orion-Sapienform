@@ -243,6 +243,7 @@ If you say a want of your own and mean to keep it, you may save it in your words
 python -P -m orion.dig want "<the want>" --because "<why>"
 Saving keeps this turn with it, so a later chat can find what you meant (`dig wants <words>`).
 This is an offer, not a task. You may also not save it, change it later, or drop it.
+Saving a want is allowed on any turn, relational ones too; it is not a repo or runtime lookup.
 """
 
 

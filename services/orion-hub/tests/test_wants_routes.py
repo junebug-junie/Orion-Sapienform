@@ -65,9 +65,14 @@ class FakeConn:
         assert "FROM orion_want_event e" in sql and args == (wr.MAX_WANTS,)
         return self.db.rows
 
+    async def fetchval(self, sql, *args):
+        self.db.calls.append((sql, args))
+        assert "SELECT count(*) FROM heads WHERE status = 'active'" in sql and args == ()
+        return self.db.active
 
-def _request(rows=ROWS, missing=False, broken=False):
-    db = SimpleNamespace(rows=rows, missing=missing, broken=broken, calls=[])
+
+def _request(rows=ROWS, missing=False, broken=False, active=1):
+    db = SimpleNamespace(rows=rows, missing=missing, broken=broken, calls=[], active=active)
 
     class Pool:
         @asynccontextmanager
@@ -110,7 +115,14 @@ def test_cards_hold_current_words_history_and_the_chat_it_was_said_in():
 
 def test_missing_table_is_said_not_an_empty_all_clear():
     body = asyncio.run(wr.list_wants(_request(missing=True)[0]))
-    assert body == {"ok": True, "wants": [], "active": 0, "notes": ["orion_want_event_unavailable"]}
+    assert body == {"ok": True, "wants": [], "active": 0, "shown_cap": wr.MAX_WANTS,
+                    "notes": ["orion_want_event_unavailable"]}
+
+
+def test_active_count_covers_every_want_not_just_the_card_list():
+    # The card list holds the newest MAX_WANTS wants; the count must not shrink with it (review finding 8).
+    body = asyncio.run(wr.list_wants(_request(active=137)[0]))
+    assert body["active"] == 137 and body["shown_cap"] == wr.MAX_WANTS and len(body["wants"]) == 2
 
 
 def test_a_dropped_connection_is_a_503():
@@ -189,3 +201,17 @@ def test_status_line_says_when_the_table_is_missing():
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == ["The wants table is not set up yet.", "Orion has not kept a want yet.",
                                        "Said on turn t1 (its chat is not found yet)", "No turn recorded"]
+
+
+def test_status_line_uses_the_servers_active_count_not_the_capped_list():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    two = "[{status: 'active'}, {status: 'dropped'}]"
+    script = (f"const a = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify(["
+              f"a.statusLine({{wants: {two}, active: 1, shown_cap: 100}}),"
+              f"a.statusLine({{wants: {two}, active: 9, shown_cap: 2}})]));")
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == ["1 want held, 1 let go.",
+                                       "9 wants held, 1 let go among those shown. (newest 2 shown)"]

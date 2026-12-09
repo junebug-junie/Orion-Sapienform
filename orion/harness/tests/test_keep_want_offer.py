@@ -22,6 +22,8 @@ def test_offer_rides_with_the_emergence_flag(regime, task_mode):
     on = harness_motor_instruction(thought=_thought(regime=regime, task_mode=task_mode, emergence=True))
     off = harness_motor_instruction(thought=_thought(regime=regime, task_mode=task_mode))
     assert HARNESS_EMERGENCE_KEEP_WANT.strip() in on
+    # A relational turn also says "do NOT use repo/runtime tools": the offer must say it is not one.
+    assert "not a repo or runtime lookup" in on
     assert "orion.dig want" not in off
 
 

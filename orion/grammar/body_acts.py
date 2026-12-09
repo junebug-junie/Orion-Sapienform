@@ -29,22 +29,22 @@ from typing import Any, Mapping, Optional
 
 from sqlalchemy import text
 
-from orion.grammar.acts import build_act
+from orion.grammar.body_act_build import (  # noqa: F401  (re-exported: the pure build half)
+    BODY_SIGNALS,
+    MOTION_WITNESSED_SIGNAL,
+    MOTOR_APPLIED_SIGNAL,
+    OBJECT_REF_PREFIX,
+    TRAVERSE_ACTOR,
+    TRAVERSE_BASIS,
+    TRAVERSE_HORIZON_SEC,
+    TRAVERSE_VERB,
+    action_id_of,
+    build_traverse_act,
+    build_traverse_acts,
+    traverse_object_ref,
+)
 from orion.grammar.promise_acts import VOID_NOTE_PREFIX
-from orion.schemas.grammar import ActOutcomeV1, ActV1
-
-TRAVERSE_ACTOR = "orion-body-runtime"
-TRAVERSE_VERB = "traverse"
-MOTOR_APPLIED_SIGNAL = "motor_applied"
-MOTION_WITNESSED_SIGNAL = "motion_witnessed"
-BODY_SIGNALS = frozenset({MOTOR_APPLIED_SIGNAL, MOTION_WITNESSED_SIGNAL})
-OBJECT_REF_PREFIX = "embodied_action:"
-# PROVISIONAL. No measured basis exists yet: the SHADOW rule (spec section 4.4) keeps act:traverse learning off until
-# the median open -> resolver-close over >= 20 Orion-issued drives is measured (house JUNIPER_REPLY_BASIS pattern).
-# 120 s covers a <= 1 s TTL, the Uno ack and the outbox's first republish (60 s) with room.
-TRAVERSE_HORIZON_SEC = 120.0
-TRAVERSE_BASIS = ("provisional: 1 s TTL + Uno ack + one 60 s outbox republish; no measured horizon yet "
-                  "(SHADOW until >= 20 Orion-issued drives, spec 2026-12-08 section 4.4)")
+from orion.schemas.grammar import ActOutcomeV1
 
 TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed", "timeout", "stopped_by_safety",
                                "interrupted_manual_takeover", "unknown"})
@@ -65,29 +65,6 @@ EMBODIED_ACTION_FOR_ACT_SQL = text(
     """
 )
 EMBODIED_ACTION_PRESENT_SQL = text("SELECT to_regclass('embodied_action') IS NOT NULL")
-
-
-def traverse_object_ref(action_id: str) -> str:
-    return f"{OBJECT_REF_PREFIX}{action_id}"
-
-
-def action_id_of(object_ref: Optional[str]) -> Optional[str]:
-    ref = str(object_ref or "")
-    return ref[len(OBJECT_REF_PREFIX):] or None if ref.startswith(OBJECT_REF_PREFIX) else None
-
-
-def build_traverse_act(action_id: str, *, signal_id: str = MOTOR_APPLIED_SIGNAL,
-                       horizon_sec: float = TRAVERSE_HORIZON_SEC, basis: str = TRAVERSE_BASIS,
-                       goal_ref: Optional[str] = None) -> ActV1:
-    """One traverse act for one Orion-source action. key = action_id (parent section 11.2 lock)."""
-    if signal_id not in BODY_SIGNALS:
-        raise ValueError(f"a traverse act is graded by {sorted(BODY_SIGNALS)}, not {signal_id!r}")
-    # key = action_id for the motor act (the lock). The witness act of the same action needs its own act_id.
-    key = action_id if signal_id == MOTOR_APPLIED_SIGNAL else f"{action_id}:{signal_id}"
-    return build_act(actor=TRAVERSE_ACTOR, verb=TRAVERSE_VERB, key=key,
-                     signal_id=signal_id,  # type: ignore[arg-type]
-                     horizon_sec=horizon_sec, basis=basis, object_ref=traverse_object_ref(action_id),
-                     goal_ref=goal_ref)
 
 
 def _aware(t: Any) -> Optional[datetime]:

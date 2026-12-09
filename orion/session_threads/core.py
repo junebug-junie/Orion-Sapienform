@@ -877,32 +877,60 @@ def _in_spans(pos: int, starts: List[int], spans: List[Tuple[int, int]]) -> bool
 _BARE_ANSWER_HEADING_RE = re.compile(r"^###[^\S\n]*thread:([A-Za-z0-9_-]+)[^\S\n]*$")
 
 
+def _repair_flat_body_change(lines: List[str]) -> List[str]:
+    """Inside a wrapping code block Orion cannot open an inner fence, so it wrote the ``body_change``
+    fence flat (live 2026-12-09 04:50): a line ``body_change`` and then the five ``key:`` lines in order.
+    Put the fence marks back so Hub peels it as a fence. Only that exact shape is repaired."""
+    from orion.session_threads.body_change_fence import FENCE_KEYS
+    out, i, n = [], 0, len(lines)
+    while i < n:
+        if lines[i].strip() == "body_change" and i + len(FENCE_KEYS) < n and all(
+                lines[i + 1 + k].strip().startswith(f"{key}:") for k, key in enumerate(FENCE_KEYS)):
+            out += ["```body_change", *lines[i + 1:i + 1 + len(FENCE_KEYS)], "```"]
+            i += 1 + len(FENCE_KEYS)
+            continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
 def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> str:
     """Orion sometimes wraps its WHOLE answer in one code block (live 2026-12-09: rounds 0410 and 0450,
     every thread unparsed). Unwrap it only when it reads as Orion's own answer, not a quote:
-    the reply ends with exactly one closed block, nothing before the block names a thread, no
-    session-data fence sits inside, and every heading inside is a bare answer heading
-    (``### thread:<id>``, nothing else on the line: the prompt's own headings are ``## thread:<id>`` and
-    session text cannot write a heading line), one per round thread, all of them, in prompt order,
-    the first one opening the block. Otherwise the text is returned unchanged (the round stays unparsed)."""
-    spans = _code_spans(text)
-    if len(spans) != 1:
+    - the reply's last non-blank line closes a block, and the block opens on a fence line with no
+      thread heading before it, so its first non-blank line inside is the first round thread's heading;
+    - every heading inside is a bare answer heading (``### thread:<id>``, nothing else on the line: the
+      prompt's own headings are ``## thread:<id>`` and session text cannot write a heading line), one per
+      round thread, all of them, in prompt order;
+    - no session-data fence sits inside.
+    The outer fence lines are taken by position, so inner ``body_change`` fences with the same marks
+    survive (Orion, PR #4855 Q3). Otherwise the text is returned unchanged (the round stays unparsed)."""
+    lines = text.split("\n")
+    nonblank = [i for i, ln in enumerate(lines) if ln.strip()]
+    if len(nonblank) < 3:
         return text
-    start, end = spans[0]
-    if text[end:].strip() or _HEADER_RE.search(text[:start]):
+    close = _CODE_FENCE_RE.match(lines[nonblank[-1]])
+    if not close or close.group(2).strip():
         return text
-    lines = text[start:end].split("\n")
-    inner = "\n".join(lines[1:-1])
+    opening = next((i for i in nonblank if _CODE_FENCE_RE.match(lines[i])), None)
+    if opening is None or opening == nonblank[-1] or _HEADER_RE.search("\n".join(lines[:opening])):
+        return text
+    om = _CODE_FENCE_RE.match(lines[opening])
+    if om.group(2).strip() == "body_change" or om.group(1)[0] != close.group(1)[0] \
+            or len(close.group(1)) < len(om.group(1)):
+        return text
+    inner_lines = lines[opening + 1:nonblank[-1]]
+    inner = "\n".join(inner_lines)
     if _ECHOED_DATA_RE.search(inner):
         return text
-    first = next((ln for ln in inner.split("\n") if ln.strip()), "")
+    first = next((ln for ln in inner_lines if ln.strip()), "")
     if not _BARE_ANSWER_HEADING_RE.match(first.strip()):
         return text
     heads = [m.group(0) for m in _HEADER_RE.finditer(inner)]
     bare = [_BARE_ANSWER_HEADING_RE.match(h.strip()) for h in heads]
     if not all(bare) or [b.group(1).lower() for b in bare] != [str(t).lower() for t in round_ids]:
         return text
-    return text[:start] + inner
+    return "\n".join(lines[:opening] + _repair_flat_body_change(inner_lines))
 
 
 def parse_roundup_reply(text: str, thread_ids: Sequence[str],

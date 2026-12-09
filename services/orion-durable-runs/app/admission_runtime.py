@@ -1480,7 +1480,8 @@ class AdmissionRuntime:
                                                   as_node="failed")
                     except Exception:  # noqa: BLE001 -- the durable row must still go terminal
                         logger.exception("durable_graph_ended_nonterminal_update_failed run=%s", run_id)
-                    await self._terminal(run_id, "failed", {**state, "last_error": error}, workflow=workflow)
+                    await self._terminal(run_id, "failed", {**state, **released, "last_error": error},
+                                         workflow=workflow)
                     return
                 await self._terminal(run_id, status, state, workflow=workflow)
                 return

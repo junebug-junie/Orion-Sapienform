@@ -12,6 +12,25 @@ def test_a_reply_wrapped_whole_in_one_code_block_is_read():
     assert not b.unparsed and b.no_questions
 
 
+FENCE_BODY = ("impact: [pr_diff a.py] changed.\norgans: NONE\nunverifiable: no\n"
+              "empty_shell_risk: no\nlive_checks: NONE")
+
+
+def test_a_wrapped_reply_keeps_an_inner_body_change_fence_with_the_same_marks():
+    """Orion, PR #4855 Q3: an inner fence with the same marks must not stop the unwrap."""
+    text = ("Answer:\n" + FENCE + "\n### thread:aaa111\nNO QUESTIONS\n" + FENCE + "body_change\n"
+            + FENCE_BODY + "\n" + FENCE + "\n" + FENCE)
+    (a,) = core.parse_roundup_reply(text, ["aaa111"])
+    assert not a.unparsed and a.no_questions and a.body_change_fence is not None
+
+
+def test_a_flat_body_change_inside_a_wrapper_is_read_as_the_fence():
+    """Live 2026-12-09 04:50: inside the wrapper Orion wrote the fence with no marks."""
+    text = FENCE + "\n### thread:aaa111\nNO QUESTIONS\nbody_change\n" + FENCE_BODY + "\n" + FENCE
+    (a,) = core.parse_roundup_reply(text, ["aaa111"])
+    assert not a.unparsed and a.no_questions and a.body_change_fence is not None
+
+
 def test_a_quoted_section_in_a_block_is_still_not_trusted():
     """Review finding: a quote of one section must not be posted as Orion's words."""
     text = "Session wrote:\n" + FENCE + "\n### thread:aaa111 - spec\nsession text here\n" + FENCE

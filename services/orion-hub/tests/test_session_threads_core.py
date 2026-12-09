@@ -923,10 +923,69 @@ def test_a_requested_thread_gets_the_request_note_not_the_answer_phase_note():
     assert "Juniper asked in Hub chat" in text and core.ANSWER_PHASE_NOTE not in text
 
 
+def test_only_an_idle_retrying_run_with_nothing_held_is_stuck():
+    old = (NOW - timedelta(minutes=20)).isoformat()
+    fresh = (NOW - timedelta(minutes=5)).isoformat()
+
+    def run(status="retrying", at=old, **kw):
+        return {"status": status, "lease": None, "hold": None, "history": [{"generated_at": at}], **kw}
+
+    assert core.stuck_run_reason(run(), NOW) == "retrying_idle_20m"
+    assert core.stuck_run_reason(run(at=old.replace("+00:00", "Z")), NOW) == "retrying_idle_20m"
+    assert core.stuck_run_reason(run(at=fresh), NOW) is None
+    for status in ("waiting_resource", "running", "paused", "completed", "failed"):
+        assert core.stuck_run_reason(run(status=status), NOW) is None
+    assert core.stuck_run_reason(run(lease={"lease_id": "x"}), NOW) is None
+    assert core.stuck_run_reason(run(hold={"id": "h"}), NOW) is None
+    assert core.stuck_run_reason({"status": "retrying", "history": []}, NOW) is None
+    assert core.stuck_run_reason(None, NOW) is None
+
+
+def test_a_run_not_started_is_queued_for_a_gpu_with_no_turn_begun():
+    waiting = {"status": "waiting_resource", "lease": None, "history": [{"event": "run.waiting_resource"}]}
+    assert core.run_not_started(waiting)
+    assert not core.run_not_started({**waiting, "history": [{"event": "run.started"}]})
+    assert not core.run_not_started({**waiting, "lease": {"lease_id": "l"}})
+    assert not core.run_not_started({**waiting, "status": "running"})
+    assert not core.run_not_started(None)
+    # A full history window may have lost the run.started event; an attempt counter says a turn already ran.
+    assert not core.run_not_started({**waiting, "history": [{"event": "pool.refused"}] * core.RUN_HISTORY_WINDOW})
+    assert not core.run_not_started({**waiting, "attempt": 1})
+
+
 def test_the_chat_receipt_says_what_happens_in_plain_words():
-    assert core.review_request_receipt(7, "started").startswith("Orion is reviewing PR #7 now.")
+    assert core.review_request_receipt(7, "started").startswith("Orion started reviewing PR #7 now.")
     assert core.review_request_receipt(7, "already_reading").startswith("Orion is already reviewing PR #7.")
     waiting = core.review_request_receipt(7, "waiting", detail="durable_runs")
     assert "could not start" in waiting and "durable_runs" in waiting
     assert core.review_request_receipt(7, "not_started", detail="not_held").startswith("No review of PR #7 will start")
     assert "only takes in answers" in core.review_request_receipt(7, "queued_after_current")
+
+
+def test_a_retrying_run_with_a_scheduled_retry_is_never_called_dead():
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    old = (now - timedelta(hours=1)).isoformat()
+    run = {"status": "retrying", "lease": None, "hold": None, "history": [{"event": "run.retrying", "generated_at": old}]}
+    assert core.stuck_run_reason(run, now) == "retrying_idle_60m"
+    run["retry_at"] = (now + timedelta(minutes=30)).isoformat()
+    assert core.stuck_run_reason(run, now) is None
+    run["retry_at"] = (now - timedelta(minutes=30)).isoformat()
+    assert core.stuck_run_reason(run, now) == "retrying_idle_60m"
+
+
+def test_the_started_receipt_says_how_long_a_review_takes():
+    text = core.review_request_receipt(4797, "started")
+    assert "PR #4797" in text and "half an hour" in text
+
+
+def test_a_retrying_run_that_still_shows_a_hold_is_left_alone():
+    # Out of scope on purpose (spec, "dead"): Hub cannot tell a live hold from a stale one (Orion, PR #4817 r3).
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    old = (now - timedelta(hours=4)).isoformat()
+    run = {"status": "retrying", "lease": None, "hold": {"request_id": "r:1"},
+           "history": [{"event": "run.checkpoint_resume_failed", "generated_at": old}]}
+    assert core.stuck_run_reason(run, now) is None
+    run["hold"] = None
+    assert core.stuck_run_reason(run, now) == "retrying_idle_240m"

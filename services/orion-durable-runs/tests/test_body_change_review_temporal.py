@@ -113,7 +113,22 @@ def test_the_sql_reads_written_rows_by_written_at_and_never_the_whole_payload():
     assert "payload_json->>'impact' AS impact" in sql
     # Only named keys of the payload: no bare payload_json column, no other text key.
     assert not re.search(r"payload_json\s*(,|AS|FROM)", sql)
-    assert set(re.findall(r"payload_json->>?'(\w+)'", sql)) == {"impact", "flags", "body_map", "live_checks"}
+    assert set(re.findall(r"payload_json->>?'(\w+)'", sql)) == {"impact", "flags", "body_map", "write_body_map",
+                                                                "live_checks"}
+
+
+def test_organ_ids_fall_back_to_the_write_time_map_when_the_prompt_map_is_empty():
+    """Orion's review of PR #4812: every live row had body_map [] and the ids lived in write_body_map. The SQL picks
+    the prompt map when it holds entries, else the write map, and says which (organ_map)."""
+    sql = " ".join(next(q for q in QUERIES if q.kind == "body_change_review").sql.split())
+    assert "jsonb_array_length(payload_json->'body_map') > 0 THEN 'prompt'" in sql
+    assert "jsonb_array_length(payload_json->'write_body_map') > 0 THEN 'write'" in sql
+    assert "WHEN 'write' THEN payload_json->'write_body_map'" in sql
+    row = {**_row(), "organ_map": "write", "organ_ids": ["organ:6f06a6df9b"]}
+    _, events = asyncio.run(SourceReader(_Pool([row]), "America/Denver").read(
+        NOW - timedelta(hours=1), NOW, ticks=False, kinds=["body_change_review"]))
+    assert events[0].payload["organ_ids"] == ["organ:6f06a6df9b"]
+    assert events[0].payload["organ_map"] == "write"
 
 
 DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
@@ -153,12 +168,23 @@ def test_real_postgres_reads_only_written_briefs_in_the_window():
                     # A retried run passed the ledger's old written_at back; the mirror turned written just now.
                     await conn.execute(ins, ("t5", "rb:5:dddddddddd", 5, "th", "written", old, old,
                                              Jsonb({"impact": "late mirror"}), w))
+                    # The live shape (2026-12-09): Hub's preview failed, so body_map is [] and the ids are in the
+                    # write-time map, one entry an atlas gap with no organ id.
+                    live_shape = {"impact": None, "flags": {}, "body_map": [], "write_body_map": [
+                        {"files": 5, "prefix": "services/orion-recall/", "part_id": "part:orion-recall",
+                         "organ_id": "organ:6f06a6df9b", "atlas_gap": False, "organ_name": "cortex"},
+                        {"files": 1, "prefix": "config/", "organ_id": None, "atlas_gap": True}]}
+                    await conn.execute(ins, ("t6", "rb:6:eeeeeeeeee", 6, "th", "written", w, w, Jsonb(live_shape), w))
                 _, events = await SourceReader(pool, "America/Denver").read(
                     NOW - timedelta(hours=1), NOW, ticks=False, kinds=["body_change_review"])
                 by = {e.source_ref: e for e in events}
-                assert set(by) == {"rb:1:aaaaaaaaaa", "rb:2:bbbbbbbbbb", "rb:5:dddddddddd"}
+                assert set(by) == {"rb:1:aaaaaaaaaa", "rb:2:bbbbbbbbbb", "rb:5:dddddddddd", "rb:6:eeeeeeeeee"}
+                assert by["rb:6:eeeeeeeeee"].payload["organ_ids"] == ["organ:6f06a6df9b"]
+                assert by["rb:6:eeeeeeeeee"].payload["organ_map"] == "write"
+                assert by["rb:2:bbbbbbbbbb"].payload["organ_map"] is None
                 assert by["rb:1:aaaaaaaaaa"].label == "Reviewed body change on PR #1: [pr_diff] the hub file changed."
                 assert by["rb:1:aaaaaaaaaa"].payload["organ_ids"] == ["organ:aaaaaaaaaa"]
+                assert by["rb:1:aaaaaaaaaa"].payload["organ_map"] == "prompt"
                 assert by["rb:1:aaaaaaaaaa"].payload["live_checks_n"] == 2
                 assert "never read" not in by["rb:1:aaaaaaaaaa"].model_dump_json()
                 assert by["rb:2:bbbbbbbbbb"].label == "Reviewed body change on PR #2: code record"

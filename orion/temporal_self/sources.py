@@ -1615,6 +1615,9 @@ def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
         payload={"available_at": _iso(row.get("available_at")),
                  "pr_number": pr_number, "brief_id": brief_id, "thread_id": thread, "turn_id": row.get("turn_id"),
                  "round_index": row.get("round_index"), "has_impact": impact is not None, "organ_ids": organs,
+                 # Which body map the organ ids came from: "prompt" (shown to Orion), "write" (mapped at write
+                 # time), or None (neither map held an entry).
+                 "organ_map": row.get("organ_map") if row.get("organ_map") in ("prompt", "write") else None,
                  "live_checks_n": row.get("live_checks_n"),
                  "flags": {k: bool(flags.get(k)) for k in BODY_CHANGE_REVIEW_FLAGS}},
     )

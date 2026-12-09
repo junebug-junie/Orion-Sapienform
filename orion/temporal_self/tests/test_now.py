@@ -663,3 +663,22 @@ def test_a_first_of_kind_patch7a_row_takes_a_seat_against_twelve_busy_organs():
     assert len(ids) == 12
     assert {"day_letter:first", "intention_close:first", "personality_choice:first"} <= set(ids)
     assert all(i.salience is None for i in now.items if i.event_id.endswith(":first"))
+
+
+def test_a_busy_review_brief_kind_does_not_take_memorys_seats_from_episodes():
+    """Orion's review of PR #4812: about 65 briefs a day land in the memory organ beside memory_episode and
+    consolidation_window_close (all unscored). Each kind's best row comes before any kind's second, and at equal
+    standing the kind with fewer rows goes first, so the busy brief kind sits last in memory's two seats."""
+    briefs = [row(f"b{i}", "body_change_review", at=T - timedelta(minutes=i)) for i in range(60)]
+    for r in briefs:
+        r["kind_total"] = 60
+    episode = {**row("ep", "memory_episode", at=T - timedelta(hours=5)), "kind_total": 20}
+    window = {**row("cw", "consolidation_window_close", at=T - timedelta(hours=6)), "kind_total": 4}
+    now = build_now([*briefs, episode, window], "prime", since=T - timedelta(days=1), as_of=T, shown_id="s",
+                    registry=REG)
+    memory = [i.source_kind for i in now.items if i.organ == "memory"]
+    assert sorted(memory) == ["consolidation_window_close", "memory_episode"]
+    # With no episode in the window, one brief takes the free seat; never a second while another kind waits.
+    now = build_now([*briefs, window], "prime", since=T - timedelta(days=1), as_of=T, shown_id="s", registry=REG)
+    assert sorted(i.source_kind for i in now.items if i.organ == "memory") == ["body_change_review",
+                                                                               "consolidation_window_close"]

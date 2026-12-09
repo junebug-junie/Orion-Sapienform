@@ -524,19 +524,30 @@ WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened
     # (updated_at; nothing updates a written row again). written_at is the ledger's own time, which a retry passes back
     # unchanged, so a mirror write that lands late would sit behind the window (review finding). Live 2026-12-09:
     # updated_at - written_at p50 0.8 s, max 3.6 min. Only the checked impact
-    # field, the flags, the organ ids of the prompt-time map and the live-check count are read from payload_json:
+    # field, the flags, the organ ids of one body map and the live-check count are read from payload_json:
     # never the whole payload. optional_table: manual_migration_body_change_review_event_v1.sql (Patch 1).
+    # Organ ids (Orion's review, PR #4812): the prompt-time map (body_map, what Orion was shown) when it holds entries,
+    # else the write-time map (write_body_map, the same files mapped when the brief was written). Live 2026-12-09:
+    # body_map was [] on all 134 written rows (Hub's preview times out), write_body_map held entries on 114.
+    # organ_map names which map the ids came from: prompt, write, or NULL (neither held an entry).
     SourceQuery("body_change_review", """
 SELECT turn_id, brief_id, pr_number, thread_id, round_index, status, correlation_id, occurred_at, written_at,
   GREATEST(updated_at, written_at) AS available_at,
   payload_json->>'impact' AS impact,
   payload_json->'flags' AS flags,
+  m.organ_map,
   (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)
-     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload_json->'body_map') = 'array'
-                                    THEN payload_json->'body_map' ELSE '[]'::jsonb END) e) AS organ_ids,
+     FROM jsonb_array_elements(CASE m.organ_map WHEN 'prompt' THEN payload_json->'body_map'
+                                               WHEN 'write' THEN payload_json->'write_body_map'
+                                               ELSE '[]'::jsonb END) e) AS organ_ids,
   CASE WHEN jsonb_typeof(payload_json->'live_checks') = 'array'
        THEN jsonb_array_length(payload_json->'live_checks') END AS live_checks_n
 FROM body_change_review_event
+CROSS JOIN LATERAL (SELECT CASE
+    WHEN jsonb_typeof(payload_json->'body_map') = 'array' AND jsonb_array_length(payload_json->'body_map') > 0
+      THEN 'prompt'
+    WHEN jsonb_typeof(payload_json->'write_body_map') = 'array' AND jsonb_array_length(payload_json->'write_body_map') > 0
+      THEN 'write' END AS organ_map) m
 WHERE status = 'written' AND brief_id IS NOT NULL
   AND GREATEST(updated_at, written_at) >= %(lo)s AND GREATEST(updated_at, written_at) < %(hi)s
 """, optional_table="body_change_review_event"),

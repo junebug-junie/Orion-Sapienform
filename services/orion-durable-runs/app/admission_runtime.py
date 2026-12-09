@@ -369,6 +369,8 @@ class AdmissionRuntime:
         self._urgent_drivers: set[str] = set()   # the runs in ``active`` driven as urgent
         self._system_drivers: set[str] = set()   # the runs in ``active`` driven as system priority
         self._wake = asyncio.Event()
+        # Checkpoints whose uncommitted step this replica already resumed once (issue #4816).
+        self._step_recovery_tried: dict[str, set[str]] = {}
         self._hints: set[str] = set()           # runs a pool event said something changed for
         self._checked: dict[str, float] = {}    # run -> monotonic time of its last waiting-hold read
         # Door-A: run -> {"lease": ref, "since": datetime, "beat": monotonic of last heartbeat}
@@ -1483,9 +1485,44 @@ class AdmissionRuntime:
                                           as_node="failed")
                 await self._terminal(run_id, "failed", {**state, "last_error": error}, workflow=workflow)
                 return
+            uncommitted = False
             if not snap.next:
-                await self._terminal(run_id, state.get("status", "failed"), state, workflow=workflow)
-                return
+                status = state.get("status", "failed")
+                if status not in TERMINAL:
+                    # No node left, but no end status (live 2026-12-09, issue #4816: status "retrying").
+                    # The record of what the checkpoint held goes in the run's history first, so the
+                    # cause stays readable after this tick rewrites it (Orion, PR #4855 r3 Q1).
+                    checkpoint_id = snap.config["configurable"].get("checkpoint_id", "")
+                    detail = {"status": status, "checkpoint_id": checkpoint_id,
+                              "step_tasks": [t.name for t in snap.tasks],
+                              "attempt": state.get("attempt"), "retry_at": state.get("retry_at"),
+                              "last_error": str(state.get("last_error") or "")[:400]}
+                    if snap.tasks and checkpoint_id not in self._step_recovery_tried.get(run_id, set()):
+                        # The step's node ran and its writes were saved, but the checkpoint after the step
+                        # was not (a PoolTimeout at commit). LangGraph shows such a task in tasks, not in
+                        # next. Resuming applies the saved writes without re-running the node and moves on
+                        # (to retry_wait, live). Tried once per checkpoint: no progress means it is failed.
+                        self._step_recovery_tried.setdefault(run_id, set()).add(checkpoint_id)
+                        logger.warning("durable_graph_step_uncommitted run=%s status=%s tasks=%s", run_id, status,
+                                       detail["step_tasks"])
+                        await self.event(state, "run.step_uncommitted_resumed", detail)
+                        uncommitted = True
+                    else:
+                        error = f"graph_ended_nonterminal:{status}"
+                        logger.error("durable_graph_ended_nonterminal run=%s status=%s", run_id, status)
+                        await self.event(state, "run.graph_ended_nonterminal", detail)
+                        released = await self.release(state, "graph_ended_nonterminal")
+                        try:
+                            await graph.aupdate_state(cfg, {**released, "status": "failed", "last_error": error},
+                                                      as_node="failed")
+                        except Exception:  # noqa: BLE001 -- the durable row must still go terminal
+                            logger.exception("durable_graph_ended_nonterminal_update_failed run=%s", run_id)
+                        await self._terminal(run_id, "failed", {**state, **released, "last_error": error},
+                                             workflow=workflow)
+                        return
+                if not uncommitted:
+                    await self._terminal(run_id, status, state, workflow=workflow)
+                    return
             try:
                 resume = None
                 if any(t.interrupts for t in snap.tasks):

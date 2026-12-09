@@ -2489,6 +2489,9 @@ class SessionRoundupLoop:
                 self._open_in_chat.discard(answer.thread_id)
             if resumed.get(answer.thread_id):
                 meta["resumed_from"] = resumed[answer.thread_id]
+            if answer.normalized:
+                # Hub changed the reply's shape before reading it, or refused to (PR #4855 r2 Q3/Q4).
+                meta["reply_normalized"] = answer.normalized
             if answer.unparsed and (not answer.closing or answer.shared):
                 # A parse accident is not Orion asking: keep the words, send them nowhere, read again. A
                 # reply shared by several threads holds the others' sections (and session text Orion quoted
@@ -2511,8 +2514,9 @@ class SessionRoundupLoop:
                     self._push_turn(thread, turn)
                 if hub is not None:
                     self._push_turn(thread, hub)
-                logger.info("session_thread_reply_unparsed thread=%s roundup=%s failures=%s status=%s stored=%s",
-                            answer.thread_id, roundup_id, thread.get("roundup_failures"), thread.get("status"), kept)
+                logger.info("session_thread_reply_unparsed thread=%s roundup=%s failures=%s status=%s stored=%s "
+                            "unwrap=%s", answer.thread_id, roundup_id, thread.get("roundup_failures"),
+                            thread.get("status"), kept, answer.normalized or "-")
                 continue
             if answer.unparsed:
                 meta["unparsed"] = True

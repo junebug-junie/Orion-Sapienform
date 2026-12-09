@@ -8,7 +8,8 @@ Two modes, switched only by ``--event`` (design 2026-12-07, Orion round 3):
   Makes no network call. A crash logs and lets the command through.
 - CI mode (``--event <path>``). Reads ``pull_request.body`` from that file, the
   description GitHub stored, and checks each ``issue #N`` in Related tickets
-  against the GitHub issues API.
+  against the GitHub issues API. The label ``no-brief`` waives this path and
+  prints ``waived by label``. The client hook does not read that label.
 
 The brief is for Juniper. This script does not send it to Orion.
 
@@ -398,6 +399,19 @@ def lookup_issue(full_name: str, number: str, *, timeout: float = 10.0) -> str:
     return "issue"
 
 
+def label_waiver(event: dict) -> Optional[str]:
+    """The no-brief label waives the GitHub check. The client hook never reads it."""
+    pull = event.get("pull_request") if isinstance(event, dict) else None
+    labels = pull.get("labels") if isinstance(pull, dict) else None
+    if not isinstance(labels, list):
+        return None
+    for item in labels:
+        name = item.get("name") if isinstance(item, dict) else item
+        if name == "no-brief":
+            return "waived by label"
+    return None
+
+
 def check_event(event: dict) -> Optional[str]:
     """Refusal for a GitHub pull_request event, or None. This is the CI path."""
     pull = event.get("pull_request") if isinstance(event, dict) else None
@@ -431,7 +445,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         path = argv[1] if len(argv) > 1 else ""
         try:
             event = json.loads(Path(path).read_text(encoding="utf-8"))
-            reason = check_event(event if isinstance(event, dict) else {})
+            event = event if isinstance(event, dict) else {}
+            waived = label_waiver(event)
+            if waived:
+                print(waived)
+                summary = os.environ.get("GITHUB_STEP_SUMMARY")
+                if summary:
+                    Path(summary).write_text(waived + "\n", encoding="utf-8")
+                return 0
+            reason = check_event(event)
         except Exception as exc:  # noqa: BLE001 -- CI fail closed when the event cannot be read
             print(f"Could not read the pull request event ({type(exc).__name__}).", file=sys.stderr)
             return 1

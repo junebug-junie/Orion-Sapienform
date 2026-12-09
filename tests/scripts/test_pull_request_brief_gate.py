@@ -302,6 +302,26 @@ def test_event_file_main_fails_closed(tmp_path, capsys):
     assert gate.main(["--event", str(tmp_path / "absent.json")]) == 1
 
 
+def test_no_brief_label_waives_the_check_and_names_it(tmp_path, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(gate, "lookup_issue", lambda *a, **k: calls.append(a) or "issue")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    event = _event("no brief here")
+    event["pull_request"]["labels"] = [{"name": "no-brief"}]
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(event), encoding="utf-8")
+    assert gate.main(["--event", str(path)]) == 0
+    assert "waived by label" in capsys.readouterr().out
+    assert summary.read_text(encoding="utf-8") == "waived by label\n"
+    assert calls == []
+
+    other = _event("no brief here")
+    other["pull_request"]["labels"] = [{"name": "documentation"}]
+    reason = gate.check_event(other)
+    assert reason and "Missing" in reason
+
+
 def test_skills_match_and_hooks_are_wired():
     cursor = ROOT / ".cursor" / "skills" / "pull-request-brief" / "SKILL.md"
     claude = ROOT / ".claude" / "skills" / "pull-request-brief" / "SKILL.md"
@@ -313,7 +333,7 @@ def test_skills_match_and_hooks_are_wired():
     assert claude_settings.count("pull_request_brief_gate.py") >= 2
     assert "pull_request_brief_gate.py" in cursor_hooks
     workflow = (ROOT / ".github" / "workflows" / "pull-request-brief.yml").read_text(encoding="utf-8")
-    for word in ("opened", "edited", "synchronize", "reopened", "ready_for_review", "--event", "issues: read"):
+    for word in ("opened", "edited", "synchronize", "reopened", "ready_for_review", "labeled", "unlabeled", "--event", "issues: read"):
         assert word in workflow
     assert "pull-request-brief" in workflow
 
@@ -324,6 +344,7 @@ def test_template_points_at_the_procedure():
     assert "docs/agent-contract/pull-request-brief.md" in template
     assert "## Why this exists" in template and "## What this does not do" in template
     assert "gh issue view" in procedure
+    assert "no-brief" in procedure and "waived by label" in procedure
 
 
 def _related(line: str) -> str:

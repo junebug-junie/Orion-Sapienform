@@ -267,6 +267,15 @@ jobs:
           python scripts/check_host_reach.py --require-base
           python -m pytest tests/test_check_host_reach.py tests/test_orion_disk_health_snapshot.py -q -p no:cacheprovider
 
+      # Postgres table-writer gate (D1 patch 1, docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md):
+      # every table a migration creates for a service, and every sql-writer model, has a named writer service in
+      # config/integration/postgres_table_writers.yaml; refs must still name their table; a NEW unattributed entry
+      # fails (merge base, fetch-depth 0 above); every superuser-DSN .env_example is classified writer or read-only.
+      - name: Postgres table-writer gate (every table has a named writer service)
+        run: |
+          python scripts/check_postgres_table_writers.py --require-base
+          python -m pytest tests/test_check_postgres_table_writers.py -q -p no:cacheprovider
+
       # Alarms (cabinet / strain / street) ride the node prediction_error field but mean "it fired", not a
       # surprise size (#3307). Every file that reads node prediction_error skips them (is_alarm_node) or is
       # registered with a class and a reason in config/substrate/prediction_error_readers.yaml.

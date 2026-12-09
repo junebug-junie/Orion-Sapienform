@@ -173,6 +173,56 @@ def is_promise_concern(concern: PrimeConcernV1) -> bool:
     return (concern.event_ref or "").startswith(PROMISE_EVENT_PREFIX)
 
 
+# Which kind of turn made a promise (orion/prime/handback.py ``TurnWho`` and the hand-back's words for each). Moved here
+# from handback.py (issue #3777) so the slot rules read "who" exactly the way the take-on does.
+WHO_WORDS: dict[str, str] = {
+    "chat_juniper": "chat with Juniper",
+    "curiosity": "curiosity run",
+    "consult": "consult with Claude",
+    "letter": "day letter",
+    "intention": "carry turn for something I took on",
+    "play": "game sitting",
+}
+
+# A promise concern's ``text`` opens with this, then the turn's ``WHO_WORDS`` and " (" (``fold_turn_signals``).
+# Since #3785 the concern also carries ``turn_who``; the text read below is only the fallback for a concern saved
+# before that field (in Redis orion:prime:state, up to its 72 h life).
+PROMISE_CONCERN_LEAD = "a promise I made in a "
+
+
+def promise_concern_who(text: str) -> Optional[str]:
+    """Which kind of turn made the promise a concern holds, read back from the text the hand-back (``fold_turn_signals``) wrote
+    (#3772: the take-on must know whether the turn had a chat thread). None when the text is not one the hand-back
+    writes today (e.g. the pre-11-12 "a thread I opened ..." wording). Fallback only: read ``concern_turn_who``."""
+    if not text.startswith(PROMISE_CONCERN_LEAD):
+        return None
+    rest = text[len(PROMISE_CONCERN_LEAD):]
+    return next((who for who, words in WHO_WORDS.items() if rest.startswith(f"{words} (")), None)
+
+
+def concern_turn_who(concern: PrimeConcernV1) -> Optional[str]:
+    """Which kind of turn made a promise concern's promise: the typed ``turn_who`` field (#3785), else the text a
+    concern saved before that field still carries (``promise_concern_who``)."""
+    return concern.turn_who or promise_concern_who(concern.text)
+
+
+# The one kind of turn whose promise has a chat thread to carry a reply back to (orion/prime/intention_sources/
+# turn_promise.py THREAD_WHO; a test pins the two together).
+CARRIED_PROMISE_WHO = "chat_juniper"
+
+
+def promise_never_carried(concern: PrimeConcernV1) -> bool:
+    """A promise concern Prime can never take on (issue #3777): the same reading as the take-on's refusal
+    (orion/prime/intention_sources/turn_promise.py ``take_on_refusal``). The kind of turn is ``concern_turn_who``
+    (the field, else the text). Any kind but a chat with Juniper, an unrecognized kind included, cannot be carried.
+    Unreadable (None) is not judged here (False), as the take-on lets it through. "Cannot be carried" means only that
+    Hub cannot carry it back to a chat; Orion's own next run may still keep it."""
+    if not is_promise_concern(concern):
+        return False
+    who = concern_turn_who(concern)
+    return who is not None and who != CARRIED_PROMISE_WHO
+
+
 def concern_ttl(concern: PrimeConcernV1) -> timedelta:
     """How long ``concern`` lives unkept: 72 h for a promise concern, 24 h for every other."""
     return PROMISE_CONCERN_TTL if is_promise_concern(concern) else CONCERN_TTL

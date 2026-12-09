@@ -42,6 +42,11 @@ Pure rules (caps, the round-up bucket, receipt, prompt, parser, PR comment text)
    ANSWER PHASE and what Orion writes for it is stored as a closing note (status ``closed``): never a
    PR comment, never handed to a session as questions. Question-like lines in it are counted in the log.
 
+7. **Juniper's chat ask** ("review PR #N", ``claim_pr_review``): the same review, started now. The ask is a session
+   turn marked ``core.REVIEW_REQUEST_META``; its round skips the bucket wait, the seat cap and the strike wait, reads
+   that thread alone, and is urgent on the GPU pool. It counts as one of the 3 rounds, and past 3 it is still a full
+   review whose questions Hub posts. Hub chat opens Orion's answer where Juniper asked.
+
 Not the consult queue (scripts/consult_loop.py): no Claude, no weekly cap, its own workflow and act
 family. Turns are NOT written to ``chat_history_log``.
 """
@@ -299,33 +304,6 @@ async def threads_with_status(pool, status: str) -> List[Dict[str, Any]]:
     rows = await pool.fetch(
         f"SELECT {_THREAD_COLUMNS} FROM orion_session_thread WHERE status = $1 ORDER BY updated_at, thread_id", status)
     return [_thread(r) for r in rows]
-
-
-async def claim_census_threads(pool) -> List[Dict[str, Any]]:
-    """Threads that matter for chat review-claim slot math: held + reading (deferred does not count)."""
-    rows = await pool.fetch(
-        f"SELECT {_THREAD_COLUMNS} FROM orion_session_thread "
-        f"WHERE status = ANY($1::text[]) ORDER BY updated_at, thread_id",
-        [core.STATUS_HELD, core.STATUS_READING])
-    return [_thread(r) for r in rows]
-
-
-async def defer_thread(pool, thread_id: str, *, reason: str = core.DISPLACED_BY_CHAT_CLAIM) -> Optional[Dict[str, Any]]:
-    """Mark a held thread deferred so it no longer occupies a claim slot or round-up candidate set."""
-    row = await pool.fetchrow(
-        f"UPDATE orion_session_thread SET status = $2, status_reason = $3, updated_at = now() "
-        f"WHERE thread_id = $1 AND status = $4 RETURNING {_THREAD_COLUMNS}",
-        thread_id, core.STATUS_DEFERRED, (reason or core.DISPLACED_BY_CHAT_CLAIM)[:300], core.STATUS_HELD)
-    return _thread(row) if row else None
-
-
-async def rehold_deferred_thread(pool, thread_id: str) -> Optional[Dict[str, Any]]:
-    """Put a deferred thread back to held for a chat claim of that same PR."""
-    row = await pool.fetchrow(
-        f"UPDATE orion_session_thread SET status = $2, status_reason = NULL, updated_at = now() "
-        f"WHERE thread_id = $1 AND status = $3 RETURNING {_THREAD_COLUMNS}",
-        thread_id, core.STATUS_HELD, core.STATUS_DEFERRED)
-    return _thread(row) if row else None
 
 
 async def roundup_exists(pool, roundup_id: str) -> bool:
@@ -1016,9 +994,9 @@ class SessionRoundupLoop:
         self._lock = asyncio.Lock()
         self._tasks: List[asyncio.Task] = []
         self.last_tick: Dict[str, Any] = {}
-        # Chat claim: thread_id -> {over_allot, pr_number}. Forces due selection without the bucket wait.
-        self._force_claims: Dict[str, Dict[str, Any]] = {}
         self.last_claim: Dict[str, Any] = {}
+        # Threads whose round in flight Juniper asked about in chat: their next Orion answer opens in chat.
+        self._open_in_chat: set = set()
 
     # -- lifecycle ------------------------------------------------------------------------------
 
@@ -1048,237 +1026,128 @@ class SessionRoundupLoop:
 
     # -- chat-driven PR review claim ------------------------------------------------------------
 
-    async def claim_pr_review(
-        self,
-        *,
-        pr_number: int,
-        requested_by: str = "chat",
-        correlation_id: str = "",
-        allow_over_allot: bool = True,
-    ) -> Dict[str, Any]:
-        """Claim a named PR into Orion's review queue from chat (Phase 1).
+    async def claim_pr_review(self, *, pr_number: int, requested_by: str = "chat",
+                              correlation_id: str = "") -> Dict[str, Any]:
+        """Juniper asked (Hub chat, the bus or HTTP) for Orion to review PR ``pr_number`` now.
 
-        Soft slot math (``core.plan_review_claim``): reading + held count toward ``REVIEW_CLAIM_SLOTS``.
-        When full, cancel (defer) the newest other held thread. When full with nothing held left,
-        over-allot if allowed. Then ensure the PR has a held thread and force it past the bucket wait.
-        """
+        The same review as a round-up, started at once. Hub stores the ask as a session turn marked
+        ``core.REVIEW_REQUEST_META`` on the PR's thread (opening the thread from GitHub when there is none), then
+        submits a one-thread round with no bucket wait and no seat cap, urgent on the GPU pool. Whether or not the PR
+        was already queued: this round is its review. It counts as one of Orion's 3 question rounds; past 3 it is still
+        a full review whose questions Hub posts, because Juniper asked. A PR already in a round starts nothing new:
+        that round's answer is the review. Orion's answer reaches chat like every round's (``_push_turn``)."""
         pool = self._pool_provider()
         if pool is None:
             raise RuntimeError("postgres_pool_unavailable")
         pr = int(pr_number)
-        if not self.enabled:
-            out = {
-                "ok": False,
-                "outcome": "roundup_disabled",
-                "pr_number": pr,
-                "receipt": "Session round-up is off, so Orion will not read a claimed review.",
-            }
+
+        def done(**fields: Any) -> Dict[str, Any]:
+            out = {"pr_number": pr, "requested_by": requested_by, "correlation_id": correlation_id, **fields}
             self.last_claim = out
+            logger.info("session_review_claim_done pr=%s thread=%s outcome=%s by=%s", pr, out.get("thread_id"),
+                        out.get("outcome"), requested_by)
             return out
 
-        # Hold the round-up lock only for slot math + defer. GitHub intake and durable submit run
-        # outside so ticks are not starved for the whole claim (review finding, 2026-12-08).
-        canceled: Optional[Dict[str, Any]] = None
-        plan: Optional[core.ReviewClaimPlan] = None
-        async with self._lock:
-            census = await claim_census_threads(pool)
-            existing = await threads_for_pr(pool, pr)
-            plan_threads = list(census)
-            for row in existing:
-                if row["thread_id"] not in {t["thread_id"] for t in plan_threads}:
-                    plan_threads.append(row)
-            plan = core.plan_review_claim(
-                plan_threads, pr_number=pr, slots=self.max_concurrent, allow_over_allot=allow_over_allot)
-
-            if plan.noop_reason and not plan.force:
-                out = {
-                    "ok": True,
-                    "outcome": "noop",
-                    "pr_number": pr,
-                    "plan": plan.__dict__,
-                    "receipt": "\n".join(plan.receipt_lines()),
-                    "canceled": None,
-                    "thread_id": plan.target_thread_id,
-                    "forced": False,
-                    "over_allot": False,
-                    "requested_by": requested_by,
-                    "correlation_id": correlation_id,
-                }
-                self.last_claim = out
-                return out
-
-            if plan.cancel_thread_id:
-                deferred = await defer_thread(pool, plan.cancel_thread_id)
-                if deferred is None:
-                    out = {
-                        "ok": False,
-                        "outcome": "cancel_failed",
-                        "pr_number": pr,
-                        "receipt": (
-                            f"Could not cancel newest queued thread {plan.cancel_thread_id} "
-                            "(it was no longer held)."
-                        ),
-                        "plan": plan.__dict__,
-                    }
-                    self.last_claim = out
-                    return out
-                canceled = {
-                    "thread_id": deferred["thread_id"],
-                    "pr_number": deferred.get("pr_number"),
-                    "status": deferred.get("status"),
-                }
-                self._force_claims.pop(str(deferred["thread_id"]), None)
-
-        assert plan is not None
+        if not self.enabled:
+            return done(ok=False, outcome="roundup_disabled",
+                        receipt="Session round-up is off, so Hub cannot start Orion's review.")
+        # GitHub intake runs outside the lock, so ticks are not starved while Hub reads the PR.
         ensure = await self._ensure_pr_thread_for_claim(pool, pr, requested_by=requested_by)
         if not ensure.get("ok"):
-            if canceled and canceled.get("thread_id"):
-                async with self._lock:
-                    await rehold_deferred_thread(pool, str(canceled["thread_id"]))
-            out = {
-                "ok": False,
-                "outcome": str(ensure.get("outcome") or "ensure_failed"),
-                "pr_number": pr,
-                "receipt": str(ensure.get("error") or "Could not open a session thread for that PR."),
-                "plan": plan.__dict__,
-                "canceled": None,
-            }
-            self.last_claim = out
-            return out
-
+            return done(ok=False, outcome=str(ensure.get("outcome") or "ensure_failed"),
+                        receipt=str(ensure.get("error") or "Could not open a session thread for that PR."))
         thread = ensure["thread"]
         tid = str(thread["thread_id"])
-        force_result: Dict[str, Any] = {}
         async with self._lock:
-            if thread.get("status") == core.STATUS_DEFERRED:
-                thread = await rehold_deferred_thread(pool, tid) or thread
-            fresh = await get_thread(pool, tid)
-            if fresh is not None:
-                thread = fresh
+            thread = await get_thread(pool, tid) or thread
             if thread.get("status") == core.STATUS_READING:
-                out = {
-                    "ok": True,
-                    "outcome": "already_reading",
-                    "pr_number": pr,
-                    "thread_id": tid,
-                    "receipt": "\n".join(plan.receipt_lines()),
-                    "canceled": canceled,
-                    "forced": False,
-                    "over_allot": False,
-                    "plan": plan.__dict__,
-                    "requested_by": requested_by,
-                    "correlation_id": correlation_id,
-                }
-                self.last_claim = out
-                return out
-
-            turns = await thread_turns(pool, [tid])
-            unread = [t for t in turns if t.get("speaker") == core.SPEAKER_SESSION and t.get("roundup_id") is None]
-            if not unread:
-                note = await self.intake(
-                    session_id="hub-chat-claim",
-                    session_name="Hub chat review claim",
-                    title=f"Chat claim: review PR #{pr}",
-                    body=(
-                        f"Juniper asked in Hub chat that Orion review pull request #{pr} now "
-                        f"(requested_by={requested_by})."
-                    ),
-                    pr_number=pr,
-                    pr_url=thread.get("pr_url"),
-                    branch=thread.get("branch"),
-                    thread_id=tid,
-                )
-                thread = (note or {}).get("thread") or thread
-                tid = str(thread["thread_id"])
-
-            self._force_claims[tid] = {
-                "over_allot": bool(plan.over_allot),
-                "pr_number": pr,
-                "requested_by": requested_by,
-                "correlation_id": correlation_id,
-            }
+                turns = await thread_turns(pool, [tid])
+                used = core.question_rounds_used(turns, exclude_roundup=thread.get("last_roundup_id"))
+                if used < core.MAX_QUESTION_ROUNDS_PER_THREAD:
+                    # The round in flight is a full review already: it is the review she asked for. Its answer
+                    # opens in chat like an asked-for one (in memory only: a Hub restart mid-round loses that).
+                    self._open_in_chat.add(tid)
+                    return done(ok=True, outcome="already_reading", thread_id=tid, started=None,
+                                receipt=core.review_request_receipt(pr, "already_reading"))
+                # The round in flight only reads answers (the 3 rounds are used). Her ask waits on the thread, and
+                # the round after this one is her full review (tick: no seat cap, at the next bucket at most).
+                note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id)
+                self._open_in_chat.add(tid)   # the answers-only round ends first: show it where she asked too
+                outcome = "queued_after_current" if note else "not_started"
+                return done(ok=bool(note), outcome=outcome, thread_id=tid, started=None,
+                            receipt=core.review_request_receipt(pr, outcome, detail="" if note else "intake_refused"))
+            note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id)
             try:
-                force_result = await self._force_start_thread(pool, tid, over_allot=bool(plan.over_allot))
-            except Exception as exc:  # noqa: BLE001
+                force = await self._force_start_thread(pool, tid)
+            except Exception as exc:  # noqa: BLE001 -- the ask stays unread: the next tick starts it
                 logger.warning("session_review_claim_force_failed pr=%s err=%s", pr, type(exc).__name__)
-                force_result = {"error": type(exc).__name__}
+                force = {"error": type(exc).__name__}
+        # Started: the round was submitted (a fast run may already be applied). waiting / error: the ask is unread and
+        # held, so the next tick starts it. failed: the run was refused at once (a strike; the next round-up retries).
+        # skipped: nothing will start (nothing unread to read, or it does not fit).
+        if force.get("failed"):
+            outcome, detail = "failed", str(force.get("why") or "")
+        elif force.get("skipped"):
+            outcome, detail = "not_started", str(force.get("skipped"))
+        elif force.get("started") and not str(force.get("for") or "").startswith("durable_runs"):
+            outcome, detail = "started", ""   # submitted; "waiting" for orion_run:running is the run going
+        elif force.get("waiting") or force.get("error") or force.get("started"):
+            outcome, detail = "waiting", str(force.get("for") or force.get("waiting") or force.get("error"))
+        else:
+            outcome, detail = "not_started", "unknown"
+        if outcome == "not_started" and not note:
+            detail = f"{detail}; Hub could not store the ask"
+        receipt = core.review_request_receipt(pr, outcome, detail=detail, check_every_sec=self.tick_sec)
+        if ensure.get("created"):
+            receipt += "\nHub opened a new session thread for this PR from GitHub."
+        return done(ok=outcome in ("started", "waiting"), outcome=outcome, thread_id=tid,
+                    started=force.get("started"), created_thread=bool(ensure.get("created")), receipt=receipt,
+                    force={k: force.get(k) for k in ("started", "waiting", "for", "skipped", "error", "failed", "why")
+                           if k in force})
 
-            thread_after = await get_thread(pool, tid)
-            forced = bool(thread_after and thread_after.get("status") == core.STATUS_READING)
-            receipt = "\n".join(plan.receipt_lines())
-            if canceled:
-                receipt += (
-                    f"\nCanceled thread {canceled['thread_id']}"
-                    + (f" (PR #{canceled['pr_number']})" if canceled.get("pr_number") else "")
-                    + "."
-                )
-            if ensure.get("created"):
-                receipt += "\nOpened a new session thread from GitHub for this claim."
-            if forced:
-                receipt += "\nForced into a round-up; Orion is reading it now."
-            elif tid in self._force_claims:
-                receipt += "\nQueued as a forced claim for the next free round-up seat."
+    async def _store_review_request(self, pool, thread: Dict[str, Any], pr: int, requested_by: str,
+                                    correlation_id: str) -> Optional[Dict[str, Any]]:
+        """Juniper's ask as a session turn marked ``core.REVIEW_REQUEST_META``. None when Hub refused or dropped it.
+        The text carries the time and a fresh id, so intake's digest never drops a second ask as the same message."""
+        try:
+            note = await self.intake(
+                session_id="hub-chat-review-request", session_name="Juniper in Hub chat",
+                title=f"Juniper asked: review PR #{pr} now",
+                body=(f"Juniper asked in Hub chat at {self._clock().isoformat(timespec='seconds')} that Orion review "
+                      f"pull request #{pr} now (requested_by={requested_by}, correlation_id={correlation_id or '-'}, "
+                      f"ask={_new_id()[:12]})."),
+                pr_number=pr, pr_url=thread.get("pr_url"), branch=thread.get("branch"),
+                thread_id=str(thread["thread_id"]), review_request=True)
+        except IntakeRefused as exc:
+            # Too many unread messages on the thread: those are still read in the next round, without the mark.
+            logger.warning("session_review_claim_note_refused pr=%s thread=%s err=%s", pr, thread["thread_id"], exc)
+            return None
+        if not note or note.get("duplicate"):
+            return None
+        return note
 
-            out = {
-                "ok": True,
-                "outcome": "claimed" if forced or tid in self._force_claims else "claimed_held",
-                "pr_number": pr,
-                "thread_id": tid,
-                "receipt": receipt,
-                "canceled": canceled,
-                "forced": forced,
-                "over_allot": bool(plan.over_allot),
-                "created_thread": bool(ensure.get("created")),
-                "plan": plan.__dict__,
-                "force": {k: force_result.get(k) for k in ("started", "waiting", "skipped", "error")
-                          if k in force_result},
-                "requested_by": requested_by,
-                "correlation_id": correlation_id,
-            }
-            self.last_claim = out
-            logger.info(
-                "session_review_claim_done pr=%s thread=%s outcome=%s canceled=%s over_allot=%s forced=%s by=%s",
-                pr, tid, out["outcome"], (canceled or {}).get("thread_id"), plan.over_allot, forced, requested_by)
-            return out
-
-    async def _force_start_thread(self, pool, thread_id: str, *, over_allot: bool = False) -> Dict[str, Any]:
-        """Submit one round-up that contains only ``thread_id``, bypassing the bucket wait."""
-        from orion.schemas.session_roundup_run import session_roundup_bucket
-
-        in_flight = await self._in_flight(pool)
-        seat_cap = self.max_concurrent + (1 if over_allot else 0)
-        if len(in_flight) >= seat_cap:
-            return {"waiting": "at_capacity", "in_flight": len(in_flight)}
-
+    async def _force_start_thread(self, pool, thread_id: str) -> Dict[str, Any]:
+        """Submit a round that holds only ``thread_id``, now: no bucket wait, no seat cap (Juniper asked)."""
         thread = await get_thread(pool, thread_id)
         if not thread or thread.get("status") != core.STATUS_HELD:
             return {"skipped": "not_held", "status": (thread or {}).get("status")}
-
         turns = await thread_turns(pool, [thread_id])
         cands = [c for c in self._candidates([thread], turns) if c[1]]
         if not cands:
             return {"skipped": "no_unread_session_turns"}
-
-        now = self._clock()
-        start = core.bucket_start(now, self.interval_sec)
+        in_flight = await self._in_flight(pool)
+        start = core.bucket_start(self._clock(), self.interval_sec)
         free = await self._free_roundup_id(pool, start, max(1, len(in_flight) + 1))
         if free is None:
             return {"waiting": "durable_runs:id_check"}
         roundup_id, _slot = free
-        # Avoid reusing a bucket id already tied to this thread's last failed round in the same bucket.
-        if session_roundup_bucket(thread.get("last_roundup_id") or "") == start and thread_id not in self._force_claims:
-            return {"skipped": "already_ran_this_bucket"}
-
         selection = core.select_for_prompt(cands, budget_chars=self.budget_chars, nonce=fence_nonce(roundup_id))
         if not selection.sections:
             return {"skipped": "nothing_fits"}
-        await mark_round(
-            pool, roundup_id, selection.thread_ids,
-            [t["turn_id"] for c in cands if c[0]["thread_id"] in set(selection.thread_ids) for t in c[1]])
-        self._force_claims.pop(thread_id, None)
-        logger.info("session_review_claim_force_started roundup=%s thread=%s", roundup_id, thread_id)
-        result = {"started": roundup_id, **await self._submit(pool, roundup_id)}
-        return result
+        await mark_round(pool, roundup_id, selection.thread_ids, [t["turn_id"] for t in cands[0][1]])
+        logger.info("session_review_claim_force_started roundup=%s thread=%s in_flight=%s", roundup_id, thread_id,
+                    len(in_flight))
+        return {"started": roundup_id, **await self._submit(pool, roundup_id)}
 
     async def _ensure_pr_thread_for_claim(
         self, pool, pr_number: int, *, requested_by: str
@@ -1398,10 +1267,12 @@ class SessionRoundupLoop:
                      session_name: Optional[str] = None, worktree: Optional[str] = None, branch: Optional[str] = None,
                      pr_number: Optional[int] = None, pr_url: Optional[str] = None,
                      thread_id: Optional[str] = None, waiver: bool = False,
-                     backfill_reason: Optional[str] = None) -> Optional[Dict[str, Any]]:
+                     backfill_reason: Optional[str] = None,
+                     review_request: bool = False) -> Optional[Dict[str, Any]]:
         """Store one session message with Hub's receipt and show both. None: ``thread_id`` unknown.
         ``waiver``: the draft gate's record that Orion's review was waived (``meta.waiver``).
         ``backfill_reason``: Hub's backfill sent it, not a session (``meta.backfill``; the prompt says so).
+        ``review_request``: Juniper's chat ask to review the PR now (``meta.review_request``, ``claim_pr_review``).
         Raises ``ValueError`` for a message with nothing in it. No GPU, no model."""
         pool = self._pool_provider()
         if pool is None:
@@ -1477,10 +1348,11 @@ class SessionRoundupLoop:
             branch=core.one_line(branch, 300) or None, pr_number=int(pr_number) if pr_number else None,
             pr_url=core.one_line(pr_url, 300) or None, spec_paths=[s["path"] for s in specs], body=body_text,
             meta={**({"spec": specs} if specs else {}), "digest": digest, **({"waiver": True} if waiver else {}),
-                  **({"backfill": True, "backfill_reason": core.one_line(backfill_reason, 60)} if backfill_reason else {})},
+                  **({"backfill": True, "backfill_reason": core.one_line(backfill_reason, 60)} if backfill_reason else {}),
+                  **({core.REVIEW_REQUEST_META: True} if review_request else {})},
             receipt=lambda tid: core.receipt_text(thread_id=tid, next_at=next_at, roundup_enabled=self.enabled,
                                                   cut_notes=notes, tz_name=self.tz_name,
-                                                  answer_phase=bool(before["answer_phase"]),
+                                                  answer_phase=bool(before["answer_phase"]) and not review_request,
                                                   reading_now=bool(existing and existing["status"] == core.STATUS_READING)),
             create_only=create_only)
         if result is None:
@@ -1604,12 +1476,6 @@ class SessionRoundupLoop:
                 results.append({"waiting": roundup_id, "for": f"poll_error:{type(exc).__name__}"})
         in_flight = await self._in_flight(pool)
         held = await threads_with_status(pool, core.STATUS_HELD)
-        force_ids = {tid for tid in self._force_claims if any(t["thread_id"] == tid for t in held)}
-        force_over = any(bool((self._force_claims.get(tid) or {}).get("over_allot")) for tid in force_ids)
-        # Soft concurrent cap; chat over-allot may take one extra seat when a forced thread is waiting.
-        seat_cap = self.max_concurrent + (1 if force_over else 0)
-        if len(in_flight) >= seat_cap:
-            return self._tick_result(results, in_flight, {"skipped": "at_capacity"})
         if not held:
             return self._tick_result(results, in_flight, {"skipped": "nothing_held"})
         turns = await thread_turns(pool, [t["thread_id"] for t in held])
@@ -1617,20 +1483,21 @@ class SessionRoundupLoop:
         # clock taken before it, and "arrived before this bucket started" would be judged on a stale now.
         now = self._clock()
         start = core.bucket_start(now, self.interval_sec)
-        due = [c for c in self._candidates(held, turns) if c[1] and c[1][0]["created_at"] < start]
-        # Chat-forced claims skip the bucket wait (Phase 1 review claim).
-        forced = [c for c in self._candidates(held, turns)
-                  if c[1] and c[0]["thread_id"] in force_ids
-                  and c[0]["thread_id"] not in {x[0]["thread_id"] for x in due}]
-        due = due + forced
+        cands_all = [c for c in self._candidates(held, turns) if c[1]]
+        # Threads Juniper asked for in chat (core.REVIEW_REQUEST_META on an unread turn: from the store, so a Hub
+        # restart keeps them): no bucket wait, no seat cap, no wait after a strike, read again in the same bucket.
+        force_ids = {c[0]["thread_id"] for c in cands_all if c[0].get("review_request")}
+        seat_cap = self.max_concurrent   # soft concurrent cap for everything else
+        if len(in_flight) >= seat_cap and not force_ids:
+            return self._tick_result(results, in_flight, {"skipped": "at_capacity"})
+        due = [c for c in cands_all if c[1][0]["created_at"] < start or c[0]["thread_id"] in force_ids]
         # A thread is read at most once a bucket: one whose round of THIS bucket failed waits for the next one.
-        # Forced claims may re-enter the same bucket (that is the point of force).
-        fresh = [c for c in due if c[0]["thread_id"] in force_ids
-                 or session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
-        # A thread with a strike waits core.STRUCK_THREAD_RETRY_SEC after it before its next round.
-        # Forced claims skip that wait (chat asked for this PR now).
-        spaced = [c for c in fresh
-                  if c[0]["thread_id"] not in force_ids and _waits_after_strike(c[0], now)]
+        # Also a thread Juniper asked for: a failed round puts its ask back unread, and without this rule it would
+        # be retried every tick (its 3 strikes gone in minutes, or a heat refusal retried for ever at urgent).
+        # claim_pr_review's own start does not pass here, so the ask itself never waits for a bucket.
+        fresh = [c for c in due if session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
+        # A thread with a strike waits core.STRUCK_THREAD_RETRY_SEC after it before its next round (asked-for too).
+        spaced = [c for c in fresh if _waits_after_strike(c[0], now)]
         fresh = [c for c in fresh if c not in spaced]
         if not fresh:
             if spaced:
@@ -1639,31 +1506,36 @@ class SessionRoundupLoop:
                 "skipped": "nothing_due", "held": len(held),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat()}
             return self._tick_result(results, in_flight, skip)
-        # Forced threads first, then oldest held (FIFO).
+        # Threads Juniper asked for first, then oldest held (FIFO).
         due = sorted(fresh, key=lambda c: (0 if c[0]["thread_id"] in force_ids else 1,
                                            c[1][0]["created_at"], c[0]["thread_id"]))
         slot = 1
         taken = 0
         # Up to seat_cap rounds at once, each with the oldest threads that fit its prompt. A thread in a
         # round is ``reading``, so it is never selected for a second round while the first is in flight.
-        while due and len(in_flight) < seat_cap:
+        while due and (len(in_flight) < seat_cap or due[0][0]["thread_id"] in force_ids):
             free = await self._free_roundup_id(pool, start, slot)
             if free is None:
                 results.append({"waiting": "new_round", "for": "durable_runs:id_check"})
                 break   # durable-runs did not answer: an id cannot be proven unused, so no new round
             roundup_id, slot = free[0], free[1] + 1
-            selection = core.select_for_prompt(due, budget_chars=self.budget_chars, nonce=fence_nonce(roundup_id))
+            # A thread Juniper asked for is read alone: its review is not slowed by other threads in the prompt.
+            pick = due[:1] if due[0][0]["thread_id"] in force_ids else due
+            selection = core.select_for_prompt(pick, budget_chars=self.budget_chars, nonce=fence_nonce(roundup_id))
             if not selection.sections:
                 logger.warning("session_roundup_nothing_fits roundup=%s due=%s budget=%s", roundup_id, len(due),
                                self.budget_chars)
                 results.append({"skipped": "nothing_fits", "due": len(due)})
+                if pick is not due:
+                    # An asked-for thread that fits no prompt must not hold up every other thread on every tick: it
+                    # stays held, and the threads behind it still get their rounds (Claude review of PR #4815).
+                    due = due[1:]
+                    continue
                 break
             chosen = set(selection.thread_ids)
             taken += len(chosen)
             await mark_round(pool, roundup_id, selection.thread_ids,
-                             [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
-            for tid in chosen:
-                self._force_claims.pop(tid, None)
+                             [t["turn_id"] for c in pick if c[0]["thread_id"] in chosen for t in c[1]])
             due = [c for c in due if c[0]["thread_id"] not in chosen]
             logger.info("session_roundup_started roundup=%s threads=%s waiting=%s", roundup_id, len(chosen), len(due))
             result = {"started": roundup_id, **await self._submit(pool, roundup_id)}
@@ -1738,7 +1610,9 @@ class SessionRoundupLoop:
                     and not (t.get("meta") or {}).get("requeued")]
             new = [t for t in mine if t["speaker"] == core.SPEAKER_SESSION and t.get("roundup_id") == roundup_id]
             first = min((t["seq"] for t in new), default=None)
-            phase = core.in_answer_phase(mine, exclude_roundup=roundup_id)
+            # Juniper's chat ask in this round's new turns: a full review, never an answer phase (it still counts).
+            requested = core.is_review_request(new)
+            phase = core.in_answer_phase(mine, exclude_roundup=roundup_id) and not requested
             if phase and first is not None:
                 # Orion's question turn may sit AFTER a new message (one sent while Orion was reading):
                 # every turn that is not new is shown, so Orion always sees its own questions.
@@ -1749,7 +1623,8 @@ class SessionRoundupLoop:
             else:
                 earlier = [t for t in mine if first is not None and t["seq"] < first]
             used = core.question_rounds_used(mine, exclude_roundup=roundup_id)
-            out.append(({**thread, "answer_phase": phase, "question_rounds_used": used}, new, earlier))
+            out.append(({**thread, "answer_phase": phase, "question_rounds_used": used,
+                         "review_request": requested}, new, earlier))
         return out
 
     async def _with_pr_states(self, cands):
@@ -2206,6 +2081,7 @@ class SessionRoundupLoop:
         if not selection.sections:
             return {"skipped": "nothing_fits", "roundup_id": roundup_id}
         heads = _diff_heads(cands)
+        requested = any(c[0].get("review_request") for c in cands if c[0]["thread_id"] in chosen_ids)
         self._round_heads[roundup_id] = {tid: heads[tid] for tid in selection.thread_ids if tid in heads}
         titles = "; ".join(core.one_line(c[0].get("title"), 120) for c in cands if c[0]["thread_id"] in selection.thread_ids)
         try:
@@ -2224,7 +2100,10 @@ class SessionRoundupLoop:
                 ),
                 # The deadline bounds one round: a run still waiting or retrying then is failed by
                 # durable-runs, and the threads go back to held. Fixed per bucket, so a resubmit is identical.
-                admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent", priority="system",
+                # A round Juniper asked for in chat is urgent: the pool may pause a background or system hold for it,
+                # never an interactive one (gpu_pool scheduler U1). From the stored turns, so a resubmit matches.
+                admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent",
+                                                priority="urgent" if requested else "system",
                                                 deadline_at=bucket + timedelta(seconds=self.run_deadline_sec)),
             )
         except Exception as exc:  # noqa: BLE001 -- a brief that cannot be built would jam every tick
@@ -2451,6 +2330,7 @@ class SessionRoundupLoop:
         diff_ids = {c[0]["thread_id"] for c in cands
                     if c[0].get("pr_number") and core.turns_have_code_diff(list(c[1]) + list(c[2]))}
         rounds_used = {c[0]["thread_id"]: int(c[0].get("question_rounds_used") or 0) for c in cands}
+        requested_ids = {c[0]["thread_id"] for c in cands if c[0].get("review_request")}
         counts = {"asked": 0, "no_questions": 0, "unparsed": 0, "closed": 0, "dropped_question_lines": 0,
                   "pr_comments": 0, "post_merge_issues": 0}
         # Which earlier cut-short round each thread's answer continued from (the recon reads it as resumed).
@@ -2468,6 +2348,11 @@ class SessionRoundupLoop:
         for answer in answers:
             meta: Dict[str, Any] = {"model": model} if model else {}
             meta.update(record, head_sha=((heads or {}).get(answer.thread_id) or {}).get("head"))
+            if answer.thread_id in requested_ids:
+                meta[core.REVIEW_REQUEST_META] = True
+            if answer.thread_id in requested_ids or answer.thread_id in self._open_in_chat:
+                meta[core.OPEN_IN_CHAT_META] = True   # Hub chat opens this answer where Juniper asked
+                self._open_in_chat.discard(answer.thread_id)
             if resumed.get(answer.thread_id):
                 meta["resumed_from"] = resumed[answer.thread_id]
             if answer.unparsed and (not answer.closing or answer.shared):
@@ -2696,9 +2581,5 @@ class SessionRoundupLoop:
                 "durable_down_min_1h": round(flaps[1] / 60, 1),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
                 "last_claim": self.last_claim,
-                "force_claims": {
-                    tid: {"pr_number": meta.get("pr_number"), "over_allot": bool(meta.get("over_allot"))}
-                    for tid, meta in self._force_claims.items()
-                },
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False},
                 "work_minutes": self.work_minutes(), "recon": self.last_recon}

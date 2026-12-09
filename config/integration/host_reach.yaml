@@ -33,13 +33,10 @@ superuser_dsn_ceiling:
   decided_by: Juniper
   decided_on: '2026-12-03'
 claude_with_socket:
-  # Governor lost its socket in A1, so its claude_with_socket entry is gone (turns still spawn
-  # claude in the governor, but not next to a runtime socket).
-  # Agent-claude mode and fcc_claude_bridge.py are gone in A1, but the Hub still imports
-  # orion/harness/fcc_motor.py (which starts claude) while holding the socket. Keep this
-  # exception until that import path is severed; then delete the entry.
-  services/orion-hub/docker-compose.yml:hub-app: {status: decided, why: Hub holds the socket for operator features and still imports harness code that starts claude (fcc_motor). Agent-claude mode itself
-      is removed in A1; this entry stays until the import path is gone., ref: '#4411', decided_by: Juniper, decided_on: '2026-12-04'}
+  # Empty on purpose. Governor lost its socket in A1 (its turns still spawn claude, but not next to a
+  # runtime socket). The Hub's entry is gone in Swing C (issue #4407): the Hub no longer imports
+  # fcc_motor.py; it imports the pure helpers in orion/harness/step_summary.py and prompt_build.py.
+  {}
 services:
   services/orion-analytics/docker-compose.yml:analytics-dbt:
     writable:/mnt/scripts/Orion-Sapienform/services/orion-analytics: {status: unreviewed, why: 'dbt project bind, writable because dbt writes target/ and logs/ into the project folder. Fix: point dbt''s

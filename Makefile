@@ -1,4 +1,4 @@
-.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch check-rhythm-registry causal-geometry-channel-census
+.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-postgres-table-writers check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch check-rhythm-registry causal-geometry-channel-census
 
 SERVICE ?=
 ARGS ?=
@@ -114,6 +114,12 @@ check-rhythm-registry:
 check-host-reach:
 	@python3 scripts/check_host_reach.py
 	@$(or $(PYTEST_PYTHON),python3) -m pytest tests/test_check_host_reach.py tests/test_orion_disk_health_snapshot.py -q -p no:cacheprovider
+
+# Every table in the mesh database has a named writer service in config/integration/postgres_table_writers.yaml
+# (D1 patch 1: inventory only, no roles yet). --report prints the inventory and its gaps.
+check-postgres-table-writers:
+	@python3 scripts/check_postgres_table_writers.py
+	@$(or $(PYTEST_PYTHON),python3) -m pytest tests/test_check_postgres_table_writers.py -q -p no:cacheprovider
 
 # One owner per tuned env key. Some numbers are restated in a service's
 # .env_example, its compose default, a Field(...) default, and prose deriving a
@@ -291,6 +297,11 @@ attention-loop-decay-digest:
 # exceeds its own min-silence threshold by more than --max-overshoot-hours
 # (default 3h), which only happens if the digest cron entry died, was dropped
 # after a host migration, or the job is crashing. Requires POSTGRES_URI.
+# Lived-name check readout and floor (PR #4671, #4784): pairs by who minted them, traced turns, typed-prompt
+# sources. Read only, as orion_readonly. Exit 1 on a floor failure. Cron-ready like the line below.
+check-lived-name-check:
+	@python3 scripts/check_lived_name_check.py $(if $(DAYS),--days $(DAYS),)
+
 check-attention-loop-decay-liveness:
 	@python scripts/check_attention_loop_decay_liveness.py $(if $(MAX_OVERSHOOT_HOURS),--max-overshoot-hours $(MAX_OVERSHOOT_HOURS),)
 

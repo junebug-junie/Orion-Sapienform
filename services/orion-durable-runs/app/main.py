@@ -45,6 +45,8 @@ heartbeat: HeartbeatOnly | None = None
 _stop = asyncio.Event()
 _sweep_task: asyncio.Task[None] | None = None
 _checkpointer_cm: Any = None
+# Run claims' own pool (session advisory locks held for a whole drive): see _open_claim_lock_pool.
+_claim_lock_pool: Any = None
 checkpoint_prune: Any = None
 _checkpoint_prune_task: Optional[asyncio.Task] = None
 admission: Any = None
@@ -228,7 +230,7 @@ async def _open_checkpointer():
     _checkpointer_cm = AsyncConnectionPool(
         conninfo=_settings.postgres_uri,
         min_size=1,
-        max_size=8,
+        max_size=_settings.checkpoint_pool_max,
         open=False,
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
     )
@@ -236,6 +238,29 @@ async def _open_checkpointer():
     saver = AsyncPostgresSaver(_checkpointer_cm)
     await saver.setup()
     return saver
+
+
+async def _open_claim_lock_pool():
+    """A separate pool for AdmissionRuntime.claim only.
+
+    A claim takes a session advisory lock and keeps its connection for the whole drive, which
+    includes the run's model turn (minutes). Live 2026-12-08 13:00-18:00Z: 7-9 admitted runs were
+    active at once and each pinned one of the shared pool's 8 connections, so checkpoint writes and
+    store reads waited 30 s and 150 runs failed with PoolTimeout. Sized well above the most runs
+    ever active at once; Postgres allows 300 connections."""
+    global _claim_lock_pool
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    _claim_lock_pool = AsyncConnectionPool(
+        conninfo=_settings.postgres_uri,
+        min_size=1,
+        max_size=_settings.claim_lock_pool_max,
+        open=False,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+    )
+    await _claim_lock_pool.open()
+    return _claim_lock_pool
 
 
 def _sweep_saver(saver: Any) -> Any:
@@ -673,7 +698,8 @@ async def lifespan(app: FastAPI):
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.
-            admission = AdmissionRuntime(_settings, runner, _checkpointer_cm, market_getter=lambda: market)
+            admission = AdmissionRuntime(_settings, runner, _checkpointer_cm, market_getter=lambda: market,
+                                         lock_pool=await _open_claim_lock_pool())
             # Admission migration is operator-managed, unlike saver migrations.
             # Fail startup if it has not been applied; never accept into memory.
             await admission.store.list_pending(limit=1)
@@ -865,6 +891,11 @@ async def lifespan(app: FastAPI):
                 await rpc_bus.close()
             except Exception:  # noqa: BLE001
                 pass
+        if _claim_lock_pool is not None:
+            try:
+                await _claim_lock_pool.close()
+            except Exception:  # noqa: BLE001
+                pass
         if _checkpointer_cm is not None:
             try:
                 await _checkpointer_cm.close()
@@ -911,9 +942,12 @@ async def health() -> dict[str, Any]:
         # LangGraph checkpoint pruning: mode (dry_run ships), last pass's totals / deletions.
         "checkpoint_prune": (checkpoint_prune.health() if checkpoint_prune is not None
                              else {"mode": _settings.checkpoint_prune_mode}),
-        # The checkpointer's connection pool (max 8): the resume sweep's listing keeps one connection for minutes
-        # on its own saver, so a read waiting for a connection shows here (requests_waiting, requests_wait_ms).
+        # The checkpointer's connection pool (DURABLE_RUNS_CHECKPOINT_POOL_MAX): the resume sweep's listing keeps
+        # one connection for minutes on its own saver, so a read waiting for a connection shows here
+        # (requests_waiting, requests_wait_ms).
         "checkpoint_pool": _checkpoint_pool_stats(),
+        # Run claims' own pool: pool_size - pool_available is the number of runs being driven right now.
+        "claim_lock_pool": _pool_stats(_claim_lock_pool),
     }
 
 
@@ -926,7 +960,11 @@ _POOL_STAT_KEYS = ("pool_min", "pool_max", "pool_size", "pool_available", "reque
 
 def _checkpoint_pool_stats() -> dict[str, Any] | None:
     """psycopg_pool's counters for the checkpointer pool (None before it opens). get_stats() counts since start."""
-    pool = _checkpointer_cm
+    return _pool_stats(_checkpointer_cm)
+
+
+def _pool_stats(pool: Any) -> dict[str, Any] | None:
+    """psycopg_pool's counters for one pool (None before it opens)."""
     get_stats = getattr(pool, "get_stats", None)
     if get_stats is None:
         return None
@@ -1330,7 +1368,7 @@ async def _now_read(coro):
 
 # The cursor (#3498) is the cut-off of the organ's newest CLOSED read (POST /temporal-self/now/use). The bound on
 # re-offer: an organ that never closed a read sees a rolling last day; one that stopped closing sees everything
-# since its last close, at most NOW_MAX_LOOKBACK_DAYS. Either way the now still shows at most 12 rows.
+# since its last close, at most NOW_MAX_LOOKBACK_DAYS. Either way the now still shows at most NOW_MAX_ITEMS rows.
 NOW_DEFAULT_LOOKBACK_HOURS = 24.0  # a reader that never closed a read sees the last day
 NOW_MAX_LOOKBACK_DAYS = 30  # temporal_self_event retention
 # The read's cut-off sits this far before the clock: ingested_at is the chronicle commit's START time, so a
@@ -1345,7 +1383,7 @@ NOW_HELD_LOOKBACK_HOURS = 24.0  # held-concern rows (#3783) are read from the la
 async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Optional[str] = None,
                             include: Optional[str] = None,
                             held: Annotated[Optional[list[str]], Query()] = None):
-    """Orion's now for one reading organ: at most 12 experiences of OTHER organs recorded since ``since``
+    """Orion's now for one reading organ: at most NOW_MAX_ITEMS (24) experiences of OTHER organs recorded since ``since``
     (default: the organ's cursor, the cut-off of its last CLOSED read, else 24 h), at most 2 per organ, every organ a seat before any gets a
     second (orion.temporal_self.now.build_now). Every call stores one ``experience_shown`` row; its ``shown_id`` is
     what cites are checked against, and closing it (``POST /temporal-self/now/use``, zero or more cites) is what

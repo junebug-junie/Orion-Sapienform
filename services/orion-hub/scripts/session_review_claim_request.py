@@ -46,25 +46,22 @@ async def handle_review_claim_request(bus: Any, roundup_loop: Any, msg: dict[str
         )
         return "unimplemented"
     logger.warning(
-        "session_review_claim_requested_by_bus pr=%s requested_by=%s corr=%s allow_over_allot=%s",
+        "session_review_claim_requested_by_bus pr=%s requested_by=%s corr=%s",
         request.pr_number,
         request.requested_by,
         request.correlation_id,
-        request.allow_over_allot,
     )
     if asyncio.iscoroutinefunction(claim):
         outcome = await claim(
             pr_number=request.pr_number,
             requested_by=request.requested_by,
             correlation_id=request.correlation_id,
-            allow_over_allot=request.allow_over_allot,
         )
     else:
         outcome = claim(
             pr_number=request.pr_number,
             requested_by=request.requested_by,
             correlation_id=request.correlation_id,
-            allow_over_allot=request.allow_over_allot,
         )
     label = outcome.get("outcome") if isinstance(outcome, dict) else outcome
     logger.info(

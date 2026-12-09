@@ -198,7 +198,7 @@ Every organ's output is an **experience**: one row in `temporal_self_event`. Eve
 
 **A3. Orion's now.** New pure reducer `orion/temporal_self/now.py` `build_now(events, reader_organ, since, caps)` and new endpoint `GET /temporal-self/now?organ=<id>&since=<ts>` in orion-durable-runs (next to the existing `/temporal-self/frame`).
 
-- It returns at most 12 items [default], at most 2 per organ [default], highest salience first, and never the reader's own organ.
+- It returns at most 12 items [default; raised to 24 by issue #4752 so every organ that emits has a seat], at most 2 per organ [default], highest salience first, and never the reader's own organ.
 - Each item: `event_id`, organ, label (code-written, at most 200 characters), `occurred_at`, salience, `surprise_nats`, `related_refs`.
 - Each call writes one `experience_shown` row: `shown_id`, reader organ, reader run ref, `event_ids[]`, `shown_at`. A citation is valid only against a shown row.
 - (#3498, 2026-11-24) A read moves the organ's cursor only when the reader closes it: `POST /temporal-self/now/use` with zero or more cites stamps `experience_shown.closed_at`, and the cursor is the newest closed read's cut-off. A reader closes only when its model call ran, so a refused, timed-out or preempted read is offered again. Bound: an organ that never closes sees a rolling 24 h; one that stopped closing sees back to its last close, at most 30 days.
@@ -226,7 +226,7 @@ The registry is used by three consumers: the CI gate, the live coverage report, 
 
 ### Who reads the now (first slice)
 
-- **Prime's frame.** New section "WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT", with up to 12 items and their refs. Prime cites with `refs: [{"kind": "experience", "id": ...}]`; `experience` becomes a citable ref kind in `orion/prime/thought.py` `parse_refs`.
+- **Prime's frame.** New section "WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT", with up to 12 items and their refs (24 since issue #4752). Prime cites with `refs: [{"kind": "experience", "id": ...}]`; `experience` becomes a citable ref kind in `orion/prime/thought.py` `parse_refs`.
 - **The Prime block in every turn.** At most 2 lines: the 2 highest-salience items, each with `[experience:<id>]`. The block's cap and drop order stay as they are; these lines drop first.
 - **Reveries** (orion-thought). The reverie cue already reads Temporal Self (`temporal_self_cue.py`); it reads the now instead and records cites. A reverie can then be about a camera event or a reading by evidence, not by chance.
 - **Curiosity** candidate selection. A painting or a prediction surprise can become a curiosity candidate with a cite.

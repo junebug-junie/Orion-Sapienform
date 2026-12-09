@@ -165,3 +165,17 @@ def test_a_closed_thread_and_its_closing_note_are_labelled():
     """)
     assert got[0].endswith("Orion read the answers. One round of questions per thread: done.")
     assert got[1] == ["Orion", "Orion (closing note: not posted, not sent as questions)"]
+
+
+def test_orions_answer_to_a_review_juniper_asked_for_opens_in_chat():
+    got = _node("""
+      api.onFrame({kind: "session_thread_turn", thread_id: "t9", turn_id: "a1", speaker: "orion", title: "feat: x",
+        status: "asked", pr_number: 9, text: "1. Why?", meta: {open_in_chat: true}}, doc, fetchFn);
+      await new Promise(r => setTimeout(r, 0));
+      api.onFrame({kind: "session_thread_turn", thread_id: "t8", turn_id: "b1", speaker: "orion", title: "feat: y",
+        status: "asked", pr_number: 8, text: "1. Why not?", meta: {}}, doc, fetchFn);
+      return [thread("t9").children[1].style.display, fetched.includes("/api/session-threads/t9"),
+              thread("t8").children[1].style.display, fetched.includes("/api/session-threads/t8")];
+    """)
+    # The asked-for review is opened where Juniper asked; an ordinary round's answer stays one collapsed line.
+    assert got == ["", True, "none", False]

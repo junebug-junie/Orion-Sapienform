@@ -268,3 +268,13 @@ def test_hub_image_ships_field_topology_self_sense_imports() -> None:
     text = dockerfile.read_text(encoding="utf-8")
     assert "COPY config/field /app/config/field" in text
     assert "athena" in FIELD_NODE_IDS
+
+
+def test_keeping_a_want_names_no_record():
+    # Issue #4693 / Orion review round 1, question 3: the self-sense score reads only the reply text
+    # (self_sense_runner: the trace's final answer), never orion_want_event rows. A reply that says it kept a want,
+    # with the command, the want id and the table, still names zero records, so saving a want cannot raise the
+    # record-naming score that issue #4692 is about.
+    reply = ('I saved it with python -P -m orion.dig want "hear the street at night" --because "it calms me"; '
+             "it is want_0123456789ab in orion_want_event. dig wants street finds it again.")
+    assert grounded_records(reply) == grounded_records("")

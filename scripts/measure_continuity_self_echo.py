@@ -216,10 +216,41 @@ def _belief_stamps(since: str, until: str | None) -> dict[str, dict] | None:
         return None
     until_sql = f"and created_at <= '{until}'" if until else ""
     rows = _q(
-        "select json_agg(json_build_object('c',corr_id,'s',belief_authorship)) from recall_telemetry "
-        f"where belief_authorship is not null and created_at >= '{since}' {until_sql}"
+        "select json_agg(json_build_object('c',corr_id,'s',belief_authorship) order by created_at, id) "
+        f"from recall_telemetry where belief_authorship is not null and created_at >= '{since}' {until_sql}"
     ) or []
-    return {str(r["c"]): r["s"] for r in rows if isinstance(r.get("s"), dict)}
+    out: dict[str, dict] = {}
+    for r in rows:
+        if isinstance(r.get("s"), dict):
+            key = str(r["c"])
+            out[key] = _merge_belief_stamp(out.get(key), r["s"])
+    return out
+
+
+# Flags that are true for a turn when any of its belief recalls set them.
+BELIEF_OR_FLAGS = ("bound_fired", "bound_fired_injected", "bound_fired_recency", "over_allowance",
+                   "rendered_over_allowance", "bound_added_orion_chars")
+
+
+def _merge_belief_stamp(acc: dict | None, stamp: dict) -> dict:
+    """One turn can run the belief recall more than once (Orion r2 on PR #4786): one stamp per
+    corr_id, summing the *_chars and line counts and OR-ing the flags, in row order (created_at,
+    id). stamp_rows says how many rows were merged. Other fields keep the latest row's value."""
+    if acc is None:
+        return {**stamp, "stamp_rows": 1}
+    out = {**acc, **{k: v for k, v in stamp.items() if k not in acc}}
+    for key, value in stamp.items():
+        if key in BELIEF_OR_FLAGS:
+            out[key] = bool(acc.get(key)) or bool(value)
+        elif isinstance(value, bool) or not isinstance(value, (int, float)):
+            out[key] = value
+        elif key.endswith("_chars") or key.endswith("_lines") or key.startswith("orion_lines_") \
+                or key in ("labels_reattached", "chat_lines_selected", "chat_lines_not_rendered", "empty_chat_lines"):
+            out[key] = (acc.get(key) or 0) + value
+        else:
+            out[key] = value
+    out["stamp_rows"] = int(acc.get("stamp_rows") or 1) + 1
+    return out
 
 
 def _norm(s: str) -> str:
@@ -471,6 +502,22 @@ def main() -> int:
         "belief_stamp_column": "present" if belief_stamps is not None else "unavailable",
         "belief_stamped_turns": sum(1 for p in per_turn if p.get("belief_stamp")),
         "belief_turns_bound_fired": sum(1 for p in per_turn if (p.get("belief_stamp") or {}).get("bound_fired")),
+        # Which path the cap landed on (stamp bound_fired_injected / _recency, Orion r2 on PR #4786).
+        "belief_turns_bound_fired_injected": sum(
+            1 for p in per_turn if (p.get("belief_stamp") or {}).get("bound_fired_injected")
+        ),
+        "belief_turns_bound_fired_recency": sum(
+            1 for p in per_turn if (p.get("belief_stamp") or {}).get("bound_fired_recency")
+        ),
+        # Turns where the capped digest rendered more Orion chars than the uncapped one would have
+        # at the same budget (shorter replies let another Orion line fit). Should be 0.
+        "belief_turns_bound_added_orion_chars": sum(
+            1 for p in per_turn if (p.get("belief_stamp") or {}).get("bound_added_orion_chars")
+        ),
+        # Turns whose belief stamp merged more than one recall_telemetry row.
+        "belief_turns_multi_row_stamp": sum(
+            1 for p in per_turn if int((p.get("belief_stamp") or {}).get("stamp_rows") or 1) > 1
+        ),
         "belief_turns_over_allowance": sum(
             1 for p in per_turn if (p.get("belief_stamp") or {}).get("over_allowance")
         ),
@@ -563,6 +610,8 @@ def main() -> int:
         # The log covers the window from here (the governor's start when it restarted after --since).
         "governor_log_covers_from": log_from or args.since,
         # Compare this one with governor_log_continuity_authorship_missing: same span, same rail.
+        # The governor logs when the turn starts and writes harness_turn_trace when it ends, so a
+        # turn still running shows in the log one row ahead of this count.
         "turns_flagged_stamp_missing_in_log_span": flagged_in_log,
     }
     if summary["acceptance"]["verdict"] == "nothing_to_judge":

@@ -54,6 +54,7 @@ rows = {r['id']: r for r in (_q(
     "'t',extract(epoch from created_at))) from chat_history_log where id::text in (select "
     f"jsonb_array_elements_text(selected_ids) from recall_telemetry where profile like 'chat.belief.%' and {win})"
 ) or [])}
+census = ca.author_census([c['ids'] for c in calls], rows)
 SENT = re.compile(r'[^.!?]+[.!?]')
 def cands(ids, terms, injected):
     out = []
@@ -108,3 +109,4 @@ for mode in ('recency', 'injected'):
     res[mode] = tot
 json.dump(dropped_samples, open(args.dropped, 'w'), indent=1)
 print(json.dumps(res, indent=1)); print('dropped samples', len(dropped_samples))
+print('author census', json.dumps(census, indent=1))

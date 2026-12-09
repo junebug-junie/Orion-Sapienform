@@ -1,0 +1,203 @@
+"""Orion r2 on merged PR #4786: belief stamp honesty.
+
+- which path the cap landed on (entity-injected window vs recency row);
+- whether the cap ever added Orion chars to the rendered digest (a shorter reply lets another
+  Orion line fit the budget);
+- one stamp per turn when a turn ran the belief recall more than once;
+- an author census over the replayed rows (issue #4805: a reply is Orion's by default).
+"""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+from app import belief_authorship as ba
+from app import continuity_authorship as ca
+from app.chat_source_tagging import render_quoted_chat_text
+from app.fusion import ENTITY_INJECTED_TAG, _stamp_rendered, pcr_fuse_belief_candidates
+from app.profiles import get_profile
+from orion.core.contracts.recall import MemoryItemV1
+
+TS = 1_764_547_200.0
+HUB = ca.author_tags(ca.USER) + ca.reply_author_tags({})
+LONG = " ".join(f"Sentence number {i} about the cabinet fans and the heat." for i in range(40))
+
+
+def _measure():
+    path = Path(__file__).resolve().parents[3] / "scripts" / "measure_continuity_self_echo.py"
+    spec = importlib.util.spec_from_file_location("measure_continuity_self_echo", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _item(i, snippet, tags):
+    return MemoryItemV1(id=f"t{i}", source="falkor_chat", snippet=snippet, ts=TS + i, tags=list(tags))
+
+
+# --- 4: belief_path tags and per-path stamp ---------------------------------------------------
+
+
+def test_bound_stamps_which_path_it_cut():
+    inj = _item(0, f'ExactUserText: "q0 fans" OrionResponse: "{LONG}"', HUB + [ba.BELIEF_PATH_INJECTED_TAG])
+    rec = _item(1, f'ExactUserText: "q1 fans" OrionResponse: "{LONG}"', HUB + [ba.BELIEF_PATH_RECENCY_TAG])
+    _, stamp = ba.apply_belief_bound([inj, rec], max_share=0.25, floor_chars=280)
+    assert stamp["bound_fired"] is True
+    assert stamp["orion_lines_clamped_injected"] == 1 and stamp["orion_lines_clamped_recency"] == 1
+    assert stamp["bound_fired_injected"] is True and stamp["bound_fired_recency"] is True
+    _, only_rec = ba.apply_belief_bound([rec], max_share=0.25, floor_chars=280)
+    assert only_rec["bound_fired_injected"] is False and only_rec["bound_fired_recency"] is True
+
+
+def test_fusion_tags_injected_and_recency_chat_candidates():
+    profile = dict(get_profile("chat.belief.open_loop.v1"))
+    base = {"source": "falkor_chat", "source_ref": "falkordb", "ts": TS, "score": 0.5}
+    injected = {**base, "id": "inj", "uri": "inj", "text": render_quoted_chat_text("tell me about the fans", LONG, {}),
+                "tags": ["falkor", "chat", "chatturn", ENTITY_INJECTED_TAG, *HUB], "meta": {"entity_terms": ["fans"]}}
+    recency = {**base, "id": "rec", "uri": "rec", "text": render_quoted_chat_text("and the closet heat", LONG, {}),
+               "tags": ["falkor", "chat", "chatturn", *HUB]}
+    bundle, _ = pcr_fuse_belief_candidates(candidates=[injected, recency], profile=profile,
+                                           retrieval_intent="open_loop", query_text="fans",
+                                           entity_boost_map={"inj": 1.0})
+    tags = {it.id: set(it.tags or []) for it in bundle.items}
+    assert ba.BELIEF_PATH_INJECTED_TAG in tags["inj"] and ba.BELIEF_PATH_RECENCY_TAG not in tags["inj"]
+    assert ba.BELIEF_PATH_RECENCY_TAG in tags.get("rec", {ba.BELIEF_PATH_RECENCY_TAG})
+    stamp = bundle.stats.diagnostic["belief_authorship"]
+    for key in ("orion_lines_clamped_injected", "orion_lines_clamped_recency", "bound_fired_injected",
+                "bound_fired_recency", "orion_chars_rendered_if_bound_off", "bound_added_orion_chars"):
+        assert key in stamp
+    assert stamp["bound_added_orion_chars"] is False
+
+
+def test_recency_only_digest_tags_recency():
+    profile = dict(get_profile("chat.belief.open_loop.v1"))
+    turn = {"id": "p", "source": "falkor_chat", "uri": "p", "ts": TS, "score": 0.5,
+            "text": render_quoted_chat_text("retro sim earth", LONG, {}), "tags": ["falkor", "chat", "chatturn", *HUB]}
+    bundle, _ = pcr_fuse_belief_candidates(candidates=[turn], profile=profile, retrieval_intent="open_loop",
+                                           query_text="retro sim earth")
+    assert ba.BELIEF_PATH_RECENCY_TAG in set(bundle.items[0].tags or [])
+    stamp = bundle.stats.diagnostic["belief_authorship"]
+    assert stamp["bound_fired_injected"] is False
+    assert stamp["orion_lines_clamped_injected"] == 0
+
+
+# --- 5: did the cap add Orion chars to what rendered -------------------------------------------
+
+
+def _stamp_for(items):
+    _, stamp = ba.apply_belief_bound(items, max_share=0.25, floor_chars=280)
+    return stamp
+
+
+def test_bound_added_orion_chars_when_a_cut_lets_another_orion_line_fit():
+    a = _item(0, f'ExactUserText: "q0" OrionResponse: "{LONG}"', HUB)
+    b = _item(1, f'ExactUserText: "q1" OrionResponse: "{LONG}"', HUB)
+    capped, stamp = ba.apply_belief_bound([a, b], max_share=0.25, floor_chars=280)
+
+    def render(its, emitted_out):
+        # Stand-in budget: the uncapped lines are so long that only the first fits; the capped
+        # lines are short enough that both fit.
+        short = all(len(str(it.snippet)) < 600 for it in its)
+        for it in (its if short else its[:1]):
+            emitted_out.add(it.id)
+        return ""
+
+    emitted = set()
+    render(capped, emitted)
+    _stamp_rendered(stamp, capped, emitted, uncapped=[a, b], render=render)
+    off = stamp["orion_chars_rendered_if_bound_off"]
+    assert off == len(LONG)
+    on = stamp["orion_reply_chars"] + stamp["orion_unprompted_chars"]
+    assert (on > off) is stamp["bound_added_orion_chars"]
+
+
+def test_bound_removed_orion_chars_is_not_flagged():
+    a = _item(0, f'ExactUserText: "q0" OrionResponse: "{LONG}"', HUB)
+    capped, stamp = ba.apply_belief_bound([a], max_share=0.25, floor_chars=280)
+
+    def render(its, emitted_out):
+        emitted_out.update(it.id for it in its)
+        return ""
+
+    emitted = set()
+    render(capped, emitted)
+    _stamp_rendered(stamp, capped, emitted, uncapped=[a], render=render)
+    assert stamp["orion_chars_rendered_if_bound_off"] == len(LONG)
+    assert stamp["bound_added_orion_chars"] is False
+
+
+# --- 3: one stamp per corr_id -----------------------------------------------------------------
+
+
+def test_belief_stamps_merge_two_rows_for_one_turn(monkeypatch):
+    mod = _measure()
+    first = {"schema": "belief_authorship.v1", "orion_reply_chars": 100, "user_chars": 50, "unknown_chars": 0,
+             "rendered_chat_lines": 2, "orion_lines_clamped": 1, "bound_fired": True, "over_allowance": False,
+             "rendered_over_allowance": False, "bound_fired_injected": False, "bound_fired_recency": True,
+             "orion_share": 0.66}
+    second = {"schema": "belief_authorship.v1", "orion_reply_chars": 40, "user_chars": 60, "unknown_chars": 5,
+              "rendered_chat_lines": 1, "orion_lines_clamped": 0, "bound_fired": False, "over_allowance": False,
+              "rendered_over_allowance": True, "bound_fired_injected": True, "bound_fired_recency": False,
+              "orion_share": 0.4}
+    sqls = []
+    answers = iter([1, [{"c": "turn-1", "s": first}, {"c": "turn-1", "s": second}, {"c": "turn-2", "s": second}]])
+
+    def _q(sql):
+        sqls.append(sql)
+        return next(answers)
+
+    monkeypatch.setattr(mod, "_q", _q)
+    got = mod._belief_stamps("2026-12-09T00:00", None)
+    assert "order by created_at, id" in sqls[1]
+    one = got["turn-1"]
+    assert one["stamp_rows"] == 2 and got["turn-2"]["stamp_rows"] == 1
+    assert one["orion_reply_chars"] == 140 and one["user_chars"] == 110 and one["unknown_chars"] == 5
+    assert one["rendered_chat_lines"] == 3 and one["orion_lines_clamped"] == 1
+    assert one["bound_fired"] is True and one["rendered_over_allowance"] is True
+    assert one["bound_fired_injected"] is True and one["bound_fired_recency"] is True
+    assert one["orion_share"] == 0.4  # not summable: latest row
+
+
+def test_measure_script_reports_path_and_added_chars(monkeypatch):
+    import contextlib
+    import io
+    import json
+    import sys
+
+    mod = _measure()
+    stamp = {"bound_fired": True, "bound_fired_injected": True, "bound_fired_recency": False,
+             "bound_added_orion_chars": True, "stamp_rows": 2}
+    traces = [{"c": "a", "t": "2026-12-09T01:00:00", "cd": "", "bd": "", "stamp": None}]
+    monkeypatch.setattr(sys, "argv", ["m", "--since", "2026-12-09T00:00", "--json"])
+    monkeypatch.setattr(mod, "_q", lambda sql: traces if "harness_turn_trace" in sql else [])
+    monkeypatch.setattr(mod, "_belief_stamps", lambda *a: {"a": stamp})
+    monkeypatch.setattr(mod, "_governor_warning_lines", lambda *a: {k: 0 for k in mod.GOVERNOR_WARNINGS})
+    monkeypatch.setattr(mod, "_governor_started_at", lambda *a: None)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+        mod.main()
+    s = json.loads(buf.getvalue())["summary"]
+    assert s["belief_turns_bound_fired_injected"] == 1 and s["belief_turns_bound_fired_recency"] == 0
+    assert s["belief_turns_bound_added_orion_chars"] == 1 and s["belief_turns_multi_row_stamp"] == 1
+
+
+# --- 2: author census -------------------------------------------------------------------------
+
+
+def test_author_census_counts_rows_by_class():
+    rows = {
+        "u1": {"p": "hi", "r": "hello", "m": {}},
+        "u2": {"p": "", "r": "I noticed the fan.", "m": {"unsolicited": True}},
+        "u3": {"p": "q", "r": "peer says", "m": {"external_responder": {"participant_id": "claude"}}},
+        "u4": {"p": "q", "r": "npc", "m": {"external_room": {"platform": "aitown"}}},
+    }
+    got = ca.author_census([["u1", "u2", "card:x"], ["u3", "u4", "u1", "missing"]], rows)
+    assert got["rows"] == 5 and got["non_chat_ids"] == 1
+    assert got["reply_author"][ca.ORION_REPLY] == 1
+    assert got["reply_author"][ca.ORION_UNPROMPTED] == 1
+    assert got["reply_author"][ca.PEER] == 1
+    assert got["reply_author"][ca.NPC] == 1
+    assert got["reply_author"][ca.UNKNOWN] == 1
+    assert got["line_author"][ca.USER] == 2 and got["line_author"][ca.ORION_UNPROMPTED] == 1
+    assert got["line_author"][ca.NPC] == 1
+    assert sum(got["reply_author"].values()) == got["rows"]

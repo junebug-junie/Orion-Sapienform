@@ -308,6 +308,38 @@ def no_thread_stamp(*, max_share: float, floor_chars: int, bound_enabled: bool) 
     return stamp
 
 
+def author_census(call_ids: List[List[str]], rows_by_id: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Rows by author class (Orion r2 on PR #4786), from each chat_history_log row's own columns
+    (keys p, r, m: prompt, response, client_meta). reply = who wrote the response column
+    (response_author); line = who the continuity line is (row_line_author: user when the row has a
+    prompt). Ids with a kind prefix (card:..., concept_region:...) are not chat rows and are only
+    counted (non_chat_ids). A bare id with no readable row counts as unknown. response_author calls a reply
+    Orion's unless the row is AI Town, external_responder or unsolicited, which rests on how rows
+    are written today, not on positive evidence (issue #4805): this census shows how many replies
+    rest on that default. Used by evals/run_belief_self_echo_live_replay.py."""
+    classes = (ORION_REPLY, ORION_UNPROMPTED, PEER, NPC, UNKNOWN)
+    reply = {k: 0 for k in classes}
+    line = {k: 0 for k in (USER, *classes)}
+    seen: set = set()
+    non_chat: set = set()
+    for ids in call_ids:
+        for i in ids or []:
+            if ":" in str(i):
+                non_chat.add(i)
+                continue
+            if i in seen:
+                continue
+            seen.add(i)
+            row = rows_by_id.get(i)
+            if row is None:
+                reply[UNKNOWN] += 1
+                line[UNKNOWN] += 1
+                continue
+            reply[response_author(row.get("m"))[0]] += 1
+            line[row_line_author(row.get("p"), row.get("r"), row.get("m"))[0]] += 1
+    return {"rows": len(seen), "non_chat_ids": len(non_chat), "reply_author": reply, "line_author": line}
+
+
 # What a continuity block can hold (stamp["block_holds"], issue #4792).
 HOLDS_CHAT_THREAD = "chat_thread"
 HOLDS_LIVED_MEMORIES = "lived_memories"

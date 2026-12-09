@@ -1049,10 +1049,19 @@ def _window_injected(cand: Dict[str, Any], word_cap: int) -> Dict[str, Any]:
     text, reattached, boundary = _window_with_boundary(
         raw, meta.get("entity_terms") or [], word_cap, pair_user_chars=meta.get("pair_user_chars")
     )
-    out = {**cand, "text": text, "meta": {**meta, "pair_user_chars": boundary}}
+    tags = [t for t in (cand.get("tags") or []) if not str(t).startswith("belief_path:")]
+    tags.append(belief_authorship.BELIEF_PATH_INJECTED_TAG)
     if reattached:
-        out["tags"] = [*(cand.get("tags") or []), belief_authorship.LABEL_REATTACHED_TAG]
-    return out
+        tags.append(belief_authorship.LABEL_REATTACHED_TAG)
+    return {**cand, "text": text, "meta": {**meta, "pair_user_chars": boundary}, "tags": tags}
+
+
+def _tag_recency(cand: Dict[str, Any]) -> Dict[str, Any]:
+    """A belief chat candidate that did not come by the entity injector came by recency (whole row)."""
+    if str(cand.get("source") or "") not in belief_authorship.CHAT_SOURCES:
+        return cand
+    tags = [t for t in (cand.get("tags") or []) if not str(t).startswith("belief_path:")]
+    return {**cand, "tags": [*tags, belief_authorship.BELIEF_PATH_RECENCY_TAG]}
 
 
 def _tag_pair_boundary(cand: Dict[str, Any]) -> Dict[str, Any]:
@@ -1088,7 +1097,7 @@ def _pcr_fuse_belief_with_entity_reserve(
     # the name it was injected for, before fusion sees it.
     word_cap = max(_BELIEF_ENTITY_MIN_WORDS, budget // (2 * max(1, min(reserved, len(injected)))))
     injected = [_tag_pair_boundary(_window_injected(c, word_cap)) for c in injected]
-    rest = [_tag_pair_boundary(c) for c in rest]
+    rest = [_tag_pair_boundary(_tag_recency(c)) for c in rest]
     inj_profile = dict(narrowed)
     inj_profile["max_total_items"] = reserved
     inj_profile["max_per_source"] = reserved
@@ -1124,19 +1133,25 @@ def _pcr_fuse_belief_with_entity_reserve(
             str(item.id or ""),
         ),
     )
-    items, belief_stamp = _bound_belief_chat(inj_items + rest_items, narrowed)
+    uncapped = inj_items + rest_items
+    items, belief_stamp = _bound_belief_chat(uncapped, narrowed)
 
     header = f"[Durable beliefs — purposeful recall: {retrieval_intent}]\n"
+
+    def _render(its: List[MemoryItemV1], emitted_out: set) -> str:
+        body, _dropped = render_items(
+            its,
+            budget,
+            profile_name=profile.get("profile"),
+            diagnostic=False,
+            budget_indicator=False,
+            emitted_out=emitted_out,
+        )
+        return body
+
     emitted: set[str] = set()
-    rendered_body, _budget_dropped = render_items(
-        items,
-        budget,
-        profile_name=profile.get("profile"),
-        diagnostic=False,
-        budget_indicator=False,
-        emitted_out=emitted,
-    )
-    _stamp_rendered(belief_stamp, items, emitted)
+    rendered_body = _render(items, emitted)
+    _stamp_rendered(belief_stamp, items, emitted, uncapped=uncapped, render=_render)
     backend_counts: Dict[str, int] = dict(rest_bundle.stats.backend_counts if rest_bundle.stats else {})
     for src, n in ((inj_bundle.stats.backend_counts if inj_bundle.stats else {}) or {}).items():
         backend_counts[src] = backend_counts.get(src, 0) + n
@@ -1173,11 +1188,31 @@ def _bound_belief_chat(
     )
 
 
-def _stamp_rendered(stamp: Dict[str, Any] | None, items: List[MemoryItemV1], emitted: set) -> None:
+def _stamp_rendered(
+    stamp: Dict[str, Any] | None,
+    items: List[MemoryItemV1],
+    emitted: set,
+    *,
+    uncapped: List[MemoryItemV1] | None = None,
+    render: Any = None,
+) -> None:
     """Re-measure the belief stamp on the lines that rendered: the stamp describes what the motor
-    sees, after render's budget cut (same rule as the continuity stamp)."""
+    sees, after render's budget cut (same rule as the continuity stamp).
+
+    With `uncapped` and `render`, it also renders the uncapped lines (labelled, cap off) once more
+    at the same budget and stamps orion_chars_rendered_if_bound_off. A shorter Orion reply can let
+    one more line fit the budget, so the cap could add Orion chars to the prompt instead of
+    removing them; bound_added_orion_chars says when it did (Orion r2 on PR #4786)."""
     if stamp is None:
         return
+    if uncapped is not None and render is not None:
+        labelled_off, _ = belief_authorship.apply_belief_bound(
+            list(uncapped), max_share=stamp["max_share"], floor_chars=stamp["floor_chars"], enabled=False
+        )
+        off_emitted: set[str] = set()
+        render(labelled_off, off_emitted)
+        off = belief_authorship.measure([it for it in labelled_off if it.id in off_emitted])
+        stamp["orion_chars_rendered_if_bound_off"] = off["orion_reply_chars"] + off["orion_unprompted_chars"]
     rendered = [it for it in items if it.id in emitted]
     stamp.update(belief_authorship.measure(rendered))
     stamp["rendered_chat_lines"] = stamp.pop("chat_lines")
@@ -1196,6 +1231,10 @@ def _stamp_rendered(stamp: Dict[str, Any] | None, items: List[MemoryItemV1], emi
     # Selected chat lines that did not render: empty rows (empty_chat_lines) plus lines past the
     # render budget or dropped by render's duplicate-reply check (Orion r1 q6).
     stamp["chat_lines_not_rendered"] = stamp["chat_lines_selected"] - stamp["rendered_chat_lines"]
+    if "orion_chars_rendered_if_bound_off" in stamp:
+        stamp["bound_added_orion_chars"] = (
+            stamp["orion_reply_chars"] + stamp["orion_unprompted_chars"] > stamp["orion_chars_rendered_if_bound_off"]
+        )
 
 
 def pcr_fuse_belief_candidates(
@@ -1232,7 +1271,7 @@ def pcr_fuse_belief_candidates(
             latency_ms=latency_ms,
             entity_boost_map=entity_boost_map,
         )
-    filtered = [_tag_pair_boundary(c) for c in filtered]
+    filtered = [_tag_pair_boundary(_tag_recency(c)) for c in filtered]
     filtered.sort(
         key=lambda item: (
             _belief_source_rank(str(item.get("source") or "")),
@@ -1255,16 +1294,22 @@ def pcr_fuse_belief_candidates(
 
     # Issue #4743: label and cap the chat lines, then re-render in fusion's order with fusion's
     # own render settings, so the digest reads as before apart from the chat lines.
-    bounded, belief_stamp = _bound_belief_chat(list(bundle.items), narrowed)
+    uncapped = list(bundle.items)
+    bounded, belief_stamp = _bound_belief_chat(uncapped, narrowed)
     if bounded:
+
+        def _render(its: List[MemoryItemV1], emitted_out: set) -> str:
+            body, _dropped = render_items(
+                its,
+                int(narrowed.get("render_budget_tokens", 256)),
+                **_render_kwargs(narrowed),
+                emitted_out=emitted_out,
+            )
+            return body
+
         emitted: set[str] = set()
-        bundle.rendered, _ = render_items(
-            bounded,
-            int(narrowed.get("render_budget_tokens", 256)),
-            **_render_kwargs(narrowed),
-            emitted_out=emitted,
-        )
-        _stamp_rendered(belief_stamp, bounded, emitted)
+        bundle.rendered = _render(bounded, emitted)
+        _stamp_rendered(belief_stamp, bounded, emitted, uncapped=uncapped, render=_render)
     reranked_items = sorted(
         bounded,
         key=lambda item: (

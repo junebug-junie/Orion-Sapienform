@@ -40,6 +40,15 @@ SCHEMA = "belief_authorship.v1"
 CHAT_SOURCES = frozenset({"falkor_chat", "sql_chat", "rdf_chat"})
 # Tag fusion._window_around_terms puts on a window cut that had to re-attach a lost label.
 LABEL_REATTACHED_TAG = "belief_label_reattached"
+# Which belief path a chat line came by (Orion r2 on PR #4786): the entity injector (a word
+# window around a name, fusion._window_injected) or the recency feed (the whole row).
+BELIEF_PATH_INJECTED_TAG = "belief_path:injected"
+BELIEF_PATH_RECENCY_TAG = "belief_path:recency"
+
+
+def item_belief_path(item: MemoryItemV1) -> str:
+    """"injected" or "recency" (the default: a chat line with no path tag came by recency)."""
+    return "injected" if BELIEF_PATH_INJECTED_TAG in {str(t) for t in (item.tags or [])} else "recency"
 # Exact prompt/reply boundary in the item's snippet: chars of its 'ExactUserText: "..."' part (0 =
 # no user half). Set by fusion from the fetch's meta.pair_user_chars and kept current here, so the
 # split never depends on searching for a label the prompt itself may quote (Orion r1 q5).
@@ -313,6 +322,11 @@ def apply_belief_bound(
         "bound_fired": fired,
         "bound_enabled": bool(enabled),
         "orion_lines_clamped": len(cut),
+        # Per path (Orion r2 on PR #4786): did the cap land on injected windows or recency rows.
+        "orion_lines_clamped_injected": sum(1 for i in cut if item_belief_path(out[i]) == "injected"),
+        "orion_lines_clamped_recency": sum(1 for i in cut if item_belief_path(out[i]) == "recency"),
+        "bound_fired_injected": any(item_belief_path(out[i]) == "injected" for i in cut),
+        "bound_fired_recency": any(item_belief_path(out[i]) == "recency" for i in cut),
         "empty_chat_lines": empty,
         "orion_cut_line_ids": [str(out[i].id) for i in cut],
     }

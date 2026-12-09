@@ -95,6 +95,12 @@ Not run. Live effect is UNVERIFIED until deploy.
 - Finding: the first unwrap rule let a quoted section in a code block through as Orion's words.
   - Fix: every heading inside must be a bare `### thread:<id>`, one per round thread, all of them, in prompt order. The prompt's own `## thread:` headings and suffixed headings are refused.
   - Evidence: `test_a_quoted_section_in_a_block_is_still_not_trusted`, `test_a_block_missing_a_round_thread_is_still_not_trusted`, `test_a_block_with_the_prompts_own_heading_is_still_not_trusted`.
+- Finding (Orion r2 Q2): the flat `body_change` repair would mint a fence from Orion quoting Hub's format spec mid-answer.
+  - Fix: repaired only at the end of a thread section, and only when that section has no real `body_change` fence.
+  - Evidence: `test_a_flat_spec_quote_mid_answer_stays_words`, `test_a_flat_shape_is_not_repaired_when_the_section_has_a_real_fence`.
+- Finding (Orion r2 Q3/Q4): Hub changed Orion's words' shape silently, and an unparsed round did not say which unwrap rule refused it.
+  - Fix: `ThreadAnswer.normalized` ("unwrapped", "unwrapped+fence_repaired:N", "refused:<rule>"). Hub stores it as turn meta `reply_normalized`, logs `session_roundup_reply_normalized` / `session_roundup_reply_unwrap_refused`, and adds `unwrap=` to `session_thread_reply_unparsed`.
+  - Evidence: the unwrap tests assert the value for each case.
 - Review found no misfire in the durable-runs change: every waiting state has a pending node, and pause or cancel is handled earlier.
 
 ## Restart required
@@ -107,7 +113,7 @@ scripts/safe_docker_build.sh orion-hub up
 ## Risks / concerns
 
 - Severity: low. Concern: a run in this state now fails, and is not retried. Mitigation: Hub already holds the threads again after a failed round. Before, the run never ended at all.
-- Severity: low. Concern: an answer wrapped in a code block that also holds inner code blocks is still unparsed. Mitigation: that is the safe outcome, and it is the same as today.
+- Severity: low. Concern: a stuck run's checkpoint can stay at "retrying" if the checkpoint write fails while the durable row goes "failed". Mitigation: the driver stops at the terminal row before reading the checkpoint, so it does not spin again; the durable row is the record.
 - Concern: why a pool timeout leaves `next=[]` is not proven. Issue #4816 stays the place for it.
 - Issues opened: none. Issues closed: issue #4816 (on merge).
 

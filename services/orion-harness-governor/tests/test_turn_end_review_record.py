@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 from app import bus_listener as bl
@@ -45,7 +46,7 @@ def test_mode_off_writes_nothing(monkeypatch):
 def test_collect_puts_the_review_on_the_artifact_and_deletes_the_record(monkeypatch):
     monkeypatch.setenv(h.MODE_ENV, "agent")
     asyncio.run(bl._write_turn_end_record(_request()))
-    h._append_line({"correlation_id": "c-1", "action": "block", "arm": "B", "stop_index": 1,
+    h._append_line({"correlation_id": "c-1", "ts": time.time(), "action": "block", "arm": "B", "stop_index": 1,
                     "turn_kind": "chat", "reason_kind": "agent_review"}, h.state_dir())
     run = _run(stop_reason="fcc_timeout")
     asyncio.run(bl._collect_turn_end_review(run, key="c-1"))

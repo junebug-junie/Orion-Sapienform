@@ -920,6 +920,7 @@ async def _write_turn_end_record(request: Any) -> None:
     from orion.fcc.turn_end_review_hook import (
         REVIEWED_KINDS, build_turn_record, git_dirty_paths, review_mode, write_turn_record,
     )
+    from orion.harness.runner import self_report_scope_applies
 
     if review_mode() == "off":
         return
@@ -936,6 +937,9 @@ async def _write_turn_end_record(request: Any) -> None:
             correlation_id=corr, turn_kind=kind,
             juniper_text=str(getattr(request, "user_message", "") or "") if reviewed else "",
             budget_sec=budget, cwd=cwd if reviewed else None, shared_checkout=reviewed, dirty=dirty,
+            # Self-report and reading-only turns cannot call Task (their tool scope refuses it).
+            agent_tool_available=not (bool(getattr(request, "reading_only", False))
+                                      or bool(self_report_scope_applies(request))),
         )
         await asyncio.to_thread(write_turn_record, record)
         logger.info("turn_end_review_record corr=%s kind=%s dirty_at_start=%s", corr, kind,

@@ -173,7 +173,7 @@ def test_kev_down_or_off_contract_lets_arm_a_through_unjudged(tmp_path, verdict)
 def test_arm_a_acts_on_kev(tmp_path):
     _record(tmp_path)
     out, line = _decide(tmp_path, _input(tmp_path, PROMISED), env=_env("kev"), ask=_kev("unfinished"))
-    assert out["decision"] == "block" and "You wrote: 'Now I'll create the ticket.'" in out["reason"]
+    assert out["decision"] == "block" and "you wrote: 'Now I'll create the ticket.'" in out["reason"]
     assert line["judged"] is True and line["reason_kind"] == "kev_unfinished"
     _record(tmp_path, corr="c-2")
     out, line = _decide(tmp_path, _input(tmp_path, FINISHED), env=_env("kev", corr="c-2"), ask=_kev("done"))
@@ -322,3 +322,49 @@ def test_the_cli_final_message_wins_over_the_transcript_walk(tmp_path):
     hook_input = _input(tmp_path, FINISHED, last_assistant_message="All done. Now I'll open the PR.")
     _decide(tmp_path, hook_input, env=_env("kev"), ask=ask)
     assert seen["r"].orion_last_message == "All done. Now I'll open the PR."
+
+
+def test_keep_answer_rules():
+    assert h.keep_answer("new", None, completed=True) == "new"
+    assert h.keep_answer("KEEP_ANSWER", "old", completed=True) == "old"
+    assert h.keep_answer(" `KEEP_ANSWER`. ", "old", completed=True) == "old"
+    assert h.keep_answer("", "old", completed=True) == "old"
+    assert h.keep_answer("full new answer", "old", completed=True) == "full new answer"
+    assert h.keep_answer("half a review", "old", completed=False) == "old"   # cut during the review
+
+
+def test_review_feedback_is_recognised_only_for_this_hook():
+    ours = {"type": "user", "message": {"content": [{"type": "text", "text": "Stop hook feedback:\n" + h.agent_reason(60)}]}}
+    other = {"type": "user", "message": {"content": "Stop hook feedback:\nanother hook"}}
+    assert h.is_review_feedback(ours) and not h.is_review_feedback(other)
+    assert not h.is_review_feedback({"type": "assistant", "message": {"content": h.agent_reason(60)}})
+
+
+def test_turns_without_task_are_told_to_check_themselves(tmp_path):
+    _record(tmp_path, agent_tool_available=False)
+    out, line = _decide(tmp_path, _input(tmp_path, PROMISED), env=_env("agent"))
+    assert "Task" not in out["reason"] and "yourself" in out["reason"] and line["agent_tool_available"] is False
+    assert out["reason"].startswith(h.REVIEW_MARKER) and h.KEEP_ANSWER_TOKEN in out["reason"]
+
+
+def test_a_retry_with_the_same_id_does_not_read_the_earlier_attempts_lines(tmp_path):
+    h._append_line({"correlation_id": "c-1", "ts": NOW - 100, "action": "block", "stop_index": 1}, tmp_path)
+    _record(tmp_path, written=NOW - 10)
+    h._append_line({"correlation_id": "c-1", "ts": NOW - 5, "action": "pass", "stop_index": 1,
+                    "skipped": "kind"}, tmp_path)
+    review = h.collect_turn_review("c-1", root=tmp_path)
+    assert review["stops"] == 1 and review["outcome"] == "passed"
+
+
+def test_old_records_are_pruned_and_the_decision_file_rotates(tmp_path, monkeypatch):
+    import os
+
+    old = _record(tmp_path, corr="c-old")
+    p = tmp_path / "turn_end_review" / "c-old.json"
+    os.utime(p, (NOW - 2 * 86400, NOW - 2 * 86400))
+    assert h.prune_old_records(tmp_path, now=NOW) == 1 and not p.exists() and old
+    monkeypatch.setattr(h, "DECISIONS_ROTATE_BYTES", 10)
+    h._append_line({"correlation_id": "a"}, tmp_path)
+    h._append_line({"correlation_id": "b"}, tmp_path)
+    assert (tmp_path / "turn_end_review.jsonl.1").exists()
+    assert json.loads((tmp_path / h.DECISIONS_FILE).read_text())["correlation_id"] == "b"

@@ -60,6 +60,15 @@ MIN_BUDGET_LEFT_FRAC = 0.2
 REVIEW_CEILING_SEC = 120.0
 STALE_GRACE_SEC = 120.0
 HOOK_TIMEOUT_SEC = 15
+# Every push starts with this, so the motor can tell our block from any other Stop hook's in the stream.
+REVIEW_MARKER = "Turn-end review:"
+# The CLI's final result is only the last assistant message, so after a push that message replaces the
+# answer. A turn with nothing to check replies with exactly this token and the motor keeps the earlier
+# answer (keep_answer). A protocol token, not a reading of Orion's prose.
+KEEP_ANSWER_TOKEN = "KEEP_ANSWER"
+STOP_FEEDBACK_PREFIX = "Stop hook feedback:"
+DECISIONS_ROTATE_BYTES = 8_000_000
+RECORD_MAX_AGE_SEC = 24 * 3600
 EDIT_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
 AGENT_TOOLS = frozenset({"Task", "Agent"})
 GIT_TIMEOUT_SEC = 5.0
@@ -80,6 +89,9 @@ class TurnRecordV1(BaseModel):
     # The folder is the shared checkout, so a concurrent session's edit during the turn can leak
     # into the dirty-file delta (spec item 4, delta_concurrent_risk).
     shared_checkout: bool = False
+    # False when the turn cannot call Task (self-report scope, reading-only): the push asks Orion to
+    # check the work itself instead of starting a review agent.
+    agent_tool_available: bool = True
     written_at: float
     # Set by the hook when it blocks; makes a later stop the second one even across a resume.
     block: dict[str, Any] | None = None
@@ -135,6 +147,23 @@ def git_dirty_paths(cwd: str | None) -> list[str] | None:
     return sorted(set(paths))
 
 
+def prune_old_records(root: Path, *, now: float | None = None) -> int:
+    """Delete records older than a day: a turn the governor never collected (a cancel at shutdown)."""
+    t = time.time() if now is None else now
+    removed = 0
+    try:
+        for p in (root / RECORD_SUBDIR).glob("*.json"):
+            try:
+                if t - p.stat().st_mtime > RECORD_MAX_AGE_SEC:
+                    p.unlink()
+                    removed += 1
+            except OSError:
+                continue
+    except OSError:
+        return removed
+    return removed
+
+
 def write_turn_record(record: TurnRecordV1, *, root: Path | None = None) -> Path:
     root = root or state_dir()
     path = _record_path(record.correlation_id, root)
@@ -142,6 +171,7 @@ def write_turn_record(record: TurnRecordV1, *, root: Path | None = None) -> Path
     tmp = path.with_suffix(f".tmp{os.getpid()}")
     tmp.write_text(record.model_dump_json(), encoding="utf-8")
     os.replace(tmp, path)
+    prune_old_records(root)
     return path
 
 
@@ -155,6 +185,7 @@ def build_turn_record(
     shared_checkout: bool,
     now: float | None = None,
     dirty: Optional[list[str]] = None,
+    agent_tool_available: bool = True,
 ) -> TurnRecordV1:
     t = time.time() if now is None else now
     return TurnRecordV1(
@@ -166,6 +197,7 @@ def build_turn_record(
         cwd=cwd,
         dirty_at_start=dirty,
         shared_checkout=shared_checkout,
+        agent_tool_available=agent_tool_available,
         written_at=t,
     )
 
@@ -202,11 +234,20 @@ def collect_turn_review(
     None when the hook never ran for this turn (mode off, or a turn the hook did not reach).
     """
     root = root or state_dir()
-    lines = read_decisions(correlation_id, root=root)
+    written_at = None
     try:
-        _record_path(correlation_id, root).unlink(missing_ok=True)
+        path = _record_path(correlation_id, root)
+        try:
+            written_at = TurnRecordV1.model_validate_json(path.read_text(encoding="utf-8")).written_at
+        except (OSError, ValueError):
+            written_at = None
+        path.unlink(missing_ok=True)
     except (OSError, ValueError):
         pass
+    lines = read_decisions(correlation_id, root=root)
+    if written_at is not None:
+        # A retry or duplicate delivery reuses the correlation id: keep only this attempt's lines.
+        lines = [row for row in lines if float(row.get("ts") or 0.0) >= written_at - 1.0]
     if not lines:
         return None
     first = lines[0]
@@ -363,23 +404,71 @@ def _last_sentence(text: str) -> str:
     return flat[cut + 2:] if cut >= 0 else flat
 
 
-def agent_reason(ceiling_sec: float) -> str:
-    return (
-        "Before you finish: start one review agent (Task). Give it Juniper's request and what you changed. "
-        "It checks each thing she asked for: done with proof, or missing. Fix what it finds, then give your "
-        f"final answer. Keep the review under {int(ceiling_sec)} seconds. If the work is a plain chat answer "
-        "with nothing to check, say 'nothing to review' and finish."
-    )
+_FINAL_ANSWER = (
+    "then write your complete final answer to Juniper again: it replaces your earlier message. "
+    f"If this was a plain chat answer with nothing to check, reply with exactly {KEEP_ANSWER_TOKEN} and "
+    "nothing else, and your earlier answer is kept."
+)
+
+
+def agent_reason(ceiling_sec: float, *, agent_tool: bool = True) -> str:
+    if agent_tool:
+        how = ("start one review agent (Task). Give it Juniper's request and what you changed. It checks each "
+               "thing she asked for: done with proof, or missing. Fix what it finds, ")
+    else:
+        how = ("check each thing Juniper asked for yourself: done with proof, or missing. Fix what is "
+               "missing, ")
+    return (f"{REVIEW_MARKER} before you finish, {how}{_FINAL_ANSWER} "
+            f"Keep the review under {int(ceiling_sec)} seconds.")
 
 
 def unfinished_reason(last_message: str) -> str:
     quote = _last_sentence(last_message)[:300]
-    return f"You wrote: '{quote}'. Do it now, or say plainly why you can't. Then give your final answer."
+    return (f"{REVIEW_MARKER} you wrote: '{quote}'. Do it now, or say plainly why you can't. "
+            "Then write your complete final answer to Juniper again: it replaces your earlier message.")
+
+
+# --- motor side: keep the answer a push would otherwise replace -----------------------------------
+
+def is_review_feedback(event: dict) -> bool:
+    """A stream-json event carrying this hook's block back into the session (a synthetic user message
+    'Stop hook feedback:\n<reason>', probed on Claude Code 2.1.340)."""
+    if not isinstance(event, dict) or event.get("type") != "user":
+        return False
+    content = (event.get("message") or {}).get("content")
+    texts = [content] if isinstance(content, str) else [
+        b.get("text") for b in (content or []) if isinstance(b, dict) and b.get("type") == "text"]
+    return any(isinstance(t, str) and t.lstrip().startswith(STOP_FEEDBACK_PREFIX) and REVIEW_MARKER in t
+               for t in texts)
+
+
+def keep_answer(final_text: str | None, pre_block_answer: str | None, *, completed: bool) -> str | None:
+    """The reply Juniper should get after a push.
+
+    No push seen: the final text as is. A cut turn (timeout, stall, cancel) after a push: the answer
+    from before the push, since the review did not finish. A finished turn: the earlier answer when the
+    text after the push is empty or exactly KEEP_ANSWER, else the new full answer.
+    """
+    if pre_block_answer is None or not pre_block_answer.strip():
+        return final_text
+    if not completed:
+        return pre_block_answer
+    bare = (final_text or "").strip().strip("`'\".*_ ").strip()
+    if not bare or bare == KEEP_ANSWER_TOKEN:
+        return pre_block_answer
+    return final_text
 
 
 def _append_line(row: dict, root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    with (root / DECISIONS_FILE).open("a", encoding="utf-8") as fh:
+    path = root / DECISIONS_FILE
+    try:
+        if path.stat().st_size > DECISIONS_ROTATE_BYTES:
+            os.replace(path, path.with_suffix(".jsonl.1"))   # one old generation kept
+    except OSError:
+        pass
+    # One short write per line in append mode: lines from parallel turns do not interleave.
+    with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, default=str) + "\n")
 
 
@@ -408,9 +497,12 @@ def decide(
         return None, {**line, "skipped": "no_turn_record"}
     line["turn_kind"] = record.turn_kind
     line["delta_concurrent_risk"] = bool(record.shared_checkout)
+    second_stop = bool(hook_input.get("stop_hook_active") or record.block)
+    if not second_stop and record.turn_kind not in REVIEWED_KINDS:
+        return None, {**line, "skipped": "kind"}   # before the transcript read: other kinds can be large
     entries = read_transcript(hook_input.get("transcript_path"))
 
-    if hook_input.get("stop_hook_active") or record.block:
+    if second_stop:
         block = record.block or {}
         after = entries[int(block.get("at_entries") or 0):]
         names = [b.get("name") for b in tool_uses(after)]
@@ -423,8 +515,6 @@ def decide(
                       "dirty_files_after": None if dirty_after is None else len(dirty_after),
                       "added_sec": round(t - float(block.get("at") or t), 1)}
 
-    if record.turn_kind not in REVIEWED_KINDS:
-        return None, {**line, "skipped": "kind"}
     budget_left = None
     if record.budget_sec and record.deadline_epoch:
         budget_left = max(0.0, (record.deadline_epoch - t) / record.budget_sec)
@@ -475,8 +565,9 @@ def decide(
 
     remaining = (record.deadline_epoch - t) if record.deadline_epoch else None
     ceiling = REVIEW_CEILING_SEC if remaining is None else max(10.0, min(REVIEW_CEILING_SEC, remaining / 2.0))
+    line["agent_tool_available"] = record.agent_tool_available
     if arm == "B":
-        reason, reason_kind = agent_reason(ceiling), "agent_review"
+        reason, reason_kind = agent_reason(ceiling, agent_tool=record.agent_tool_available), "agent_review"
     else:
         choice = verdict.choice if verdict else None
         if choice is None:
@@ -486,7 +577,7 @@ def decide(
         if choice == "unfinished":
             reason, reason_kind = unfinished_reason(last), "kev_unfinished"
         else:
-            reason, reason_kind = agent_reason(ceiling), "kev_needs_review"
+            reason, reason_kind = agent_reason(ceiling, agent_tool=record.agent_tool_available), "kev_needs_review"
     # Remember the block in the record, so a later stop (even after a resume) is the second one.
     try:
         blocked = record.model_copy(update={"block": {

@@ -1,6 +1,31 @@
 # Let Orion read its own finding bets
 
-## Plain-language brief
+## Why this exists
+
+Orion could not see its own curiosity bets: what each run bet, by when, and at what chance. Orion's read-only database login had no access to the table that holds them. So Orion could not check whether any bet could ever wake Prime. Orion found this while reviewing PR #4819.
+
+## The broader arc
+
+Motive from the mesh (docs/superpowers/specs/2026-12-07-motive-from-the-mesh-design.md, PR #4603). A curiosity finding ends in a bet. A confident bet that misses wakes Prime as a surprise.
+
+## What came before
+
+PR #4603 designed finding bets. Swing A made curiosity runs place them. PR #4819 made a confident miss wake Prime in Orion's own words. This change lets Orion audit those bets itself. It copies the shape of the earlier grant files, such as PR #4784.
+
+## Related tickets
+
+- Orion's read role cannot read its own bets table: issue #4854. This PR fixes it.
+- The first live check of finding bets after 2026-12-11 23:01Z: issue #4853. Orion can now run the bet-table checks there itself.
+
+## What this changes
+
+Orion can query `curiosity_finding_bet` as `orion_readonly`. It can see its stated chances, deadlines and clamps, and which bets are still pending.
+
+## What this does not do
+
+It does not grant the public `temporal_self_event` table. Orion reads its experience rows through its scoped view. It does not change how bets are graded: a bet that reads this table is still voided.
+
+## Summary
 
 Orion's read-only database login can now see its own finding bets: what each curiosity run bet, by when, and at what chance. Before this, Orion could not check whether any of its bets could ever wake Prime (issue #4853). Juniper approved the default on 2026-12-09.
 

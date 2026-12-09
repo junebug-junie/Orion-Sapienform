@@ -158,6 +158,9 @@ def test_a_failed_asked_round_is_retried_at_the_next_round_up_not_every_tick(mod
         w.durable.replies = [RuntimeError("model fell over")]
         result = await w.loop.claim_pr_review(pr_number=21, requested_by="chat:test")
         assert result["outcome"] == "failed" and result["ok"] is False and "could not start" in result["receipt"]
+        # Her chat learns the asked-for review failed: the Hub line opens there.
+        pushed = [f for f in frames(w) if f.get("speaker") == "hub" and (f.get("meta") or {}).get("roundup_failed")]
+        assert pushed and pushed[-1]["meta"].get(core.OPEN_IN_CHAT_META) is True
         submits = len(w.durable.submits)
         thread, _ = await state(w, tid)
         assert thread["status"] == core.STATUS_HELD and thread["roundup_failures"] == 1

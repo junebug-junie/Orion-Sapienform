@@ -2571,12 +2571,22 @@ class SessionRoundupLoop:
             budget = self.budget_chars
             refusal_text_for = lambda n: core.sizing_refusal_text(  # noqa: E731
                 reason=reason, budget_chars=budget, next_at=next_at, tz_name=self.tz_name)
+        meta_extra: Dict[str, Any] = {"carry_run_id": carry_run_id, "carry_heads": heads} if carry_run_id else {}
+        # A round Juniper asked for in chat: its failure line opens in chat too, and is always written (a quiet retry
+        # would leave her waiting for a review that never comes; Orion, PR #4815 r1 Q4). Asked-for rounds hold one
+        # thread, so the mark lands only on her thread.
+        try:
+            _, round_cands = await self._round(pool, roundup_id)
+        except Exception:  # noqa: BLE001 -- the mark is extra; the round still fails
+            round_cands = []
+        if any(c[0].get("review_request") for c in round_cands):
+            meta_extra[core.OPEN_IN_CHAT_META] = True
         failed = await fail_round(
             pool, roundup_id, reason=reason, strike=strike,
             text_for=lambda n: core.failure_text(reason=reason, failures=n, next_at=next_at, tz_name=self.tz_name),
             refusal_text_for=refusal_text_for,
             # carry_heads: which PR head each thread's cut-short work read, so the next round's carried note says it.
-            meta_extra={"carry_run_id": carry_run_id, "carry_heads": heads} if carry_run_id else None)
+            meta_extra=meta_extra or None)
         for thread, turn in failed:
             self._push_turn(thread, turn)
         await self._abandon_review_brief(pool, roundup_id)

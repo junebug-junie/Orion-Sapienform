@@ -222,6 +222,7 @@ from orion.prime.handback import (
 from orion.prime import slots
 from orion.prime.state import (
     MAX_RECENT_OUTCOMES,
+    concern_turn_who,
     is_promise_concern,
     PRIME_CONCERNS_KEY,
     PrimeConcernV1,
@@ -1576,9 +1577,17 @@ class PrimeRuntime(MindLoopRuntime):
         toward the 4 a day."""
         taken_on = self._taken_on()
         bound = None
+        held_before = {c.concern_id for c in self.state.concerns}
         if self._handback_on():
             def bound(state: PrimeStateV1, promise: PrimeConcernV1) -> Optional[str]:
-                return thread_refusal(state, self.turn_record, now, exempt=taken_on, room=False)
+                # Promises seated earlier in this same pass count toward the 4 a day: the tally below is written
+                # only after the pass, so without this one pass could open more than the cap.
+                seated = sum(1 for c in state.concerns if c.concern_id not in held_before and is_promise_concern(c))
+                turns = self.turn_record
+                if seated:
+                    turns = turns.model_copy(update={"turn_concerns_opened_at": [
+                        *turns.turn_concerns_opened_at, *([now] * seated)]})
+                return thread_refusal(state, turns, now, exempt=taken_on, room=False, for_who=concern_turn_who(promise))
         self.state, rep = slots.run_contest(self.state, now, taken_on=taken_on, contest=self._contest_on(),
                                             margin=self._contest_margin(), promise_bound=bound)
         held = {c.concern_id: c for c in self.state.concerns}
@@ -1588,9 +1597,10 @@ class PrimeRuntime(MindLoopRuntime):
                 *self.turn_record.turn_concerns_opened_at, *([now] * len(opened_promises))]})
             for cid in opened_promises:
                 self.turn_record = note_opened_later(self.turn_record, cid)
-        if rep.seated or rep.displaced or rep.expired:
-            logger.info("prime_concern_contest seated=%s displaced=%s expired=%s waiting=%d",
+        if rep.seated or rep.displaced or rep.moved or rep.expired:
+            logger.info("prime_concern_contest seated=%s displaced=%s moved=%s expired=%s waiting=%d",
                         ",".join(rep.seated) or "-", ",".join(f"{h}>{b}" for h, b in rep.displaced) or "-",
+                        ",".join(f"{h}>{b}" for h, b in rep.moved) or "-",
                         ",".join(rep.expired) or "-", len(self.state.waiting))
         return rep
 

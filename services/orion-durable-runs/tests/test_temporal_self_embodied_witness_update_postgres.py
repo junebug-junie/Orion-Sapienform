@@ -64,17 +64,18 @@ def with_db(fn):
     asyncio.run(go())
 
 
-async def _store(pool, ev, *, late=False):
+async def _store(pool, ev, *, late=False, salience=None):
     from app.temporal_self_store import INSERT_EVENT_SQL, event_row
 
     async with pool.connection() as conn:
-        await conn.execute(INSERT_EVENT_SQL, event_row(ev, late=late))
+        await conn.execute(INSERT_EVENT_SQL, event_row(ev, late=late, salience=salience))
 
 
 async def _get(pool, event_id):
     async with pool.connection() as conn:
         return await (await conn.execute(
-            "SELECT label, verdict, payload_json, ingested_at, late_unfolded, occurred_at FROM temporal_self_event"
+            "SELECT label, verdict, payload_json, ingested_at, late_unfolded, occurred_at, salience"
+            " FROM temporal_self_event"
             " WHERE event_id = %s", (event_id,))).fetchone()
 
 
@@ -90,7 +91,7 @@ def test_failed_drive_stored_first_then_witnessed_shows_the_witness_words():
 
     async def scenario(pool):
         first = S.embodied_action(_row())
-        await _store(pool, first)
+        await _store(pool, first, salience=0.2)
         before = await _get(pool, first.event_id)
         assert "motion not observed" in before["label"]
         await _age_ingested(pool, first.event_id)
@@ -98,8 +99,9 @@ def test_failed_drive_stored_first_then_witnessed_shows_the_witness_words():
         witnessed = S.embodied_action(_row(motion_observed=False, witness_reason="witnessed",
                                            stored_at=T + timedelta(minutes=5)))
         assert witnessed.event_id == first.event_id
-        await _store(pool, witnessed)
+        await _store(pool, witnessed, salience=0.7)
         after = await _get(pool, first.event_id)
+        assert after["salience"] == 0.7  # ranked by what the witness made of it
         assert "witness saw no motion" in after["label"]
         assert after["payload_json"]["witness_reason"] == "witnessed"
         assert after["payload_json"]["motion_observed"] is False
@@ -138,6 +140,20 @@ def test_a_late_witness_store_keeps_the_late_flag_rule():
                                                   witness_reason="witnessed")), late=True)
         after = await _get(pool, first.event_id)
         assert "motion witnessed" in after["label"] and after["late_unfolded"] is False
+
+    with_db(scenario)
+
+
+def test_late_then_late_witness_keeps_the_row_unfolded_and_updates_the_words():
+    from orion.temporal_self import sources as S
+
+    async def scenario(pool):
+        first = S.embodied_action(_row(status="timeout"))
+        await _store(pool, first, late=True)
+        await _store(pool, S.embodied_action(_row(status="timeout", motion_observed=False,
+                                                  witness_reason="witnessed")), late=True)
+        after = await _get(pool, first.event_id)
+        assert "witness saw no motion" in after["label"] and after["late_unfolded"] is True
 
     with_db(scenario)
 

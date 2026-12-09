@@ -12,6 +12,7 @@ publishes, opens a device, or runs a subprocess.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -28,6 +29,8 @@ CAMERA_SOURCE = "retina_local_health"
 # leaf flipped observed/stale (issue #4790). The poll's own age is judged
 # apart: an answer older than CAMERA_POLL_MAX_AGE_S means Retina is not
 # answering (the poll thread is stuck or every poll fails), so unreachable.
+# So "observed" can describe a frame up to 2 s + 5 s old in the worst case;
+# observed_at always carries the true frame time (now - poll age - frame age).
 CAMERA_OBSERVED_MAX_AGE_S = 2.0
 CAMERA_UNREACHABLE_AGE_S = 30.0
 CAMERA_POLL_MAX_AGE_S = 5.0
@@ -121,7 +124,9 @@ def _poll_age_s(health: Mapping[str, Any]) -> float:
         age = float(raw)
     except (TypeError, ValueError):
         return 0.0
-    return age if age == age and age > 0.0 else 0.0
+    if not math.isfinite(age):
+        return float("inf")  # unreadable as a time: treat the answer as too old
+    return age if age > 0.0 else 0.0
 
 
 def camera_leaf(
@@ -155,12 +160,14 @@ def camera_leaf(
         )
     poll_age = _poll_age_s(health)
     if poll_age > CAMERA_POLL_MAX_AGE_S:
+        finite = math.isfinite(poll_age)
         return PhysicalBodyLeafV1(
             availability="unreachable",
-            observed_at=t - timedelta(seconds=poll_age),
+            observed_at=t - timedelta(seconds=poll_age) if finite else t,
             source=CAMERA_SOURCE,
-            reason=f"retina health last answered {poll_age:.1f}s ago",
-            value={"poll_age_s": round(poll_age, 3)},
+            reason=(f"retina health last answered {poll_age:.1f}s ago" if finite
+                    else "retina health poll age unreadable"),
+            value={"poll_age_s": round(poll_age, 3)} if finite else None,
         )
     age = _frame_age_s(health)
     if age is None:

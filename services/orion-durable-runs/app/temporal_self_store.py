@@ -91,6 +91,7 @@ ON CONFLICT (event_id) DO UPDATE SET
   label = CASE WHEN {_W} THEN EXCLUDED.label ELSE temporal_self_event.label END,
   verdict = CASE WHEN {_W} THEN EXCLUDED.verdict ELSE temporal_self_event.verdict END,
   payload_json = CASE WHEN {_W} THEN EXCLUDED.payload_json ELSE temporal_self_event.payload_json END,
+  salience = CASE WHEN {_W} THEN EXCLUDED.salience ELSE temporal_self_event.salience END,
   ingested_at = CASE WHEN {_W} THEN now() ELSE temporal_self_event.ingested_at END
   WHERE (temporal_self_event.late_unfolded AND NOT EXCLUDED.late_unfolded) OR {_W}
 """.replace("{_W}", _WITNESS_CHANGED)
@@ -100,9 +101,9 @@ ON CONFLICT (event_id) DO UPDATE SET
 # One exception, embodied_action only (issue #4788): a drive that was already consequential (failed, timeout, ...)
 # is stored from its first, unwitnessed row. The camera witness lands later (sql-writer folds it in and moves
 # stored_at, so the adapter emits the same event id again). When the witness fields differ, the stored label,
-# verdict and payload take the new values and ingested_at moves to now, so GET /temporal-self/now (which reads
+# verdict, payload and salience take the new values and ingested_at moves to now, so GET /temporal-self/now (which reads
 # "new since you last looked" by ingested_at) shows the drive again with the witness words. A refold of the same
-# row changes nothing (the fields are equal), so it never resurfaces. occurred_at, salience and the id stay.
+# row changes nothing (the fields are equal), so it never resurfaces. occurred_at and the id stay.
 UPSERT_ARC_SQL = """
 INSERT INTO temporal_self_arc (arc_id, day_id, kind, subject_ref, began_at, ended_at, status,
   attention_returns, arc_json, updated_at)

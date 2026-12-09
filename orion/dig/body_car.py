@@ -15,14 +15,14 @@ MAX_N = 200
 ACTIONS_SQL = """
 SELECT action_id, status, reason, witness_reason, motion_observed, source, who, ended_at, stored_at
 FROM embodied_action
-ORDER BY coalesce(ended_at, started_at, stored_at) DESC, action_id
+ORDER BY stored_at DESC, action_id
 LIMIT {n}
 """
 
 EVENTS_SQL = """
 SELECT event_id, kind, from_value, to_value, observed_at, stored_at
 FROM embodied_body_event
-ORDER BY observed_at DESC, event_id
+ORDER BY stored_at DESC, event_id
 LIMIT {n}
 """
 
@@ -50,6 +50,9 @@ def _who(source: str, who: str) -> str:
         return f"attended nudge; operator claimed: {who} (not verified, issue #4511)" if who \
             else "attended nudge; operator not stated"
     return source or "unknown source"
+
+
+# Newest first by stored_at (indexed; Athena's clock, as Temporal Self reads them). Each line prints the Pi's time.
 
 
 def render(actions: list[dict], events: list[dict], n: int) -> list[str]:

@@ -89,7 +89,8 @@ def test_camera_age_is_retinas_own_not_plus_poll_age():
     assert leaf.observed_at == NOW - timedelta(seconds=2.0)
 
 
-@pytest.mark.parametrize("poll_age,expected", [(5.0, "observed"), (5.01, "unreachable"), (60.0, "unreachable")])
+@pytest.mark.parametrize("poll_age,expected", [(5.0, "observed"), (5.01, "unreachable"), (60.0, "unreachable"),
+                                               (float("inf"), "unreachable"), (float("nan"), "unreachable")])
 def test_camera_unreachable_when_the_poll_is_old(poll_age, expected):
     leaf = senses.camera_leaf({"ring_last_frame_age_s": 0.1, "poll_age_s": poll_age}, True, now=NOW)
     assert leaf.availability == expected

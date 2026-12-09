@@ -53,6 +53,19 @@ def test_a_brief_with_no_impact_is_a_code_record_never_a_noticed_change():
         assert "notic" not in e.label.lower()
 
 
+def test_a_late_mirror_write_is_available_when_the_row_turned_written():
+    """Review finding: a retry passes the ledger's first written_at back, so the mirror can land later."""
+    from orion.temporal_self.arcs import AVAILABLE_AT_KINDS
+
+    late = T + timedelta(hours=2)
+    e = S.body_change_review(_row(available_at=late))
+    assert "body_change_review" in AVAILABLE_AT_KINDS
+    assert e.ended_at == T + timedelta(minutes=4) and event_available_at(e) == late
+    # Never before the ledger write.
+    e = S.body_change_review(_row(available_at=T))
+    assert event_available_at(e) == T + timedelta(minutes=4)
+
+
 def test_long_impact_is_cut_at_120_chars():
     words = "x" * 400
     e = S.body_change_review(_row(impact=words))

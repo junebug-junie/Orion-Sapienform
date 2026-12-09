@@ -520,12 +520,15 @@ LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9)   --
 WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened')   -- void is not experience
   AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
 """, optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
-    # Code-review body-change Patch 3 (#4463): one written review brief, available at written_at (durable-runs sets it
-    # once when the dig append succeeds; live 2026-12-09: at most 7 min after occurred_at). Only the checked impact
+    # Code-review body-change Patch 3 (#4463): one written review brief, available when the mirror row turned written
+    # (updated_at; nothing updates a written row again). written_at is the ledger's own time, which a retry passes back
+    # unchanged, so a mirror write that lands late would sit behind the window (review finding). Live 2026-12-09:
+    # updated_at - written_at p50 0.8 s, max 3.6 min. Only the checked impact
     # field, the flags, the organ ids of the prompt-time map and the live-check count are read from payload_json:
     # never the whole payload. optional_table: manual_migration_body_change_review_event_v1.sql (Patch 1).
     SourceQuery("body_change_review", """
 SELECT turn_id, brief_id, pr_number, thread_id, round_index, status, correlation_id, occurred_at, written_at,
+  GREATEST(updated_at, written_at) AS available_at,
   payload_json->>'impact' AS impact,
   payload_json->'flags' AS flags,
   (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)
@@ -534,7 +537,8 @@ SELECT turn_id, brief_id, pr_number, thread_id, round_index, status, correlation
   CASE WHEN jsonb_typeof(payload_json->'live_checks') = 'array'
        THEN jsonb_array_length(payload_json->'live_checks') END AS live_checks_n
 FROM body_change_review_event
-WHERE status = 'written' AND brief_id IS NOT NULL AND written_at >= %(lo)s AND written_at < %(hi)s
+WHERE status = 'written' AND brief_id IS NOT NULL
+  AND GREATEST(updated_at, written_at) >= %(lo)s AND GREATEST(updated_at, written_at) < %(hi)s
 """, optional_table="body_change_review_event"),
 )
 

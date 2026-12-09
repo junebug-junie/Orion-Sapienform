@@ -528,6 +528,11 @@ against the live review-brief ledger), and a field-note `[reflection]` may cite 
 
 Kill switch: `BODY_CHANGE_REVIEW_TEMPORAL_ENABLED=false` (briefs and the mirror still write; no new experience rows).
 
+Deploy order: `TemporalNowItemV1` refuses unknown fields and kinds, so deploy the now's readers (orion-thought,
+orion-hub, orion-mind, orion-prediction) before this service writes the first `body_change_review` event.
+Available time is when the mirror row turned written (`updated_at`), because a retried run passes the ledger's first
+`written_at` back.
+
 ### The day dream: night tick + `dream.day` (2026-11-18, Patch 2a)
 
 Spec: `docs/superpowers/specs/2026-11-17-nightly-day-dream-design.md`, Patch 2 (2a: the plan is stored, not handed to

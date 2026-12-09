@@ -1588,8 +1588,9 @@ def body_change_review_label(pr_number: Any, impact: Any) -> str:
 
 def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One written review brief: a ``body_change_review_event`` row with status written and a brief id. Time: occurred_at
-    (the round-up answer), ended at written_at (the brief landed in the dig ledger), so it is available at the write.
-    Ref: the brief id (``rb:<pr>:<hex>``). related_refs: ``pr:<n>``, ``session_thread:<thread_id>``, ``rb:<brief_id>``.
+    (the round-up answer), ended at written_at (the brief landed in the dig ledger). Available at the row's
+    ``available_at`` (when the mirror turned written; AVAILABLE_AT_KINDS), never before written_at.
+    Ref: the brief id (``rb:<pr>:<hex>``). related_refs: ``pr:<n>``, ``session_thread:<thread_id>``, ``<brief_id>``.
     Verdict: ``impact`` when Orion's checked words were kept, ``code_record`` when not. Rows that are pending or
     failed, or have no brief id, are not experience."""
     brief_id = str(row.get("brief_id") or "")
@@ -1611,7 +1612,8 @@ def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
         at=row.get("occurred_at") or written, ended=written, tz_name=tz_name, subject_ref=None,
         related_refs=refs, label=clip(body_change_review_label(pr_number, impact)),
         verdict="impact" if impact else "code_record", correlation_id=row.get("correlation_id") or None,
-        payload={"pr_number": pr_number, "brief_id": brief_id, "thread_id": thread, "turn_id": row.get("turn_id"),
+        payload={"available_at": _iso(row.get("available_at")),
+                 "pr_number": pr_number, "brief_id": brief_id, "thread_id": thread, "turn_id": row.get("turn_id"),
                  "round_index": row.get("round_index"), "has_impact": impact is not None, "organ_ids": organs,
                  "live_checks_n": row.get("live_checks_n"),
                  "flags": {k: bool(flags.get(k)) for k in BODY_CHANGE_REVIEW_FLAGS}},

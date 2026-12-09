@@ -418,9 +418,15 @@ def parse_note(text: str) -> list[tuple[str, list[str], str]]:
 RB_PREFIX = "rb:"  # a review brief id (orion/body_atlas/review_briefs.py brief_id_for), issue #4636
 
 
+def _rb(ref: str) -> str | None:
+    """The review-brief id a ref names (quotes stripped), or None when it is not an rb: ref."""
+    bare = ref.strip("`'\"")
+    return bare if bare.startswith(RB_PREFIX) else None
+
+
 def _ref_ok(ref: str, pr_number: int, files: list[str], brief_ids: frozenset[str] | set[str] = frozenset()) -> bool:
-    if ref.startswith(RB_PREFIX):
-        return ref in brief_ids
+    if _rb(ref) is not None:
+        return _rb(ref) in brief_ids
     if ref.startswith("#"):
         return ref == f"#{pr_number}"
     ref = re.sub(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$", "", ref.strip("`'\""))  # a line number is fine
@@ -464,24 +470,27 @@ def check(*, pr_number: int, merge_sha: str, merged_at: str, title: str, flags: 
     if not NOTE_MIN_CHARS <= len(plain) <= NOTE_MAX_CHARS:
         raise FieldNoteError(f"a note is {NOTE_MIN_CHARS}-{NOTE_MAX_CHARS} chars (labels not counted), got {len(plain)}")
     all_refs = [r for r in re.split(r"[\s,;]+", because) if r]
-    rb_refs = [r for r in all_refs if r.startswith(RB_PREFIX)]
-    refs = [r for r in all_refs if not r.startswith(RB_PREFIX)]
+    rb_refs = [_rb(r) for r in all_refs if _rb(r) is not None]
+    refs = [r for r in all_refs if _rb(r) is None]
     if not refs:
         raise FieldNoteError(f"the because lists refs: #{pr_number} or files it changed")
     bad = [r for _, inline, _ in claims_in for r in inline] + all_refs
     bad = [r for r in bad if not _ref_ok(r, pr_number, files, brief_ids)]
     if bad:
-        bad_rb = [r for r in bad if r.startswith(RB_PREFIX)]
+        bad_rb = [r for r in bad if _rb(r) is not None]
         if bad_rb:
             raise FieldNoteError(f"no live review brief of #{pr_number} named {', '.join(bad_rb[:3])} "
                                  f"(dig review-brief {pr_number} lists them)")
         raise FieldNoteError(f"refs must be #{pr_number} or a file it changed (or a folder of them); not: "
                              + ", ".join(bad[:5]))
     misplaced = [f"[{lab}] {r}" for lab, inline, _ in claims_in for r in inline
-                 if r.startswith(RB_PREFIX) and lab != "reflection"]
+                 if _rb(r) is not None and lab != "reflection"]
     if misplaced:
         raise FieldNoteError("an earlier review brief backs a [reflection] only (it is your reading before the merge, "
                              "not the builders' words or the merged code): " + ", ".join(misplaced[:3]))
+    if rb_refs and not any(lab == "reflection" for lab, _, _ in claims_in):
+        raise FieldNoteError("a review brief in the because backs a [reflection], and this note has none; add the "
+                             "[reflection] that leans on it, or drop the brief")
     in_map = {e.organ_id for e in bmap if e.organ_id}
     stray = _named_organs(plain, atlas) - in_map
     if stray:
@@ -496,7 +505,8 @@ def check(*, pr_number: int, merge_sha: str, merged_at: str, title: str, flags: 
                              "(e.g. 'a friend of Juniper') and write again")
     written = _now()
     # A reflection keeps its own refs, else the briefs the because cites (#4636); other labels never take a brief.
-    claims = [ClaimV1(sentence_idx=i, label=lab, refs=(inline or rb_refs) if lab == "reflection" else (inline or refs))
+    claims = [ClaimV1(sentence_idx=i, label=lab,
+                      refs=([_rb(r) or r for r in inline] or rb_refs) if lab == "reflection" else (inline or refs))
               for i, (lab, inline, _) in enumerate(claims_in)]
     # stored labelled, one tag per sentence, so claims[i] resolves to its own text (inline refs live in claims)
     labelled = " ".join(f"[{lab}] {sen}" for lab, _, sen in claims_in)

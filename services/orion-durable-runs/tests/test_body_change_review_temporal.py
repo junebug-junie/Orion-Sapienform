@@ -108,7 +108,8 @@ def test_the_sql_reads_written_rows_by_written_at_and_never_the_whole_payload():
     assert q.optional_table == "body_change_review_event"
     sql = " ".join(q.sql.split())
     assert "status = 'written'" in sql and "brief_id IS NOT NULL" in sql
-    assert "written_at >= %(lo)s AND written_at < %(hi)s" in sql
+    assert "GREATEST(updated_at, written_at) >= %(lo)s AND GREATEST(updated_at, written_at) < %(hi)s" in sql
+    assert "GREATEST(updated_at, written_at) AS available_at" in sql
     assert "payload_json->>'impact' AS impact" in sql
     # Only named keys of the payload: no bare payload_json column, no other text key.
     assert not re.search(r"payload_json\s*(,|AS|FROM)", sql)
@@ -136,21 +137,26 @@ def test_real_postgres_reads_only_written_briefs_in_the_window():
                 async with pool.connection() as conn:
                     await conn.execute(MIGRATION.read_text())
                     ins = ("INSERT INTO body_change_review_event (turn_id, brief_id, pr_number, thread_id, status, "
-                           "occurred_at, written_at, payload_json) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)")
+                           "occurred_at, written_at, payload_json, updated_at) "
+                           "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)")
                     w = NOW - timedelta(minutes=20)
                     payload = {"impact": "[pr_diff] the hub file changed.", "flags": {"unverifiable": True},
                                "body_map": [{"organ_id": "organ:aaaaaaaaaa"}, {"organ_id": None}],
                                "live_checks": ["a", "b"], "refused_" + "impact": "never read"}
-                    await conn.execute(ins, ("t1", "rb:1:aaaaaaaaaa", 1, "th", "written", w, w, Jsonb(payload)))
+                    await conn.execute(ins, ("t1", "rb:1:aaaaaaaaaa", 1, "th", "written", w, w, Jsonb(payload), w))
                     await conn.execute(ins, ("t2", "rb:2:bbbbbbbbbb", 2, "th", "written", w, w,
-                                             Jsonb({"impact": None, "flags": {}, "body_map": []})))
-                    await conn.execute(ins, ("t3", None, 3, "th", "pending", w, None, None))
-                    await conn.execute(ins, ("t4", "rb:4:cccccccccc", 4, "th", "written", w,
-                                             NOW - timedelta(hours=3), Jsonb({"impact": "old"})))
+                                             Jsonb({"impact": None, "flags": {}, "body_map": []}), w))
+                    await conn.execute(ins, ("t3", None, 3, "th", "pending", w, None, None, w))
+                    old = NOW - timedelta(hours=3)
+                    await conn.execute(ins, ("t4", "rb:4:cccccccccc", 4, "th", "written", old, old,
+                                             Jsonb({"impact": "old"}), old))
+                    # A retried run passed the ledger's old written_at back; the mirror turned written just now.
+                    await conn.execute(ins, ("t5", "rb:5:dddddddddd", 5, "th", "written", old, old,
+                                             Jsonb({"impact": "late mirror"}), w))
                 _, events = await SourceReader(pool, "America/Denver").read(
                     NOW - timedelta(hours=1), NOW, ticks=False, kinds=["body_change_review"])
                 by = {e.source_ref: e for e in events}
-                assert set(by) == {"rb:1:aaaaaaaaaa", "rb:2:bbbbbbbbbb"}
+                assert set(by) == {"rb:1:aaaaaaaaaa", "rb:2:bbbbbbbbbb", "rb:5:dddddddddd"}
                 assert by["rb:1:aaaaaaaaaa"].label == "Reviewed body change on PR #1: [pr_diff] the hub file changed."
                 assert by["rb:1:aaaaaaaaaa"].payload["organ_ids"] == ["organ:aaaaaaaaaa"]
                 assert by["rb:1:aaaaaaaaaa"].payload["live_checks_n"] == 2

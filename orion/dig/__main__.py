@@ -1482,8 +1482,14 @@ def cmd_field_notes(start: date, end: date, out: Out) -> str:
         cited = [ref for c in r.claims for ref in c.refs if ref.startswith("rb:")]
         if cited:
             if review_records is None:  # read only when a note cites a brief (issue #4636)
-                review_records = rb.load(review_briefs_path())[0]
-            lines += [f"  cites {m}" for m in rb.cited_brief_marks(cited, review_records)]
+                try:
+                    review_records = rb.load(review_briefs_path())[0]
+                except (OSError, ValueError) as exc:
+                    review_records = str(exc)[:120] or type(exc).__name__
+            if isinstance(review_records, str):
+                lines += [f"  cites {ref}: review briefs UNREAD ({review_records})" for ref in dict.fromkeys(cited)]
+            else:
+                lines += [f"  cites {m}" for m in rb.cited_brief_marks(cited, review_records)]
     if missing:
         lines.append("no note yet: " + " ".join(f"#{n}" for n in missing[:30]) + (" ..." if len(missing) > 30 else ""))
     return capped(lines, tail=f"full result: {path}")
@@ -1809,7 +1815,7 @@ def _rm_world(period_commit: str | None, period: tuple[date, date], body: _LiveB
         if not rb_days:
             try:
                 rows, _skipped = _review_rows(None)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:  # unreadable, or not text: UNREAD, never "no such brief"
                 raise ReminiscenceError(f"review-briefs ledger: {exc}") from exc
             days: dict[str, date] = {}
             for r in rows:

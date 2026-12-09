@@ -291,3 +291,13 @@ def test_a_brief_backs_a_reflection_only():
 def test_a_because_of_only_a_brief_still_needs_the_pr():
     with pytest.raises(fn.FieldNoteError, match="the because lists refs"):
         _check_rb(GOOD, because=BRIEF)
+
+
+def test_a_because_brief_with_no_reflection_is_refused_not_dropped():
+    with pytest.raises(fn.FieldNoteError, match="backs a \\[reflection\\], and this note has none"):
+        _check_rb("[pr_text] The builders moved the plan step into the executor.", because=f"#7 {BRIEF}")
+
+
+def test_a_quoted_brief_id_resolves_and_is_stored_bare():
+    rec = _check_rb(GOOD, because=f'#7 "{BRIEF}"')
+    assert rec.claims[1].refs == [BRIEF]

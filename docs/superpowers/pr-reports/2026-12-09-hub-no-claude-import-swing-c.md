@@ -9,11 +9,11 @@ The safe-sandbox and mesh least-privilege arc, Swing C: "Hub agent turns move to
 ## What came before
 
 - Commit 5b807d9a48 (on main) removed agent-claude mode and `fcc_claude_bridge.py` completely, by Juniper's "kill means kill" call on 2026-12-03.
-- The D2 host-reach gate (`scripts/check_host_reach.py`) added rule 3: a socket-holding service must not import code that starts `claude`. The Hub got a `claude_with_socket` exception (ref issue #4411) until the import path was gone. This PR removes it.
+- The D2 host-reach gate (`scripts/check_host_reach.py`) added rule 3: a socket-holding service must not import code that starts `claude`. The Hub got a `claude_with_socket` exception (ref PR #4411) until the import path was gone. This PR removes it.
 
 ## Related tickets
 
-- issue #4407: Hub agent turns must run in the harness governor, and no Hub process may work in Orion's sandbox. This PR finishes the code side. A live agent turn from the Hub UI after deploy is still to be shown.- issue #4411: the decision that kept the Hub exception until the import was cut.
+- issue #4407: Hub agent turns must run in the harness governor, and no Hub process may work in Orion's sandbox. This PR finishes the code side. A live agent turn from the Hub UI after deploy is still to be shown.- PR #4411: the decision that kept the Hub exception until the import was cut.
 
 ## What this changes
 

@@ -8,6 +8,8 @@ five sections. "Suggested but not done" holds the tangents, one per line:
       - sub: <title>               a sub-idea of the line above (indented)
 
 Any line may end with " — transcript:<session>#<uuid>", a pointer into the transcript.
+After a handoff the control plane writes each new idea's id into the page: '- new:' becomes
+'- t-<id>:' and '  - sub:' becomes '  - t-<id>:'. An indented t-<id> line seconds that id.
 HTML comments are ignored, so the template lists the lineage's open tangents in one.
 A page that misses a section, or has a tangent line that does not parse, is refused
 with the reason. No word matching anywhere.
@@ -21,7 +23,9 @@ from typing import Any
 
 SECTIONS = ("Doing", "Done (with evidence: commit, test, PR)", "Open", "Suggested but not done", "Read first")
 TANGENT_SECTION = "Suggested but not done"
-MAX_PAGE_CHARS = 20_000
+# A sanity cap on the page file. The successor is not sent the page text: its first prompt
+# names the page path, so the page size is not bound by tmux's command limit.
+MAX_PAGE_BYTES = 64 * 1024
 LINEAGE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
 FRONTMATTER_KEYS = ("lineage", "from_session", "to_session", "written_at", "worktree", "prs")
 
@@ -29,6 +33,7 @@ _SUFFIX = r"(?:\s+(?:—|--)\s+transcript:(?P<sess>[0-9A-Za-z_-]+)#(?P<uuid>[0-9
 _NEW_RE = re.compile(r"^- new:\s+(?P<title>\S.*?)" + _SUFFIX)
 _SECOND_RE = re.compile(r"^- (?P<id>t-[0-9a-f]{6}):(?:\s+(?P<title>.*?))?" + _SUFFIX)
 _SUB_RE = re.compile(r"^ {2,}- sub:\s+(?P<title>\S.*?)" + _SUFFIX)
+_SUB_SECOND_RE = re.compile(r"^ {2,}- (?P<id>t-[0-9a-f]{6}):(?:\s+(?P<title>.*?))?" + _SUFFIX)
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
@@ -98,7 +103,7 @@ def parse_tangent_lines(lines: list[str]) -> list[dict[str, Any]]:
         if m:
             items.append({"op": "new", "title": m.group("title").strip(), "source": _source(m), "subs": []})
             continue
-        m = _SECOND_RE.match(line)
+        m = _SECOND_RE.match(line) or _SUB_SECOND_RE.match(line)
         if m:
             items.append({"op": "second", "id": m.group("id"), "title": (m.group("title") or "").strip(),
                           "source": _source(m), "subs": []})
@@ -113,15 +118,16 @@ def validate(text: str, *, open_ids: set[str] | None = None) -> dict[str, Any]:
     open_ids: tangents a t-<id> line may second (unknown or resolved ids are refused)."""
     if not isinstance(text, str) or not text.strip():
         raise HandoffError("the page is empty")
-    if len(text) > MAX_PAGE_CHARS:
-        raise HandoffError(f"the page is {len(text)} characters; the limit is {MAX_PAGE_CHARS}")
+    size = len(text.encode())
+    if size > MAX_PAGE_BYTES:
+        raise HandoffError(f"the page is {size} bytes; the limit is {MAX_PAGE_BYTES}")
     meta, body = split_frontmatter(text)
     for key in ("lineage", "from_session"):
         if not meta.get(key):
             raise HandoffError(f"frontmatter needs {key}")
     if not LINEAGE_RE.match(str(meta["lineage"])):
         raise HandoffError(f"lineage {meta['lineage']!r} must be letters, digits, '.', '_' or '-'")
-    sections = split_sections(_COMMENT_RE.sub("", body))
+    sections = split_sections(strip_comments(body))
     missing = [s for s in SECTIONS if s not in sections]
     if missing:
         raise HandoffError("missing section: " + ", ".join(f"## {s}" for s in missing))
@@ -141,23 +147,42 @@ HANDOFF_INSTRUCTION = (
 )
 
 
-def assign_ids(text: str, new_ids: list[str]) -> str:
-    """Write the given ids into the page's '- new:' lines, in order, so the successor sees
-    't-<id>:' lines it can second. Lines inside HTML comments are left alone."""
-    out, k, in_comment, in_section = [], 0, False, False
-    for line in text.split("\n"):
+def strip_comments(text: str) -> str:
+    """HTML comments removed, keeping their newlines, so line n of the result is line n of the input."""
+    return _COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+
+
+def assign_ids(text: str, ids: list[str]) -> str:
+    """Write ids into the page's '- new:' and '  - sub:' lines, in page order, so the successor
+    sees 't-<id>:' lines it can second. It reads the page the way validate does: a line or a
+    '## ' heading inside an HTML comment does not count."""
+    try:
+        _, body = split_frontmatter(text)
+    except HandoffError:
+        return text
+    lines = text.split("\n")
+    start = len(lines) - len(body.split("\n"))
+    seen = strip_comments(body).split("\n")
+    k, in_section = 0, False
+    for n, line in enumerate(seen):
         if line.startswith("## "):
             in_section = line[3:].strip() == TANGENT_SECTION
-        if not in_comment and in_section and k < len(new_ids) and _NEW_RE.match(line):
-            line = f"- {new_ids[k]}:" + line[len("- new:"):]
+            continue
+        if not in_section or k >= len(ids):
+            continue
+        real = lines[start + n]
+        # Each parsed new: or sub: line takes the next id, even when an inline comment
+        # stops the rewrite, so the ids stay in step with the parse.
+        if _NEW_RE.match(line):
+            if real.startswith("- new:"):
+                lines[start + n] = f"- {ids[k]}:" + real[len("- new:"):]
             k += 1
-        opens, closes = line.count("<!--"), line.count("-->")
-        if opens > closes:
-            in_comment = True
-        elif closes > opens:
-            in_comment = False
-        out.append(line)
-    return "\n".join(out)
+        elif _SUB_RE.match(line):
+            indent = real[: len(real) - len(real.lstrip(" "))]
+            if real[len(indent):].startswith("- sub:"):
+                lines[start + n] = f"{indent}- {ids[k]}:" + real[len(indent) + len("- sub:"):]
+            k += 1
+    return "\n".join(lines)
 
 
 def spawn_bindings(events: list[dict]) -> dict[str, str]:

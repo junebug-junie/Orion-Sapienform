@@ -41,7 +41,8 @@ from orion.dev_universe import resume as resume_mod
 from orion.dev_universe.control import flags as flags_mod
 from orion.dev_universe.control import handoff as handoff_mod
 from orion.dev_universe.control import tangents as tangents_mod
-from orion.dev_universe.control.log import AUTHORITY_CLASSES, EventLog, state_dir as default_state_dir, ts_of, valid_actor
+from orion.dev_universe.control.log import (AUTHORITY_CLASSES, SESSION_ID_RE, EventLog, state_dir as default_state_dir,
+                                            ts_of, valid_actor)
 
 PORT = 8791
 CLASS_RANK = {c: i for i, c in enumerate(AUTHORITY_CLASSES)}
@@ -54,6 +55,12 @@ EDIT_MEMORY_SECONDS = 180.0
 # At start, events older than this raise no flag (a fresh install must not flood Prime).
 FLAG_LOOKBACK_SECONDS = 600.0
 MAX_MESSAGE_CHARS = 4000
+# tmux refuses a command line much over ~16 KB. A spawn's prompt, extra args and folder must
+# fit under this, encoded as UTF-8. A handoff prompt is short: it points at the page on disk.
+MAX_SPAWN_ARG_BYTES = 12_000
+# After a launch, wait this long and check the pane again. claude that exits at once (a bad
+# argument, a crash) leaves no session, and the caller must hear about it.
+SETTLE_SECONDS = 2.0
 MAIN_CHECKOUT = "/mnt/scripts/Orion-Sapienform"
 PRIME_ROLE = (
     "You are Claude Prime, the one supervising seat of the Claude universe. Your role: observe, propose, "
@@ -64,6 +71,12 @@ PRIME_ROLE = (
     "`scripts/universe log message`."
 )
 PRIME_FIRST_PROMPT = "Run scripts/universe digest and tell Juniper, in plain short sentences, what needs a manager."
+
+
+def handoff_prompt(lineage: str, page: Path | str) -> str:
+    """The successor's first prompt. Short, so it never hits tmux's command limit; the page stays on disk."""
+    return (f"You are continuing lineage {lineage} after a handoff. Read your handoff page first: {page}. "
+            "Then continue from its Doing and Open sections.")
 
 
 # ----- tokens ---------------------------------------------------------------------------
@@ -89,16 +102,21 @@ def load_or_create_token(path: Path) -> str:
 
 # ----- launching and typing into tmux ---------------------------------------------------
 
+# cd inside the shell, not tmux -c: tmux expands #(...) in a -c folder and runs it.
+CD_AND_EXEC = 'cd -- "$1" && shift && exec "$@"'
+
+
 def spawn_argv(name: str, folder: str, claude_args: list[str], env_extra: dict[str, str], *,
-               conf: Path | None, scope: bool) -> list[str]:
+               conf: Path | None, scope: bool, program: str = "claude") -> list[str]:
     tmux = ["tmux", "-L", name]
     if conf is not None:
         tmux += ["-f", str(conf)]
     envs = [f"{k}={v}" for k, v in sorted(env_extra.items())]
     # Same layout as resume.launch_argv: an argv list, a login shell for PATH, exec so the
-    # claude() wrapper function is skipped and no second tmux is nested.
-    tmux += ["new-session", "-d", "-s", name, "-n", name, "-c", folder, "--",
-             "bash", "-lic", 'exec "$@"', "_", "env", *envs, "claude", *claude_args]
+    # claude() wrapper function is skipped and no second tmux is nested. The folder is a
+    # plain argument to the shell, so tmux never reads it as a format.
+    tmux += ["new-session", "-d", "-s", name, "-n", name, "--",
+             "bash", "-lic", CD_AND_EXEC, "_", folder, "env", *envs, program, *claude_args]
     if scope:
         return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit=orion-{name}", *tmux]
     return tmux
@@ -138,16 +156,64 @@ def launch_claude(claude_args: list[str], folder: str, env_extra: dict[str, str]
     return {"tmux": tmux_name, "scope": scope}
 
 
+def pane_alive(tmux: str, *, run=resume_mod._run) -> tuple[bool, str | None]:
+    """(alive, last output). Alive: the session exists and its pane is not dead. The last
+    output is read only while the pane still exists (a dead pane kept by remain-on-exit)."""
+    if run(["tmux", "-L", tmux, "has-session", "-t", tmux]).returncode != 0:
+        return False, None
+    dead = run(["tmux", "-L", tmux, "display-message", "-p", "-t", tmux, "#{pane_dead}"])
+    if dead.returncode == 0 and (dead.stdout or "").strip() != "1":
+        return True, None
+    cap = run(["tmux", "-L", tmux, "capture-pane", "-p", "-t", tmux])
+    tail = "\n".join((cap.stdout or "").rstrip().split("\n")[-20:]) if cap.returncode == 0 else None
+    run(["tmux", "-L", tmux, "kill-server"])
+    return False, (tail or None)
+
+
+def settle_check(tmux: str, *, sleep=time.sleep, alive=pane_alive) -> tuple[bool, str | None]:
+    sleep(SETTLE_SECONDS)
+    return alive(tmux)
+
+
+_PANE_LOCKS: dict[str, threading.Lock] = {}
+_PANE_LOCKS_GUARD = threading.Lock()
+
+
+def _pane_lock(tmux: str) -> threading.Lock:
+    with _PANE_LOCKS_GUARD:
+        return _PANE_LOCKS.setdefault(tmux, threading.Lock())
+
+
 def type_into(tmux: str, text: str, *, run=resume_mod._run) -> None:
-    """Type one line into the pane, then Enter. Literal mode, so nothing in the text is a key name."""
+    """Type one line into the pane, then Enter. Literal mode, so nothing in the text is a key name.
+    Text and Enter go in one tmux call, under one lock per pane, so two messages never interleave."""
     if not live_mod.TMUX_NAME_RE.match(tmux or ""):
         raise ValueError(f"bad tmux name {tmux!r}")
     one_line = " ".join(text.split())
-    for argv in (["tmux", "-L", tmux, "send-keys", "-t", tmux, "-l", one_line],
-                 ["tmux", "-L", tmux, "send-keys", "-t", tmux, "Enter"]):
+    if one_line.endswith(";"):
+        # tmux reads an argument that ends in ';' as a command separator; '\;' keeps the ';'.
+        one_line = one_line[:-1] + "\\;"
+    argv = ["tmux", "-L", tmux, "send-keys", "-t", tmux, "-l", one_line, ";", "send-keys", "-t", tmux, "Enter"]
+    with _pane_lock(tmux):
         proc = run(argv)
-        if proc.returncode != 0:
-            raise RuntimeError(((proc.stderr or proc.stdout or "").strip() or "send-keys failed")[:300])
+    if proc.returncode != 0:
+        raise RuntimeError(((proc.stderr or proc.stdout or "").strip() or "send-keys failed")[:300])
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Replace a file's text through a temp file and a rename; mode 600."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ----- the control plane state and actions ----------------------------------------------
@@ -165,17 +231,20 @@ class Control:
     def __init__(self, state: Path | str | None = None, *, launch=launch_claude, type_text=type_into,
                  live: Callable[[], dict] = live_mod.live_sessions, snapshot: Callable[[], dict] | None = None,
                  tmux_exists: Callable[[str], bool] = live_mod.tmux_exists, clock: Callable[[], float] = time.time,
-                 main_checkout: str = MAIN_CHECKOUT):
+                 main_checkout: str = MAIN_CHECKOUT,
+                 settle: Callable[[str], tuple[bool, str | None]] = settle_check):
         self.state = default_state_dir(state)
         self.log = EventLog(self.state)
         self.launch, self.type_text, self.live_source = launch, type_text, live
         self.snapshot_source = snapshot or self._read_snapshot
         self.tmux_exists, self.clock, self.main_checkout = tmux_exists, clock, main_checkout
+        self.settle = settle
         self.lock = threading.Lock()
         self.flag_cursor = 0
         self.recent_edits: list[dict] = []
-        self.raised: set[str] | None = None
-        self.pending_ping: list[dict] = []
+        self.raised: dict[str, float] | None = None
+        # flag kind -> count waiting for the next ping. A dict, so it stays small however many flags wait.
+        self.pending_ping: dict[str, int] = {}
         self.last_ping = 0.0
         self.started = clock()
 
@@ -224,10 +293,23 @@ class Control:
         return seat
 
     def _write_prime(self, seat: dict) -> None:
-        path = self.state / "prime.json"
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            json.dump(seat, fh, sort_keys=True)
+        """Temp file, then rename, so a reader never sees a half-written seat."""
+        _write_private(self.state / "prime.json", json.dumps(seat, sort_keys=True))
+
+    def lineage_map(self) -> dict[str, str]:
+        """session id -> lineage, for every session that wrote or received a handoff."""
+        bound = self.spawn_bindings()
+        out: dict[str, str] = {}
+        for h in self.handoffs():
+            lineage = h.get("lineage")
+            if not isinstance(lineage, str):
+                continue
+            if h.get("from_session"):
+                out.setdefault(h["from_session"], lineage)
+            sid = bound.get(h.get("spawn_id"))
+            if sid:
+                out.setdefault(sid, lineage)
+        return out
 
     def pane_of(self, session_id: str) -> str | None:
         for s in self.live().get("sessions") or []:
@@ -282,26 +364,55 @@ class Control:
         return self.log.append(kind, actor=actor, authority_class=cls, command_id=command_id,
                                at=self.clock(), **fields)
 
+    def check_folder(self, folder: Any) -> str:
+        """The real path of a folder a session may start in: this repo's main checkout or one of
+        its worktrees (snapshot.worktree_of), and it must exist. Anything else is refused."""
+        from orion.dev_universe.snapshot import worktree_of
+
+        if not isinstance(folder, str) or not folder.strip() or not os.path.isabs(folder):
+            raise Refused(400, "folder must be an absolute path")
+        real = os.path.realpath(folder)
+        if not os.path.isdir(real):
+            raise Refused(400, f"folder does not exist: {folder}")
+        main = os.path.realpath(self.main_checkout)
+        wt = worktree_of(real)
+        roots = [main] + ([wt[2]] if wt else [])
+        if not any(real == r or real.startswith(r + "/") for r in roots):
+            raise Refused(400, f"folder {folder} is not this repo's main checkout or one of its worktrees")
+        return real
+
     def spawn(self, prompt: str, folder: str, *, actor: str, cls: str, command_id: str,
               from_node: str | None = None, seat: str | None = None, claude_extra: list[str] | None = None,
-              name: str | None = None) -> dict:
+              name: str | None = None, fail_kind: str = "spawn_failed", fail_fields: dict | None = None) -> dict:
+        """Start claude with this first prompt in a new cc-* tmux. Refused(502) when tmux did not
+        start or claude died within SETTLE_SECONDS; a death is logged as fail_kind."""
         if not isinstance(prompt, str) or not prompt.strip():
             raise Refused(400, "prompt is empty")
-        if len(prompt) > handoff_mod.MAX_PAGE_CHARS:
-            raise Refused(400, f"prompt is {len(prompt)} characters; the limit is {handoff_mod.MAX_PAGE_CHARS}")
+        folder = self.check_folder(folder)
+        args = [*(claude_extra or []), "--", prompt]  # "--": a prompt that starts with '-' is not an option
+        size = sum(len(a.encode()) for a in args) + len(folder.encode())
+        if size > MAX_SPAWN_ARG_BYTES:
+            raise Refused(400, f"prompt, extra args and folder are {size} bytes; the limit is {MAX_SPAWN_ARG_BYTES}")
         spawn_id = "sp-" + uuid.uuid4().hex[:12]
         env = {"ORION_DEV_UNIVERSE_SPAWN": spawn_id}
         if seat == "prime":
             env["ORION_DEV_UNIVERSE_SEAT"] = "prime"
         try:
-            got = self.launch([*(claude_extra or []), prompt], folder, env, **({"name": name} if name else {}))
+            got = self.launch(args, folder, env, **({"name": name} if name else {}))
         except ValueError as exc:
             raise Refused(400, str(exc)) from None
         except RuntimeError as exc:
             raise Refused(502, f"tmux did not start: {exc}") from None
-        self._append("spawned", actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=got.get("tmux"),
+        tmux = got.get("tmux")
+        alive, last = self.settle(tmux) if tmux else (False, None)
+        if not alive:
+            self._append(fail_kind, actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=tmux, seat=seat,
+                         last_output=(last or "")[-2000:] or None, **(fail_fields or {}))
+            raise Refused(502, f"claude exited within {SETTLE_SECONDS:g} s of starting in tmux {tmux}"
+                          + (f"; last output: {last[-500:]}" if last else "; its last output is gone"))
+        self._append("spawned", actor, cls, command_id, spawn_id=spawn_id, folder=folder, tmux=tmux,
                      from_node=from_node, seat=seat)
-        return {"spawn_id": spawn_id, "tmux": got.get("tmux"), "scope": got.get("scope")}
+        return {"spawn_id": spawn_id, "tmux": tmux, "scope": got.get("scope")}
 
     def deliver(self, session_id: str, text: str, *, actor: str, cls: str, command_id: str,
                 kind: str = "message_delivered") -> dict:
@@ -353,7 +464,12 @@ class Control:
         prime_handoff = bool(seat.get("session_id")) and seat.get("session_id") == from_session
         if actor not in ("juniper", f"session:{from_session}") and not (actor == "prime" and prime_handoff):
             raise Refused(403, f"only the session itself ({from_session}) or juniper can submit its handoff")
-        folder = self._folder_of(meta.get("worktree"))
+        done = [h for h in self.handoffs() if h.get("page_path") == str(path)]
+        if done:
+            raise Refused(409, f"this page already handed off (spawn {done[0].get('spawn_id')}); "
+                               "write a new page with scripts/universe handoff new")
+        # The Prime seat always starts in the main checkout, whatever the page says.
+        folder = self.check_folder(self.main_checkout if prime_handoff else self._folder_of(meta.get("worktree")))
         taken = set(tangents)
         plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
         for t in page["tangents"]:
@@ -364,20 +480,32 @@ class Control:
                 subs.append(tangents_mod.new_id(taken))
                 taken.add(subs[-1])
             plan.append((t, tid, subs))
-        new_ids = [tid for t, tid, _ in plan if t["op"] == "new"]
-        text_out = handoff_mod.assign_ids(text, new_ids)
+        # Ids for every '- new:' and '  - sub:' line, in page order, so the successor can second any of them.
+        line_ids = [i for t, tid, subs in plan for i in ([tid] if t["op"] == "new" else []) + subs]
+        text_out = handoff_mod.assign_ids(text, line_ids)
+        lineage = str(meta["lineage"])
+        # The successor reads the page from disk, so the ids go in before it starts.
+        _write_private(path, text_out)
+        prompt = handoff_prompt(lineage, path)
+        fail = {"lineage": lineage, "from_session": from_session, "page_path": str(path), "prime": prime_handoff}
+        try:
+            if prime_handoff:
+                got = self.spawn(prompt, folder, actor=actor, cls=cls, command_id=command_id, seat="prime",
+                                 claude_extra=["--append-system-prompt", PRIME_ROLE], name=self._prime_name(),
+                                 fail_kind="handoff_failed", fail_fields=fail)
+            else:
+                got = self.spawn(prompt, folder, actor=actor, cls=cls, command_id=command_id,
+                                 fail_kind="handoff_failed", fail_fields=fail)
+        except Refused:
+            # Nothing was handed off: put the page back as written, so a retry parses the same lines.
+            try:
+                _write_private(path, text)
+            except OSError:
+                pass
+            raise
         if prime_handoff:
-            got = self.spawn(text_out, folder, actor=actor, cls=cls, command_id=command_id, seat="prime",
-                             claude_extra=["--append-system-prompt", PRIME_ROLE], name=self._prime_name())
             self._write_prime({"tmux": got["tmux"], "spawn_id": got["spawn_id"], "started_at": self.clock(),
                                "follows": from_session})
-        else:
-            got = self.spawn(text_out, folder, actor=actor, cls=cls, command_id=command_id)
-        try:
-            path.write_text(text_out)
-        except OSError:
-            pass
-        lineage = str(meta["lineage"])
         parked, seconded = [], []
         for t, tid, subs in plan:
             if t["op"] == "new":
@@ -405,8 +533,6 @@ class Control:
         w = worktree.strip()
         if not os.path.isabs(w):
             w = os.path.normpath(os.path.join(self.main_checkout, w))
-        if not os.path.isdir(w):
-            raise Refused(400, f"worktree folder does not exist: {w}")
         return w
 
     def _prime_name(self) -> str:
@@ -421,6 +547,25 @@ class Control:
         self._write_prime({"tmux": got["tmux"], "spawn_id": got["spawn_id"], "started_at": self.clock()})
         self._append("prime_started", actor, cls, command_id, tmux=got["tmux"], spawn_id=got["spawn_id"])
         return got
+
+    def own_session(self, actor: str, session_id: Any) -> str | None:
+        """The session an event is about. A session and Prime may speak only for themselves;
+        juniper and hook may name any session."""
+        if session_id is not None and (not isinstance(session_id, str) or not SESSION_ID_RE.match(session_id)):
+            raise Refused(400, "session_id must be letters, digits, '_' or '-'")
+        if actor.startswith("session:"):
+            own = actor[len("session:"):]
+        elif actor == "prime":
+            own = self.prime().get("session_id")
+            if not own:
+                if session_id is None:
+                    return None
+                raise Refused(403, "the Prime seat's session id is not known yet, so prime cannot name a session")
+        else:
+            return session_id
+        if session_id is not None and session_id != own:
+            raise Refused(403, f"{actor} may post only for its own session")
+        return own
 
     def resolve_tangent(self, tid: str, how: Any, ref: Any, *, actor: str, cls: str, command_id: str) -> dict:
         try:
@@ -442,6 +587,7 @@ class Control:
         with self.lock:
             if self.raised is None:
                 self.raised = flags_mod.raised_causes(self.log.all(contains='"flag"'))
+            lineages = self.lineage_map()
             events, self.flag_cursor = self.log.read_since(self.flag_cursor)
             fresh = [e for e in events if (ts_of(e) or 0) >= self.started - FLAG_LOOKBACK_SECONDS]
             self.recent_edits = [e for e in self.recent_edits if (ts_of(e) or 0) >= now - EDIT_MEMORY_SECONDS]
@@ -450,18 +596,20 @@ class Control:
             live = self.live()
             live_ids = ({s.get("session_id") for s in live.get("sessions") or []}
                         if live.get("status") == "ok" else None)
-            found = flags_mod.new_flags(self.recent_edits + others, live_ids=live_ids, raised=self.raised)
+            found = flags_mod.new_flags(self.recent_edits + others, live_ids=live_ids, raised=self.raised, now=now,
+                                        lineages=lineages)
             for f in found:
                 self._append("flag", "hook", "observe", None, **f)
-            self.pending_ping += found
+                # Move the kind to the end, so the ping names the newest kind.
+                self.pending_ping[f["flag"]] = self.pending_ping.pop(f["flag"], 0) + 1
             if self.pending_ping and now - self.last_ping >= PING_SECONDS:
                 seat = self.prime()
                 if seat.get("running"):
-                    kind = self.pending_ping[-1]["flag"]
+                    kind = next(reversed(self.pending_ping))
                     try:
                         self.type_text(seat["tmux"], f"[flag {kind}] run: scripts/universe digest")
                         self.last_ping = now
-                        self.pending_ping = []
+                        self.pending_ping = {}
                         self._append("prime_pinged", "hook", "observe", None, flag=kind, tmux=seat["tmux"])
                     except (ValueError, RuntimeError) as exc:
                         print(f"prime ping failed: {exc}", flush=True)
@@ -469,6 +617,10 @@ class Control:
 
 
 # ----- HTTP -------------------------------------------------------------------------------
+
+def allowed_hosts(port: int) -> frozenset[str]:
+    return frozenset({f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"})
+
 
 def make_app(control: Control, *, token: Callable[[], str], prime_token: Callable[[], str],
              flag_seconds: float | None = FLAG_SECONDS) -> web.Application:
@@ -508,17 +660,23 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         need = required(body) if callable(required) else required
         if CLASS_RANK[cls] < CLASS_RANK[need]:
             return web.json_response({"error": f"this needs authority_class {need}, got {cls}"}, status=403)
+        route = f"{request.method} {request.path}"
         async with cmd_lock:
             prior = await asyncio.to_thread(control.log.find_command, cid)
             if prior is not None:
+                # A command_id belongs to one route, one actor and one token holder.
+                if (prior.get("route"), prior.get("actor"), prior.get("holder")) != (route, actor, holder):
+                    return web.json_response({"error": "this command_id was used for another route, actor or "
+                                                       "token"}, status=409)
                 return web.json_response({**(prior.get("result") or {}), "repeat": True},
                                          status=int(prior.get("status") or 200))
             try:
                 result, status = await asyncio.to_thread(fn, body, actor, cls, cid), 200
             except Refused as exc:
                 result, status = {"error": exc.reason}, exc.status
-            await asyncio.to_thread(control.log.append, "command", actor=actor, authority_class=cls, command_id=cid,
-                                    route=f"{request.method} {request.path}", status=status, result=result)
+            if status < 500:  # a transient failure is not remembered, so a retry can succeed
+                await asyncio.to_thread(control.log.append, "command", actor=actor, authority_class=cls,
+                                        command_id=cid, route=route, holder=holder, status=status, result=result)
         return web.json_response(result, status=status)
 
     async def health(_):
@@ -566,7 +724,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
     async def post_events(request):
         def fn(body, actor, cls, cid):
             kind = body.get("kind")
-            sid = body.get("session_id") or (actor[len("session:"):] if actor.startswith("session:") else None)
+            sid = control.own_session(actor, body.get("session_id"))
             if kind == "blocked":
                 reason = (body.get("reason") or "").strip() if isinstance(body.get("reason"), str) else ""
                 if not reason:
@@ -643,7 +801,17 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         if task:
             task.cancel()
 
-    app = web.Application()
+    @web.middleware
+    async def host_check(request, handler):
+        # Only a loopback Host for the port this server listens on. A web page that rebinds a
+        # name to 127.0.0.1 sends its own name as Host, so it is refused (DNS rebinding).
+        sock = request.transport.get_extra_info("sockname") if request.transport else None
+        port = sock[1] if isinstance(sock, tuple) and len(sock) >= 2 else PORT
+        if request.host not in allowed_hosts(port):
+            return web.json_response({"error": f"Host {request.host!r} is not allowed"}, status=403)
+        return await handler(request)
+
+    app = web.Application(middlewares=[host_check])
     if flag_seconds:
         app.on_startup.append(flag_loop)
         app.on_cleanup.append(stop_flag_loop)

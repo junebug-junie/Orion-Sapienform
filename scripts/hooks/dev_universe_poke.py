@@ -31,7 +31,8 @@ SPAWN_RE = re.compile(r"^sp-[0-9a-f]{6,32}$")
 
 def poke(state_dir: Path) -> bool:
     try:
-        state_dir.mkdir(parents=True, exist_ok=True)
+        state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(state_dir, 0o700)  # the folder holds the tokens and the log
         path = state_dir / "poke"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
         os.close(fd)

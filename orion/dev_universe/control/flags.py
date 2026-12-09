@@ -1,10 +1,11 @@
 """Flags for Prime, and Prime's digest. Both are plain functions of the log: no model call.
 
-Flags (each raised once per cause):
+Flags (each raised once per cause; same_file at most once per file and pair per 10 minutes):
 
 - same_file: two different live sessions edited the same file within 60 s. Same absolute
   path means one checkout (mode clobber); same repo path in two worktrees means a later
-  merge conflict (mode merge).
+  merge conflict (mode merge). Two sessions in one handoff lineage (a predecessor and its
+  successor) are one line of work, so they are never flagged.
 - blocked: a session ran `scripts/universe blocked "<reason>"`.
 - scope_change: a session ran `scripts/universe scope "<scope>"`.
 - tangent_parked: a handoff parked a new tangent.
@@ -18,11 +19,15 @@ from typing import Any, Iterable
 from orion.dev_universe.control.log import ts_of
 
 SAME_FILE_SECONDS = 60.0
+# The same file and pair of sessions is flagged again only after this many seconds.
+SAME_FILE_REFLAG_SECONDS = 600.0
 
 
 def same_file_flags(edits: Iterable[dict], live_ids: set[str] | None = None,
-                    window: float = SAME_FILE_SECONDS) -> list[dict[str, Any]]:
-    """Candidate same_file flags from edit events. live_ids None: liveness unknown, keep all."""
+                    window: float = SAME_FILE_SECONDS, lineages: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Candidate same_file flags from edit events. live_ids None: liveness unknown, keep all.
+    lineages: session id -> handoff lineage; two sessions in one lineage are not flagged."""
+    lineages = lineages or {}
     groups: dict[str, list[tuple[float, dict]]] = defaultdict(list)
     for ev in edits:
         if ev.get("kind") != "edit":
@@ -43,6 +48,9 @@ def same_file_flags(edits: Iterable[dict], live_ids: set[str] | None = None,
                 if tj - ti > window:
                     break
                 if a["session_id"] == b["session_id"]:
+                    continue
+                la, lb = lineages.get(a["session_id"]), lineages.get(b["session_id"])
+                if la is not None and la == lb:
                     continue
                 if a["path"] == b["path"]:
                     mode = "clobber"
@@ -74,19 +82,29 @@ def event_flags(events: Iterable[dict]) -> list[dict[str, Any]]:
     return out
 
 
-def new_flags(events: list[dict], *, live_ids: set[str] | None, raised: set[str]) -> list[dict[str, Any]]:
-    """Flags whose cause was not raised before. events: the recent log (edits and others)."""
-    found = same_file_flags(events, live_ids) + event_flags(events)
+def new_flags(events: list[dict], *, live_ids: set[str] | None, raised: dict[str, float], now: float,
+              lineages: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Flags not raised before. raised: cause -> when it was last raised (updated here).
+    A same_file cause may be raised again after SAME_FILE_REFLAG_SECONDS; other causes never.
+    events: the recent log (edits and others)."""
+    found = same_file_flags(events, live_ids, lineages=lineages) + event_flags(events)
     out = []
     for f in found:
-        if f["cause"] not in raised:
-            raised.add(f["cause"])
-            out.append(f)
+        last = raised.get(f["cause"])
+        if last is not None and (f["flag"] != "same_file" or now - last < SAME_FILE_REFLAG_SECONDS):
+            continue
+        raised[f["cause"]] = now
+        out.append(f)
     return out
 
 
-def raised_causes(events: Iterable[dict]) -> set[str]:
-    return {e["cause"] for e in events if e.get("kind") == "flag" and isinstance(e.get("cause"), str)}
+def raised_causes(events: Iterable[dict]) -> dict[str, float]:
+    """cause -> when it was last raised, from logged flag events."""
+    out: dict[str, float] = {}
+    for e in events:
+        if e.get("kind") == "flag" and isinstance(e.get("cause"), str):
+            out[e["cause"]] = max(out.get(e["cause"], 0.0), ts_of(e) or 0.0)
+    return out
 
 
 def digest(*, since: int, cursor: int, new_events: list[dict], tangents: dict[str, dict],

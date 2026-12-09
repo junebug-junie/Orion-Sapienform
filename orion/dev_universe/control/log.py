@@ -16,6 +16,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -25,6 +26,8 @@ from typing import Any, Iterable
 LOG_NAME = "log.jsonl"
 ACTORS_FIXED = ("juniper", "prime", "hook")
 AUTHORITY_CLASSES = ("observe", "propose", "coordinate", "execute")
+# A session id: no ']', space or newline, so an actor cannot fake a "[from ...]" header.
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
 
 def state_dir(override: Path | str | None = None) -> Path:
@@ -35,12 +38,12 @@ def state_dir(override: Path | str | None = None) -> Path:
 
 
 def valid_actor(actor: Any) -> bool:
-    """juniper, prime, hook, or session:<id>."""
+    """juniper, prime, hook, or session:<id> (id: letters, digits, '_' or '-', at most 80)."""
     if not isinstance(actor, str):
         return False
     if actor in ACTORS_FIXED:
         return True
-    return actor.startswith("session:") and 0 < len(actor) - len("session:") <= 80
+    return actor.startswith("session:") and bool(SESSION_ID_RE.match(actor[len("session:"):]))
 
 
 def iso(ts: float | None = None) -> str:

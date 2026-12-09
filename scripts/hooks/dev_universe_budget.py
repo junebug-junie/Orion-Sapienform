@@ -76,7 +76,9 @@ def decide(payload: dict, env) -> dict | None:
             note = (f"[Claude universe handoff] This session is past its handoff budget ({ev['reason']}). "
                     + HANDOFF_INSTRUCTION)
             out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note}}
-    folder.mkdir(parents=True, exist_ok=True)
+    for d in (state, folder):  # the state folder holds the tokens and the log: owner only
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
     tmp = path.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:

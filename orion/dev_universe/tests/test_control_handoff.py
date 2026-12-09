@@ -51,7 +51,7 @@ def test_seconding_needs_an_open_id():
 
 def test_too_long_or_no_frontmatter_is_refused():
     with pytest.raises(H.HandoffError, match="limit"):
-        H.validate(page() + "x" * H.MAX_PAGE_CHARS)
+        H.validate(page() + "x" * H.MAX_PAGE_BYTES)
     with pytest.raises(H.HandoffError, match="frontmatter"):
         H.validate("## Doing\n")
 
@@ -66,10 +66,31 @@ def test_template_validates_and_its_comment_is_ignored(tmp_path):
     assert H.next_page_path(tmp_path, "lin-1") == tmp_path / "handoff" / "lin-1" / "1.md"
 
 
-def test_assign_ids_rewrites_new_lines_in_order():
-    text = page(suggested="- new: A\n  - sub: A1\n- new: B")
-    out = H.assign_ids(text, ["t-111111", "t-222222"])
-    assert "- t-111111: A" in out and "- t-222222: B" in out and "- new:" not in out
+def test_assign_ids_rewrites_new_and_sub_lines_in_order():
+    text = page(suggested="- new: A\n  - sub: A1\n- t-3f9a1c: B\n  - sub: B1\n- new: C")
+    out = H.assign_ids(text, ["t-111111", "t-222222", "t-333333", "t-444444"])
+    assert "- t-111111: A\n  - t-222222: A1\n- t-3f9a1c: B\n  - t-333333: B1\n- t-444444: C" in out
+    assert "- new:" not in out and "- sub:" not in out
+    # The rewritten page still parses: every line is now a second of a known id.
+    got = H.validate(out)["tangents"]
+    assert [(t["op"], t.get("id")) for t in got] == [("second", "t-111111"), ("second", "t-222222"),
+                                                      ("second", "t-3f9a1c"), ("second", "t-333333"),
+                                                      ("second", "t-444444")]
+
+
+def test_assign_ids_ignores_a_heading_inside_a_comment():
+    # validate ignores the comment, so the '## Read first' inside it does not end the section.
+    sug = "<!--\n## Read first\n- new: in a comment\n-->\n- new: real idea"
+    text = page(suggested=sug)
+    assert [t["title"] for t in H.validate(text)["tangents"]] == ["real idea"]
+    out = H.assign_ids(text, ["t-111111"])
+    assert "- t-111111: real idea" in out and "- new: in a comment" in out
+
+
+def test_page_cap_is_bytes_not_twenty_thousand_chars():
+    assert H.validate(page(suggested="- new: " + "x" * 30_000))  # was refused at 20,000 characters
+    with pytest.raises(H.HandoffError, match="bytes"):
+        H.validate(page(suggested="- new: " + "é" * 33_000))  # 66,000 bytes
 
 
 def test_lineage_of_follows_the_handoff():

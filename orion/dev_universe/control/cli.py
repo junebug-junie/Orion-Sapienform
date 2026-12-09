@@ -13,12 +13,14 @@
 
 Who is acting: the Prime seat (ORION_DEV_UNIVERSE_SEAT=prime) acts as prime with prime.token.
 Otherwise a Claude session acts as session:<id> (CLAUDE_CODE_SESSION_ID, or --session), and
-Juniper in a plain shell passes --actor juniper. Every write gets a fresh command_id.
+Juniper in a plain shell passes --actor juniper. Every write gets a fresh command_id, except
+handoff submit: its id comes from the page path and text, so a retry repeats, never doubles.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -65,6 +67,9 @@ class Client:
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 return json.loads(resp.read() or b"{}")
+        except TimeoutError:
+            raise CliError(f"{method} {path}: no answer from the control plane within 60 s. It may still be "
+                           "working; run the same command again (a handoff retry is safe).") from None
         except urllib.error.HTTPError as exc:
             try:
                 why = json.loads(exc.read() or b"{}").get("error")
@@ -72,6 +77,9 @@ class Client:
                 why = None
             raise CliError(f"{method} {path} refused ({exc.code}): {why or exc.reason}") from None
         except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise CliError(f"{method} {path}: no answer from the control plane within 60 s. "
+                               "Run the same command again (a handoff retry is safe).") from None
             raise CliError(f"the control plane is not answering at {self.url} ({exc.reason}). "
                            "Is orion-dev-universe-control running?") from None
 
@@ -83,8 +91,19 @@ def _token(state: Path, name: str) -> str:
         raise CliError(f"no token at {state / name}: start the control plane first") from None
 
 
-def _post(client: Client, path: str, actor: str, cls: str, **body: Any) -> dict:
-    return client.call("POST", path, {**body, "command_id": uuid.uuid4().hex, "actor": actor, "authority_class": cls})
+def _post(client: Client, path: str, actor: str, cls: str, *, command_id: str | None = None, **body: Any) -> dict:
+    return client.call("POST", path, {**body, "command_id": command_id or uuid.uuid4().hex, "actor": actor,
+                                      "authority_class": cls})
+
+
+def handoff_command_id(path: Path) -> str:
+    """One command_id per page path and content, so a retry after a timeout cannot start a
+    second successor: the control plane answers a repeated id with the first result."""
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        raise CliError(f"cannot read the page: {exc}") from None
+    return "hof-" + hashlib.sha256(str(path).encode() + b"\0" + content).hexdigest()[:40]
 
 
 def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
@@ -105,8 +124,9 @@ def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
     text = handoff_mod.render_template(lineage=lineage, from_session=session_id, written_at=iso(),
                                        worktree=wt[2] if wt else cwd, prs=prs, open_tangents=open_t)
     path = handoff_mod.next_page_path(state, lineage)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    for folder in (state, state / "handoff", path.parent):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as fh:
         fh.write(text)
@@ -157,7 +177,9 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             return 0
         client = client or Client(args.url, _token(state, token_name))
         if args.cmd == "handoff":
-            r = _post(client, "/handoffs", actor, "coordinate", page_path=str(Path(args.path).expanduser().resolve()))
+            page = Path(args.path).expanduser().resolve()
+            r = _post(client, "/handoffs", actor, "coordinate", command_id=handoff_command_id(page),
+                      page_path=str(page))
             print(f"handed off: successor in tmux {r.get('tmux')} (spawn {r.get('spawn_id')}); "
                   f"parked {r.get('parked')}, seconded {r.get('seconded')}. This session stays open; "
                   "Juniper closes it.", file=out)
@@ -190,6 +212,9 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
         return 0
     except (CliError, ValueError, handoff_mod.HandoffError) as exc:
         print(f"universe: {exc}", file=sys.stderr)
+        return 1
+    except TimeoutError:
+        print("universe: no answer from the control plane in time. Run the same command again.", file=sys.stderr)
         return 1
 
 

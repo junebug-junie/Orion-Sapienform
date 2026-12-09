@@ -1279,7 +1279,10 @@ Every continuity render carries the stamp (issue #4792), not only a chat thread.
 lived memories alone (consult turns, PR round-ups, any turn with no chat rows in the window) gets
 a no-thread stamp: chat counts 0, `orion_share` null, `rendered_lines` 0. `block_holds` names
 what the block held: `["chat_thread"]`, `["lived_memories"]`, both, or `[]` (nothing rendered);
-`lived_lines` counts the lived lines. The measure script splits `stamped_turns` into
+`lived_lines` counts the lived lines. `lived_none_found` replaces `lived_memories` when the
+reader ran degraded and its block only says it found nothing; `other_lines` replaces `chat_thread`
+when rendered lines carry no chat author. `recall_debug.selected_ids_source` reads `fusion_empty`
+on a no-thread turn (fusion picked no chat line; selected_ids are the lived ids). The measure script splits `stamped_turns` into
 `stamped_turns_chat_thread`, `stamped_turns_lived_only` and `stamped_turns_empty_block`; use
 `--workflow '%'` to read consult and round-up turns with chat.
 `--strict` exits 1 on a fail. A window with no continuity block is verdict `nothing_to_judge`:

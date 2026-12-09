@@ -165,3 +165,59 @@ def test_governor_started_at_parses_docker_nanoseconds(monkeypatch):
     assert mod._governor_started_at("gov") == "2026-12-09T04:01:46.309443"
     monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **kw: _sp.CompletedProcess(cmd, 1, stdout=""))
     assert mod._governor_started_at("gov") is None
+
+
+# --- review findings on the first draft -------------------------------------------------------
+
+
+def test_an_empty_render_stamp_cannot_hide_a_missing_stamp(monkeypatch):
+    """Turn A has a block and no stamp; turn B was stamped with nothing rendered. Counting
+    len(stamped) < owed let B cancel A and the verdict read pass."""
+    from test_continuity_stamp_bus_reply import _main_with, _measure_module
+
+    mod = _measure_module()
+    traces = [{"c": "a", "t": "2026-12-09T01:00:00", "cd": "[Lived memories ...]\n- x", "stamp": None, "missing": True},
+              {"c": "b", "t": "2026-12-09T01:01:00", "cd": "", "stamp": dict(EMPTY_STAMP)}]
+    acc = _main_with(monkeypatch, mod, traces, full=True)
+    assert acc["verdict"] == "fail"
+    assert acc["reasons"] == ["1 turns with a continuity block carried no stamp"]
+
+
+def test_block_holds_names_degraded_none_found_and_non_chat_lines():
+    none_found = ca.stamp_block_holds(
+        ca.no_thread_stamp(max_share=0.25, floor_chars=280, bound_enabled=True), lived_rendered=True, lived_lines=0
+    )
+    assert none_found["block_holds"] == [ca.HOLDS_LIVED_NONE_FOUND]
+    other = ca.no_thread_stamp(max_share=0.25, floor_chars=280, bound_enabled=True)
+    other.update(rendered_lines=1, unknown_chars=40)
+    assert ca.stamp_block_holds(other, lived_rendered=False, lived_lines=0)["block_holds"] == [ca.HOLDS_OTHER_LINES]
+    chat = ca.no_thread_stamp(max_share=0.25, floor_chars=280, bound_enabled=True)
+    chat.update(rendered_lines=1, user_chars=12)
+    assert ca.stamp_block_holds(chat, lived_rendered=True, lived_lines=2)["block_holds"] == [
+        ca.HOLDS_CHAT_THREAD, ca.HOLDS_LIVED_MEMORIES]
+
+
+def test_selected_ids_source_says_fusion_empty_on_a_no_thread_turn(monkeypatch):
+    worker = _wire(monkeypatch, falkor_calls=[])
+    _no_chat(monkeypatch, worker)
+    worker.set_lived_memory(_LivedReader())
+    try:
+        reply = asyncio.run(worker.handle_recall(_request(worker, diagnostic=True), bus=_Bus()))
+    finally:
+        worker.set_lived_memory(None)
+    rd = reply.payload["debug"]["decision"]["recall_debug"]
+    assert rd["selected_ids_source"] == "fusion_empty"
+    assert reply.payload["debug"]["decision"]["selected_ids"] == ["episode_memory:m1", "episode_memory:m2"]
+
+
+def test_governor_started_at_ignores_docker_zero_time(monkeypatch):
+    import subprocess as _sp
+
+    from test_continuity_stamp_bus_reply import _measure_module
+
+    mod = _measure_module()
+    monkeypatch.setattr(mod.subprocess, "run",
+                        lambda cmd, **kw: _sp.CompletedProcess(cmd, 0, stdout="0001-01-01T00:00:00Z\n"))
+    started = mod._governor_started_at("gov")
+    # Parsed, and older than any --since, so the log span stays the whole window.
+    assert started is not None and mod._naive_utc(started) < mod._naive_utc("2026-12-09T00:00")

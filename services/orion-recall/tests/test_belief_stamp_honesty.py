@@ -132,10 +132,12 @@ def test_bound_removed_orion_chars_is_not_flagged():
 def test_belief_stamps_merge_two_rows_for_one_turn(monkeypatch):
     mod = _measure()
     first = {"schema": "belief_authorship.v1", "orion_reply_chars": 100, "user_chars": 50, "unknown_chars": 0,
+             "floor_chars": 280, "max_share": 0.25, "allowance_chars": 280, "orion_cut_line_ids": ["x1"],
              "rendered_chat_lines": 2, "orion_lines_clamped": 1, "bound_fired": True, "over_allowance": False,
              "rendered_over_allowance": False, "bound_fired_injected": False, "bound_fired_recency": True,
              "orion_share": 0.66}
     second = {"schema": "belief_authorship.v1", "orion_reply_chars": 40, "user_chars": 60, "unknown_chars": 5,
+              "floor_chars": 280, "max_share": 0.25, "allowance_chars": 280, "orion_cut_line_ids": ["x2", "x1"],
               "rendered_chat_lines": 1, "orion_lines_clamped": 0, "bound_fired": False, "over_allowance": False,
               "rendered_over_allowance": True, "bound_fired_injected": True, "bound_fired_recency": False,
               "orion_share": 0.4}
@@ -155,7 +157,19 @@ def test_belief_stamps_merge_two_rows_for_one_turn(monkeypatch):
     assert one["rendered_chat_lines"] == 3 and one["orion_lines_clamped"] == 1
     assert one["bound_fired"] is True and one["rendered_over_allowance"] is True
     assert one["bound_fired_injected"] is True and one["bound_fired_recency"] is True
-    assert one["orion_share"] == 0.4  # not summable: latest row
+    assert one["orion_share"] == round(140 / 250, 4)  # from the summed chars, not the last row
+    assert one["floor_chars"] == 280 and one["max_share"] == 0.25  # settings are never summed
+    assert one["allowance_chars"] == 560  # each digest's room, summed on purpose
+    assert one["orion_cut_line_ids"] == ["x1", "x2"]
+
+
+def test_belief_merge_keeps_none_when_no_row_judged():
+    mod = _measure()
+    a = {"over_allowance": None, "bound_fired": False, "user_chars": 0, "orion_reply_chars": 10}
+    merged = mod._merge_belief_stamp(mod._merge_belief_stamp(None, a), dict(a))
+    assert merged["over_allowance"] is None and merged["orion_share"] is None
+    b = mod._merge_belief_stamp(mod._merge_belief_stamp(None, a), {**a, "over_allowance": False})
+    assert b["over_allowance"] is False
 
 
 def test_measure_script_reports_path_and_added_chars(monkeypatch):

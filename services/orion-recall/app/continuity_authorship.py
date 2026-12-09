@@ -343,6 +343,10 @@ def author_census(call_ids: List[List[str]], rows_by_id: Dict[str, Dict[str, Any
 # What a continuity block can hold (stamp["block_holds"], issue #4792).
 HOLDS_CHAT_THREAD = "chat_thread"
 HOLDS_LIVED_MEMORIES = "lived_memories"
+# The lived reader ran degraded and its block says it found nothing (0 lines).
+HOLDS_LIVED_NONE_FOUND = "lived_none_found"
+# Lines rendered that carry no chat author (no Juniper, Orion, peer or AI Town chars).
+HOLDS_OTHER_LINES = "other_lines"
 
 
 def stamp_block_holds(stamp: Dict[str, Any], *, lived_rendered: bool, lived_lines: int) -> Dict[str, Any]:
@@ -351,10 +355,14 @@ def stamp_block_holds(stamp: Dict[str, Any], *, lived_rendered: bool, lived_line
     scripts/measure_continuity_self_echo.py read this to tell a lived-memory-only block from a
     chat thread."""
     holds: List[str] = []
-    if int(stamp.get("rendered_lines") or 0) > 0:
+    chat_chars = sum(int(stamp.get(k) or 0) for k in (
+        "user_chars", "quoted_chars", "orion_reply_chars", "orion_unprompted_chars", "peer_chars", "npc_chars"))
+    if chat_chars > 0:
         holds.append(HOLDS_CHAT_THREAD)
+    elif int(stamp.get("rendered_lines") or 0) > 0:
+        holds.append(HOLDS_OTHER_LINES)
     if lived_rendered:
-        holds.append(HOLDS_LIVED_MEMORIES)
+        holds.append(HOLDS_LIVED_MEMORIES if lived_lines > 0 else HOLDS_LIVED_NONE_FOUND)
     stamp["block_holds"] = holds
     stamp["lived_lines"] = int(lived_lines)
     return stamp

@@ -112,6 +112,8 @@ def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
     bound runs only inside fusion._bound_continuity_self_echo, which always stamps
     fusion_selected_ids (captured before the bound). So:
     - stamp with the list -> "fusion_pre_bound";
+    - stamp with an empty list -> fusion selected no chat line (a no-thread stamp, issue #4792;
+      the block is lived memories or nothing) -> "fusion_empty";
     - no stamp -> no bound ran, bundle.items are fusion's picks -> "fusion_unbounded";
     - stamp without the list (should not happen) -> "post_bound_fallback", visible in
       recall_debug.selected_ids_source so the series boundary stays readable."""
@@ -125,7 +127,7 @@ def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
         logger.warning("continuity stamp without fusion_selected_ids; selected_ids are post-bound")
         return items, "post_bound_fallback"
     seen = set(fused)
-    return list(fused) + [i for i in items if i not in seen], "fusion_pre_bound"
+    return list(fused) + [i for i in items if i not in seen], ("fusion_pre_bound" if fused else "fusion_empty")
 
 
 def _stamp_continuity_block(bundle: Any, *, lived_rendered: bool, lived_lines: int) -> Dict[str, Any] | None:

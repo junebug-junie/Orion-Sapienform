@@ -230,6 +230,17 @@ def _belief_stamps(since: str, until: str | None) -> dict[str, dict] | None:
 # Flags that are true for a turn when any of its belief recalls set them.
 BELIEF_OR_FLAGS = ("bound_fired", "bound_fired_injected", "bound_fired_recency", "over_allowance",
                    "rendered_over_allowance", "bound_added_orion_chars")
+# Settings, not counts: the latest row's value, never summed.
+BELIEF_SETTING_FIELDS = ("schema", "floor_chars", "max_share", "allowance_from", "bound_enabled")
+# Counts that add up across a turn's rows (chars of text, lines, ids). allowance_chars and
+# rendered_allowance_chars add up on purpose: each row's digest had its own allowance, and the
+# turn's total room is their sum (compare with the summed Orion chars).
+BELIEF_SUM_FIELDS = ("user_chars", "quoted_chars", "orion_reply_chars", "orion_unprompted_chars", "peer_chars",
+                     "npc_chars", "unknown_chars", "orion_chars_before_bound", "allowance_chars",
+                     "rendered_allowance_chars", "orion_openings_chars", "orion_chars_rendered_if_bound_off",
+                     "rendered_chat_lines", "chat_lines_selected", "chat_lines_not_rendered", "empty_chat_lines",
+                     "labels_reattached", "orion_lines_clamped", "orion_lines_clamped_injected",
+                     "orion_lines_clamped_recency")
 
 
 def _merge_belief_stamp(acc: dict | None, stamp: dict) -> dict:
@@ -238,17 +249,26 @@ def _merge_belief_stamp(acc: dict | None, stamp: dict) -> dict:
     id). stamp_rows says how many rows were merged. Other fields keep the latest row's value."""
     if acc is None:
         return {**stamp, "stamp_rows": 1}
-    out = {**acc, **{k: v for k, v in stamp.items() if k not in acc}}
+    out = dict(acc)
     for key, value in stamp.items():
         if key in BELIEF_OR_FLAGS:
-            out[key] = bool(acc.get(key)) or bool(value)
-        elif isinstance(value, bool) or not isinstance(value, (int, float)):
-            out[key] = value
-        elif key.endswith("_chars") or key.endswith("_lines") or key.startswith("orion_lines_") \
-                or key in ("labels_reattached", "chat_lines_selected", "chat_lines_not_rendered", "empty_chat_lines"):
+            # None means "not judged" (bound off); it stays None only when every row says None.
+            prev = acc.get(key)
+            out[key] = None if prev is None and value is None else (bool(prev) or bool(value))
+        elif key in BELIEF_SUM_FIELDS and isinstance(value, (int, float)) and not isinstance(value, bool):
             out[key] = (acc.get(key) or 0) + value
+        elif key.endswith("_ids") and isinstance(value, list):
+            seen = list(acc.get(key) or [])
+            out[key] = seen + [v for v in value if v not in seen]
         else:
-            out[key] = value
+            out[key] = value  # settings and anything new: the latest row's value
+    # Shares from the summed chars, so they agree with the counts (undefined with no user words).
+    orion = (out.get("orion_reply_chars") or 0) + (out.get("orion_unprompted_chars") or 0)
+    user = out.get("user_chars") or 0
+    out["orion_share"] = round(orion / (orion + user), 4) if user else None
+    before = out.get("orion_chars_before_bound")
+    if isinstance(before, (int, float)):
+        out["orion_share_before_bound"] = round(before / (before + user), 4) if user else None
     out["stamp_rows"] = int(acc.get("stamp_rows") or 1) + 1
     return out
 
@@ -559,8 +579,14 @@ def main() -> int:
     # A no-PCR thread owes no stamp (no bound ran); it has its own reason below, not this one.
     nopcr = sum(1 for p in per_turn if p.get("nopcr"))
     owed = with_block - nopcr
-    if len(stamped) < owed:
-        reasons.append(f"{owed - len(stamped)} turns with a continuity block carried no stamp")
+    # Counted per turn, never as len(stamped) < owed: since issue #4792 an empty render is stamped
+    # too, and a stamp on a turn with no block must not cancel a block turn that has none.
+    unstamped = sum(
+        1 for p, t in zip(per_turn, traces)
+        if (t.get("cd") or "").strip() and p["from"] != "stamp" and not p.get("nopcr")
+    )
+    if unstamped:
+        reasons.append(f"{unstamped} turns with a continuity block carried no stamp")
     off = sum(1 for p in stamped if not p.get("bound_enabled"))
     if off:
         reasons.append(f"{off} stamped turns ran with the bound off (measure_only)")
@@ -617,7 +643,8 @@ def main() -> int:
     if summary["acceptance"]["verdict"] == "nothing_to_judge":
         print("NOTE: no turn had a continuity block in this window: nothing to judge (not a pass, not a failure)",
               file=sys.stderr)
-    if owed > 0 and not stamped:
+    block_stamped = sum(1 for p, t in zip(per_turn, traces) if p["from"] == "stamp" and (t.get("cd") or "").strip())
+    if owed > 0 and not block_stamped:
         summary["alarm"] = (
             f"{owed} turns had a continuity block and none carried the stamp: the stamp is not reaching "
             "harness_turn_trace (check recall's bus reply and the governor log continuity_authorship_missing)"

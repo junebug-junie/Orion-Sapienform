@@ -135,7 +135,7 @@ def test_real_postgres_reads_only_written_briefs_in_the_window():
                     "autocommit": True, "prepare_threshold": 0, "row_factory": dict_row,
                     "options": f"-c search_path={schema}"}) as pool:
                 async with pool.connection() as conn:
-                    await conn.execute(MIGRATION.read_text())
+                    await conn.execute(MIGRATION.read_text(), prepare=False)  # several statements: no prepare
                     ins = ("INSERT INTO body_change_review_event (turn_id, brief_id, pr_number, thread_id, status, "
                            "occurred_at, written_at, payload_json, updated_at) "
                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)")

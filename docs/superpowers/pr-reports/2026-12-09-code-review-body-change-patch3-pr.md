@@ -124,7 +124,7 @@ Static gates from .github/workflows/orion-static-gates.yml: all 30 exit 0, inclu
   check_cortex_routing --require-base: ok
 ```
 
-The real-Postgres case in `test_body_change_review_temporal.py` skips locally (needs `ORION_ADMISSION_TEST_DSN`); CI runs it.
+The real-Postgres case in `test_body_change_review_temporal.py` ran against a throwaway postgres:16 container (the Patch 1 migration, then the chronicle's own query): 4 passed. Its first CI run failed because the multi-statement migration was sent as a prepared statement; fixed with `prepare=False`.
 
 ## Evals run
 

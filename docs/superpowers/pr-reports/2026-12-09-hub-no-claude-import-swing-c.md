@@ -34,7 +34,7 @@ The safe-sandbox and mesh least-privilege arc, Swing C: "Hub agent turns move to
 - `fcc_motor.py` and `runner.py` import the moved names back, so every old import still works.
 - `orion/hub/runtime_activity.py` and `orion/hub/turn_orchestrator.py` import from the new modules.
 - `config/integration/host_reach.yaml`: the Hub `claude_with_socket` entry is deleted.
-- New test: the gate's own walker finds no `claude` start in the Hub's import closure.
+- New tests: the gate's own walker finds no `claude` start in the Hub's import closure, and a fresh interpreter that imports the Hub app loads none of `fcc_motor`, `fcc_warm_pool`, `runner` (on main it loaded `fcc_motor` and `runner`).
 
 ## Outcome moved
 
@@ -103,6 +103,12 @@ Live read-only: docker exec orion-athena-hub, cwd of every process -> 3 x /app; 
 
 ## Review findings fixed
 
+- Finding (Orion Q1, Q2): the walker reads literal imports and its spawn detector is text; the README overclaimed.
+  - Fix: runtime import test; README names the limit; issue #4780 for the gate.
+  - Evidence: `test_importing_the_hub_app_loads_no_claude_starting_module` fails with the old import put back.
+- Finding (Orion Q3): the gate's failure text invited a one-line exception.
+  - Fix: it now says an exception is an entry Juniper decides.
+  - Evidence: `tests/test_check_host_reach.py` 32 passed.
 - Finding: the new test added `scripts/` to the import path for the whole session.
   - Fix: `monkeypatch.syspath_prepend`.
   - Evidence: `test_hub_import_closure_reaches_no_claude_spawn`.
@@ -125,7 +131,7 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 - Concern: a module move can break a caller that imports a private name through `fcc_motor` or `runner`.
 - Mitigation: every moved name is re-exported; a repo-wide scan found no broken import.
 - Live proof still owed for issue #4407: one Agent-lane chat turn from the Hub UI, with its correlation id in the governor log.
-- Issues opened: issue #4772 (an unrelated governor run died on `unrecognized_model`, found while looking for live proof). Issues closed: none.
+- Issues opened: issue #4772 (an unrelated governor run died on `unrecognized_model`, found while looking for live proof), issue #4780 (the gate's textual spawn detection). Issues closed: none.
 
 ## PR link
 

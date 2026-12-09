@@ -46,6 +46,7 @@ def report(tmp_path_factory):
     work = tmp_path_factory.mktemp("sim_scenes")
     for name in ("core.ts", "seed.ts"):
         shutil.copy2(_SIM / name, work / name)
+    shutil.copy2(_DRIVER.parent / "sim_state_pre_pr3.json", work / "sim_state_pre_pr3.json")
     shutil.copy2(_DRIVER, work / "driver.ts")
     run = subprocess.run(
         [node, "--experimental-strip-types", "--no-warnings", "driver.ts"],
@@ -74,15 +75,33 @@ def test_a2_ghost_names_rejected(report):
 
 
 def test_legacy_state_without_beliefs_is_upgraded(report):
-    """Live world was saved before PR 3: no beliefs key made every scene canned."""
+    """Live world saved before PR 3: no beliefs, facts or parts made every scene canned."""
     g = report["legacy_state"]
     assert "not affordable" in (g["legacy_scene_err"] or "")
     assert g["upgraded_scene_err"] is None
+    assert g["facts"] == {"generator.fixed": False, "shipment.cancelled": False}
+    assert g["mara_parts"] == 0
+    assert g["cash_kept"] is True
     assert g["beliefs_match_new_world"] is True
     assert g["input_untouched"] is True
-    assert g["same_object_when_current"] is True
-    assert g["legacy_purposeful"] == 0
-    assert g["upgraded_non_breeze"] >= 50
+    assert g["idempotent"] is True
+    assert g["current_untouched"] is True
+    assert g["keeps_learned_belief"] is True
+    assert g["fills_missing_belief"] is True
+    legacy = g["legacy_purposes"]
+    assert set(legacy) <= {"breeze", "remapped", "throw"}
+    up = g["upgraded_purposes"]
+    assert up.get("throw", 0) == 0
+    assert sum(v for k, v in up.items() if k not in ("breeze", "remapped")) >= 80
+    assert "buy_part" not in g["legacy_favor_ids"]
+    assert "buy_part" in g["upgraded_favor_ids"]
+    assert any(i.startswith("tell_") for i in g["upgraded_news_ids"])
+
+
+def test_scene_census_counts_canned_by_why(report):
+    c = report["census"]
+    assert c["canned"] == 2 and c["model"] == 1 and c["live"] == 1 and c["noScene"] == 1
+    assert c["total"] == 5
 
 
 def test_sentence_start_words_are_not_ghost_names(report):

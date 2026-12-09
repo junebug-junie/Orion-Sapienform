@@ -28,11 +28,11 @@ NPC↔NPC chats are one **scene** (living-world design §4, PR 3): code picks a 
 
 Live chats with Orion or Juniper stay turn-by-turn. A chat is live when either player has the human flag or is a visitor on the cards (`sim: null`: Orion, Juniper). Orion is not flagged human: Orion speaks through orion-embodiment, so a pre-written scene could never move past Orion's line. When the conversation ends, `sim/scenes:resolveLive` picks 0–2 results from the same frozen legal list.
 
-A sim state saved before beliefs existed is upgraded on load (`upgradeState` in `core.ts`): beliefs are seeded from the facts it holds, like a new world. Without it every scene failed its checks and posted the canned breeze lines.
+A sim state saved before PR 3 is upgraded on load (`upgradeState` in `core.ts`, called by `store.ts` `loadState`). It adds only what is missing: card facts, resident `.parts` stock (0), and beliefs seeded from facts, the way a new world gets them. It never overwrites a value the world holds. Without it every scene failed its checks and posted the canned breeze lines. The next scene save persists the upgrade.
 
 The entity check skips the first word of each sentence ("Agreed.", "Sounds good."). An invented name that opens a sentence now passes; one mid-sentence still fails.
 
-Health: `npx convex run sim/state:snapshot` returns `scenes`: the last 100 scenes by status, with `canned` (breeze fallback posted), `live`, and `model` counts. `canned` near `total` means the writer is failing.
+Health: `npx convex run sim/state:snapshot` returns `scenes`: the newest 100 scenes by status, with `canned` (breeze fallback posted, read from the scene's `why`), `live`, `model` (writer-produced NPC scenes) and `noScene` counts. `canned` near `total` means the writer is failing.
 
 Overlay: `convex/sim/scenes.ts`, `hooks.ts`; tables: `simScenes`. Hook patch: `patches/orion-sim-scene-hooks.patch` (after `orion-sim-core-hooks.patch`). Beliefs live in the `simState` document (`belief_set` effect). Tests: `tests/test_sim_scenes.py` (A2–A4 unit halves). Eval: `evals/scene_writer_eval.py` (A5 stub lane is structural smoke only; `SIM_SCENE_EVAL_LIVE=1` for leased live lane).
 

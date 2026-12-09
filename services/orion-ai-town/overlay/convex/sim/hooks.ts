@@ -20,7 +20,9 @@ export function characterIdForName(name: string): string | null {
 // never advance past Orion's line: the NPC said one canned line and left, in
 // all 39 live Orion chats 2026-12-08..09. Chats with a visitor are live.
 export function townIsLiveChat(names: string[], anyHuman: boolean): boolean {
-  return isLiveChat(SIM_CAST, names, anyHuman);
+  // AITOWN_ORION_NAME renames Orion's town player (continuity-ingest patch).
+  const orionName = (process.env.AITOWN_ORION_NAME || '').trim();
+  return isLiveChat(SIM_CAST, names, anyHuman) || (!!orionName && names.includes(orionName));
 }
 
 // NPC↔NPC: serve the next pre-written scene line instead of a per-turn LLM call.

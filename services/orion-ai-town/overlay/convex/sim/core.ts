@@ -280,9 +280,10 @@ export function createState(seed: number, cast: Cast): State {
 }
 
 // Seed beliefs from ground-truth facts (may later diverge via deceive scenes).
-function seedBeliefs(s: State) {
+function seedBeliefs(s: State, onlyMissing = false) {
   for (const id of residents(s)) {
     for (const fact of keys(s.facts)) {
+      if (onlyMissing && has(s.beliefs, `${id}|${fact}`)) continue;
       s.beliefs[`${id}|${fact}`] = {
         value: s.facts[fact], confidence: 0.7, source: 'seed', learned_at: 0,
       };
@@ -290,21 +291,54 @@ function seedBeliefs(s: State) {
   }
 }
 
-// A state saved before `beliefs` existed (live world bootstrapped 2026-12-07,
-// before PR 3) has no beliefs key. Every check that counts beliefs then threw,
-// which made every scene unaffordable and every purpose remap to breeze.
-// Fill it the way a new world does, from the facts it holds now.
+export const BREEZE_FALLBACK_WHY = 'breeze fallback after scene checks failed';
+
+// Scene census for sim/state:snapshot. canned = the breeze fallback was posted
+// (its why survives commit and abandon; the "fallback:" error marker does not).
+export function summarizeScenes(rows: { status: string; live?: boolean; scene?: { why?: string } | null }[]) {
+  const byStatus: Record<string, number> = {};
+  let canned = 0;
+  let live = 0;
+  let model = 0;
+  let noScene = 0;
+  for (const r of rows) {
+    byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+    if (r.live) live += 1;
+    else if (!r.scene) noScene += 1;
+    else if (r.scene.why === BREEZE_FALLBACK_WHY) canned += 1;
+    else model += 1;
+  }
+  return { total: rows.length, byStatus, canned, live, model, noScene };
+}
+
+// Visitors (sim: null on the card: Orion, Juniper) are not driven by the NPC
+// agent loop, so chats with them are live, never pre-written scenes.
 export function isLiveChat(cast: Cast, names: string[], anyHuman: boolean): boolean {
   if (anyHuman) return true;
   const visitors = new Set(cast.characters.filter((c) => !c.sim).map((c) => String(c.name)));
   return names.some((n) => visitors.has(n));
 }
 
-export function upgradeState(s: State): State {
-  if (s.beliefs && typeof s.beliefs === 'object') return s;
+// A state saved before PR 3 (live world, version 1280 on 2026-12-09) has no
+// beliefs key, no card facts and no resident parts stock. The missing beliefs
+// key made every check throw, so every scene was "not affordable" and every
+// purpose remapped to breeze. Missing facts and parts left only lend_cash and
+// agree results. Fill only what is missing, the way createState would; never
+// overwrite a value the world already holds. Same object back when complete.
+export function upgradeState(s: State, cast: Cast): State {
+  const missingFacts = keys(cast.facts ?? {}).filter((f) => !has(s.facts ?? {}, f));
+  const missingParts = residents(s).filter((id) => !has(s.stock, `${id}.parts`));
+  const hasBeliefs = !!s.beliefs && typeof s.beliefs === 'object';
+  const allFacts = keys(s.facts ?? {}).concat(missingFacts);
+  const missingBeliefs = !hasBeliefs
+    || residents(s).some((id) => allFacts.some((f) => !has(s.beliefs, `${id}|${f}`)));
+  if (!missingFacts.length && !missingParts.length && !missingBeliefs) return s;
   const next = clone(s);
-  next.beliefs = {};
-  seedBeliefs(next);
+  next.facts = next.facts ?? {};
+  for (const f of missingFacts) next.facts[f] = (cast.facts ?? {})[f];
+  for (const id of missingParts) setStock(next, `${id}.parts`, 0);
+  if (!hasBeliefs) next.beliefs = {};
+  seedBeliefs(next, true);
   return next;
 }
 
@@ -1112,7 +1146,7 @@ export function breezeFallback(participants: string[], s: State): Scene {
       { speaker: a, text: 'Steady enough. Talk later.' },
     ],
     results: [],
-    why: 'breeze fallback after scene checks failed',
+    why: BREEZE_FALLBACK_WHY,
   };
 }
 

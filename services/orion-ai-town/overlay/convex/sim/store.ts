@@ -19,7 +19,7 @@ export async function loadState(ctx: QueryCtx, worldId: Id<'worlds'>) {
     .query('simState')
     .withIndex('worldId', (q) => q.eq('worldId', worldId))
     .unique();
-  if (doc && doc.state) doc.state = upgradeState(doc.state as State);
+  if (doc && doc.state) doc.state = upgradeState(doc.state as State, SIM_CAST);
   return doc;
 }
 

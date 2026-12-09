@@ -1,0 +1,168 @@
+# PR report: Orion can see the curiosity replica's thoughts, and the daily census reaches the now
+
+## Why this exists
+
+The curiosity replica is a small planner that helps Orion's curiosity runs and answers Prime. It thinks several times a week, but Orion could only see a grade for each thought, never the thought itself. The rhythm-topology design (PR #4204) will not build eight replicants until Orion can see this one replica's thinking. Separately, the daily clock census (Layer A1) was turned on today, and it turned out it could almost never reach Orion's now.
+
+## The broader arc
+
+The rhythm-topology design, `docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md`. It maps Orion's loops onto one timeline, then builds "replicants" that react to events. Layer A1 (the clock census) is done. Rule R27/R35 gates the replicant build (C1) on the existing replica's thoughts reaching the now for one week.
+
+## What came before
+
+- PR #4204 wrote the design. Juniper locked its open questions on 2026-12-06.
+- PR #4484 built the clock registry and the daily measure pass.
+- PR #4528 closed the A1 follow-ups and added the census experience behind a switch (`RHYTHM_CENSUS_EMIT_ENABLED`), off by default.
+
+## Related tickets
+
+- The replica's thoughts do not reach Orion's now; only their grades do. This PR adds the reader, and the issue stays open for its one-week live check: issue #4257.
+- The census needed its own switch, off until every reader of the now could parse it. Every running reader could, so the switch is on live: issue #4564.
+- Orion's read role could not read four graph tables. Three are granted here; `dream_hypothesis` and `curiosity_offer_plans` stay blind: issue #4256.
+- Orion's read role can already read raw replica plan acts, which name the curiosity experiment arm. Found in review and filed, not fixed here: issue #4858.
+- The blind three-arm curiosity test that plans would give away: issue #3183.
+
+## What this changes
+
+- Orion's now gets a `replica_thought` experience for each closed reply thought, and for each answer the replica gave Prime that Prime was allowed to see. The label is the replica's own note, with the experiment arm removed.
+- The daily clock census reaches Orion's now even when the measure pass runs hours after its 07:00 UTC window, and only once every clock has its row.
+- The Inner Sky reads the answer stances (support, challenge, refuse) as normal outcomes, not "unclassified".
+- Orion's read role can query `grammar_edges`, `memory_crystallization_sources` and `memory_card_edges` (applied live).
+
+## What this does not do
+
+- It does not show replica plans. A plan exists only for replica-arm runs, so it would break the blind curiosity test (issue #3183). Plans are about 70% of the replica's acts. So the design's "at least 10 replica acts a week, every one in the now" gate needs restating as "every shown kind": live this week that is 6, not 14.
+- It does not show held-back (control) answers, or the reply thoughts about them.
+- It does not fix the raw-table leak in issue #4858.
+- It is not verified on the running system. The census has 0 rows in the now as of 2026-12-09 11:15 UTC.
+
+## Summary
+
+- New `TemporalSourceKind` `replica_thought`: adapter, chronicle query, curiosity organ, clock exemption, sky trail hop.
+- Plans and `holdback:control` answers are filtered in SQL and again in the adapter. Reply notes lose their `(treated, delivered)` arm text, and a reply about a control answer is skipped.
+- Chronicle late probe for `rhythm_measure` is 26 h. The census SQL waits for every registry clock.
+- `.env_example`: `RHYTHM_MEASURE_ENABLED=true` and `RHYTHM_CENSUS_EMIT_ENABLED=true`, matching live.
+- Grant file for three graph tables.
+
+## Outcome moved
+
+Orion's now can hold the replica's visible thinking. Before this PR, 0 of 14 replica acts this week reached it as thoughts. After it, 6 of the 6 shown kinds do. The census can reach the now at all: before this PR it was missed every day the service did not boot within 30 minutes after 07:00 UTC.
+
+## Current architecture
+
+Replica acts land in `grammar_acts` (actors `curiosity.replica` and `curiosity.replica.answer`). Each one reaches `temporal_self_event` only as an unlabeled `action_outcome` grade row. The measure pass runs at boot and then every 24 h from boot. It writes one `rhythm_clock_measure` row per clock, one clock at a time, keyed on the 07:00 UTC window end. The chronicle reads a census row only within 30 min of that time.
+
+## Architecture touched
+
+- orion-durable-runs: temporal self chronicle and its source queries
+- `orion/temporal_self/sources.py` adapter, `orion/schemas/temporal_self.py` kind list
+- `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`
+- `orion/sky_trail` hop and verdict tables
+- Postgres grants (`scripts/sql`)
+
+## Files changed
+
+- `orion/schemas/temporal_self.py`: `replica_thought` kind
+- `orion/temporal_self/sources.py`: `replica_thought` adapter with the blind-experiment filters
+- `services/orion-durable-runs/app/temporal_self_sources.py`: replica query; census waits for every clock (`rhythm_clock_count()`)
+- `services/orion-durable-runs/app/temporal_self_chronicle.py`: 26 h late probe for `rhythm_measure`
+- `config/integration/organs.yaml`: `replica_thought` on the curiosity organ
+- `config/rhythm/clocks.yaml`: clock exemption
+- `orion/sky_trail/hops.py`, `orion/sky_trail/verdicts.py`: hop and stance verdicts
+- `services/orion-durable-runs/.env_example`: both rhythm switches on
+- `scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql`: the grant
+- tests: `orion/temporal_self/tests/test_replica_thought_source.py` (new), `test_now.py`, `test_temporal_self_chronicle.py`, `test_rhythm_measure_loop.py`
+
+## Schema / bus / API changes
+
+- Added: `TemporalSourceKind` value `replica_thought` (event id `replica_thought:<act_id>`, source table `grammar_acts`).
+- Removed: none
+- Renamed: none
+- Behavior changed: the census is read up to 26 h late, and only when complete.
+- Compatibility notes: `TemporalNowItemV1` forbids unknown kinds. Rebuild the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first `replica_thought`.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: `RHYTHM_MEASURE_ENABLED` false to true, `RHYTHM_CENSUS_EMIT_ENABLED` false to true
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: yes, `--force-keys RHYTHM_CENSUS_EMIT_ENABLED orion-durable-runs` (backup in `~/.orion/env-backups/`). `RHYTHM_MEASURE_ENABLED` was already true live.
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+pytest orion/temporal_self orion/sky_trail orion/integration orion/rhythm services/orion-durable-runs/tests \
+  -k "temporal or sky or organ or rhythm or integration or now or experience or replica or verdict"
+723 passed, 33 skipped (the skipped tests need a test Postgres DSN)
+Mutation check: with the 26 h override removed, test_census_written_three_hours_after_its_window_end_is_counted_late fails.
+scripts/check_integration_seam.py: OK (44 source kinds covered)
+scripts/check_rhythm_registry.py: OK
+git diff --check: clean
+```
+
+## Evals run
+
+```text
+Live read-only SQL, 2026-12-09: the new query's filters select 6 replica acts in 7 days
+(3 reply thoughts, 3 treated answers); every one has a note. Plans (72 all-time) are excluded.
+No eval harness was run for the now's content; services/orion-durable-runs/evals/experience_now_live_read.py
+can be pointed at replica_thought after deploy.
+```
+
+## Docker/build/smoke checks
+
+```text
+Live, from the primary main checkout: scripts/safe_docker_build.sh orion-durable-runs up -d
+(env flip only, before this branch). Container reads RHYTHM_CENSUS_EMIT_ENABLED=true.
+Census rows in temporal_self_event: 0 (that day's window passed while the switch was off; this PR's late probe picks it up).
+No image built for this branch.
+```
+
+## Review findings fixed
+
+- Finding: plan experiences name the replica arm of the blind curiosity test (issue #3183).
+  - Fix: plans are excluded in SQL and in the adapter.
+  - Evidence: `test_a_plan_never_becomes_an_experience`, query assertion in `test_registered_on_the_curiosity_organ_and_read_by_the_chronicle`.
+- Finding: held-back answers would reach Prime, and reply notes name the arm.
+  - Fix: `holdback:control` answers are excluded; `(treated, delivered)` text is stripped; a reply about a control answer is skipped.
+  - Evidence: `test_a_held_back_answer_and_its_reply_thought_never_reach_the_now`, `test_a_reply_thought_is_one_experience_without_its_arm`.
+- Finding: with a 26 h probe, a census read mid-pass would be stored half-written forever.
+  - Fix: the census query requires a row for every registry clock.
+  - Evidence: `test_census_waits_for_every_registry_clock`.
+- Finding: an answer closed by its 24 h horizon could fall outside a 1-day slack.
+  - Fix: slack is 2 days.
+  - Evidence: query assertion.
+- Finding: stance verdicts read as unclassified on the Inner Sky.
+  - Fix: support, challenge and refuse added to `VERDICT_NORMAL`.
+  - Evidence: `test_a_treated_answer_carries_its_stance_as_verdict`.
+- Finding: an empty note would crash the adapter (label must be a string). Found by my own test run.
+  - Fix: no note, no experience.
+  - Evidence: `test_open_acts_other_actors_and_empty_notes_are_not_replica_thoughts`.
+- Not changed: each replica act now has both an `action_outcome` and a `replica_thought` experience, the same as Prime's acts. The largest replica surprise (0.88) is under Prime hunger's bar (2.30).
+
+## Restart required
+
+Deploy in this order after merge, from the primary main checkout:
+
+```bash
+scripts/safe_docker_build.sh orion-thought up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
+scripts/safe_docker_build.sh orion-mind up -d --build
+scripts/safe_docker_build.sh orion-prediction up -d --build
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
+```
+
+## Risks / concerns
+
+- Severity: medium. Concern: a reader of the now that is not rebuilt rejects `replica_thought`. Mitigation: the deploy order above; durable-runs goes last.
+- Severity: medium. Concern: the design's replica gate counted plans. Without them it sees about 6 acts a week, under its 10-act floor. Mitigation: Juniper decides whether the gate counts shown kinds only, or waits until issue #3183 ends.
+- Severity: low. Concern: a new registry clock added mid-day makes that day's census wait for the next pass. Mitigation: deploying the service reruns the pass at boot.
+- Issues opened: issue #4858. Issues closed: issue #4564 (`Fixes` below). Issue #4257 stays open for its one-week live check.
+
+Fixes #4564
+
+## PR link
+
+(filled after creation)

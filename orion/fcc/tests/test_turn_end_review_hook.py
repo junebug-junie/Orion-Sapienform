@@ -393,3 +393,20 @@ def test_a_crashed_hook_line_carries_the_correlation_id(tmp_path, monkeypatch):
     h.main("{}", ["--state-dir", str(tmp_path)])
     row = json.loads((tmp_path / h.DECISIONS_FILE).read_text().splitlines()[-1])
     assert row["skipped"] == "hook_error" and row["correlation_id"] == "c-crash"
+
+
+def test_agent_mode_never_imports_the_kev_module(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "orion.fcc.turn_end_review_kev", None)   # import would raise
+    _record(tmp_path)
+    out, line = _decide(tmp_path, _input(tmp_path, PROMISED), env=_env("agent"))
+    assert out["decision"] == "block" and line["kev_error"] == "not_asked"
+
+
+def test_replace_token_rules():
+    long = "x" * 900
+    assert h.keep_answer("REPLACE_ANSWER\nShort fix.", long, completed=True) == "Short fix."
+    assert h.keep_answer("**REPLACE_ANSWER**\nShort fix.", long, completed=True) == "Short fix."
+    assert h.keep_answer("REPLACE_ANSWER", long, completed=True) == long   # no text after the token
+    assert h.REPLACE_ANSWER_TOKEN in h.agent_reason(60) and h.REPLACE_ANSWER_TOKEN in h.unfinished_reason("x.")

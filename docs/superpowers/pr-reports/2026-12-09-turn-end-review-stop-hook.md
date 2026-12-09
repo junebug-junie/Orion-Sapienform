@@ -129,6 +129,10 @@ A code-review subagent read the first commit. It found one serious problem and f
 
 ## Restart required
 
+**Merging is the deploy.** The host has the post-merge rebuild on (`.orion/post-merge-rebuild-enabled`, run by `scripts/rebuild_services_from_git_diff.sh`). This PR changes `services/orion-harness-governor/`, so when main is pulled after the merge, the governor is rebuilt and restarted with `ORION_TURN_END_REVIEW=agent`. From then on every Juniper chat turn gets one push. To merge without arming it, set `ORION_TURN_END_REVIEW=off` in the governor `.env` first.
+
+The manual command, if the auto-rebuild does not run:
+
 ```bash
 # After merge, from the clean primary main checkout (Juniper is told first):
 scripts/safe_docker_build.sh orion-harness-governor up -d --build

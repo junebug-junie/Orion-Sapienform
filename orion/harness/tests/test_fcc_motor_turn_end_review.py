@@ -11,7 +11,15 @@ from typing import Any
 
 import pytest
 
+from orion.fcc import turn_end_review_hook as h
 from orion.fcc.turn_end_review_hook import KEEP_ANSWER_TOKEN, agent_reason
+
+
+@pytest.fixture(autouse=True)
+def _state_in_tmp(tmp_path, monkeypatch):
+    # The motor writes its answer line to the decisions file; never the host's /mnt/orion-fcc/state.
+    monkeypatch.setattr(h, "DEFAULT_STATE_DIR", tmp_path)
+    return tmp_path
 from orion.harness import fcc_motor as motor
 from orion.harness.tests.test_fcc_motor_mcp import _FakeProc, _fake_fcc_env
 
@@ -89,3 +97,23 @@ def test_without_a_push_subagent_text_keeps_todays_behaviour(monkeypatch):
     lines = [_assistant("Main says hi."), _assistant("Subagent text.", parent="toolu_9")]
     final = _final(asyncio.run(_frames(monkeypatch, lines, returncode=1)))
     assert final["llm_response"] == "Subagent text."
+
+
+def test_a_short_correction_marked_replace_wins_over_the_floor(monkeypatch, tmp_path):
+    long = ANSWER * 10
+    fix = "REPLACE_ANSWER\nCorrection: the panel has two lines, not three."
+    lines = [_assistant(long), _feedback(PUSH), _assistant(fix), _result(fix)]
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    assert final["llm_response"] == "Correction: the panel has two lines, not three."
+    row = json.loads((tmp_path / h.DECISIONS_FILE).read_text().splitlines()[-1])
+    assert row["line"] == "answer" and row["correlation_id"] == "corr-ter"
+    assert row["answer_rule"] == "replace_token" and row["kept_earlier"] is False
+
+
+def test_the_answer_line_reaches_the_turn_review(monkeypatch, tmp_path):
+    lines = [_assistant(ANSWER), _feedback(PUSH), _assistant(KEEP_ANSWER_TOKEN), _result(KEEP_ANSWER_TOKEN)]
+    asyncio.run(_frames(monkeypatch, lines))
+    h._append_line({"correlation_id": "corr-ter", "ts": 1.0, "action": "block", "stop_index": 1, "arm": "B"}, tmp_path)
+    review = h.collect_turn_review("corr-ter", root=tmp_path)
+    assert review["stops"] == 1 and review["kept_earlier"] is True and review["answer_rule"] == "keep_token"
+    assert review["earlier_chars"] == len(ANSWER)

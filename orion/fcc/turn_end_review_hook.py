@@ -66,6 +66,8 @@ REVIEW_MARKER = "Turn-end review:"
 # answer. A turn with nothing to check replies with exactly this token and the motor keeps the earlier
 # answer (keep_answer). A protocol token, not a reading of Orion's prose.
 KEEP_ANSWER_TOKEN = "KEEP_ANSWER"
+# A new answer that starts with this line always replaces the earlier one, even a short correction.
+REPLACE_ANSWER_TOKEN = "REPLACE_ANSWER"
 STOP_FEEDBACK_PREFIX = "Stop hook feedback:"
 DECISIONS_ROTATE_BYTES = 8_000_000
 # keep_answer floor: a post-push reply under a third of an earlier answer of 200+ chars keeps the earlier.
@@ -251,6 +253,9 @@ def collect_turn_review(
     if written_at is not None:
         # A retry or duplicate delivery reuses the correlation id: keep only this attempt's lines.
         lines = [row for row in lines if float(row.get("ts") or 0.0) >= written_at - 1.0]
+    # The motor's answer line (record_answer) is not a stop.
+    answer = [row for row in lines if row.get("line") == "answer"]
+    lines = [row for row in lines if row.get("line") != "answer"]
     if not lines:
         return None
     first = lines[0]
@@ -267,8 +272,12 @@ def collect_turn_review(
         outcome = "no_second_stop"
     summary = {k: first.get(k) for k in (
         "arm", "mode", "turn_kind", "judged", "kev_choice", "kev_probs", "kev_ms", "kev_error", "action",
-        "reason_kind", "skipped", "budget_left_frac", "files_changed_this_turn", "delta_concurrent_risk",
+        "reason_kind", "skipped", "budget_left_frac", "budget_source", "clock_budget_sec", "record_budget_sec",
+        "files_changed_this_turn", "files_edited_by_turn", "new_dirty_not_edited", "agent_tool_available",
         "review_ceiling_sec")}
+    if answer:
+        summary.update({k: answer[-1].get(k) for k in ("earlier_chars", "after_push_chars", "kept_earlier",
+                                                       "answer_rule")})
     if second:
         last = second[-1]
         summary.update({k: last.get(k) for k in (
@@ -423,7 +432,8 @@ def _last_sentence(text: str) -> str:
 
 
 _FINAL_ANSWER = (
-    "then write your complete final answer to Juniper again: it replaces your earlier message. "
+    f"then write your complete final answer to Juniper again, starting with the line {REPLACE_ANSWER_TOKEN}: "
+    "it replaces your earlier message. "
     f"If this was a plain chat answer with nothing to check, reply with exactly {KEEP_ANSWER_TOKEN} and "
     "nothing else, and your earlier answer is kept."
 )
@@ -443,10 +453,42 @@ def agent_reason(ceiling_sec: float, *, agent_tool: bool = True) -> str:
 def unfinished_reason(last_message: str) -> str:
     quote = _last_sentence(last_message)[:300]
     return (f"{REVIEW_MARKER} you wrote: '{quote}'. Do it now, or say plainly why you can't. "
-            "Then write your complete final answer to Juniper again: it replaces your earlier message.")
+            f"Then write your complete final answer to Juniper again, starting with the line {REPLACE_ANSWER_TOKEN}: "
+            "it replaces your earlier message.")
 
 
 # --- motor side: keep the answer a push would otherwise replace -----------------------------------
+
+def answer_rule(final_text: str | None, pre_block_answer: str, resolved: str | None, *, completed: bool) -> str:
+    """Which keep_answer rule decided: replace_token, keep_token, empty, floor, cut, or rewrite."""
+    if not completed:
+        return "cut"
+    head = (final_text or "").lstrip().partition("\n")[0].strip().strip("`'\".*_: ")
+    if head == REPLACE_ANSWER_TOKEN:
+        return "replace_token"
+    bare = (final_text or "").strip().strip("`'\".*_ ").strip()
+    if bare == KEEP_ANSWER_TOKEN:
+        return "keep_token"
+    if not bare:
+        return "empty"
+    return "floor" if resolved == pre_block_answer else "rewrite"
+
+
+def record_answer(correlation_id: str | None, *, earlier: str, after_push: str | None, resolved: str | None,
+                  completed: bool, root: Path | None = None) -> dict | None:
+    """The motor's answer line in the decisions file, so the governor joins it onto
+    run_artifact.turn_end_review (motor metadata never reaches the artifact). Never raises."""
+    if not correlation_id:
+        return None
+    row = {"line": "answer", "correlation_id": correlation_id, "ts": time.time(),
+           "earlier_chars": len(earlier), "after_push_chars": len(after_push or ""),
+           "kept_earlier": resolved == earlier and (after_push or "") != earlier,
+           "answer_rule": answer_rule(after_push, earlier, resolved, completed=completed)}
+    try:
+        _append_line(row, root or state_dir())
+    except OSError:
+        return None
+    return row
 
 def is_review_feedback(event: dict) -> bool:
     """A stream-json event carrying this hook's block back into the session (a synthetic user message
@@ -471,6 +513,9 @@ def keep_answer(final_text: str | None, pre_block_answer: str | None, *, complet
         return final_text
     if not completed:
         return pre_block_answer
+    head, _, rest = (final_text or "").lstrip().partition("\n")
+    if head.strip().strip("`'\".*_: ") == REPLACE_ANSWER_TOKEN:
+        return rest.strip() or pre_block_answer   # an explicit rewrite, however short
     bare = (final_text or "").strip().strip("`'\".*_ ").strip()
     if not bare or bare == KEEP_ANSWER_TOKEN:
         return pre_block_answer
@@ -567,30 +612,31 @@ def decide(
     # churn in the same checkout (or a tool that writes without Edit/Write).
     line["files_edited_by_turn"] = len(own)
     line["new_dirty_not_edited"] = len(delta - own)
-    from orion.fcc.turn_end_review_kev import TurnEndReviewInputV1, ask_kev
-
-    review = TurnEndReviewInputV1.from_texts(
-        record.juniper_text, last,
-        tool_call_after_juniper=bool(tool_uses(entries)),
-        files_changed_this_turn=files_changed,
-    )
-    url = str(env.get(KEV_URL_ENV) or "").strip()
-    try:
-        timeout_ms = float(env.get(KEV_TIMEOUT_ENV) or 2000)
-    except ValueError:
-        timeout_ms = 2000.0
     verdict = None
     kev_error = None
     if mode == "agent":
         # Kev failed the replay gate (PR #4823): no shadow call, so Juniper's words do not go to Kev and
-        # Kev's one slot stays with substrate appraisal.
+        # Kev's one slot stays with substrate appraisal. Nothing from the Kev module is imported here.
         kev_error = "not_asked"
-    elif ask is not None:
-        verdict = ask(review)
-    elif url:
-        verdict = ask_kev(review, base_url=url, layout=KEV_LAYOUT, timeout_sec=timeout_ms / 1000.0)
     else:
-        kev_error = "no_url"
+        from orion.fcc.turn_end_review_kev import TurnEndReviewInputV1, ask_kev
+
+        review = TurnEndReviewInputV1.from_texts(
+            record.juniper_text, last,
+            tool_call_after_juniper=bool(tool_uses(entries)),
+            files_changed_this_turn=files_changed,
+        )
+        url = str(env.get(KEV_URL_ENV) or "").strip()
+        try:
+            timeout_ms = float(env.get(KEV_TIMEOUT_ENV) or 2000)
+        except ValueError:
+            timeout_ms = 2000.0
+        if ask is not None:
+            verdict = ask(review)
+        elif url:
+            verdict = ask_kev(review, base_url=url, layout=KEV_LAYOUT, timeout_sec=timeout_ms / 1000.0)
+        else:
+            kev_error = "no_url"
     if verdict is not None:
         kev_error = verdict.kev_error
     line.update({

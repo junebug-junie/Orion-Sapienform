@@ -2363,10 +2363,12 @@ async def _drive_fcc_turn(
             correlation_id, resolved == pre_block_answer and accumulated != pre_block_answer,
             len(pre_block_answer), len(accumulated),
         )
-        metadata["turn_end_review_answer"] = {
-            "earlier_chars": len(pre_block_answer), "after_push_chars": len(accumulated),
-            "kept_earlier": resolved == pre_block_answer and accumulated != pre_block_answer,
-        }
+        from orion.fcc.turn_end_review_hook import record_answer
+
+        await asyncio.to_thread(
+            record_answer, correlation_id, earlier=pre_block_answer, after_push=accumulated,
+            resolved=resolved, completed=(exit_code == 0 or saw_result),
+        )
         accumulated = resolved or ""
 
     if exit_code != 0:

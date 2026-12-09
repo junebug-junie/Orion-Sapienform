@@ -103,9 +103,15 @@ def outcomes(rt, pub):
 
 
 def terminal(rt, pub, status="completed"):
+    """The outcome carrying the witness. When Retina is called, the terminal outcome goes out first with no
+    witness, and the witness follows as a second outcome with the same status and observed_at."""
     outs = [o for o in outcomes(rt, pub) if o["status"] == status]
-    assert len(outs) == 1, outcomes(rt, pub)
-    return outs[0]
+    assert 1 <= len(outs) <= 2, outcomes(rt, pub)
+    if len(outs) == 2:
+        first, follow = outs
+        assert first["witness_reason"] is None and first["motion_observed"] is None
+        assert first["observed_at"] == follow["observed_at"]
+    return outs[-1]
 
 
 # ------------------------------------------------------------------ witness
@@ -219,17 +225,40 @@ def test_witness_call_creates_no_outbox_row(rig):
     run(clock, rt, 1.0)
     rows_during = [(r.event_id, r.channel) for r in rt.store.pending(1000)]
     assert len(fake.witness_calls()) == 1
-    # While the witness call is in flight, the terminal outcome is not queued yet,
-    # and nothing about the witness is in the outbox.
-    assert not any(eid == "pbo-a-1-completed" for eid, _ in rows_during)
+    # While the witness call is in flight the terminal outcome is ALREADY in the outbox (Orion review 2 on
+    # PR #4763): a power cut now loses only the witness, never the drive. It carries no witness fields.
+    assert ("pbo-a-1-completed", OUTCOME_CHANNEL) in rows_during
+    assert not any(eid.endswith("-witness") for eid, _ in rows_during)
     assert all(ch in (OUTCOME_CHANNEL, STATE_CHANNEL) for _, ch in rows_during)
+    early = json.loads(next(r.body for r in rt.store.pending(1000) if r.event_id == "pbo-a-1-completed"))
+    assert early["payload"]["witness_reason"] is None and early["payload"]["motion_observed"] is None
     fake.gate.set()
     assert rt.wait_witnesses(5.0)
     rows_after = [(r.event_id, r.channel) for r in rt.store.pending(1000)]
     new = [r for r in rows_after if r not in rows_during]
-    # Exactly one new row: the terminal outcome. The control loop did not run
+    # Exactly one new row: the witness follow-up, with its own outbox id. The control loop did not run
     # in between, so no state row could have been added.
-    assert new == [("pbo-a-1-completed", OUTCOME_CHANNEL)]
+    assert new == [("pbo-a-1-completed-witness", OUTCOME_CHANNEL)]
+    late = json.loads(next(r.body for r in rt.store.pending(1000) if r.event_id == "pbo-a-1-completed-witness"))
+    assert late["payload"]["witness_reason"] == "uncalibrated"
+    assert late["payload"]["observed_at"] == early["payload"]["observed_at"]
+    assert late["trace"]["outbox_event_id"] == "pbo-a-1-completed-witness"
+    assert early["trace"]["outbox_event_id"] == "pbo-a-1-completed"
+
+
+def test_shutdown_during_witness_keeps_the_terminal_row(rig):
+    """Retina never answers and the daemon stops: the terminal outcome is still durable in the outbox."""
+    clock, tr, pub, rt, fake, link = rig
+    fake.gate = threading.Event()  # never set before shutdown
+    run(clock, rt, 0.3)
+    assert rt.request_motion(req()).ok
+    run(clock, rt, 1.0)
+    assert rt.wait_witnesses(0.05) is False, "witness still in flight"
+    ids = {r.event_id for r in rt.store.pending(1000)}
+    assert "pbo-a-1-completed" in ids and "pbo-a-1-completed-witness" not in ids
+    assert rt.store.action_status("a-1") == "completed"
+    fake.gate.set()
+    assert rt.wait_witnesses(5.0)
 
 
 # ------------------------------------------------------------- camera leaf

@@ -366,7 +366,8 @@ class PhysicalBodyStoredV1(BaseModel):
     Published on orion:physical_body:stored after the Postgres commit, and
     again on conflict, so a republished row always earns a fresh ack.
     event_ids are the outbox event ids (the bus payload event_id for state,
-    `pbo-<action_id>-<status>` for outcomes). rejected maps an event id to
+    `pbo-<action_id>-<status>` for outcomes, `pbo-<action_id>-<status>-witness` for an outcome's
+    camera-witness follow-up; the Pi sends the id in the envelope trace as outbox_event_id). rejected maps an event id to
     the dead-letter reason; a rejected id is acked too, so the Pi stops
     retrying it and the reject stays visible.
     """

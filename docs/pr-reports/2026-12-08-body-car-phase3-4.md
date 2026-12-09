@@ -15,7 +15,7 @@ The physical embodiment architecture (`docs/superpowers/specs/2026-12-05-orion-p
 
 ## Related tickets
 
-- Orion has no read path for its body (no stored rows, no Temporal Self kinds): issue #4694. Fixes #4694 (code; live proof is acceptance check 7).
+- Orion has no read path for its body (no stored rows, no Temporal Self kinds): issue #4694. Fixes #4694 (code; live proof is acceptance check 7, which also records `has_table_privilege('orion_readonly', ...)` = t for both tables).
 - The camera's "before" frame: ring or pre-roll. Juniper chose the in-memory ring on 2026-12-08: issue #4746. Fixes #4746.
 - Chip should say "undrivable", ages split by clock, firmware drift: issue #4713. The chip text lands here; the split ages and the dropped firmware field already landed in PR #4683. Fixes #4713.
 - An unset bus URL reads as offline; `durable_lag_s` now makes the gap visible: issue #4695 (helped, not closed).
@@ -123,9 +123,18 @@ No image built yet. Hermes image build (aiortc, av on arm64) is UNVERIFIED. Pi C
 - Finding: the label said "drove" without a witness. Fix: "drive ... applied, motion not observed" unless `motion_observed` is true. Evidence: `orion/temporal_self/tests/test_embodied_sources.py`.
 - Finding: a "witnessed" answer with no verdict kept its reason. Fix: downgraded to `device_down`. Evidence: `tests/test_camera_witness.py`.
 
+- Orion review on PR #4763, round 1:
+  - Grant comment claimed a default privilege covers orion_readonly; pg_default_acl has none. Fix: the grant is a required, named deploy step (comment, Restart required, spec check 7).
+  - A power cut during the witness call (up to ~3 s) lost the drive. Fix: the terminal outcome is queued at once with no witness; the witness follows as a second outcome, outbox id `pbo-<action_id>-<status>-witness`, carried in the envelope trace so sql-writer acks that exact row. Same status and observed_at, so no second timeline entry. Evidence: `test_camera_witness.py` (`test_witness_call_creates_no_outbox_row`, `test_shutdown_during_witness_keeps_the_terminal_row`), `test_physical_body_persist.py` (witness follow-up tests), `test_temporal_self_embodied_source_postgres.py` (late witness emits in the later window).
+  - Durability health only in `cli status`. Fix: the pi leaf carries `durable_lag_s`, `outbox_unacked`, `acks_received`, `rejects_received`. Evidence: `test_durable_ack.py`.
+  - `look=true` read like a fresh look. Fix: verb and docstring say it is the latest uploaded frame; fresh look is issue #4768.
+  - Body rows windowed on the Pi clock. Fix: both kinds windowed on `stored_at` only; Pi times clamped to at most `stored_at`; new `embodied_body_event (stored_at)` index. Evidence: real-Postgres tests with the Pi clock 5 h ahead and 30 h behind.
+  - No test sent an ack through the listener's own message path, and none covered a lost ack publish. Fix: both added (`test_ack_over_a_redis_shaped_pubsub_marks_the_row_acked`, `test_lost_ack_publish_then_pi_republish_is_acked_on_conflict`).
+  - Two names for one read (`inspect_body` and `skills.body.inspect.v1`); physiology.state has one. Fix: `inspect_body` verb and its bridge pin removed. The label now says "attended nudge; operator claimed: <name>, not verified, issue #4511": the name is ORION_BODY_OPERATOR or the Unix user.
+
 ## Restart required
 
-Two deploy steps, readers first (parent spec §16). Agent runs them from the clean primary `main` after merge, with Juniper told first.
+Two deploy steps, readers first (parent spec §16). The read-only grant is its own required step: no default privilege covers orion_readonly (pg_default_acl has no entry for it). Agent runs them from the clean primary `main` after merge, with Juniper told first.
 
 ```bash
 # Step 1 (athena): readers, then writer + migration
@@ -135,7 +144,11 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 scripts/safe_docker_build.sh orion-prediction up -d --build
 scripts/safe_docker_build.sh orion-vision-frame-router up -d --build
 scripts/safe_docker_build.sh orion-cortex-exec up -d --build
-# apply services/orion-sql-db/manual_migration_embodied_body_v1.sql + scripts/sql/2026-12-08_grant_orion_readonly_embodied_body.sql
+# apply services/orion-sql-db/manual_migration_embodied_body_v1.sql
+# REQUIRED, right after the migration: the read-only grant (not auto-applied)
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-08_grant_orion_readonly_embodied_body.sql
+# check: expect t|t
+docker exec orion-athena-sql-db psql -U postgres -d conjourney -tAc "SELECT has_table_privilege('orion_readonly','embodied_action','SELECT'), has_table_privilege('orion_readonly','embodied_body_event','SELECT')"
 scripts/safe_docker_build.sh orion-sql-writer up -d --build
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
 # Step 2 (Hermes only): runtime first (it creates orion-body-net), then the camera

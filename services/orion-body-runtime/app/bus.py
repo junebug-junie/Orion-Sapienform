@@ -18,11 +18,15 @@ STATE_CHANNEL = "orion:physical_body:state"
 OUTCOME_CHANNEL = "orion:physical_body:outcome"
 # Phase 4: sql-writer's durable ack (PhysicalBodyStoredV1) for outbox rows.
 STORED_CHANNEL = "orion:physical_body:stored"
+# The outbox event id rides in the envelope trace, so sql-writer acks the exact row
+# (an outcome's witness follow-up shares action_id and status with its terminal row).
+OUTBOX_TRACE_KEY = "outbox_event_id"
 _NS = uuid.UUID("6f1b8c1e-1d2a-4c8e-9a51-0b0d1e5a7c42")
 
 
 def envelope_json(model: BaseModel, *, event_id: str, node: str, correlation_id: Optional[str]) -> str:
-    """Envelope id is derived from event_id, so a replayed row keeps its id."""
+    """Envelope id is derived from event_id, so a replayed row keeps its id. The event id
+    itself goes in trace[OUTBOX_TRACE_KEY]: it is the id sql-writer's ack names."""
     try:
         corr = uuid.UUID(correlation_id) if correlation_id else uuid.uuid5(_NS, "corr:" + event_id)
     except ValueError:
@@ -32,6 +36,7 @@ def envelope_json(model: BaseModel, *, event_id: str, node: str, correlation_id:
         correlation_id=corr,
         kind=getattr(model, "kind"),
         source=ServiceRef(name="orion-body-runtime", node=node),
+        trace={OUTBOX_TRACE_KEY: event_id},
         payload=model.model_dump(mode="json"),
     )
     return env.model_dump_json(by_alias=True)

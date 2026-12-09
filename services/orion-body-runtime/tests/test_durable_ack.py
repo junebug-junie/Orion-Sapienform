@@ -371,3 +371,98 @@ def test_silent_ack_channel_never_blocks_the_loop(rig, monkeypatch):
     th.join(timeout=5)
     assert not th.is_alive()
     assert len(steps) > 20, "the loop must keep stepping while the ack channel is silent"
+
+
+def test_state_pi_leaf_carries_durability_health(rig):
+    """Orion review 3 on PR #4763: durable_lag_s, outbox_unacked, acks_received and rejects_received ride
+    on the state channel (pi leaf), the same numbers `cli status` prints."""
+    clock, tr, pub, rt = rig
+    drive(clock, rt)
+    rt.pump_once()
+    rt.on_stored_ack({"event_ids": ["pbo-a-1-accepted"], "rejected": {"pbo-a-1-applied": "invalid_payload: x"}})
+    rt._last_snap = -1e9
+    rt._last_pub = -1e9
+    pub.sent.clear()
+    rt._publish_cadence()
+    rt.pump_once()
+    states = [json.loads(b)["payload"] for ch, b in pub.sent if ch == STATE_CHANNEL]
+    assert states, "a state heartbeat was published"
+    pi = states[-1]["pi"]["value"]
+    assert pi["acks_received"] == 1 and pi["rejects_received"] == 1
+    assert pi["outbox_unacked"] == rt.store.unacked_count() >= 1
+    assert pi["durable_lag_s"] == rt.durable_lag_s()
+
+
+def test_durability_health_is_none_when_acks_are_off(sim_exe):
+    clock, tr, pub, rt = _rig(sim_exe, require_durable_ack=False)
+    try:
+        run(clock, rt, 0.3, pump=True)
+        pi = [json.loads(b)["payload"] for ch, b in pub.sent if ch == STATE_CHANNEL][-1]["pi"]["value"]
+        assert pi["outbox_unacked"] is None and pi["acks_received"] is None and pi["rejects_received"] is None
+        assert pi["durable_lag_s"] is None
+    finally:
+        tr.kill()
+
+
+def test_envelope_trace_names_the_outbox_row(rig):
+    clock, tr, pub, rt = rig
+    drive(clock, rt)
+    rt.pump_once()
+    for ch, b in pub.sent:
+        env = json.loads(b)
+        if ch == OUTCOME_CHANNEL:
+            p = env["payload"]
+            assert env["trace"]["outbox_event_id"] == f"pbo-{p['action_id']}-{p['status']}"
+        else:
+            assert env["trace"]["outbox_event_id"] == env["payload"]["event_id"]
+
+
+def test_ack_over_a_redis_shaped_pubsub_marks_the_row_acked(rig, monkeypatch):
+    """Orion review 9 on PR #4763: the ack goes through AckListener.run's own message handling (subscribe,
+    get_message, decode, on_ack) into the store, not a direct on_stored_ack call. The fake stands in for
+    redis.Redis.pubsub only; the bytes are a real sql-writer PhysicalBodyStoredV1 envelope."""
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+    from orion.schemas.physical_body import PhysicalBodyStoredV1
+
+    clock, tr, pub, rt = rig
+    drive(clock, rt)
+    rt.pump_once()
+    assert rt.store.is_acked("pbo-a-1-completed") is False
+    ack = PhysicalBodyStoredV1(event_ids=["pbo-a-1-completed"])
+    wire = BaseEnvelope(kind=ack.kind, source=ServiceRef(name="orion-sql-writer"),
+                        payload=ack.model_dump(mode="json")).model_dump_json(by_alias=True).encode()
+    stop = threading.Event()
+    subscribed = []
+
+    class _PubSub:
+        def __init__(self):
+            self.queue = [{"type": "subscribe", "data": 1},
+                          {"type": "message", "data": b"not json"},
+                          {"type": "message", "data": wire}]
+
+        def subscribe(self, ch):
+            subscribed.append(ch)
+
+        def get_message(self, timeout=1.0):
+            if self.queue:
+                return self.queue.pop(0)
+            stop.set()
+            return None
+
+        def close(self):
+            pass
+
+    class _Redis:
+        @classmethod
+        def from_url(cls, url, **kw):
+            return cls()
+
+        def pubsub(self, **kw):
+            return _PubSub()
+
+    monkeypatch.setitem(__import__("sys").modules, "redis", types.SimpleNamespace(Redis=_Redis))
+    listener = AckListener("redis://fake:6379/0", rt.on_stored_ack, log=lambda m: None)
+    listener.run(stop)
+    assert subscribed == ["orion:physical_body:stored"]
+    assert listener.received == 1, "the junk message is skipped, the real ack is handled"
+    assert rt.store.is_acked("pbo-a-1-completed") is True and rt.acks_received == 1

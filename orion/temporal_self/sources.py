@@ -1605,7 +1605,10 @@ def _embodied_who(row: Row) -> str:
     source = str(row.get("source") or "")
     who = str(row.get("who") or "").strip()
     if source == "attended_operator":
-        return f"attended by {who}" if who else "attended"
+        # who is the operator name the nudge script sent: ORION_BODY_OPERATOR, else the Unix user
+        # (services/orion-body-runtime/app/cli.py). Nothing checks it (issue #4511), so it is a claim, not a person.
+        return (f"attended nudge; operator claimed: {who}, not verified, issue #4511" if who
+                else "attended nudge; operator not stated")
     if source == "orion":
         return "Orion's own"
     if source == "rc":
@@ -1622,7 +1625,8 @@ def _embodied_witness_words(row: Row) -> str:
 
 
 def embodied_action_label(row: Row) -> str:
-    """'drive 0.2 s at 40/40 (attended by hermes) — applied, motion not observed'. Code-written, no model prose.
+    """'drive 0.2 s at 40/40 (attended nudge; operator claimed: hermes, not verified, issue #4511) — applied, motion
+    not observed'. Code-written, no model prose.
 
     Says "drove" only when the camera witness saw motion (motion_observed True); the Uno ack is not motion."""
     req = _json(row.get("requested")) or {}
@@ -1641,8 +1645,21 @@ def embodied_action_label(row: Row) -> str:
     return clip(f"drive {secs} at {speeds} ({who}) — {what}, {witness}")
 
 
+def _not_after_stored(t: Any, stored_at: Any) -> datetime | None:
+    """A Pi timestamp, clamped to at most stored_at (Athena's clock). A Pi clock ahead of Athena would
+    otherwise put the event in the future and outside the window it was read in."""
+    when = as_utc(t) if t not in (None, "") else None
+    stored = as_utc(stored_at) if stored_at not in (None, "") else None
+    if when is not None and stored is not None and when > stored:
+        return stored
+    return when
+
+
 def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
-    """One consequential terminal embodied_action row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS)."""
+    """One consequential terminal embodied_action row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS).
+
+    The row is re-read whenever sql-writer changes it (stored_at moves), so a camera witness that lands after an
+    unwitnessed completed row makes the row consequential then, and it is emitted in that later window."""
     if not embodied_action_consequential(row):
         return None
     status = str(row.get("status") or "")
@@ -1658,7 +1675,8 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     }
     return _event(
         kind="embodied_action", table="embodied_action", ref=row.get("action_id"),
-        at=row.get("started_at") or row.get("ended_at"), ended=row.get("ended_at"), tz_name=tz_name,
+        at=_not_after_stored(row.get("started_at") or row.get("ended_at"), row.get("stored_at")),
+        ended=_not_after_stored(row.get("ended_at"), row.get("stored_at")), tz_name=tz_name,
         related_refs=[f"body:{body}"], correlation_id=row.get("correlation_id") or None,
         label=embodied_action_label(row), verdict=status, payload=payload,
     )
@@ -1718,8 +1736,8 @@ def embodied_body_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
     body = str(row.get("body_id") or "orion-body")
     return _event(
         kind="embodied_body_event", table="embodied_body_event", ref=row.get("event_id"),
-        at=row.get("observed_at"), tz_name=tz_name, related_refs=[f"body:{body}"],
-        label=embodied_body_event_label(row), verdict=kind,
+        at=_not_after_stored(row.get("observed_at"), row.get("stored_at")), tz_name=tz_name,
+        related_refs=[f"body:{body}"], label=embodied_body_event_label(row), verdict=kind,
         payload={"body_id": body, "node": row.get("node"), "kind": kind, "from_value": row.get("from_value"),
                  "to_value": row.get("to_value"), "detail": detail if isinstance(detail, dict) else {},
                  **_available_payload(row.get("stored_at"))},

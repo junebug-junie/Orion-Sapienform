@@ -47,12 +47,15 @@ def test_consequential_terminals_emit_with_a_witness_honest_label():
     stuck = S.embodied_action(_action(motion_observed=False, witness_reason="witnessed"))
     assert stuck is not None and "witness saw no motion" in stuck.label
     moved = S.embodied_action(_action(motion_observed=True, witness_reason="witnessed"))
-    assert moved.label == "drove 0.2 s at 40/40 (attended by hermes) — applied, motion witnessed"
+    assert moved.label == ("drove 0.2 s at 40/40 (attended nudge; operator claimed: hermes, not verified, issue #4511)"
+                           " — applied, motion witnessed")
     assert moved.event_id == "embodied_action:attended-1" and moved.related_refs == ["body:hermes-car"]
 
 
 def test_the_spec_label_shape_for_an_unwitnessed_drive():
-    assert S.embodied_action_label(_action()) == "drive 0.2 s at 40/40 (attended by hermes) — applied, motion not observed"
+    assert S.embodied_action_label(_action()) == (
+        "drive 0.2 s at 40/40 (attended nudge; operator claimed: hermes, not verified, issue #4511)"
+        " — applied, motion not observed")
 
 
 def test_label_never_says_drove_without_witnessed_motion():
@@ -111,3 +114,45 @@ def test_now_label_and_template_never_claim_motion_without_a_witness():
     assert "motion witnessed" in now_label("embodied_action", "", None,
                                            {"status": "completed", "motion_observed": True,
                                             "witness_reason": "witnessed"})
+
+
+def test_attended_who_is_a_claim_never_a_person():
+    """Orion review 10 on PR #4763: an attended nudge's who is ORION_BODY_OPERATOR or the Unix user
+    (services/orion-body-runtime/app/cli.py), unverified (issue #4511). The label says so plainly."""
+    label = S.embodied_action_label(_action(status="failed", who="hermes"))
+    assert "operator claimed: hermes, not verified" in label and "attended by" not in label
+    assert "operator not stated" in S.embodied_action_label(_action(status="failed", who=""))
+    assert "Orion's own" in S.embodied_action_label(_action(status="failed", source="orion", who="hermes"))
+
+
+def test_late_witness_makes_an_unwitnessed_completed_row_consequential_once():
+    """Orion review 2 on PR #4763: the completed row is stored first with no witness (no event); the witness
+    follow-up updates the same row (new stored_at) and the row is emitted then, under one event id."""
+    first = _action(stored_at=T + timedelta(seconds=2))
+    assert S.embodied_action(first) is None
+    later = _action(stored_at=T + timedelta(seconds=5), motion_observed=True, witness_reason="witnessed")
+    ev = S.embodied_action(later)
+    assert ev is not None and ev.event_id == "embodied_action:attended-1" and ev.label.startswith("drove ")
+    assert event_available_at(ev) == T + timedelta(seconds=5)
+
+
+def test_pi_clock_ahead_is_clamped_to_stored_at_for_both_kinds():
+    """Orion review 8 on PR #4763: a Pi clock hours ahead of Athena never puts a body row in the future."""
+    ahead = timedelta(hours=3)
+    stored = T + timedelta(seconds=2)
+    ev = S.embodied_action(_action(status="failed", started_at=T + ahead, ended_at=T + ahead + timedelta(seconds=1),
+                                   stored_at=stored))
+    assert ev.occurred_at == stored and ev.ended_at == stored and event_available_at(ev) == stored
+    body = dict(_body("link_lost"), observed_at=T + ahead, stored_at=stored)
+    bev = S.embodied_body_event(body)
+    assert bev.occurred_at == stored and event_available_at(bev) == stored
+
+
+def test_pi_clock_behind_keeps_the_pi_time_and_orders_by_stored_at():
+    behind = timedelta(hours=3)
+    stored = T + timedelta(seconds=2)
+    ev = S.embodied_action(_action(status="failed", started_at=T - behind, ended_at=T - behind + timedelta(seconds=1),
+                                   stored_at=stored))
+    assert ev.occurred_at == T - behind and event_available_at(ev) == stored
+    bev = S.embodied_body_event(dict(_body("link_lost"), observed_at=T - behind, stored_at=stored))
+    assert bev.occurred_at == T - behind and event_available_at(bev) == stored

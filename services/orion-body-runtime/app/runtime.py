@@ -53,7 +53,9 @@ REOPEN_BACKOFF_S = 2.0
 NETWORK_UP_WINDOW_S = 15.0
 CLIENT_IDLE_S = 5.0
 AUDIO_PROBE_EVERY_S = 5.0
-WITNESS_JOIN_S = 4.0     # shutdown waits this long for witness threads to enqueue their outcome
+WITNESS_JOIN_S = 4.0     # shutdown waits this long for witness threads to enqueue their witness follow-up
+# Outbox id suffix of the witness follow-up outcome (same action_id and status, its own row and ack).
+WITNESS_EVENT_SUFFIX = "-witness"
 
 # (witness_reason, motion_observed, witness dict) attached to a terminal outcome.
 Witness = tuple[str, Optional[bool], dict]
@@ -302,9 +304,13 @@ class Runtime:
     def _terminal_outcome(self, pd: Pending, status: str, reason: str) -> None:
         """Emit the terminal outcome, with the camera witness when the camera is wired.
 
-        The witness call (local HTTP to Retina, up to 2 s) runs on a worker thread,
-        never on the control loop. The outcome is enqueued in that thread's finally,
-        so it is emitted even when Retina is down or the thread crashes."""
+        The terminal outcome is enqueued at once, before any witness call, so a power cut
+        while Retina answers cannot lose the drive (Orion review 2 on PR #4763). It carries
+        no witness fields (motion_observed and witness_reason NULL). The witness call (local
+        HTTP to Retina, up to 2 s) then runs on a worker thread, never on the control loop,
+        and its answer goes out as a second outcome for the same action_id and status with
+        its own outbox id (pbo-<action_id>-<status>-witness). sql-writer folds it into the
+        same row: same status and observed_at, so no second timeline entry."""
         if self.retina is None:
             self._outcome(pd, status, reason)
             return
@@ -316,6 +322,7 @@ class Runtime:
             self._emit_outcome(pd.req, pd, status, reason, witness=("policy_off", None, {}))
             return
         ended = self.wall()
+        self._emit_outcome(pd.req, pd, status, reason, observed_wall=ended)
         # applied_at is when telemetry showed the command applied; without it, the send
         # time (motion cannot start before the line is written).
         anchor = pd.applied_wall if pd.applied_wall is not None else (pd.sent_wall or ended)
@@ -339,12 +346,15 @@ class Runtime:
             witness = ("device_down", None, {"error": f"{type(exc).__name__}: {exc}"})
         finally:
             try:
-                # observed_at stays the drive's end, not the time the witness answered.
-                self._emit_outcome(pd.req, pd, status, reason, witness=witness, observed_wall=ended)
+                # observed_at stays the drive's end (the same instant as the terminal outcome
+                # already queued), not the time the witness answered.
+                self._emit_outcome(pd.req, pd, status, reason, witness=witness, observed_wall=ended,
+                                   event_suffix=WITNESS_EVENT_SUFFIX)
             except Exception as exc:  # noqa: BLE001
-                log(f"witness outcome rejected ({exc!r}); emitting without the witness")
+                log(f"witness outcome rejected ({exc!r}); emitting device_down")
                 self._emit_outcome(pd.req, pd, status, reason, observed_wall=ended,
-                                   witness=("device_down", None, {"error": f"witness invalid: {exc}"}))
+                                   witness=("device_down", None, {"error": f"witness invalid: {exc}"}),
+                                   event_suffix=WITNESS_EVENT_SUFFIX)
             log(f"motion witness action_id={pd.req.action_id} reason={witness[0]} motion_observed={witness[1]}")
             with self._witness_lock:
                 self._witness_threads.discard(threading.current_thread())
@@ -375,7 +385,8 @@ class Runtime:
             tr.audio = senses.audio_leaf(self.proc_asound_root, now=now)
 
     def _emit_outcome(self, req: MotionRequest, pd: Optional[Pending], status: str, reason: str,
-                      witness: Optional[Witness] = None, observed_wall: Optional[float] = None) -> None:
+                      witness: Optional[Witness] = None, observed_wall: Optional[float] = None,
+                      event_suffix: str = "") -> None:
         applied = pd.applied if pd else None
         if status in ("applied", "completed") and applied is None:
             status = "unknown"
@@ -397,7 +408,7 @@ class Runtime:
             **({} if witness is None else
                {"witness_reason": witness[0], "motion_observed": witness[1], "witness": witness[2]}),
         )
-        event_id = f"pbo-{req.action_id}-{status}"
+        event_id = f"pbo-{req.action_id}-{status}{event_suffix}"
         self.store.enqueue(event_id, OUTCOME_CHANNEL,
                            envelope_json(out, event_id=event_id, node=self.tracker.node,
                                          correlation_id=req.correlation_id),
@@ -417,6 +428,11 @@ class Runtime:
         tr.outbox_unsent = self.store.unsent_count()
         tr.outbox_dropped = self.store.dropped_total()
         tr.durable_lag_s = self.durable_lag_s()
+        # Durability health on the state channel (Orion review 3 on PR #4763): the same numbers
+        # `cli status` prints. None when durable acks are off (not measured).
+        tr.outbox_unacked = self.store.unacked_count() if self.require_ack else None
+        tr.acks_received = self.acks_received if self.require_ack else None
+        tr.rejects_received = self.rejects_received if self.require_ack else None
         self._refresh_senses()
         snap = tr.snapshot(self.wall(), now)
         prev, self._prev_snap = self._prev_snap, snap

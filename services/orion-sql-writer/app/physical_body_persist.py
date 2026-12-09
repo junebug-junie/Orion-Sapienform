@@ -10,7 +10,11 @@ Two routes, both idempotent:
   A state without change_kind (a heartbeat or a publish-only change) gets no row and no ack.
 
 After the commit, and also on conflict, sql-writer publishes PhysicalBodyStoredV1 on
-orion:physical_body:stored with the outbox event id. The Pi stops republishing a row only when that
+orion:physical_body:stored with the outbox event id. The Pi puts that id in the envelope trace
+(trace["outbox_event_id"]); for an outcome only ids of the form pbo-<action_id>-<status>[-suffix] are
+taken from it, else the base pbo-<action_id>-<status> is used (older Pis). The camera witness arrives as a
+second outcome, pbo-<action_id>-<status>-witness: same status and observed_at, so it adds no timeline entry
+and only sets the witness fields on the row. The Pi stops republishing a row only when that
 ack arrives. Postgres is the real durability; the ack only moves the Pi outbox.
 
 A payload that does not validate, or an unknown physical_body.* kind, is dead-lettered
@@ -47,6 +51,8 @@ TERMINAL_STATUSES = frozenset({
     "completed", "rejected", "failed", "timeout", "stopped_by_safety",
     "interrupted_manual_takeover", "unknown",
 })
+# The Pi's outbox event id in the envelope trace (services/orion-body-runtime/app/bus.py OUTBOX_TRACE_KEY).
+OUTBOX_TRACE_KEY = "outbox_event_id"
 # Old-shape outcomes (before the typed fields) carried these only as evidence_refs strings.
 _EVIDENCE_KEYS = ("who", "source", "uno_session", "seq")
 
@@ -62,8 +68,26 @@ def outcome_event_id(action_id: Any, status: Any) -> Optional[str]:
     return f"pbo-{action_id}-{status}"
 
 
-def readable_event_id(kind: str, payload: Any) -> Optional[str]:
-    """Best-effort outbox id from a payload that may not validate."""
+def trace_event_id(env: Any) -> Optional[str]:
+    """The outbox event id the Pi put in the envelope trace, or None."""
+    trace = getattr(env, "trace", None)
+    value = trace.get(OUTBOX_TRACE_KEY) if isinstance(trace, dict) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def outcome_ack_id(out: PhysicalBodyOutcomeV1, traced: Optional[str]) -> str:
+    """The id to ack for one outcome: the traced outbox id when it names this action and status
+    (base id or base id + "-suffix", e.g. the witness follow-up), else the base id."""
+    base = outcome_event_id(out.action_id, out.status) or ""
+    if traced and (traced == base or traced.startswith(base + "-")):
+        return traced
+    return base
+
+
+def readable_event_id(kind: str, payload: Any, traced: Optional[str] = None) -> Optional[str]:
+    """Best-effort outbox id from a payload that may not validate (the traced id first)."""
+    if traced:
+        return traced
     if not isinstance(payload, dict):
         return None
     eid = payload.get("event_id")
@@ -319,7 +343,7 @@ async def handle_physical_body_envelope(
     async def _reject(reason: str) -> Optional[PhysicalBodyStoredV1]:
         logger.warning("physical_body_rejected kind=%s corr=%s reason=%s", env.kind, corr, reason)
         await asyncio.to_thread(dead_letter, env.kind, corr, payload, f"physical_body rejected: {reason}")
-        eid = readable_event_id(env.kind, payload)
+        eid = readable_event_id(env.kind, payload, trace_event_id(env))
         if not eid:
             return None
         ack = PhysicalBodyStoredV1(body_id=body_id, event_ids=[eid], rejected={eid: reason[:500]})
@@ -334,7 +358,7 @@ async def handle_physical_body_envelope(
     try:
         if env.kind == PHYSICAL_BODY_OUTCOME_KIND:
             out = PhysicalBodyOutcomeV1.model_validate(payload)
-            eid = outcome_event_id(out.action_id, out.status)
+            eid = outcome_ack_id(out, trace_event_id(env))
             table = "embodied_action"
         else:
             state = PhysicalBodyStateV1.model_validate(payload)

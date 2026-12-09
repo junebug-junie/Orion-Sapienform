@@ -61,6 +61,11 @@ class BodyTracker:
     # Phase 4: age (s) of the oldest outbox row still waiting for sql-writer's durable ack.
     # None when durable acks are off (ORION_BODY_REQUIRE_DURABLE_ACK=0): not measured.
     durable_lag_s: Optional[float] = None
+    # Phase 4 durability health, same None rule: outbox rows still waiting for an ack, and the
+    # acks / rejected ids sql-writer sent since this daemon started.
+    outbox_unacked: Optional[int] = None
+    acks_received: Optional[int] = None
+    rejects_received: Optional[int] = None
     active: Optional[ActiveCommand] = None
     # Phase 3: set by the runtime from senses.camera_leaf / senses.audio_leaf
     # before each snapshot. None = not wired (leaf left out of the state).
@@ -174,7 +179,9 @@ class BodyTracker:
             availability="observed", observed_at=now, source=SOURCE,
             value={"node": self.node, "uptime_s": _uptime(), "load1": load1,
                    "outbox_unsent": self.outbox_unsent, "outbox_dropped": self.outbox_dropped,
-                   "bus_up": self.network_up, "durable_lag_s": self.durable_lag_s},
+                   "bus_up": self.network_up, "durable_lag_s": self.durable_lag_s,
+                   "outbox_unacked": self.outbox_unacked, "acks_received": self.acks_received,
+                   "rejects_received": self.rejects_received},
         )
 
         if self.link_open:

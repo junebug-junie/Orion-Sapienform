@@ -8,6 +8,7 @@ the two database calls are replaced by an in-memory table with the same semantic
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -309,3 +310,105 @@ def test_worker_dispatches_body_kinds_to_the_persist_module(monkeypatch):
     asyncio.run(worker._handle_envelope_body(env_of(outcome("accepted", 0.0)), bus=None))
     asyncio.run(worker._handle_envelope_body(env_of({"x": 1}, kind="physical_body.command.v1"), bus=None))
     assert seen == [("physical_body.outcome.v1", True), ("physical_body.command.v1", True)]
+
+
+def traced_env(model, outbox_id) -> BaseEnvelope:
+    """The envelope the Pi sends: its outbox event id in trace (services/orion-body-runtime/app/bus.py)."""
+    return BaseEnvelope(kind=model.kind, source=ServiceRef(name="orion-body-runtime", node="hermes"),
+                        trace={pbp.OUTBOX_TRACE_KEY: outbox_id}, payload=model.model_dump(mode="json"))
+
+
+def _witness_follow_up(dt=0.6, **kw):
+    base = dict(reason=COMPLETED_NO_ENCODERS_REASON, witness_reason="witnessed", motion_observed=True,
+                witness={"peak_shift_px": 4.0, "anchor": "applied_at"})
+    base.update(kw)
+    return outcome("completed", dt, **base)
+
+
+def test_witness_follow_up_sets_the_witness_on_the_row_with_its_own_ack():
+    """Orion review 2 on PR #4763: the terminal outcome is sent at once with no witness; the witness follows as a
+    second outcome (same action, status and observed_at) with outbox id pbo-<action_id>-<status>-witness."""
+    tables, bus = FakeTables(), FakeBus()
+    early = outcome("completed", 0.6, reason=COMPLETED_NO_ENCODERS_REASON)
+    late = _witness_follow_up()
+    handle(traced_env(outcome("applied", 0.1), "pbo-attended-1-applied"), tables, bus)
+    handle(traced_env(early, "pbo-attended-1-completed"), tables, bus)
+    row = tables.actions["attended-1"]
+    assert row["motion_observed"] is None and row["witness_reason"] is None
+    stored_first = row["stored_at"]
+    handle(traced_env(late, "pbo-attended-1-completed-witness"), tables, bus)
+    row = tables.actions["attended-1"]
+    assert (row["witness_reason"], row["motion_observed"]) == ("witnessed", True)
+    assert row["witness"]["peak_shift_px"] == 4.0
+    assert [e["status"] for e in row["timeline"]] == ["applied", "completed"], "no second completed entry"
+    assert row["timeline"][-1]["event_id"] == "pbo-attended-1-completed"
+    assert row["stored_at"] >= stored_first
+    # Each message is acked by its own outbox id.
+    assert [a.event_ids for a in bus.acks()] == [
+        ["pbo-attended-1-applied"], ["pbo-attended-1-completed"], ["pbo-attended-1-completed-witness"]]
+    # A replay of either changes nothing and is acked again by its own id.
+    before = deepcopy(tables.actions["attended-1"])
+    assert handle(traced_env(late, "pbo-attended-1-completed-witness"), tables, bus).event_ids == [
+        "pbo-attended-1-completed-witness"]
+    assert handle(traced_env(early, "pbo-attended-1-completed"), tables, bus).event_ids == ["pbo-attended-1-completed"]
+    assert tables.actions["attended-1"] == before, "the unwitnessed replay must not erase the witness"
+
+
+def test_witness_follow_up_arriving_first_is_kept_when_the_terminal_lands_later():
+    tables, bus = FakeTables(), FakeBus()
+    handle(traced_env(_witness_follow_up(), "pbo-attended-1-completed-witness"), tables, bus)
+    handle(traced_env(outcome("completed", 0.6, reason=COMPLETED_NO_ENCODERS_REASON), "pbo-attended-1-completed"),
+           tables, bus)
+    row = tables.actions["attended-1"]
+    assert (row["witness_reason"], row["motion_observed"]) == ("witnessed", True)
+    assert [e["status"] for e in row["timeline"]] == ["completed"]
+
+
+def test_a_traced_id_for_another_action_is_not_acked():
+    tables, bus = FakeTables(), FakeBus()
+    ack = handle(traced_env(outcome("failed", 0.5), "pbo-someone-else-failed"), tables, bus)
+    assert ack.event_ids == ["pbo-attended-1-failed"]
+    # Without a trace (an older Pi) the base id is used.
+    assert handle(env_of(outcome("failed", 0.5)), tables, bus).event_ids == ["pbo-attended-1-failed"]
+
+
+def test_rejected_payload_is_acked_by_its_traced_id():
+    tables, bus = FakeTables(), FakeBus()
+    env = BaseEnvelope(kind="physical_body.outcome.v1", source=ServiceRef(name="orion-body-runtime", node="hermes"),
+                       trace={pbp.OUTBOX_TRACE_KEY: "pbo-x-completed-witness"},
+                       payload={"action_id": "x", "status": "completed", "reason": "r"})
+    ack = handle(env, tables, bus)
+    assert list(ack.rejected) == ["pbo-x-completed-witness"]
+
+
+def test_lost_ack_publish_then_pi_republish_is_acked_on_conflict():
+    """Orion review 9 on PR #4763: the commit succeeds, the ack publish fails (and its one reconnect retry
+    fails too), so the Pi never hears. The Pi republishes after its backoff; the row is already there
+    (conflict, changed=False) and that path publishes the ack."""
+
+    class FlakyBus(FakeBus):
+        def __init__(self, fail_times):
+            super().__init__()
+            self.fail_times = fail_times
+            self.reconnects = 0
+
+        async def publish(self, channel, msg):
+            if self.fail_times > 0:
+                self.fail_times -= 1
+                raise ConnectionError("redis gone")
+            await super().publish(channel, msg)
+
+        async def reconnect(self):
+            self.reconnects += 1
+
+    tables, bus = FakeTables(), FlakyBus(fail_times=2)
+    o = outcome("failed", 0.5)
+    first = handle(traced_env(o, "pbo-attended-1-failed"), tables, bus)
+    assert first is not None and bus.sent == [] and bus.reconnects == 1, "commit ok, ack lost"
+    assert tables.actions["attended-1"]["status"] == "failed"
+    assert tables.written == [(True, "embodied_action")]
+    again = handle(traced_env(o, "pbo-attended-1-failed"), tables, bus)
+    assert again.event_ids == ["pbo-attended-1-failed"]
+    assert [a.event_ids for a in bus.acks()] == [["pbo-attended-1-failed"]]
+    assert tables.written[-1] == (False, "embodied_action"), "the republish was a conflict, not a second write"
+    assert list(tables.actions) == ["attended-1"] and tables.events == {}

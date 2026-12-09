@@ -63,4 +63,6 @@ CREATE TABLE IF NOT EXISTS embodied_body_event (
     stored_at    timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS embodied_body_event_observed_idx ON embodied_body_event (observed_at DESC);
+-- Temporal Self reads body events by stored_at (Athena's clock), as it does embodied_action.
+CREATE INDEX IF NOT EXISTS embodied_body_event_stored_idx ON embodied_body_event (stored_at DESC);
 CREATE INDEX IF NOT EXISTS embodied_body_event_kind_idx ON embodied_body_event (kind, observed_at DESC);

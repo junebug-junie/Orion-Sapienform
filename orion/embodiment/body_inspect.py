@@ -4,7 +4,10 @@ One honest projection, no second freshness rule: the Hub's
 GET /api/physical-body/state (orion.embodiment.physical_body_freshness.project
 plus the recent outcome ring) is passed through unchanged. With look=true the
 latest orion-body frame pointer (GET /api/vision/frames/latest?stream_id=
-orion-body) is added. The one-line summary is built from those fields by a
+orion-body) is added: the latest uploaded body frame, usually from the last
+drive. It is not a fresh look. Nothing here calls Retina's /look: Athena
+cannot reach Hermes's local network, so a fresh look needs a bus path
+(issue #4768). The one-line summary is built from those fields by a
 fixed rule; no model writes any of it.
 
 When the Hub cannot be read the status is "hub_unreachable", never a cached

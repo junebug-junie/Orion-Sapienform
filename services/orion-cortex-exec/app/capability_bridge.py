@@ -28,7 +28,6 @@ _SEMANTIC_VERB_TO_SKILL: dict[str, str] = {
     "send_operator_notification": "skills.system.notify_chat_message.v1",
     "look_at_camera": "skills.perception.look_at_camera.v1",
     "ask_camera": "skills.perception.ask_camera.v1",
-    "inspect_body": "skills.body.inspect.v1",
 }
 
 

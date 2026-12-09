@@ -121,3 +121,71 @@ def test_without_the_migration_the_kinds_are_skipped_not_failed():
         assert events == []
 
     with_db(scenario, migrate=False)
+
+
+async def _insert_action(pool, aid, *, status, started, ended, stored, motion=None, witness=None):
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO embodied_action (action_id, body_id, node, source, who, correlation_id, requested, applied,"
+            " status, reason, motion_observed, witness_reason, started_at, ended_at, stored_at)"
+            " VALUES (%s, 'hermes-car', 'hermes', 'attended_operator', 'hermes', %s, %s::jsonb, %s::jsonb, %s, 'r',"
+            " %s, %s, %s, %s, %s)",
+            (aid, f"corr-{aid}", json.dumps({"left": 40, "right": 40, "ttl_ms": 200}),
+             json.dumps({"left": 40, "right": 40}), status, motion, witness, started, ended, stored))
+
+
+async def _insert_event(pool, eid, *, observed, stored):
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO embodied_body_event (event_id, body_id, node, kind, detail, observed_at, stored_at)"
+            " VALUES (%s, 'hermes-car', 'hermes', 'link_lost', '{}'::jsonb, %s, %s)", (eid, observed, stored))
+
+
+def test_pi_clock_skew_hours_either_way_keeps_rows_in_their_stored_at_window():
+    """Orion review 8 on PR #4763: both kinds are windowed on stored_at (Athena's clock) only. A Pi clock hours
+    ahead or behind never moves a row out of the window it was stored in, and never into another one."""
+    from app.temporal_self_sources import SourceReader
+
+    async def scenario(pool):
+        stored = LO + timedelta(hours=2)
+        for tag, skew in (("ahead", timedelta(hours=5)), ("behind", -timedelta(hours=30))):
+            await _insert_action(pool, f"a-{tag}", status="failed", started=stored + skew,
+                                 ended=stored + skew + timedelta(seconds=1), stored=stored)
+            await _insert_event(pool, f"pbs-{tag}", observed=stored + skew, stored=stored)
+        reader = SourceReader(pool, TZ)
+        kinds = ("embodied_action", "embodied_body_event")
+        _, events = await reader.read(LO, HI, ticks=False, kinds=kinds)
+        ids = {e.event_id for e in events}
+        assert ids == {"embodied_action:a-ahead", "embodied_action:a-behind",
+                       "embodied_body_event:pbs-ahead", "embodied_body_event:pbs-behind"}
+        for e in events:
+            assert e.occurred_at <= stored, "a Pi clock ahead is clamped to stored_at"
+        # The neighbouring windows see none of them.
+        for lo, hi in ((LO - timedelta(days=2), LO), (HI, HI + timedelta(days=2))):
+            _, other = await reader.read(lo, hi, ticks=False, kinds=kinds)
+            assert other == []
+
+    with_db(scenario)
+
+
+def test_a_witness_folded_in_later_emits_the_drive_in_the_later_window():
+    """Orion review 2 on PR #4763: the completed row lands with no witness (nothing emitted); sql-writer folds the
+    witness follow-up in later, which moves stored_at, and the next window emits the drive."""
+    from app.temporal_self_sources import SourceReader
+
+    async def scenario(pool):
+        t = LO + timedelta(hours=1)
+        await _insert_action(pool, "a-late-witness", status="completed", started=t, ended=t + timedelta(seconds=1),
+                             stored=t + timedelta(seconds=2))
+        reader = SourceReader(pool, TZ)
+        kinds = ("embodied_action",)
+        _, first = await reader.read(LO, LO + timedelta(hours=2), ticks=False, kinds=kinds)
+        assert first == []
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE embodied_action SET motion_observed = true, witness_reason = 'witnessed',"
+                               " stored_at = %s WHERE action_id = 'a-late-witness'", (LO + timedelta(hours=3),))
+        _, later = await reader.read(LO + timedelta(hours=2), HI, ticks=False, kinds=kinds)
+        assert [e.event_id for e in later] == ["embodied_action:a-late-witness"]
+        assert later[0].label.startswith("drove ")
+
+    with_db(scenario)

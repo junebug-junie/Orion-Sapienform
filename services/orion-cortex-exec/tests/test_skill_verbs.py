@@ -1086,7 +1086,7 @@ def test_physiology_state_skill_unreachable_says_so(monkeypatch):
     assert not bad.ok and "unknown section" in bad.final_text
 
 
-# --- skills.body.inspect.v1 + inspect_body (body car Phase 3 spec §3.4) -------------------------
+# --- skills.body.inspect.v1 (body car Phase 3 spec §3.4) ----------------------------------------
 
 
 def _body_proj(status="unreachable", age=85.0):
@@ -1112,12 +1112,19 @@ def test_body_inspect_skill_is_discovered_read_only_in_its_own_family():
     assert all(e.skill_id != "skills.body.inspect.v1" for e in registry.by_family("system_inspection"))
 
 
-def test_inspect_body_semantic_verb_pins_the_skill():
-    registry = actions_skill_registry.ActionsSkillRegistry(verbs_dir=verb_adapters.VERBS_DIR)
-    decision = capability_bridge.resolve_capability_decision(
-        verb="inspect_body", preferred_skill_families=["physical_body"], registry=registry)
-    assert decision.selected_skill == "skills.body.inspect.v1"
-    assert decision.observational and decision.policy["risk_class"] == "read_only"
+def test_body_inspect_is_one_name_like_physiology_state():
+    """Orion review 10 on PR #4763: skills.physiology.state.v1 is one skills.* manifest with no semantic
+    capability verb. body.inspect follows the same pattern, so Orion is offered one name, not two."""
+    from orion.cognition.verb_activation import is_active, list_all_verbs, refresh_verb_activation_cache
+
+    refresh_verb_activation_cache()
+    names = set(list_all_verbs())
+    assert {"skills.body.inspect.v1", "skills.physiology.state.v1"} <= names
+    assert "inspect_body" not in names
+    assert is_active("skills.body.inspect.v1", node_name="athena")
+    assert "inspect_body" not in capability_bridge._SEMANTIC_VERB_TO_SKILL
+    assert not any(skill in ("skills.body.inspect.v1", "skills.physiology.state.v1")
+                   for skill in capability_bridge._SEMANTIC_VERB_TO_SKILL.values())
 
 
 def test_body_inspect_passes_hub_projection_through(monkeypatch):

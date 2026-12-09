@@ -540,6 +540,11 @@ class HarnessRunV1(BaseModel):
     # None on records from a Hub or governor that predates the field: absent means unknown.
     # No consumer validates this model with extra="forbid", so old readers drop the key.
     workflow: str | None = None
+    # Turn-end review Stop hook (orion/fcc/turn_end_review_hook.py, issue #4769): this turn's decision
+    # lines joined by correlation id (arm, Kev verdict, block, outcome). None when the hook did not run
+    # for the turn (mode off, a refused request, or a governor that predates the hook). Free JSON:
+    # sql-writer stores the payload as-is, and no consumer validates this model with extra="forbid".
+    turn_end_review: dict[str, Any] | None = None
     compliance_verdict: Literal["completed", "partial", "failed", "refused"]
     grounding_status: str
     grammar_event_ids: list[str] = Field(default_factory=list)

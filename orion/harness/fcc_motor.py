@@ -223,6 +223,22 @@ def _served_model_from_assistant(event: Dict[str, Any]) -> Optional[str]:
     return _weights_file_basename(model)
 
 
+async def _resolve_cut_answer(
+    correlation_id: Optional[str], accumulated: str, pre_block_answer: Optional[str], saw_result: bool,
+) -> Optional[str]:
+    """The reply on a cut path (timeout, stall, line limit, context ceiling). After a turn-end review
+    push it also writes the answer line (answer_rule "cut"), so cut turns are countable on the artifact."""
+    from orion.fcc.turn_end_review_hook import keep_answer, record_answer
+
+    resolved = keep_answer(accumulated, pre_block_answer, completed=saw_result)
+    if pre_block_answer is not None:
+        await asyncio.to_thread(
+            record_answer, correlation_id, earlier=pre_block_answer, after_push=accumulated,
+            resolved=resolved, completed=saw_result,
+        )
+    return resolved
+
+
 def extract_final_from_stream_event(
     event: Dict[str, Any],
     *,
@@ -1027,8 +1043,16 @@ def repeat_failure_breaker_argv(
         from orion.fcc.self_report_tool_hook import hook_entry as self_report_hook_entry
 
         pre_tool_use.append(self_report_hook_entry(sys.executable))
+    hooks: Dict[str, Any] = {"PreToolUse": pre_tool_use}
+    # Turn-end review (issue #4769): one push back when a Juniper chat turn tries to end. The hook skips
+    # every other kind itself (from the governor's per-turn record), so it is the same on every turn and
+    # a warm slot can carry it from spawn. ORION_TURN_END_REVIEW=off removes it.
+    from orion.fcc.turn_end_review_hook import hook_entry as turn_end_review_entry, review_mode
+
+    if review_mode() != "off":
+        hooks["Stop"] = [turn_end_review_entry(sys.executable)]
     # One --settings flag only: also blanks Claude Code's "Generated with Claude Code" signature.
-    return ["--settings", json.dumps({"hooks": {"PreToolUse": pre_tool_use}, **ATTRIBUTION_BLANK})]
+    return ["--settings", json.dumps({"hooks": hooks, **ATTRIBUTION_BLANK})]
 
 
 _MESH_EDGE_RULE = re.compile(r"Rule: (.+?)(?::|\.\s*$|\. |$)")
@@ -2049,6 +2073,12 @@ async def _drive_fcc_turn(
     # process hanging on exit (e.g. MCP teardown), not a turn cut short: the
     # runner must keep `accumulated` as the finished answer.
     saw_result = False
+    # Turn-end review (orion/fcc/turn_end_review_hook.py): the answer written before the hook's push.
+    # The CLI's result holds only the last assistant message, so without this the push's reply
+    # ("KEEP_ANSWER", a review summary) would replace Orion's answer to Juniper.
+    from orion.fcc.turn_end_review_hook import is_review_feedback, keep_answer
+
+    pre_block_answer: Optional[str] = None
     ceiling_chars = max_context_chars(lane_n_ctx)
     pressure_chars = context_pressure_threshold_chars(lane_n_ctx)
     compact_at_chars = autocompact_trigger_chars(lane_n_ctx)
@@ -2103,7 +2133,7 @@ async def _drive_fcc_turn(
                     "error": error_msg,
                     "error_code": error_code,
                     "steps_seen": steps_seen,
-                    "llm_response": accumulated or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
                     # Carry forward any served_model already discovered from an
                     # earlier assistant event this turn -- a stall/timeout after
                     # partial progress shouldn't lose identity that was already
@@ -2119,7 +2149,7 @@ async def _drive_fcc_turn(
                     "type": "error",
                     "error": f"fcc stream line exceeded read limit: {exc}",
                     "error_code": "fcc_stream_line_limit",
-                    "llm_response": accumulated or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
                     "metadata": {"fcc_served_model": served_model, "fcc_result_seen": saw_result},
                 }
                 return
@@ -2233,7 +2263,7 @@ async def _drive_fcc_turn(
                     ),
                     "error_code": FCC_CONTEXT_CEILING_ERROR_CODE,
                     "steps_seen": steps_seen,
-                    "llm_response": accumulated or None,
+                    "llm_response": (await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, saw_result)) or None,
                     "metadata": {
                         "fcc_served_model": served_model,
                         "fcc_compactions": compactions,
@@ -2242,8 +2272,15 @@ async def _drive_fcc_turn(
                 }
                 return
 
+            if ptype == "user" and is_review_feedback(parsed):
+                pre_block_answer = accumulated
+                logger.info("turn_end_review_push_seen corr=%s answer_chars=%s", correlation_id, len(accumulated))
             output_cap.observe(parsed)
             text, sid, _dur = extract_final_from_stream_event(parsed, accumulated=accumulated)
+            if pre_block_answer is not None and ptype == "assistant" and parsed.get("parent_tool_use_id"):
+                # After a turn-end review push only: the review agent's report is never Orion's answer.
+                # Other turns keep today's draft behaviour.
+                text = ""
             # The CLI's compaction summary is context, never Orion's answer: stored
             # drafts began "This session is being continued..." (harness_turn_trace,
             # 2026-09-15..10-11) when a turn died after compacting.
@@ -2334,6 +2371,21 @@ async def _drive_fcc_turn(
         "fcc_spawn_or_acquire_ms": init_ms,
         "fcc_first_event_ms": first_event_ms,
     }
+
+    if pre_block_answer is not None:
+        resolved = keep_answer(accumulated, pre_block_answer, completed=(exit_code == 0 or saw_result))
+        logger.info(
+            "turn_end_review_answer corr=%s kept_earlier=%s earlier_chars=%s after_push_chars=%s",
+            correlation_id, resolved == pre_block_answer and accumulated != pre_block_answer,
+            len(pre_block_answer), len(accumulated),
+        )
+        from orion.fcc.turn_end_review_hook import record_answer
+
+        await asyncio.to_thread(
+            record_answer, correlation_id, earlier=pre_block_answer, after_push=accumulated,
+            resolved=resolved, completed=(exit_code == 0 or saw_result),
+        )
+        accumulated = resolved or ""
 
     if exit_code != 0:
         err_msg = f"claude exited with code {exit_code}"

@@ -727,6 +727,7 @@ clocks:
 # both the clocks above and this map, and when a key here names a period or
 # a kind that is gone.
 exemptions:
+  ORION_PHYSIOLOGY_RELIEF_INTERVAL_SEC: "daily SHADOW batch learner (needs-not-cost Patch 3): relearns need relief over 30 days into physiology_need_relief; not a mind loop, writes no temporal_self_event"
   ORION_HEARTBEAT_INTERVAL_SEC: "sql-writer process liveness, not the orion-heartbeat mind tick"
   CIRCE_QWEN_HEARTBEAT_INTERVAL_SEC: "vision-host model process liveness"
   HEALTH_INTERVAL_SECONDS: "vision frame-router and retina process health, not a mind loop"

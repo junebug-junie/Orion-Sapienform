@@ -66,9 +66,12 @@ situation: Any = None
 temporal_self: Any = None
 claude_limits: Any = None   # app.physiology_store.ClaudeLimitCache while the physiology node runs
 market: Any = None          # app.physiology_market.Market while ORION_PHYSIOLOGY_BID_ENABLED (Patch C1)
+needs_reader: Any = None    # app.needs_reader.NeedsReader while ORION_PHYSIOLOGY_NEEDS_ENABLED (needs-not-cost Patch 1)
+relief_loop: Any = None     # app.relief_store.ReliefLoop while ORION_PHYSIOLOGY_RELIEF_ENABLED (needs-not-cost Patch 3)
 HTTP_EMBED_WAIT_SEC = 0.25  # personality care: the most an HTTP bid waits for its object text's embedding
 cooling_act: Any = None     # app.cooling_act.CoolingAct while ORION_COOLING_ACT_ENABLED (ladder retirement PR 5)
 _cooling_act_task: asyncio.Task | None = None
+_relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
 personality: Any = None
@@ -402,8 +405,8 @@ def _build_temporal_self(saver: Any):
         return await regulation_store.record_immune_findings(
             _checkpointer_cm, [regulation_store.immune_finding_row(f, day_id, now) for f in findings])
 
-    read_body, project_physiology, body_config, price_body = (_build_physiology() if s.physiology_enabled
-                                                              else (None, None, None, None))
+    read_body, project_physiology, body_config, price_body, read_needs = (
+        _build_physiology() if s.physiology_enabled else (None, None, None, None, None))
 
     global chronicle
     chronicle = _build_chronicle() if s.temporal_self_chronicle_enabled else None
@@ -424,7 +427,7 @@ def _build_temporal_self(saver: Any):
         max_prev_gap_sec=3.0 * s.temporal_self_tick_sec,
         read_body=read_body, project_physiology=project_physiology,
         physiology_min_interval_sec=s.physiology_min_interval_sec,
-        price_body=price_body,
+        price_body=price_body, read_needs=read_needs,
         record_binding=record_binding if s.temporal_self_binding_arcs_enabled else None,
         binding_max_gap_sec=3.0 * s.temporal_self_tick_sec,
         self_monitor_interval_sec=s.self_monitor_interval_sec,
@@ -466,6 +469,23 @@ def _build_self_monitor() -> dict:
 
     return {"collect_self_monitor": collect, "publish_self_monitor": publish,
             "record_self_monitor_history": record_history, "record_faculty_events": record_events}
+
+
+def _build_relief_loop():
+    """needs-not-cost Patch 3: the relief learner on the checkpointer's pool (app.relief_store)."""
+    from app.relief_store import ReliefLoop
+    from orion.integration.organs import load_organs
+    from orion.physiology.families import load_families
+
+    s = _settings
+    fams, err = load_families(s.physiology_families_path)
+    if err:
+        logger.warning("physiology_relief_families_unavailable reason=%s", err)
+    registry = load_organs()
+    return ReliefLoop(pool_getter=lambda: _checkpointer_cm, families_getter=lambda: fams,
+                      tz=s.orion_situation_timezone, allowance=s.physiology_energy_activity_allowance_usd,
+                      interval_sec=s.physiology_relief_interval_sec, own_kinds=list(registry.kinds_of("prime")),
+                      registered_kinds=sorted(registry.organ_of))
 
 
 def _build_physiology():
@@ -535,12 +555,32 @@ def _build_physiology():
                                   juniper_pacing=("on" if str(s.physiology_attention_pacing).strip().lower() == "on"
                                                   else "shadow"),
                                   juniper_waking_start_hour=s.hub_endogenous_outreach_quiet_end_hour,
-                                  juniper_waking_end_hour=s.hub_endogenous_outreach_quiet_start_hour)
+                                  juniper_waking_end_hour=s.hub_endogenous_outreach_quiet_start_hour,
+                                  energy_activity_allowance_usd=s.physiology_energy_activity_allowance_usd)
 
         def price_body(model, body, carry, now):
             return price_state(model, body, carry, now, budget_cfg)
 
-    return read_body, project_physiology, cfg, price_body
+    read_needs = None
+    if s.physiology_needs_enabled:
+        # needs-not-cost Patch 1 (SHADOW): the need vector + drive on every tick (app.needs_reader).
+        from app.event_wants_menu import menu_payload, read_menu
+        from app.needs_reader import NeedsReader
+
+        async def event_wants() -> dict:
+            if _checkpointer_cm is None:
+                raise RuntimeError("no database pool yet")
+            menu = await read_menu(_checkpointer_cm, market.families if market is not None else None,
+                                   now=datetime.now(timezone.utc), hours=24.0, limit=8)
+            return menu_payload(menu, include_care=True)
+
+        global needs_reader
+        needs_reader = NeedsReader(redis_getter=lambda: rpc_bus.redis if rpc_bus is not None else None,
+                                   hunger_inputs=lambda: hunger_inputs_body("prime", reader="physiology_needs"), event_wants=event_wants,
+                                   prediction_url=s.physiology_prediction_url)
+        read_needs = needs_reader
+
+    return read_body, project_physiology, cfg, price_body, read_needs
 
 
 def _build_market():
@@ -601,7 +641,8 @@ def _build_market():
                   prime_regulation=bool(getattr(s, "physiology_prime_regulation", False)),
                   consent_rules=consent_rules, consent_error=consent_err, personality=personality,
                   # Issue #3382: the 30-day weights replay runs in one worker process, off the bid loop's GIL.
-                  weights_executor=process_executor)
+                  weights_executor=process_executor,
+                  energy_charge=str(s.physiology_energy_charge).strip().lower() == "on")
 
 
 def _build_chronicle():
@@ -676,6 +717,7 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
+    global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
     global rhythm_measure, _rhythm_measure_task
@@ -747,6 +789,10 @@ async def lifespan(app: FastAPI):
             # Warm the history + weights at boot and keep them warm, so no bid waits on a database read
             # (issue #3382: the inline refresh made 0.5 s HTTP callers time out).
             _market_refresh_task = asyncio.create_task(market.run_refresher(_stop))
+        if _settings.physiology_relief_enabled:
+            # needs-not-cost Patch 3 (SHADOW): learn relief per family x need once per interval.
+            relief_loop = _build_relief_loop()
+            _relief_task = asyncio.create_task(relief_loop.run_forever(_stop), name="physiology-relief")
         if _settings.cooling_act_enabled:
             if market is None or rpc_bus is None:
                 # Its bid binds: no market (or no bus for the shed RPC) means it could never act.
@@ -861,6 +907,9 @@ async def lifespan(app: FastAPI):
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
             _cooling_act_task.cancel()
+        if _relief_task is not None:
+            _relief_task.cancel()
+            await asyncio.gather(_relief_task, return_exceptions=True)
         if _market_refresh_task is not None:
             _market_refresh_task.cancel()
             await asyncio.gather(_market_refresh_task, return_exceptions=True)
@@ -1117,6 +1166,10 @@ async def physiology_state() -> dict:
     age = (datetime.now(timezone.utc) - state.generated_at).total_seconds()
     return {"ok": True, "shadow": True, "age_sec": round(age, 1), "strain": state.strain.model_dump(mode="json") if state.strain else None,
             "prices": {c.constraint: (c.price.model_dump(mode="json") if c.price else None) for c in state.constraints},
+            # needs-not-cost Patch 1 (SHADOW): the need vector, its drive and held concerns by origin. None: off,
+            # or a state from before the field.
+            "needs": state.needs.model_dump(mode="json") if state.needs is not None else None,
+            "needs_reader": needs_reader.counts if needs_reader is not None else None,
             "state": state.model_dump(mode="json")}
 
 
@@ -1200,6 +1253,29 @@ async def physiology_bid(want: dict, object_text: Optional[str] = Query(default=
     # HTTP_EMBED_WAIT_SEC here; past it, care 0 for this bid (the embed is cached once it lands).
     decision = await market.bid(parsed, object_text=object_text, embed_wait_sec=HTTP_EMBED_WAIT_SEC)
     return decision.model_dump(mode="json")
+
+
+@app.get("/physiology/relief")
+async def physiology_relief() -> dict:
+    """Read-only debug (needs-not-cost Patch 3, SHADOW): the newest learned relief batch from physiology_need_relief,
+    survivors first, and the learner's last run (where each need's series came from, sample counts, error).
+    r > 0: acts of the family are followed by a larger drop in the need than matched no-act windows. Nothing decides
+    from it yet (Patch 4)."""
+    from app.relief_store import read_latest
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        rows = await read_latest(_checkpointer_cm)
+    except Exception as exc:  # noqa: BLE001 - a debug route reports, never raises
+        return {"ok": False, "reason": f"read_failed:{type(exc).__name__}", "rows": [],
+                "learner": relief_loop.last if relief_loop is not None else None}
+    from orion.physiology.relief import summarize
+
+    # One definition of in_bh / tested, shared with the replay eval (orion.physiology.relief.summarize).
+    return {"ok": True, "shadow": True, "summary": summarize(rows),
+            "rows": [{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in r.items()} for r in rows],
+            "learner": relief_loop.last if relief_loop is not None else {"enabled": False}}
 
 
 @app.get("/physiology/event-wants")
@@ -1461,7 +1537,17 @@ async def temporal_self_hunger(organ: str):
     other organs' uncited experiences of the last 24 h whose outcome surprisal is at least ln 10, at most
     HUNGER_SURPRISES_CAP picked by orion.prime.hunger.pick_surprises (shared bet primitives B0), and Juniper's
     messages to Orion of the last 30 days (``TemporalHungerInputsV1``). Read-only: no
-    ``experience_shown`` row, so polling it never counts as a shown now."""
+    ``experience_shown`` row, so polling it never counts as a shown now. The physiology tick's need vector
+    (needs-not-cost Patch 1, app.needs_reader) reads the same body through ``hunger_inputs_body``."""
+    from orion.integration.organs import load_organs
+
+    if organ not in load_organs().organs:
+        raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(load_organs().organs)}")
+    return await hunger_inputs_body(organ)
+
+
+async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
+    """The body of GET /temporal-self/hunger for a registered ``organ`` (raises on a failed read)."""
     from datetime import datetime, timedelta, timezone
 
     from orion.integration.organs import load_organs
@@ -1474,8 +1560,6 @@ async def temporal_self_hunger(organ: str):
 
     store = _now_store()
     registry = load_organs()
-    if organ not in registry.organs:
-        raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(registry.organs)}")
     as_of = datetime.now(timezone.utc)
     rows, skipped, msgs, last_event = await _now_read(store.hunger_inputs(
         lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), as_of=as_of,
@@ -1484,8 +1568,9 @@ async def temporal_self_hunger(organ: str):
     scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
-    logger.info("temporal_self_hunger organ=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
-                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d", organ, len(rows), len(surprises),
+    logger.info("temporal_self_hunger organ=%s reader=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
+                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d", organ, reader, len(rows),
+                len(surprises),
                 len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"],
                 skipped.get("output_used", 0))
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]

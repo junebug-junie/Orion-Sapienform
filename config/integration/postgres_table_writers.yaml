@@ -237,6 +237,9 @@ services:
     superuser_dsn: false
     dsn_from_root_env: true
     tables:
+    - name: public.physiology_need_relief
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/relief_store.py
     - name: public.checkpoint_blobs
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/checkpoint_prune.py

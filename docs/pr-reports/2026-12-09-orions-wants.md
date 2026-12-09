@@ -165,24 +165,35 @@ Live path UNVERIFIED until deploy: first real `dig want` -> orion_want_event row
 4. New column `stored_at` (Postgres clock at insert). A tie between two heads goes to the drop, then the row stored last, never a turn's own clock. `dig want <id>` and the card say "this want has 2 heads" and show the other one. Change-vs-change tests added.
 5. The id-only now line is gone: the template prints Orion's words from the payload. The adapter cuts Orion's words at a sentence or word end so the whole now line fits 200 characters (no second cut). Hub and dig quotes cut the same way.
 
+## Orion review round 2 (answered)
+
+1. A drop-vs-change race could not be healed (change and drop both refused). Now one `dig want change` or `drop` on a raced want supersedes the head shown and lists the other heads in a new `also_supersedes` column, so the want has one head again and keeps every version. The page offers that command only because it now works.
+2. `stored_at` default is `clock_timestamp()` (per row), not `now()` (transaction start). sql-writer commits one insert-only row per message, but the default no longer depends on that. New Postgres test `services/orion-sql-writer/tests/test_orion_want_pg.py` (CI step "Run Orion's wants Postgres test (must not skip)") runs the real migration and the real writer model with three rows in one transaction; it fails with `now()`. The live eval's temp table is now built from the migration file itself.
+3. `dig wants` and Hub count raced wants (`active_counts_sql`: active, raced); list lines say "2 heads: raced"; the card status line says how many wants have two heads.
+4. `check_want_reached_now.py` matches the now line's own token `- [experience:<act id>]`, never words, and reads any ref shape (a run with no stored stages is "cannot be checked"). Its dry run found chat turns' stages hold no now lines at all: issue #4813.
+5. Deploy order stated (above); rollback behaviour tested.
+6. Merged origin/main (24 seats, #4752). Spec restated: a want act inside a read's window is seated (test; the same rows at 12 seats push it out).
+
 ## Restart required
 
-Readers of the now first, then the writer, then the emitter. Agent runs these from the clean primary `main` after merge, with Juniper told first. The migration is auto-applied by the post-pull run; the grant is a required hand step (no default privilege covers `orion_readonly`).
+Order: migration, grant, writer, readers, governor, emitter. Agent runs these from the clean primary `main` after merge, with Juniper told first. The migration is auto-applied by the post-pull run; the grant is a required hand step (no default privilege covers `orion_readonly`). The readers must be live before orion-durable-runs writes the first `orion_want` experience. If a reader is ever rolled back to a build without the kind, it drops that item and keeps the rest of its now (`coerce_temporal_now`; Prime shows the dict label); it does not fail.
 
 ```bash
-# 1. readers of the now (TemporalNowItemV1 forbid) + the Hub card
+# 1. table: auto-applied by the post-pull run (by hand only if it did not), then the REQUIRED read grant
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_orion_want_event.sql
+# 2. writer
+scripts/safe_docker_build.sh orion-sql-writer up -d --build
+# 3. readers of the now (TemporalNowItemV1 forbid) + the Hub card
 scripts/safe_docker_build.sh orion-hub up -d --build
 scripts/safe_docker_build.sh orion-thought up -d --build
 scripts/safe_docker_build.sh orion-mind up -d --build
 scripts/safe_docker_build.sh orion-prediction up -d --build
-# 2. table (auto-applied on pull; by hand only if the post-pull run did not) + REQUIRED read grant
-docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_orion_want_event.sql
-# 3. writer
-scripts/safe_docker_build.sh orion-sql-writer up -d --build
 # 4. the motor offer (and dig, via the FCC sandbox sync the deploy run does)
 scripts/safe_docker_build.sh orion-harness-governor up -d --build
 # 5. emitter last
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
+# 6. after the first real want: the live checks
+python3 scripts/check_want_reached_now.py
 ```
 
 ## Risks / concerns
@@ -191,7 +202,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Severity: medium. Concern: issue #4692 (self-sense rewards record-naming on want turns) may now score a turn that runs `dig want` higher. Mitigation: none in this PR; a comment on issue #4692 says so, for whoever fixes it.
 - Severity: low. Concern: deploy order. A durable-runs deploy before the now's readers would make them reject `orion_want` items. Mitigation: order above; the chronicle writes nothing until a want exists.
 - Severity: low. Concern: the grant is a hand step; until it runs, `dig wants` says which grant file is missing and the write prints UNCONFIRMED (the row still lands).
-- Issues opened: none. Issues closed: issue #4693 (Fixes #4693).
+- Issues opened: issue #4813 (chat turn's now read leaves no stored trace that its lines reached the prompt). Issues closed: issue #4693 (Fixes #4693).
 
 ## PR link
 

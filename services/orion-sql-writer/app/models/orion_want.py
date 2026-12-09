@@ -6,7 +6,8 @@ is a duplicate key and is skipped). Table: services/orion-sql-db/manual_migratio
 """
 from __future__ import annotations
 
-from sqlalchemy import Column, DateTime, Index, String, Text, func
+from sqlalchemy import Column, DateTime, Index, String, Text, text
+from sqlalchemy.dialects.postgresql import ARRAY
 
 from app.db import Base
 
@@ -23,9 +24,11 @@ class OrionWantEventSQL(Base):
     at = Column(DateTime(timezone=True), nullable=False)
     turn_corr = Column(String, nullable=False, default="")
     supersedes_event_id = Column(String, nullable=True)
+    # Other heads this event also ends (a raced want healed by one write).
+    also_supersedes = Column(ARRAY(Text), nullable=False, server_default=text("'{}'"))
     # Set by Postgres at insert, never by the writer: when two turns answer the same version, the head is the one
     # stored last (one clock), not the one whose turn clock read later.
-    stored_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    stored_at = Column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()"))
 
     __table_args__ = (
         Index("idx_orion_want_event_want", "want_id", "at"),
@@ -47,4 +50,5 @@ def orion_want_event_row(event) -> dict:
         at=event.at if hasattr(event, "at") else as_json.get("at"),
         turn_corr=as_json.get("turn_corr") or "",
         supersedes_event_id=as_json.get("supersedes_event_id"),
+        also_supersedes=list(as_json.get("also_supersedes") or []),
     )

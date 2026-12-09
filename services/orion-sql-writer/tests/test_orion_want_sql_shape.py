@@ -64,4 +64,7 @@ def test_row_keeps_orions_words_exactly():
     # cannot decide which of two raced writes is the head (Orion review round 1, question 4).
     assert set(row) == {c.name for c in OrionWantEventSQL.__table__.columns} - {"stored_at"}
     assert OrionWantEventSQL.__table__.c.stored_at.server_default is not None
-    assert "stored_at            timestamptz NOT NULL DEFAULT now()" in MIGRATION.read_text(encoding="utf-8")
+    # Per row: clock_timestamp(), not now() (the transaction's start). test_orion_want_pg.py runs the real default.
+    assert "stored_at            timestamptz NOT NULL DEFAULT clock_timestamp()" in MIGRATION.read_text(encoding="utf-8")
+    assert "clock_timestamp()" in str(OrionWantEventSQL.__table__.c.stored_at.server_default.arg)
+    assert row["also_supersedes"] == []

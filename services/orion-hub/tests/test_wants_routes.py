@@ -65,14 +65,14 @@ class FakeConn:
         assert "FROM orion_want_event e" in sql and args == (wr.MAX_WANTS,)
         return self.db.rows
 
-    async def fetchval(self, sql, *args):
+    async def fetchrow(self, sql, *args):
         self.db.calls.append((sql, args))
-        assert "SELECT count(*) FROM heads WHERE status = 'active'" in sql and args == ()
-        return self.db.active
+        assert "AS active" in sql and "AS raced" in sql and args == ()
+        return {"active": self.db.active, "raced": self.db.raced}
 
 
-def _request(rows=ROWS, missing=False, broken=False, active=1):
-    db = SimpleNamespace(rows=rows, missing=missing, broken=broken, calls=[], active=active)
+def _request(rows=ROWS, missing=False, broken=False, active=1, raced=0):
+    db = SimpleNamespace(rows=rows, missing=missing, broken=broken, calls=[], active=active, raced=raced)
 
     class Pool:
         @asynccontextmanager
@@ -117,7 +117,7 @@ def test_cards_hold_current_words_history_and_the_chat_it_was_said_in():
 
 def test_missing_table_is_said_not_an_empty_all_clear():
     body = asyncio.run(wr.list_wants(_request(missing=True)[0]))
-    assert body == {"ok": True, "wants": [], "active": 0, "shown_cap": wr.MAX_WANTS,
+    assert body == {"ok": True, "wants": [], "active": 0, "raced": 0, "shown_cap": wr.MAX_WANTS,
                     "notes": ["orion_want_event_unavailable"]}
 
 
@@ -231,7 +231,8 @@ RACED = ROWS[:2] + [
 def test_two_heads_are_said_on_the_card_not_hidden():
     # Orion review round 1, question 4: two turns changed the same version. The card names both heads.
     rows = [{**r, "stored_at": T + timedelta(seconds=i)} for i, r in enumerate(RACED)]
-    body = json.loads(json.dumps(asyncio.run(wr.list_wants(_request(rows=rows)[0])), default=str))
+    body = json.loads(json.dumps(asyncio.run(wr.list_wants(_request(rows=rows, raced=1)[0])), default=str))
+    assert body["raced"] == 1
     (card,) = body["wants"]
     assert card["words"] == "build the senses tool, quietly"  # stored last, though its turn clock is earlier
     assert [h["words"] for h in card["other_heads"]] == ["build the senses tool, with sound"]
@@ -244,6 +245,17 @@ def test_two_heads_are_said_on_the_card_not_hidden():
     got = json.loads(proc.stdout)
     assert got["heads"][0].startswith("This want has 2 heads")
     assert "Other: Changed to “build the senses tool, with sound”" in got["heads"][0]
+    assert "Orion settles it with: dig want change want_aaaaaaaaaaaa" in got["heads"][0]
+    assert got["status"].endswith("1 want has two heads (raced); its card says which.")
     # clip(): cut at a sentence end, else a word end, then "…"; never mid-word.
     assert got["clipped"] == "I want to hear the street at night.…"
     assert got["worded"] == "one two three four five six…"
+
+
+def test_a_settled_race_is_one_head_on_the_card():
+    # One change that also supersedes the other head (also_supersedes) leaves one head: no two-heads line.
+    settle = {**_ev("wantev_000000000006", "want_aaaaaaaaaaaa", "changed", "build it at dusk", T + timedelta(hours=2),
+                    "turn-chat", "wantev_000000000005"), "also_supersedes": ["wantev_000000000002"]}
+    rows = [{**r, "stored_at": T + timedelta(seconds=i)} for i, r in enumerate(RACED + [settle])]
+    (card,) = asyncio.run(wr.list_wants(_request(rows=rows)[0]))["wants"]
+    assert card["words"] == "build it at dusk" and card["other_heads"] == [] and len(card["history"]) == 4

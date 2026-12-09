@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
-from orion.dig.wants import active_count_sql, fold_wants, origin_kind
+from orion.dig.wants import active_counts_sql, fold_wants, origin_kind
 
 from scripts import ask_routes
 
@@ -34,7 +34,7 @@ QUOTE_CHARS = 2000
 
 _SQL = f"""
 SELECT e.event_id, e.want_id, e.action, e.words, e.because, e.status, e.at, e.turn_corr, e.supersedes_event_id,
-       e.stored_at, c.session_id, c.created_at AS chat_at, left(c.prompt, {QUOTE_CHARS}) AS prompt,
+       e.also_supersedes, e.stored_at, c.session_id, c.created_at AS chat_at, left(c.prompt, {QUOTE_CHARS}) AS prompt,
        left(c.response, {QUOTE_CHARS}) AS response, h.workflow, h.created_at AS trace_at
 FROM orion_want_event e
 LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log
@@ -93,16 +93,18 @@ async def list_wants(request: Request) -> dict[str, Any]:
         async with pool.acquire() as conn:
             try:
                 rows = [dict(r) for r in await conn.fetch(_SQL, MAX_WANTS)]
-                # Counted over every want, not just the newest MAX_WANTS on the card list.
-                active = int(await conn.fetchval(active_count_sql()) or 0)
+                # Counted over every want, not just the newest MAX_WANTS on the card list. raced: wants with more
+                # than one head (the card says which); active counts each want once, by the head shown.
+                counts = await conn.fetchrow(active_counts_sql())
+                active, raced = int(counts["active"] or 0), int(counts["raced"] or 0)
             except _SCHEMA_ERRORS as exc:
                 # manual_migration_orion_want_v1.sql not applied yet: say so, never an empty all-clear.
                 logger.warning("wants_table_missing error=%s", exc)
-                rows, active, notes = [], 0, ["orion_want_event_unavailable"]
+                rows, active, raced, notes = [], 0, 0, ["orion_want_event_unavailable"]
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("wants_list_failed error=%s", exc)
         raise HTTPException(status_code=503, detail="wants_unavailable") from exc
     cards = build_cards(rows)
-    return {"ok": True, "wants": cards, "active": active, "shown_cap": MAX_WANTS, "notes": notes}
+    return {"ok": True, "wants": cards, "active": active, "raced": raced, "shown_cap": MAX_WANTS, "notes": notes}

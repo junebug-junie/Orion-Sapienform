@@ -43,8 +43,11 @@ class Store:
         assert "\\" not in sql  # ReadOnlyPsql refuses any backslash
         if m := re.search(r"FROM orion_want_event WHERE event_id = '([^']+)'", sql):
             rows = [e for e in self.events if e["event_id"] == m.group(1)]
-        elif m := re.search(r"SELECT \* FROM heads WHERE want_id = '([^']+)'", sql):
-            rows = [w["current"] for w in W.fold_wants(self.events) if w["want_id"] == m.group(1)]
+        elif m := re.search(r"FROM heads h WHERE h.want_id = '([^']+)'", sql):
+            rows = [{**w["current"], "n_heads": w["heads"],
+                     "other_heads": [{k: o[k] for k in ("event_id", "action", "words", "status")}
+                                     for o in w["other_heads"]]}
+                    for w in W.fold_wants(self.events) if w["want_id"] == m.group(1)]
         elif m := re.search(r"WHERE e.want_id = '([^']+)'", sql):
             rows = [{**e, **CHATS.get(e["turn_corr"], {}), **TRACES.get(e["turn_corr"], {})}
                     for e in self.events if e["want_id"] == m.group(1)]
@@ -59,7 +62,7 @@ class Store:
                     continue
                 corr = w["origin"]["turn_corr"]
                 out.append({**w["current"], "first_at": w["origin"]["at"], "origin_corr": corr,
-                            "n_events": len(w["history"]), "origin_chat": corr in CHATS,
+                            "n_events": len(w["history"]), "n_heads": w["heads"], "origin_chat": corr in CHATS,
                             "origin_workflow": TRACES.get(corr, {}).get("workflow")})
             rows = out
         else:
@@ -322,3 +325,60 @@ def test_cli_routes_want_and_wants(monkeypatch, tmp_path, capsys):
     assert main(["want", wid]) == 0 and "you do you!" in capsys.readouterr().out
     assert main(["want", "no", "reason"]) == 1 and "--because is required" in capsys.readouterr().err
     assert "wants [<words>]" in M.HELP and 'want "<words>" --because' in M.HELP and "drop <id>" in M.HELP
+
+
+def _race(s):
+    """spoke, then a drop and a change that both answer it (the state Orion's round 2 found unhealable)."""
+    _l, b = W.cmd_write("one", "r", s, **_kw(s))
+    wid, e0 = b["want_id"], b["event_id"]
+    for action, words, status in (("dropped", "one", "dropped"), ("changed", "one, louder", "active")):
+        s.publish(OrionWantEventV1(want_id=wid, action=action, words=words, because="r", status=status,
+                                   at=T + timedelta(minutes=1), turn_corr=CHAT_TURN, supersedes_event_id=e0))
+    return wid
+
+
+def test_a_change_settles_a_drop_vs_change_race_and_keeps_every_version():
+    # Orion review round 2, question 1: the head shown is the drop, yet change must not refuse: it writes one
+    # version that ends both heads.
+    s = Store()
+    wid = _race(s)
+    (w,) = W.fold_wants(s.events)
+    assert w["heads"] == 2 and w["current"]["status"] == "dropped"
+    shown = W.cmd_show(wid, s, now=T + timedelta(hours=1))[0]
+    assert any(f"want change {wid}" in l and "ends all 2 heads" in l for l in shown)
+    lines, body = W.cmd_change(wid, "one, at dusk", "settling it", s, **_kw(s, at=T + timedelta(minutes=5)))
+    assert any(l.startswith("this settles a race") for l in lines)
+    assert body["supersedes_event_id"] == w["current"]["event_id"]
+    assert body["also_supersedes"] == [w["other_heads"][0]["event_id"]]
+    (w,) = W.fold_wants(s.events)
+    assert w["heads"] == 1 and w["current"]["words"] == "one, at dusk" and w["current"]["status"] == "active"
+    assert len(w["history"]) == 4
+    assert not any("heads" in l for l in W.cmd_show(wid, s, now=T + timedelta(hours=1))[0][:4])
+
+
+def test_a_drop_settles_a_race_too_and_a_settled_want_refuses_as_before():
+    s = Store()
+    wid = _race(s)
+    lines, body = W.cmd_drop(wid, "let it go after all", s, **_kw(s, at=T + timedelta(minutes=5)))
+    assert any(l.startswith("this settles a race") for l in lines) and len(body["also_supersedes"]) == 1
+    (w,) = W.fold_wants(s.events)
+    assert w["heads"] == 1 and w["current"]["status"] == "dropped"
+    with pytest.raises(W.WantError, match="already dropped"):
+        W.cmd_drop(wid, "again", s, **_kw(s))  # one head again: the old rule holds
+
+
+def test_the_list_and_its_header_name_a_raced_want():
+    s = Store()
+    wid = _race(s)
+    s.publish(OrionWantEventV1(want_id=wid, action="changed", words="one, softer", because="r", status="active",
+                               at=T + timedelta(minutes=2), turn_corr=CHAT_TURN,
+                               supersedes_event_id=W.fold_wants(s.events)[0]["other_heads"][0]["event_id"]))
+    listed = W.cmd_list(["one"], s, now=T + timedelta(hours=1))[0]
+    assert any(wid in l and "2 heads: raced" in l for l in listed)
+
+
+def test_also_supersedes_from_postgres_text_or_json_both_count():
+    assert W._list_value("{wantev_000000000001,wantev_000000000002}") == ["wantev_000000000001", "wantev_000000000002"]
+    assert W._list_value(["wantev_000000000001"]) == ["wantev_000000000001"] and W._list_value(None) == []
+    assert "also_supersedes" in W.show_sql("want_aaaaaaaaaaaa")
+    assert "OR e.event_id = ANY (s.also_supersedes)" in W.head_sql("want_aaaaaaaaaaaa")

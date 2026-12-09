@@ -27,6 +27,7 @@ WANT_ID_RE = re.compile(r"want_[0-9a-f]{12}")
 EVENT_ID_RE = re.compile(r"wantev_[0-9a-f]{12}")
 MAX_WORDS_CHARS = 1000
 MAX_BECAUSE_CHARS = 1000
+MAX_ALSO_SUPERSEDES = 8
 
 WantAction = Literal["spoke", "changed", "dropped"]
 WantStatus = Literal["active", "dropped"]
@@ -58,6 +59,9 @@ class OrionWantEventV1(BaseModel):
     turn_corr: str = Field(default="", max_length=128)
     # The event this one replaces (changed / dropped); None for spoke.
     supersedes_event_id: Optional[str] = None
+    # Other heads this event also ends. Only when two turns answered the same version at once (a raced want):
+    # one change or drop then supersedes every head, so the want has one head again and keeps all its history.
+    also_supersedes: list[str] = Field(default_factory=list, max_length=MAX_ALSO_SUPERSEDES)
 
     @field_validator("want_id")
     @classmethod
@@ -95,6 +99,14 @@ class OrionWantEventV1(BaseModel):
             raise ValueError(f"a {self.action} event names the event it supersedes")
         if self.supersedes_event_id is not None and not EVENT_ID_RE.fullmatch(self.supersedes_event_id):
             raise ValueError("supersedes_event_id must match wantev_<12 hex>")
+        if self.also_supersedes:
+            if self.action == "spoke":
+                raise ValueError("a spoke event starts a want; it supersedes nothing")
+            if any(not EVENT_ID_RE.fullmatch(x or "") for x in self.also_supersedes):
+                raise ValueError("also_supersedes ids must match wantev_<12 hex>")
+            if len(set(self.also_supersedes)) != len(self.also_supersedes) or \
+                    self.supersedes_event_id in self.also_supersedes:
+                raise ValueError("also_supersedes names each other head once, never supersedes_event_id again")
         want_status = "dropped" if self.action == "dropped" else "active"
         if self.status != want_status:
             raise ValueError(f"a {self.action} event leaves the want {want_status}, not {self.status}")

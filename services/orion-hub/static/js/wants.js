@@ -48,8 +48,11 @@
     const active = typeof body.active === "number" ? body.active : shownActive;
     const letGo = wants.length - shownActive;
     const capped = body.shown_cap && wants.length >= body.shown_cap ? " (newest " + body.shown_cap + " shown)" : "";
+    // raced: wants with more than one head. Each is counted once, by the head its card shows, and its card says so.
+    const raced = typeof body.raced === "number" ? body.raced : 0;
     return active + (active === 1 ? " want" : " wants") + " held" +
-      (letGo > 0 ? ", " + letGo + " let go" + (capped ? " among those shown" : "") : "") + "." + capped;
+      (letGo > 0 ? ", " + letGo + " let go" + (capped ? " among those shown" : "") : "") + "." + capped +
+      (raced > 0 ? " " + raced + (raced === 1 ? " want has" : " wants have") + " two heads (raced); its card says which." : "");
   }
 
   // Where it was said, in plain words: [heading, the message, Orion's reply] (empty strings when absent).
@@ -84,7 +87,8 @@
       const split = el(doc, "div", "text-[11px] text-amber-300",
         "This want has " + (others.length + 1) + " heads: two turns changed it at once. Shown: " +
         (w.status === "dropped" ? "the drop" : "the one stored last") + ". Other: " +
-        others.map(function (e) { return (ACTION_WORDS[e.action] || e.action) + " “" + clip(e.words, 160) + "”"; }).join("; "));
+        others.map(function (e) { return (ACTION_WORDS[e.action] || e.action) + " “" + clip(e.words, 160) + "”"; }).join("; ") +
+        ". Orion settles it with: dig want change " + String(w.want_id || "") + " (or drop), one version that ends all heads.");
       split.setAttribute("data-want-heads", String(others.length + 1));
       card.appendChild(split);
     }

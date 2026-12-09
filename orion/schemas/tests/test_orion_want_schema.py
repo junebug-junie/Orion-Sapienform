@@ -41,3 +41,25 @@ def test_bad_shapes_refused(kw):
     base = {"want_id": WID, "words": "w", "because": "b", "at": T}
     with pytest.raises(ValidationError):
         OrionWantEventV1(**{**base, **kw})
+
+
+def test_also_supersedes_settles_a_race_and_is_checked():
+    # Orion review round 2, question 1: one change or drop can end every head of a raced want.
+    from datetime import datetime, timezone
+
+    import pytest
+    from pydantic import ValidationError
+
+    from orion.schemas.orion_want import OrionWantEventV1
+
+    at = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    base = dict(want_id="want_0123456789ab", because="settling it", at=at, supersedes_event_id="wantev_000000000001")
+    ok = OrionWantEventV1(action="changed", words="x", status="active", also_supersedes=["wantev_000000000002"], **base)
+    assert ok.also_supersedes == ["wantev_000000000002"]
+    assert OrionWantEventV1(action="dropped", words="x", status="dropped", **base).also_supersedes == []
+    for bad in (["nope"], ["wantev_000000000002", "wantev_000000000002"], ["wantev_000000000001"]):
+        with pytest.raises(ValidationError):
+            OrionWantEventV1(action="changed", words="x", status="active", also_supersedes=bad, **base)
+    with pytest.raises(ValidationError):
+        OrionWantEventV1(want_id="want_0123456789ab", action="spoke", words="x", because="b", status="active", at=at,
+                         also_supersedes=["wantev_000000000002"])

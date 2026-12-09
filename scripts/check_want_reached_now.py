@@ -3,8 +3,12 @@
 
 For each ``orion_want`` experience (``temporal_self_event``), it lists:
   shown     every now read that returned it (``experience_shown``: reader organ, time, run ref);
-  rendered  for a shown read whose run ref is a turn (``thought_decision:<corr>``), whether that turn's stored
-            stages (``cockpit_turn_sighting.raw``) hold the want's first words, i.e. the line reached the prompt;
+  rendered  for a shown read, whether the stored stages of that run (``cockpit_turn_sighting`` rows whose
+            correlation_id is the id after the ref's prefix, for any ref shape) hold the now line's own token
+            ``- [experience:<this event's id>]``. That token is what a now block prints at the start of each line
+            (orion-thought temporal_self_cue.render_now_block, Prime's frame), and the id is this want act's own,
+            so a match is the line itself, never Orion's words echoed in chat. None: that run stores no stages
+            (prime_thought, reverie_question, field_goal ... runs today), so it cannot be checked;
   cited     every use a reader stored for it (``experience_use``).
 
 Before any real want exists it prints UNVERIFIED and exits 2. It never writes: SELECTs as ``orion_readonly``
@@ -22,8 +26,7 @@ import sys
 from typing import Any
 
 CONTAINER = "orion-athena-sql-db"
-RUN_REF_RE = re.compile(r"^thought_decision:([A-Za-z0-9][A-Za-z0-9:._-]{0,127})$")
-SNIPPET_WORDS = 4
+RUN_REF_RE = re.compile(r"^[a-z_]+:([A-Za-z0-9][A-Za-z0-9._-]{0,127})$")
 
 
 def _lit(s: str) -> str:
@@ -49,27 +52,27 @@ def reads_sql(days: int) -> str:
    WHERE e.source_kind = 'orion_want' AND e.occurred_at > now() - interval '{int(days)} days') t"""
 
 
-def snippet(label: str) -> str:
-    """The first few of Orion's words after the act prefix ("I want: ..."): plain words, so JSON escaping in the
-    stored stage text cannot hide a match."""
-    words = str(label or "").split(": ", 1)[-1]
-    return " ".join(re.findall(r"[A-Za-z0-9']+", words)[:SNIPPET_WORDS])
+def now_token(event_id: str) -> str:
+    """The token a now block prints at the start of this experience's line."""
+    return f"- [experience:{event_id}]"
 
 
 def rendered_sql(pairs: list[tuple[str, str]]) -> str:
-    """One row per (turn corr, snippet) whose stored stages hold the snippet."""
+    """One row per (run id, event id): whether that run stored any stages, and whether one holds the now token."""
     if not pairs:
         return "SELECT 1 WHERE false"
-    vals = ", ".join(f"({_lit(c)}, {_lit(s)})" for c, s in pairs)
+    vals = ", ".join(f"({_lit(c)}, {_lit(e)})" for c, e in pairs)
     return f"""SELECT row_to_json(t) FROM (
-  SELECT 'rendered' AS row, p.corr, p.snip FROM (VALUES {vals}) AS p(corr, snip)
-   WHERE EXISTS (SELECT 1 FROM cockpit_turn_sighting c WHERE c.correlation_id = p.corr
-                  AND strpos(lower(c.raw::text), lower(p.snip)) > 0)) t"""
+  SELECT 'rendered' AS row, p.corr, p.eid,
+         EXISTS (SELECT 1 FROM cockpit_turn_sighting c WHERE c.correlation_id = p.corr) AS has_stages,
+         EXISTS (SELECT 1 FROM cockpit_turn_sighting c WHERE c.correlation_id = p.corr
+                  AND strpos(c.raw::text, '- [experience:' || p.eid || ']') > 0) AS hit
+    FROM (VALUES {vals}) AS p(corr, eid)) t"""
 
 
 def summarize(events: list[dict], reads: list[dict], rendered: list[dict]) -> dict[str, Any]:
     """Pure: the verdict from the rows (tests/test_check_want_reached_now.py pins it)."""
-    hit = {(r.get("corr"), r.get("snip")) for r in rendered}
+    seen = {(r.get("corr"), r.get("eid")): r for r in rendered}
     by_event: dict[str, dict[str, Any]] = {}
     for e in events:
         by_event[e["event_id"]] = {"event_id": e["event_id"], "at": e.get("occurred_at"), "label": e.get("label"),
@@ -81,22 +84,27 @@ def summarize(events: list[dict], reads: list[dict], rendered: list[dict]) -> di
         entry = {"organ": r.get("organ"), "at": r.get("at"), "ref": r.get("ref")}
         if r.get("row") == "shown":
             m = RUN_REF_RE.match(str(r.get("ref") or ""))
-            entry["rendered"] = bool(m and (m.group(1), snippet(item["label"])) in hit) if m else None
+            got = seen.get((m.group(1), item["event_id"])) if m else None
+            # True / False only when that run stored stages to look in; None when it stores none.
+            entry["rendered"] = bool(got.get("hit")) if got and got.get("has_stages") else None
+            entry["checkable"] = bool(got and got.get("has_stages"))
             item["shown"].append(entry)
         elif r.get("row") == "cited":
             item["cited"].append(entry)
     items = list(by_event.values())
     shown = sum(len(i["shown"]) for i in items)
     rendered_n = sum(1 for i in items for s in i["shown"] if s.get("rendered"))
+    checkable = sum(1 for i in items for s in i["shown"] if s.get("checkable"))
     cited = sum(len(i["cited"]) for i in items)
     if not items:
         verdict = "UNVERIFIED: no orion_want experience exists yet (nothing kept, or not deployed)"
     elif not shown:
         verdict = f"{len(items)} want act(s), none shown in any now read yet"
     else:
-        verdict = (f"{len(items)} want act(s); shown in {shown} now read(s); {rendered_n} of those reached the "
-                   f"turn's stored stages; cited {cited} time(s)")
-    return {"events": items, "acts": len(items), "shown": shown, "rendered": rendered_n, "cited": cited,
+        verdict = (f"{len(items)} want act(s); shown in {shown} now read(s); {checkable} of those runs store stages, "
+                   f"and {rendered_n} of those hold the want's now line; cited {cited} time(s)")
+    return {"events": items, "acts": len(items), "shown": shown, "checkable": checkable, "rendered": rendered_n,
+            "cited": cited,
             "verdict": verdict, "verified": bool(items)}
 
 
@@ -117,9 +125,8 @@ def main(argv: list[str] | None = None) -> int:
     days = max(1, min(a.days, 90))
     events = psql(events_sql(days))
     reads = psql(reads_sql(days)) if events else []
-    labels = {e["event_id"]: e.get("label") for e in events}
-    pairs = sorted({(m.group(1), snippet(labels.get(r["event_id"], ""))) for r in reads if r.get("row") == "shown"
-                    for m in [RUN_REF_RE.match(str(r.get("ref") or ""))] if m and snippet(labels.get(r["event_id"], ""))})
+    pairs = sorted({(m.group(1), r["event_id"]) for r in reads if r.get("row") == "shown"
+                    for m in [RUN_REF_RE.match(str(r.get("ref") or ""))] if m})
     rendered = psql(rendered_sql(pairs)) if pairs else []
     out = summarize(events, reads, rendered)
     if a.json:
@@ -129,7 +136,9 @@ def main(argv: list[str] | None = None) -> int:
         for i in out["events"]:
             print(f"- {i['at']} {i['label']}")
             for s in i["shown"]:
-                print(f"    shown to {s['organ']} at {s['at']} ({s['ref']}); in the turn's stages: {s.get('rendered')}")
+                where = {True: "its now line is in the run's stages", False: "the run's stages lack its now line",
+                         None: "that run stores no stages to check"}[s.get("rendered")]
+                print(f"    shown to {s['organ']} at {s['at']} ({s['ref']}); {where}")
             for c in i["cited"]:
                 print(f"    cited by {c['organ']} at {c['at']} ({c['ref']})")
     return 0 if out["verified"] else 2

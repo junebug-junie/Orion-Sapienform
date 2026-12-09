@@ -35,21 +35,35 @@ def test_score_counts_chat_run_and_broken():
     assert [b["turn"] for b in got["broken"]] == ["d"] and got["pass"] is False
 
 
-def test_race_check_needs_sql_and_fold_to_agree_on_the_drop():
+def test_race_check_needs_the_drop_then_one_settled_head_and_a_per_row_clock():
     from orion.dig.evals import run_wants_trace_eval as E
 
-    base = {"want_id": E.RACE_WANT, "because": "eval", "turn_corr": "t"}
-    events = [
-        {**base, "event_id": "wantev_fffffffffff0", "action": "spoke", "words": "w", "status": "active",
-         "at": "2026-12-09T00:00:00+00:00", "supersedes_event_id": None, "session_id": None},
-        {**base, "event_id": "wantev_fffffffffff1", "action": "dropped", "words": "w", "status": "dropped",
-         "at": "2026-12-09T00:01:00+00:00", "supersedes_event_id": "wantev_fffffffffff0", "session_id": None},
-        {**base, "event_id": "wantev_fffffffffff2", "action": "changed", "words": "w2", "status": "active",
-         "at": "2026-12-09T00:02:00+00:00", "supersedes_event_id": "wantev_fffffffffff0", "session_id": None},
-    ]
-    head = {k: v for k, v in events[1].items() if k != "session_id"}
-    assert E.race_check([head, *events])["pass"] is True
-    wrong = {k: v for k, v in events[2].items() if k != "session_id"}  # newest-wins would pick the change
-    assert E.race_check([wrong, *events])["pass"] is False
+    base = {"want_id": E.RACE_WANT, "because": "eval", "turn_corr": "t", "session_id": None}
+
+    def ev(eid, action, words, status, sup, also, stored):
+        return {**base, "event_id": eid, "action": action, "words": words, "status": status, "supersedes_event_id": sup,
+                "also_supersedes": also, "at": "2026-12-09T00:00:00+00:00", "stored_at": stored}
+
+    events = [ev("wantev_fffffffffff0", "spoke", "w", "active", None, [], "2026-12-09T00:00:01+00:00"),
+              ev("wantev_fffffffffff1", "dropped", "w", "dropped", "wantev_fffffffffff0", [], "2026-12-09T00:00:02+00:00"),
+              ev("wantev_fffffffffff2", "changed", "w2", "active", "wantev_fffffffffff0", [], "2026-12-09T00:00:03+00:00"),
+              ev("wantev_fffffffffff3", "changed", "w3", "active", "wantev_fffffffffff1", ["wantev_fffffffffff2"],
+                 "2026-12-09T00:00:04+00:00")]
+    head = lambda e, n: {k: v for k, v in {**e, "n_heads": n}.items() if k != "session_id"}  # noqa: E731
+    good = [head(events[1], 2), head(events[3], 1), *events]
+    assert E.race_check(good)["pass"] is True
+    same_clock = [head(events[1], 2), head(events[3], 1), *[{**e, "stored_at": "2026-12-09T00:00:01+00:00"} for e in events]]
+    assert E.race_check(same_clock)["clock_per_row"] is False and E.race_check(same_clock)["pass"] is False
+    unsettled = [head(events[1], 2), head(events[1], 2), *events[:3]]
+    assert E.race_check(unsettled)["pass"] is False
+
+
+def test_the_replay_runs_the_real_migration_ddl():
+    from orion.dig.evals import run_wants_trace_eval as E
+
+    ddl = E.temp_table_ddl(E.MIGRATION.read_text(encoding="utf-8"))
+    assert ddl.startswith("CREATE TEMP TABLE orion_want_event (") and "DEFAULT clock_timestamp()" in ddl
+    assert "also_supersedes" in ddl and "--" not in ddl
     body, _ = E.replay_sql([{"correlation_id": "c1", "workflow": "chat"}])
-    assert "\\" not in body and body.count(E.RACE_WANT) >= 3 and body.rstrip().endswith("ROLLBACK;")
+    assert ddl in body and "stored_at" not in body.split(ddl, 1)[1].split("SELECT row_to_json", 1)[0]
+    assert "\\" not in body and body.rstrip().endswith("ROLLBACK;") and body.count("pg_sleep") == 4

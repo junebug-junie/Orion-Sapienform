@@ -18,9 +18,12 @@ CREATE TABLE IF NOT EXISTS orion_want_event (
     at                   timestamptz NOT NULL,
     turn_corr            text NOT NULL DEFAULT '',
     supersedes_event_id  text,
-    -- Database clock at insert. Breaks a tie between two writes that answered the same version (the head is
-    -- the one stored last), so a turn's own clock (at) never decides which words are current.
-    stored_at            timestamptz NOT NULL DEFAULT now(),
+    -- Other heads this event also ends (a raced want healed by one change or drop). Empty almost always.
+    also_supersedes      text[] NOT NULL DEFAULT '{}',
+    -- Database clock at insert, per row: clock_timestamp(), not now() (now() is the transaction's start and
+    -- would give two rows of one transaction the same value). Breaks a tie between two writes that answered
+    -- the same version (the head is the one stored last), so a turn's own clock (at) never decides it.
+    stored_at            timestamptz NOT NULL DEFAULT clock_timestamp(),
     CONSTRAINT orion_want_event_action_ck CHECK (action IN ('spoke', 'changed', 'dropped')),
     CONSTRAINT orion_want_event_status_ck CHECK (status IN ('active', 'dropped'))
 );

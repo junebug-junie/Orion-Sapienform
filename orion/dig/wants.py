@@ -57,7 +57,15 @@ USAGE = (
     "       wants [<words>]"
 )
 
-_EVENT_COLS = "event_id, want_id, action, words, because, status, at, turn_corr, supersedes_event_id, stored_at"
+_EVENT_COLS = ("event_id, want_id, action, words, because, status, at, turn_corr, supersedes_event_id, also_supersedes, "
+               "stored_at")
+
+
+def _superseded(alias: str) -> str:
+    """SQL: some later event of the same want ends this one, by its supersedes_event_id or its also_supersedes."""
+    return (f"EXISTS (SELECT 1 FROM orion_want_event s WHERE s.want_id = {alias}.want_id AND "
+            f"(s.supersedes_event_id = {alias}.event_id OR {alias}.event_id = ANY (s.also_supersedes)))")
+
 
 # The head of a want: its event no other event supersedes. When two writes raced onto the same event, a drop
 # wins over a change (a later change must not silently undo a drop), then the one Postgres stored last
@@ -67,8 +75,12 @@ heads AS (
   SELECT DISTINCT ON (e.want_id) {', '.join('e.' + c.strip() for c in _EVENT_COLS.split(','))}
     FROM orion_want_event e
    ORDER BY e.want_id,
-            (NOT EXISTS (SELECT 1 FROM orion_want_event s WHERE s.supersedes_event_id = e.event_id)) DESC,
+            (NOT {_superseded('e')}) DESC,
             (e.status = 'dropped') DESC, e.stored_at DESC, e.at DESC, e.event_id DESC
+),
+tips AS (
+  -- Every head of every want: more than one means two turns answered the same version (a raced want).
+  SELECT t.want_id, t.event_id, t.action, t.words, t.status FROM orion_want_event t WHERE NOT {_superseded('t')}
 ),
 origins AS (
   SELECT DISTINCT ON (want_id) want_id, at AS first_at, turn_corr AS origin_corr
@@ -168,6 +180,7 @@ def list_sql(words: Optional[list[str]] = None) -> str:
 SELECT row_to_json(t) FROM (
   SELECT h.event_id, h.want_id, h.action, h.words, h.because, h.status, h.at, o.first_at, o.origin_corr,
          (SELECT count(*) FROM orion_want_event x WHERE x.want_id = h.want_id) AS n_events,
+         (SELECT count(*) FROM tips x WHERE x.want_id = h.want_id) AS n_heads,
          EXISTS (SELECT 1 FROM chat_history_log c WHERE o.origin_corr <> '' AND c.correlation_id = o.origin_corr)
            AS origin_chat,
          (SELECT t.workflow FROM harness_turn_trace t WHERE o.origin_corr <> '' AND t.correlation_id = o.origin_corr
@@ -188,15 +201,23 @@ SELECT row_to_json(t) FROM (
 ) t"""
 
 
-def active_count_sql() -> str:
-    """How many wants are active now (Hub's count; the card list itself is capped)."""
-    return f"WITH {_HEADS.strip()}\nSELECT count(*) FROM heads WHERE status = 'active'"
+def active_counts_sql() -> str:
+    """Two numbers over every want (the card list itself is capped): ``active`` (by the head shown) and ``raced``
+    (wants with more than one head). Plain columns, so asyncpg's fetchrow and psql both read it."""
+    return (f"WITH {_HEADS.strip()}\nSELECT count(*) FILTER (WHERE h.status = 'active') AS active, "
+            "count(*) FILTER (WHERE (SELECT count(*) FROM tips x WHERE x.want_id = h.want_id) > 1) AS raced "
+            "FROM heads h")
 
 
 def head_sql(want_id: str) -> str:
     wid = check_want_id(want_id)
     return f"""WITH {_HEADS.strip()}
-SELECT row_to_json(t) FROM (SELECT * FROM heads WHERE want_id = {_lit(wid)}) t"""
+SELECT row_to_json(t) FROM (
+  SELECT h.*, (SELECT count(*) FROM tips x WHERE x.want_id = h.want_id) AS n_heads,
+         (SELECT coalesce(json_agg(json_build_object('event_id', x.event_id, 'action', x.action, 'words', x.words,
+                                                     'status', x.status) ORDER BY x.event_id), '[]'::json)
+            FROM tips x WHERE x.want_id = h.want_id AND x.event_id <> h.event_id) AS other_heads
+    FROM heads h WHERE h.want_id = {_lit(wid)}) t"""
 
 
 def event_sql(event_id: str) -> str:
@@ -209,7 +230,7 @@ def show_sql(want_id: str) -> str:
     wid = check_want_id(want_id)
     return f"""SELECT row_to_json(t) FROM (
   SELECT e.event_id, e.want_id, e.action, e.words, e.because, e.status, e.at, e.turn_corr, e.supersedes_event_id,
-         e.stored_at, c.session_id, c.created_at AS chat_at, left(c.prompt, 4000) AS prompt, left(c.response, 4000) AS response,
+         e.also_supersedes, e.stored_at, c.session_id, c.created_at AS chat_at, left(c.prompt, 4000) AS prompt, left(c.response, 4000) AS response,
          h.workflow, h.created_at AS trace_at
     FROM orion_want_event e
     LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log
@@ -427,6 +448,28 @@ def cmd_write(words: str, because: str, runner: PsqlRunner, *, publish: Optional
     return lines + _unconfirmed(confirmed), body
 
 
+def _list_value(v: Any) -> list[Any]:
+    """A JSON list, or Postgres's text form of an array ('{a,b}'), as a list."""
+    if isinstance(v, (list, tuple)):
+        return list(v)
+    if isinstance(v, str) and v.startswith("{") and v.endswith("}"):
+        return [x for x in v[1:-1].split(",") if x]
+    return []
+
+
+def _other_head_ids(head: dict[str, Any]) -> list[str]:
+    """The ids of a raced want's other heads (empty for a want with one head)."""
+    return [str(o.get("event_id")) for o in _list_value(head.get("other_heads")) if isinstance(o, dict)
+            and o.get("event_id")]
+
+
+def _settled(others: list[str]) -> list[str]:
+    if not others:
+        return []
+    return [f"this settles a race: it also ends {len(others)} other head(s) ({', '.join(others)}), so the want has "
+            "one head again; every version stays in its history"]
+
+
 def _head(runner: PsqlRunner, want_id: str) -> dict[str, Any]:
     rows = psql_rows(runner, head_sql(want_id))
     if not rows:
@@ -440,17 +483,18 @@ def cmd_change(want_id: str, words: str, because: str, runner: PsqlRunner, *, pu
     _check_text(words, because)
     corr = _require_turn(turn_corr)
     head = _head(runner, want_id)
-    if head.get("status") != "active":
+    others = _other_head_ids(head)
+    if not others and head.get("status") != "active":
         raise WantError(f"{want_id} was dropped ({stamp(head.get('at'))}); say it again as a new want if you want it again")
-    if same_words(head.get("words"), words):
+    if not others and same_words(head.get("words"), words):
         raise WantError(f"{want_id} already says that. Not changed.")
     event = OrionWantEventV1(want_id=want_id, action="changed", words=words, because=because, status="active",
                              at=now or datetime.now(timezone.utc), turn_corr=corr,
-                             supersedes_event_id=str(head["event_id"]))
+                             supersedes_event_id=str(head["event_id"]), also_supersedes=others)
     confirmed, body = _save(event, runner, publish, sleep)
     lines = [f"changed {want_id}: \"{quote(words, 200)}\"",
              f"was: \"{quote(head.get('words'), 200)}\" (kept in its history)"]
-    return lines + _unconfirmed(confirmed), body
+    return lines + _settled(others) + _unconfirmed(confirmed), body
 
 
 def cmd_drop(want_id: str, because: str, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
@@ -459,14 +503,15 @@ def cmd_drop(want_id: str, because: str, runner: PsqlRunner, *, publish: Optiona
     _check_text("", because)
     corr = _require_turn(turn_corr)
     head = _head(runner, want_id)
-    if head.get("status") != "active":
+    others = _other_head_ids(head)
+    if not others and head.get("status") != "active":
         raise WantError(f"{want_id} is already dropped ({stamp(head.get('at'))})")
     event = OrionWantEventV1(want_id=want_id, action="dropped", words=str(head.get("words") or ""), because=because,
                              status="dropped", at=now or datetime.now(timezone.utc), turn_corr=corr,
-                             supersedes_event_id=str(head["event_id"]))
+                             supersedes_event_id=str(head["event_id"]), also_supersedes=others)
     confirmed, body = _save(event, runner, publish, sleep)
     lines = [f"dropped {want_id}: \"{quote(head.get('words'), 200)}\" (its history stays; `dig want {want_id}`)"]
-    return lines + _unconfirmed(confirmed), body
+    return lines + _settled(others) + _unconfirmed(confirmed), body
 
 
 # --- reads -------------------------------------------------------------------------------------
@@ -477,12 +522,17 @@ def render_list(rows: list[dict[str, Any]], *, words: Optional[list[str]], now: 
                 else f"no want holds {' '.join(words)!r} (active or dropped)")
     else:
         head = f"{len(rows)} active want(s), newest first" if rows else "no active wants saved yet"
+    raced = sum(1 for r in rows if int(r.get("n_heads") or 1) > 1)
+    if raced:
+        head += f"; {raced} of them raced (more than one head)"
     lines = [head]
     for r in rows:
         changed = int(r.get("n_events") or 1) - 1
         extra = [r.get("status") or "?"] if words else []
         if changed:
             extra.append(f"{changed} change(s)" if r.get("status") == "active" else f"{changed} later event(s)")
+        if int(r.get("n_heads") or 1) > 1:
+            extra.append(f"{int(r['n_heads'])} heads: raced, open it to settle")
         tail = f" ({', '.join(extra)})" if extra else ""
         kind = origin_kind(r)
         where = ("in chat" if kind == "chat" else f"in a {r.get('origin_workflow')} run" if kind == "run"
@@ -527,6 +577,7 @@ def fold_wants(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for want_id, evs in by_want.items():
         evs = sorted(evs, key=_event_key)
         superseded = {e.get("supersedes_event_id") for e in evs if e.get("supersedes_event_id")}
+        superseded |= {str(x) for e in evs for x in _list_value(e.get("also_supersedes"))}
         heads = [e for e in evs if e.get("event_id") not in superseded] or evs
         cur = max(heads, key=_head_key)
         origin = next((e for e in evs if e.get("action") == "spoke"), evs[0])
@@ -552,7 +603,10 @@ def render_show(want_id: str, events: list[dict[str, Any]], *, now: datetime) ->
                      "version. Shown as now: the drop if there is one, else the one Postgres stored last.")
         for o in others:
             lines.append(f"  other head: {o.get('action')} \"{quote(o.get('words'), 200)}\" ({o.get('event_id')}, "
-                         f"{stamp(o.get('at'))}); `dig want change {want_id} ...` writes one version after both")
+                         f"{stamp(o.get('at'))})")
+        lines.append(f"  to settle it: python -P -m orion.dig want change {want_id} \"<words>\" --because \"<why>\" "
+                     f"(or: want drop {want_id} --because \"<why>\") writes one version that ends all "
+                     f"{len(others) + 1} heads; both work even when the head shown is a drop")
     lines.append("history (oldest first):")
     for e in events:
         lines.append(f"  {stamp(e.get('at'))} {e.get('action')}: \"{quote(e.get('words'), 200)}\" "

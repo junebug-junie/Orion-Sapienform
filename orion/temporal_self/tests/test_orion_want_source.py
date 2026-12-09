@@ -71,3 +71,55 @@ def test_long_words_are_cut_at_a_word_end_and_fit_the_now_line():
         assert line.count("…") == 1  # cut once, by the adapter, not again by the now
         kept = e.payload["words"][:-1]
         assert words.startswith(kept) and words[len(kept)] == " "  # ends on a whole word
+
+
+def _now_row(eid, kind, *, total=1, minutes=1):
+    from datetime import timedelta
+
+    return {"event_id": eid, "source_kind": kind, "occurred_at": T - timedelta(minutes=minutes), "label": eid,
+            "verdict": None, "payload": {}, "related_refs": [], "salience": None, "surprise_nats": None,
+            "kind_total": total}
+
+
+def test_a_want_act_in_the_window_gets_a_seat_in_a_full_now():
+    # Orion review round 2, question 6: at 24 seats (#4752) every emitting organ is seated once before any organ
+    # gets a second, and wants is its own organ. So one want act in a read's window is seated even when every
+    # other organ is busy and scored, for each reader that is not organ wants itself.
+    from datetime import timedelta
+
+    from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
+    from orion.temporal_self.now import build_now
+
+    reg = load_organs()
+    emitting = [o for o in reg.organs if reg.kinds_of(o)]
+    assert "wants" in emitting and NOW_MAX_ITEMS >= len(emitting)
+    rows = []
+    for organ in emitting:
+        if organ == "wants":
+            continue
+        kind = reg.kinds_of(organ)[0]
+        rows += [{**_now_row(f"{kind}:{j}", kind, total=500), "salience": 0.9} for j in range(NOW_MAX_PER_ORGAN + 2)]
+    rows.append(_now_row("orion_want:wantev_0123456789ab", "orion_want", minutes=600))  # old, unscored, rare
+    for reader in ("prime", "chat", "curiosity", "memory"):
+        now = build_now(rows, reader, since=T - timedelta(hours=24), as_of=T, shown_id="s", registry=reg)
+        assert "orion_want:wantev_0123456789ab" in {i.event_id for i in now.items}, reader
+
+
+def test_a_reader_built_before_the_kind_drops_it_and_keeps_the_rest():
+    # Orion review round 2, question 5 (rollback): a now reader built without orion_want in TemporalSourceKind.
+    # orion-thought and Hub parse with coerce_temporal_now: an item of a kind the build does not know is dropped
+    # and logged (temporal_now_item_dropped), the rest of the now is kept. Prime's frame (orion-mind) reads the
+    # items as plain dicts and shows the label. A future kind name stands in for orion_want on an old build.
+    from orion.prime.thought import FrameInputs, now_items
+    from orion.schemas.temporal_self import coerce_temporal_now
+
+    item = {"organ": "chat", "source_kind": "chat_turn", "label": "x", "occurred_at": T.isoformat()}
+    unknown = {"organ": "wants", "source_kind": "a_kind_this_build_lacks", "label": "I want: x",
+               "occurred_at": T.isoformat(), "event_id": "a_kind_this_build_lacks:1"}
+    body = {"shown_id": "s", "reader_organ": "prime", "since": T.isoformat(), "as_of": T.isoformat(),
+            "items": [dict(item, event_id="chat_turn:1"), unknown, dict(item, event_id="chat_turn:2")]}
+    now = coerce_temporal_now(body)
+    assert now is not None and [i.event_id for i in now.items] == ["chat_turn:1", "chat_turn:2"]
+    inputs = FrameInputs.__new__(FrameInputs)
+    object.__setattr__(inputs, "orion_now", body)
+    assert [i["event_id"] for i in now_items(inputs)] == ["chat_turn:1", "a_kind_this_build_lacks:1", "chat_turn:2"]

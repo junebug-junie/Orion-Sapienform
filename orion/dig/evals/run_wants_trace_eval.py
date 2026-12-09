@@ -38,10 +38,17 @@ FLAGGED_SQL = """SELECT row_to_json(t) FROM (
   SELECT correlation_id, workflow, created_at FROM harness_turn_trace
    WHERE (run_artifact->>'invites_emergence')::boolean IS TRUE
    ORDER BY created_at DESC LIMIT {limit}) t"""
-TEMP_TABLE = """CREATE TEMP TABLE orion_want_event (
-  event_id text PRIMARY KEY, want_id text NOT NULL, action text NOT NULL, words text NOT NULL, because text NOT NULL,
-  status text NOT NULL, at timestamptz NOT NULL, turn_corr text NOT NULL DEFAULT '', supersedes_event_id text,
-  stored_at timestamptz NOT NULL DEFAULT clock_timestamp())"""
+MIGRATION = REPO / "services" / "orion-sql-db" / "manual_migration_orion_want_v1.sql"
+
+
+def temp_table_ddl(migration_sql: str) -> str:
+    """The real migration's CREATE TABLE, as a TEMP table: the replay runs the production column defaults
+    (stored_at's clock_timestamp(), also_supersedes's '{}'), never a hand-written copy."""
+    start = migration_sql.index("CREATE TABLE IF NOT EXISTS orion_want_event (")
+    end = migration_sql.index(");", start) + 1
+    ddl = migration_sql[start:end].replace("CREATE TABLE IF NOT EXISTS orion_want_event (",
+                                            "CREATE TEMP TABLE orion_want_event (", 1)
+    return "\n".join(line.split("--", 1)[0].rstrip() for line in ddl.splitlines())
 
 
 def psql(sql: str) -> list[dict]:
@@ -56,23 +63,46 @@ RACE_WANT = "want_ffffffffffff"
 # A raced want: one spoke, then a change and a drop that both answer it. The drop is older, the change newer, so
 # a newest-wins head would undo the drop. The real head_sql and fold_wants must both pick the drop.
 RACE_ROWS = [
-    ("wantev_fffffffffff0", "spoke", "race want", "active", "now() - interval '3 minutes'", "NULL"),
-    ("wantev_fffffffffff1", "dropped", "race want", "dropped", "now() - interval '2 minutes'", "'wantev_fffffffffff0'"),
+    ("wantev_fffffffffff0", "spoke", "race want", "active", "now() - interval '3 minutes'", "NULL", "'{}'"),
+    ("wantev_fffffffffff1", "dropped", "race want", "dropped", "now() - interval '2 minutes'", "'wantev_fffffffffff0'",
+     "'{}'"),
     ("wantev_fffffffffff2", "changed", "race want, changed", "active", "now() - interval '1 minute'",
-     "'wantev_fffffffffff0'"),
+     "'wantev_fffffffffff0'", "'{}'"),
 ]
+# Then one change settles it: it supersedes the shown head (the drop) and also the other head (the change).
+SETTLE_ROW = ("wantev_fffffffffff3", "changed", "race want, settled", "active", "now()", "'wantev_fffffffffff1'",
+              "'{wantev_fffffffffff2}'")
+_RACE_COLS = "(event_id, want_id, action, words, because, status, at, turn_corr, supersedes_event_id, also_supersedes)"
 
 
 def race_check(rows: list[dict]) -> dict:
-    """Pure: does the SQL head (rows with no session_id key) agree with fold_wants over the show rows?"""
+    """Pure. The raced want, read with the real SQL before and after one settling change:
+    before   the SQL head is the drop, with 2 heads, and the fold over the events of that moment agrees;
+    after    the SQL head is the settling change, with 1 head, and the fold agrees;
+    clock    the four rows, written by separate INSERTs in ONE transaction, got four increasing stored_at values
+             from the real column default (now() would give all four the transaction's start)."""
     mine = [r for r in rows if r.get("want_id") == RACE_WANT]
-    sql_head = [r for r in mine if "session_id" not in r]
+    heads = [r for r in mine if "session_id" not in r]
     events = [r for r in mine if "session_id" in r]
-    folded = W.fold_wants(events)
-    fold_head = folded[0]["current"]["event_id"] if folded else None
-    sql_id = sql_head[0]["event_id"] if sql_head else None
-    return {"sql_head": sql_id, "fold_head": fold_head,
-            "pass": sql_id is not None and sql_id == fold_head and fold_head == "wantev_fffffffffff1"}
+    before_events = [e for e in events if e["event_id"] != SETTLE_ROW[0]]
+    before = heads[0] if heads else {}
+    after = heads[1] if len(heads) > 1 else {}
+    fold_before = W.fold_wants(before_events)
+    fold_after = W.fold_wants(events)
+    stamps = [e.get("stored_at") for e in sorted(events, key=lambda e: e["event_id"])]
+    clock = len(stamps) == 4 and all(stamps) and all(a < b for a, b in zip(stamps, stamps[1:]))
+    out = {
+        "before": {"sql_head": before.get("event_id"), "n_heads": before.get("n_heads"),
+                   "fold_head": fold_before[0]["current"]["event_id"] if fold_before else None},
+        "after": {"sql_head": after.get("event_id"), "n_heads": after.get("n_heads"),
+                  "fold_head": fold_after[0]["current"]["event_id"] if fold_after else None},
+        "clock_per_row": clock,
+    }
+    out["pass"] = (out["before"] == {"sql_head": "wantev_fffffffffff1", "n_heads": 2,
+                                     "fold_head": "wantev_fffffffffff1"}
+                   and out["after"] == {"sql_head": SETTLE_ROW[0], "n_heads": 1, "fold_head": SETTLE_ROW[0]}
+                   and clock)
+    return out
 
 
 def replay_sql(turns: list[dict]) -> tuple[str, dict[str, dict]]:
@@ -87,11 +117,18 @@ def replay_sql(turns: list[dict]) -> tuple[str, dict[str, dict]]:
         inserts.append(f"('{eid}', '{wid}', 'spoke', 'replay want {i}', 'eval', 'active', now(), '{corr}', NULL)")
         shows.append(W.show_sql(wid) + ";")
     corr0 = str(turns[0]["correlation_id"]).replace("'", "''")
-    for eid, action, words, status, at, sup in RACE_ROWS:
-        inserts.append(f"('{eid}', '{RACE_WANT}', '{action}', '{words}', 'eval', '{status}', {at}, '{corr0}', {sup})")
-    shows += [W.head_sql(RACE_WANT) + ";", W.show_sql(RACE_WANT) + ";"]
-    body = (f"BEGIN;\n{TEMP_TABLE};\nINSERT INTO orion_want_event VALUES {', '.join(inserts)};\n"
-            + "\n".join(shows) + "\nROLLBACK;\n")
+
+    def race_insert(row: tuple) -> str:
+        eid, action, words, status, at, sup, also = row
+        return (f"INSERT INTO orion_want_event {_RACE_COLS} VALUES ('{eid}', '{RACE_WANT}', '{action}', '{words}', "
+                f"'eval', '{status}', {at}, '{corr0}', {sup}, {also});\nSELECT pg_sleep(0.002);")
+
+    race = "\n".join(race_insert(r) for r in RACE_ROWS)
+    body = (f"BEGIN;\n{temp_table_ddl(MIGRATION.read_text(encoding='utf-8'))};\n"
+            f"INSERT INTO orion_want_event (event_id, want_id, action, words, because, status, at, turn_corr, "
+            f"supersedes_event_id) VALUES {', '.join(inserts)};\n{race}\n"
+            + "\n".join(shows) + f"\n{W.head_sql(RACE_WANT)};\n{race_insert(SETTLE_ROW)}\n"
+            f"{W.head_sql(RACE_WANT)};\n{W.show_sql(RACE_WANT)};\nROLLBACK;\n")
     return body, by_want
 
 

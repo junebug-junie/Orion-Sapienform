@@ -17,10 +17,17 @@
 --     updated_at. Free text: title, status_reason (PR titles and Hub's reasons).
 --   orion_session_turn: turn_id, seq, thread_id, speaker, body, session_id, roundup_id, delivered_at,
 --     pr_comment_url, meta, created_at. Free text: body = the coding-session messages and Orion's answers in
---     its own round-ups (already posted on the PRs); meta = receipt, digest, model, head_sha, closing_note.
---   durable_resource_events: entry_id, run_id, event, generated_at, payload, published_at. payload holds
---     run lifecycle events; no "prompt" key in 15059 rows of the last 3 days. The only "arm" keys are 4 old
---     rows quoting Orion's own transcripts.
+--     its own round-ups (already posted on the PRs). meta has 33 keys over the whole table (2026-12-09), all
+--     round-up bookkeeping: receipt, digest, model, delivered_to, run_correlation_id, head_sha, head_recorded,
+--     round_threads, turn_correlation_id, spec, closing_note, dropped_question_lines, reason, roundup_failed,
+--     backfill(_reason), body_refusal, no_questions, age_sec, recon_overdue, reply_* flags, waiver,
+--     review_request, open_in_chat, unparsed, requeued, resumed_from, carry_*, post_merge_*. Free text in meta:
+--     closing_note, dropped_question_lines, reason, spec (Orion's own words or a spec path).
+--   durable_resource_events: entry_id, run_id, event, generated_at, payload, published_at. Whole table checked
+--     2026-12-09 (226294 rows back to 2026-09-14): payload holds run lifecycle events and their finish detail.
+--     Exactly 1 payload carries a dream arm label ("arm": "dream"/"control"): run 5647e469361c at 16:34Z,
+--     Orion's own curiosity answer quoting dream_cycle during the 15:34-19:18Z exposure (issue #4914). Every
+--     other "arm" or "pair_answers" mention is prose. The dream source tables never write here.
 --   durable_admission_runs: run_id, created_at, control, terminal, updated_at (NOT request).
 --   gpu_pool_cards: seat state (card, lent, swapped_in, swap_state, cooldown_until, swap_role, residency_until,
 --     seen_ctx, actuation_paused_at, ...). No prompt text.

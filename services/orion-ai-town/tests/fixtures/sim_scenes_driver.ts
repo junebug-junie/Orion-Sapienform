@@ -1,8 +1,8 @@
 // Driver for tests/test_sim_scenes.py (A2–A4 core halves; A3 echo helpers).
 import {
-  SimError, applyEvent, breezeFallback, checkEntities, choosePurpose, createState,
-  freezeSceneIntent, isPartnerEcho, legalResults, resolveScene, tick,
-  validateLiveResults, validateScene,
+  SimError, applyEvent, breezeFallback, capitalizedNonStarters, checkEntities, choosePurpose,
+  createState, freezeSceneIntent, isLiveChat, isPartnerEcho, legalResults, resolveScene, tick,
+  upgradeState, validateLiveResults, validateScene,
 } from './core.ts';
 import type { Purpose, Scene, State } from './core.ts';
 import { SIM_CAST, SIM_SEED } from './seed.ts';
@@ -63,7 +63,7 @@ const quested = applyEvent(withParts, {
     const ghosted = {
       ...good,
       lines: [
-        { speaker: good.lines[0].speaker, text: 'Maggie will meet us at the blacksmith.' },
+        { speaker: good.lines[0].speaker, text: 'We should ask Maggie at the blacksmith.' },
         ...good.lines.slice(1),
       ],
     };
@@ -318,5 +318,64 @@ out.live = {
 
 // Entity rule still flags ghosts.
 out.entities = checkEntities(s0, ['Mara', 'Maggie', 'blacksmith']);
+
+// Legacy state with no beliefs key (live world saved before PR 3).
+{
+  const legacy = JSON.parse(JSON.stringify(s0));
+  delete legacy.beliefs;
+  const pair = ['mara_vale', 'cam_lin'];
+  const fb = breezeFallback(pair, legacy);
+  const up = upgradeState(legacy);
+  const purposes: Record<string, number> = {};
+  for (let i = 0; i < 200; i++) {
+    const p = freezeSceneIntent({ ...up, rng: (up.rng + i * 7919) >>> 0 }, pair).purpose;
+    purposes[p] = (purposes[p] ?? 0) + 1;
+  }
+  let legacyPurposeful = 0;
+  for (let i = 0; i < 200; i++) {
+    let p = 'throw';
+    try { p = freezeSceneIntent({ ...legacy, rng: (legacy.rng + i * 7919) >>> 0 }, pair).purpose; } catch { /* counted */ }
+    if (p !== 'breeze' && p !== 'throw') legacyPurposeful += 1;
+  }
+  out.legacy_state = {
+    legacy_scene_err: err(() => validateScene(fb, legacy, pair, 'breeze', [])),
+    upgraded_scene_err: err(() => validateScene(fb, up, pair, 'breeze', [])),
+    beliefs_match_new_world: JSON.stringify(up.beliefs) === JSON.stringify(s0.beliefs),
+    input_untouched: !('beliefs' in legacy),
+    same_object_when_current: upgradeState(s0) === s0,
+    legacy_purposeful: legacyPurposeful,
+    upgraded_non_breeze: 200 - (purposes.breeze ?? 0),
+  };
+}
+
+// Sentence-start words are not names; mid-sentence ghosts still fail.
+{
+  const pair = ['mara_vale', 'cam_lin'];
+  const scene = (texts: string[]) => ({
+    lines: texts.map((text, i) => ({ speaker: i % 2 === 0 ? 'Mara Vale' : 'Cam Lin', text })),
+    results: [], why: 'test',
+  });
+  out.starters = {
+    // Real rejected openers from the live town, 2026-12-08.
+    live_openers: err(() => validateScene(scene([
+      'Agreed, the lamp by the diner keeps flickering.',
+      'Sounds like the wiring. Come by tonight.',
+      'Perfect. Then ask Lin at the workshop for a part.',
+    ]), s0, pair, 'breeze', [])),
+    mid_ghost: err(() => validateScene(scene([
+      'Agreed. We should ask Maggie about it.', 'Fine by me.', 'Talk later.',
+    ]), s0, pair, 'breeze', [])),
+    surnames_known: checkEntities(s0, ['Lin', 'Sable', 'Vale', 'Bell']),
+    split: capitalizedNonStarters('Agreed. Ask Mara! "Then" we go?\nSounds good, Lin.'),
+  };
+}
+
+// Chats with a visitor (Orion, Juniper) are live, not pre-written scenes.
+out.live_chat = {
+  orion_npc: isLiveChat(SIM_CAST, ['Mara Vale', 'Orion'], false),
+  juniper_npc: isLiveChat(SIM_CAST, ['Juniper Feld', 'Cam Lin'], false),
+  npc_npc: isLiveChat(SIM_CAST, ['Mara Vale', 'Cam Lin'], false),
+  human_flag: isLiveChat(SIM_CAST, ['Mara Vale', 'Cam Lin'], true),
+};
 
 console.log(JSON.stringify(out));

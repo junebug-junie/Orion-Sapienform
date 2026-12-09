@@ -73,6 +73,38 @@ def test_a2_ghost_names_rejected(report):
     assert a2["lowercase_role_slips"] == 100
 
 
+def test_legacy_state_without_beliefs_is_upgraded(report):
+    """Live world was saved before PR 3: no beliefs key made every scene canned."""
+    g = report["legacy_state"]
+    assert "not affordable" in (g["legacy_scene_err"] or "")
+    assert g["upgraded_scene_err"] is None
+    assert g["beliefs_match_new_world"] is True
+    assert g["input_untouched"] is True
+    assert g["same_object_when_current"] is True
+    assert g["legacy_purposeful"] == 0
+    assert g["upgraded_non_breeze"] >= 50
+
+
+def test_sentence_start_words_are_not_ghost_names(report):
+    s = report["starters"]
+    assert s["live_openers"] is None
+    assert "Maggie" in (s["mid_ghost"] or "")
+    assert s["surnames_known"] == []
+    assert s["split"] == ["Mara", "Lin"]
+
+
+def test_visitor_chats_are_live(report):
+    c = report["live_chat"]
+    assert c == {"orion_npc": True, "juniper_npc": True, "npc_npc": False, "human_flag": True}
+
+
+def test_patch_routes_visitor_chats_live():
+    patch = _PATCH.read_text(encoding="utf-8")
+    assert "townIsLiveChat([data.player.name, data.otherPlayer.name]" in patch
+    hooks = (_SIM / "hooks.ts").read_text(encoding="utf-8")
+    assert "townIsLiveChat([args.playerName, args.otherPlayerName]" in hooks
+
+
 def test_a3_partner_echo_helpers(report):
     a3 = report["a3"]
     assert a3["exact"] and a3["near"]

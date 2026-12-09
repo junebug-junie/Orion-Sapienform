@@ -7,6 +7,25 @@ import { type State, createState } from './core';
 import { SIM_CAST, SIM_SEED } from './seed';
 import { defaultWorldId, ensureState, loadState } from './store';
 
+// Last 100 scenes by status, plus how many posted the canned breeze fallback.
+// A town where every chat is canned must not read as healthy.
+async function sceneCensus(ctx: any, worldId: any) {
+  const rows = await ctx.db
+    .query('simScenes')
+    .withIndex('conversation', (q: any) => q.eq('worldId', worldId))
+    .collect();
+  const recent = rows.sort((a: any, b: any) => b._creationTime - a._creationTime).slice(0, 100);
+  const byStatus: Record<string, number> = {};
+  let canned = 0;
+  let live = 0;
+  for (const r of recent) {
+    byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+    if (String(r.error ?? '').startsWith('fallback:')) canned += 1;
+    if (r.live) live += 1;
+  }
+  return { total: recent.length, byStatus, canned, live, model: recent.length - canned - live };
+}
+
 export const snapshot = internalQuery({
   args: { events: v.optional(v.number()) },
   handler: async (ctx, args) => {
@@ -18,7 +37,7 @@ export const snapshot = internalQuery({
       .withIndex('worldMinute', (q) => q.eq('worldId', worldId))
       .order('desc')
       .take(Math.max(0, Math.min(args.events ?? 20, 200)));
-    return { worldId, state: doc?.state ?? null, clock: doc?.clock ?? null, events };
+    return { worldId, state: doc?.state ?? null, clock: doc?.clock ?? null, events, scenes: await sceneCensus(ctx, worldId) };
   },
 });
 

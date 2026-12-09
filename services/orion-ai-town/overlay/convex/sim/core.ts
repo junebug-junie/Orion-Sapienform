@@ -274,7 +274,13 @@ export function createState(seed: number, cast: Cast): State {
   }
   // Directed trust from every resident toward every other character.
   for (const from of residents(s)) for (const to of keys(s.characters)) if (from !== to) s.trust[`${from}|${to}`] = 0;
-  // Seed beliefs from ground-truth facts (may later diverge via deceive scenes).
+  seedBeliefs(s);
+  syncMoney(s);
+  return s;
+}
+
+// Seed beliefs from ground-truth facts (may later diverge via deceive scenes).
+function seedBeliefs(s: State) {
   for (const id of residents(s)) {
     for (const fact of keys(s.facts)) {
       s.beliefs[`${id}|${fact}`] = {
@@ -282,8 +288,24 @@ export function createState(seed: number, cast: Cast): State {
       };
     }
   }
-  syncMoney(s);
-  return s;
+}
+
+// A state saved before `beliefs` existed (live world bootstrapped 2026-12-07,
+// before PR 3) has no beliefs key. Every check that counts beliefs then threw,
+// which made every scene unaffordable and every purpose remap to breeze.
+// Fill it the way a new world does, from the facts it holds now.
+export function isLiveChat(cast: Cast, names: string[], anyHuman: boolean): boolean {
+  if (anyHuman) return true;
+  const visitors = new Set(cast.characters.filter((c) => !c.sim).map((c) => String(c.name)));
+  return names.some((n) => visitors.has(n));
+}
+
+export function upgradeState(s: State): State {
+  if (s.beliefs && typeof s.beliefs === 'object') return s;
+  const next = clone(s);
+  next.beliefs = {};
+  seedBeliefs(next);
+  return next;
 }
 
 function setStock(s: State, key: string, n: number) {
@@ -481,7 +503,8 @@ export function checkEntities(s: State, names: string[]): string[] {
   for (const id of keys(s.places)) { add(id); add(s.places[id].name); }
   for (const id of keys(s.characters)) {
     const name = s.characters[id].name;
-    add(id); add(name); add(name.split(' ')[0]);
+    add(id); add(name);
+    for (const part of name.split(' ')) add(part);
   }
   for (const k of keys(s.stock)) add(k);
   for (const item of itemNames(s)) add(item);
@@ -983,6 +1006,21 @@ const ENTITY_STARTERS = new Set([
   'Steady', 'Talk', 'See', 'Take', 'Care', 'Enough', 'Still', 'Already', 'Really',
 ]);
 
+// Capitalized words that could be names. The first word of each sentence is
+// skipped: English capitalizes it anyway ("Agreed.", "Sounds good.", "Then we
+// go."). On 2026-12-08 every one of 14 live entity rejections was such a word or
+// a real surname, none a made-up person. Trade-off: an invented name that opens
+// a sentence ("Maggie will come.") now passes; mid-sentence ones still fail.
+export function capitalizedNonStarters(text: string): string[] {
+  const out: string[] = [];
+  for (const sentence of text.split(/(?<=[.!?…])\s+|\n+/)) {
+    const words = sentence.match(/\b[A-Z][a-zA-Z]+\b/g) ?? [];
+    const first = sentence.match(/[A-Za-z]+/)?.[0];
+    words.forEach((w, i) => { if (!(i === 0 && w === first)) out.push(w); });
+  }
+  return out;
+}
+
 export function validateScene(
   value: unknown,
   s: State,
@@ -1010,7 +1048,7 @@ export function validateScene(
     check(l.speaker === names[i % 2], 'speakers must alternate starting with the first participant');
     check(typeof l.text === 'string' && l.text.trim().length > 0 && l.text.length <= 400, 'invalid line');
     if (i > 0) check(!isPartnerEcho(String(l.text), lines[i - 1].text), 'partner echo');
-    const ghosts = checkEntities(s, (String(l.text).match(/\b[A-Z][a-zA-Z]+\b/g) ?? [])
+    const ghosts = checkEntities(s, capitalizedNonStarters(String(l.text))
       .filter((w) => !ENTITY_STARTERS.has(w)));
     check(ghosts.length === 0, `unknown named entity: ${ghosts.join(', ')}`);
     lines.push({ speaker: String(l.speaker), text: String(l.text) });

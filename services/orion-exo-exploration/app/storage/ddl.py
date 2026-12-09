@@ -145,6 +145,28 @@ CREATE TABLE IF NOT EXISTS exo_exploration_interest_rules (
 
 TABLES: tuple[TableDDL, ...] = (LISTINGS_OBSERVED, LISTINGS_CURRENT, CRAWL_RUNS, INTEREST_RULES)
 
+# The table privileges the service's role needs, by table. Equal to the registry
+# (config/integration/postgres_table_writers.yaml) and the role SQL; tests/test_d1_exo_role_sql.py
+# pins all three together. /readyz reports any of these the logged-in role lacks.
+REQUIRED_PRIVILEGES: dict[str, tuple[str, ...]] = {
+    "exo_exploration_crawl_runs": ("SELECT", "INSERT", "UPDATE"),
+    "exo_exploration_interest_rules": ("SELECT", "INSERT"),
+    "exo_exploration_listings_current": ("SELECT", "INSERT", "UPDATE", "DELETE"),
+    "exo_exploration_listings_observed": ("SELECT", "INSERT", "DELETE"),
+}
+
+MISSING_PRIVILEGES_SQL = """
+SELECT t, p FROM unnest(%s::text[], %s::text[]) AS req(t, p)
+WHERE to_regclass('public.' || t) IS NULL
+   OR NOT has_table_privilege(current_user, to_regclass('public.' || t)::oid, p)
+ORDER BY t, p
+"""
+
+
+def privilege_pairs() -> tuple[list[str], list[str]]:
+    pairs = [(t, p) for t, privs in REQUIRED_PRIVILEGES.items() for p in privs]
+    return [t for t, _ in pairs], [p for _, p in pairs]
+
 
 def missing_ddl(exists: Callable[[str], bool]) -> list[str]:
     """The DDL statements still needed, in order. `exists` takes a schema-qualified

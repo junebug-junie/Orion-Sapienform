@@ -18,13 +18,13 @@ import check_postgres_live_drift as drift  # noqa: E402
 def _reg() -> dict:
     return {
         "meta": {"live_census": {
-            "not_live_tables": ["public.never_applied"],
+            "dropped_tables": [{"table": "public.never_applied", "dropped_by": "x.sql"}],
             "known_roles": [{"role": "postgres", "why": "superuser"},
                             {"role": "orion_readonly", "why": "Orion's reader"}],
         }},
         "services": {
             "orion-pilot": {"writer": True, "role": "orion_pilot", "current_role": "orion_pilot",
-                            "tables": [{"name": "public.pilot_rows"}]},
+                            "tables": [{"name": "public.pilot_rows", "privileges": ["INSERT", "SELECT"]}]},
             "orion-later": {"writer": True, "role": "orion_later",
                             "tables": [{"name": "public.later_rows"}, {"name": "gpu_pool.checkpoints"}]},
             "orion-reader": {"writer": False, "target_role": "orion_reader"},
@@ -43,7 +43,7 @@ LIVE_ROLES = ["postgres", "orion_readonly", "orion_pilot"]
 def test_a_matching_database_is_clean() -> None:
     d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES)
     assert not d.failed
-    assert d.explained_not_live == ["public.never_applied"]
+    assert d.dropped_absent == ["public.never_applied"]
     assert d.planned_roles == ["orion_later", "orion_reader"]
     assert "ok" in drift.render(d, _reg())
 
@@ -61,11 +61,12 @@ def test_a_registry_table_that_is_not_live_and_not_explained_is_missing() -> Non
     assert d.missing_tables == ["public.later_rows"]
 
 
-def test_an_explained_table_that_turns_up_live_is_stale_not_a_failure() -> None:
+def test_a_dropped_table_that_turns_up_live_again_fails() -> None:
+    # Retired on purpose by a DROP migration: back live means someone resurrected it.
     d = drift.diff(_reg(), LIVE_TABLES + ["public.never_applied"], LIVE_ROLES)
-    assert not d.failed
-    assert d.stale_not_live == ["public.never_applied"]
-    assert d.explained_not_live == []
+    assert d.failed
+    assert d.resurrected == ["public.never_applied"]
+    assert d.dropped_absent == []
 
 
 def test_an_unknown_live_role_fails() -> None:
@@ -110,14 +111,15 @@ def test_no_dsn_exits_2_not_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert drift.main(["--root", str(tmp_path)]) == 2
 
 
-def test_the_real_registry_explains_the_16_unapplied_tables() -> None:
+def test_the_real_registry_lists_the_16_retired_tables() -> None:
     import yaml
 
     reg = yaml.safe_load((REPO / drift.REGISTRY).read_text(encoding="utf-8"))
-    not_live = drift.not_live_tables(reg)
-    assert len(not_live) == 16
+    dropped = drift.dropped_tables(reg)
+    assert len(dropped) == 16
+    assert all(by.startswith("services/orion-sql-db/manual_migration_") for by in dropped.values())
     unattributed = {e["table"] for e in reg["unattributed"]}
-    assert not_live <= unattributed
+    assert set(dropped) <= unattributed
     assert {"postgres", "orion_readonly", "orion_analytics_reader", "orion_analytics_transformer"} <= set(
         drift.known_roles(reg))
 
@@ -175,3 +177,41 @@ def test_a_wider_role_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(psycopg2, "connect", lambda *a, **k: Conn())
     with pytest.raises(drift.CannotCheck, match="only orion_readonly"):
         drift.read_live("postgresql://x")
+
+
+def test_live_grants_must_equal_the_registry_for_a_live_writer_role() -> None:
+    exact = [("orion_pilot", "public.pilot_rows", "INSERT"), ("orion_pilot", "public.pilot_rows", "SELECT")]
+    d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, live_grants=exact)
+    assert not d.failed and d.grants_compared == ["orion_pilot"]
+    d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, live_grants=exact[1:])
+    assert d.failed and d.missing_grants == ["orion_pilot: INSERT on public.pilot_rows"]
+    d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES,
+                   live_grants=exact + [("orion_pilot", "public.dead_rows", "DELETE")])
+    assert d.failed and d.extra_grants == ["orion_pilot: DELETE on public.dead_rows"]
+
+
+def test_a_writer_role_not_live_yet_is_not_grant_compared() -> None:
+    d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, live_grants=[])
+    assert "orion_later" not in d.grants_compared
+
+
+def test_shared_writer_privileges_count_for_the_shared_role() -> None:
+    reg = _reg()
+    reg["services"]["orion-pilot"]["tables"].append(
+        {"name": "public.later_rows", "privileges": ["INSERT"], "shared_writers": []})
+    reg["services"]["orion-later"]["tables"][0]["shared_writers"] = [
+        {"service": "orion-pilot", "privileges": ["UPDATE"]}]
+    want = drift.expected_grants(reg)["orion_pilot"]
+    assert ("public.later_rows", "UPDATE") in want and ("public.later_rows", "INSERT") in want
+
+
+def test_sessions_are_a_note_unless_required() -> None:
+    sessions = {"postgres": 117, "orion_readonly": 1}
+    d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, sessions=sessions)
+    assert not d.failed and d.roles_without_sessions == ["orion_pilot"]
+    assert "orion_pilot" in drift.render(d, _reg())
+    d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, sessions=sessions, require_sessions=True)
+    assert d.failed
+    d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, sessions={**sessions, "orion_pilot": 2},
+                   require_sessions=True)
+    assert not d.failed

@@ -26,12 +26,13 @@ Safe sandbox and mesh least privilege, Swing D, item D1: `docs/superpowers/specs
 - orion-exo-exploration can log in as `orion_exo_exploration`, which can read and write only its four `exo_exploration_*` tables, with exactly the privileges in the registry.
 - The service no longer falls back to the superuser. An unset DSN stops boot with a clear message.
 - The service boots under a role that has no CREATE right: it asks Postgres which tables and indexes exist and only creates missing ones.
-- `make check-postgres-live-drift` compares the registry with the live database (tables and roles), read-only, and names every difference.
+- `make check-postgres-live-drift` compares the registry with the live database (tables, roles, and each live writer role's exact table grants), read-only, names every difference, and lists sessions per login role.
+- Orion can read the exo tables once `scripts/sql/2026-12-09_grant_orion_readonly_exo_exploration.sql` is applied, and `/readyz` names any table privilege the service's role lacks.
 - The superuser ceiling drops from 24 to 23.
 
 ## What this does not do
 
-- It does not create the role live. Juniper's OK comes first (deploy order below).
+- It does not deploy the service. The role exists live (applied 2026-12-09 09:44Z with Juniper's OK); the service switches to it at the merge deploy.
 - It does not change pg_hba (issue #4833).
 - It does not touch any other service. The boot-DDL fix (issue #4795) is done for exo-exploration only.
 - Read-only services still use the superuser. The registry now names their future role; their swap is a later patch.
@@ -98,8 +99,8 @@ Failure mode: one compromised or buggy service can write any table in Orion's da
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: `EXO_EXPLORATION_PG_DSN` value changes to the limited-role form with an empty password.
-- local `.env` synced with `python scripts/sync_local_env_from_example.py`: NOT YET, on purpose. Writing the new DSN now would break the running container the next time it is recreated, because the role does not exist live. `--check` today says `FAIL branch key differs in the live .env: orion-exo-exploration: EXO_EXPLORATION_PG_DSN`. With the generated password written into a copy of the live `.env` (`--env-root` simulation), `--check` passes. Do not use `--force-keys` for this key: it would write the empty password.
-- skipped keys requiring operator action: `EXO_EXPLORATION_PG_DSN` password. A strong random password (48 hex characters) is generated and stored at `/tmp/claude-1000/s/038142508036/scratchpad/exo_pw` (mode 600). Deploy steps 1 and 2 read it from there; nobody types it.
+- local `.env` synced: yes, 2026-12-09 by the orchestrator after the role was applied (backup taken). The primary-checkout `services/orion-exo-exploration/.env` holds the role DSN with its password. It is the password's only durable home; the scratchpad copy was deleted. The running container keeps its old env until it is recreated at deploy.
+- skipped keys requiring operator action: none left. Do not use `--force-keys` for `EXO_EXPLORATION_PG_DSN`: it would write the empty template password (the sync script now refuses that).
 
 ## Tests run
 
@@ -133,22 +134,27 @@ Scoring is unchanged by this patch; the eval confirms nothing regressed. D1 itse
 ## Docker/build/smoke checks
 
 ```text
-make check-postgres-live-drift   (read-only, as orion_readonly, 2026-12-09)
-tables: 408 live, 424 in the registry; roles: 4 live, 5 required, 28 planned
+make check-postgres-live-drift   (read-only, as orion_readonly, 2026-12-09 12:09Z, after deploy steps 1-2, branch merged with origin/main)
+tables: 409 live, 425 in the registry; roles: 5 live, 5 required, 28 planned
 new tables (live, not in the registry): none
-missing tables (in the registry, not live, not in not_live_tables): none
-explained not-live tables (meta.live_census.not_live_tables): 16
-stale not_live_tables entries (live now; remove from the list): none
+missing tables (in the registry, not live, not dropped on purpose): none
+dropped on purpose and absent (meta.live_census.dropped_tables): 16
+resurrected tables (dropped on purpose, live again): none
 unknown roles (live, not named by the registry): none
-missing roles (a service logs in as it, or known_roles lists it; not live) (1):
+missing roles (a service logs in as it, or known_roles lists it; not live): none
+planned roles not created yet: 28
+planned roles already live (swap the service's DSN next): none
+grants compared for live writer roles: orion_exo_exploration
+missing grants (registry lists it, role lacks it): none
+extra grants (role holds it, registry does not list it): none
+sessions by login role: orion_readonly=1, postgres=119
+service roles with no session now (note; --require-sessions makes it fail) (1):
   - orion_exo_exploration  (orion-exo-exploration)
-planned roles not created yet (their service still uses the superuser): 28
-planned roles already live (create done; swap the service's DSN next): none
-check_postgres_live_drift: FAIL (unexplained drift)
+check_postgres_live_drift: ok
 ```
-The one failure is intended: the pilot's role does not exist yet. It turns green at deploy step 1. Before this patch's lists, the same diff showed 16 never-applied tables and 3 unregistered roles (`postgres`, `orion_analytics_reader`, `orion_analytics_transformer`); those now read as explained.
+The grants line is the live proof that the role holds exactly the registry's 12 privileges and nothing more. The sessions line shows the service has not switched yet: the container still runs the old DSN until the merge deploy. After deploy, `--require-sessions` during a crawl should pass.
 
-No Docker build ran. The image's dependencies did not change. The live deploy is step 4 below, after Juniper's OK.
+No Docker build ran. The image's dependencies did not change. The live deploy is step 5 below.
 
 **Can a role without CREATE on `public` run `CREATE TABLE IF NOT EXISTS` on an existing table?** No. Tested on a throwaway `postgres:15` (15.19, the live build). It fails with `permission denied for schema public`. `CREATE INDEX IF NOT EXISTS` on an existing index fails with `must be owner of table`. Recorded in the findings doc.
 
@@ -164,7 +170,7 @@ Code review ran in a subagent against `origin/main...HEAD`. No material findings
   - Evidence: role SQL re-run on a throwaway container.
 - Finding: a password with URL-special characters would mismatch between DSN and role.
   - Fix: header and report say hex only; the generated password is 48 hex characters.
-  - Evidence: `/tmp/claude-1000/s/038142508036/scratchpad/exo_pw`.
+  - Evidence: the password is 48 hex characters, stored only in the gitignored `.env`.
 - Finding: deploy order with `.env` and the role.
   - Fix: deploy order below says when each happens and which command reads the password from where.
   - Evidence: this report.
@@ -181,49 +187,57 @@ Code review ran in a subagent against `origin/main...HEAD`. No material findings
   - Evidence: integration run, 44 passed.
 - Nits fixed: README/docstring say a new index also needs a migration; `fills_template_url_password` rejects a CHANGE_ME password; the drift query skips partition children; the gate's `not_live_tables` check ignores case.
 
+### Orion's review (round 1), answered on this branch
+
+- Role live but report said not applied: report updated (steps 1 and 2 done, who/when/evidence).
+- Two apply paths: one path only, the SQL header's (`.env`); re-run resets to the `.env` password.
+- Privileges never compared live: the drift check now compares live grants (`relacl`) with the registry, missing and extra.
+- No live evidence of the swap: sessions per role printed every run; `--require-sessions` opt-in.
+- Red on arrival (`orion_want_event`): merged origin/main (the row came with PR #4787), census 409; schedule ticketed (issue #4865).
+- `not_live_tables` wording was wrong: replaced by `dropped_tables` naming each DROP migration; gate checks the drop; drift fails on resurrection.
+- Boot DDL third schema source: recommendation on issue #4795 (shared helper + gate on `boot_ddl` + migrations).
+- Orion cannot see exo output: `orion_readonly` SELECT grant file (deploy step 3); `/readyz` names missing privileges.
+
 ## Restart required
 
-Deploy order. Each step waits for the one before it. Juniper's OK comes before step 1.
+Deploy order. Each step waits for the one before it.
 
-1. Apply the role SQL live (from the primary checkout root; password from the generated file, sent on stdin):
+1. DONE 2026-12-09 09:44Z (orchestrator, with Juniper's OK): role SQL applied live through the header's stdin path. Evidence: `has_table_privilege` crawl_runs INSERT t, listings_current DELETE t, orion_docker_call SELECT f, schema CREATE f, rolsuper f; the drift check's grant comparison above shows no missing or extra grant. The single supported apply path is the one in the SQL header: it reads the password from `services/orion-exo-exploration/.env`. Re-running it resets the role to the `.env` password, which is the intended idempotent behavior.
+
+2. DONE 2026-12-09 (orchestrator): the password written into the gitignored primary-checkout `services/orion-exo-exploration/.env` (backup taken). A TCP login as the role returned `current_user = orion_exo_exploration`. The scratchpad copy was deleted; the `.env` is the password's only home.
+
+3. Apply Orion's read grant (new in this round; Orion asked to see this service's output):
 ```bash
-{ printf '\\set pw %s\n' "$(cat /tmp/claude-1000/s/038142508036/scratchpad/exo_pw)"; cat scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql; } | docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-09_grant_orion_readonly_exo_exploration.sql
 ```
-   Then `make check-postgres-live-drift` on this branch should print `ok`.
 
-2. Write the password into the local `.env` (backup first):
-```bash
-cp services/orion-exo-exploration/.env ~/.orion/env-backups/orion-exo-exploration.env.$(date +%s) && sed -i "s|^EXO_EXPLORATION_PG_DSN=.*|EXO_EXPLORATION_PG_DSN=postgresql://orion_exo_exploration:$(cat /tmp/claude-1000/s/038142508036/scratchpad/exo_pw)@orion-athena-sql-db:5432/conjourney|" services/orion-exo-exploration/.env
-```
-   Then `python3 scripts/sync_local_env_from_example.py --check` on this branch should pass. The running container keeps its old env until it is recreated.
+4. Merge the PR.
 
-3. Merge the PR.
-
-4. Deploy from the clean primary `main` checkout:
+5. Deploy from the clean primary `main` checkout:
 ```bash
 scripts/safe_docker_build.sh orion-exo-exploration up -d --build
 ```
 
-5. Smoke:
+6. Smoke:
 ```bash
-docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select has_table_privilege('orion_exo_exploration','exo_exploration_crawl_runs','INSERT'), has_table_privilege('orion_exo_exploration','exo_exploration_listings_current','DELETE'), has_table_privilege('orion_exo_exploration','orion_docker_call','SELECT'), has_schema_privilege('orion_exo_exploration','public','CREATE')"   # expect t|t|f|f
-docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select usename, count(*) from pg_stat_activity where usename = 'orion_exo_exploration' group by 1"   # expect a row while the crawler or sweep holds a connection
+curl -fsS localhost:8622/readyz   # expect {"ok": true, "postgres": "reachable", "role": "orion_exo_exploration"}; a lost grant answers 503 with missing_privileges
 docker exec orion-athena-sql-db psql -U postgres -d conjourney -Atc "select max(started_at), count(*) from exo_exploration_crawl_runs where started_at > now() - interval '10 minutes'"   # expect a new run (EXO_EXPLORATION_CRAWL_RUN_AT_STARTUP=true)
-curl -fsS localhost:8622/healthz
+make check-postgres-live-drift ARGS=--require-sessions   # during the startup crawl: sessions list orion_exo_exploration
 ```
-   The `pg_stat_activity` row only shows while a connection is open; the service opens one per call. If it is empty, re-run it during the startup crawl, or check the crawl-run row (it can only be written by the new role after the swap).
+   The session row only shows while a connection is open (the service opens one per call). The crawl-run row is the firmer proof: only the new role can write it after the swap. Orion can read that row too once step 3 is applied.
 
 Rollback: put the old DSN back in `services/orion-exo-exploration/.env` from the step 2 backup and redeploy. The role can stay.
 
 ## Risks / concerns
 
-- Severity: low. Concern: the live drift check stays red on `main` after merge if step 1 is skipped. Mitigation: that is its purpose; the deploy order applies the role first.
+- Severity: low. Concern: the drift check is run by hand only. Mitigation: issue #4865 wires it into a scheduled watch.
 - Severity: low. Concern: KSL returns 403 on some pages today (seen in the live log), so a smoke crawl run may finish `partial`. Mitigation: the smoke checks that a run row is written, not that the crawl succeeded.
 - Severity: low. Concern: if the server logs all statements, the `set_config` line holds the password in the server log. Mitigation: live `log_statement` is UNVERIFIED; check it before step 1, or rotate after.
 - Severity: low. Concern: PR #4787 (open) also edits `config/integration/postgres_table_writers.yaml`. Mitigation: different sections; a rebase may be needed.
 - Severity: low. Concern: `orion-harness-governor` keeps `orion_readonly` per the brief for this patch; Juniper's decision on issue #4794 covers per-service readers in general. Mitigation: the registry comment and gate rule make the carve-out explicit; Juniper can confirm.
-- UNVERIFIED: everything live after step 1 (role exists, grants, service boots as the role, crawl row written).
-- Issues opened: issue #4833 (pg_hba follow-up). Issues closed: none yet. After deploy and smoke: issue #4793 and issue #4794 can close; issue #4795 stays open for the other ten services with boot DDL.
+- UNVERIFIED: the service running as the role (boot, crawl row, readyz) until the merge deploy. Verified live: the role, its exact grants, a TCP login.
+- Boot DDL: patch 3 should be one shared helper, not eleven per-service fixes; recommendation posted on issue #4795.
+- Issues opened: issue #4833 (pg_hba follow-up), issue #4865 (schedule the drift check). Issues closed: none yet. After deploy and smoke: issue #4793 and issue #4794 can close; issue #4795 stays open for the other ten services with boot DDL.
 
 ## PR link
 

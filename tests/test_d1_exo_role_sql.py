@@ -36,6 +36,31 @@ def test_table_grants_equal_the_registry() -> None:
     assert entry["superuser_dsn"] is False
 
 
+def test_service_required_privileges_equal_the_registry() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "exo_ddl", REPO / "services" / SERVICE / "app" / "storage" / "ddl.py")
+    mod = importlib.util.module_from_spec(spec)
+    import sys
+
+    sys.modules[spec.name] = mod  # dataclasses look the module up while the class is built
+    spec.loader.exec_module(mod)
+    reg = yaml.safe_load(REGISTRY.read_text(encoding="utf-8"))
+    want = {t["name"]: set(t["privileges"]) for t in reg["services"][SERVICE]["tables"]}
+    got = {f"public.{t}": set(p) for t, p in mod.REQUIRED_PRIVILEGES.items()}
+    assert got == want
+
+
+def test_orion_readonly_gets_select_only_on_the_four_exo_tables() -> None:
+    sql = (REPO / "scripts" / "sql" / "2026-12-09_grant_orion_readonly_exo_exploration.sql").read_text()
+    body = "\n".join(l.split("--", 1)[0] for l in sql.splitlines())
+    grants = re.findall(r"GRANT (\w+) ON (public\.\w+) TO (\w+);", body)
+    reg = yaml.safe_load(REGISTRY.read_text(encoding="utf-8"))
+    tables = {t["name"] for t in reg["services"][SERVICE]["tables"]}
+    assert sorted(grants) == sorted(("SELECT", t, "orion_readonly") for t in tables)
+
+
 def test_the_role_is_limited_and_the_password_is_never_in_the_file() -> None:
     code = _sql_code()
     assert "GRANT CONNECT ON DATABASE conjourney TO orion_exo_exploration;" in code

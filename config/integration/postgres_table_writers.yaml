@@ -51,30 +51,33 @@ meta:
     taken_on: '2026-12-09'
     database: conjourney
     # relkind r/p (tables and partitioned tables) in every non-system schema: 404 public + 4 gpu_pool.
+    # 409 on 2026-12-09 after PR #4787 added public.orion_want_event (a sql-writer model; no migration).
     # Re-read before patch 2; the gate's --report output is the source of truth for registry counts.
     schemas: [public, gpu_pool]
-    live_tables: 408
+    live_tables: 409
     # scripts/check_postgres_live_drift.py (make check-postgres-live-drift; issue #4793) diffs this registry
     # against the live database, read-only. These two lists make the known differences read as explained.
-    # not_live_tables: registry tables whose migration was never applied (all 16 are unattributed; checked
-    # live 2026-12-09). A table here that turns up live is reported stale: remove it from the list.
-    not_live_tables:
-    - public.durable_elastic_slot
-    - public.durable_gateway_permits
-    - public.durable_resource_demands
-    - public.durable_resource_leases
-    - public.substrate_act_episodes
-    - public.substrate_consolidation_frames
-    - public.substrate_dispatch_results
-    - public.substrate_execution_dispatch_frames
-    - public.substrate_execution_dispatch_inflight
-    - public.substrate_expectations
-    - public.substrate_feedback_control_reductions
-    - public.substrate_feedback_frames
-    - public.substrate_policy_decision_frames
-    - public.substrate_proposal_frames
-    - public.substrate_schema_candidates
-    - public.substrate_tensor_slices
+    # dropped_tables: registry tables RETIRED ON PURPOSE. A migration created each one and a later migration
+    # (dropped_by) dropped it; they stay in the registry only because gate rule 1 covers every CREATE TABLE.
+    # Do NOT recreate them. The gate checks dropped_by still holds a DROP TABLE for the name; the drift check
+    # fails if one turns up live again.
+    dropped_tables:
+    - {table: public.durable_elastic_slot, dropped_by: services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql}
+    - {table: public.durable_gateway_permits, dropped_by: services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql}
+    - {table: public.durable_resource_demands, dropped_by: services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql}
+    - {table: public.durable_resource_leases, dropped_by: services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql}
+    - {table: public.substrate_act_episodes, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
+    - {table: public.substrate_consolidation_frames, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
+    - {table: public.substrate_dispatch_results, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
+    - {table: public.substrate_execution_dispatch_frames, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
+    - {table: public.substrate_execution_dispatch_inflight, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
+    - {table: public.substrate_expectations, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
+    - {table: public.substrate_feedback_control_reductions, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
+    - {table: public.substrate_feedback_frames, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
+    - {table: public.substrate_policy_decision_frames, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
+    - {table: public.substrate_proposal_frames, dropped_by: services/orion-sql-db/manual_migration_retire_proposal_policy_dispatch_rungs_drop.sql}
+    - {table: public.substrate_schema_candidates, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
+    - {table: public.substrate_tensor_slices, dropped_by: services/orion-sql-db/manual_migration_retire_feedback_consolidation_rungs_drop.sql}
     # known_roles: live roles outside the per-service scheme. Any other live role must be a service's role,
     # target_role or current_role, or the drift check fails. Planned per-service roles (not created yet) are
     # derived from services.*: a role that is not the service's current_role is planned, not missing.

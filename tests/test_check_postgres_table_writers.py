@@ -429,15 +429,25 @@ def test_a_service_already_on_orion_readonly_may_keep_it(tmp_path: Path) -> None
     assert _eval(root, _with_reader(root, "orion_readonly", current_role="orion_readonly")).failures == []
 
 
-def test_a_not_live_table_must_be_a_registry_table(tmp_path: Path) -> None:
+def test_a_dropped_table_needs_a_registry_entry_and_a_real_drop(tmp_path: Path) -> None:
     root = _repo(tmp_path)
+    drop = root / "services" / "orion-sql-db" / "manual_migration_fixture_drop.sql"
+    drop.write_text("-- DROP TABLE fixture_events; (a comment does not count)\nSELECT 1;\n", encoding="utf-8")
+    rel = drop.relative_to(root).as_posix()
     reg = _base_registry()
-    reg["meta"] = {"live_census": {"not_live_tables": ["public.fixture_events", "public.gone_table"],
-                                   "known_roles": [{"role": "postgres", "why": "superuser"}, {"role": "x"}]}}
+    reg["meta"] = {"live_census": {
+        "dropped_tables": [{"table": "public.fixture_events", "dropped_by": rel},
+                           {"table": "public.gone_table", "dropped_by": rel}],
+        "known_roles": [{"role": "postgres", "why": "superuser"}, {"role": "x"}]}}
     res = _eval(root, reg)
-    assert any("public.gone_table" in f for f in res.failures), res.failures
-    assert not any("public.fixture_events" in f and "not_live" in f for f in res.failures), res.failures
+    assert any("public.gone_table" in f and "not a registry table" in f for f in res.failures), res.failures
+    assert any("fixture_events" in f and "no DROP TABLE" in f for f in res.failures), res.failures
     assert any("known_roles" in f and "'x'" in f for f in res.failures), res.failures
+    drop.write_text("DROP TABLE IF EXISTS public.other_t, fixture_events CASCADE;\n", encoding="utf-8")
+    res = _eval(root, reg)
+    assert not any("fixture_events" in f for f in res.failures), res.failures
+    reg["meta"]["live_census"]["not_live_tables"] = []
+    assert any("renamed to dropped_tables" in f for f in _eval(root, reg).failures)
 
 
 def test_the_real_registry_keeps_read_only_services_off_orion_readonly() -> None:

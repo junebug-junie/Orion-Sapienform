@@ -15,6 +15,12 @@
 -- input, not on a command line, so ps cannot show it):
 --   { printf '\\set pw %s\n' "$(sed -nE 's|^EXO_EXPLORATION_PG_DSN=postgresql://orion_exo_exploration:([^@]+)@.*|\1|p' services/orion-exo-exploration/.env)"; cat scripts/sql/2026-12-09_create_role_orion_exo_exploration.sql; } | docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1
 --
+-- This is the ONLY supported apply path. The durable home of the password is that gitignored .env (written
+-- 2026-12-09; nowhere else). Re-running the file resets the role's password to whatever the .env holds, which
+-- is the intended idempotent behavior: to rotate, change the .env DSN first, re-apply, then redeploy. If the
+-- .env still holds another user's DSN, the sed prints nothing and the file refuses (empty password).
+-- Applied live 2026-12-09 09:44Z with Juniper's OK (grants verified with has_table_privilege).
+--
 -- The password: hex only, at least 24 characters (python3 -c 'import secrets;print(secrets.token_hex(24))').
 -- Hex needs no URL encoding, so the DSN and the role hold the same text.
 --

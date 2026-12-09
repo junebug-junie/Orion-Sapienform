@@ -365,6 +365,15 @@ def test_boot_and_writes_work_as_a_limited_role_without_create(repo, monkeypatch
         repo.mark_expired(retention_days=14)
         assert repo.get_current(ext_id) is None  # expired 16 days ago: deleted by the limited role
 
+        # /readyz runs its privilege query for real: ready now, and names a privilege once it is revoked.
+        from app.routers import health
+
+        assert health.readyz()["role"] == _LIMITED_ROLE
+        with admin.cursor() as cur:
+            cur.execute(f"REVOKE DELETE ON public.exo_exploration_listings_observed FROM {_LIMITED_ROLE}")
+        resp = health.readyz()
+        assert resp.status_code == 503 and b"DELETE on exo_exploration_listings_observed" in resp.body
+
         limited = psycopg2.connect(settings.exo_exploration_pg_dsn)
         try:
             with limited.cursor() as cur, pytest.raises(psycopg2.errors.InsufficientPrivilege):

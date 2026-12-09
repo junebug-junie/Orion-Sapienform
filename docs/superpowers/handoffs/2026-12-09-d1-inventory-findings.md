@@ -14,7 +14,8 @@ source of truth for registry counts.
 - 2 tables are written only by an operator script on the host (`operator_writes`).
 - 49 tables have no writer anywhere in the code (`unattributed`). Each entry says what was searched and
   what the live database showed. 31 of them show no writes in the stats window (see "Stats window" below), and 16 do not
-  exist in the live database at all (their migration was never applied).
+  exist in the live database at all. Correction (Orion, PR #4838 review): each was created by a migration and
+  later dropped on purpose by a `*_drop.sql` migration; they are retired, not unapplied. Do not recreate them.
 - 30 services are in the registry: 24 writers and 6 read-only services. The sixth read-only service,
   `orion-harness-governor`, already logs in as `orion_readonly` (`ORION_MESH_EDGE_PG_DSN`); it reads
   `self_concept_history` and four memory tables through `orion/memory/mesh_edge.py`.
@@ -139,8 +140,20 @@ Live facts for the pilot (read-only as `orion_readonly`, 2026-12-09):
 
 **Live drift (issue #4793).** `make check-postgres-live-drift` diffs the registry against `pg_class` and
 `pg_roles` as `orion_readonly`. Before patch 2's lists, the diff was: 16 registry tables not live (all
-unattributed, migration never applied) and 3 live roles outside the registry (`postgres`,
+unattributed, all retired on purpose by a DROP migration) and 3 live roles outside the registry (`postgres`,
 `orion_analytics_reader`, `orion_analytics_transformer`). Patch 2 lists them in `meta.live_census`
-(`not_live_tables`, `known_roles`). On the patch 2 branch the check reports one difference:
+(`dropped_tables` with the dropping migration, `known_roles`). On the patch 2 branch the check first reported one difference:
 `orion_exo_exploration` is the pilot's current role and does not exist live yet. That is the intended alarm:
 it stays red until deploy step 1 (apply the role SQL), and it would catch a deploy that skipped that step.
+
+**After Orion's review of PR #4838 (2026-12-09, after the role was applied live at 09:44Z):**
+
+- The check now also compares live table grants (`pg_class.relacl`) with the registry for every writer role
+  that exists, and lists `pg_stat_activity` sessions per login role (`--require-sessions` makes a service role
+  with no session a failure). Live run: `orion_exo_exploration` grants match the registry exactly (no missing,
+  no extra). Sessions: `postgres=119`, `orion_readonly=1`, `orion_exo_exploration` none yet, because the
+  container still runs the old DSN until the merge deploy.
+- `public.orion_want_event` (PR #4787, a sql-writer model with no migration) is attributed to orion-sql-writer
+  by gate rule 2; census 409.
+- `dropped_tables` replaces `not_live_tables`: each entry names the migration that dropped it, the gate checks
+  that file still drops it, and the drift check fails if a retired table turns up live.

@@ -536,3 +536,20 @@ def test_a_chat_promise_spares_a_dead_promise_with_a_question_in_flight():
     # The promise with a question in flight is never moved (its answer would land on nothing).
     assert seated and [w.concern_id for w in state.waiting] == ["bbbbbbbbbbbbbbbb"]
     assert "aaaaaaaaaaaaaaaa" in {c.concern_id for c in state.concerns}
+
+
+def test_a_chat_promise_never_moves_a_promise_onto_a_full_waiting_list_of_promises():
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
+            _concern("4ae6ca29d94aff9c", event_ref="project:proj_cd9565849021")]
+    full = [_dead_promise(f"{i:016x}", f"w{i}", evidence_h=1) for i in range(slots.WAITING_MAX)]
+    chat = _dead_promise("dddddddddddddddd", "chat", who="chat_juniper", evidence_h=0)
+    state, seated, _ = slots.seat_promise(PrimeStateV1(concerns=held, waiting=full), chat, T0)
+    # No move: it falls back to the old intake rule (the project is the weakest non-promise), and no promise is dropped.
+    assert seated and {w.concern_id for w in state.waiting} == {w.concern_id for w in full}
+    assert state.concern_record[-1].concern_id == "4ae6ca29d94aff9c"
+    # With one non-promise waiting, the move happens and the oldest non-promise leaves the list instead.
+    some = [*full[:-1], _concern("eeeeeeeeeeeeeeee", event_ref="orion_day_letter:2026-12-07#thread1")]
+    state, seated, _ = slots.seat_promise(PrimeStateV1(concerns=held, waiting=some), chat, T0)
+    assert seated and "3859e80b792dd7af" in {w.concern_id for w in state.waiting}
+    assert "eeeeeeeeeeeeeeee" not in {w.concern_id for w in state.waiting}

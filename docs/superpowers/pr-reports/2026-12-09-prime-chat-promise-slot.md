@@ -25,7 +25,7 @@ A promise Orion makes to Juniper in chat is no longer held back by a promise tha
 3. Waiting chat promises open before other waiting promises.
 4. One contest pass can no longer open more than 4 turn promises in 24 hours (an older gap the review found).
 
-Read-only dry run against live Redis state: the old code seats nothing. The new code seats the chat promise 308dee41f68ce2b6, moves curiosity promise 3859e80b792dd7af back to waiting, and keeps the project concern. A 72 h forward simulation (no new events, no thoughts) seats the second chat promise da814389f95a7973 at 12-09 ~16:34Z, after 308dee41's 24 h turn-slot hold ends; curiosity promise 6525676a seats at +24 h; 8 of the 10 waiting concerns run out their own life inside the window.
+Read-only dry run against live Redis state: the old code seats nothing. The new code seats the chat promise 308dee41f68ce2b6, moves curiosity promise 3859e80b792dd7af back to waiting, and keeps the project concern. A 72 h forward simulation (no new events, no thoughts) seats the second chat promise da814389f95a7973 at 12-09 ~16:34Z, after 308dee41's 24 h turn-slot hold ends; curiosity promise 6525676a seats at +24 h; 9 concerns were waiting at the start; 2 more were moved in. 8 run out their own life inside the window: 6 of the original 9 and both moved promises. The list never passed 9, under its cap of 10.
 
 ## What this does not do
 
@@ -94,7 +94,8 @@ PYTHONPATH=<wt> .venv/bin/python -m pytest orion/prime -q            -> 447 pass
 .venv/bin/python orion/prime/evals/run_concern_contest_replay.py -> all checks PASS (fidelity, threads_held, promise_3656,
   no_promise_lost, no_churn, never_a_promise, notes). On the live 11-17..11-24 replay, the 11-23 chat promise 1a25cb9a
   (one of the six from issue #3777's original evidence) now opens at once, taking the slot of never-carried curiosity
-  promise ba9b129bcdd06506, which moves back to waiting and is never closed (new check chat_promise_3777).
+  promise ba9b129bcdd06506, which moves back to waiting and is never closed. The replay records the move itself; the
+  check chat_promise_3777 fails when the move is disabled (then the step displaces non-promise ff478f08325a6d4e).
 run_concern_evidence_clock_replay.py -> all checks PASS.
 All steps of the CI "prime" job run locally: pass.
 .venv/bin/python orion/prime/evals/run_turn_handback_replay.py   -> max_turn_concerns_24h 1 (bounded)
@@ -147,7 +148,8 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 - Severity: low
 - Concern: a chat promise now moves a curiosity-run promise out of its seat. It is not closed, but it waits behind chat promises and may run out its 72 h life there.
 - Mitigation: only chat_juniper promises do this; it keeps its life; a promise with a question in flight is never moved; Prime is told in its next frame.
-- Concern: Orion's chat promise 308dee41 lapses about 2026-12-11 15:37Z. If the deploy lands after that, this fix saves nothing for it.
+- Concern: Orion's chat promise 308dee41 lapses about 2026-12-11 15:37Z, and da814389 about 4 h later. If the deploy lands after that, this fix saves nothing for them. Live proof then comes from the next fresh chat promise after deploy.
+- Concern: a move adds to the waiting list. A move never happens when the list is full and holds only promises, so it never pushes a promise off the list.
 - Concern (older, not caused here): a non-chat promise can push Orion's active project concern out (issue #4777, needs Juniper).
 - Concern: a promise saved before PR #3785 has no `turn_who` and still blocks. Such promises expire within 72 h, so none are live (all 12 live promise concerns carry `turn_who`).
 - Issues opened: issue #4777 (project concern pushed out by a promise). Issues closed: issue #3777 (on merge).

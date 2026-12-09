@@ -43,8 +43,9 @@ Checks (exit 1 on any failure):
                    or that Prime had not thought about since it went quiet and got its slot (acceptance check 4);
 * never_a_promise -- ON: no promise is ever displaced (Q3): closed by the contest. A never-carried promise a chat
                    promise moves back to waiting (issue #3777) is not closed, so it does not count;
-* chat_promise_3777 -- ON: the 11-23 chat promise 1a25cb9a opens at once over never-carried curiosity promise
-                   ba9b129bcdd06506, which is moved back to waiting, never closed and never expired;
+* chat_promise_3777 -- ON: the 11-23 02:02Z chat promise 1a25cb9a opens at once by moving never-carried curiosity
+                   promise ba9b129bcdd06506 back to waiting (captured as a move), nothing is displaced at that step,
+                   and ba9b129b is never closed and never expires;
 * notes         -- ON: every displacement's close note starts "displaced: by <id>; score <held> held vs <new> new;".
 
 Run: ``PYTHONPATH=. python orion/prime/evals/run_concern_contest_replay.py``.
@@ -81,9 +82,28 @@ class Run:
     faded: list[str] = field(default_factory=list)
     displaced: list[dict[str, Any]] = field(default_factory=list)
     expired: list[str] = field(default_factory=list)
+    # (at, moved id, by id): a never-carried promise a chat promise moved back to waiting (issue #3777). Not a close.
+    moved: list[tuple[datetime, str, str]] = field(default_factory=list)
     max_waiting: int = 0
     log: list[str] = field(default_factory=list)
     final: PrimeStateV1 = field(default_factory=PrimeStateV1)
+
+
+def _chat_promise_3777(on: "Run") -> bool:
+    """Issue #3777 on the live replay: the 11-23 02:02Z chat promise (corr 1a25cb9a) opens at once by MOVING
+    never-carried curiosity promise ba9b129bcdd06506 back to waiting, and nothing is displaced at that step (so it did
+    not push out a live non-promise instead). The moved promise is never closed and never expires."""
+    corr = next((c for c in on.promise_open if c.startswith("1a25cb9a")), None)
+    if corr is None or on.promise_open[corr] != "at once":
+        return False
+    by = hb.turn_concern_id(corr)
+    moves = [(at, held) for at, held, b in on.moved if b == by]
+    if [held for _, held in moves] != ["ba9b129bcdd06506"]:
+        return False
+    at = moves[0][0]
+    return (not any(d["at"] == at for d in on.displaced)
+            and "ba9b129bcdd06506" not in {d["concern_id"] for d in on.displaced}
+            and "ba9b129bcdd06506" not in on.expired)
 
 
 def _signals(p: dict[str, Any]) -> list[hb.TurnSignalV1]:
@@ -138,6 +158,9 @@ def replay(fx: dict[str, Any], *, contest: bool) -> Run:
             return hb.thread_refusal(st, turns, at, exempt=frozenset(taken_on), room=False, for_who=p.turn_who)
 
         state, rep = slots.run_contest(state, at, taken_on=frozenset(taken_on), promise_bound=bound)
+        for held_id, by_id in rep.moved:
+            run.moved.append((at, held_id, by_id))
+            run.log.append(f"{at:%m-%d %H:%MZ} moved {held_id} back to waiting (by {by_id})")
         for cid in rep.seated:
             if cid in promise_ids and cid not in before:
                 turns = turns.model_copy(update={"turn_concerns_opened_at": [*turns.turn_concerns_opened_at, at]})
@@ -198,9 +221,15 @@ def replay(fx: dict[str, Any], *, contest: bool) -> Run:
             elif kind == "take_off":
                 taken_on.discard(cid)
             elif kind == "promise":
+                held_before = {c.concern_id for c in state.concerns}
                 state, turns, [turn] = hb.fold_turn_signals(state, turns, _signals(ev), at,
                                                             taken_on=frozenset(taken_on), contest=contest)
                 corr = ev["correlation_id"]
+                waiting_now = {w.concern_id for w in state.waiting}
+                for gone in sorted(held_before - {c.concern_id for c in state.concerns}):
+                    if gone in waiting_now and turn.opened_concern_id:
+                        run.moved.append((at, gone, turn.opened_concern_id))
+                        run.log.append(f"{at:%m-%d %H:%MZ} moved {gone} back to waiting (by {turn.opened_concern_id})")
                 if turn.opened_concern_id:
                     run.promise_open[corr] = "at once"
                 else:
@@ -275,9 +304,7 @@ def main() -> int:
         "never_a_promise": not any(d["promise"] for d in on.displaced),
         # Issue #3777: the 11-23 02:02Z chat promise (corr 1a25cb9a) opens at once by moving never-carried curiosity
         # promise ba9b129bcdd06506 back to waiting. That promise is never closed: it opens again or still waits.
-        "chat_promise_3777": (any(c.startswith("1a25cb9a") and how == "at once" for c, how in on.promise_open.items())
-                              and "ba9b129bcdd06506" not in {d["concern_id"] for d in on.displaced}
-                              and "ba9b129bcdd06506" not in on.expired),
+        "chat_promise_3777": _chat_promise_3777(on),
         "notes": all(d["note"].startswith("displaced: by ") and " held vs " in d["note"] for d in on.displaced),
     }
     settled_live = {x["concern_id"]: _t(x["at"]) for x in fx["settles"]}

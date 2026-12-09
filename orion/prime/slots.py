@@ -193,6 +193,10 @@ def _never_carried_to_move(state: PrimeStateV1, promise: PrimeConcernV1, now: da
     promise."""
     if promise.turn_who != CARRIED_PROMISE_WHO:
         return None
+    if len(state.waiting) >= WAITING_MAX and all(is_promise_concern(w) for w in state.waiting):
+        # A move must never push a promise off a full waiting list (``queue`` drops the oldest promise when every waiter
+        # is one). Orion's review, PR #4770 round 2.
+        return None
     movable = []
     for c in state.concerns:
         e = entry(c, state, now, taken_on=taken_on)

@@ -1059,36 +1059,67 @@ class SessionRoundupLoop:
         async with self._lock:
             thread = await get_thread(pool, tid) or thread
             if thread.get("status") == core.STATUS_READING:
-                return done(ok=True, outcome="already_reading", thread_id=tid, started=None,
-                            receipt=core.review_request_receipt(pr, "already_reading"))
-            try:
-                note = await self.intake(
-                    session_id="hub-chat-review-request", session_name="Juniper in Hub chat",
-                    title=f"Juniper asked: review PR #{pr} now",
-                    body=(f"Juniper asked in Hub chat that Orion review pull request #{pr} now "
-                          f"(requested_by={requested_by}, correlation_id={correlation_id or '-'})."),
-                    pr_number=pr, pr_url=thread.get("pr_url"), branch=thread.get("branch"), thread_id=tid,
-                    review_request=True)
-                thread = (note or {}).get("thread") or thread
-            except IntakeRefused as exc:
-                # Too many unread messages on the thread: those are read in this round anyway, without the mark.
-                logger.warning("session_review_claim_note_refused pr=%s thread=%s err=%s", pr, tid, exc)
+                turns = await thread_turns(pool, [tid])
+                used = core.question_rounds_used(turns, exclude_roundup=thread.get("last_roundup_id"))
+                if used < core.MAX_QUESTION_ROUNDS_PER_THREAD:
+                    # The round in flight is a full review already: it is the review she asked for.
+                    return done(ok=True, outcome="already_reading", thread_id=tid, started=None,
+                                receipt=core.review_request_receipt(pr, "already_reading"))
+                # The round in flight only reads answers (the 3 rounds are used). Her ask waits on the thread, and
+                # the round after this one is her full review (tick: no seat cap, at the next bucket at most).
+                note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id)
+                outcome = "queued_after_current" if note else "not_started"
+                return done(ok=bool(note), outcome=outcome, thread_id=tid, started=None,
+                            receipt=core.review_request_receipt(pr, outcome, detail="" if note else "intake_refused"))
+            note = await self._store_review_request(pool, thread, pr, requested_by, correlation_id)
             try:
                 force = await self._force_start_thread(pool, tid)
-            except Exception as exc:  # noqa: BLE001 -- the next tick starts it (forced threads skip the seat cap)
+            except Exception as exc:  # noqa: BLE001 -- the ask stays unread: the next tick starts it
                 logger.warning("session_review_claim_force_failed pr=%s err=%s", pr, type(exc).__name__)
                 force = {"error": type(exc).__name__}
-            after = await get_thread(pool, tid)
-        # Started: the round is marked and submitted (a fast run may already be applied: then the thread is past reading).
-        started = bool(force.get("started")) or bool(after and after.get("status") == core.STATUS_READING)
-        detail = "" if started else str(force.get("waiting") or force.get("for") or force.get("skipped")
-                                        or force.get("error") or "")
-        receipt = core.review_request_receipt(pr, "started" if started else "waiting", detail=detail)
+        # Started: the round was submitted (a fast run may already be applied). waiting / error: the ask is unread and
+        # held, so the next tick starts it. failed: the run was refused at once (a strike; the next round-up retries).
+        # skipped: nothing will start (nothing unread to read, or it does not fit).
+        if force.get("failed"):
+            outcome, detail = "failed", str(force.get("why") or "")
+        elif force.get("skipped"):
+            outcome, detail = "not_started", str(force.get("skipped"))
+        elif force.get("started") and not str(force.get("for") or "").startswith("durable_runs"):
+            outcome, detail = "started", ""   # submitted; "waiting" for orion_run:running is the run going
+        elif force.get("waiting") or force.get("error") or force.get("started"):
+            outcome, detail = "waiting", str(force.get("for") or force.get("waiting") or force.get("error"))
+        else:
+            outcome, detail = "not_started", "unknown"
+        if outcome == "not_started" and not note:
+            detail = f"{detail}; Hub could not store the ask"
+        receipt = core.review_request_receipt(pr, outcome, detail=detail)
         if ensure.get("created"):
             receipt += "\nHub opened a new session thread for this PR from GitHub."
-        return done(ok=True, outcome="started" if started else "waiting", thread_id=tid,
+        return done(ok=outcome in ("started", "waiting"), outcome=outcome, thread_id=tid,
                     started=force.get("started"), created_thread=bool(ensure.get("created")), receipt=receipt,
-                    force={k: force.get(k) for k in ("started", "waiting", "for", "skipped", "error") if k in force})
+                    force={k: force.get(k) for k in ("started", "waiting", "for", "skipped", "error", "failed", "why")
+                           if k in force})
+
+    async def _store_review_request(self, pool, thread: Dict[str, Any], pr: int, requested_by: str,
+                                    correlation_id: str) -> Optional[Dict[str, Any]]:
+        """Juniper's ask as a session turn marked ``core.REVIEW_REQUEST_META``. None when Hub refused or dropped it.
+        The text carries the time and a fresh id, so intake's digest never drops a second ask as the same message."""
+        try:
+            note = await self.intake(
+                session_id="hub-chat-review-request", session_name="Juniper in Hub chat",
+                title=f"Juniper asked: review PR #{pr} now",
+                body=(f"Juniper asked in Hub chat at {self._clock().isoformat(timespec='seconds')} that Orion review "
+                      f"pull request #{pr} now (requested_by={requested_by}, correlation_id={correlation_id or '-'}, "
+                      f"ask={_new_id()[:12]})."),
+                pr_number=pr, pr_url=thread.get("pr_url"), branch=thread.get("branch"),
+                thread_id=str(thread["thread_id"]), review_request=True)
+        except IntakeRefused as exc:
+            # Too many unread messages on the thread: those are still read in the next round, without the mark.
+            logger.warning("session_review_claim_note_refused pr=%s thread=%s err=%s", pr, thread["thread_id"], exc)
+            return None
+        if not note or note.get("duplicate"):
+            return None
+        return note
 
     async def _force_start_thread(self, pool, thread_id: str) -> Dict[str, Any]:
         """Submit a round that holds only ``thread_id``, now: no bucket wait, no seat cap (Juniper asked)."""
@@ -1456,12 +1487,12 @@ class SessionRoundupLoop:
             return self._tick_result(results, in_flight, {"skipped": "at_capacity"})
         due = [c for c in cands_all if c[1][0]["created_at"] < start or c[0]["thread_id"] in force_ids]
         # A thread is read at most once a bucket: one whose round of THIS bucket failed waits for the next one.
-        fresh = [c for c in due if c[0]["thread_id"] in force_ids
-                 or session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
-        # A thread with a strike waits core.STRUCK_THREAD_RETRY_SEC after it before its next round.
-        # A thread Juniper asked for skips that wait.
-        spaced = [c for c in fresh
-                  if c[0]["thread_id"] not in force_ids and _waits_after_strike(c[0], now)]
+        # Also a thread Juniper asked for: a failed round puts its ask back unread, and without this rule it would
+        # be retried every tick (its 3 strikes gone in minutes, or a heat refusal retried for ever at urgent).
+        # claim_pr_review's own start does not pass here, so the ask itself never waits for a bucket.
+        fresh = [c for c in due if session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
+        # A thread with a strike waits core.STRUCK_THREAD_RETRY_SEC after it before its next round (asked-for too).
+        spaced = [c for c in fresh if _waits_after_strike(c[0], now)]
         fresh = [c for c in fresh if c not in spaced]
         if not fresh:
             if spaced:

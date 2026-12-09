@@ -26,7 +26,9 @@ posts the questions on the PR, same session thread.
 - It counts as one of the 3 rounds. It is never the answer phase: past 3 it is still a full review and Hub posts its
   questions. The next ordinary round after it is the answer phase again.
 - Orion's answer turn carries `meta.review_request = true`; Hub chat opens that thread where Juniper asked.
-- A PR already in a round: nothing new starts; that round's answer is the review.
+- A PR already in a full-review round: nothing new starts; that round's answer is the review. A PR in an
+  answers-only round (3 rounds used): the ask is stored, and the round after it is her full review.
+- A failed asked-for round follows the normal pacing (once a bucket, the wait after a strike); it stays urgent.
 - Removed: `plan_review_claim`, `ReviewClaimPlan`, slot math, `deferred` status, `defer_thread`,
   over-allot. `allow_over_allot` stays on `PrReviewClaimRequestV1` and the HTTP body, ignored, so an older
   cortex-orch still validates.
@@ -42,6 +44,9 @@ posts the questions on the PR, same session thread.
 2. PR already being read: no new round; the reply says Orion is already reviewing it.
 3. The asked round counts as one of 3; a later ask past 3 is a full review, posted on the PR (4th comment).
 4. durable-runs down at the ask: the next tick starts it, even after a Hub restart, past the seat cap.
+6. A failed asked-for round is not retried every tick; it is retried at the next round-up, still urgent.
+7. An ask during an answers-only round gets its own full review right after.
+8. Two asks with the same words are two reviews (never dropped as a duplicate message).
 5. Hub chat opens the asked-for answer; an ordinary round's answer stays one collapsed line.
 
 Tests: `services/orion-hub/tests/test_pr_review_claim_loop.py`, `test_session_threads_core.py`,

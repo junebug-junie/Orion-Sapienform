@@ -1253,13 +1253,23 @@ def review_request_note(used: int) -> str:
 
 
 def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "") -> str:
-    """Hub's chat reply to "review PR #N". ``outcome``: started | already_reading | waiting."""
+    """Hub's chat reply to "review PR #N". ``outcome``: started | already_reading | queued_after_current | waiting |
+    failed | not_started."""
     pr = int(pr_number)
     shows = "The review will show up here in chat when Orion finishes."
+    why = f" ({one_line(detail, 160)})" if detail else ""
     if outcome == "started":
         return f"Orion is reviewing PR #{pr} now. {shows}"
     if outcome == "already_reading":
         return f"Orion is already reviewing PR #{pr}. {shows}"
-    why = f" ({one_line(detail, 160)})" if detail else ""
-    return (f"Hub could not start Orion's review of PR #{pr} yet{why}. Hub starts it on its next check, within a "
-            f"minute, without waiting for a free seat. {shows}")
+    if outcome == "queued_after_current":
+        return (f"Orion is reading PR #{pr} right now, but that read only takes in answers: its "
+                f"{MAX_QUESTION_ROUNDS_PER_THREAD} rounds of questions are used. Your full review starts as soon as "
+                f"that read ends, at the next round-up at most. {shows}")
+    if outcome == "waiting":
+        return (f"Hub could not start Orion's review of PR #{pr} yet{why}. Hub starts it on its next check, within a "
+                f"minute, without waiting for a free seat. {shows}")
+    if outcome == "failed":
+        return (f"Orion's review of PR #{pr} could not start{why}. Hub tries again at the next round-up. "
+                f"{shows}")
+    return f"No review of PR #{pr} will start{why}. Ask again, or check the PR's session thread."

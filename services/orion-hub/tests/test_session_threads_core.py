@@ -928,3 +928,5 @@ def test_the_chat_receipt_says_what_happens_in_plain_words():
     assert core.review_request_receipt(7, "already_reading").startswith("Orion is already reviewing PR #7.")
     waiting = core.review_request_receipt(7, "waiting", detail="durable_runs")
     assert "could not start" in waiting and "durable_runs" in waiting
+    assert core.review_request_receipt(7, "not_started", detail="not_held").startswith("No review of PR #7 will start")
+    assert "only takes in answers" in core.review_request_receipt(7, "queued_after_current")

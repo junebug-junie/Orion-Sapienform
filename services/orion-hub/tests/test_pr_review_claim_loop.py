@@ -141,6 +141,72 @@ def test_an_ask_that_could_not_start_is_started_by_the_next_tick_even_after_a_re
     run(mode, monkeypatch, scenario)
 
 
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_failed_asked_round_is_retried_at_the_next_round_up_not_every_tick(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=21))["thread"]["thread_id"]
+        w.durable.replies = [RuntimeError("model fell over")]
+        result = await w.loop.claim_pr_review(pr_number=21, requested_by="chat:test")
+        assert result["outcome"] == "failed" and result["ok"] is False and "could not start" in result["receipt"]
+        submits = len(w.durable.submits)
+        thread, _ = await state(w, tid)
+        assert thread["status"] == core.STATUS_HELD and thread["roundup_failures"] == 1
+        # Same bucket: the ask is unread again, but it is not retried at once.
+        w.clock.advance(seconds=30)
+        await w.loop.tick()
+        assert len(w.durable.submits) == submits
+        # Past the bucket and the strike wait: retried, still as her ask (urgent, full review).
+        w.clock.advance(seconds=core.STRUCK_THREAD_RETRY_SEC + w.loop.interval_sec)
+        w.durable.replies = [answer((tid, "1. Second try?"))]
+        await w.loop.tick()
+        assert len(w.durable.submits) == submits + 1 and w.durable.submits[-1]["priority"] == "urgent"
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_ask_while_an_answers_only_round_runs_gets_its_own_full_review_after_it(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        for k in (1, 2, 3):
+            w.clock.to_next_hour()
+            w.durable.replies = [answer((tid, f"1. Round {k}?"))]
+            await w.loop.tick()
+            await w.loop.intake(session_id="sess-A", title="reply", body=f"Answers {k}.", thread_id=tid)
+        # Round 4 is the answer phase and is still running when Juniper asks.
+        w.clock.to_next_hour()
+        w.durable.replies = [FakeDurable.PENDING]
+        await w.loop.tick()
+        answers_only = w.durable.submits[-1]["run_id"]
+        assert core.ANSWER_PHASE_NOTE in w.durable.submits[-1]["prompt"]
+        result = await w.loop.claim_pr_review(pr_number=3456, requested_by="chat:test")
+        assert result["outcome"] == "queued_after_current" and "only takes in answers" in result["receipt"]
+        w.durable.runs[answers_only] = {"status": "completed", "harness_steps": {"turn": {"text": answer((tid, "Thanks."))}}}
+        await w.loop.tick()   # applies the answers-only round
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Full review question?"))]
+        await w.loop.tick()
+        assert w.durable.submits[-1]["priority"] == "urgent"
+        assert "but Juniper asked, so this round is a full review" in w.durable.submits[-1]["prompt"]
+        assert len(w.commenter.posts) == 4
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_two_asks_with_the_same_words_are_two_reviews(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=31))["thread"]["thread_id"]
+        w.durable.replies = [answer((tid, "1. First?"))]
+        first = await w.loop.claim_pr_review(pr_number=31, requested_by="http")
+        w.durable.replies = [answer((tid, "1. Second?"))]
+        second = await w.loop.claim_pr_review(pr_number=31, requested_by="http")
+        assert first["outcome"] == "started" and second["outcome"] == "started", second
+        assert len(w.commenter.posts) == 2
+
+    run(mode, monkeypatch, scenario)
+
+
 def test_match_pr_review_claim_requires_number():
     from scripts.pr_review_claim_chat import match_pr_review_claim
 

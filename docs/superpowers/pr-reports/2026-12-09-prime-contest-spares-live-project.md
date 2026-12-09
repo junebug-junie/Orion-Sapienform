@@ -125,6 +125,10 @@ None: pure Python change, no dependency, config or compose change.
   - PR #4851's waiting line was once per promise, so 8 waiting promises could take 8 of 10 recent-outcome lines: keyed on the project now (test_many_waiting_never_carried_promises_write_one_project_line).
   - No test of protection then fade: test_a_protected_project_still_fades_and_the_waiting_concern_then_gets_its_slot (runs `observe`).
   - Ticketed: project clock renewal (issue #4912), event_ref in the concern record (issue #4910), a cap on protected projects (issue #4913, needs Juniper), live proof (issue #4911).
+- Orion's review (round 2):
+  - The "only a chat promise or its act closing ends it" wording left out the 24 h fade: both texts now name it.
+  - `kept=` logged on every 15 s tick while blocked (about 5,700 lines a day): logged only when the kept pairs change (test_the_runtime_logs_a_kept_project_once_while_the_contest_stays_blocked).
+  - `_seat` keeps a waiting concern's evidence clock, and a project with a step closed today is not re-minted after a fade: recorded on issue #4912, not changed here (resetting the clock at seating changes the waiting-life design).
 - Finding (nit, accepted): the chat-promise test passes on old and new code. It is a converse guard that the rule stays, not a regression test.
 
 ## Restart required

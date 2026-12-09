@@ -80,7 +80,8 @@ DEAD_PROMISE_INTAKE = "took the slot of a promise Hub can never carry"
 # Why a live project is not an intake victim for a promise Hub can never carry (issue #4777).
 PROJECT_SPARED = "my live project, and that promise can never reach Juniper"
 # Why a live project is not a contest victim for a waiting non-promise (issue #4864).
-PROJECT_KEPT = "my live project; only a promise from a chat with Juniper or its own act closing ends it"
+PROJECT_KEPT = ("my live project; only a promise from a chat with Juniper, its own act closing, or its own life "
+                "running out (it fades 24 h after its last evidence) ends it")
 
 
 def _live_project(c: PrimeConcernV1) -> bool:
@@ -369,7 +370,8 @@ def _project_kept_line(state: PrimeStateV1, d: Displacement, now: datetime) -> P
     project = next(c for c in state.concerns if c.concern_id == d.held_id)
     return _outcome_line(state, f"{key}, {project.text[:100]!r}) at {now.strftime('%H:%M')} UTC: {d.by_id} would "
                                 f"have taken it ({d.reason}); the project is live work, and only a promise from a chat "
-                                f"with Juniper or its own act closing ends it. That concern stays on my waiting list "
+                                f"with Juniper, its own act closing, or its own life running out (24 h after its last "
+                                f"evidence) ends it. That concern stays on my waiting list "
                                 f"until a slot frees, its own life runs out, or the list overflows")
 
 

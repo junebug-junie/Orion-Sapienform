@@ -1597,7 +1597,11 @@ class PrimeRuntime(MindLoopRuntime):
                 *self.turn_record.turn_concerns_opened_at, *([now] * len(opened_promises))]})
             for cid in opened_promises:
                 self.turn_record = note_opened_later(self.turn_record, cid)
-        if rep.seated or rep.displaced or rep.moved or rep.expired or rep.kept:
+        # A blocked contest repeats every tick; log its kept pairs only when they change (Orion's review, PR #4904).
+        kept_now = frozenset(rep.kept)
+        kept_changed = kept_now != getattr(self, "_contest_kept_last", frozenset())
+        self._contest_kept_last = kept_now
+        if rep.seated or rep.displaced or rep.moved or rep.expired or (kept_now and kept_changed):
             logger.info("prime_concern_contest seated=%s displaced=%s moved=%s expired=%s kept=%s waiting=%d",
                         ",".join(rep.seated) or "-", ",".join(f"{h}>{b}" for h, b in rep.displaced) or "-",
                         ",".join(f"{h}>{b}" for h, b in rep.moved) or "-",

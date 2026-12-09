@@ -1,21 +1,21 @@
 # Reference shelf for Juniper and Orion
 
-Date: 2026-11-29. Revised 2026-12-07.
-Status: Juniper approved this cut on 2026-12-07. The earlier Qdrant / Haystack draft is withdrawn.
+Date: 2026-11-29. Revised 2026-12-09.
+Status: Juniper set who fills the shelf on 2026-12-09. The 2026-12-07 cut (lexical search, one directory, no second vector database) still stands. PageIndex is named below and is not designed. The earlier Qdrant / Haystack draft stays withdrawn.
 Decision owner: Juniper
 Pull request: PR #4027
 
 ## Arsonist summary
 
-Juniper and Orion need one shelf of books, papers, and notes that Juniper chose. Either of them can list every document on it, and either of them can search it, from a shell, from a chat turn, or from a curiosity run.
+Juniper and Orion need one shelf of outside documents. Juniper can put files in the directory. Orion routes every textual source they gain into the same directory: articles, documents, and any other text they come to hold. Either of them can list every document, and either of them can search it, from a shell, from a chat turn, or from a curiosity run.
 
-A hit is a document. It is not a memory, a belief, or proof. The shelf does not write into lived memory, chat history, or the shared vector store.
+A hit is a document. It is not a memory, a belief, or proof. Orion's own notes, journals, and chat stay off the shelf. The shelf does not write into lived memory, chat history, or the shared vector store.
 
-The first build is lexical search over text Juniper put in one directory. The dig command reads that directory, so a missing database grant cannot hide the shelf. Postgres holds a copy of the same documents, passages, and receipts once the migration is applied. No second vector database, no new embedding model, and no move of the chat recall scorer.
+Search is lexical over the files in that directory. The dig command reads the directory, so a missing database grant cannot hide the shelf. Postgres holds a copy of the same documents, passages, and receipts. No second vector database in this design, and no move of the chat recall scorer. PageIndex is a later way to search this same folder. It needs its own design. It is not built here.
 
 ## Current architecture
 
-There is no reference shelf today. Graph walk and the dig kit confirm it.
+The shelf command is live, and the directory `/mnt/orion-fcc/reference-library` is empty (2026-12-08). Nothing yet writes a fetched article into that directory.
 
 What exists, and stays as it is:
 
@@ -28,8 +28,8 @@ What exists, and stays as it is:
 
 ## Missing questions
 
-1. **Where the directory sits on disk.** Answered 2026-12-08. `REFERENCE_LIBRARY_ROOT` is `/mnt/orion-fcc/reference-library`, on the FCC mount the harness already has. It sits outside this repo, every worktree, `~/.claude`, `~/.orion`, and `graphify-out`. Ingest follows symlinks and refuses a path that resolves inside those trees. That mount is writable by a turn, so Orion can also place a file there. A later move to a read-only directory outside that tree is still open.
-2. **Which files go in first.** Juniper fills the directory. The first patch reads UTF-8 text and Markdown. PDF and EPUB wait until she says those are the files she actually has.
+1. **Where the directory sits on disk.** Answered 2026-12-08. `REFERENCE_LIBRARY_ROOT` is `/mnt/orion-fcc/reference-library`. It sits outside this repo, every worktree, `~/.claude`, `~/.orion`, and `graphify-out`. Ingest follows symlinks and refuses a path that resolves inside those trees. The harness mounts the whole FCC tree writable, so a turn can also place a file there. Hub mounts that same tree read-only (`services/orion-hub/docker-compose.yml`). The route below needs Hub to write this one directory. A fully read-only shelf would block the route. That tension is issue #4756.
+2. **Which files go on the shelf.** Answered 2026-12-09. Juniper can put UTF-8 text and Markdown in the directory. Orion routes every textual source they gain into the same directory. The file is the text that was fetched, not Orion's note about it. PDF and EPUB are still unread, so a paper lands as the fetched text. Journals, chat episodes, and Orion's own notes do not become shelf files.
 3. **How big the first shelf is.** Passages are scored in memory at search time. If a rebuild is slow on the real shelf, that measurement decides a stored index. It is not decided here.
 4. **Labelled queries.** Before anyone changes the ranker, Juniper labels a frozen set: queries, the passage ids that answer them, and queries that should hit nothing. The first patch does not wait on that set. It only has to find the passages a fixture planted.
 
@@ -60,7 +60,41 @@ Ingest is not a dig. Juniper runs:
 python -P -m orion.reference_library ingest
 ```
 
-Ingest walks `REFERENCE_LIBRARY_ROOT`, refuses anything outside it, and replaces the shelf's rows for files whose bytes changed. A missing, empty, or unreadable root does not ingest the repo as a fallback.
+Ingest walks `REFERENCE_LIBRARY_ROOT`, refuses anything outside it, and replaces the shelf's rows for files whose bytes changed. A missing, empty, or unreadable root does not ingest the repo as a fallback. Search reads the directory, so a file is findable before ingest. Ingest is the Postgres copy.
+
+### Who puts a file on the shelf
+
+Juniper can add a file by hand.
+
+Orion's route writes a file when a textual source is retained. The first source is `retain_fetch_texts` in `orion/world_pulse_read/fetch_text.py`, called from `services/orion-hub/scripts/world_pulse_read_pipeline.py`. That function already stores the fetched text in `reading_document_snapshot` and keeps the hash. The shelf file is a second copy of that same text, in the directory, so `dig library` can find the article.
+
+What the file holds:
+
+- The text the fetch actually kept. For a web fetch that is the tool's digest of the page, often the first slice, not the whole PDF. A Hub document snapshot is the source text Hub read. The route does not upgrade either one.
+- Title from the fetch when there is one, otherwise the file name.
+- Author from the source when there is one, otherwise `unspecified`. The file must not say the author is Orion. Ingest already refuses author `Orion` and `Orion Sapienform` (`orion/reference_library/shelf.py`). That refusal stays, so Orion's own writing cannot be ingested as a source.
+- Class `paper` when the URL is an arXiv id, otherwise `article`.
+- One file per content hash, so the same text retained twice does not become two documents.
+
+World pulse's own rows stay headlines and abstracts. They are not the article. The article lands when a fetch retains the text.
+
+Hub cannot write `/mnt/orion-fcc` today. The route adds a writable mount of only `/mnt/orion-fcc/reference-library` on Hub. The rest of Hub's FCC mount stays read-only. The harness does not need a new mount. It can already write that path.
+
+Journals (`journal_entries`), chat episodes, and the day letter are not inputs to this route.
+
+### PageIndex, design still needed
+
+PageIndex was not in the 2026-12-07 cut. The service is running (`services/orion-pageindex`). It indexes two corpora, journals and chat episodes, through `POST /corpora/journals/query` and `POST /corpora/chat_episodes/query`. Both corpora are Orion's own writing. They stay off this shelf. This spec does not add a corpus and does not point those two queries at the shelf.
+
+A third corpus, built from the shelf directory and queried the same way, is the candidate. It is not designed here. A later spec has to answer:
+
+- Who rebuilds the corpus, and how soon after a new file lands.
+- Whether `dig library` stays the word search Orion runs, and PageIndex is a second query, or one of them replaces the other. This spec keeps the word search.
+- What a PageIndex hit returns. It has to stay a document citation (path, and `refpsg:` once the passage exists). It is not a memory id.
+- Whether the corpus is worth building before the shelf holds long articles. Do not build it while the directory is empty.
+- How a rebuild failure leaves the word search working. PageIndex being down must not hide the shelf.
+
+Until that spec exists, no shelf code imports PageIndex, and no shelf file is written into the journal corpus or the chat-episode corpus.
 
 ### Tables
 
@@ -136,13 +170,24 @@ First patch:
 - `scripts/sql/2026-12-07_grant_orion_readonly_reference_library.sql`
 - `services/orion-harness-governor/.env_example` — the three shelf keys. Dig runs in that container, so this is the env the command sees. `REFERENCE_LIBRARY_DSN` stays empty.
 
-Not in the first patch: `services/orion-recall/app/lived_memory.py`, Chroma, the vector writer, the embedding host, chat prompt assembly beyond the one brief sentence.
+Not in the first patch: `services/orion-recall/app/lived_memory.py`, Chroma, the vector writer, the embedding host, chat prompt assembly beyond the one brief sentence, PageIndex.
+
+Route patch, after the shelf is on:
+
+- `orion/world_pulse_read/fetch_text.py` and `services/orion-hub/scripts/world_pulse_read_pipeline.py` — after a fetch text is retained, write the shelf file
+- `orion/reference_library/` — the file writer (one file per content hash, author not Orion)
+- `services/orion-hub/docker-compose.yml` — writable mount of only the shelf directory
+- tests that a retained article becomes a shelf file, and that a journal row does not
+
+PageIndex is not in the route patch. It waits on the design section above.
 
 The vector-writer README change already on this branch stays. It removes a Qdrant claim. There is no Qdrant code.
 
 ## Non-goals
 
 - A second Chroma, Qdrant, Haystack, or any new embedding model.
+- A PageIndex corpus, or writing shelf files into the journal corpus or the chat-episode corpus.
+- Copying journals, chat episodes, or Orion's notes onto the shelf.
 - Moving or sharing the recall BM25 class.
 - Searching lived memory, chat transcripts, Temporal Self, the repo, session notes, or `doc_semantic_drift`.
 - Automatic memory writes, belief updates, concept writes, or curiosity-focus writes from a hit.
@@ -165,8 +210,16 @@ The vector-writer README change already on this branch stays. It removes a Qdran
 - The dig brief names the command, stays within the raised cap, and the abilities catalog includes it.
 - A chat turn that does not run the command does not gain a passage in its prompt. The brief may name the command.
 
+Route patch:
+
+- A retained fetch becomes one markdown file under the shelf root, named by its content hash. A second retain of the same text does not add a second file.
+- That file's author is the source author or `unspecified`, and ingest accepts it.
+- A file whose author is Orion is still refused.
+- A journal row and a chat episode do not become shelf files.
+- With Hub's shelf mount missing, the fetch still retains the snapshot. The shelf file is skipped, and the reading does not fail.
+
 ## Recommended next patch
 
-Build the module, the three tables, the grant file, and the dig command against a fixture directory of a few text files. Wire the brief, the curiosity dig list, and the abilities catalog in that same patch so a chat turn and a curiosity run can see the command.
+Write the route. When Hub retains a fetch text, write one markdown file into `/mnt/orion-fcc/reference-library`, and give Hub a writable mount of that directory only. Leave journals, chat, and PageIndex untouched.
 
-The harness example ships the flag on, pointed at `/mnt/orion-fcc/reference-library`. An empty directory lists zero documents. Juniper adds the files.
+PageIndex gets a separate spec before any corpus is built. Do not build that corpus while the directory is empty.

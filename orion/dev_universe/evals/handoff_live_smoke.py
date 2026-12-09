@@ -3,8 +3,8 @@
 
 What it does, in order:
 
-1. Makes a scratch state folder and a scratch git worktree of this repo under /tmp
-   (named /tmp/Orion-Sapienform-handoff-smoke-<hex>, so its transcript lands in a
+1. Makes a scratch state folder and a scratch git worktree of this repo under /mnt/scripts
+   (named /mnt/scripts/Orion-Sapienform-handoff-smoke-<hex>, so its transcript lands in a
    ~/.claude/projects folder the snapshot reads).
 2. Starts its own control plane on a free loopback port with that state folder.
 3. A fake predecessor session writes a handoff page with one "- new:" tangent and submits
@@ -122,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tag = secrets.token_hex(3)
     state = Path(tempfile.mkdtemp(prefix=f"du-handoff-smoke-{tag}-"))
-    wt = Path(f"/tmp/Orion-Sapienform-handoff-smoke-{tag}")
+    wt = Path(f"/mnt/scripts/Orion-Sapienform-handoff-smoke-{tag}")
     port = free_port()
     url = f"http://127.0.0.1:{port}"
     pred = f"smoke-pred-{tag}"

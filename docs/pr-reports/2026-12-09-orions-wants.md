@@ -186,7 +186,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 
 ## PR link
 
-(filled after `gh pr create`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4787
 
 Fixes #4693
 

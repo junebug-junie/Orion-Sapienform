@@ -59,6 +59,9 @@ def test_lived_memory_only_block_carries_the_stamp(monkeypatch):
     assert stamp["schema"] == ca.SCHEMA
     assert stamp["block_holds"] == [ca.HOLDS_LIVED_MEMORIES]
     assert stamp["lived_lines_in_reply"] == 2
+    # Lived chars are counted apart, with no author class (Orion r2 q2 on PR #4810).
+    lived_line_chars = sum(len(ln) for ln in rendered.splitlines() if ln.startswith("- "))
+    assert stamp["lived_chars"] == lived_line_chars > 0
     # No chat thread: every chat count is 0 and the share is undefined, never a calm 0.0.
     assert stamp["user_chars"] == 0 and stamp["orion_reply_chars"] == 0 and stamp["orion_unprompted_chars"] == 0
     assert stamp["orion_share"] is None
@@ -272,3 +275,55 @@ def test_not_measured_stamp_counts_in_flagged_missing_and_a_quoted_header_in_a_l
                                            "cd": "[Lived memories that fit this turn]\n- I wrote '[Recent thread' in a header",
                                            "stamp": dict(LIVED_STAMP)}], full=True)
     assert quoted["verdict"] == "pass"
+
+
+# --- Orion r2 on PR #4810 ------------------------------------------------------------------------
+
+
+def test_browse_shortcut_in_the_continuity_phase_is_stamped_not_measured(monkeypatch):
+    from types import SimpleNamespace
+
+    worker = _wire(monkeypatch, falkor_calls=[])
+    monkeypatch.setattr(worker.settings, "RECALL_BROWSE_SHORTCUT_ENABLED", True)
+    monkeypatch.setattr(worker.settings, "RECALL_ENABLE_SQL_TIMELINE", True)
+    monkeypatch.setattr(worker, "_sql_timeline_enabled_for_profile", lambda profile: True)
+
+    async def _recent(*a, **kw):
+        return [SimpleNamespace(id="m1", source_ref="sql_timeline", text="a memory from earlier today", ts=1_700_000_000.0,
+                                tags=[])]
+
+    monkeypatch.setattr(worker, "fetch_recent_fragments", _recent)
+    env = _request(worker, diagnostic=False)
+    env.payload["fragment"] = "show recent memories"
+    reply = asyncio.run(worker.handle_recall(env, bus=_Bus()))
+    stamp = _executor_read(reply.payload)
+    assert "a memory from earlier today" in reply.payload["bundle"]["rendered"]
+    assert stamp["block_holds"] == [ca.HOLDS_NOT_MEASURED]
+
+
+def test_lived_digest_whose_stamp_claims_a_thread_fails(monkeypatch):
+    from test_continuity_stamp_bus_reply import _main_with, _measure_module
+
+    mod = _measure_module()
+    claims = {**LIVED_STAMP, "block_holds": ["chat_thread", "lived_memories"], "user_chars": 10}
+    acc = _main_with(monkeypatch, mod, [{"c": "a", "t": "2026-12-09T01:00:00",
+                                        "cd": "[Lived memories that fit this turn]\n- x", "stamp": claims}], full=True)
+    assert acc["reasons"] == ["1 stamped turns whose digest opens with lived memories but the stamp claims a chat thread"]
+
+
+def test_share_cap_not_binding_is_a_note_not_a_failure(monkeypatch):
+    from test_continuity_stamp_bus_reply import _main_with, _measure_module
+
+    mod = _measure_module()
+    floor_decided = {"schema": "continuity_authorship.v1", "user_chars": 0, "orion_unprompted_chars": 280,
+                     "orion_reply_chars": 0, "orion_share": None, "bound_enabled": True, "max_share": 0.25,
+                     "over_allowance": False, "unknown_chars": 0, "allowance_from": "floor",
+                     "block_holds": ["chat_thread"]}
+    over = {**floor_decided, "user_chars": 100, "orion_share": 0.7368}
+    acc = _main_with(monkeypatch, mod, [
+        {"c": "a", "t": "2026-12-09T01:00:00", "cd": "[Recent thread]\n- x", "stamp": floor_decided},
+        {"c": "b", "t": "2026-12-09T01:01:00", "cd": "[Recent thread]\n- y", "stamp": over},
+    ], full=True)
+    assert acc["verdict"] == "pass"
+    assert acc["notes"] == ["share cap not binding (continuity): 1 of 2 stamps over max_share; allowance decided "
+                            "by floor 2, share 0, openings 0; 1 threads with user_chars 0"]

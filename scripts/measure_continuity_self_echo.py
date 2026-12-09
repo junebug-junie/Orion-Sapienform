@@ -216,15 +216,35 @@ def _belief_stamps(since: str, until: str | None) -> dict[str, dict] | None:
         return None
     until_sql = f"and created_at <= '{until}'" if until else ""
     rows = _q(
-        "select json_agg(json_build_object('c',corr_id,'s',belief_authorship) order by created_at, id) "
+        "select json_agg(json_build_object('c',corr_id,'p',profile,'s',belief_authorship) order by created_at, id) "
         f"from recall_telemetry where belief_authorship is not null and created_at >= '{since}' {until_sql}"
     ) or []
-    out: dict[str, dict] = {}
+    # One allowance per (turn, profile): rows merge only within the same corr_id AND profile, so
+    # chars are never judged against another profile's allowance (Orion r2 q5 on PR #4810).
+    by_pair: dict[tuple[str, str], dict] = {}
     for r in rows:
         if isinstance(r.get("s"), dict):
-            key = str(r["c"])
-            out[key] = _merge_belief_stamp(out.get(key), r["s"])
+            key = (str(r["c"]), str(r.get("p") or ""))
+            by_pair[key] = _merge_belief_stamp(by_pair.get(key), r["s"])
+    profiles: dict[str, list[str]] = {}
+    for corr, profile in by_pair:
+        profiles.setdefault(corr, []).append(profile)
+    out: dict[str, dict] = {}
+    for (corr, profile), stamp in by_pair.items():
+        if len(profiles[corr]) == 1:
+            out[corr] = stamp
+        else:
+            # A turn with two belief profiles is reported per profile, never merged across them.
+            out[f"{corr}{PROFILE_SEP}{profile}"] = {**stamp, "profile": profile}
     return out
+
+
+# Key separator for a turn that ran more than one belief profile: "<corr_id>#<profile>".
+PROFILE_SEP = "#"
+
+
+def _stamp_corr(key: str) -> str:
+    return str(key).split(PROFILE_SEP, 1)[0]
 
 
 _CORR_ID_RE = re.compile(r"[A-Za-z0-9_:.\-]{1,128}")
@@ -286,11 +306,14 @@ def _belief_stamp_census(belief_stamps: dict[str, dict] | None, traces: list[dic
         return {}
     stamps = list(belief_stamps.values())
     in_workflow = {str(t.get("c")) for t in traces}
-    traced = _corr_ids_with_trace([c for c in belief_stamps if c not in in_workflow])
-    gaps = [c for c in belief_stamps if c not in in_workflow and c not in traced]
+    keys = list(belief_stamps)
+    traced = _corr_ids_with_trace(sorted({_stamp_corr(k) for k in keys if _stamp_corr(k) not in in_workflow}))
+    gaps = [k for k in keys if _stamp_corr(k) not in in_workflow and _stamp_corr(k) not in traced]
     return {
         "belief_stamps_total": len(stamps),
-        "belief_stamps_in_workflow": sum(1 for c in belief_stamps if c in in_workflow),
+        "belief_stamps_in_workflow": sum(1 for k in keys if _stamp_corr(k) in in_workflow),
+        # Turns that ran more than one belief profile: one stamp per profile, never merged.
+        "belief_turns_multi_profile": len({_stamp_corr(k) for k in keys if PROFILE_SEP in k}),
         "belief_stamps_other_workflow": len(traced),
         "belief_stamps_without_trace_row": len(gaps),
         "belief_stamps_rendered_no_chat_line": sum(1 for s in stamps if not s.get("rendered_chat_lines")),
@@ -298,6 +321,20 @@ def _belief_stamp_census(belief_stamps: dict[str, dict] | None, traces: list[dic
         "belief_allowance_from": _allowance_from_counts(stamps),
         "belief_stamps_unknown_chars": sum(int(s.get("unknown_chars") or 0) for s in stamps),
         "belief_stamps_rendered_over_allowance": sum(1 for s in stamps if s.get("rendered_over_allowance")),
+    }
+
+
+def _share_cap(stamps: list[dict]) -> dict[str, Any]:
+    """Stamps whose orion_share is above max_share, and which allowance term decided on every stamp
+    (not only where the bound fired): share, floor or openings (Orion r2 q1 on PR #4810)."""
+    over = [s for s in stamps if s.get("orion_share") is not None and s.get("max_share") is not None
+            and s["orion_share"] > s["max_share"]]
+    return {
+        "stamps": len(stamps),
+        "over_max_share": len(over),
+        "decided_by": {k: sum(1 for s in stamps if s.get("allowance_from") == k) for k in ("share", "floor", "openings")},
+        "over_max_share_decided_by": {k: sum(1 for s in over if s.get("allowance_from") == k)
+                                      for k in ("share", "floor", "openings")},
     }
 
 
@@ -498,6 +535,12 @@ def main() -> int:
         stamp = t.get("stamp")
         belief = _belief(t.get("bd") or "")
         bs = (belief_stamps or {}).get(str(t["c"]))
+        by_profile = {
+            k.split(PROFILE_SEP, 1)[1]: v for k, v in (belief_stamps or {}).items()
+            if PROFILE_SEP in k and _stamp_corr(k) == str(t["c"])
+        }
+        if by_profile:
+            belief["belief_stamps_by_profile"] = by_profile
         if isinstance(bs, dict):
             belief["belief_stamp"] = bs
         if isinstance(stamp, dict):
@@ -670,9 +713,20 @@ def main() -> int:
         and (t.get("cd") or "").startswith("[Recent thread")  # the header leads; a lived line may quote it
         and "chat_thread" not in (p.get("block_holds") or [])
     )
+    # And the other way (Orion r2 q4): a digest that opens with lived memories (no thread before
+    # them) whose stamp claims a chat thread.
+    lived_label_disagree = sum(
+        1 for p, t in zip(per_turn, traces)
+        if p["from"] == "stamp" and "block_holds" in p
+        and (t.get("cd") or "").startswith("[Lived memories")
+        and "chat_thread" in (p.get("block_holds") or [])
+    )
     summary["stamped_turns_text_label_disagree"] = text_label_disagree
+    summary["stamped_turns_lived_label_disagree"] = lived_label_disagree
     if text_label_disagree:
         reasons.append(f"{text_label_disagree} stamped turns whose digest shows a chat thread the stamp does not name")
+    if lived_label_disagree:
+        reasons.append(f"{lived_label_disagree} stamped turns whose digest opens with lived memories but the stamp claims a chat thread")
     off = sum(1 for p in stamped if not p.get("bound_enabled"))
     if off:
         reasons.append(f"{off} stamped turns ran with the bound off (measure_only)")
@@ -745,6 +799,27 @@ def main() -> int:
             "orion_share": summary.get("belief_orion_share"),
             "allowance_from": summary.get("belief_allowance_from"),
         }
+    # Share cap not binding (Orion r2 q1 on PR #4810): the allowance is the largest of the share
+    # term, the floor and the openings, so a thread with few or no Juniper words is decided by the
+    # floor and can sit far above max_share. That is the design today (issue for the floor rule),
+    # so it is a note beside the verdict, not a failure.
+    cont_cap = _share_cap(stamped)
+    cont_cap["threads_user_chars_zero"] = sum(
+        1 for p in stamped if "chat_thread" in (p.get("block_holds") or ["chat_thread"]) and not p.get("user_chars")
+    )
+    belief_cap = _share_cap(list((belief_stamps or {}).values()))
+    summary["share_cap_continuity"] = cont_cap
+    summary["share_cap_belief"] = belief_cap
+    notes = []
+    for lane, cap in (("continuity", cont_cap), ("belief", belief_cap)):
+        if cap["over_max_share"]:
+            notes.append(
+                f"share cap not binding ({lane}): {cap['over_max_share']} of {cap['stamps']} stamps over max_share; "
+                f"allowance decided by floor {cap['decided_by']['floor']}, share {cap['decided_by']['share']}, "
+                f"openings {cap['decided_by']['openings']}"
+                + (f"; {cap['threads_user_chars_zero']} threads with user_chars 0" if lane == "continuity" else "")
+            )
+    summary["acceptance"]["notes"] = notes
     if summary["acceptance"]["verdict"] == "nothing_to_judge":
         print("NOTE: no turn had a continuity block in this window: nothing to judge (not a pass, not a failure)",
               file=sys.stderr)

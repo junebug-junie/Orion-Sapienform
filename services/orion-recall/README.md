@@ -1284,12 +1284,29 @@ trim the lived block afterwards; a cut made later by cortex-exec or the harness 
 `lived_none_found` replaces `lived_memories` when the reader ran degraded and its block only says
 it found nothing. `chat_thread` is set by any chat-author chars, unknown included (unknown lines
 fail acceptance on their own); `other_lines` is left for rendered lines with no chars at all.
-`not_measured` (defensive; fusion always stamps when it rendered lines, so it is not expected
-live) means the block had text before the lived memories and fusion left no stamp:
+`not_measured` is a guard that does not fire live today: fusion always stamps when it rendered
+lines, and the one path that renders without the bound, the memory-browse shortcut, is off
+(`RECALL_BROWSE_SHORTCUT_ENABLED=false`; when switched on in the continuity phase it is stamped
+`not_measured`). So a count of 0 proves nothing about unmeasured blocks. It means the block had text before the lived memories and fusion left no stamp:
 nobody measured who wrote it. The governor still logs `continuity_authorship_missing`
 (`reason=not_measured`) and the measure script counts the turn as unstamped. The measure script
 also fails a stamped turn whose digest shows "[Recent thread" while `block_holds` has no
-`chat_thread` (`stamped_turns_text_label_disagree`). `recall_debug.selected_ids_source` reads `fusion_empty`
+`chat_thread` (`stamped_turns_text_label_disagree`), and the other way: a digest that opens "[Lived memories" while
+`block_holds` claims `chat_thread` (`stamped_turns_lived_label_disagree`).
+
+`lived_chars` counts the chars of the lived lines, with no author class. **The author audit
+covers chat lines only.** Lived lines are mostly Orion's own remembered prose and some are about
+Juniper; no rule tells them apart yet, so no author field and no cap reads them (follow-up
+issue). Recall's continuity phase is the only producer of the capsule's `continuity_digest`
+(cortex-exec `pcr_chat_memory.py` copies it into ctx; nothing else writes it).
+
+**Share cap not binding.** The allowance is the largest of the share term, the floor (280 chars)
+and the sum of opening sentences. With few or no Juniper words the floor decides, so a stamp can
+sit well above `max_share` and still be within its allowance. The measure script prints
+`share_cap_continuity` / `share_cap_belief` (stamps over `max_share`, which term decided, and
+continuity threads with `user_chars` 0) and a `share cap not binding` line in
+`acceptance.notes`: a note, not a failure, because the floor is working as designed. Whether the
+floor should scale with the digest is a design question for Juniper (issue filed with the live numbers). `recall_debug.selected_ids_source` reads `fusion_empty`
 on a no-thread turn (fusion picked no chat line; selected_ids are the lived ids). The measure script splits `stamped_turns` into
 `stamped_turns_chat_thread`, `stamped_turns_lived_only` and `stamped_turns_empty_block`; use
 `--workflow '%'` to read consult and round-up turns with chat.
@@ -1344,7 +1361,9 @@ is `unknown_path`, never recency (`belief_turns_bound_fired_unknown_path`, shoul
 (the stamp's `bound_added_orion_chars`: the capped digest rendered more Orion chars than the
 uncapped one, `orion_chars_rendered_if_bound_off`, at the same budget, because shorter replies let
 another Orion line fit; should be 0). Multi-recall turns only (none in the 7 days to
-2026-12-09): a turn with more than one belief recall row gets one merged stamp, chars and line
+2026-12-09): rows merge per corr_id and profile, so one allowance per turn and profile; a turn
+that ran two belief profiles is reported once per profile (`belief_turns_multi_profile`), never
+merged across them. A turn with more than one belief recall row of one profile gets one merged stamp, chars and line
 counts summed, flags OR-ed, `stamp_rows` the row count, counted as `belief_turns_multi_recall`. Replay eval:
 `python3 services/orion-recall/evals/run_belief_self_echo_replay_eval.py`. The live replay also prints an
 `author census`: the replayed chat rows by reply author and line author.

@@ -50,7 +50,7 @@ try:
     from .sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments
     from .sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch
     from .chat_source_tagging import chat_source_tags, render_quoted_chat_text
-    from .continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds
+    from .continuity_authorship import author_tags, lived_block_chars, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds
     from .cards_adapter import fetch_card_fragments_guarded
     try:
         from .storage.graph_compression_adapter import fetch_graph_compression_fragments
@@ -84,7 +84,7 @@ except ImportError as _e:  # pragma: no cover - fallback for runtime pathing
         from app.sql_timeline import fetch_recent_fragments, fetch_related_by_entities, fetch_exact_fragments  # type: ignore
         from app.sql_chat import fetch_chat_history_pairs, fetch_chat_messages, fetch_chat_turn_timestamps, fetch_chat_turns_by_id, _to_epoch  # type: ignore
         from app.chat_source_tagging import chat_source_tags, render_quoted_chat_text  # type: ignore
-        from app.continuity_authorship import author_tags, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds  # type: ignore
+        from app.continuity_authorship import author_tags, lived_block_chars, no_thread_stamp, reply_author_tags, reply_tags, row_line_author, stamp_block_holds  # type: ignore
         from app.cards_adapter import fetch_card_fragments_guarded  # type: ignore
         try:
             from app.storage.graph_compression_adapter import fetch_graph_compression_fragments  # type: ignore
@@ -151,7 +151,10 @@ def _stamp_continuity_block(
             floor_chars=settings.RECALL_CONTINUITY_ORION_FLOOR_CHARS,
             bound_enabled=settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED,
         )
-    stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines, not_measured=not_measured)
+    rendered = str(getattr(bundle, "rendered", "") or "")
+    lived_text = rendered[len(thread_text or ""):] if lived_rendered and rendered.startswith(thread_text or "") else ""
+    stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines, not_measured=not_measured,
+                      lived_chars=lived_block_chars(lived_text))
     diag["continuity_authorship"] = stamp
     stats.diagnostic = diag
     return stamp
@@ -2576,6 +2579,14 @@ async def process_recall(
             diagnostic=diagnostic,
             browse_mode=True,
         )
+        # Off live (RECALL_BROWSE_SHORTCUT_ENABLED=false). When switched on in the continuity phase,
+        # this block has text no bound measured: stamp it not_measured, so the governor still warns
+        # and the measure script counts it as unstamped (Orion r2 q3 on PR #4810).
+        browse_stamp = (
+            _stamp_continuity_block(bundle, lived_rendered=False, lived_lines=0, thread_text=bundle.rendered or "")
+            if settings.RECALL_PCR_ENABLED and recall_phase == "continuity"
+            else None
+        )
         _log_debug_dump(
             corr_id=corr_id,
             profile=profile,
@@ -2631,6 +2642,10 @@ async def process_recall(
         if pressure_events:
             merged_debug = dict(decision.recall_debug or {})
             merged_debug["pressure_events"] = pressure_events
+            decision = decision.model_copy(update={"recall_debug": merged_debug})
+        if isinstance(browse_stamp, dict):
+            merged_debug = dict(decision.recall_debug or {})
+            merged_debug["pcr"] = {**dict(merged_debug.get("pcr") or {}), "continuity_authorship": browse_stamp}
             decision = decision.model_copy(update={"recall_debug": merged_debug})
         _log_debug_dump(
             corr_id=decision.corr_id,

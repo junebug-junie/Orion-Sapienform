@@ -296,3 +296,23 @@ def test_a_row_on_both_paths_is_charged_to_injected():
     _, stamp = ba.apply_belief_bound([inj, same_id_recency], max_share=0.25, floor_chars=280)
     assert stamp["orion_lines_clamped_injected"] == stamp["orion_lines_clamped"]
     assert stamp["orion_lines_clamped_recency"] == 0 and stamp["bound_fired_recency"] is False
+
+
+
+def test_belief_stamps_never_merge_across_profiles(monkeypatch):
+    mod = _measure()
+    a = {"orion_reply_chars": 100, "user_chars": 50, "allowance_chars": 280, "over_allowance": False}
+    b = {"orion_reply_chars": 40, "user_chars": 60, "allowance_chars": 300, "over_allowance": True}
+    answers = iter([1, [{"c": "t1", "p": "chat.belief.open_loop.v1", "s": a},
+                        {"c": "t1", "p": "chat.belief.other.v1", "s": b},
+                        {"c": "t2", "p": "chat.belief.open_loop.v1", "s": a},
+                        {"c": "t2", "p": "chat.belief.open_loop.v1", "s": a}]])
+    monkeypatch.setattr(mod, "_q", lambda sql: next(answers))
+    got = mod._belief_stamps("2026-12-09T00:00", None)
+    assert set(got) == {"t1#chat.belief.open_loop.v1", "t1#chat.belief.other.v1", "t2"}
+    assert got["t1#chat.belief.other.v1"]["allowance_chars"] == 300 and got["t1#chat.belief.other.v1"]["over_allowance"] is True
+    assert got["t2"]["stamp_rows"] == 2 and got["t2"]["orion_reply_chars"] == 200
+    monkeypatch.setattr(mod, "_corr_ids_with_trace", lambda ids: set())
+    census = mod._belief_stamp_census(got, [{"c": "t1"}, {"c": "t2"}])
+    assert census["belief_turns_multi_profile"] == 1 and census["belief_stamps_total"] == 3
+    assert census["belief_stamps_in_workflow"] == 3 and census["belief_stamps_without_trace_row"] == 0

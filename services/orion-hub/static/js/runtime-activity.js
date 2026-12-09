@@ -114,7 +114,7 @@
       const parts = [];
       running.forEach(function (t) {
         const asked = turnSeat(t).asked;
-        parts.push((t.source || 'chat') + ' running ' + formatDuration(liveTurnElapsed(t, at, nowMs)) + (asked ? ' (asked ' + asked + ')' : ''));
+        parts.push((t.label || t.source || 'chat') + ' running ' + formatDuration(liveTurnElapsed(t, at, nowMs)) + (asked ? ' (asked ' + asked + ')' : ''));
       });
       if (queued.length) parts.push(queued.length + ' queued');
       items.push({ kind: 'lane', key: 'lane:' + lane, tone: queued.length ? 'warn' : 'live', text: lane + ' lane · ' + parts.join(' · ') });
@@ -158,7 +158,7 @@
         ? (t.ok ? (t.compliance_verdict || 'ok') + (t.fcc_elapsed_sec != null ? ' · fcc ' + formatDuration(t.fcc_elapsed_sec) : '') : 'failed: ' + (t.error || 'unknown'))
         : (t.phase === 'queued' ? 'waiting for the governor · ' + formatDuration(t.queued_sec) : 'step ' + (t.step_count || 0));
       return '<div class="ra-row ra-row--' + escapeHtml(t.phase) + '">' +
-        '<div class="ra-row-main"><span class="ra-tag">' + escapeHtml(t.source || 'chat') + '</span>' +
+        '<div class="ra-row-main"><span class="ra-tag">' + escapeHtml(t.label || t.source || 'chat') + '</span>' +
         (showLane ? '<span class="ra-tag ra-tag--lane">' + escapeHtml(seat.lane || t.lane) + '</span>' : '') +
         (seat.asked ? '<span class="ra-dim">asked ' + escapeHtml(seat.asked) + '</span>' : '') +
         '<span class="ra-tag">' + escapeHtml(t.mode || 'orion') + '</span>' +

@@ -513,6 +513,26 @@ runs the automatic half.
   orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
 - **Off:** `PR_FIELD_NOTES_ENABLED=false` and restart: no poll, no runs, no code records.
 
+### Review briefs become experiences: `body_change_review` (2026-12-09, body-change Patch 3)
+
+`pr.review_brief` (Patch 1) writes Orion's pre-merge review brief to the dig ledger and marks the SQL mirror
+`body_change_review_event` row `written`. There is no separate emit: the chronicle (`app/temporal_self_sources.py`,
+kind `body_change_review`) reads written rows by `written_at`, like every other SQL-backed source. One experience per
+brief, id `body_change_review:rb:<pr>:<hex>`, label `Reviewed body change on PR #N: <impact, first 120 chars>`, or
+`... : code record` when the brief kept no impact words. Related refs: `pr:<n>`, `session_thread:<id>`, `rb:<id>`.
+Experience only (no arc). Organ: memory (`config/integration/organs.yaml`). The read selects the impact field and the
+flags only, never the whole payload.
+
+Read-back: reminiscence hops may cite a brief as `rb:<pr>:<hex>` (`orion/body_atlas/reminiscence.py`, checked
+against the live review-brief ledger), and a field-note `[reflection]` may cite this PR's brief the same way.
+
+Kill switch: `BODY_CHANGE_REVIEW_TEMPORAL_ENABLED=false` (briefs and the mirror still write; no new experience rows).
+
+Deploy order: `TemporalNowItemV1` refuses unknown fields and kinds, so deploy the now's readers (orion-thought,
+orion-hub, orion-mind, orion-prediction) before this service writes the first `body_change_review` event.
+Available time is when the mirror row turned written (`updated_at`), because a retried run passes the ledger's first
+`written_at` back.
+
 ### The day dream: night tick + `dream.day` (2026-11-18, Patch 2a)
 
 Spec: `docs/superpowers/specs/2026-11-17-nightly-day-dream-design.md`, Patch 2 (2a: the plan is stored, not handed to

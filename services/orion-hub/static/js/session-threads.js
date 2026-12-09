@@ -162,12 +162,14 @@
     if (!entry) return null;
     // An opened thread that already loaded its turns gets the new one; a closed one loads all on its click.
     if (entry.loaded) appendTurn(entry, doc, frame);
-    if (frame.speaker === "orion" && frame.meta && frame.meta.open_in_chat === true) {
-      // Juniper asked for this review in chat: open the thread so Orion's review reads right where she asked.
+    const asked = !!(frame.meta && frame.meta.open_in_chat === true);
+    if (asked) {
+      // Juniper asked for this review in chat: open the thread where she asked. Orion's review, or Hub's line
+      // saying the asked-for round failed, so she learns the review is not coming yet.
       entry.detail.style.display = "";
       if (!entry.loaded) loadTurns(entry, doc, fetchFn || global.fetch.bind(global));
     }
-    if (frame.speaker === "orion") {
+    if (frame.speaker === "orion" || asked) {
       // Orion's questions are the news: the line moves to the bottom of chat, where new things are.
       const container = conversation(doc);
       if (container && container.appendChild) { div.remove(); container.appendChild(div); scroll(container); }

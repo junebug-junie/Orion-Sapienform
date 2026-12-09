@@ -191,7 +191,7 @@ class FakeStore:
         return dict(thread), dict(turn), created
 
     async def fail_round(self, pool, roundup_id, *, reason, text_for, strike=True, refusal_text_for=None,
-                         meta_extra=None):
+                         meta_extra=None, open_in_chat_threads=None):
         out = []
         newest = {}
         for u in self.turns:
@@ -207,11 +207,13 @@ class FakeStore:
                 n = thread["roundup_failures"] + (1 if struck else 0)
                 thread.update(roundup_failures=n, status="failed" if n >= core.MAX_CONSECUTIVE_FAILURES else "held",
                               status_reason=reason[:300], updated_at=self.clock.now)
-                if not struck and core.is_quiet_retry(prior or "") and not meta_extra:
+                asked = thread["thread_id"] in (open_in_chat_threads or ())
+                if not struck and core.is_quiet_retry(prior or "") and not meta_extra and not asked:
                     continue
                 turn = self._add_turn(thread["thread_id"], "hub", (text_for if struck else (refusal_text_for or text_for))(n),
                                       roundup_id=roundup_id, meta={"roundup_failed": True, "reason": reason[:300],
                                                                    **(meta_extra or {}),
+                                                                   **({core.OPEN_IN_CHAT_META: True} if asked else {}),
                                                                    **({} if struck or meta_extra else {"body_refusal": True})})
                 out.append((dict(thread), turn))
         return out

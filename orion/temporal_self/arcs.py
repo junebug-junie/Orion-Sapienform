@@ -260,8 +260,10 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # gap is noticed (orion-hub scripts/retro_sitting.py), or later by its recovery.
 # Body car rows (Phase 4) reach Athena through the Pi's outbox: a row can be stored minutes to hours after the
 # Pi observed it (a Redis gap, ack backoff up to 1 h), so they are ordered by sql-writer's stored_at.
+# A review brief (code-review body-change Patch 3) is ordered by when its SQL mirror row turned written: a retried
+# run passes the ledger's first written_at back, so the mirror can land after it.
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
-                                "embodied_action", "embodied_body_event"})
+                                "embodied_action", "embodied_body_event", "body_change_review"})
 
 
 def event_available_at(e: TemporalSelfEventV1) -> datetime:

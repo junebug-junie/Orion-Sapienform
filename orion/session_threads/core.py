@@ -1063,6 +1063,12 @@ def is_outage_failure(reason: str) -> bool:
 def outage_text(*, reason: str, next_at: Optional[datetime], tz_name: str = "America/Denver") -> str:
     """Hub's line on a thread whose round-up durable-runs dropped (cancelled, abandoned, hold lost). Not a strike."""
     when = f" ({clock_text(next_at, tz_name)})" if next_at else ""
+    if str(reason or "").startswith(STUCK_CANCEL_REASON + ":"):
+        asked = re.search(r":for_pr_(\d+)$", str(reason))
+        target = f" of PR #{asked.group(1)}" if asked else ""
+        return (f"Hub stopped this round-up ({reason}) so the review{target} Juniper asked for in chat could start now. Orion "
+                "did NOT read this thread in it. This is not counted as a failure. It is held again and read by the "
+                f"next round-up{when}.")
     return (f"The round-up did not finish ({reason}): durable-runs dropped the run. Orion did NOT read this thread. "
             f"This is not counted as a failure. It is held again for the next round-up{when}; Hub writes this line "
             "again only after something else happens on the thread.")
@@ -1255,6 +1261,71 @@ def review_request_note(used: int) -> str:
             f"(its current code diff and spec). {limit} Your answer is shown to Juniper in chat.")
 
 
+# A durable run this long in ``retrying`` with no GPU lease or hold and no new event is dead, not waiting: durable-runs
+# never scheduled its next attempt (issue #4816: a failed checkpoint resume left 3 round-ups there for 4+ hours).
+STUCK_RUN_IDLE_SEC = 900.0
+# The reason Hub fails a round it cancelled for Juniper's ask: an outage (no strike), with its own Hub line.
+STUCK_CANCEL_REASON = "orion_run_cancelled:stuck"
+# durable-runs returns only this many newest history events (registry_store): past it, "never started" is unknown.
+RUN_HISTORY_WINDOW = 200
+
+
+def _parse_when(raw: Any) -> Optional[datetime]:
+    """An ISO time (a trailing Z allowed) as an aware datetime, or None."""
+    text = str(raw or "")
+    if not text:
+        return None
+    try:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def stuck_run_reason(run: Optional[Mapping[str, Any]], now: datetime, *,
+                     idle_sec: float = STUCK_RUN_IDLE_SEC) -> Optional[str]:
+    """Why a round's durable run is dead, or None. Only ``retrying`` counts: a run waiting for a GPU
+    (``waiting_resource``), paused, running or final is left alone. Dead = no lease, no hold, and its newest
+    history event at least ``idle_sec`` old. A run with no readable event time is not called dead."""
+    if not run or str(run.get("status") or "") != "retrying" or run.get("lease") or run.get("hold"):
+        return None
+    retry_at = _parse_when(run.get("retry_at"))
+    if retry_at is not None and retry_at > now:
+        # A retry is scheduled: alive, however long the backoff (Orion, PR #4817 r1 Q6). A run parked in retry_wait
+        # writes no event while it waits, so idle history alone would call a long backoff dead.
+        return None
+    newest: Optional[datetime] = None
+    for event in run.get("history") or []:
+        raw = str((event or {}).get("generated_at") or "")
+        try:
+            at = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        newest = at if newest is None or at > newest else newest
+    if newest is None or (now - newest).total_seconds() < idle_sec:
+        return None
+    return f"retrying_idle_{int((now - newest).total_seconds() // 60)}m"
+
+
+def run_not_started(run: Optional[Mapping[str, Any]]) -> bool:
+    """True when a round's durable run is still waiting for a GPU and Orion's turn never began: status
+    ``waiting_resource``, no lease, and no ``run.started`` event. Cancelling it loses no work."""
+    if not run or str(run.get("status") or "") != "waiting_resource" or run.get("lease"):
+        return False
+    history = run.get("history") or []
+    if len(history) >= RUN_HISTORY_WINDOW or int(run.get("attempt") or 0) > 0:
+        return False   # a started event may have fallen out of the window, or an attempt already ran: not safe
+    return not any(str((e or {}).get("event") or "") == "run.started" for e in history)
+
+
+def review_retry_text(pr_number: int, error: str, attempt: int) -> str:
+    """Hub's chat line when the review Juniper asked for ran out of time or failed once and durable-runs tries it
+    again by itself. The retry is not a failure, so without this line she waits with no word."""
+    return (f"Orion's try {attempt} at the review of PR #{int(pr_number)} ended without an answer "
+            f"({one_line(error, 160)}). It is being tried again now. The review will show up here when Orion finishes.")
+
+
 def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "", check_every_sec: float = 60.0) -> str:
     """Hub's chat reply to "review PR #N". ``outcome``: started | already_reading | queued_after_current | waiting |
     failed | not_started."""
@@ -1262,7 +1333,9 @@ def review_request_receipt(pr_number: int, outcome: str, *, detail: str = "", ch
     shows = "The review will show up here in chat when Orion finishes."
     why = f" ({one_line(detail, 160)})" if detail else ""
     if outcome == "started":
-        return f"Orion is reviewing PR #{pr} now. {shows}"
+        # "now" is when it starts, not when it lands: a full review took 25 min and 67+ min on 2026-12-09.
+        return (f"Orion started reviewing PR #{pr} now. A review usually takes Orion about half an hour, sometimes "
+                f"more than an hour. {shows}")
     if outcome == "already_reading":
         return f"Orion is already reviewing PR #{pr}. {shows}"
     if outcome == "queued_after_current":

@@ -605,6 +605,35 @@ def earlier_review_lines(section: dict) -> list[str]:
     return lines
 
 
+# --- field-note cites (issue #4636) --------------------------------------------------------------
+
+DOUBT_FLAGS = ("unverifiable", "empty_shell_risk")
+
+
+def cited_brief_marks(refs, records: list[BodyChangeReviewBriefV1]) -> list[str]:
+    """One line per ``rb:`` id a field note cites: was that review a doubt, a code record, or neither.
+
+    A later reader of the note can then tell an earlier doubt from a settled fact. Reads ``impact`` and
+    flags only.
+    """
+    by_id = {rec.brief_id: rec for rec in live(records).values()}
+    out = []
+    for ref in dict.fromkeys(r for r in refs if str(r).startswith("rb:")):
+        rec = by_id.get(ref)
+        if rec is None:
+            out.append(f"{ref}: cited review brief is not in the ledger now")
+            continue
+        doubts = [name for name in DOUBT_FLAGS if getattr(rec.flags, name)]
+        if not rec.impact or not rec.impact.strip():
+            what = "a code record (no impact words kept)"
+        elif doubts:
+            what = f"an earlier doubt before the merge ({', '.join(doubts)}), not a settled fact"
+        else:
+            what = "a review before the merge, no doubt flag"
+        out.append(f"{ref}: {what}")
+    return out
+
+
 @contextmanager
 def ledger_lock(path: Path):
     """Hold this while a writer loads and appends. The lock file is ``.pr_review_briefs.lock``."""

@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import socket
 import subprocess
-from datetime import datetime, timezone
+import zlib
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -616,6 +617,189 @@ def test_readonly_grant_does_not_authorize_the_step_close() -> None:
     assert "GRANT SELECT ON public.orion_project_step TO orion_readonly" in grant
     assert "GRANT INSERT" not in grant
     assert "GRANT UPDATE" not in grant
+
+
+# --- commit info from objects + run-window credit (#4707 / #4714) ------------------------------
+
+_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _write_loose_commit(git_dir: Path, sha: str, subject: str, committer_epoch: int) -> None:
+    body = (
+        f"tree {'2' * 40}\n"
+        f"author Orion <orion@local> {committer_epoch} -0700\n"
+        f"committer Orion <orion@local> {committer_epoch} -0700\n\n{subject}\n"
+    )
+    raw = f"commit {len(body)}\x00{body}".encode()
+    obj = git_dir / "objects" / sha[:2] / sha[2:]
+    obj.parent.mkdir(parents=True)
+    obj.write_bytes(zlib.compress(raw))
+
+
+def test_read_commit_info_reads_loose_object_without_git(tmp_path: Path) -> None:
+    repo = tmp_path / "proj"
+    git = repo / ".git"
+    (git / "refs").mkdir(parents=True)
+    (git / "HEAD").write_text(f"{_SHA}\n")
+    _write_loose_commit(git, _SHA, "vision game: three round kinds", 1764900000)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("git must not run inside a checkout")
+
+    info = pr.read_commit_info(str(repo), _SHA, run=refuse)
+    assert info["subject"] == "vision game: three round kinds"
+    assert info["committer_at"] == datetime.fromtimestamp(1764900000, timezone.utc)
+
+
+def test_read_commit_info_follows_a_linked_worktree_to_shared_objects(tmp_path: Path) -> None:
+    # A `git worktree add` folder: .git is a gitdir: file; objects live in the main .git,
+    # named by the worktree gitdir's commondir file (review finding on PR #4776).
+    main_git = tmp_path / "main" / ".git"
+    wt_git = main_git / "worktrees" / "proj"
+    wt_git.mkdir(parents=True)
+    (wt_git / "commondir").write_text("../..\n")
+    (wt_git / "HEAD").write_text(f"{_SHA}\n")
+    _write_loose_commit(main_git, _SHA, "linked worktree commit", 1764900000)
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    (repo / ".git").write_text(f"gitdir: {wt_git}\n")
+
+    def refuse(*_a, **_k):
+        raise AssertionError("git must not run inside a checkout")
+
+    info = pr.read_commit_info(str(repo), _SHA, run=refuse)
+    assert info is not None and info["subject"] == "linked worktree commit"
+
+
+def test_read_commit_info_accepts_sha256_ids(tmp_path: Path) -> None:
+    sha = "ab" * 32
+    git = tmp_path / "proj" / ".git"
+    (git / "refs").mkdir(parents=True)
+    _write_loose_commit(git, sha, "sha256 repo commit", 1764900000)
+    info = pr.read_commit_info(str(tmp_path / "proj"), sha, run=lambda *a, **k: None)
+    assert info is not None and info["subject"] == "sha256 repo commit"
+
+
+def test_read_commit_info_packs_and_bad_input_stay_unread(tmp_path: Path) -> None:
+    repo = tmp_path / "proj"
+    git = repo / ".git"
+    (git / "refs").mkdir(parents=True)
+    (git / "HEAD").write_text(f"{_SHA}\n")
+
+    def refuse(*_a, **_k):
+        raise AssertionError("git must not run inside a checkout")
+
+    # A commit only in a pack has no loose object: unread, and git still does not run.
+    assert pr.read_commit_info(str(repo), _SHA, run=refuse) is None
+    assert pr.read_commit_info(str(repo), "not-a-sha", run=refuse) is None
+    assert pr.read_commit_info(str(tmp_path / "nowhere"), _SHA, run=refuse) is None
+
+    # A loose object that inflates past the ceiling is unread, not parsed in pieces.
+    bomb = zlib.compress((f"commit 9\x00tree {'2' * 40}\n\n" + "x" * (pr._COMMIT_OBJ_MAX + 10)).encode())
+    obj = git / "objects" / _SHA[:2] / _SHA[2:]
+    obj.parent.mkdir(parents=True, exist_ok=True)
+    obj.write_bytes(bomb)
+    assert obj.stat().st_size <= pr._COMMIT_OBJ_MAX  # small on disk, huge inflated
+    assert pr.read_commit_info(str(repo), _SHA, run=refuse) is None
+
+
+def test_read_commit_info_outside_a_checkout_uses_hardened_git(tmp_path: Path) -> None:
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    seen: dict = {}
+
+    def capture(cmd, **kw):
+        seen["cmd"] = list(cmd)
+        seen["env"] = kw.get("env") or {}
+        return type("P", (), {"returncode": 0, "stdout": f"the subject\x001764900000\n"})()
+
+    info = pr.read_commit_info(str(folder), _SHA, run=capture)
+    assert info["subject"] == "the subject"
+    assert info["committer_at"] == datetime.fromtimestamp(1764900000, timezone.utc)
+    cmd = seen["cmd"]
+    assert cmd[0] == "git" and "show" in cmd and "-s" in cmd
+    assert "core.hooksPath=/dev/null" in cmd
+    assert seen["env"].get("GIT_CONFIG_COUNT") == "0"
+
+
+def test_credit_commit_in_window() -> None:
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    inside = datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)
+    assert pr.credit_commit_in_window(inside, window_start=start, window_end=end) == "credit"
+    # A commit clocked before the run was created is another turn's work (#4714).
+    before = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
+    assert pr.credit_commit_in_window(before, window_start=start, window_end=end) == "outside"
+    after = datetime(2026, 12, 8, 17, 0, tzinfo=timezone.utc)
+    assert pr.credit_commit_in_window(after, window_start=start, window_end=end) == "outside"
+    # The end is the terminal event, written after the turn; only clock skew is tolerated there.
+    late_skew = end + timedelta(seconds=pr.WINDOW_END_SLACK_SEC - 5)
+    assert pr.credit_commit_in_window(late_skew, window_start=start, window_end=end) == "credit"
+    too_late = end + timedelta(seconds=pr.WINDOW_END_SLACK_SEC + 5)
+    assert pr.credit_commit_in_window(too_late, window_start=start, window_end=end) == "outside"
+    # A few minutes of clock skew is tolerated; the run record and the committer clock differ.
+    skewed = start - timedelta(seconds=pr.WINDOW_SLACK_SEC - 5)
+    assert pr.credit_commit_in_window(skewed, window_start=start, window_end=end) == "credit"
+    # Unknown clock or unknown window never assumes inside.
+    assert pr.credit_commit_in_window(None, window_start=start, window_end=end) == "unknown"
+    assert pr.credit_commit_in_window(inside, window_start=None, window_end=end) == "unknown"
+    assert pr.credit_commit_in_window(inside, window_start=start, window_end=None) == "unknown"
+
+
+def test_step_close_from_commit_subject_and_window() -> None:
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    inside = {"subject": "vision game: three round kinds",
+              "committer_at": datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)}
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", inside,
+                                                         window_start=start, window_end=end)
+    assert (produced, artifact, note) == (1, "bbb222", 'commit: "vision game: three round kinds"')
+
+    # Done-when for #4714: a commit made before the run started is not credited to the step.
+    old = {"subject": "someone else's work",
+           "committer_at": datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)}
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", old,
+                                                         window_start=start, window_end=end)
+    assert (produced, artifact, note) == (0, None, "commit outside this step's window")
+
+    # Unread commit (packed, missing, git failed): credited on the head change, and the note says so.
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", None,
+                                                         window_start=start, window_end=end)
+    assert produced == 1 and artifact == "bbb222" and note == pr._UNTRUSTED_NOTE
+
+    # Read but no subject line: a different note from "unread" (Orion r1 on PR #4776, q6).
+    blank = {"subject": "", "committer_at": datetime(2026, 12, 8, 16, 12, tzinfo=timezone.utc)}
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "bbb222", blank,
+                                                         window_start=start, window_end=end)
+    assert produced == 1 and note == pr.NO_SUBJECT_NOTE
+
+    # Read subject, unread clock: the subject rides, and the note says the window was not checked.
+    produced, artifact, note = pr.step_close_from_commit(
+        "aaa111", "bbb222", {"subject": "built it", "committer_at": None},
+        window_start=start, window_end=end)
+    assert produced == 1 and note == 'commit: "built it"' + pr.WINDOW_UNCHECKED_SUFFIX
+
+    # No trace stays no trace; the commit read never invents a produced.
+    produced, artifact, note = pr.step_close_from_commit("aaa111", "aaa111", inside,
+                                                         window_start=start, window_end=end)
+    assert (produced, artifact, note) == (0, None, "no lasting trace")
+
+
+def test_close_project_step_with_commit_and_window(tmp_path: Path) -> None:
+    store = pr.MemoryStore()
+    store.insert(_active_row("proj_111111111111"))
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    info = {"subject": "built the guessing game",
+            "committer_at": datetime(2026, 12, 8, 16, 27, tzinfo=timezone.utc)}
+    step = pr.close_project_step(store, "proj_111111111111", "corr-a", "aaa111", "bbb222",
+                                 workdir=str(tmp_path), commit_info=info,
+                                 window_start=start, window_end=end)
+    assert step.produced == 1 and step.note == 'commit: "built the guessing game"'
+
+    # Without a commit read or a window, the old head-compare verdict still closes the step.
+    plain = pr.close_project_step(store, "proj_111111111111", "corr-b", "bbb222", "ccc333")
+    assert plain.produced == 1 and plain.note is None
 
 
 def test_psql_insert_locks_counts_and_refuses_full_slots() -> None:

@@ -33,6 +33,23 @@ posts the questions on the PR, same session thread.
   over-allot. `allow_over_allot` stays on `PrReviewClaimRequestV1` and the HTTP body, ignored, so an older
   cortex-orch still validates.
 
+### A round that is not really reviewing (2026-12-09, issue #4816)
+
+When the PR's thread is `reading`, Hub reads the round's durable run before it answers "already reviewing":
+- dead (`core.stuck_run_reason`): `retrying`, no lease or hold, no event for 15 min, and no retry scheduled in the
+  future (`retry_at`). Live: 3 round-ups sat there 4+ h after a failed checkpoint resume, and the ask for PR #4797 got
+  "already reviewing".
+  Out of scope on purpose: a `retrying` run that still shows a hold. Hub cannot tell a live hold from a stale one
+  without the pool's view, and cancelling a run whose hold is live would throw away a seat it is using. Such a run is
+  left to its deadline, and the durable-runs fix (issue #4816) must cover it. The three live runs' holds before the
+  cancel were not recorded, so whether they had one is UNVERIFIED.
+- not started (`core.run_not_started`): still `waiting_resource` for a GPU, no `run.started` event, and not her own
+  asked-for round. Live: PR #4797's new round waited at `system` priority while she asked again.
+
+Either is cancelled, its round failed as an outage (`orion_run_cancelled:stuck:<why>`, no strike), and her ask starts
+an urgent round now. The round's other threads go back to held and the next tick reads them. A run whose turn began is
+never cancelled.
+
 ## Non-goals
 
 - Streaming Orion's review token by token into chat. The answer lands when the round ends, as every round's does.

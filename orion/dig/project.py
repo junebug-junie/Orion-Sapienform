@@ -12,8 +12,9 @@ import os
 import re
 import secrets
 import subprocess
+import zlib
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
 from uuid import uuid4
@@ -859,17 +860,230 @@ def resolve_before_head(captured: Optional[str], last_artifact: Optional[str],
     return None, False
 
 
+# --- commit info from objects (#4707) ---------------------------------------------------------
+
+_COMMIT_OBJ_MAX = 2_000_000
+_COMMIT_SUBJECT_MAX = 500
+# A commit object is a loose zlib object; reading it never runs git, so repo-local hooks,
+# fsmonitor, and protocol helpers stay off, same rule as the HEAD readers above.
+# Three different reasons a credited step's note is not a commit subject, kept apart (Orion r1
+# on PR #4776, q6): the object was not read (packed after gc, missing, or git failed), the
+# commit was read but its message has no subject line, or the clock/window could not be checked.
+_UNTRUSTED_NOTE = "commit unread (packed, missing, or git failed): credited on head change alone"
+NO_SUBJECT_NOTE = "commit read, no subject line"
+WINDOW_UNCHECKED_SUFFIX = " (window unchecked: credited on head change alone)"
+# The subject is typed by whoever made the commit (a coding session, Juniper), not by Orion.
+# The note quotes it and says where it came from, so it never reads as Orion's own account.
+COMMIT_NOTE_PREFIX = "commit: "
+
+
+def commit_subject_note(subject: str) -> str:
+    """The note for a credited commit: its subject, quoted and labeled as the commit's words."""
+    return f"{COMMIT_NOTE_PREFIX}{json.dumps(subject, ensure_ascii=False)}"
+
+
+def _objects_dir(git_dir: Path) -> Path:
+    """Where this checkout keeps its objects.
+
+    A linked worktree's gitdir (``.git/worktrees/<name>``) has no objects of its own; its
+    ``commondir`` file names the shared git dir, relative to the gitdir. Read it capped.
+    """
+    common = _read_text_capped(git_dir / "commondir", 4096)
+    if common and common.strip():
+        target = Path(common.strip())
+        if not target.is_absolute():
+            target = git_dir / target
+        try:
+            target = target.resolve()
+            if target.is_dir():
+                return target / "objects"
+        except OSError:
+            pass
+    return git_dir / "objects"
+
+
+def _loose_obj_path(git_dir: Path, sha: str) -> Path:
+    return _objects_dir(git_dir) / sha[:2] / sha[2:]
+
+
+def read_commit_info(folder: str, sha: str, *,
+                     run: Callable[..., Any] = subprocess.run) -> Optional[dict[str, Any]]:
+    """``{"subject": str, "committer_at": datetime | None}`` for one commit, or None when unread.
+
+    Loose object first (zlib, no git process). Only when the folder has no ``.git`` metadata
+    does this call git — hardened, like ``git_head_status``. Never raises: an unread commit
+    is None, and the caller decides what to do with that.
+    """
+    sha = (sha or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+        return None
+    try:
+        workdir = Path(folder)
+        git_dir = _git_dir_of(workdir)
+        exists = workdir.is_dir()
+    except OSError:
+        return None
+    if git_dir is not None:
+        raw = None
+        try:
+            path = _loose_obj_path(git_dir, sha)
+            if path.is_file() and path.stat().st_size <= _COMMIT_OBJ_MAX:
+                with path.open("rb") as fh:
+                    data = fh.read(_COMMIT_OBJ_MAX + 1)
+                # max_length bounds the inflate; a small compressed object that blows past the
+                # ceiling is not parsed in pieces — it is unread (same rule as _PACKED_REFS_MAX).
+                deco = zlib.decompressobj()
+                raw = deco.decompress(data, _COMMIT_OBJ_MAX)
+                if not deco.eof:
+                    raw = None
+        except (OSError, zlib.error, MemoryError):
+            raw = None
+        if raw is not None:
+            return _parse_commit_object(raw)
+        # No loose object: it may live in a pack. Reading packs by hand is out of scope;
+        # the folder has .git, so hardened git stays off (a pack read needs git cat-file,
+        # and a rewritten folder could point that anywhere). Unread is the honest answer.
+        return None
+    if not exists:
+        return None
+    # Not a checkout readable from files: hardened git, same posture as _head_from_git.
+    try:
+        proc = run(
+            ["git", *_GIT_HARDEN, "-C", str(folder), "show", "-s", "--format=%s%n%x00%ct", sha],
+            capture_output=True, text=True, timeout=5, check=False, env=_git_hardened_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if int(getattr(proc, "returncode", 1) or 0) != 0:
+        return None
+    out = str(getattr(proc, "stdout", "") or "").strip()
+    subject, _, epoch = out.partition("\x00")
+    info: dict[str, Any] = {"subject": _clean_subject(subject), "committer_at": _epoch_to_dt(epoch)}
+    return info
+
+
+def _parse_commit_object(raw: bytes) -> Optional[dict[str, Any]]:
+    """The subject and committer time from a decompressed loose commit object."""
+    text = raw.decode("utf-8", errors="replace")
+    nul = text.find("\x00")
+    if nul < 0:
+        return None
+    header_fields = text[:nul].split()
+    if len(header_fields) != 2 or header_fields[0] != "commit" or not header_fields[1].isdigit():
+        return None
+    body = text[nul + 1:]
+    header, _, message = body.partition("\n\n")
+    committer_at = None
+    for line in header.splitlines():
+        if line.startswith("committer "):
+            parts = line.split()
+            if len(parts) >= 4:
+                committer_at = _epoch_to_dt(parts[-2])
+            break
+    subject = ""
+    for line in message.splitlines():
+        if line.strip():
+            subject = line
+            break
+    return {"subject": _clean_subject(subject), "committer_at": committer_at}
+
+
+def _clean_subject(subject: Any) -> str:
+    return " ".join(str(subject or "").split())[:_COMMIT_SUBJECT_MAX]
+
+
+def _epoch_to_dt(value: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromtimestamp(int(str(value).strip()), timezone.utc)
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+# --- run-window credit (#4714) -----------------------------------------------------------------
+
+OUT_OF_WINDOW_NOTE = "commit outside this step's window"
+# A commit clocked at most this far before the run was created is still this step's: the
+# carry facts can lag object writes by seconds, and a few minutes of skew between the
+# committer clock and the run store is normal. Farther back is another turn's work.
+WINDOW_SLACK_SEC = 900.0
+# The end is the run's terminal event, written by durable-runs (Postgres clock_timestamp())
+# only after the turn finished — after its last commit. Its only error is clock skew between
+# the committer's host and Postgres, so the end gets a small slack, not the start's 15 min:
+# a commit minutes after the run completed is a later turn's work (Orion r1 on PR #4776, q2).
+WINDOW_END_SLACK_SEC = 120.0
+
+
+def credit_commit_in_window(committer_at: Optional[datetime], *, window_start: Optional[datetime],
+                            window_end: Optional[datetime], slack_sec: float = WINDOW_SLACK_SEC,
+                            end_slack_sec: float = WINDOW_END_SLACK_SEC,
+                            ) -> str:
+    """``"credit"`` | ``"outside"`` | ``"unknown"`` for one commit against the step's run window.
+
+    A missing clock or a missing window boundary is ``unknown`` — never assume inside.
+    """
+    if committer_at is None or window_start is None or window_end is None:
+        return "unknown"
+    if (window_start - timedelta(seconds=slack_sec) <= committer_at
+            <= window_end + timedelta(seconds=end_slack_sec)):
+        return "credit"
+    return "outside"
+
+
+def step_close_from_commit(before_head: Optional[str], after_head: Optional[str],
+                           commit_info: Optional[dict[str, Any]], *,
+                           before_known: bool = True,
+                           window_start: Optional[datetime] = None,
+                           window_end: Optional[datetime] = None,
+                           ) -> tuple[int, Optional[str], Optional[str]]:
+    """(produced, artifact, note) with the commit read and the run window checked.
+
+    Same produced/artifact verdict as ``step_close_from_heads``, plus:
+    - a credited commit's note is its subject, quoted and labeled ``commit: "..."`` so another
+      author's words never read as Orion's own account (the label stops being only a hash);
+    - a commit clocked outside the step's run window is not this step's work — produced 0,
+      note ``commit outside this step's window`` (#4714; the Done-when test pins exactly this);
+    - an unread commit or window still credits the head change but says so in the note.
+    """
+    produced, artifact, base_note = step_close_from_heads(
+        before_head, after_head, before_known=before_known)
+    if produced != 1:
+        return produced, artifact, base_note
+    verdict = credit_commit_in_window(
+        (commit_info or {}).get("committer_at"), window_start=window_start, window_end=window_end)
+    if verdict == "outside":
+        return 0, None, OUT_OF_WINDOW_NOTE
+    if commit_info is None:
+        return produced, artifact, _UNTRUSTED_NOTE
+    subject = _clean_subject(commit_info.get("subject"))
+    note = commit_subject_note(subject) if subject else NO_SUBJECT_NOTE
+    if verdict == "unknown":
+        note += WINDOW_UNCHECKED_SUFFIX
+    return produced, artifact, note
+
+
 def close_project_step(store: ProjectStore, project_id: str, correlation_id: str,
                        before_head: Optional[str], after_head: Optional[str],
-                       *, before_known: bool = True, workdir: Optional[str] = None) -> StepRow:
+                       *, before_known: bool = True, workdir: Optional[str] = None,
+                       commit_info: Optional[dict[str, Any]] = None,
+                       window_start: Optional[datetime] = None,
+                       window_end: Optional[datetime] = None) -> StepRow:
     """Write one ``orion_project_step`` from HEAD before the turn and HEAD after.
 
     Hub's deliver path calls this when an ``intention.carry`` whose source is ``project_step``
     finishes (``notes_only``: no chat ping). The row is the close. ``workdir`` is the folder
     whose HEAD was judged, so the experience row can say which folder the step ran in.
+
+    When ``commit_info`` and the run window are given, the commit is read and credited only
+    inside that window (#4707 subject-as-note, #4714 window credit). Without them the close
+    keeps its old head-compare verdict — the caller says why they were unavailable.
     """
-    produced, artifact, note = step_close_from_heads(
-        before_head, after_head, before_known=before_known)
+    if commit_info is not None or (window_start is not None and window_end is not None):
+        produced, artifact, note = step_close_from_commit(
+            before_head, after_head, commit_info, before_known=before_known,
+            window_start=window_start, window_end=window_end)
+    else:
+        produced, artifact, note = step_close_from_heads(
+            before_head, after_head, before_known=before_known)
     return store.record_step(project_id, correlation_id, produced, artifact, note, workdir=workdir)
 
 

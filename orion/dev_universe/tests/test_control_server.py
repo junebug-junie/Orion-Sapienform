@@ -274,14 +274,14 @@ def test_prime_start_refuses_a_second_seat_and_pings_at_most_once_a_minute(tmp_p
     for i in range(2):
         control.log.append("blocked", actor=f"session:{A}", authority_class="propose", session_id=A, reason=f"r{i}", at=T0)
     control.flag_tick()
-    assert fakes.typed == [(launch["tmux"], "[flag blocked] run: du digest")]
+    assert fakes.typed == [(launch["tmux"], "[flag blocked] run: scripts/universe digest")]
     control.log.append("scope_change", actor=f"session:{A}", authority_class="propose", session_id=A, scope="s", at=T0)
     now[0] = T0 + 30
     control.flag_tick()
     assert len(fakes.typed) == 1  # within 60 s: waits
     now[0] = T0 + 61
     control.flag_tick()
-    assert fakes.typed[-1] == (launch["tmux"], "[flag scope_change] run: du digest")
+    assert fakes.typed[-1] == (launch["tmux"], "[flag scope_change] run: scripts/universe digest")
 
 
 def test_digest_route_does_not_move_the_cursor_and_events_route(tmp_path):

@@ -5,8 +5,8 @@ Flags (each raised once per cause):
 - same_file: two different live sessions edited the same file within 60 s. Same absolute
   path means one checkout (mode clobber); same repo path in two worktrees means a later
   merge conflict (mode merge).
-- blocked: a session ran `du blocked "<reason>"`.
-- scope_change: a session ran `du scope "<scope>"`.
+- blocked: a session ran `scripts/universe blocked "<reason>"`.
+- scope_change: a session ran `scripts/universe scope "<scope>"`.
 - tangent_parked: a handoff parked a new tangent.
 """
 
@@ -144,7 +144,7 @@ def digest(*, since: int, cursor: int, new_events: list[dict], tangents: dict[st
 
 
 def render_digest(d: dict[str, Any]) -> str:
-    """The digest as short plain lines, for `du digest`."""
+    """The digest as short plain lines, for `scripts/universe digest`."""
     lines = [f"digest since {d['since']} -> cursor {d['cursor']} ({d['counts']['events']} events)"]
     for h in d["handoffs"]:
         lines.append(f"handoff: {h.get('from_session')} -> spawn {h.get('spawn_id')} (lineage {h.get('lineage')}, "

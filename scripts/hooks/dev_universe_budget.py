@@ -2,8 +2,8 @@
 """Claude Code UserPromptSubmit hook: tell a long session to hand off to a fresh one.
 
 It counts this session's typed prompts and context use (orion/dev_universe/control/budget.py).
-Past budget, it adds a note to the turn: finish the current step, then run `du handoff new`
-and `du handoff submit`. After the first note it repeats at most every second prompt.
+Past budget, it adds a note to the turn: finish the current step, then run
+`scripts/universe handoff new` and `scripts/universe handoff submit`. After the first note it repeats at most every second prompt.
 
 It never blocks a prompt. Any error: no output, exit 0. It reads only the new part of the
 transcript each time (the scan state is kept per session in

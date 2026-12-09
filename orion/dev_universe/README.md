@@ -90,11 +90,70 @@ Cursor sessions come from `~/.cursor/projects/<slug>/agent-transcripts/<id>/<id>
 
 The transcript format is Claude Code's internal format, not a published contract. The parser counts lines it cannot read and shows that count in the page header.
 
+## Handoffs, tangents and the Prime seat (Patch 2 + 3)
+
+Long sessions fill their context and drop ideas on the way. This part makes a session hand its work to a fresh session before that happens, and keeps the ideas it did not build on the map until someone deals with them. Design: the "Patch 2 + 3" section of the spec.
+
+**The control plane.** A second small server, `orion/dev_universe/control/server.py`, on 127.0.0.1:8791 only. It starts successor sessions, types messages into cc-* tmux panes, records handoffs and tangents, raises flags, and serves Prime's digest. Everything it does is one line in the coordination log, `~/.orion/dev-universe/log.jsonl` (mode 600, append-only). Every write needs a token from `~/.orion/dev-universe/control.token` (Juniper and her sessions) or `prime.token` (the Prime seat, which cannot use `execute`). Nothing in it merges, pushes or closes a PR.
+
+**Install.** `orion/dev_universe/systemd/install.sh` installs and restarts both user units: `orion-dev-universe` (the map, :8790) and `orion-dev-universe-control` (the control plane, :8791). Run it from the primary main checkout after merge. `--check` says what runs and changes nothing. Logs: `journalctl --user -u orion-dev-universe-control`.
+
+**The command.** A session talks to the control plane with `scripts/universe`. It is not called `du`, because `du` is the disk-usage command. Run it from your worktree root; it does not change folder, because `handoff new` writes the folder you are in into the page, and the successor starts there.
+
+```bash
+scripts/universe handoff new                       # prints the path of a prefilled page
+scripts/universe handoff submit <page path>        # checks the page, starts the successor
+scripts/universe tangent resolve <id> --built <PR> | --filed <issue> | --killed "<reason>"
+scripts/universe blocked "<reason>"                # tells Prime this session is stuck
+scripts/universe scope "<new scope>"               # tells Prime this session changed what it is doing
+scripts/universe log message --to <session> "<text>"   # records a SendMessage you sent
+scripts/universe digest [--since N] [--mark-read]  # what changed since Prime last read
+scripts/universe prime start                       # starts the one Prime seat
+```
+
+Who is acting: inside Claude Code the command reads `CLAUDE_CODE_SESSION_ID` and acts as that session. In a plain shell, Juniper adds `--actor juniper`. In the Prime seat it acts as Prime.
+
+**The handoff, in order.**
+
+1. The budget hook (`scripts/hooks/dev_universe_budget.py`) counts your typed prompts and context use. Past the budget it adds a note to your turn: finish the step you are on, then hand off. It never blocks a prompt. After the first note it repeats at most every second prompt.
+2. The budget depends on the work, read from the files the session edited: mostly `docs/*.md` is design (4 prompts), code or config is build (7), no edits yet is unknown (5), the Prime seat is 10. Context past 60% also triggers it. Context is the last turn's input tokens divided by the window: 1,000,000 once the session has gone past 200,000 tokens (Claude Code never writes "[1m]" in the transcript), else 200,000.
+3. The session runs `scripts/universe handoff new` and fills the page: Doing, Done (with evidence), Open, Suggested but not done, Read first. The page lists the lineage's open tangents, so the session can agree with one instead of writing a copy.
+4. `scripts/universe handoff submit <path>` sends it. A page missing a section, or with a tangent line that does not parse, is refused with the reason, and nothing starts.
+5. The control plane starts the successor: a plain `claude` with the page as its first prompt, in a new cc-* tmux server in the same worktree.
+6. The successor's SessionStart hook logs `session_bound`. The map then draws the successor in its predecessor's galaxy, and the session panel's data carries `handoff_from`.
+7. The old session is not killed. Its pane says the handoff happened. Juniper closes it.
+
+**Tangent lines.** Under "Suggested but not done", one idea per line:
+
+```markdown
+- new: Retry the Hub tab on 502 — transcript:<session>#<message uuid>
+- t-3f9a1c: Retry the Hub tab on 502      (agrees with an open tangent, by id only)
+  - sub: Show "warming up" instead of an error   (a smaller idea under the line above)
+```
+
+On the map a tangent is an amber body. It has an amber thread to every galaxy that parked it. Its sub-ideas are small amber bodies orbiting it. A tangent three or more sessions parked is drawn larger. Its panel shows the idea, who parked it, its sub-ideas, where it came up, and the one command that takes it off the map.
+
+**How a tangent leaves.** Only by a resolve: `--built <PR>` (a PR built it), `--filed <issue>` (an issue now holds it), or `--killed "<reason>"` (dropped, with a reason; an empty reason is refused). Prime can use `--built` and `--filed`. `--killed` needs Juniper or a session. When a parent is resolved, its open sub-ideas stay on the map.
+
+**The Prime seat.** One supervising Claude session, started with `scripts/universe prime start` in the main checkout, in a cc-prime-* tmux. Its role is to observe, propose and coordinate. It never merges. It reads `scripts/universe digest`: handoffs, new and resolved tangents, open flags, live sessions and blocked sessions since its last read. No model makes the digest; it is counted from the log. Only Prime's own read moves its place in the log (`--mark-read` moves it for anyone else). The control plane checks every 15 s and raises a flag once per cause: two live sessions edited the same file within 60 s (`same_file`), a session said it is blocked, a session changed scope, or a handoff parked a new tangent. It types one line into Prime's pane, at most once a minute: `[flag same_file] run: scripts/universe digest`.
+
+**Flags and switches.**
+
+- Turn the whole handoff nudge off: create the file `~/.orion/dev-universe/handoff.off`. Delete it to turn the nudge back on. This is the kill switch.
+- Turn it off for one session: start it with `ORION_DEV_UNIVERSE_HANDOFF=0`.
+- `DEV_UNIVERSE_CONTEXT_WINDOW=<tokens>` overrides the context window guess.
+- Headless runs (`claude -p`) are never nudged.
+
+**What the map reads.** The snapshot reads the coordination log from its own state folder. It stays schema `orion.dev_universe.snapshot.v1`; it only adds keys: `handoff_from` on a session, bodies of kind `tangent`, and `sources.coordination_log` (events read, lines that did not parse). The header shows that count. The map server also passes on three reads of the control plane: `/control/tangents`, `/control/digest` and `/control/events`. They are GETs only; nothing on the map can start a session, type into one, or resolve a tangent. Like `/snapshot.json`, they need no pairing, and the digest and events carry session ids, blocked reasons and logged message text. When the control plane is down they answer 503 with the reason. Hub has no route to the control plane at all (a test in `services/orion-hub/tests/test_dev_sessions_hub_tab.py` keeps it that way).
+
+**UNVERIFIED.** None of this has run live yet. Not proven: a real successor binding through its SessionStart hook, the successor showing up in its predecessor's galaxy within 10 s, Prime pings landing in a real pane, and whether a fresh worktree makes `claude` ask to trust the folder before its hooks run. The live smoke below checks the first two.
+
 ## Checks
 
 ```bash
 PYTHONPATH=. python -m pytest -q orion/dev_universe/tests
 node --test orion/dev_universe/static/universe-core.test.js
+node --test orion/dev_universe/static/*.test.js   # both page helpers at once
 node --test orion/dev_universe/static/sessions-core.test.js
 PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
   node orion/dev_universe/evals/sessions_browser_smoke.cjs http://127.0.0.1:8790 "$(cat ~/.orion/dev-universe/key)" /tmp   # needs serve.py running; never clicks Resume
@@ -103,4 +162,5 @@ PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
   node orion/dev_universe/evals/universe_browser_smoke.cjs http://127.0.0.1:8790 /tmp   # needs serve.py running
 node orion/dev_universe/evals/terminal_browser_smoke.cjs http://<host>:8790 "$(cat ~/.orion/dev-universe/key)" <live-session-id> /tmp   # a live cc-* session
 PYTHONPATH=. python orion/dev_universe/evals/terminal_loopback_smoke.py   # own server + throwaway tmux on loopback: attach, input, key rotation, attach log
+PYTHONPATH=. python orion/dev_universe/evals/handoff_live_smoke.py --yes   # real claude in a scratch worktree: handoff, session_bound, galaxy join, tangent shows then leaves
 ```

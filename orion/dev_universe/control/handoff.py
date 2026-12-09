@@ -135,9 +135,9 @@ def validate(text: str, *, open_ids: set[str] | None = None) -> dict[str, Any]:
 
 HANDOFF_INSTRUCTION = (
     "Finish the step you are on, then hand off to a fresh session: run "
-    "`python3 -m orion.dev_universe.control.cli handoff new` (alias du), fill every section of the page it "
+    "`scripts/universe handoff new` from your worktree's root, fill every section of the page it "
     "prints, list each idea you did not build under '## Suggested but not done', then run "
-    "`python3 -m orion.dev_universe.control.cli handoff submit <page path>`."
+    "`scripts/universe handoff submit <page path>`."
 )
 
 

@@ -1,6 +1,6 @@
-"""du: what a session runs to talk to the Claude universe control plane.
+"""universe: what a session runs to talk to the Claude universe control plane.
 
-    python3 -m orion.dev_universe.control.cli <command>     (alias du; see the README)
+    scripts/universe <command>     (runs python3 -m orion.dev_universe.control.cli; see the README)
 
     handoff new                           write a prefilled handoff page and print its path
     handoff submit <path>                 check the page, log it, start the successor
@@ -114,7 +114,7 @@ def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="du", description="Claude universe control plane CLI")
+    ap = argparse.ArgumentParser(prog="universe", description="Claude universe control plane CLI")
     ap.add_argument("--session", help="your Claude session id (default: CLAUDE_CODE_SESSION_ID)")
     ap.add_argument("--actor", choices=["juniper"], help="act as juniper (a plain shell, no session)")
     ap.add_argument("--url", default=os.environ.get("DU_CONTROL_URL") or DEFAULT_URL)
@@ -189,7 +189,7 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             print(f"Prime seat started in tmux {r.get('tmux')}", file=out)
         return 0
     except (CliError, ValueError, handoff_mod.HandoffError) as exc:
-        print(f"du: {exc}", file=sys.stderr)
+        print(f"universe: {exc}", file=sys.stderr)
         return 1
 
 

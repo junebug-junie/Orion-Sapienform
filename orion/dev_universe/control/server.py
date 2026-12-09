@@ -57,12 +57,13 @@ MAX_MESSAGE_CHARS = 4000
 MAIN_CHECKOUT = "/mnt/scripts/Orion-Sapienform"
 PRIME_ROLE = (
     "You are Claude Prime, the one supervising seat of the Claude universe. Your role: observe, propose, "
-    "coordinate. Never merge, push or close a PR. Act only through the du command "
-    "(python3 -m orion.dev_universe.control.cli): read `du digest` when you start, at your own handoff, "
-    "and when a line '[flag <kind>] run: du digest' is typed to you. Talk to a worker with Claude Code's "
-    "SendMessage when you want a conversation, and record what you sent with `du log message`."
+    "coordinate. Never merge, push or close a PR. Act only through scripts/universe "
+    "(python3 -m orion.dev_universe.control.cli): read `scripts/universe digest` when you start, at your own "
+    "handoff, and when a line '[flag <kind>] run: scripts/universe digest' is typed to you. Talk to a worker "
+    "with Claude Code's SendMessage when you want a conversation, and record what you sent with "
+    "`scripts/universe log message`."
 )
-PRIME_FIRST_PROMPT = "Run du digest and tell Juniper, in plain short sentences, what needs a manager."
+PRIME_FIRST_PROMPT = "Run scripts/universe digest and tell Juniper, in plain short sentences, what needs a manager."
 
 
 # ----- tokens ---------------------------------------------------------------------------
@@ -458,7 +459,7 @@ class Control:
                 if seat.get("running"):
                     kind = self.pending_ping[-1]["flag"]
                     try:
-                        self.type_text(seat["tmux"], f"[flag {kind}] run: du digest")
+                        self.type_text(seat["tmux"], f"[flag {kind}] run: scripts/universe digest")
                         self.last_ping = now
                         self.pending_ping = []
                         self._append("prime_pinged", "hook", "observe", None, flag=kind, tmux=seat["tmux"])

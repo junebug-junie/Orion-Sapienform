@@ -20,6 +20,11 @@ Before it binds a non-loopback address, the server checks the tailnet: it refuse
 start when any peer belongs to another login or is shared in, or when it cannot tell
 (--allow-foreign-peers overrides). The map is read-only but unauthenticated, and holds
 Juniper's prompts and Claude Code's cost estimates.
+
+It also proxies three reads of the control plane (127.0.0.1:8791) for the page and for
+Hub: GET /control/tangents, /control/digest and /control/events. Only GETs: no route here
+forwards a POST to the control plane, so nothing reached through the map can spawn,
+type into a session, or resolve a tangent. A down control plane answers 503 with a reason.
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
 from orion.dev_universe import live as live_mod
@@ -77,6 +83,17 @@ KEY_WATCH_SECONDS = 1.0
 WATCH_SECONDS = 2.0
 WATCH_MIN_REBUILD_SECONDS = 4.0
 WATCH_TASK = web.AppKey("watch_task", asyncio.Task)
+# The control plane (orion/dev_universe/control/server.py), loopback only. The map proxies
+# three of its reads and nothing else: no POST ever goes through this server.
+CONTROL_URL = "http://127.0.0.1:8791"
+CONTROL_TIMEOUT_SECONDS = 5.0
+# map path -> (control plane path, query keys passed on). GET /digest on the control plane
+# never moves Prime's cursor (only a POST /events prime_read does), so no flag is needed.
+CONTROL_READS = {
+    "/control/tangents": ("/tangents", ("status",)),
+    "/control/digest": ("/digest", ("since",)),
+    "/control/events": ("/events", ("since",)),
+}
 RESUME_TOKEN_NAME = "@resume"  # never a tmux name (those start with cc-), so the two tokens cannot be swapped
 
 
@@ -316,7 +333,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
              bridge=terminal_mod.bridge, attach_log: Callable[[dict], None] | None = None,
              resumed: Callable[[], dict] = live_mod.tmux_resumed, launcher=resume_mod.launch,
              folder_exists: Callable[[str], bool] = os.path.isdir,
-             watch: FreshnessWatch | None = None, linger: bool | None = None) -> web.Application:
+             watch: FreshnessWatch | None = None, linger: bool | None = None,
+             control_url: str | None = CONTROL_URL) -> web.Application:
     """allowed_origins: exact scheme://host:port values. A page on another port of the same
     host is same-site to the browser and gets the cookie, so the port must match too.
     key: the pairing key, or a callable that returns the current one (KeyFile.current).
@@ -325,7 +343,9 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
     launcher: starts a resume in a new cc-* tmux server (resume.launch).
     watch: rebuilds the snapshot soon after a session starts or ends (FreshnessWatch).
     linger: the user's systemd linger setting, read once at start (read_linger); False puts a
-    "stops at logout" note on every Resume row."""
+    "stops at logout" note on every Resume row.
+    control_url: the control plane; its GET /tangents, /digest and /events are proxied under
+    /control/. None turns the proxy off (503)."""
     key_of: Callable[[], str] = key if callable(key) else (lambda: key)
     allowed = {h.lower() for h in allowed_hosts}
     origins = {o.lower().rstrip("/") for o in allowed_origins}
@@ -568,6 +588,30 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                 await ws.close(message=b"session detached")
         return ws
 
+    async def control_read(request):
+        """A read-only GET of the control plane. JSON only: /events is asked without SSE."""
+        upstream_path, keys = CONTROL_READS[request.path]
+        if not control_url:
+            return web.json_response({"error": "control plane proxy is off", "reason": "no control URL"}, status=503)
+        params = {k: request.query[k] for k in keys if k in request.query}
+        url = control_url.rstrip("/") + upstream_path
+        try:
+            timeout = aiohttp.ClientTimeout(total=CONTROL_TIMEOUT_SECONDS)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(url, params=params, headers={"Accept": "application/json"}) as resp:
+                    text = await resp.text()
+                    status = resp.status
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            return web.json_response({"error": f"the control plane is not answering at {control_url}",
+                                      "reason": (str(exc) or type(exc).__name__)[:300]}, status=503,
+                                     headers={"Cache-Control": "no-store"})
+        try:
+            body = json.loads(text)
+        except ValueError:
+            return web.json_response({"error": "the control plane answered with something that is not JSON",
+                                      "status": status, "reason": text[:300]}, status=502)
+        return web.json_response(body, status=status, headers={"Cache-Control": "no-store"})
+
     async def watch_loop(app_):
         loop = asyncio.get_running_loop()
         last_build = 0.0
@@ -610,6 +654,7 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
         web.get("/term", term_page), web.get("/term/ws", term_ws),
         web.get("/sessions", sessions_page), web.get("/sessions.json", sessions_json),
         web.get("/sessions/token", resume_token), web.post("/resume", resume),
+        *[web.get(path, control_read) for path in CONTROL_READS],
     ])
     return app
 
@@ -623,6 +668,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state-dir", type=Path, default=snapshot_mod.DEFAULT_STATE_DIR)
     ap.add_argument("--allow-host", action="append", default=[],
                     help="extra Host header name to accept, e.g. athena (repeatable)")
+    ap.add_argument("--control-url", default=CONTROL_URL,
+                    help="the control plane whose GET /tangents, /digest and /events the map proxies")
     ap.add_argument("--allow-foreign-peers", action="store_true",
                     help="start on a tailnet address even when a peer belongs to another login, or tailscale cannot be read")
     args = ap.parse_args(argv)
@@ -653,7 +700,8 @@ def main(argv: list[str] | None = None) -> int:
                                                                   snapshot_mod.DEFAULT_PROJECT_GLOB))
     app = make_app(snapshots=SnapshotCache(args.state_dir, args.ttl, args.days, builder=builder), lives=LiveCache(),
                    key=keys.current, allowed_hosts=hosts, allowed_origins={f"http://{h}:{args.port}" for h in hosts},
-                   attach_log=AttachLog(args.state_dir), watch=watch, linger=read_linger())
+                   attach_log=AttachLog(args.state_dir), watch=watch, linger=read_linger(),
+                   control_url=args.control_url)
     print(f"Claude universe on http://{args.host}:{args.port}/  (pair a browser once: "
           f"http://{args.host}:{args.port}/pair?key=<contents of {args.state_dir / 'key'}>)", flush=True)
     web.run_app(app, host=args.host, port=args.port, print=None)

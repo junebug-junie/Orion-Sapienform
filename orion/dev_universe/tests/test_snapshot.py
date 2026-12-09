@@ -290,3 +290,124 @@ def test_a_live_session_with_no_transcript_yet_gets_a_placeholder(tmp_path):
     s = out["sessions"][0]
     assert s["id"] == "fresh" and s["transcript_missing"] is True and s["workstream"] == "sky"
     assert s["first_at"].startswith("2026-")
+
+
+
+# ----- Patch 2 + 3: the coordination log (handoffs, tangents) -------------------------------
+
+from orion.dev_universe.control.log import EventLog  # noqa: E402
+
+GH_SKIP = {"status": "skipped", "error": None, "prs": {}, "issues": {}}
+
+
+def _handoff(log: EventLog, frm: str, spawn: str, to: str | None) -> None:
+    log.append("handoff", actor=f"session:{frm}", authority_class="coordinate", command_id="c-" + spawn,
+               session_id=frm, from_session=frm, lineage=frm, spawn_id=spawn)
+    if to:
+        log.append("session_bound", actor="hook", authority_class="observe", session_id=to, spawn_id=spawn)
+
+
+def _build(recs, state):
+    return snap.build_snapshot(recs, GH_SKIP, stats={}, window_days=14, branch_of=lambda r: None,
+                               coordination=snap.read_coordination(state))
+
+
+def test_a_handoff_successor_joins_its_predecessors_galaxy(tmp_path):
+    """b was spawned by a's handoff: one worker over time, so one galaxy and no red thread,
+    even though both edited shared.py."""
+    log = EventLog(tmp_path / "state")
+    _handoff(log, "a", "sp-0000aa", "b")
+    out = _build(_records(tmp_path), tmp_path / "state")
+    by = {tuple(sorted(g["sessions"])): g for g in out["galaxies"]}
+    assert set(by) == {("a", "b", "c")}
+    assert by[("a", "b", "c")]["id"] == "galaxy:a"
+    sess = {s["id"]: s for s in out["sessions"]}
+    assert sess["b"]["handoff_from"] == "a" and sess["a"]["handoff_from"] is None
+    assert out["overlaps"] == []
+    assert out["schema"] == "orion.dev_universe.snapshot.v1"
+
+
+def test_a_handoff_without_session_bound_joins_nothing(tmp_path):
+    _handoff(EventLog(tmp_path / "state"), "a", "sp-0000ab", None)
+    out = _build(_records(tmp_path), tmp_path / "state")
+    assert {tuple(sorted(g["sessions"])) for g in out["galaxies"]} == {("a", "c"), ("b",)}
+
+
+def test_a_successor_keeps_its_predecessors_galaxy_id_when_the_predecessor_is_gone(tmp_path):
+    """The live smoke's case: the predecessor has no transcript in the window."""
+    _handoff(EventLog(tmp_path / "state"), "gone-pred", "sp-0000ac", "b")
+    recs = [r for r in _records(tmp_path) if r.id == "b"]
+    out = _build(recs, tmp_path / "state")
+    assert [(g["id"], g["sessions"]) for g in out["galaxies"]] == [("galaxy:gone-pred", ["b"])]
+
+
+def test_a_tangent_parked_by_a_predecessor_outside_the_window_threads_to_its_lineage(tmp_path):
+    log = EventLog(tmp_path / "state")
+    _handoff(log, "gone-pred", "sp-0000ad", "b")
+    _tangent(log, "tangent_parked", "t-aaaaaa", "gone-pred", title="from the page")
+    _tangent(log, "tangent_parked", "t-bbbbbb", "nobody-here", title="no lineage on the map")
+    out = _build([r for r in _records(tmp_path) if r.id == "b"], tmp_path / "state")
+    bodies = {b["id"]: b for b in out["bodies"] if b["kind"] == "tangent"}
+    assert bodies["tangent:t-aaaaaa"]["galaxies"] == ["galaxy:gone-pred"]
+    assert bodies["tangent:t-bbbbbb"]["galaxies"] == []
+
+
+def _tangent(log, kind, tid, sid=None, **kw):
+    log.append(kind, actor=f"session:{sid}" if sid else "juniper", authority_class="execute" if kind == "tangent_resolved" else "coordinate",
+               session_id=sid, tangent_id=tid, **kw)
+
+
+def test_open_tangents_become_bodies_and_resolved_ones_leave(tmp_path):
+    log = EventLog(tmp_path / "state")
+    _tangent(log, "tangent_parked", "t-aaaaaa", "a", title="Retry the Hub tab on 502", lineage="a",
+             source="a#u1")
+    _tangent(log, "tangent_seconded", "t-aaaaaa", "b", lineage="b", source="b#u2")
+    _tangent(log, "tangent_parked", "t-bbbbbb", "a", title="Show warming up", parent="t-aaaaaa", lineage="a")
+    _tangent(log, "tangent_parked", "t-cccccc", "b", title="Killed idea", lineage="b")
+    _tangent(log, "tangent_resolved", "t-cccccc", how="killed", ref="smoke")
+    out = _build(_records(tmp_path), tmp_path / "state")
+    bodies = {b["id"]: b for b in out["bodies"] if b["kind"] == "tangent"}
+    assert set(bodies) == {"tangent:t-aaaaaa", "tangent:t-bbbbbb"}  # the killed one left the map
+    top = bodies["tangent:t-aaaaaa"]
+    assert top["parked_by"] == ["a", "b"] and top["sessions"] == ["a", "b"]
+    assert top["galaxies"] == ["galaxy:a", "galaxy:b"]  # a thread to both galaxies
+    assert top["children"] == ["tangent:t-bbbbbb"] and top["parent"] is None
+    assert top["sources"] == ["a#u1", "b#u2"]
+    assert top["resolve"].startswith("scripts/universe tangent resolve t-aaaaaa --built")
+    assert bodies["tangent:t-bbbbbb"]["parent"] == "tangent:t-aaaaaa"
+
+
+def test_resolving_a_parent_keeps_its_open_sub_idea_on_the_map(tmp_path):
+    log = EventLog(tmp_path / "state")
+    _tangent(log, "tangent_parked", "t-aaaaaa", "a", title="parent")
+    _tangent(log, "tangent_parked", "t-bbbbbb", "a", title="child", parent="t-aaaaaa")
+    _tangent(log, "tangent_resolved", "t-aaaaaa", how="built", ref=12)
+    out = _build(_records(tmp_path), tmp_path / "state")
+    bodies = [b for b in out["bodies"] if b["kind"] == "tangent"]
+    assert [(b["id"], b["parent"]) for b in bodies] == [("tangent:t-bbbbbb", None)]
+
+
+def test_coordination_log_tolerates_garbled_lines_and_a_torn_tail(tmp_path):
+    state = tmp_path / "state"
+    log = EventLog(state)
+    _tangent(log, "tangent_parked", "t-aaaaaa", "a", title="kept")
+    with open(state / "log.jsonl", "a") as fh:
+        fh.write("{not json at all}\n[1, 2]\nplain words\n")
+        fh.write('{"kind": "tangent_parked", "tangent_id": "t-dddddd"')  # a write still in progress
+    events, stats = snap.read_coordination(state)
+    assert [e["tangent_id"] for e in events] == ["t-aaaaaa"]
+    assert stats["bad_lines"] == 3 and stats["partial_tail"] == 1 and stats["status"] == "ok"
+    missing_events, missing = snap.read_coordination(tmp_path / "nowhere")
+    assert missing_events == [] and missing["status"] == "missing"
+
+
+def test_run_reads_the_coordination_log_from_its_state_dir(tmp_path, monkeypatch):
+    root = tmp_path / "projects" / "-mnt-scripts-Orion-Sapienform"
+    root.mkdir(parents=True)
+    _write(root / "a.jsonl", _session_rows("a", prompt="sky", worktree="sky", edit_file="x.py"))
+    monkeypatch.setattr(snap, "worktree_branch", lambda name: None)
+    state = tmp_path / "state"
+    _tangent(EventLog(state), "tangent_parked", "t-aaaaaa", "a", title="an idea")
+    out = snap.run(cursor_root=None, cursor_chats=None, root=tmp_path / "projects", state_dir=state, github=False, live={})
+    assert out["sources"]["coordination_log"]["events"] == 1
+    assert [b["id"] for b in out["bodies"] if b["kind"] == "tangent"] == ["tangent:t-aaaaaa"]

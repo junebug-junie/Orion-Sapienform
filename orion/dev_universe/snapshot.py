@@ -16,6 +16,11 @@ What one session yields (all from records the harness already writes):
   ``docs/superpowers/specs/``. derived_from: ``derived-from`` records
   (compaction, fork). peers_in: cross-session messages received.
 
+One more read, of the control plane's coordination log (``~/.orion/dev-universe/log.jsonl``,
+the same folder as the snapshot): a handoff successor joins its predecessor's galaxy
+(``handoff_from``), and every open tangent becomes a body of kind "tangent". A missing log
+is fine; a line that does not parse is counted in ``sources.coordination_log``.
+
 The transcript format is Claude Code's internal format, not a contract. Every
 field is read defensively; a line that does not parse is counted, never fatal.
 Design: docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md
@@ -41,6 +46,8 @@ from typing import Any, Iterable
 from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn, _strip_wrapper_tags
 
 SCHEMA = "orion.dev_universe.snapshot.v1"  # v1: repo counts moved out of prime into repo; cost_usd renamed cost_estimate_usd
+# Still v1 after Patch 2 + 3: the keys it added are additive only (session handoff_from,
+# bodies of kind "tangent", sources.coordination_log). A v1 reader that ignores them still works.
 # Bump when parsing changes, including the shared human-turn filter in
 # orion/dev_economics/claude_code_ingest.py (5: it now rejects isMeta harness turns),
 # and when a SessionRecord field is renamed, because the cache stores records by field
@@ -120,6 +127,9 @@ class SessionRecord:
     scripted_prompt: str | None = None
     # A scripted run: see is_headless. Set by apply_titles, read by the sessions table.
     headless: bool = False
+    # The session this one took over from in a handoff (control plane log: handoff +
+    # session_bound). Set by build_snapshot from the coordination log, never cached.
+    handoff_from: str | None = None
 
 
 def worktree_of(path: str) -> tuple[str, str, str] | None:
@@ -675,18 +685,27 @@ def _session_out(s: SessionRecord) -> dict[str, Any]:
     return out
 
 
+def _lineage_parents(s: SessionRecord) -> list[str]:
+    """The sessions this one continues: derived-from records (compaction, fork) and the
+    predecessor of a handoff."""
+    out = [d["id"] for d in s.derived_from if d.get("id")]
+    if s.handoff_from and s.handoff_from != s.id and s.handoff_from not in out:
+        out.append(s.handoff_from)
+    return out
+
+
 def lineage_galaxies(sessions: list[SessionRecord]) -> list[dict[str, Any]]:
     """One galaxy per lineage: a session and every session it was derived from
-    (compaction, fork) or that derives from it. Sessions outside the window are
-    simply absent; their successors still form a galaxy of their own."""
+    (compaction, fork) or took over from in a handoff, or that derives from it. Sessions
+    outside the window are simply absent; their successors still form a galaxy of their own."""
     ids = {s.id for s in sessions}
     # Ancestors outside the window still anchor the lineage, so a galaxy keeps its id
     # (and its place on the map) when its oldest session ages out.
-    has_parent = {s.id for s in sessions if s.derived_from}
+    has_parent = {s.id for s in sessions if _lineage_parents(s)}
     parent = {i: i for i in ids}
     for s in sessions:
-        for d in s.derived_from:
-            parent.setdefault(d["id"], d["id"])
+        for d in _lineage_parents(s):
+            parent.setdefault(d, d)
 
     def find(x: str) -> str:
         while parent[x] != x:
@@ -695,8 +714,8 @@ def lineage_galaxies(sessions: list[SessionRecord]) -> list[dict[str, Any]]:
         return x
 
     for s in sessions:
-        for d in s.derived_from:
-            a, b = find(s.id), find(d["id"])
+        for d in _lineage_parents(s):
+            a, b = find(s.id), find(d)
             if a != b:
                 parent[max(a, b)] = min(a, b)
     groups: dict[str, list[SessionRecord]] = {}
@@ -727,9 +746,125 @@ def lineage_galaxies(sessions: list[SessionRecord]) -> list[dict[str, Any]]:
     return out
 
 
+COORDINATION_LOG = "log.jsonl"
+# Only events whose line holds one of these shape the map. Every line is parsed, so a
+# garbled line is always counted.
+_COORD_NEEDLES = (b'"handoff"', b'"session_bound"', b'"tangent_')
+TANGENT_RESOLVE_HELP = 'scripts/universe tangent resolve {id} --built <PR> | --filed <issue> | --killed "<reason>"'
+
+
+def read_coordination(state_dir: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Handoff, session_bound and tangent events from the control plane's coordination log
+    in state_dir, and what the read found. A missing log is status "missing", not an error.
+    A line that is not one JSON object is counted in bad_lines and skipped. A last line with
+    no newline is a write still in progress: it is left for the next build (partial_tail)."""
+    path = state_dir / COORDINATION_LOG
+    stats: dict[str, Any] = {"status": "ok", "path": str(path), "lines": 0, "events": 0, "bad_lines": 0,
+                             "partial_tail": 0}
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        stats["status"] = "missing"
+        return [], stats
+    except OSError as exc:
+        stats["status"] = "unreadable"
+        stats["error"] = str(exc)[:300]
+        return [], stats
+    end = data.rfind(b"\n")
+    if end + 1 < len(data) and data[end + 1:].strip():
+        stats["partial_tail"] = 1
+    events: list[dict[str, Any]] = []
+    for raw in data[: end + 1].splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        stats["lines"] += 1
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            stats["bad_lines"] += 1
+            continue
+        if not isinstance(obj, dict):
+            stats["bad_lines"] += 1
+            continue
+        if any(n in raw for n in _COORD_NEEDLES):
+            events.append(obj)
+    stats["events"] = len(events)
+    return events, stats
+
+
+def handoff_edges(events: list[dict[str, Any]]) -> dict[str, str]:
+    """successor session id -> predecessor session id. A handoff event names its spawn id;
+    the successor's SessionStart hook logs session_bound {spawn_id, session_id}."""
+    from orion.dev_universe.control.handoff import spawn_bindings
+
+    bound = spawn_bindings(events)
+    out: dict[str, str] = {}
+    for e in events:
+        if e.get("kind") != "handoff":
+            continue
+        succ, pred = bound.get(e.get("spawn_id")), e.get("from_session")
+        if isinstance(succ, str) and isinstance(pred, str) and pred and succ != pred:
+            out.setdefault(succ, pred)
+    return out
+
+
+def _galaxy_for(sid: str, galaxy_of: dict[str, str], successors: dict[str, str], galaxy_ids: set[str],
+                depth: int = 0) -> str | None:
+    """The galaxy a session belongs to. A session outside the window has none of its own,
+    but its lineage may still be on the map: through a handoff successor that is in the
+    window, or as the anchor of a galaxy (galaxy:<id>)."""
+    if sid in galaxy_of:
+        return galaxy_of[sid]
+    if depth < 20:
+        for succ, pred in successors.items():
+            if pred == sid:
+                g = _galaxy_for(succ, galaxy_of, successors, galaxy_ids, depth + 1)
+                if g:
+                    return g
+    return f"galaxy:{sid}" if f"galaxy:{sid}" in galaxy_ids else None
+
+
+def tangent_bodies(events: list[dict[str, Any]], galaxy_of: dict[str, str] | None = None,
+                   successors: dict[str, str] | None = None, galaxy_ids: set[str] | None = None) -> list[dict[str, Any]]:
+    """One body per open tangent (control/tangents.py's reducer). A resolved tangent is
+    absent: it left the map. sessions = parked_by. galaxies: the galaxy of each session that
+    parked it (also for a parker outside the window whose lineage is still on the map), so
+    the page threads the body to every one of them. parent and children are body ids of
+    open sub-ideas."""
+    galaxy_of, successors, galaxy_ids = galaxy_of or {}, successors or {}, galaxy_ids or set()
+    from orion.dev_universe.control import tangents as tangents_mod
+
+    state = tangents_mod.reduce(events)
+    open_t = tangents_mod.open_tangents(state)
+    children: dict[str, list[str]] = {}
+    for t in open_t:
+        if t.get("parent"):
+            children.setdefault(t["parent"], []).append(f"tangent:{t['id']}")
+    out = []
+    for t in open_t:
+        out.append({
+            "id": f"tangent:{t['id']}", "kind": "tangent", "tangent_id": t["id"], "title": t["title"],
+            "parked_by": list(t["parked_by"]), "sessions": list(t["parked_by"]),
+            "galaxies": list(dict.fromkeys(g for g in (_galaxy_for(s, galaxy_of, successors, galaxy_ids)
+                                                       for s in t["parked_by"]) if g)),
+            "parent": f"tangent:{t['parent']}" if t.get("parent") else None,
+            "children": children.get(t["id"], []), "sources": list(t["sources"]),
+            "lineages": list(t["lineages"]), "parked_at": t.get("parked_at"),
+            "resolve": TANGENT_RESOLVE_HELP.format(id=t["id"]),
+        })
+    return out
+
+
 def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: dict[str, int],
-                   window_days: float, branch_of=None, now: datetime | None = None) -> dict[str, Any]:
+                   window_days: float, branch_of=None, now: datetime | None = None,
+                   coordination: tuple[list[dict[str, Any]], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """coordination: (events, stats) from read_coordination, or None when not read."""
     branch_of = branch_of or worktree_branch
+    coord_events, coord_stats = coordination or ([], {"status": "not_read"})
+    successors = handoff_edges(coord_events)
+    for s in sessions:
+        s.handoff_from = successors.get(s.id)
     now = now or datetime.now(timezone.utc)
     _branches: dict[str, str | None] = {}
 
@@ -777,6 +912,8 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
         for p in s.specs:
             b = body(f"spec:{p}", kind="spec", path=p, title=Path(p).stem)
             b["sessions"].append(s.id)
+    for t in tangent_bodies(coord_events, galaxy_of, successors, {g["id"] for g in galaxies}):
+        bodies[t["id"]] = t
 
     open_issues = [i for i in gh["issues"].values() if i.get("state") == "OPEN"]
     # Repo state this builder fetched from GitHub. It is nobody's work: not Prime's, not any
@@ -799,7 +936,8 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
         "schema": SCHEMA,
         "built_at": now.isoformat(),
         "window_days": window_days,
-        "sources": {"transcripts": stats, "github": {"status": gh["status"], "error": gh["error"]}},
+        "sources": {"transcripts": stats, "github": {"status": gh["status"], "error": gh["error"]},
+                    "coordination_log": coord_stats},
         "prime": prime,
         "repo": repo,
         "galaxies": galaxies,
@@ -885,7 +1023,8 @@ def run(*, root: Path = DEFAULT_PROJECTS_ROOT, project_glob: str = DEFAULT_PROJE
     tmp.replace(cache_path)
     gh = (cached_github(state_dir, github_max_age) if github
           else {"status": "skipped", "error": None, "prs": {}, "issues": {}})
-    snap = build_snapshot(sessions, gh, stats=stats, window_days=window_days)
+    snap = build_snapshot(sessions, gh, stats=stats, window_days=window_days,
+                          coordination=read_coordination(state_dir))
     out = state_dir / "snapshot.json"
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(snap))

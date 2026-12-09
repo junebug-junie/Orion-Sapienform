@@ -232,7 +232,7 @@ Sessions run long, fill their context, and drop the ideas they had along the way
 
 - **No Agent SDK.** A worker is a plain interactive `claude` in a new cc-* tmux server, started the same way Resume starts one (`resume.py`). It runs on Juniper's subscription, so the billing question from "Missing questions" 2 no longer blocks anything. The full history is the transcript file on disk, which `snapshot.py` already parses; the handoff page points into it by session id and message uuid.
 - **Delivery into a session is tmux `send-keys`.** Claude Code has no command that sends a prompt to a running interactive session (checked `claude --help`, 2026-12-09). The control plane types the text into the session's cc-* pane, prefixed `[from <actor>, command <id>]`. That text lands in the transcript as a typed turn, so every delivery is logged. Delivered does not mean read. Sessions outside tmux cannot receive.
-- **Prime talks to workers with Claude Code's own cross-session SendMessage when it wants a conversation**, and records what it sent with `du log message`. The control plane's message route is for scripted, at-most-once delivery.
+- **Prime talks to workers with Claude Code's own cross-session SendMessage when it wants a conversation**, and records what it sent with `scripts/universe log message`. The control plane's message route is for scripted, at-most-once delivery.
 
 ### Pieces
 
@@ -242,8 +242,8 @@ Sessions run long, fill their context, and drop the ideas they had along the way
 | Edit log | PostToolUse hook `scripts/hooks/dev_universe_edit_log.py` (Edit, Write, MultiEdit, NotebookEdit) | Appends `edit` events: session, absolute path, repo-relative path, time. Feeds the same-file flag. |
 | Budget hook | UserPromptSubmit hook `scripts/hooks/dev_universe_budget.py` | Counts typed prompts and context use for this session. Past budget, it adds a note to the turn telling Claude to hand off. Never blocks the prompt. |
 | Control plane | `orion/dev_universe/control/`, systemd user unit `orion-dev-universe-control`, 127.0.0.1:8791 | Spawns, delivers, records handoffs and tangents, computes flags, serves the digest. Loopback only. Writes need the token in `~/.orion/dev-universe/control.token` (mode 600). |
-| CLI | `python3 -m orion.dev_universe.control.cli` (alias `du`) | What a session runs: `handoff new`, `handoff submit`, `tangent resolve`, `blocked`, `scope`, `log message`, `digest`, `prime start`. Talks to the control plane. |
-| Map | `snapshot.py`, `serve.py`, page | Joins handoff edges into galaxies, draws tangent bodies, proxies three read-only GETs of the control plane. |
+| CLI | `scripts/universe` (runs `python3 -m orion.dev_universe.control.cli`; not `du`, which is the disk-usage command) | What a session runs: `handoff new`, `handoff submit`, `tangent resolve`, `blocked`, `scope`, `log message`, `digest`, `prime start`. Talks to the control plane. It acts as `session:<id>` from `CLAUDE_CODE_SESSION_ID` (or `--session`), as `prime` in the Prime seat, or as `juniper` with `--actor juniper`. It does not change folder, because `handoff new` writes the caller's worktree into the page. |
+| Map | `snapshot.py`, `serve.py`, page | Joins handoff edges into galaxies, draws tangent bodies, proxies three read-only GETs of the control plane. The snapshot stays `orion.dev_universe.snapshot.v1`: it only adds keys (a session's `handoff_from`, bodies of kind `tangent`, `sources.coordination_log`). |
 
 ### Budget (adaptive)
 
@@ -255,17 +255,17 @@ A session's kind is read from its own edits so far, with no word lists:
 | build | It edited code or config, and design does not hold | 7 |
 | unknown | No edits yet | 5 |
 
-A session hands off at its prompt budget or when context passes 60%, whichever comes first. Context use is the last assistant message's `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`, divided by the window: 1,000,000 when the model id ends in `[1m]`, else 200,000 (`DEV_UNIVERSE_CONTEXT_WINDOW` overrides). The window is an assumption; the token sum is measured.
+A session hands off at its prompt budget or when context passes 60%, whichever comes first. Context use is the last assistant message's `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`, divided by the window: 1,000,000 when the model id ends in `[1m]` or the session already went past 200,000 tokens, else 200,000 (`DEV_UNIVERSE_CONTEXT_WINDOW` overrides). The second rule is needed because transcripts never carry `[1m]` in the model id (checked 2026-12-09), yet many turns run past 200,000 tokens, which only the 1M window allows. The window is an assumption; the token sum is measured.
 
-The hook applies to interactive sessions only. It skips headless runs (`claude -p`), Prime's seat, and any session with `ORION_DEV_UNIVERSE_HANDOFF=0`. The whole feature turns off with the file `~/.orion/dev-universe/handoff.off`. It ships on. After the first nudge the hook repeats it at most every second prompt, so a session in the middle of a hard step is reminded, not nagged.
+The hook applies to interactive sessions only. It skips headless runs (`claude -p`) and any session with `ORION_DEV_UNIVERSE_HANDOFF=0`. The Prime seat is not skipped: the control plane starts it with `ORION_DEV_UNIVERSE_SEAT=prime`, and the hook gives it kind `prime`, budget 10 prompts. The whole feature turns off with the file `~/.orion/dev-universe/handoff.off`. It ships on. After the first nudge the hook repeats it at most every second prompt, so a session in the middle of a hard step is reminded, not nagged.
 
 Every handoff logs its kind, prompts used, and context share. The eval prints how many prompts each successor spent before its first new edit. That is the rework number that tunes the budgets.
 
 ### Handoff, in order
 
 1. The budget hook tells the session to hand off. (Juniper or Prime can also ask: `POST /sessions/{id}/handoff` types the same instruction into the session.)
-2. The session runs `du handoff new`. It prints a page path, `~/.orion/dev-universe/handoff/<lineage>/<n>.md`, prefilled: frontmatter, the five headings, and the open tangents of this lineage with their ids, so the session can second or extend one instead of writing a copy.
-3. The session fills the page and runs `du handoff submit <path>`. The control plane checks the five sections, parses the tangents, logs `handoff`, and spawns the successor: a new cc-* tmux in the same folder running `claude "<page text>"`, with `ORION_DEV_UNIVERSE_SPAWN=<spawn id>` in its environment.
+2. The session runs `scripts/universe handoff new` from its worktree root. It prints a page path, `~/.orion/dev-universe/handoff/<lineage>/<n>.md`, prefilled: frontmatter, the five headings, and the open tangents of this lineage with their ids, so the session can second or extend one instead of writing a copy.
+3. The session fills the page and runs `scripts/universe handoff submit <path>`. The control plane checks the five sections, parses the tangents, logs `handoff`, and spawns the successor: a new cc-* tmux in the same folder running `claude "<page text>"`, with `ORION_DEV_UNIVERSE_SPAWN=<spawn id>` in its environment.
 4. The successor's SessionStart hook (`dev_universe_poke.py`) sees that variable and logs `session_bound` {spawn id, session id}. That closes the edge `handoff_from`.
 5. The snapshot joins the successor to its predecessor's galaxy, the same way it joins compaction lineage today.
 6. The predecessor is not killed. Its pane says the handoff happened; Juniper closes it.
@@ -287,21 +287,21 @@ The "Suggested but not done" section takes three line shapes:
 - `t-<id>:` adds this session to that tangent's `parked_by` list. Matching is by id only, never by similar words.
 - An indented `sub:` line under either adds a sub-idea. A sub-idea is itself a tangent with a `parent`, so it can be resolved on its own.
 
-Tangent events in the log: `tangent_parked`, `tangent_seconded`, `tangent_resolved`. A reducer (`control/tangents.py`) folds them into current state. A tangent leaves the map only through `du tangent resolve <id>` with one of: `--built <PR number>`, `--filed <issue number>`, or `--killed "<reason>"` (an empty reason is refused). A parent with open sub-ideas can still be resolved; its open sub-ideas stay on the map, re-parented to the galaxy.
+Tangent events in the log: `tangent_parked`, `tangent_seconded`, `tangent_resolved`. A reducer (`control/tangents.py`) folds them into current state. A tangent leaves the map only through `scripts/universe tangent resolve <id>` with one of: `--built <PR number>`, `--filed <issue number>`, or `--killed "<reason>"` (an empty reason is refused). `--built` and `--filed` need authority `coordinate`, so Prime can use them. `--killed` needs `execute`, so only Juniper or a session can drop an idea; Prime's token is refused. A parent with open sub-ideas can still be resolved; its open sub-ideas stay on the map, re-parented to the galaxy.
 
-On the map a tangent is a body of kind `tangent` (amber). It has a thread to every galaxy in `parked_by`. Its sub-ideas orbit it. Three or more sessions on one tangent draws it larger.
+On the map a tangent is a body of kind `tangent` (amber). It has a thread to every galaxy in `parked_by`. The snapshot also lists those galaxies in `galaxies`, which covers a parker outside the window whose lineage is still on the map (for example a predecessor whose successor took over). Its sub-ideas orbit it. Three or more sessions on one tangent draws it larger.
 
 ### Prime seat
 
-- **One seat.** `du prime start` starts `claude` in a cc-prime-* tmux in the main checkout with `--append-system-prompt` naming its role: observe, propose, coordinate; never merge; act only through `du`. The control plane records the seat's tmux name in `prime.json`. A second start is refused while the seat runs. When Prime's own budget runs out it hands off like any worker (kind `prime`, budget 10 prompts or 60%), and the seat follows the successor.
-- **Digest, no model call.** `GET /digest?since=<cursor>` returns, since Prime's last read: handoffs, new and resolved tangents, open flags, live sessions by state, and blocked sessions. `du digest` prints it and logs `prime_read` with the new cursor. Prime reads it at its own handoff and when pinged.
+- **One seat.** `scripts/universe prime start` starts `claude` in a cc-prime-* tmux in the main checkout with `--append-system-prompt` naming its role: observe, propose, coordinate; never merge; act only through `scripts/universe`. The control plane records the seat's tmux name in `prime.json`. A second start is refused while the seat runs. The seat runs with `ORION_DEV_UNIVERSE_SEAT=prime`. When Prime's own budget runs out it hands off like any worker (kind `prime`, budget 10 prompts or 60%), and the seat follows the successor.
+- **Digest, no model call.** `GET /digest?since=<cursor>` returns, since Prime's last read: handoffs, new and resolved tangents, open flags, live sessions by state, and blocked sessions. `scripts/universe digest` prints it. Only Prime's own read logs `prime_read` with the new cursor; anyone else passes `--mark-read` to move it. `GET /digest` itself never moves the cursor, so the map's proxy of it is a plain read. Prime reads it at its own handoff and when pinged.
 - **Flags.** The control plane checks every 15 s and raises a flag once per cause:
   - `same_file`: two different live sessions edited the same file within 60 s. Same absolute path means one checkout (`clobber`); same repo path in two worktrees means a later merge conflict (`merge`).
-  - `blocked`: a session ran `du blocked "<reason>"`.
-  - `scope_change`: a session ran `du scope "<new scope>"`.
+  - `blocked`: a session ran `scripts/universe blocked "<reason>"`.
+  - `scope_change`: a session ran `scripts/universe scope "<new scope>"`.
   - `tangent_parked`: a handoff parked a new tangent.
-- **Ping.** A flag is typed into Prime's pane as one line: `[flag same_file] run: du digest`. At most one ping per 60 s; flags in between join the next digest. When no Prime seat runs, flags are logged and wait.
-- **Authority.** Every write carries `command_id`, `actor` (`juniper`, `prime`, `session:<id>`, `hook`), and `authority_class` from the October doc. Prime's token allows `observe`, `propose`, `coordinate`: digest, message, ask a handoff, park or second a tangent. Spawning a worker other than a handoff successor, and resolving a tangent as `killed`, need `execute` (Juniper, or the session itself for its own handoff). Nothing in the API merges, pushes, or closes a PR. A repeated `command_id` returns the first result and does nothing again.
+- **Ping.** A flag is typed into Prime's pane as one line: `[flag same_file] run: scripts/universe digest`. At most one ping per 60 s; flags in between join the next digest. When no Prime seat runs, flags are logged and wait.
+- **Authority.** Every write carries `command_id`, `actor` (`juniper`, `prime`, `session:<id>`, `hook`), and `authority_class` from the October doc. Prime's token allows `observe`, `propose`, `coordinate`: digest, message, ask a handoff, park or second a tangent. Spawning a worker other than a handoff successor, and resolving a tangent as `killed`, need `execute` (Juniper, or the session itself for its own handoff). `POST /handoffs` needs `coordinate`, and the actor must be the page's own session (`from_session`), Juniper, or Prime for its own seat's handoff. Nothing in the API merges, pushes, or closes a PR. A repeated `command_id` returns the first result and does nothing again.
 
 ### Control plane API (127.0.0.1:8791)
 
@@ -309,12 +309,12 @@ On the map a tangent is a body of kind `tangent` (amber). It has a thread to eve
 - `POST /sessions` `{prompt, folder, from_node?}`: spawn a worker (execute).
 - `POST /sessions/{id}/message` `{text}`: type into the session's pane, at most once per `command_id` (coordinate).
 - `POST /sessions/{id}/handoff`: type the hand-off instruction (coordinate).
-- `POST /handoffs` `{page_path}`: validate a page, log it, spawn the successor (the session itself).
-- `GET /tangents`, `POST /tangents/{id}/resolve`.
+- `POST /handoffs` `{page_path}`: validate a page, log it, spawn the successor (coordinate; the page's own session, Juniper, or Prime for its own seat).
+- `GET /tangents`, `POST /tangents/{id}/resolve` (built or filed: coordinate; killed: execute).
 - `POST /events` `{kind: blocked|scope_change|message_sent, ...}`.
 - `GET /digest?since=`, `GET /events?since=` (SSE when `Accept: text/event-stream`).
 
-Every POST needs the header `X-DU-Token`, `command_id`, `actor`, `authority_class`. The map server (8790) proxies only `GET /tangents`, `GET /digest` (without moving Prime's cursor) and `GET /events`. Hub reads those through the map server, server side, as it reads `/sessions.json` today. Hub never proxies `/term`, `/term/ws`, `/pair`, `/resume`, or any control-plane POST.
+Every POST needs the header `X-DU-Token`, `command_id`, `actor`, `authority_class`. The map server (8790) proxies only `GET /tangents`, `GET /digest` (a GET never moves Prime's cursor) and `GET /events` (JSON, never the SSE stream), as `/control/tangents`, `/control/digest` and `/control/events`. It passes on only `status` and `since`. A down control plane answers 503 with a reason. Hub reads those through the map server, server side, as it reads `/sessions.json` today. Hub never proxies `/term`, `/term/ws`, `/pair`, `/resume`, or any control-plane POST.
 
 ### Issue #4675 fix
 
@@ -334,4 +334,4 @@ Every POST needs the header `X-DU-Token`, `command_id`, `actor`, `authority_clas
 - `pytest orion/dev_universe/tests` passes, including: budget kind and trigger; page validation refuses a missing section; tangent reducer (new, second, sub, resolve by each reason, empty kill reason refused); same-file flag within 60 s and not at 61 s; repeated `command_id` does nothing twice; Prime's token refused for `execute`; map server proxies no control-plane POST; Hub has no route to `/term`, `/resume` or the control plane POSTs.
 - Seeded test: two sessions edit one file and share a PR. The digest names both and the `same_file` flag.
 - `run_snapshot_eval.py` on athena prints `overlap_baseline.status == "ok"` (issue #4675).
-- Live smoke on athena (`evals/handoff_live_smoke.py`): a throwaway worker in a scratch worktree submits a page with one `new:` tangent; the successor starts in tmux, logs `session_bound`, appears on the map in the same galaxy within 10 s, and the tangent body shows. The tangent is resolved `--killed "smoke"` and leaves the map.
+- Live smoke on athena (`orion/dev_universe/evals/handoff_live_smoke.py --yes`; it refuses without `--yes`): a throwaway worker in a scratch worktree submits a page with one `new:` tangent; the successor starts in tmux, logs `session_bound`, appears on the map in the same galaxy within 10 s, and the tangent body shows. The tangent is resolved `--killed "smoke"` and leaves the map.

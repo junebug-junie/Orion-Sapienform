@@ -1121,7 +1121,9 @@ def test_health_reports_finished_flag_ticks(tmp_path):
     async def fn(c):
         assert (await (await c.get("/health")).json())["flag_ticks"] == 0
         control.flag_tick()
-        assert (await (await c.get("/health")).json())["flag_ticks"] == 1
+        got = await (await c.get("/health")).json()
+        assert got["flag_ticks"] == 1
+        assert got["commit"] and got["commit"] == S.started_commit()  # which build is running
     _run(control, fn)
 
 
@@ -1149,6 +1151,15 @@ def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path):
     bare = tmp_path / "bare"
     (bare / ".git").mkdir(parents=True)
     assert S.can_bind(str(bare)) is False
+    unregistered = tmp_path / "unregistered"  # the hook file is there, but Claude Code never runs it
+    (unregistered / "scripts" / "hooks").mkdir(parents=True)
+    (unregistered / ".git").write_text("gitdir: x\n")
+    (unregistered / "scripts" / "hooks" / "dev_universe_poke.py").write_bytes(
+        (REPO / "scripts" / "hooks" / "dev_universe_poke.py").read_bytes())
+    assert S.can_bind(str(unregistered)) is False
+    (unregistered / ".claude").mkdir()
+    (unregistered / ".claude" / "settings.json").write_text('{"command": "python3 scripts/hooks/dev_universe_poke.py"}')
+    assert S.can_bind(str(unregistered)) is True
 
 
 # ----- issue #4880 (Orion review round 3) ---------------------------------------------------
@@ -1164,6 +1175,11 @@ def test_a_handoff_into_a_checkout_that_cannot_bind_is_refused(tmp_path):
     except S.Refused as exc:
         assert exc.status == 409 and "merge main" in exc.reason
     assert fakes.launches == [] and page.read_text() == before
+    refused = [e for e in EventLog(tmp_path).all() if e["kind"] == "handoff_refused"]
+    assert len(refused) == 1 and refused[0]["from_session"] == A and "merge main" in refused[0]["reason"]
+    d = S.flags_mod.digest(since=0, cursor=1, new_events=refused, tangents={}, sessions=[])
+    assert d["handoffs_refused"][0]["from_session"] == A
+    assert "handoff refused: " + A in S.flags_mod.render_digest(d)
 
 
 def test_one_live_successor_per_session_and_the_nudge_stops(tmp_path):
@@ -1178,6 +1194,7 @@ def test_one_live_successor_per_session_and_the_nudge_stops(tmp_path):
         raise AssertionError("a second live successor was started")
     except S.Refused as exc:
         assert exc.status == 409 and got["tmux"] in exc.reason
+    assert [e["kind"] for e in EventLog(tmp_path).all()].count("handoff_refused") == 1
     fakes.tmux.discard(got["tmux"])  # the first successor ended: a new handoff is allowed
     assert control.submit_handoff(str(second), actor=f"session:{A}", cls="coordinate",
                                   command_id="cmd-two-00003")["tmux"] != got["tmux"]
@@ -1188,5 +1205,6 @@ def test_one_live_successor_per_session_and_the_nudge_stops(tmp_path):
     (tmp_path / "control.token").write_text("t" * 40)
     p = _hook("dev_universe_budget.py", {"session_id": A, "transcript_path": str(transcript)},
               {"ORION_DEV_UNIVERSE_STATE": str(tmp_path), "TMUX": "/tmp/tmux-1000/cc-main-0001,1,0"})
-    assert p.returncode == 0 and p.stdout == ""
-    assert not (tmp_path / "budget" / f"{A}.json").exists()  # not even counted after its handoff
+    assert p.returncode == 0 and p.stdout == ""  # over budget, but its handoff succeeded: no nudge
+    st = json.loads((tmp_path / "budget" / f"{A}.json").read_text())  # still counted
+    assert st["handed_off"] is True and st["last"]["over"] and st["last"]["prompts"] >= 9

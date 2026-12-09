@@ -39,11 +39,16 @@ This is commit 2e0f325fad, which landed on the PR #4807 branch after it merged. 
 ## Risks
 
 - A handoff into an old worktree now fails loudly instead of quietly. That is the point, but a caller must merge main first.
-- Issues: closes issue #4880. Issue #4826 (live checks for PR #4807) stays open.
+- Issues: closes issue #4880; opened issue #4915 (services need a manual install.sh after a merge). Issue #4826 (live checks for PR #4807) stays open.
 
 ## Review findings fixed
 
 - The review pass on PR #4807 raised these cases; this PR is the fix.
+- Orion round 1 on this PR: the nudge marker also stopped the budget count (the handoff event lost its window/reason facts). Fix: the hook keeps counting and only skips the nudge. Evidence: `test_one_live_successor_per_session_and_the_nudge_stops`.
+- Orion round 1: a refused handoff left no trace. Fix: a `handoff_refused` event, shown in the digest as "handoff refused: ...". Evidence: the two refusal tests.
+- Orion round 1: `can_bind` passed a checkout whose hook file exists but is not registered. Fix: it also needs `dev_universe_poke.py` in that checkout's `.claude/settings.json`. Evidence: `test_can_bind_reads_the_checkouts_own_poke_hook`.
+- Orion round 1: nothing proved which build runs. Fix: `/health` reports `commit`. Evidence: `test_health_reports_finished_flag_ticks`.
+- Not fixed here: services are not restarted after a merge (issue #4915).
 
 Fixes #4880
 

@@ -132,6 +132,8 @@ def digest(*, since: int, cursor: int, new_events: list[dict], tangents: dict[st
                for e in new_events if e.get("kind") == "blocked"]
     scopes = [{"session_id": e.get("session_id"), "scope": e.get("scope"), "at": e.get("at")}
               for e in new_events if e.get("kind") == "scope_change"]
+    refused = [{k: e.get(k) for k in ("at", "lineage", "from_session", "worktree", "reason")}
+               for e in new_events if e.get("kind") == "handoff_refused"]
     messages = [{"to": e.get("to_session"), "actor": e.get("actor"), "at": e.get("at"), "text": e.get("text")}
                 for e in new_events if e.get("kind") in ("message_sent", "message_delivered")]
     by_state: dict[str, list[str]] = defaultdict(list)
@@ -149,6 +151,7 @@ def digest(*, since: int, cursor: int, new_events: list[dict], tangents: dict[st
     return {
         "since": since, "cursor": cursor,
         "handoffs": handoffs,
+        "handoffs_refused": refused,
         "tangents_new": [v for v in (tangent_view(t) for t in parked_ids) if v],
         "tangents_resolved": [v for v in (tangent_view(t) for t in resolved_ids) if v],
         "flags_open": flags_open,
@@ -168,6 +171,8 @@ def render_digest(d: dict[str, Any]) -> str:
     for h in d["handoffs"]:
         lines.append(f"handoff: {h.get('from_session')} -> spawn {h.get('spawn_id')} (lineage {h.get('lineage')}, "
                      f"{h.get('budget_kind')}, {h.get('prompts')} prompts, context {h.get('context_share')})")
+    for r in d.get("handoffs_refused") or []:
+        lines.append(f"handoff refused: {r.get('from_session')} (lineage {r.get('lineage')}): {r.get('reason')}")
     for f in d["flags_open"]:
         who = ", ".join(s for s in f.get("sessions") or [] if s)
         extra = f.get("repo_path") or f.get("text") or ""

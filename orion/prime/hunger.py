@@ -113,6 +113,10 @@ EVENT_DAMP_PREFIX = "horizon:event:"  # guard 1's key for an unheld event want's
 EVENT_DRIVE_CAP = 0.5  # an unheld funded event want is offered once, at three quarters of its window
 EVENT_WAKE_SALIENCE = 0.9  # only the top tenth of an event's own source may wake Prime (curiosity wants' band)
 SURPRISE_BAR_NATS = math.log(10.0)  # the outcome had a stated chance of 10% or less (B0, Juniper 11-26)
+# What the bar is compared against: a stated chance of exactly 10% scores ln 10 to the last bit only by luck of the
+# float path (Orion's review of PR #4819, q1), so "10% or less" is read with a tolerance far under any real chance
+# step (1e-10 nats is a chance change of about 1e-11). Hunger's SQL (durable-runs) passes this same floor.
+SURPRISE_BAR_FLOOR = SURPRISE_BAR_NATS - 1e-10
 # Kinds whose surprise_nats is an outcome surprisal by construction: -ln P(observed) under the forecast
 # (orion/temporal_self/sources.py prediction_surprise). Any other kind qualifies only row by row, when its payload
 # says surprise_kind = 'surprisal' (an act close after the act-surprise switch); a missing value reads as 'kl'.
@@ -330,7 +334,7 @@ def pick_surprises(rows: Iterable[dict[str, Any]], cap: int) -> list[dict[str, A
 
 def surprise_drive(nats: float) -> float:
     """1 - stated chance of what happened (1 - e^-s), only for an outcome surprisal of at least ln 10; else 0."""
-    if not math.isfinite(nats) or nats < SURPRISE_BAR_NATS:
+    if not math.isfinite(nats) or nats < SURPRISE_BAR_FLOOR:
         return 0.0
     return _clamp(1.0 - math.exp(-nats))
 
@@ -355,13 +359,13 @@ def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, flo
             continue
         head = f"{s.get('organ') or '?'}: "
         tail = (f" -- {float(s['surprise_nats']):.2f} nats: "
-                f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}; nobody has used it "
-                f"yet [experience:{s['event_id']}]")
-        # The label gives way, never the cite: compute_needs cuts content at CONTENT_CAP, so a long label (a finding
-        # bet's why) must not push the [experience:...] tag off the end.
-        room = max(0, CONTENT_CAP - len(head) - len(tail))
+                f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}; nobody has used it yet")
+        cite = f" [experience:{s['event_id']}]"
+        # The label gives way first, then the explanation; never the cite. compute_needs cuts content at CONTENT_CAP,
+        # so a long label (a finding bet's why) or a long event id must not push the [experience:...] tag off the end.
+        room = max(0, CONTENT_CAP - len(head) - len(tail) - len(cite))
         label = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:min(160, room)]
-        content = f"{head}{label}{tail}"
+        content = f"{head}{label}{tail}"[:max(0, CONTENT_CAP - len(cite))] + cite
         out.append(("surprise", drive, content, f"experience:{s['event_id']}", SURPRISE_RECOVERY.total_seconds()))
     return out
 
@@ -639,7 +643,7 @@ __all__ = [
     "MIN_RISE", "NEED_NAMES", "NeedDampV1",
     "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "STATED_BET_KINDS",
     "SURPRISAL_KIND",
-    "PRIME_THOUGHT_ACT", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
+    "PRIME_THOUGHT_ACT", "SURPRISE_BAR_FLOOR", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
     "is_own_thought_act", "pick_surprises", "chance_words",
     "after_answer", "answered_refs", "budget_spent", "compute_needs", "connection_drive", "conversation_gaps", "damp_factor",
     "frame_lines", "horizon_drive", "horizon_needs", "may_fire", "note_thought", "parse_woke_need", "pick_wake",

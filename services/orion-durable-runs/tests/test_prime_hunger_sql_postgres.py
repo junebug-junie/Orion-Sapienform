@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_D
 
 EXPERIENCE_NOW = REPO_ROOT / "services/orion-sql-db/manual_migration_experience_now_v1.sql"
 AS_OF = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
-BAR = math.log(10.0)
+from orion.prime.hunger import SURPRISE_BAR_FLOOR as BAR  # noqa: E402 -- the bar hunger's SQL is given
 
 
 def with_db(fn):
@@ -200,8 +200,8 @@ def test_a_ninety_percent_miss_survives_the_real_column_end_to_end():
     """Review of this PR: prediction_turn_self_bet.stated_p is real, so 0.9 is stored as 0.89999998. The whole live
     chain on Postgres: Hub's clause row + orion-prediction's graded row -> the chronicle's finding_bet query ->
     S.finding_bet -> INSERT_EVENT_SQL -> hunger_inputs. A 90% miss must be read. Measured: psycopg reads a real
-    column through its shortest text form (0.9), so this chain passed even before the guards (the query prefers the
-    clause's double-precision p; the reader rounds to 6 digits). The guards cover a binary or float8-cast read."""
+    column through its shortest text form (0.9), so this chain passes even without the reader's round(p, 6); that
+    guard (pinned by orion/prime/tests/test_finding_bet_wakes_prime.py) covers a binary or float8-cast read."""
     from app.temporal_self_sources import SourceReader
     from app.temporal_self_store import INSERT_EVENT_SQL, event_row
     from orion.curiosity.finding_bet import settle_row

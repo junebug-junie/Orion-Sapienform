@@ -84,8 +84,7 @@ def test_a_miss_at_ninety_percent_sits_on_the_bar_and_still_wakes():
 
 def test_a_ninety_percent_read_back_from_the_real_column_still_wakes():
     """prediction_turn_self_bet.stated_p is real (4 bytes): 0.9 reads back as 0.8999999761581421, which would score
-    just under ln 10 if a reader ever sees the raw float (psycopg's text read gives 0.9 today). The reader rounds it back,
-    and the chronicle query prefers the clause's double-precision p."""
+    just under ln 10 if a reader ever sees the raw float (psycopg's text read gives 0.9 today). The reader rounds it back."""
     bet = placed(0.9)
     graded = {**settle_row(bet, DEADLINE, value=0.2), "stated_p": 0.8999999761581421}
     event = S.finding_bet(chronicle_row(bet, graded))
@@ -101,6 +100,24 @@ def test_a_long_why_never_pushes_the_cite_off_the_wake_line():
     assert len(need.content) <= hg.CONTENT_CAP
     assert need.content.endswith(f"[experience:{event.event_id}]")
     assert "finding bet: stated between 0.25 and 0.75 at 95%, missed: www" in need.content
+
+
+def test_the_bar_reads_ten_percent_or_less_with_a_float_tolerance():
+    """Orion's review of PR #4819, q1: a 90% miss must not depend on the last bit of ln 10. A value 1e-12 nats under
+    the bar (another float path to -ln 0.1) still wakes; 1e-9 under (a real chance just over 10%) does not."""
+    assert hg.surprise_drive(math.log(10) - 1e-12) == pytest.approx(0.9)
+    assert hg.surprise_drive(math.log(10) - 1e-9) == 0.0
+    for p in (0.9, 0.90000, round(0.8999999761581421, 5), round(0.8999999761581421, 6)):
+        assert hg.surprise_drive(-math.log(1 - p)) > 0 and hg.surprise_drive(-math.log1p(-p)) > 0
+
+
+def test_a_huge_event_id_still_keeps_the_cite():
+    """Orion's review of PR #4819, q5: when head and tail alone pass the cap, the explanation is cut, never the cite."""
+    eid = "finding_bet:curiosity.finding:" + "x" * 100
+    s = {"event_id": eid, "organ": "curiosity", "source_kind": "finding_bet", "label": "y" * 300,
+         "surprise_nats": math.log(20)}
+    [need] = hg.compute_needs(PrimeStateV1(), DEADLINE, {"surprises": [s]})
+    assert len(need.content) <= hg.CONTENT_CAP and need.content.endswith(f"[experience:{eid}]")
 
 
 def test_a_seventy_percent_miss_and_a_confident_hit_wake_nothing():

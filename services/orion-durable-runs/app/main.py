@@ -1425,7 +1425,7 @@ async def temporal_self_hunger(organ: str):
     from datetime import datetime, timedelta, timezone
 
     from orion.integration.organs import load_organs
-    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_NATS, pick_surprises
+    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR, pick_surprises
     from orion.schemas.temporal_self import (HUNGER_JUNIPER_TIMES_CAP, HUNGER_PROMPT_CAP, HUNGER_SURPRISES_CAP,
                                              TemporalHungerInputsV1)
     from orion.temporal_self.now import now_label
@@ -1439,7 +1439,7 @@ async def temporal_self_hunger(organ: str):
     as_of = datetime.now(timezone.utc)
     rows, skipped, msgs, last_event = await _now_read(store.hunger_inputs(
         lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), as_of=as_of,
-        own_kinds=registry.kinds_of(organ), bar=SURPRISE_BAR_NATS, outcome_kinds=OUTCOME_SURPRISAL_KINDS,
+        own_kinds=registry.kinds_of(organ), bar=SURPRISE_BAR_FLOOR, outcome_kinds=OUTCOME_SURPRISAL_KINDS,
         juniper_lo=as_of - timedelta(days=HUNGER_JUNIPER_LOOKBACK_DAYS)))
     scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]

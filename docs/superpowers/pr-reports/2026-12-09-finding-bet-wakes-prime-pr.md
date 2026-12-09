@@ -34,7 +34,6 @@ Motive from the mesh, design PR #4603 (`docs/superpowers/specs/2026-12-07-motive
 - `orion/prime/hunger.py`: new `STATED_BET_KINDS` (`finding_bet`), read only by `chance_words`. f7 asked to keep it a set that relief bets (design M6) will extend.
 - `orion/prime/hunger.py` `surprise_needs`: the label gives way, never the cite.
 - `orion/temporal_self/sources.py` `finding_bet`: label without the repeated kind word; `stated_p` rounded to 6 digits.
-- `services/orion-durable-runs/app/temporal_self_sources.py`: the finding_bet query prefers the clause's double-precision `stated_p`.
 - CI: `orion-prime-tests.yml` also runs when the finding-bet source, grader or organ registry changes.
 
 ## Outcome moved
@@ -53,7 +52,7 @@ orion-prime (pure hunger logic, runs in orion-mind), durable-runs chronicle quer
 
 - `orion/prime/hunger.py`: truthful chance words; cite-safe label budget.
 - `orion/temporal_self/sources.py`: label wording; `stated_p` rounding.
-- `services/orion-durable-runs/app/temporal_self_sources.py`: prefer the clause's `stated_p`.
+- `services/orion-durable-runs/app/main.py`, `orion/prime/evals/run_prime_hunger_surprisal_replay.py`: compare with `SURPRISE_BAR_FLOOR`.
 - `orion/prime/tests/test_finding_bet_wakes_prime.py`: new lifecycle tests.
 - `services/orion-durable-runs/tests/test_prime_hunger_sql_postgres.py`: two real-Postgres tests.
 - `.github/workflows/orion-prime-tests.yml`: trigger paths.
@@ -114,6 +113,7 @@ No build. No runtime config change.
   - Fix: the label starts "stated ...".
 - Finding: CI did not rerun the lifecycle test when the source, the grader or `organs.yaml` changed.
   - Fix: added those three paths to `orion-prime-tests.yml`.
+- Orion's review round 1 (PR #4819): bar compared with a 1e-10 nats tolerance (`SURPRISE_BAR_FLOOR`, in Python and in hunger's SQL); the untested `coalesce` removed (only `round(p, 6)` is load-bearing, and it is tested); the cite survives even when head and tail pass the cap; the Postgres test imports the bar; `orion-durable-runs-tests.yml` reruns on `orion/prime/hunger.py`.
 - Not fixed (low): a chance stated below 2% or above 98% is clamped, so the line says 2.0% where Orion wrote 1%. The clamp is the bet rules' own floor; the line reports the chance that was scored.
 
 ## Restart required

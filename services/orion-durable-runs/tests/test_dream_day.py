@@ -414,7 +414,7 @@ class World:
         return {"links": [], "held_links": [], "apply": "refused", "refused_because": ["apply_switch_off:TEST"],
                 "asked": 0, "check_errors": 0, "dense": "off", "check_version": CHECK_VERSION, "decisions": []}
 
-    def graph(self, saver):
+    def graph(self, saver, **build_kw):
         from app.admitted_graph import AdmissionDeps
         deps = DreamDayDeps(run_turn=self.turn, gather=self.gather, read_receipt=self.read_receipt,
                             resolve_refs=self.resolve, known_referents=self.referents, persist=self.persist,
@@ -423,7 +423,8 @@ class World:
         return build_dream_day_graph(deps, AdmissionDeps(self.register, self.lease, self.execute, self.release,
                                                          self.event, now=lambda: self.now,
                                                          max_attempts=self.max_attempts, retry_base_seconds=10.0),
-                                     saver, call_llm=self.call_llm if self.supersede else None, link=link)
+                                     saver, call_llm=self.call_llm if self.supersede else None, link=link,
+                                     **build_kw)
 
 
 CFG = {"configurable": {"thread_id": RUN_ID}}
@@ -606,16 +607,11 @@ def test_persist_wiring_check_reads_the_callable_itself_and_refuses_what_it_cann
         check_persist_wiring(max)
 
 
-def test_a_drifted_store_stops_the_real_runtime_from_being_built(monkeypatch):
-    """The claim "drift fails the boot" on the real object: ``AdmissionRuntime.__init__`` builds every graph, so a
-    persist_dream_day that lost a keyword raises there (main.py builds the runtime in ``lifespan``, uncaught).
-    This gates the whole service on one workflow's wiring on purpose: CI builds the runtime first and fails."""
-    pytest.importorskip("langgraph")
+def _real_runtime(**more_settings):
+    """The real ``AdmissionRuntime`` on a fake runner: ``__init__`` builds every graph, as the service does at boot."""
     from langgraph.checkpoint.memory import InMemorySaver
 
-    from app import dream_day_store as store
     from app.admission_runtime import AdmissionRuntime
-    from orion.schemas.dream_day import DREAM_DAY_WORKFLOW
 
     class FakeRunner:
         _checkpointer = InMemorySaver()
@@ -629,21 +625,84 @@ def test_a_drifted_store_stops_the_real_runtime_from_being_built(monkeypatch):
             from app.self_sense_graph import Deps
             return Deps(run_turn=None, publish_rows=None)
 
-    def build():
-        settings = SimpleNamespace(service_name="orion-durable-runs", lease_heartbeat_sec=15, admission_tick_sec=1,
-                                   retry_max_attempts=1, hold_max_takebacks=12, retry_base_sec=1, retry_max_sec=300,
-                                   state_channel="orion:durable:state", dream_carry_finish_grace_sec=900.0)
-        return AdmissionRuntime(settings, FakeRunner(), pool=None, store=SimpleNamespace(),
-                                holds=SimpleNamespace(hold_ttl_sec=90))
+    settings = SimpleNamespace(service_name="orion-durable-runs", lease_heartbeat_sec=15, admission_tick_sec=1,
+                               retry_max_attempts=1, hold_max_takebacks=12, retry_base_sec=1, retry_max_sec=300,
+                               state_channel="orion:durable:state", dream_carry_finish_grace_sec=900.0,
+                               **more_settings)
+    return AdmissionRuntime(settings, FakeRunner(), pool=None, store=SimpleNamespace(),
+                            holds=SimpleNamespace(hold_ttl_sec=90))
 
-    assert DREAM_DAY_WORKFLOW in build().graphs          # today's wiring builds
 
-    async def drifted(pool, fields, result, model_route, *, supersede_plan=None):
+async def _drifted_persist(pool, fields, result, model_route, *, supersede_plan=None):
+    return {}
+
+
+def test_a_drifted_store_stops_the_real_runtime_from_being_built(monkeypatch):
+    """The claim "drift fails the boot" on the real object: ``AdmissionRuntime.__init__`` builds every graph, so a
+    persist_dream_day that lost a keyword raises there (main.py builds the runtime in ``lifespan``, uncaught).
+    With the day dream on, this gates the whole service on one workflow's wiring on purpose: CI builds the runtime
+    first and fails. The off switch is the next test."""
+    pytest.importorskip("langgraph")
+    from app import dream_day_store as store
+    from orion.schemas.dream_day import DREAM_DAY_WORKFLOW
+
+    runtime = _real_runtime()
+    assert DREAM_DAY_WORKFLOW in runtime.graphs and runtime.dream_day_wiring_ok   # today's wiring builds
+    assert _real_runtime(dream_day_enabled=False).dream_day_wiring_ok             # off, and nothing to report
+
+    monkeypatch.setattr(store, "persist_dream_day", _drifted_persist)
+    with pytest.raises(TypeError, match="supersede_links"):
+        _real_runtime()
+    with pytest.raises(TypeError, match="supersede_links"):
+        _real_runtime(dream_day_enabled=True)
+
+
+def test_the_off_switch_starts_the_service_on_drifted_wiring_and_refuses_dream_day_runs(monkeypatch, caplog):
+    """Orion PR #4808 r3 Q1: DREAM_DAY_ENABLED=false is the documented rollback (README "Off."), so it must start
+    the service even when the wiring check fails. The finding is an error line, every other graph is built, and a
+    dream.day run is refused at submit instead of failing at its persist step."""
+    pytest.importorskip("langgraph")
+    import logging
+
+    from app import dream_day_store as store
+    from orion.schemas.dream_day import DREAM_DAY_WORKFLOW
+
+    healthy = set(_real_runtime().graphs)
+    monkeypatch.setattr(store, "persist_dream_day", _drifted_persist)
+    with caplog.at_level(logging.ERROR):
+        runtime = _real_runtime(dream_day_enabled=False)
+    assert set(runtime.graphs) == healthy and len(healthy) > 5       # nothing else was lost
+    assert runtime.dream_day_wiring_ok is False
+    assert any("dream_day_persist_wiring_broken" in r.getMessage() and "supersede_links" in r.getMessage()
+               for r in caplog.records)
+
+    stored = []
+
+    async def store_submit(payload):
+        stored.append(payload)
+        return {"run_id": payload["run_id"], "status": "queued"}
+
+    runtime.store.submit = store_submit
+    request = SimpleNamespace(workflow=DREAM_DAY_WORKFLOW, admission=object(), run_id="dream-day-x",
+                              model_dump=lambda mode="json": {"run_id": "dream-day-x"})
+    with pytest.raises(ValueError, match="persist wiring is broken"):
+        asyncio.run(runtime.submit(request))
+    assert stored == []                                              # refused before anything was stored
+
+    # The same check on a callable: not fatal -> False and no raise; a fitting callable -> True.
+    async def live_on_12_08(fields, result, route):
         return {}
 
-    monkeypatch.setattr(store, "persist_dream_day", drifted)
-    with pytest.raises(TypeError, match="supersede_links"):
-        build()
+    async def fixed(fields, result, route, **kw):
+        return {}
+
+    assert check_persist_wiring(live_on_12_08, fatal=False) is False
+    assert check_persist_wiring(fixed, fatal=False) is True and check_persist_wiring(fixed) is True
+    world = World()
+    world.persist = live_on_12_08
+    assert world.graph(None, wiring_fatal=False) is not None        # the graph build follows the same switch
+    with pytest.raises(TypeError, match="persist wiring"):
+        world.graph(None)
 
 
 def test_the_persist_nodes_call_fits_the_real_admission_wiring_and_the_real_store_signature(monkeypatch):

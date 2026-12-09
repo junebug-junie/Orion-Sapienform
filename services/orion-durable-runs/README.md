@@ -539,6 +539,10 @@ run), `app/dream_day_store.py` (reads + the one write), `orion/memory/dream_day.
   `episode_memory` rows with `channel='dream'`; `experience_use` rows citing `dream_day:<day>`.
   Eval: `python3 services/orion-durable-runs/evals/run_dream_day_eval.py [--day D]` (each dream memory beside its refs).
 - **Off.** `DREAM_DAY_ENABLED=false`, restart. Memories are listable/retirable by `run_id` (`channel='dream'`).
+- **Boot check.** When the service builds its graphs it checks that the persist wiring can take every keyword the
+  persist node sends (`check_persist_wiring`, `PERSIST_KW`). On: a failed check stops the boot with
+  `dream.day persist wiring cannot take the persist node's call`. Off: the same finding is the error line
+  `dream_day_persist_wiring_broken`, the service starts, and a `dream.day` run is refused at submit.
 
 ### Daily reminiscence: overnight tick + `reminiscence.episode` (2026-11-07, design Patch 2)
 

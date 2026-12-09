@@ -130,6 +130,6 @@ After merge: orion-mind (Prime's hunger) and orion-durable-runs (the chronicle q
 
 ## PR link
 
-(filled when opened)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4819
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

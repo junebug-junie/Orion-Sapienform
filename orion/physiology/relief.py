@@ -29,7 +29,7 @@ relieves nothing, and at n = 30 evidence and prior weigh the same.
 Multiple tests: Benjamini-Hochberg at a false discovery rate of 10% across EVERY family x need test computed (a test
 with too few pairs counts with p = 1, so it cannot be skipped to shrink m). A pair that does not survive reads r = 0,
 not noise; a surviving r < 0 (the need rose after the act) stays signed and visible but is never learned.
-``learned`` (Patch 4's gate): survives BH AND r > 0 AND has at least KAPPA paired episodes.
+``learned`` (Patch 4's gate): survives BH AND r > 0 AND has at least MIN_LEARNED_EPISODES (10) paired episodes (KAPPA only shrinks).
 
 The horizon is the family's median act horizon (grammar_acts.horizon_sec, clipped to 15 min .. 24 h; 1 h when the
 family states none), one per family so acts and controls are measured over the same span.
@@ -41,10 +41,14 @@ import bisect
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 KAPPA = 30.0
+# The minimum paired episodes for "learned" (Patch 4's gate). Separate from KAPPA (round 2, question 3): KAPPA
+# only shrinks r toward 0 (at n = 10, r keeps 10/40 of the mean drop); BH still has to pass. With KAPPA as the
+# floor, a 30-day window at a 24 h horizon held at most 30 episodes, so the floor equalled the ceiling.
+MIN_LEARNED_EPISODES = 10
 FDR_Q = 0.10
 MIN_CONTROLS = 5
 MIN_PAIRS = 3
@@ -99,7 +103,7 @@ class ReliefEstimate:
     se: Optional[float]
     p_value: float
     bh_pass: bool
-    learned: bool                  # bh_pass and r > 0 and n >= KAPPA (Patch 4's gate)
+    learned: bool                  # bh_pass and r > 0 and n >= MIN_LEARNED_EPISODES (Patch 4's gate)
     horizon_sec: float
     unmatched: int = 0             # episodes dropped: no reading at an edge, or too few controls in the stratum
     n_controls: int = 0            # control windows behind the matched episodes' strata
@@ -110,10 +114,13 @@ class ReliefEstimate:
     #   no_closes         the family did not act in the window (NOT counted in BH: no test)
     #   no_series         the need has no stored or rebuilt series (NOT counted in BH; see need_source)
     status: str = "tested"
-    # How many episodes the window can hold at this horizon (window / H). Below KAPPA, "learned" is impossible
+    # How many episodes the window can hold at the UNCLIPPED act horizon. Below MIN_LEARNED_EPISODES, "learned" is impossible
     # in this window however the family acts: learnable False means untestable-in-window, not null.
     max_episodes: int = 0
     learnable: bool = False
+    # The family's median stated act horizon, unclipped. horizon_sec (the measurement window) is clipped to
+    # 15 min .. 24 h; when act_horizon_sec > horizon_sec the act was measured over less than its own horizon.
+    act_horizon_sec: float = 0.0
 
 
 # --- statistics ------------------------------------------------------------------------------------------------
@@ -202,6 +209,13 @@ def terciles(values: Sequence[float]) -> tuple[float, float]:
 
 def tercile_of(x: float, cuts: tuple[float, float]) -> int:
     return 0 if x <= cuts[0] else (1 if x <= cuts[1] else 2)
+
+
+def act_horizon(closes: Sequence[ActClose]) -> float:
+    """The family's median stated act horizon, UNCLIPPED (what the act claims to take to show its effect)."""
+    hs = sorted(c.horizon_sec for c in closes
+                if c.horizon_sec is not None and math.isfinite(c.horizon_sec) and c.horizon_sec > 0)
+    return hs[len(hs) // 2] if hs else DEFAULT_HORIZON_SEC
 
 
 def family_horizon(closes: Sequence[ActClose]) -> float:
@@ -303,7 +317,8 @@ def estimate_relief(series: Mapping[str, NeedSeries], closes: Sequence[ActClose]
                     bind_of: Callable[[str, datetime], str], start: datetime, end: datetime,
                     tz: ZoneInfo = ZoneInfo("America/Denver"), families: Optional[Iterable[str]] = None,
                     kappa: float = KAPPA, q: float = FDR_Q, grid_sec: float = GRID_SEC,
-                    min_controls: int = MIN_CONTROLS, min_pairs: int = MIN_PAIRS) -> list[ReliefEstimate]:
+                    min_controls: int = MIN_CONTROLS, min_pairs: int = MIN_PAIRS,
+                    min_learned: int = MIN_LEARNED_EPISODES) -> list[ReliefEstimate]:
     """Every family x need test, BH across all of them. ``bind_of(family, t)``: the family's lane bind state.
 
     n counts EPISODES (bursts collapsed), not closes. se = sqrt(var(diffs)/n + sum_s (n_s/n)^2 var_ctrl_s/n_eff_s).
@@ -332,7 +347,10 @@ def estimate_relief(series: Mapping[str, NeedSeries], closes: Sequence[ActClose]
             rows.append({"family": f, "need": need, "n": n, "mean": mean, "se": se,
                          "p": 1.0 if p is None else p, "h": hz, "unmatched": pr.unmatched,
                          "n_controls": pr.n_controls, "closes": len(times),
-                         "max_episodes": int((end - start).total_seconds() // hz)})
+                         "act_h": act_horizon(fc),
+                         # From the UNCLIPPED act horizon (round 2, question 4): a 7-day act measured over a 24 h
+                         # window is not learnable here, however many closes it has.
+                         "max_episodes": int((end - start).total_seconds() // max(hz, act_horizon(fc)))})
     # BH counts every family that ACTED (too-few-pairs at p = 1, so m cannot be shrunk by skipping them). A family
     # with no close in the window is no test at all (status no_closes), like a need with no series.
     idx = [i for i, r in enumerate(rows) if r["closes"] > 0]
@@ -351,10 +369,11 @@ def estimate_relief(series: Mapping[str, NeedSeries], closes: Sequence[ActClose]
             se=None if r["se"] is None else round(r["se"], 6), p_value=round(r["p"], 8), bh_pass=ok,
             # Patch 4's gate is relief only: a surviving r < 0 (the need ROSE after the act) is kept signed and
             # visible here, but it is never "learned" relief.
-            learned=ok and rr > 0 and r["n"] >= kappa, horizon_sec=r["h"], unmatched=r["unmatched"],
+            learned=ok and rr > 0 and r["n"] >= min_learned and r["max_episodes"] >= min_learned, horizon_sec=r["h"], unmatched=r["unmatched"],
             n_controls=r["n_controls"], closes=r["closes"],
             status=("no_closes" if r["closes"] == 0 else "tested" if r["se"] is not None else "too_few_pairs"),
-            max_episodes=r["max_episodes"], learnable=r["max_episodes"] >= kappa))
+            max_episodes=r["max_episodes"], learnable=r["max_episodes"] >= min_learned,
+            act_horizon_sec=round(r["act_h"], 3)))
     return out
 
 
@@ -369,8 +388,37 @@ def untested_rows(families: Iterable[str], needs: Iterable[str]) -> list[ReliefE
     return out
 
 
+# One definition, used by the replay eval and GET /physiology/relief (round 2, question 6):
+#   in_bh    a family that ACTED in the window x a need with a series: status tested or too_few_pairs. This is m.
+#   tested   a t-test ran (>= MIN_PAIRS matched episodes): status tested.
+IN_BH_STATUSES = ("tested", "too_few_pairs")
+STATUSES = ("tested", "too_few_pairs", "no_closes", "no_series")
+
+
+def summarize(rows: Iterable[Any]) -> dict:
+    """Counts for a batch of ReliefEstimate objects or stored row dicts (the same keys)."""
+    def g(r, k):
+        return r.get(k) if isinstance(r, Mapping) else getattr(r, k)
+
+    rows = list(rows)
+    in_bh = [r for r in rows if g(r, "status") in IN_BH_STATUSES]
+    surv = [r for r in in_bh if g(r, "bh_pass")]
+    return {
+        "in_bh": len(in_bh),
+        "tested": sum(1 for r in rows if g(r, "status") == "tested"),
+        "by_status": {s: sum(1 for r in rows if g(r, "status") == s) for s in STATUSES},
+        "bh_survivors": len(surv),
+        "relief_survivors": sum(1 for r in surv if g(r, "r") > 0),
+        "worsening_survivors": sum(1 for r in surv if g(r, "r") < 0),
+        "learned": sum(1 for r in rows if g(r, "learned")),
+        "unlearnable_in_window": sum(1 for r in in_bh if not g(r, "learnable")),
+        "rows": len(rows),
+    }
+
+
 __all__ = [
     "ActClose", "BLOCK_HOURS", "FDR_Q", "KAPPA", "MIN_CONTROLS", "NeedSeries", "ReliefEstimate",
-    "benjamini_hochberg", "block_of", "episodes", "untested_rows", "estimate_relief", "family_horizon", "paired_differences", "shrink",
+    "IN_BH_STATUSES", "MIN_LEARNED_EPISODES", "STATUSES", "act_horizon", "benjamini_hochberg", "block_of",
+    "episodes", "summarize", "untested_rows", "estimate_relief", "family_horizon", "paired_differences", "shrink",
     "t_two_sided_p", "terciles",
 ]

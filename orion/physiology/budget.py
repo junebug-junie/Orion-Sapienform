@@ -246,6 +246,12 @@ def energy_ask(reading: PhysiologyConstraintReadingV1, body: BodyInputs, now: da
     floor = to_date + floor_rate * left
     act["bill_forecast_usd"] = round(float(use), 4)
     if allow is not None and allow > 0:
+        # The always-on body vs the envelope stays an alarm (Orion's review of PR #4852, round 2, question 2):
+        # pricing moved to activity, but "my always-on body alone overruns the envelope" must not go silent.
+        # strain_dial lists energy under exogenous_bind while this holds, and price_state adds a warning.
+        act["always_on_forecast_usd"] = round(float(floor), 4)
+        act["envelope_usd"] = round(float(env), 4)
+        act["always_on_over_envelope"] = bool(floor > env)
         # M5: activity against its allowance. Orion's own spending: never exogenous (the body is not in use).
         # The bill clause keeps the report's floor parse (app.physiology_report _FLOOR_RE) working.
         why = (f"activity (spend above my always-on body) ${act['activity_mtd_usd']:.2f} this month, forecast "
@@ -472,6 +478,10 @@ def strain_dial(constraints: list[PhysiologyConstraintReadingV1]) -> PhysiologyS
             # Energy priced against the activity allowance (M5) is Orion's own spending too.
             # Strain is the world pushing back; Orion filling its own budget is hunger's business.
             self_.append(c.constraint)
+            if c.constraint == ENERGY and c.detail.get("always_on_over_envelope") is True:
+                # ...but the always-on body overrunning the envelope is still out of Orion's hands: keep the
+                # alarm where it always was (round 2, question 2).
+                exo.append(c.constraint)
             continue
         if p.bind_state == "exogenous_bind":
             exo.append(c.constraint)
@@ -514,6 +524,16 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
     warnings = list(state.warnings)
     for r in state.constraints:
         prev = carry.get(r.constraint) or {}
+        rule = None
+        if r.constraint == ENERGY:
+            # Which rule set this price: a carried price from the other rule means nothing here, so re-base to a
+            # fresh start (round 2, question 1: the envelope rule's exogenous 1.0 must not be charged as an
+            # activity price for the hours it takes to decay). A carry with no rule key is the envelope rule.
+            allow = cfg.energy_activity_allowance_usd
+            rule = "activity" if allow is not None and allow > 0 else "envelope"
+            if prev and (prev.get("rule") or "envelope") != rule:
+                warnings.append(f"energy_price_rebased:{prev.get('rule') or 'envelope'}->{rule}")
+                prev = {}
         ask = _ask_for(r, body, now, cfg, bool(prev.get("bind")))
         if ask is None:
             readings.append(r)
@@ -522,6 +542,8 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
         tick = (now - prev_at).total_seconds() if prev_at is not None else cfg.nominal_tick_sec
         tick = min(max(tick, 1.0), cfg.max_tick_sec)
         price, out_carry[r.constraint] = price_constraint(r, ask, prev, now, tick, cfg)
+        if rule is not None:
+            out_carry[r.constraint] = {**out_carry[r.constraint], "rule": rule}
         update: dict = {}
         if r.constraint == ATTENTION_JUNIPER:
             pacing = juniper_pacing(r, now, cfg)
@@ -532,6 +554,8 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
                     price = juniper_pacing_price(r, pacing)
         if r.constraint == ENERGY and ask.detail:
             update["detail"] = {**r.detail, **{k: v for k, v in ask.detail.items()}}
+            if ask.detail.get("always_on_over_envelope") is True:
+                warnings.append("energy_always_on_over_envelope")
         if price.bind_state == "stuck_at_ceiling":
             warnings.append(f"price_stuck_at_ceiling:{r.constraint}")
         readings.append(r.model_copy(update={"price": price, **update}))

@@ -218,7 +218,10 @@ def test_energy_priced_against_the_activity_allowance_moves_with_orions_activity
     assert d["activity_allowance_usd"] == 30.0 and d["activity_forecast_usd"] == p.use
     assert d["bill_forecast_usd"] > 100.0
     assert "the always-on floor alone ($0.243/h) reaches $" in p.why      # the report still parses the floor
-    assert out.strain.self_spent == ["energy"] and "energy" not in out.strain.exogenous_bind
+    assert out.strain.self_spent == ["energy"]
+    # The always-on body alone still overruns the $100 envelope: that alarm stays where it was (round 2, q 2).
+    assert d["always_on_over_envelope"] is True and d["always_on_forecast_usd"] > 100.0 and d["envelope_usd"] == 100.0
+    assert out.strain.exogenous_bind == ["energy"] and "energy_always_on_over_envelope" in out.warnings
     # Activity on top of the body: 6 h a day at 4 kWh/h instead of 2 -> ~$45/month of activity, over $30.
     start = datetime(2026, 10, 1, 6, 0, tzinfo=timezone.utc)
     hours = [EnergyHour(start + timedelta(hours=i), 4.0 if i % 24 < 6 else 2.0) for i in range(26 * 24)]
@@ -482,3 +485,19 @@ def test_pacing_with_no_reading_keeps_the_old_no_reading_price():
           budget=6.0, budget_kind="daily_cap")
     out = run([r])[0]["attention:juniper"]
     assert out.price.bind_state == "no_reading" and "pacing_mode" not in out.detail
+
+
+def test_switching_to_the_activity_rule_rebases_the_carried_envelope_price():
+    """Orion's review of PR #4852, round 2, question 1: the envelope rule's exogenous 1.0 is not an activity
+    price. A carried price from the other rule restarts from 0 instead of decaying for hours."""
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)
+    to_date = 26 * 24 * 2.0 * 0.1213
+    reading = R(constraint="energy", unit="usd", level=round(to_date, 4), budget=100.0, budget_kind="envelope")
+    old = {"energy": {"price": 1.0, "bind": True, "at": (NOW - timedelta(minutes=2)).isoformat()}}   # no rule key
+    by, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
+    assert by["energy"].price.value == 0.0 and by["energy"].price.bind_state == "slack"
+    assert "energy_price_rebased:envelope->activity" in out.warnings and carry["energy"]["rule"] == "activity"
+    # The next tick under the same rule carries normally (no second re-base).
+    _, out2, _ = run([reading], b=body(energy=e), carry=carry, now=NOW + timedelta(minutes=2), cfg=cfg)
+    assert not any(w.startswith("energy_price_rebased") for w in out2.warnings)

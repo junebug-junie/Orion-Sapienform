@@ -84,10 +84,10 @@ SELECT e.occurred_at, e.surprise_nats,
 INSERT_SQL = """
 INSERT INTO physiology_need_relief (computed_at, family, need, r, mean_drop, n, se, p_value, bh_pass, learned,
                                     horizon_sec, unmatched, n_controls, closes, status, max_episodes, learnable,
-                                    window_start, window_end, need_source)
+                                    act_horizon_sec, window_start, window_end, need_source)
 VALUES (%(computed_at)s, %(family)s, %(need)s, %(r)s, %(mean_drop)s, %(n)s, %(se)s, %(p_value)s, %(bh_pass)s,
         %(learned)s, %(horizon_sec)s, %(unmatched)s, %(n_controls)s, %(closes)s, %(status)s, %(max_episodes)s,
-        %(learnable)s, %(window_start)s, %(window_end)s, %(need_source)s)
+        %(learnable)s, %(act_horizon_sec)s, %(window_start)s, %(window_end)s, %(need_source)s)
 ON CONFLICT (computed_at, family, need) DO NOTHING
 """
 LAST_RUN_SQL = "SELECT max(computed_at) AS at FROM physiology_need_relief"

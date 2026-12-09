@@ -117,23 +117,22 @@ async def main() -> int:
         surprise_rows=[{"occurred_at": _utc(r["occurred_at"]), "surprise_nats": r["surprise_nats"],
                         "first_used_at": _utc(r.get("first_used_at"))} for r in inputs["surprises"]])
     gate = {n: rest_check(s) for n, s in sorted(series.items())}
+    from orion.physiology.relief import MIN_LEARNED_EPISODES, summarize
+
+    # One definition of "in BH" / "tested", shared with GET /physiology/relief (relief.summarize).
+    summ = summarize(est)
     survivors = [e for e in est if e.bh_pass]
     # Acceptance counts RELIEF only: a pair that survives BH with r < 0 says the need got WORSE after the act
     # (a cost, or a confound the strata miss), not that the act relieves it.
     relief = [e for e in survivors if e.r > 0]
-    tested = [e for e in est if e.n >= 3]
-    real = [e for e in est if e.status in ("tested", "too_few_pairs")]   # the BH family (m)
-    by_status = {s: sum(1 for e in est if e.status == s) for s in ("tested", "too_few_pairs", "no_closes", "no_series")}
-    unlearnable = sum(1 for e in real if not e.learnable)
+    tested = [e for e in est if e.status == "tested"]
     report = {
         "window": [lo.isoformat(), hi.isoformat()], "counts": counts, "need_sources": source, "rest_check": gate,
-        "tests_total": len(real), "rows_total": len(est), "by_status": by_status,
-        "unlearnable_in_window": unlearnable, "tests_with_3_pairs": len(tested), "bh_survivors": len(survivors), "relief_survivors": len(relief),
-        "worsening_survivors": len(survivors) - len(relief),
-        "learned": sum(1 for e in est if e.learned), "accept_min_survivors": ACCEPT_SURVIVORS,
+        "summary": summ, "accept_min_survivors": ACCEPT_SURVIVORS,
         "survivors": [e.__dict__ for e in sorted(survivors, key=lambda e: e.p_value)],
         "smallest_p": [e.__dict__ for e in sorted(tested, key=lambda e: e.p_value)[:15]],
     }
+
     print(f"window {lo:%Y-%m-%d %H:%M}Z .. {hi:%Y-%m-%d %H:%M}Z")
     print("inputs:", json.dumps(counts))
     print("need sources:")
@@ -142,11 +141,13 @@ async def main() -> int:
     print("metric gate step 4 (rest point) per reconstructed need:")
     for n, g in gate.items():
         print(f"  {n:<11} {json.dumps(g)}")
-    print(f"rows by status: {json.dumps(by_status)}; tests that can never reach n >= 30 in this window "
-          f"(slow families): {unlearnable}")
-    print(f"tests: {len(real)} family x need in BH ({len(tested)} with >= 3 matched episodes); "
-          f"BH survivors at FDR 10%: {len(survivors)} ({len(relief)} relief r>0, {len(survivors) - len(relief)} "
-          f"worsening r<0); learned (BH and n >= 30): {report['learned']}")
+    print(f"rows by status: {json.dumps(summ['by_status'])}")
+    print(f"in BH (m): {summ['in_bh']} family x need (tested: {summ['tested']}, too_few_pairs: "
+          f"{summ['by_status']['too_few_pairs']}); unlearnable in this window (< {MIN_LEARNED_EPISODES} episodes "
+          f"at the unclipped act horizon): {summ['unlearnable_in_window']}")
+    print(f"BH survivors at FDR 10%: {summ['bh_survivors']} ({summ['relief_survivors']} relief r>0, "
+          f"{summ['worsening_survivors']} worsening r<0); learned (BH, r > 0, n >= {MIN_LEARNED_EPISODES}): "
+          f"{summ['learned']}")
     print("relief survivors (family, need, n, r):")
     for e in sorted(relief, key=lambda e: -e.r):
         print(f"  {e.family:<32} {e.need:<10} n={e.n:<4} r={e.r}")

@@ -6,10 +6,10 @@
 -- followed by a larger drop in the need than matched windows with no such act (same lane bind state, same 4-hour
 -- block, same tercile of the need). n counts EPISODES (closes within one horizon of an episode's first close
 -- collapse into it); closes is the raw count. r is shrunk toward 0 (kappa 30) and is 0 unless the pair survives
--- Benjamini-Hochberg at 10% across every family x need test of the batch. learned = bh_pass and r > 0 and n >= 30
+-- Benjamini-Hochberg at 10% across every family x need test of the batch. learned = bh_pass and r > 0 and n >= 10 episodes
 -- (a surviving r < 0 means the need ROSE after the act; kept signed, never learned).
 -- status says why r reads what it reads: tested | too_few_pairs | no_closes | no_series. learnable = the window
--- holds at least 30 episodes at this horizon; false means "untestable in this window", never a measured null.
+-- holds at least 10 episodes at the family's UNCLIPPED act horizon (act_horizon_sec); false means "untestable in this window", never a measured null.
 -- SHADOW: nothing decides from it yet (Patch 4). Numbers and code words only. Additive only.
 
 CREATE TABLE IF NOT EXISTS physiology_need_relief (
@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS physiology_need_relief (
     status        text NOT NULL DEFAULT 'tested',
     max_episodes  integer NOT NULL DEFAULT 0,
     learnable     boolean NOT NULL DEFAULT false,
+    act_horizon_sec double precision NOT NULL DEFAULT 0,
     window_start  timestamptz NOT NULL,
     window_end    timestamptz NOT NULL,
     need_source   text NOT NULL DEFAULT '',

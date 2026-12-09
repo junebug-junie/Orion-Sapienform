@@ -173,6 +173,15 @@ No Docker build or live smoke was run. This branch is not deployed. Every live e
 - Finding: on shutdown the relief task was cancelled but not awaited; the debug read had no read-only guard; the needs reader's hunger log looked like Prime's own read; a malformed stored need could crash the read; one test assertion could never fail.
   - Fix: the task is cancelled and awaited; `read_latest` runs read-only with a 10 s timeout; the log carries `reader=physiology_needs`; the stored-need read has an `isinstance` guard; the assertion is now exact.
   - Evidence: the commit "review findings".
+- Finding (Orion, round 2): the switch carried the old rule's energy price (1.0, exogenous) into the activity rule, so the first ~6 h after deploy charged a price the new rule never set.
+  - Fix: the energy carry records which rule set it. When the rule changes, the price restarts from 0, and the tick warns `energy_price_rebased:envelope->activity`.
+  - Evidence: `test_switching_to_the_activity_rule_rebases_the_carried_envelope_price`.
+- Finding (Orion, round 2): the activity rule hid the only alarm that the always-on body (~$126/month) overruns the $100 envelope.
+  - Fix: the energy detail keeps `always_on_forecast_usd`, `envelope_usd` and `always_on_over_envelope`. While that holds, strain lists energy under `exogenous_bind` as before, and the tick warns `energy_always_on_over_envelope`.
+  - Evidence: `test_energy_priced_against_the_activity_allowance_moves_with_orions_activity`.
+- Finding (Orion, round 2): the "learned" floor equalled the window's ceiling (30 episodes); `learnable` used the clipped horizon; the eval and the route counted "tests" differently.
+  - Fix: `MIN_LEARNED_EPISODES = 10` is separate from KAPPA (which only shrinks); `learnable` and `max_episodes` use the unclipped act horizon, and `act_horizon_sec` is stored; `relief.summarize` is the one definition both the eval and the route use (in_bh = tested + too_few_pairs).
+  - Evidence: `test_learned_floor_is_ten_episodes_not_kappa`, the updated slow-family test, and the replay at 15:41Z: m = 112, 0 survivors, 4 unlearnable.
 - Not fixed (minor): for about the first 24 h of each local month, the energy need says `no_price` where `no_history` is the true reason. The price carries no reason field to pass through. Rebuilding energy leaves out the partial hour, a small low bias.
 
 ## Restart required
@@ -207,7 +216,7 @@ Who validates `PhysiologyStateV1` live (Orion's review, question 6): only sql-wr
 - Severity: low
   - Concern: the 4-hour block cannot remove a clock rhythm inside the block. A test pins this known limit.
   - Mitigation: treat survivors as candidates; Patch 4 should require a plausible mechanism before trusting one.
-- Issues opened: issue #4844, issue #4845. Issues closed: issue #4717 (Fixes #4717).
+- Issues opened: issue #4844, issue #4845, issue #4875 (slow families), issue #4891 (9% of funded wants in families with no measured energy). Issues closed: issue #4717 (Fixes #4717).
 
 ## PR link
 

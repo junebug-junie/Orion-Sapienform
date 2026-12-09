@@ -88,16 +88,34 @@ def test_known_limit_a_clock_rhythm_inside_the_block_reads_as_relief():
 
 
 def test_a_burst_of_acts_is_one_episode_not_six_samples():
-    """20 relief events, each followed by a burst of 6 closes 5 min apart: n counts 20 episodes, never 120, so
-    the burst cannot buy the n >= 30 'learned' gate."""
-    starts = [T0 + timedelta(days=d, hours=13, minutes=7) for d in range(1, 21)]
-    burst = [ActClose("bursty", s + timedelta(minutes=5 * k), 3600.0) for s in starts for k in range(6)]
-    series = {"connection": NeedSeries.of("connection", sawtooth(days=22, drops_at=[s + timedelta(minutes=2)
-                                                                                    for s in starts], noise=0.01))}
-    est = estimate_relief(series, burst, bind_of=lambda f, t: "no_lane", start=T0, end=T0 + timedelta(days=22),
-                          tz=UTC)[0]
-    assert est.closes == 120 and est.n <= 20
-    assert not est.learned
+    """Relief events, each followed by a burst of 6 closes 5 min apart: n counts episodes, never closes, so a
+    burst cannot buy the 'learned' floor (MIN_LEARNED_EPISODES = 10)."""
+    def run(days):
+        starts = [T0 + timedelta(days=d, hours=13, minutes=7) for d in range(1, days + 1)]
+        burst = [ActClose("bursty", s + timedelta(minutes=5 * k), 3600.0) for s in starts for k in range(6)]
+        series = {"connection": NeedSeries.of("connection", sawtooth(days=22, drops_at=[s + timedelta(minutes=2)
+                                                                                        for s in starts], noise=0.01))}
+        return estimate_relief(series, burst, bind_of=lambda f, t: "no_lane", start=T0,
+                               end=T0 + timedelta(days=22), tz=UTC)[0]
+
+    many = run(20)
+    assert many.closes == 120 and many.n <= 20 and many.learned        # 20 real episodes: learned on its own merit
+    few = run(8)
+    assert few.closes == 48 and few.n <= 8 and not few.learned          # 48 closes, 8 episodes: below the floor
+
+
+def test_learned_floor_is_ten_episodes_not_kappa():
+    """Round 2, question 3: the floor is MIN_LEARNED_EPISODES (10); KAPPA (30) only shrinks."""
+    from orion.physiology.relief import MIN_LEARNED_EPISODES
+
+    assert MIN_LEARNED_EPISODES == 10 < KAPPA
+    helper = acts_every(30, "helper")                         # ~15 episodes in 20 days
+    series = {"connection": NeedSeries.of("connection", sawtooth(drops_at=[a.closed_at + timedelta(minutes=5)
+                                                                           for a in helper], noise=0.01))}
+    e = estimate_relief(series, helper, bind_of=lambda f, t: "no_lane", start=T0, end=T0 + timedelta(days=20),
+                        tz=UTC)[0]
+    assert MIN_LEARNED_EPISODES <= e.n < KAPPA and e.bh_pass and e.learned
+    assert e.r == pytest.approx(e.mean_drop * e.n / (e.n + KAPPA), rel=1e-4)
 
 
 def test_zero_spread_is_no_test_not_certainty():
@@ -112,11 +130,17 @@ def test_status_says_why_r_is_zero_and_slow_families_are_unlearnable_in_window()
     from orion.physiology.relief import untested_rows
 
     series = {"heat": NeedSeries.of("heat", sawtooth())}
-    slow = [ActClose("slow", T0 + timedelta(days=2 * k + 1), 86400.0) for k in range(8)]
+    slow = [ActClose("slow", T0 + timedelta(days=2 * k + 1), 7 * 86400.0) for k in range(8)]   # a 7-day act
     est = {e.family: e for e in estimate_relief(series, slow, bind_of=lambda f, t: "no_lane", start=T0,
                                                 end=T0 + timedelta(days=20), tz=UTC, families=["slow", "idle"])}
     assert est["idle"].status == "no_closes" and est["idle"].p_value == 1.0
-    assert est["slow"].max_episodes == 20 and not est["slow"].learnable      # 20 days / 24 h < 30
+    # Measured over the clipped 24 h, but the act claims 7 days: 20 days hold 2 such episodes, so not learnable
+    # (round 2, question 4), and the unclipped horizon is on the row.
+    assert est["slow"].horizon_sec == 86400.0 and est["slow"].act_horizon_sec == 7 * 86400.0
+    assert est["slow"].max_episodes == 2 and not est["slow"].learnable
+    from orion.physiology.relief import summarize
+    s = summarize(list(est.values()))
+    assert s["by_status"]["no_closes"] == 1 and s["in_bh"] == 1
     rows = untested_rows(["slow"], ["learning"])
     assert rows[0].status == "no_series" and rows[0].r == 0.0 and not rows[0].learnable
 

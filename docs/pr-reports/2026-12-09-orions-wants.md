@@ -107,6 +107,7 @@ cd services/orion-hub && pytest -q tests/test_wants_routes.py tests/test_orion_a
 Full hub suite: 5673 passed; failures also on main: test_attention_loops_ui_smoke (2), test_check_async_routes_not_blocking (1), test_consult_belief_store_sql (4 errors)
 scripts/check_integration_seam.py --require-base   OK (21 organs, 44 source kinds); 1 new exemption: organs.wants.exempt_read
 scripts/check_rhythm_registry.py                    OK
+scripts/check_definition_drift.py --gate             PASS after --update (added metric://bus_channel/orion-harness-governor/orion:dig:want; lock committed)
 scripts/check_migration_required_by.py --base origin/main   OK
 scripts/check_env_key_single_source.py, check_cortex_routing.py --require-base, check_metric_lineage.py --gate,
 check_sentience_instruments.py --static-only, check_async_routes_not_blocking.py   all OK

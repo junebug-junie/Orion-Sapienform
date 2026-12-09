@@ -129,6 +129,6 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 
 ## PR link
 
-(filled after opening)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4774
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

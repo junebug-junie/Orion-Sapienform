@@ -55,3 +55,53 @@ def test_capability_bridge_skill_args_still_overrides_plain_skill_args():
     }
     req = _plan_request_from_step_ctx(step, ctx, str(uuid4()))
     assert _skill_args(req).get("limit") == 25
+
+
+# --- turn origin reaches a skill verb (body car Phase 6 spec 6.2 step 1) -------------------------
+def _traverse_step():
+    return ExecutionStep(verb_name="skills.body.traverse.v1", step_name="skills.body.traverse.v1", order=0, services=[])
+
+
+def _origin(ctx: dict) -> dict:
+    return _plan_request_from_step_ctx(_traverse_step(), ctx, str(uuid4())).context["turn_origin"]
+
+
+def test_a_hub_chat_turn_carries_junipers_mark_to_the_skill_verb():
+    """Before Phase 6 only skill_args survived the rebuild, so a skill verb could not tell a chat turn
+    from machine dispatch. The body move verb refuses everything but a chat turn with Juniper."""
+    from orion.embodiment.body_traverse import origin_refusal
+
+    ctx = {"plan_metadata": {}, "trigger_source": "cortex-orch", "options": {},
+           "metadata": {"utterance_origin": "juniper", "skill_args": {"motion": "forward"}}}
+    origin = _origin(ctx)
+    assert origin == {"utterance_origin": "juniper", "policy_dispatch_only": False, "options_source": None,
+                      "capability_bridge": False, "workflow_subverb": False, "trigger_source": "cortex-orch"}
+    assert origin_refusal(origin) is None
+
+
+def test_machine_dispatch_is_marked_and_refused():
+    from orion.embodiment.body_traverse import origin_refusal
+
+    cases = {
+        "orion-actions scheduled skill": {"trigger_source": "cortex-orch", "metadata": {},
+                                           "options": {"source": "orion-actions", "policy_dispatch_only": True}},
+        "capability bridge inside a juniper turn": {
+            "trigger_source": "cortex-orch",
+            "metadata": {"utterance_origin": "juniper", "capability_bridge": True},
+            "options": {"source": "cortex_exec_capability_bridge", "policy_dispatch_only": True}},
+        "workflow": {"trigger_source": "cortex-orch", "options": {},
+                     "metadata": {"utterance_origin": "juniper", "workflow_subverb": True}},
+        "curiosity": {"trigger_source": "cortex-orch", "options": {}, "metadata": {"utterance_origin": "orion"}},
+        "harness governor": {"trigger_source": "orion-harness-governor"},
+        "hardware watch": {"trigger_source": "orion-hardware-watch", "metadata": {}},
+        "nothing set": {},
+        "ctx-level dispatch flag": {"trigger_source": "cortex-orch", "policy_dispatch_only": True,
+                                    "metadata": {"utterance_origin": "juniper"}},
+    }
+    for name, ctx in cases.items():
+        assert origin_refusal(_origin({"plan_metadata": {}, **ctx})) is not None, name
+
+
+def test_a_non_string_origin_mark_is_not_trusted():
+    origin = _origin({"plan_metadata": {}, "trigger_source": "cortex-orch", "metadata": {"utterance_origin": True}})
+    assert origin["utterance_origin"] is None

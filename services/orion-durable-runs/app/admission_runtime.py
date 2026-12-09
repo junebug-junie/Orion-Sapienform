@@ -61,7 +61,9 @@ from app.reminiscence_graph import build_reminiscence_graph, finish_detail as re
 from app.reminiscence_ledger import ReminiscenceLedger
 from app.reminiscence_now import ReminiscenceNow
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW
-from app.dream_day_graph import DreamDayDeps, build_dream_day_graph, finish_detail as dream_day_finish_detail
+from app.dream_day_graph import (
+    DreamDayDeps, build_dream_day_graph, check_persist_wiring, finish_detail as dream_day_finish_detail,
+)
 from orion.schemas.dream_day import DREAM_DAY_STEP_KEY, DREAM_DAY_WORKFLOW
 from app.dream_carry_graph import (
     DEFAULT_CHILD_MAX_ATTEMPTS as DREAM_CARRY_DEFAULT_CHILD_MAX_ATTEMPTS,
@@ -453,6 +455,9 @@ class AdmissionRuntime:
         from app import dream_day_store as store
 
         self_dir = getattr(self.settings, "field_note_ledger_dir", "/mnt/orion-fcc/self")
+        # The lambda below forwards **kw, so its own signature proves nothing about the store behind it. Check the
+        # store here, when the service builds its graphs: drift fails the boot, not a night's run (PR #4808).
+        check_persist_wiring(store.persist_dream_day, leading=1)
         return DreamDayDeps(
             run_turn=lambda request: runner._run_turn(request),
             gather=lambda brief, run_id: store.gather_material(

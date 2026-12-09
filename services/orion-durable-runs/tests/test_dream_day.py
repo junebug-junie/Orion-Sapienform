@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.dream_day_graph import (
-    DreamDayDeps, build_dream_day_graph, build_prompt, check_receipt, finish_detail,
+    PERSIST_KW, DreamDayDeps, build_dream_day_graph, build_prompt, check_persist_wiring, check_receipt, finish_detail,
 )
 from app.dream_day_poll import DreamDayTicker, dreamt_day, next_run_id
 from app.dream_day_store import concerns_from_state
@@ -493,6 +493,7 @@ def test_supersede_check_runs_on_the_hold_and_its_plan_reaches_persist():
         assert len(world.supersede_checks[0]["memory_ids"]) == 1
         assert world.releases == ["persist"]
         plan = world.stored["persist_kw"]["supersede_plan"]
+        assert set(world.stored["persist_kw"]) <= set(PERSIST_KW)
         assert plan is not None and plan["apply"] == "refused"
         assert result.get("supersede") is not None
         # PR #4553 r3: plan carries the ids supersede checked; persist saw the same set.
@@ -531,6 +532,100 @@ def test_admission_persist_forwards_supersede_kwargs(monkeypatch):
     assert seen["kw"]["supersede_plan"] == plan
     assert seen["kw"]["supersede_links"] == links
     assert seen["args"][0] is rt.pool and seen["args"][3] == "memory_distill"
+
+
+def _admission_self():
+    return SimpleNamespace(
+        settings=SimpleNamespace(field_note_ledger_dir="/tmp", reminiscence_ledger_dir="/tmp",
+                                 dream_day_grounding_gate_enabled=False),
+        pool=object())
+
+
+def test_persist_wiring_check_refuses_a_callable_that_cannot_take_the_nodes_call():
+    """Orion PR #4808 r2 Q6. The 3-argument lambda that was live on 2026-12-08 fails the check; so does a graph
+    built on it. A callable that takes every PERSIST_KW name passes."""
+    async def live_on_12_08(fields, result, route):
+        return {}
+
+    async def fixed(fields, result, route, **kw):
+        return {}
+
+    async def store_shape(pool, fields, result, route, *, supersede_links=None, supersede_plan=None):
+        return {}
+
+    check_persist_wiring(fixed)
+    check_persist_wiring(store_shape, leading=1)
+    with pytest.raises(TypeError, match="supersede_plan"):
+        check_persist_wiring(live_on_12_08)
+    with pytest.raises(TypeError, match="persist wiring"):
+        check_persist_wiring(store_shape)    # the pool not counted: one positional short
+    pytest.importorskip("langgraph")
+    world = World()
+    world.persist = live_on_12_08
+    with pytest.raises(TypeError, match="persist wiring"):
+        world.graph(None)
+
+
+def test_admission_wiring_fails_at_build_when_the_store_signature_drifts(monkeypatch):
+    """The admission lambda forwards **kw, so the check must reach the store behind it: a persist_dream_day that
+    lost a keyword the persist node sends stops ``_dream_day_deps`` (the service's graph build), not a night."""
+    from app import dream_day_store as store
+    from app.admission_runtime import AdmissionRuntime
+
+    runner = SimpleNamespace(_run_turn=lambda r: None)
+    check_persist_wiring(AdmissionRuntime._dream_day_deps(_admission_self(), runner=runner).persist)
+    check_persist_wiring(store.persist_dream_day, leading=1)     # the real store, today
+
+    async def drifted(pool, fields, result, model_route, *, supersede_plan=None):
+        return {}
+
+    monkeypatch.setattr(store, "persist_dream_day", drifted)
+    with pytest.raises(TypeError, match="supersede_links"):
+        AdmissionRuntime._dream_day_deps(_admission_self(), runner=runner)
+
+
+def test_the_persist_nodes_call_fits_the_real_admission_wiring_and_the_real_store_signature(monkeypatch):
+    """The whole seam in one run: the real persist node -> the real ``_dream_day_deps`` lambda -> a stand-in with
+    the REAL persist_dream_day signature (create_autospec: a call the real function would refuse raises here).
+    The plan applies one link, so both keywords travel. The node sends no keyword outside PERSIST_KW."""
+    pytest.importorskip("langgraph")
+    from unittest.mock import create_autospec
+
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from app import dream_day_store as store
+    from app.admission_runtime import AdmissionRuntime
+    from orion.memory.episode.supersede import ACTING_RELATIONS, CHECK_VERSION
+
+    async def link(result, ask, *, episode_id):
+        new_id = result.memories[0].memory_id
+        return {"links": [{"old_id": "old-1", "new_id": new_id, "relation": sorted(ACTING_RELATIONS)[0],
+                           "check_version": CHECK_VERSION}], "held_links": [],
+                "apply": "on", "refused_because": [], "asked": 1, "check_errors": 0, "dense": "on",
+                "check_version": CHECK_VERSION, "decisions": []}
+
+    async def stored(pool, fields, result, model_route, **kw):
+        n = len(result.memories)
+        produced, note = grade(n)
+        return {"outcome": "written", "run_id": fields["run_id"], "memories_written": n,
+                "memory_ids": [m.memory_id for m in result.memories], "produced": produced, "note": note}
+
+    spec = create_autospec(store.persist_dream_day, side_effect=stored)
+    monkeypatch.setattr(store, "persist_dream_day", spec)
+    rt = _admission_self()
+
+    async def scenario():
+        world, saver = World(supersede=True, supersede_link=link), InMemorySaver()
+        world.persist = AdmissionRuntime._dream_day_deps(rt, runner=SimpleNamespace(_run_turn=lambda r: None)).persist
+        result = await start_and_grant(world, saver)
+        assert result["status"] == "completed" and result["produced"] is True
+        spec.assert_awaited_once()
+        call = spec.await_args
+        assert call.args[0] is rt.pool and call.args[3] == "memory_distill"
+        assert set(call.kwargs) == set(PERSIST_KW)
+        assert call.kwargs["supersede_plan"]["apply"] == "on"
+        assert [link["old_id"] for link in call.kwargs["supersede_links"]] == ["old-1"]
+    asyncio.run(scenario())
 
 
 def test_dream_day_prepare_twice_yields_identical_memory_ids():

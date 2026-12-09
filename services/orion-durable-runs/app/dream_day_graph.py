@@ -441,9 +441,30 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Every keyword the persist node may send to deps.persist. check_persist_wiring binds exactly these, so a wiring
+# that cannot take them fails when the service builds its graphs (boot, and every test that builds the graph),
+# not at night inside a run. A new keyword goes here first; tests/test_dream_day.py fails when the node sends another.
+PERSIST_KW = ("supersede_plan", "supersede_links")
+
+
+def check_persist_wiring(fn: Callable[..., Any], *, leading: int = 0) -> None:
+    """TypeError when ``fn`` cannot be called the way the persist node calls ``deps.persist``: three positional
+    arguments (after ``leading`` more that the wiring puts first, e.g. the pool) plus every PERSIST_KW name.
+    Reads signatures only; calls nothing. PR #4808: a 3-argument lambda cost the 2026-12-07 night its persist."""
+    import inspect
+
+    try:
+        inspect.signature(fn).bind(*([None] * (leading + 3)), **dict.fromkeys(PERSIST_KW))
+    except TypeError as exc:
+        raise TypeError(f"dream.day persist wiring cannot take the persist node's call "
+                        f"({getattr(fn, '__qualname__', fn)}): {exc}") from exc
+
+
 def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpointer: Any,
                           call_llm: CallLlmFn | None = None, link: LinkFn | None = None):
     from langgraph.graph import END, START, StateGraph
+
+    check_persist_wiring(deps.persist)
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
     retry_wait = retry_wait_node(admission)

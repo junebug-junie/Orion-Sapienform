@@ -730,6 +730,8 @@ def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
                 dropped += 1
         if len(kept) > NOW_MAX_ITEMS:
             _logger.info("temporal_now_items_over_cap n=%s cap=%s", len(kept), NOW_MAX_ITEMS)
+            # The cut items were recorded and not shown to this reader: count them, so "N more" lines stay true.
+            body["dropped_by_total_cap"] = int(body.get("dropped_by_total_cap") or 0) + len(kept) - NOW_MAX_ITEMS
             kept = kept[:NOW_MAX_ITEMS]
         body["items"] = kept
     elif items is not None:

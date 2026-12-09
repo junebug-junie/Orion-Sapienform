@@ -70,3 +70,4 @@ def test_an_older_reader_keeps_the_first_items_of_a_longer_now():
     now = coerce_temporal_now(body)
     assert now is not None
     assert [i.event_id for i in now.items] == [f"chat_turn:{j}" for j in range(NOW_MAX_ITEMS)]
+    assert now.dropped_by_total_cap == 5

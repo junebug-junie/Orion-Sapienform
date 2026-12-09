@@ -56,8 +56,8 @@ from orion.schemas.temporal_self import (
 logger = logging.getLogger(__name__)
 
 # A related ref longer than this is not an id (stored consolidation_window_close rows hold whole chat turns, #4752);
-# it is left out of the item, never cut. Reading URLs run to ~225 chars.
-NOW_REF_MAX = 256
+# it is left out of the item, never cut. Real refs: reading URLs run to ~225 chars, act object_refs are cut at 300.
+NOW_REF_MAX = 512
 NOW_MAX_PINNED = 3  # a need's content rows a reader may pin into its now (build_now ``pinned``)
 USE_WINDOW = timedelta(hours=24)  # a use counts for the metric when cited within 24 h of the event
 EXPERIENCE_PREFIX = "experience:"

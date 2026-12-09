@@ -107,6 +107,11 @@ No build. No runtime config change.
 - A clamped chance was printed as if Orion stated it. Fix: the chronicle query reads `curiosity_finding_bet.clamped`. The label says "at 98% (the most a bet can state; you wrote more)", and the payload carries `stated_p_clamped`. Evidence: `test_a_clamped_chance_is_said_as_the_bound_not_as_orions_own_number`.
 - A long line could drop the label (the need's only subject) and keep the stock phrase. Fix: "nobody has used it yet" goes first, then the label, never the cite. Evidence: `test_the_stock_phrase_gives_way_before_the_subject`.
 
+### Orion review, round 3
+
+- The 1e-10 floor cannot absorb a 4-byte stated_p (0.8999999761581421 misses ln 10 by 2.4e-7). Fix: the chronicle reads the clause's own float8 `b.stated_p` first (`COALESCE(b.stated_p, s.stated_p)`). `round(p, 6)` stays as a second guard. Evidence: the end-to-end Postgres test gives the graded row a different stated_p; with `s.stated_p` read instead, it fails.
+- At the bound, the tail still said Orion gave a 2.0% chance. Fix: for a stated bet at the bound, the tail says "a 2.0% or smaller chance". Evidence: `test_a_clamped_chance_is_said_as_the_bound_not_as_orions_own_number`.
+
 ## Review findings fixed
 
 - Finding: a 90% miss could fall just under the ln 10 bar, because `prediction_turn_self_bet.stated_p` is `real` (0.9 is stored as 0.8999999761581421).

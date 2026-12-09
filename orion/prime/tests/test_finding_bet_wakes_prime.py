@@ -129,6 +129,7 @@ def test_a_clamped_chance_is_said_as_the_bound_not_as_orions_own_number():
     assert event.payload["stated_p_clamped"] is True
     [need] = hg.compute_needs(PrimeStateV1(), DEADLINE, {"surprises": hunger_read(event)})
     assert "at 98% (the most a bet can state; you wrote more), missed" in need.content
+    assert "gave what happened a 2.0% or smaller chance" in need.content   # the tail never quotes the bound as yours
     unclamped = S.finding_bet(chronicle_row(bet, graded))
     assert "stated_p_clamped" not in unclamped.payload and "you wrote" not in unclamped.label
 

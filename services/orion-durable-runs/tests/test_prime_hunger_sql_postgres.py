@@ -250,6 +250,7 @@ def test_a_ninety_percent_miss_survives_the_real_column_end_to_end():
                 "INSERT INTO curiosity_finding_bet (run_id, line, placed_at, status, observable, expected_op,"
                 " expected_a, deadline, stated_p, why) VALUES ('r90', 'bet: ...', %s, 'placed', 'SELECT 1', '>', 0.4,"
                 " %s, 0.9, 'named misses run high')", (placed_at, AS_OF))
+            graded = {**graded, "stated_p": 0.5}   # which column is read: the clause's float8, not the real
             cols = list(graded)
             await conn.execute(f"INSERT INTO prediction_turn_self_bet ({', '.join(cols)})"
                                f" VALUES ({', '.join(['%s'] * len(cols))})", [graded[c] for c in cols])

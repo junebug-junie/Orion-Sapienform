@@ -347,7 +347,11 @@ def chance_words(source_kind: Any, chance: float) -> str:
     if str(source_kind or "") in OUTCOME_SURPRISAL_KINDS:
         return f"the forecast gave what happened a {chance:.1%} chance"
     if str(source_kind or "") in STATED_BET_KINDS:
-        return f"your own bet in a curiosity run gave what happened a {chance:.1%} chance"
+        from orion.curiosity.finding_bet import P_MIN
+        # At the bound the stated chance may have been clamped (you wrote 99.9%, it was scored at 98%), so the true
+        # chance you gave what happened is at most the bound (Orion's review of PR #4819, round 3, q2).
+        at = f"{P_MIN:.1%} or smaller" if chance <= P_MIN + 1e-9 else f"{chance:.1%}"
+        return f"your own bet in a curiosity run gave what happened a {at} chance"
     return f"the act ledger's estimate for this kind of act gave what happened a {chance:.1%} chance"
 
 

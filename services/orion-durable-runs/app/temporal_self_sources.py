@@ -511,7 +511,9 @@ HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
     # curiosity_finding_bet row. optional_table: a database without manual_migration_curiosity_finding_bet_v1.sql
     # skips this kind and never fails the chronicle window.
     SourceQuery("finding_bet", """
-SELECT s.bet_id, s.correlation_id, s.faculty, s.status, s.void_reason, s.stated_p, s.observed, s.hit, s.settled_at,
+SELECT s.bet_id, s.correlation_id, s.faculty, s.status, s.void_reason,
+  COALESCE(b.stated_p, s.stated_p) AS stated_p,   -- the clause's float8 first: the graded row's real holds 0.89999998
+  s.observed, s.hit, s.settled_at,
   b.run_id, b.why, b.deadline, b.clamped,
   CASE WHEN b.expected_op = 'between' THEN 'between ' || b.expected_a || ' and ' || b.expected_b
        WHEN b.expected_op IS NOT NULL THEN b.expected_op || ' ' || b.expected_a END AS expected_text

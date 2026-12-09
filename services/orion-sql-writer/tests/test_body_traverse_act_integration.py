@@ -10,7 +10,9 @@ Test C (Phase 6, spec 2026-12-09-body-car-phase6-command-mode-spec.md section 6.
 first outcome row of an admitted Orion move carries both traverse acts, and sql-writer opens them in the transaction
 that stores that row (app/physical_body_persist.py upsert_action_in_session). A replay opens nothing new; a refusal
 or a drive of Juniper's opens none; the row and its acts land together or not at all; an RC takeover closes both
-acts censored. The view embodied_witness_reason_counts is created from the real grant file and read.
+acts censored. The same holds through the path the worker runs (handle_physical_body_envelope -> db_upsert_action:
+one session, one commit). The view embodied_witness_reason_counts is created from the real grant file and read, and
+`dig body car`'s two table reads run on the real tables.
 
 Opt-in like the other DB tests (ORION_SQL_WRITER_TEST_DATABASE_URI, a scratch database; a throwaway schema). The
 embodied_action table is created from the real migration files (v1 then v2), so the reader, the writer's model and
@@ -275,6 +277,71 @@ def test_c_the_row_and_its_acts_land_together_or_not_at_all(session, monkeypatch
     assert _action(session) is not None and len(_acts_of(session)) == 2
 
 
+def _fresh_sessions(session, monkeypatch):
+    """Point app.db at the scratch schema, a new session per call, as the worker's thread-local registry gives."""
+    import app.db as app_db
+
+    factory = sessionmaker(bind=session.get_bind())
+    monkeypatch.setattr(app_db, "get_session", lambda: factory())
+    monkeypatch.setattr(app_db, "remove_session", lambda: None)
+
+
+def test_c_the_worker_path_commits_the_row_and_its_acts_in_one_transaction(session, monkeypatch):
+    """Acceptance check 5 through the production entry, not the in-session helper: db_upsert_action owns the
+    session and the single commit, and handle_physical_body_envelope acks only after it."""
+    import asyncio
+
+    from test_physical_body_persist import SVC, FakeBus, env_of
+
+    _fresh_sessions(session, monkeypatch)
+    first = _orion("accepted", 0.0, acts=True)
+    assert pbp.db_upsert_action(first, node="hermes", received_at=T0) is True
+    session.rollback()   # a new snapshot: only committed rows are visible
+    assert _action(session)["status"] == "accepted"
+    assert [a["act_id"] for a in _acts_of(session)] == [MOTOR_ID, WITNESS_ID]
+    assert [a["opened_at"] for a in _acts_of(session)] == [T0, T0]
+    # The outbox replays it: nothing to write, nothing opens, and the caller is told so (it still acks).
+    assert pbp.db_upsert_action(first, node="hermes", received_at=T0 + timedelta(seconds=30)) is False
+    session.rollback()
+    assert [a["opened_at"] for a in _acts_of(session)] == [T0, T0]
+
+    # An act that cannot open takes the row down with it: no row, a dead letter, and NO ack (the Pi republishes).
+    def boom(*_a, **_k):
+        raise RuntimeError("grammar_acts write failed")
+
+    second, bus, dead = _orion("accepted", 0.0, action_id="orion-move-2", acts=True), FakeBus(), []
+    monkeypatch.setattr(act_ledger, "open_act", boom)
+    ack = asyncio.run(pbp.handle_physical_body_envelope(
+        env_of(second), bus=bus, service=SVC, dead_letter=lambda *a: dead.append(a)))
+    session.rollback()
+    assert ack is None and bus.sent == [] and len(dead) == 1 and "grammar_acts write failed" in dead[0][3]
+    assert _action(session, "orion-move-2") is None and _acts_of(session, "orion-move-2") == []
+    # The republish, with the ledger working again: stored, both acts open, acked by the outbox id.
+    monkeypatch.setattr(act_ledger, "open_act", open_act)
+    ack = asyncio.run(pbp.handle_physical_body_envelope(
+        env_of(second), bus=bus, service=SVC, dead_letter=lambda *a: dead.append(a)))
+    session.rollback()
+    assert ack.event_ids == ["pbo-orion-move-2-accepted"] and not ack.rejected and len(dead) == 1
+    assert _action(session, "orion-move-2") is not None and len(_acts_of(session, "orion-move-2")) == 2
+
+
+def test_c_the_act_ledger_switch_off_stores_the_row_and_opens_no_act(session, monkeypatch):
+    """SQL_WRITER_ACT_LEDGER_ENABLED=false: sql-writer keeps no grammar_acts, so the move is stored with no act.
+    A replay after the switch is back on opens them (the row carries the acts on every replay of its first row)."""
+    from app.settings import settings
+
+    _fresh_sessions(session, monkeypatch)
+    first = _orion("accepted", 0.0, acts=True)
+    monkeypatch.setattr(settings, "sql_writer_act_ledger_enabled", False)
+    assert pbp.db_upsert_action(first, node="hermes", received_at=T0) is True
+    session.rollback()
+    assert _action(session) is not None and _acts_of(session) == []
+    monkeypatch.setattr(settings, "sql_writer_act_ledger_enabled", True)
+    assert pbp.db_upsert_action(first, node="hermes", received_at=T0 + timedelta(seconds=5)) is True
+    session.rollback()
+    assert [a["act_id"] for a in _acts_of(session)] == [MOTOR_ID, WITNESS_ID]
+
+
 def test_c_refusals_and_drives_of_junipers_open_no_act(session):
     rows = [
         _orion("rejected", 0.0, action_id="orion-soon", reason="admission:too_soon", retry_after_s=2.0, acts=True),
@@ -357,3 +424,17 @@ def test_c_session_end_demonstration_and_the_witness_count_view_on_the_real_tabl
         "SELECT day::text, source, witness_reason, n FROM embodied_witness_reason_counts ORDER BY 1, 2, 3"))]
     assert counts == [("2026-12-08", "orion", "none", 1), ("2026-12-08", "orion", "uncalibrated", 1),
                       ("2026-12-08", "rc", "late_pair", 1), ("2026-12-09", "orion", "uncalibrated", 1)]
+
+    # `dig body car` reads these tables as orion_readonly (orion/dig/body_car.py). Its two table reads run here on
+    # the tables the migrations made, so a column it names that v1 + v2 do not have fails here, not live.
+    from orion.dig import body_car
+
+    drives = {r["action_id"]: r for r in session.execute(text(body_car.ACTIONS_SQL.format(n=10))).mappings()}
+    assert set(drives) == {demo.action_id, MOVE, "orion-move-2", "orion-soon"}
+    shown = drives[demo.action_id]
+    assert (shown["trace_samples"], shown["trace_truncated"], shown["demo_kind"], shown["human_label"]) == (
+        4, False, "drive", "not_moved")
+    assert drives[MOVE]["why"] == "see what is behind the lamp" and drives[MOVE]["trace_samples"] is None
+    assert drives[MOVE]["orion_session_id"] == "session:juniper:abc"
+    changes = [r["kind"] for r in session.execute(text(body_car.EVENTS_SQL.format(n=10))).mappings()]
+    assert changes == ["session_ended"]

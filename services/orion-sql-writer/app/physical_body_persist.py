@@ -25,7 +25,7 @@ is no act without its action row and no second outbox path. A replay opens nothi
 traverse_acts opens none, and neither does a refusal (admission: or gate:) or a row that is not Orion's.
 A session end arrives as a state row with change_kind "session_ended" and is stored like any other
 change (to_value = the ended reason, detail = lease id, who, moves used, moves max).
-traverse_acts and retry_after_s are message fields only, never columns.
+traverse_acts and retry_after_s are message fields only, never columns (MESSAGE_ONLY_FIELDS).
 
 A payload that does not validate, or an unknown physical_body.* kind, is dead-lettered
 (bus_fallback_log) and acked as rejected {event_id: reason} when an event id can be read, so the Pi
@@ -73,6 +73,11 @@ ORION_SOURCE = "orion"
 # The runtime's motion-gate refusal prefix (services/orion-body-runtime/app/runtime.py f"gate:{adm.reason}").
 GATE_REASON_PREFIX = "gate:"
 ACT_OPEN_COMPONENT = "sql-writer.physical_body_persist"
+# Outcome fields that are deliberately NOT columns of embodied_action (tests pin that every other outcome field
+# lands in a column, so a new field cannot be dropped without a decision here):
+# * traverse_acts: opened as grammar_acts rows in the same transaction; the ledger is their store.
+# * retry_after_s: a hint for the caller of one refused request ("wait N s"); stale the moment it is read.
+MESSAGE_ONLY_FIELDS = frozenset({"traverse_acts", "retry_after_s"})
 
 
 def is_physical_body_kind(kind: str) -> bool:

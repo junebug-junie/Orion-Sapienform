@@ -4,7 +4,8 @@
 --
 --   why               Orion's reason for an Orion move, in Orion's words (1..280 chars). Copied from the request
 --                     onto the row. Shown in the Temporal Self label. No code path copies it to an outside system.
---   orion_session_id  the session lease the row belongs to (an Orion move or an RC demonstration).
+--   orion_session_id  the session lease the row belongs to (an Orion move, an RC demonstration, or an attended
+--                     nudge made while a session is armed).
 --   human_label       moved / not_moved / wheels_up / confounder:<word>. Given by a person at drive time; Orion
 --                     never infers one. NULL: no label.
 --   label_by          who gave human_label (self-declared, issue #4511).

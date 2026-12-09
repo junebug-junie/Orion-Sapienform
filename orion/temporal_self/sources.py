@@ -1791,19 +1791,37 @@ def embodied_orion_action_label(row: Row) -> str:
                 + (f" (why: {why})" if why else ""))
 
 
+def _embodied_rc_shape(row: Row) -> str:
+    """'3.0 s under the RC sticks' for an RC demonstration (Phase 6 spec 6.4). Nobody requested it, so there is no
+    requested speed or ttl to print: a '?' here would read as lost data. The length runs from the first mode=rc
+    telemetry line (applied.applied_at) to the last (ended_at); it is left out when either is missing."""
+    applied = _json(row.get("applied")) or {}
+    start = applied.get("applied_at") if isinstance(applied, dict) else None
+    end = row.get("ended_at")
+    secs = None
+    if start not in (None, "") and end not in (None, ""):
+        try:
+            secs = (as_utc(end) - as_utc(start)).total_seconds()
+        except (TypeError, ValueError):
+            secs = None
+    return (f"{secs:.1f} s " if secs is not None and secs >= 0 else "") + "under the RC sticks"
+
+
 def embodied_action_label(row: Row) -> str:
     """'drive 0.2 s at 40/40 — applied, motion not observed (attended nudge; operator claimed: hermes, not verified,
     issue #4511)'. Code-written, no model prose. An Orion-source row reads in Orion's first person
-    (embodied_orion_action_label).
+    (embodied_orion_action_label). An RC demonstration reads 'drove 3.0 s under the RC sticks — ...'.
 
     Says "drove" only when the camera witness saw motion (motion_observed True); the Uno ack is not motion."""
-    if str(row.get("source") or "") == EMBODIED_ORION_SOURCE:
+    source = str(row.get("source") or "")
+    if source == EMBODIED_ORION_SOURCE:
         return embodied_orion_action_label(row)
     req = _json(row.get("requested")) or {}
     req = req if isinstance(req, dict) else {}
     ttl = _finite(req.get("ttl_ms"))
     secs = f"{ttl / 1000.0:.1f} s" if ttl is not None else "? s"
     speeds = f"{_speed(req.get('left'))}/{_speed(req.get('right'))}"
+    shape = _embodied_rc_shape(row) if source == "rc" else f"{secs} at {speeds}"
     status = str(row.get("status") or "")
     who = _embodied_who(row)
     witness = _embodied_witness_words(row)
@@ -1811,12 +1829,12 @@ def embodied_action_label(row: Row) -> str:
     after = (" after " + ", ".join(s.replace("_", " ") for s in earlier)) if earlier else ""
     if status == "completed":
         verb = "drove" if (embodied_witnessed(row) and row.get("motion_observed") is True) else "drive"
-        return clip(f"{verb} {secs} at {speeds} — applied{after}, {witness} ({who})")
+        return clip(f"{verb} {shape} — applied{after}, {witness} ({who})")
     reason = str(row.get("reason") or "").strip()
     what = status.replace("_", " ") + (f" ({reason})" if reason else "") + after
     # The who-clause goes last (PR #4797 review, question 7): the now cuts a label at NOW_LABEL_MAX after adding the
     # kind word and a "revised: " marker, and a cut must take the unverified operator claim, not the witness words.
-    return clip(f"drive {secs} at {speeds} — {what}, {witness} ({who})")
+    return clip(f"drive {shape} — {what}, {witness} ({who})")
 
 
 def _not_after_stored(t: Any, stored_at: Any) -> datetime | None:

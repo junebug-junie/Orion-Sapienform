@@ -447,6 +447,34 @@ def test_migration_v2_auto_applies_and_adds_exactly_the_phase6_columns():
     assert "create" not in " ".join(body).lower() and "grant" not in " ".join(body).lower()
 
 
+def test_every_outcome_field_lands_in_a_column_or_is_named_message_only():
+    """A field added to PhysicalBodyOutcomeV1 must be given a column, or be named in MESSAGE_ONLY_FIELDS with the
+    reason it is not stored. Without this pin a new field is dropped at the fold and nobody decides."""
+    lands_in = {
+        "body_id": "body_id", "action_id": "action_id", "command_id": "cmd_id", "correlation_id": "correlation_id",
+        "status": "status", "reason": "reason", "observed_at": "timeline", "evidence_refs": "evidence_refs",
+        "source": "source", "who": "who", "uno_session": "uno_session", "seq": "seq",
+        "requested_left": "requested", "requested_right": "requested", "requested_ttl_ms": "requested",
+        "applied_left": "applied", "applied_right": "applied", "applied_at": "applied",
+        "motion_observed": "motion_observed", "witness_reason": "witness_reason", "witness": "witness",
+        **{name: name for name in V2_COLUMNS},
+    }
+    envelope_only = {"kind", "schema_version"}   # the route, not data
+    assert pbp.MESSAGE_ONLY_FIELDS == {"traverse_acts", "retry_after_s"}
+    assert set(PhysicalBodyOutcomeV1.model_fields) == set(lands_in) | envelope_only | pbp.MESSAGE_ONLY_FIELDS
+    assert set(lands_in.values()) <= set(pbp._ACTION_COLUMNS)
+    # And each one really lands: one row that sets them all, folded once.
+    full = rc_outcome(human_label="moved", label_by="juniper", why="set only to prove the column", seq=3,
+                      command_id="cmd9", requested_left=1, requested_right=2, requested_ttl_ms=300,
+                      witness_reason="witnessed", motion_observed=True, witness={"peak_shift_px": 4.0},
+                      evidence_refs=["note:x"], retry_after_s=1.0)
+    row, changed = pbp.merge_action_row(None, full, node="hermes", received_at=T0, now=T0)
+    assert changed and set(row) == set(pbp._ACTION_COLUMNS)
+    empty = {name for name in set(lands_in.values()) if row[name] in (None, {}, [])}
+    assert empty == set(), f"set on the message, missing on the row: {sorted(empty)}"
+    assert not (pbp.MESSAGE_ONLY_FIELDS & set(row))
+
+
 def orion_outcome(status, dt, **kw) -> PhysicalBodyOutcomeV1:
     """One outcome row of an Orion move as the Pi sends it (seam 1): source/who orion, action id orion-<uuid>,
     the lease id, and why on every row."""

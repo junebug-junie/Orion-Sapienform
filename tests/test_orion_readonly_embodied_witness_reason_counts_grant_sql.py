@@ -8,6 +8,7 @@ services/orion-sql-writer/tests/test_body_traverse_act_integration.py.
 """
 from __future__ import annotations
 
+import importlib.util
 import re
 from pathlib import Path
 
@@ -38,6 +39,33 @@ def test_the_view_is_counts_by_day_source_and_witness_reason_only():
     # Counts and code words only: Orion's why, the operator name, the trace and the label are not in it.
     for private in ("why", "who", "applied_trace", "human_label", "label_by", "correlation_id", "evidence_refs"):
         assert not re.search(rf"\b{private}\b", select), private
+
+
+def _blind_gate():
+    spec = importlib.util.spec_from_file_location("gate", ROOT / "scripts/check_orion_readonly_blind_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_view_shows_no_experiment_arm_and_the_blind_gate_finds_its_grant():
+    """Issues #4914 / #4918: a grant to orion_readonly once unblinded the dream experiment. Before this grant is
+    trusted: the table under the view is on no blind list, no view column is arm-shaped by the live gate's own
+    rules (scripts/check_orion_readonly_blind_live.py), and the gate's reverse check ("every readable relation is
+    named by a grant file") will find this file. If embodied_action ever gains a blinded column, this fails and
+    the view must be read again."""
+    from orion.sky_trail.blind import BLIND_COLUMNS
+
+    gate = _blind_gate()
+    assert "embodied_action" not in BLIND_COLUMNS and "embodied_witness_reason_counts" not in BLIND_COLUMNS
+    cols = re.findall(r" AS (\w+)", STATEMENTS[1].split(" AS ", 1)[1])
+    arm_named = set(re.findall(r"'(\w+)'", gate.ARM_COLUMNS_SQL.split("c.column_name IN (", 1)[1].split(")", 1)[0]))
+    assert {"arm", "cycle_json"} <= arm_named, "the gate's arm-column list was read"
+    for col in cols:
+        assert col not in arm_named and not re.fullmatch(r"(?:[a-z0-9]+_)*arms?", col), col
+    assert "*" not in STATEMENTS[1].replace("count(*)", ""), "named columns only: a new column never joins the view"
+    assert gate.granted_relations(SQL) == [VIEW]
+    assert VIEW in gate.named_anywhere(ROOT)
 
 
 def test_no_write_or_wider_privilege():

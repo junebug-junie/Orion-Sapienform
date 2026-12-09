@@ -382,3 +382,24 @@ def test_session_ended_is_not_now_worthy_and_an_rc_demonstration_keeps_the_phase
     assert seen.label.endswith("(RC; operator claimed: juniper, not verified, issue #4511)")
     lost = S.embodied_action(_action(**{**demo, "reason": "serial_disconnect"}, status="failed"))
     assert lost is not None and lost.verdict == "failed"
+
+
+def test_an_rc_demonstration_label_never_prints_a_request_it_does_not_have():
+    """Nobody requested an RC drive, so its row has no requested speeds or ttl. The Phase 4 label would read
+    'drove ? s at ?/?', which looks like lost data. It says whose sticks, and how long when the row knows:
+    first mode=rc sample (applied.applied_at, as sql-writer stores it: ISO text) to the last (ended_at)."""
+    end = T + timedelta(seconds=3)
+    demo = dict(source="rc", who="juniper", reason="rc_demonstration", requested={}, ended_at=end,
+                applied={"left": 55, "right": 60, "applied_at": T.isoformat()}, action_id="rc-session:juniper:abc-1")
+    seen = S.embodied_action_label(_action(**demo, motion_observed=True, witness_reason="witnessed"))
+    assert seen == ("drove 3.0 s under the RC sticks — applied, motion witnessed"
+                    " (RC; operator claimed: juniper, not verified, issue #4511)")
+    lost = S.embodied_action_label(_action(**{**demo, "reason": "serial_disconnect"}, status="failed"))
+    assert lost.startswith("drive 3.0 s under the RC sticks — failed (serial_disconnect), motion not observed (RC; ")
+    # No start time on the row (an older writer): the length is left out, never guessed.
+    bare = S.embodied_action_label(_action(**{**demo, "applied": {"left": 55, "right": 60}}, status="failed"))
+    assert bare.startswith("drive under the RC sticks — failed")
+    for label in (seen, lost, bare):
+        assert "?" not in label and " at " not in label, label
+    # An attended nudge keeps its Phase 4 words.
+    assert S.embodied_action_label(_action(status="failed")).startswith("drive 0.2 s at 40/40 — failed")

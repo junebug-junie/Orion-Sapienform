@@ -243,6 +243,11 @@ def test_d4_orion_moves_through_the_real_read():
             cur = await conn.execute(sql, {"lo": LO, "hi": HI})
             read = {r["action_id"] for r in await cur.fetchall()}
         assert read == {"orion-done", "orion-bare", "orion-gate", "rc-session:juniper:abc-1"}
+        # session_ended is lease bookkeeping: the body-event read leaves it out too, before the adapter does.
+        async with pool.connection() as conn:
+            sql = next(q.sql for q in QUERIES if q.kind == "embodied_body_event")
+            cur = await conn.execute(sql, {"lo": LO, "hi": HI})
+            assert [r["event_id"] for r in await cur.fetchall()] == []
         _, events = await SourceReader(pool, TZ).read(LO, HI, ticks=False,
                                                       kinds=("embodied_action", "embodied_body_event"))
         by_id = {e.event_id: e for e in events}
@@ -269,3 +274,55 @@ def test_a_database_without_v2_still_reads_orion_moves_with_no_why():
         assert "why" not in events[0].payload
 
     with_db(scenario)
+
+
+def test_6f_an_orion_move_revised_by_an_uncalibrated_witness_keeps_uncalibrated_in_the_shown_label():
+    """Acceptance check 6f and decision D4 on the real rail, not hand-built: the embodied_action row -> the
+    chronicle's read -> the store -> the words the now shows.
+
+    The move is stored completed with no witness yet, and is felt (D4). The witness follow-up lands
+    (uncalibrated, issue #4744): sql-writer moves stored_at, the next window reads the row again, and the store
+    revises the same event (payload.supersedes). The shown label is cut at NOW_LABEL_MAX with a 280-character
+    why on it; it must still say "uncalibrated", and it must say "revised"."""
+    sys.path.insert(0, str(SERVICE_ROOT / "evals"))
+    import temporal_self_fixture_db as fdb
+
+    from app.temporal_self_sources import SourceReader
+    from app.temporal_self_store import INSERT_EVENT_SQL, event_row
+    from orion.schemas.temporal_self import NOW_LABEL_MAX
+    from orion.temporal_self.now import now_label
+
+    why = ("I want to see what is behind the lamp, because the light changed twice this morning and I could not "
+           "tell from the office camera whether something moved there or whether it was only the sun. " * 2)[:280]
+    eid = "embodied_action:orion-m1"
+
+    async def scenario(pool):
+        async with pool.connection() as conn:
+            await fdb.create_schema(conn)
+        await _insert_orion(pool, "orion-m1", status="completed", reason="applied_output_ttl_elapsed", why=why)
+        reader, mid = SourceReader(pool, TZ), LO + timedelta(hours=2)
+        _, first = await reader.read(LO, mid, ticks=False, kinds=("embodied_action",))
+        assert [e.event_id for e in first] == [eid], "D4: felt with motion_observed NULL and no witness at all"
+        assert first[0].label.startswith(
+            "I asked to move forward, low, 0.5 s: Uno applied it; motion not observed (why: ")
+        async with pool.connection() as conn:
+            await conn.execute(INSERT_EVENT_SQL, event_row(first[0]))
+            await conn.execute("UPDATE embodied_action SET witness_reason = 'uncalibrated', stored_at = %s"
+                               " WHERE action_id = 'orion-m1'", (LO + timedelta(hours=3),))
+        _, again = await reader.read(mid, HI, ticks=False, kinds=("embodied_action",))
+        assert [e.event_id for e in again] == [eid]
+        async with pool.connection() as conn:
+            await conn.execute(INSERT_EVENT_SQL, event_row(again[0]))
+            cur = await conn.execute("SELECT label, verdict, payload_json FROM temporal_self_event"
+                                     " WHERE event_id = %s", (eid,))
+            row = await cur.fetchone()
+        payload = row["payload_json"]
+        assert (payload["witness_reason"], payload["motion_observed"]) == ("uncalibrated", None)
+        assert [s["witness_reason"] for s in payload["supersedes"]] == [None], "one revision; the old words are kept"
+        assert payload["why"] == " ".join(why.split()), "the whole reason stays in the payload when the label cuts it"
+        shown = now_label("embodied_action", row["label"], row["verdict"], payload)
+        assert shown.startswith("revised: embodied action: I asked to move forward, low, 0.5 s: Uno applied it; "
+                                "motion not observed (uncalibrated) (why: I want to see")
+        assert len(shown) == NOW_LABEL_MAX and shown.endswith("…"), "the cut happened, and took only the reason"
+
+    with_db(scenario, v2=True)

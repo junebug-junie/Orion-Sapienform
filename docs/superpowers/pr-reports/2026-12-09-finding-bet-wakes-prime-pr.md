@@ -101,6 +101,12 @@ orion/prime/evals/run_prime_hunger_surprisal_replay.py not run: there are no fin
 No build. No runtime config change.
 ```
 
+### Orion review, round 2
+
+- The lifecycle test read hunger with the strict bar, while production passes the floor. Fix: the test helper uses `SURPRISE_BAR_FLOOR`. A new Postgres test stores 5e-11 nats under ln 10 (read) and 1e-9 under (not read). Evidence: with the strict bar swapped back in, that test fails.
+- A clamped chance was printed as if Orion stated it. Fix: the chronicle query reads `curiosity_finding_bet.clamped`. The label says "at 98% (the most a bet can state; you wrote more)", and the payload carries `stated_p_clamped`. Evidence: `test_a_clamped_chance_is_said_as_the_bound_not_as_orions_own_number`.
+- A long line could drop the label (the need's only subject) and keep the stock phrase. Fix: "nobody has used it yet" goes first, then the label, never the cite. Evidence: `test_the_stock_phrase_gives_way_before_the_subject`.
+
 ## Review findings fixed
 
 - Finding: a 90% miss could fall just under the ln 10 bar, because `prediction_turn_self_bet.stated_p` is `real` (0.9 is stored as 0.8999999761581421).

@@ -512,7 +512,7 @@ HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
     # skips this kind and never fails the chronicle window.
     SourceQuery("finding_bet", """
 SELECT s.bet_id, s.correlation_id, s.faculty, s.status, s.void_reason, s.stated_p, s.observed, s.hit, s.settled_at,
-  b.run_id, b.why, b.deadline,
+  b.run_id, b.why, b.deadline, b.clamped,
   CASE WHEN b.expected_op = 'between' THEN 'between ' || b.expected_a || ' and ' || b.expected_b
        WHEN b.expected_op IS NOT NULL THEN b.expected_op || ' ' || b.expected_a END AS expected_text
 FROM prediction_turn_self_bet s

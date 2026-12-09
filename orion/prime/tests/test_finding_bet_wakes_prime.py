@@ -42,7 +42,7 @@ def hunger_read(event) -> list[dict]:
     (column >= ln 10, an outcome surprisal, not Prime's own kind) and the endpoint's registered-organ filter and shape."""
     registry = load_organs()
     column = stored_payload_surprise(event.payload)
-    if (column is None or column < hg.SURPRISE_BAR_NATS
+    if (column is None or column < hg.SURPRISE_BAR_FLOOR   # the bar main.py passes the SQL
             or not hg.is_outcome_surprisal(event.source_kind, event.payload)
             or event.source_kind in registry.kinds_of("prime") or event.source_kind not in registry.organ_of):
         return []
@@ -118,6 +118,34 @@ def test_a_huge_event_id_still_keeps_the_cite():
          "surprise_nats": math.log(20)}
     [need] = hg.compute_needs(PrimeStateV1(), DEADLINE, {"surprises": [s]})
     assert len(need.content) <= hg.CONTENT_CAP and need.content.endswith(f"[experience:{eid}]")
+
+
+def test_a_clamped_chance_is_said_as_the_bound_not_as_orions_own_number():
+    """Orion's review of PR #4819, round 2, q3: a stated 0.99 is stored and scored at P_MAX (0.98). The wake line
+    must not say Orion stated 98%: the label names the bound and says Orion wrote more."""
+    bet = placed(0.98)
+    graded = settle_row(bet, DEADLINE, value=0.2)
+    event = S.finding_bet({**chronicle_row(bet, graded), "clamped": ["stated_p"]})
+    assert event.payload["stated_p_clamped"] is True
+    [need] = hg.compute_needs(PrimeStateV1(), DEADLINE, {"surprises": hunger_read(event)})
+    assert "at 98% (the most a bet can state; you wrote more), missed" in need.content
+    unclamped = S.finding_bet(chronicle_row(bet, graded))
+    assert "stated_p_clamped" not in unclamped.payload and "you wrote" not in unclamped.label
+
+
+def test_the_stock_phrase_gives_way_before_the_subject():
+    """Orion's review of PR #4819, round 2, q5: Prime cannot open an experience by id, so the label is the need's
+    only subject. When the line is too long, "nobody has used it yet" is dropped before the label is cut."""
+    eid = "finding_bet:curiosity.finding:" + "x" * 60
+    s = {"event_id": eid, "organ": "curiosity", "source_kind": "finding_bet", "label": "finding bet: " + "y" * 300,
+         "surprise_nats": math.log(20)}
+    [need] = hg.compute_needs(PrimeStateV1(), DEADLINE, {"surprises": [s]})
+    assert len(need.content) <= hg.CONTENT_CAP and need.content.endswith(f"[experience:{eid}]")
+    assert "nobody has used it yet" not in need.content
+    assert "curiosity: finding bet: yyyy" in need.content
+    short = {**s, "event_id": "finding_bet:1", "label": "finding bet: short"}
+    [need] = hg.compute_needs(PrimeStateV1(), DEADLINE, {"surprises": [short]})
+    assert "nobody has used it yet [experience:finding_bet:1]" in need.content
 
 
 def test_a_seventy_percent_miss_and_a_confident_hit_wake_nothing():

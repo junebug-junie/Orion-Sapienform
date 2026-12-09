@@ -359,13 +359,19 @@ def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, flo
             continue
         head = f"{s.get('organ') or '?'}: "
         tail = (f" -- {float(s['surprise_nats']):.2f} nats: "
-                f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}; nobody has used it yet")
+                f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}")
+        extra = "; nobody has used it yet"
         cite = f" [experience:{s['event_id']}]"
-        # The label gives way first, then the explanation; never the cite. compute_needs cuts content at CONTENT_CAP,
-        # so a long label (a finding bet's why) or a long event id must not push the [experience:...] tag off the end.
-        room = max(0, CONTENT_CAP - len(head) - len(tail) - len(cite))
-        label = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:min(160, room)]
-        content = f"{head}{label}{tail}"[:max(0, CONTENT_CAP - len(cite))] + cite
+        # What gives way when the line is too long (compute_needs cuts content at CONTENT_CAP): first the stock
+        # "nobody has used it yet", then the label, then the explanation; never the cite. The cite is bookkeeping
+        # (record_use; Prime cannot open an experience by id), so the label is the need's only subject and outlives
+        # the boilerplate (Orion's review of PR #4819, round 2, q5).
+        full = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:160]
+        budget = max(0, CONTENT_CAP - len(cite))
+        if len(head) + len(full) + len(tail) + len(extra) > budget:
+            extra = ""
+        label = full[:max(0, budget - len(head) - len(tail) - len(extra))]
+        content = f"{head}{label}{tail}{extra}"[:budget] + cite
         out.append(("surprise", drive, content, f"experience:{s['event_id']}", SURPRISE_RECOVERY.total_seconds()))
     return out
 

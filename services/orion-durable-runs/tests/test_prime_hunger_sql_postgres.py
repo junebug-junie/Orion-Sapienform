@@ -196,6 +196,33 @@ def test_a_stored_finding_bet_miss_is_read_by_hunger_and_a_weak_one_is_not():
     with_db(run)
 
 
+def test_the_sql_bar_is_the_floor_constant_not_one_lucky_float():
+    """Orion's review of PR #4819, round 2, q1: pin the SQL bar to SURPRISE_BAR_FLOOR. A stored surprise 5e-11 nats
+    under ln 10 (between the floor and the bar: another float path to a 90% miss) is read; 1e-9 under (a real chance
+    just over 10%) is not. surprise_nats is double precision, so both survive the round trip."""
+    from app.temporal_self_store import INSERT_EVENT_SQL, event_row
+    from orion.curiosity.finding_bet import settle_row
+    from orion.temporal_self import sources as S
+
+    def event(run_id: str, nats: float):
+        bet = {"run_id": run_id, "placed_at": AS_OF - timedelta(days=3), "stated_p": 0.9, "expected_op": ">",
+               "expected_a": 0.4, "expected_b": None}
+        graded = settle_row(bet, AS_OF - timedelta(minutes=30), value=0.2)
+        e = S.finding_bet({**graded, "run_id": run_id, "why": "w", "deadline": AS_OF, "expected_text": "> 0.4"})
+        return e.model_copy(update={"payload": {**e.payload, "surprise_nats": nats}})
+
+    async def run(pool):
+        inside, outside = event("rin", math.log(10) - 5e-11), event("rout", math.log(10) - 1e-9)
+        async with pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.executemany(INSERT_EVENT_SQL, [event_row(e) for e in (inside, outside)])
+        rows, _, _, _ = await hunger(pool)
+        assert [r["event_id"] for r in rows] == [inside.event_id]
+        assert rows[0]["surprise_nats"] == math.log(10) - 5e-11
+
+    with_db(run)
+
+
 def test_a_ninety_percent_miss_survives_the_real_column_end_to_end():
     """Review of this PR: prediction_turn_self_bet.stated_p is real, so 0.9 is stored as 0.89999998. The whole live
     chain on Postgres: Hub's clause row + orion-prediction's graded row -> the chronicle's finding_bet query ->
@@ -231,7 +258,7 @@ def test_a_ninety_percent_miss_survives_the_real_column_end_to_end():
         _, events = await SourceReader(pool, "America/Denver").read(
             AS_OF - timedelta(hours=1), AS_OF, ticks=False, kinds={"finding_bet"})
         [e] = events
-        assert e.payload["stated_p"] == 0.9
+        assert e.payload["stated_p"] == 0.9 and "stated_p_clamped" not in e.payload   # b.clamped read, '{}'
         async with pool.connection() as conn:
             async with conn.cursor() as cur:
                 await cur.executemany(INSERT_EVENT_SQL, [event_row(e)])

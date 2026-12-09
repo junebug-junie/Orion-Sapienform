@@ -1558,7 +1558,14 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
     word = "held" if hit else "missed"
     expected = f" {row['expected_text']}" if row.get("expected_text") else ""
     # now_label already prefixes the kind's words ("finding bet: "), so the label does not repeat them.
-    label = f"stated{expected} at {p:.0%}, {word}: {row.get('why') or 'no why'}"
+    # A stated chance outside [P_MIN, P_MAX] is stored at the bound and scored there; the label says so, so the wake
+    # line never puts a number in Orion's mouth that Orion did not write (Orion's review of PR #4819, round 2, q3).
+    clamped = "stated_p" in (row.get("clamped") or ())
+    if clamped:
+        payload["stated_p_clamped"] = True
+    at = f"{p:.0%} (the {'most' if p >= 0.5 else 'least'} a bet can state; you wrote {'more' if p >= 0.5 else 'less'})" \
+        if clamped else f"{p:.0%}"
+    label = f"stated{expected} at {at}, {word}: {row.get('why') or 'no why'}"
     return _event(
         kind="finding_bet", table="prediction_turn_self_bet", ref=row.get("bet_id"), at=row.get("settled_at"),
         tz_name=tz_name, subject_ref=None, correlation_id=row.get("correlation_id") or f"finding:{run_id}",

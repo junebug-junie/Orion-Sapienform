@@ -422,3 +422,19 @@ def test_the_packet_section_summarises_silence_and_keeps_a_long_impact_end():
     missing["ledger_exists"] = False
     missing_text = "\n".join(rb.earlier_review_lines(missing))
     assert "ledger missing:" in missing_text and "not a review that said nothing" in missing_text
+
+
+def test_cited_brief_marks_tell_a_doubt_from_a_code_record():
+    """Issue #4636: a field note that cites a brief shows what kind of review it was."""
+    doubt = _brief(fence=_fence(unverifiable=True))
+    plain = _brief(turn_id="turn-2")
+    record = _brief(turn_id="turn-3", fence=_fence(impact="NONE"))
+    assert doubt.impact and plain.impact and not record.impact
+    marks = rb.cited_brief_marks([doubt.brief_id, "#7", plain.brief_id, record.brief_id, "rb:9:0000000000"],
+                                 [doubt, plain, record])
+    assert marks == [
+        f"{doubt.brief_id}: an earlier doubt before the merge (unverifiable), not a settled fact",
+        f"{plain.brief_id}: a review before the merge, no doubt flag",
+        f"{record.brief_id}: a code record (no impact words kept)",
+        "rb:9:0000000000: cited review brief is not in the ledger now",
+    ]

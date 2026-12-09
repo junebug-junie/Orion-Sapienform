@@ -251,3 +251,43 @@ def test_notes_began_at_is_the_pollers_no_backfill_cutoff():
     field = re.search(r"field_note_not_before: datetime = Field\((datetime\([^)]*\))\s*,\s*alias=\"PR_FIELD_NOTES_NOT_BEFORE\"",
                       (svc / "app" / "settings.py").read_text())
     assert field and field.group(1) == "datetime(2026, 11, 4, 6, 0, tzinfo=timezone.utc)"
+
+
+# --- rb: cites on a reflection (issue #4636) ------------------------------------------------------
+
+BRIEF = "rb:7:1919c71bcf"
+
+
+def _check_rb(note, because="#7", brief_ids=frozenset({BRIEF})):
+    atlas = _atlas()
+    return fn.check(pr_number=7, merge_sha="abc", merged_at="2026-11-04T01:00:00Z", title="t", flags=fn.FlagsV1(),
+                    bmap=fn.body_map(FILES, atlas, {}), files=FILES, read=[], note=note, because=because,
+                    atlas=atlas, records=[], denylist=DENY, rewrite=False, dig="t", brief_ids=brief_ids)
+
+
+def test_a_reflection_keeps_the_brief_it_cites_inline():
+    rec = _check_rb(f"[pr_text] The builders moved the plan step into the executor. [reflection {BRIEF}] "
+                    "My earlier doubt about it is still open.")
+    assert [(c.label, c.refs) for c in rec.claims] == [("pr_text", ["#7"]), ("reflection", [BRIEF])]
+
+
+def test_a_because_brief_goes_to_the_reflection_only():
+    rec = _check_rb(GOOD, because=f"#7 {BRIEF}")
+    assert [(c.label, c.refs) for c in rec.claims] == [("pr_text", ["#7"]), ("reflection", [BRIEF])]
+
+
+def test_a_brief_not_of_this_pr_is_refused():
+    with pytest.raises(fn.FieldNoteError, match="no live review brief of #7"):
+        _check_rb(GOOD, because="#7 rb:8:aaaaaaaaaa")
+    with pytest.raises(fn.FieldNoteError, match="no live review brief of #7"):
+        _check_rb(GOOD, because=f"#7 {BRIEF}", brief_ids=frozenset())
+
+
+def test_a_brief_backs_a_reflection_only():
+    with pytest.raises(fn.FieldNoteError, match=r"backs a \[reflection\] only"):
+        _check_rb(f"[pr_text {BRIEF}] The builders moved the plan step into the executor.")
+
+
+def test_a_because_of_only_a_brief_still_needs_the_pr():
+    with pytest.raises(fn.FieldNoteError, match="the because lists refs"):
+        _check_rb(GOOD, because=BRIEF)

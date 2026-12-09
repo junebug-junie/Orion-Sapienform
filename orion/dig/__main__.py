@@ -1248,7 +1248,10 @@ def _field_note_packet(number: int, *, with_docs: bool = True) -> dict:
     earlier["ledger_exists"] = review_path.exists()
     return {"pr": pr, "sha": sha, "files": files, "flags": flags, "atlas": atlas, "atlas_error": atlas_error,
             "body_map": bmap, "not_body": fn.not_body(files), "docs_text": docs_text, "read": read, "cuts": cuts,
-            "full_docs": full_docs, "earlier_review": earlier, "review_skipped": review_skipped}
+            "full_docs": full_docs, "earlier_review": earlier, "review_skipped": review_skipped,
+            "review_records": review_records,
+            # A [reflection] may cite one of these (issue #4636): the live briefs of this PR only.
+            "brief_ids": frozenset(b["brief_id"] for b in earlier["briefs"])}
 
 
 def _map_lines(bmap) -> list[str]:
@@ -1379,7 +1382,7 @@ def cmd_field_note(number: int, out: Out) -> str:
     if pk["review_skipped"]:
         review_lines.append(
             f"review-briefs ledger: {pk['review_skipped']} unreadable line(s) skipped in {review_briefs_path()}")
-    action = [*_field_note_action(number, flags, pr, mine), f"full packet: {path}"]
+    action = [*_field_note_action(number, flags, pr, mine, pk["review_records"]), f"full packet: {path}"]
     review_lines = _fit_review_print(lines, review_lines, action)
     return capped(lines, tail="\n".join([*review_lines, *action]))
 
@@ -1387,14 +1390,17 @@ def cmd_field_note(number: int, out: Out) -> str:
 MAX_MAP_LINES = 12
 
 
-def _field_note_action(number: int, flags, pr: dict, mine) -> list[str]:
+def _field_note_action(number: int, flags, pr: dict, mine, review_records=()) -> list[str]:
     from orion.body_atlas import field_notes as fn
+    from orion.body_atlas import review_briefs as rb
 
     if fn.code_record_only(flags):
         why = "dependency-only" if flags.deps_only else f"docs-only, {pr.get('additions', 0) + pr.get('deletions', 0)} lines"
         return [f"no note for this PR ({why}): it gets a code record, not a note (Juniper, 2026-11-04)"]
     if mine and mine.note:
+        marks = rb.cited_brief_marks([r for c in mine.claims for r in c.refs], list(review_records))
         return [f"your note ({mine.note_id}, {mine.written_at[:10]}): {mine.note[:300]}",
+                *(f"  cites {m}" for m in marks),
                 f'to change it: python -P -m orion.dig field-note {number} rewrite "<note>" because "<refs>"']
     return [fn.note_rule(),
             f'write: python -P -m orion.dig field-note {number} write "[pr_text] ... [reflection] ..." '
@@ -1416,7 +1422,7 @@ def cmd_field_note_write(number: int, note: str, because: str, *, rewrite: bool,
             rec = fn.check(pr_number=number, merge_sha=pk["sha"], merged_at=pr["mergedAt"], title=pr["title"],
                            flags=pk["flags"], bmap=pk["body_map"], files=pk["files"], read=pk["read"], note=note,
                            because=because, atlas=pk["atlas"], records=fn.load(path)[0], denylist=_denylist(),
-                           rewrite=rewrite, dig=out.dig)
+                           rewrite=rewrite, dig=out.dig, brief_ids=pk["brief_ids"])
         except fn.FieldNoteError as exc:
             raise DigError(str(exc)) from exc
         fn.append(path, rec)
@@ -1467,9 +1473,17 @@ def cmd_field_notes(start: date, end: date, out: Out) -> str:
     lines = [f"{start} .. {end}: {n_notes} field notes, {len(notes) - n_notes} code records; {coverage}"]
     if skipped:
         lines.append(f"field-notes ledger: {skipped} unreadable line(s) skipped in {field_notes_path()}")
+    from orion.body_atlas import review_briefs as rb
+
+    review_records = None
     for r in notes:
         text = r.note[:300] if r.note else f"code record, not a note: {r.title[:120]}"
         lines.append(f"#{r.pr_number} {r.merged_at[:10]} {text}")
+        cited = [ref for c in r.claims for ref in c.refs if ref.startswith("rb:")]
+        if cited:
+            if review_records is None:  # read only when a note cites a brief (issue #4636)
+                review_records = rb.load(review_briefs_path())[0]
+            lines += [f"  cites {m}" for m in rb.cited_brief_marks(cited, review_records)]
     if missing:
         lines.append("no note yet: " + " ".join(f"#{n}" for n in missing[:30]) + (" ..." if len(missing) > 30 else ""))
     return capped(lines, tail=f"full result: {path}")

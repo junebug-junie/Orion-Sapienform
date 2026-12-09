@@ -362,3 +362,39 @@ def test_three_full_briefs_yield_when_the_body_fills_the_print(gh, capsys):
     full = json.loads(Path(out.strip().splitlines()[-1].split(": ", 1)[1]).read_text())
     stored = [b["brief_id"] for b in full["earlier_review"]["briefs"]]
     assert stored == [rec.brief_id for rec in briefs]
+
+
+def test_a_reflection_cites_this_prs_brief_and_the_reader_sees_the_earlier_doubt(gh, capsys, monkeypatch):
+    """Issue #4636: the note record keeps the brief id a reflection leans on, and a reader of the note can tell an
+    earlier doubt from a settled fact."""
+    monkeypatch.setattr(dig, "_prs", lambda start, end: ([{"number": 7, "mergedAt": "2025-07-03T18:00:00Z"}], []))
+    gh[7]["body"] = "## Summary\n- moved the plan step\n"
+    doubt = _review_brief(7, "turn-a", impact="[pr_diff services/orion-cortex-exec/app/x.py] I doubted the executor "
+                          "would see this.", when="2026-12-06T01:00:00+00:00", unverifiable=True)
+    other_pr = _review_brief(8, "turn-c", impact="[pr_diff services/orion-cortex-exec/app/x.py] Another PR.",
+                             when="2026-12-06T03:00:00+00:00")
+    path = dig.review_briefs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(doubt.model_dump_json() + "\n" + other_pr.model_dump_json() + "\n")
+
+    # A brief of another PR is refused, and so is a brief on a [pr_text] sentence.
+    code, _, err = run(capsys, "field-note", "7", "write",
+                       f"[pr_text] The builders moved the plan step. [reflection {other_pr.brief_id}] I still doubt it.",
+                       "because", "#7")
+    assert code != 0 and "no live review brief of #7" in err
+    code, _, err = run(capsys, "field-note", "7", "write",
+                       f"[pr_text {doubt.brief_id}] The builders moved the plan step into the executor.",
+                       "because", "#7")
+    assert code != 0 and "backs a [reflection] only" in err
+
+    note = "[pr_text] The builders moved the plan step into the executor. [reflection] The earlier doubt is still open."
+    code, out, err = run(capsys, "field-note", "7", "write", note, "because", f"#7 {doubt.brief_id}")
+    assert code == 0, err
+    from orion.body_atlas import field_notes as fn
+
+    rec = fn.live(fn.load(dig.field_notes_path())[0])[7]
+    assert [(c.label, c.refs) for c in rec.claims] == [("pr_text", ["#7"]), ("reflection", [doubt.brief_id])]
+
+    code, out, err = run(capsys, "field-notes", "2025-07-03", "2025-07-03")
+    assert code == 0, err
+    assert f"cites {doubt.brief_id}: an earlier doubt before the merge (unverifiable), not a settled fact" in out

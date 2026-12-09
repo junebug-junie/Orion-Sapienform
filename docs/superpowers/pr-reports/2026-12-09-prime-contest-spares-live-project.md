@@ -16,7 +16,7 @@ Prime's concern slots, decided by the concern contest (docs/superpowers/specs/20
 
 - The concern contest can still close a live project concern: issue #4864 (fixed here).
 - The contest replay eval has no live project concern, so it cannot show this rule: issue #4903 (opened here).
-- An orion-mind test fails on main for an unrelated reason (appetite reads `wh_q`): issue #4900 (opened here).
+- An orion-mind test failed on main for an unrelated reason (appetite reads `wh_q`): issue #4900 (opened here, fixed here with the same one-line test change as PR #4859).
 
 ## What this changes
 
@@ -81,9 +81,10 @@ Forward simulation of live Prime state (read-only Redis `orion:prime:state` and 
 
 ```text
 PYTHONPATH=<worktree> .venv/bin/python -m pytest orion/prime/tests orion/attention/tests/test_concern_contest.py -q  -> 504 passed
-PYTHONPATH=<worktree> .venv/bin/python -m pytest services/orion-mind/tests -q -k "prime or contest or concern"
-  -> 257 passed, 1 failed: test_prime_loop.py::test_the_market_prices_prime_at_its_ceiling_not_a_whole_window.
-     It fails the same way on origin/main (appetite.py reads wh_q, the test fixture lacks it): issue #4900.
+PYTHONPATH=<worktree> .venv/bin/python -m pytest services/orion-mind/tests -q  -> 473 passed
+  (test_prime_loop.py::test_the_market_prices_prime_at_its_ceiling_not_a_whole_window failed on origin/main and here:
+   appetite.py reads wh_q and the test fake lacked it, issue #4900. Fixed here with the same one-line change as
+   PR #4859: wh_q=None on the fake, which means "no measurement", so the cost stays unpriced as the test expects.)
 New tests run against origin/main's slots.py (git archive snapshot): the 4 contest tests fail, as they should;
 the converse tests (closed project, chat promise, standing-line negatives) pass on both.
 ```

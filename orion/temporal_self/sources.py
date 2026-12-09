@@ -1117,6 +1117,13 @@ _REPLY_CONTROL = re.compile(r" \(control(?:, delivered)?\)")
 _ARM_LEFT = re.compile(r"\((?:treated|control)\b|\bholdback\b|\breplica_order\b|\barm\s*[=:]", re.IGNORECASE)
 
 
+def replica_note_names_arm(row: Row) -> bool:
+    """True when the drift guard drops this row: its note still names an arm after the known strip. The chronicle
+    reader logs each such act once (``temporal_self_replica_arm_guard_drop``), so a count of eaten thoughts exists."""
+    raw = str(row.get("outcome_note") or "")
+    return bool(_ARM_LEFT.search(clip(_REPLY_ARM.sub("", raw))))
+
+
 def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One curiosity-replica thought (issue #4257): a CLOSED act of the replica (grammar_acts). Actor
     ``curiosity.replica``: a plan for a replica-arm run (object_ref ``curiosity_replica_plan:<id>``, closed when the

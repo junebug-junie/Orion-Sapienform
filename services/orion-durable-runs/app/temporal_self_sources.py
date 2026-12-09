@@ -93,6 +93,30 @@ def rhythm_clock_count() -> int:
     from orion.rhythm.registry import load_clock_registry
     return len(load_clock_registry().clocks)
 
+
+def complete_census_rows(rows: list[dict], need: int, warned: set) -> list[dict]:
+    """The census windows that have a row for every registry clock. The measure pass writes one row per clock, one
+    at a time (autocommit, about 43 s live for 46 clocks). A census read in the middle would be stored with some
+    clocks and, once stored, never re-read, so a short window waits. Each short window is logged once per process
+    (``temporal_self_census_incomplete``): a census that never fills (an interrupted pass, a failed skip write)
+    is visible in the log, not silent. The 26 h late probe (LATE_PROBE_OVERRIDES) reads it again once it is full."""
+    keep: list[dict] = []
+    for row in rows:
+        try:
+            have = int(row.get("clock_count") or 0)
+        except (TypeError, ValueError):
+            have = 0
+        if have >= need:
+            keep.append(row)
+            continue
+        key = str(row.get("window_end"))
+        if key not in warned:
+            warned.add(key)
+            logger.warning("temporal_self_census_incomplete window_end=%s rows=%s registry_clocks=%s: "
+                           "not read until every clock has a row", key, have, need)
+    return keep
+
+
 QUERIES: tuple[SourceQuery, ...] = (
     SourceQuery("chat_turn", """
 SELECT id, correlation_id, session_id, source, created_at,
@@ -526,9 +550,8 @@ FROM rhythm_clock_measure
 WHERE window_end >= %(lo)s AND window_end < %(hi)s
 GROUP BY window_end
 HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
-  -- The pass writes one row per registry clock, one at a time (autocommit, ~15 s for 46 clocks). A census read
-  -- in the middle would be stored with some clocks and, once stored, never re-read: wait for every clock.
-  AND count(*) >= %(rhythm_clock_count)s
+  -- Completeness (a row for every registry clock) is checked in Python, in complete_census_rows, so a census held
+  -- back is logged, not dropped in silence.
 """, optional_table="rhythm_clock_measure", optional_columns=(
         ("rhythm_clock_measure", "source_first_tick_at"),
         ("rhythm_clock_measure", "source_coverage_sec"),
@@ -661,6 +684,18 @@ class SourceReader:
         self._warned_surprise_kind: set[str] = set()
         self._has_optional_column: set[tuple[str, str]] = set()
         self._warned_optional_column: set[tuple[str, str]] = set()
+        self._warned_census: set[str] = set()
+        self._warned_arm_guard: set[str] = set()
+
+    def _log_arm_guard_drops(self, rows: list[dict]) -> None:
+        """One log line per replica act the drift guard drops (orion/temporal_self/sources.py replica_note_names_arm),
+        so how many replica thoughts the guard eats can be counted from the log. The note itself is never logged."""
+        from orion.temporal_self.sources import replica_note_names_arm
+        for r in rows:
+            act = str(r.get("act_id"))
+            if act not in self._warned_arm_guard and replica_note_names_arm(r):
+                self._warned_arm_guard.add(act)
+                logger.warning("temporal_self_replica_arm_guard_drop act_id=%s actor=%s", act, r.get("actor"))
 
     async def _surprise_kind_sql(self, conn: Any, q: SourceQuery) -> str:
         table = q.surprise_kind_from
@@ -733,8 +768,11 @@ class SourceReader:
                     rows = await _fetch(conn, sql, {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
                                                       "lo_key": _text_key(qlo - timedelta(days=1)),
                                                       "room_streams": sorted(ROOM_STREAMS),
-                                                      "rhythm_clock_count": rhythm_clock_count(),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})
+                    if q.kind == "rhythm_measure":
+                        rows = complete_census_rows(rows, rhythm_clock_count(), self._warned_census)
+                    if q.kind == "replica_thought":
+                        self._log_arm_guard_drops(rows)
                     if q.kind == "street_event" and q.optional_table == "vision_motion_story":
                         rows = await self._street_story_extras(conn, rows)
                     events.extend(ADAPTERS[q.kind](r, self._tz) for r in rows)

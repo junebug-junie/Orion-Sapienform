@@ -774,3 +774,34 @@ def test_a_chronicle_revised_oldest_lowest_drive_keeps_a_seat_in_the_now():
         assert [i.salience for i in items][0] == 0.1        # the rank stays the first store's (issue #4841)
 
     with_db(scenario_fn)
+
+
+def test_census_is_read_only_once_every_registry_clock_has_a_row(monkeypatch):
+    """Orion's review of PR #4859, round 2, question 2: the completeness gate on the real SQL. With the registry at 3
+    clocks, a window with 2 rows gives no census; the third row makes it one census."""
+    import app.temporal_self_sources as sources_mod
+
+    monkeypatch.setattr(sources_mod, "rhythm_clock_count", lambda: 3)
+
+    async def scenario_fn(pool):
+        end = T0 + timedelta(minutes=10)
+
+        def clock(cid, skip=None):
+            return {"clock_id": cid, "window_start": end - timedelta(days=14), "window_end": end,
+                    "rate_period_sec": None if skip else 60.0, "median_tick_gap_sec": None if skip else 60.0,
+                    "spread": None if skip else 0.2, "last_event_phase": None, "load_holds_ge_10m": 0,
+                    "burst": False, "skip_reason": skip}
+
+        reader = SourceReader(pool, TZ)
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "rhythm_clock_measure",
+                                    [clock("a"), clock("b", "unverified_source")]) == 2
+        _, events = await reader.read(T0, T0 + timedelta(hours=1), kinds=["rhythm_measure"])
+        assert [e for e in events if e.source_kind == "rhythm_measure"] == []
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "rhythm_clock_measure", [clock("c")]) == 1
+        _, events = await reader.read(T0, T0 + timedelta(hours=1), kinds=["rhythm_measure"])
+        (census,) = [e for e in events if e.source_kind == "rhythm_measure"]
+        assert census.payload["clock_count"] == 3 and census.payload["measured_count"] == 2
+
+    with_db(scenario_fn)

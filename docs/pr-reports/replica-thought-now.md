@@ -150,6 +150,15 @@ No image built for this branch.
 - Finding (Orion, round 1): the census label "18 skipped" reads as dark clocks.
   - Fix: the label says how many skips have no verified source yet.
   - Evidence: `test_rhythm_census_says_a_skip_with_no_verified_source_is_unwired_not_dark`.
+- Finding (Orion, round 2): a census held back by the completeness gate left no trace.
+  - Fix: the gate moved from SQL into `complete_census_rows`, which logs `temporal_self_census_incomplete` once per short window.
+  - Evidence: `test_census_waits_for_every_registry_clock_and_says_so`; real Postgres: `test_census_is_read_only_once_every_registry_clock_has_a_row` (2 of 3 rows: no census; 3 of 3: one).
+- Finding (Orion, round 2): notes the drift guard drops were not countable.
+  - Fix: the reader logs `temporal_self_replica_arm_guard_drop act_id=...` once per act (never the note).
+  - Evidence: `test_a_replica_note_the_drift_guard_drops_is_logged_once`.
+- Finding (Orion, round 2): the 2026-12-09 graph-table grant could be lost silently.
+  - Fix: `scripts/check_orion_readonly_blind_live.py` checks it forward with the 2026-12-02 files.
+  - Evidence: `test_the_graph_table_grant_is_checked_forward`.
 - Not changed: each replica act now has both an `action_outcome` and a `replica_thought` experience, the same as Prime's acts. The largest replica surprise (0.88) is under Prime hunger's bar (2.30).
 
 ## Restart required
@@ -174,7 +183,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Severity: medium. Concern: the design's replica gate counted plans. Without them it sees about 6 acts a week, under its 10-act floor. Mitigation: issue #4873 (needs Juniper), noted in the spec's gate line.
 - Severity: low. Concern: 18 of 46 clocks have no verified source, so the census skips them. Mitigation: the census label now says so; issue #4874 tracks wiring them.
 - Severity: low. Concern: a new registry clock added mid-day makes that day's census wait for the next pass. Mitigation: deploying the service reruns the pass at boot.
-- Issues opened: issue #4858, issue #4873, issue #4874. Issues closed: issue #4564 (`Fixes` below). Issue #4257 stays open for its one-week live check.
+- Issues opened: issue #4858, issue #4873, issue #4874, issue #4882. Issues closed: issue #4564 (`Fixes` below). Issue #4257 stays open for its one-week live check.
 
 Fixes #4564
 

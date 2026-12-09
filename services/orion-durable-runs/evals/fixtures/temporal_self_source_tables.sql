@@ -46,3 +46,21 @@ CREATE TABLE IF NOT EXISTS substrate_attention_schema (entry_id character varyin
 CREATE TABLE IF NOT EXISTS substrate_reverie_chain (chain_id text, created_at timestamp with time zone, theme_key text, terminal_reason text, ema_salience double precision, committed_proposal_id text, chain_json jsonb, stored_at timestamp with time zone);
 CREATE TABLE IF NOT EXISTS substrate_reverie_thought (thought_id text, correlation_id text, created_at timestamp with time zone, salience double precision, interpretation text, thought_json jsonb, stored_at timestamp with time zone, expectation text, expectation_checkable_by timestamp with time zone, expectation_verdict text, expectation_scored_at timestamp with time zone);
 CREATE TABLE IF NOT EXISTS vision_events (event_id character varying, event_type character varying, narrative text, entities jsonb, tags jsonb, confidence double precision, salience double precision, evidence_refs jsonb, correlation_id character varying, created_at timestamp with time zone, stream_id text);
+
+-- rhythm_measure reads the daily clock census (Layer A1). The columns the chronicle selects; live constraints are
+-- in services/orion-sql-db/manual_migration_rhythm_clock_measure_v1.sql and _v2.sql.
+CREATE TABLE IF NOT EXISTS rhythm_clock_measure (
+  clock_id text,
+  window_start timestamp with time zone,
+  window_end timestamp with time zone,
+  rate_period_sec double precision,
+  median_tick_gap_sec double precision,
+  spread double precision,
+  last_event_phase double precision,
+  load_holds_ge_10m integer,
+  burst boolean,
+  skip_reason text,
+  source_first_tick_at timestamp with time zone,
+  source_coverage_sec double precision,
+  phase_carried_from timestamp with time zone
+);

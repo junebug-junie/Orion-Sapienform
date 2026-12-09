@@ -334,12 +334,24 @@ def test_census_written_three_hours_after_its_window_end_is_counted_late():
     assert any(i.startswith("rhythm_measure:") for i in event_ids(store, late=True))
 
 
-def test_census_waits_for_every_registry_clock():
-    """The pass writes one clock at a time; a census stored half-written is never re-read (code review)."""
-    from app.temporal_self_sources import QUERIES, rhythm_clock_count
+def test_census_waits_for_every_registry_clock_and_says_so(caplog):
+    """The pass writes one clock at a time; a census stored half-written is never re-read (code review). Orion's
+    review of PR #4859, round 2: a short window is held back WITH a log line, once per window, never in silence."""
+    import logging
+
+    from app.temporal_self_sources import QUERIES, complete_census_rows, rhythm_clock_count
     (q,) = [x for x in QUERIES if x.kind == "rhythm_measure"]
-    assert "count(*) >= %(rhythm_clock_count)s" in q.sql
+    assert "rhythm_clock_count" not in q.sql  # checked in Python, so it can log
     assert rhythm_clock_count() >= 40  # the registry, not a constant (46 clocks on 2026-12-09)
+    short = {"window_end": "2026-12-09 07:00:00+00:00", "clock_count": 45}
+    full = {"window_end": "2026-12-08 07:00:00+00:00", "clock_count": 46}
+    warned: set = set()
+    with caplog.at_level(logging.WARNING, logger="app.temporal_self_sources"):
+        assert complete_census_rows([short, full], 46, warned) == [full]
+        assert complete_census_rows([short], 46, warned) == []          # still short: not logged twice
+        assert complete_census_rows([dict(short, clock_count=46)], 46, warned) == [dict(short, clock_count=46)]
+    lines = [r.getMessage() for r in caplog.records if "temporal_self_census_incomplete" in r.getMessage()]
+    assert len(lines) == 1 and "rows=45 registry_clocks=46" in lines[0]
 
 
 def test_a_row_whose_available_time_moves_later_is_not_folded_twice():
@@ -482,3 +494,20 @@ def test_late_deferrals_count_in_the_body_thermal_refusals():
     first_a = min((json.loads(v) for v in store.arcs.values() if json.loads(v)["subject_ref"] == "A"),
                   key=lambda a: a["began_at"])
     assert first_a["body"]["thermal_refusals"] == 1
+
+
+def test_a_replica_note_the_drift_guard_drops_is_logged_once(caplog):
+    """Orion's review of PR #4859, round 2, question 3: the guard's drops are countable from the log, one line per
+    act, and the note text is never logged."""
+    import logging
+
+    from app.temporal_self_sources import SourceReader
+
+    reader = SourceReader(pool=None, tz_name="America/Denver")
+    eaten = {"act_id": "act_x", "actor": "curiosity.replica", "outcome_note": "answered Prime's focus f1: support [arm=treated]"}
+    clean = {"act_id": "act_y", "actor": "curiosity.replica", "outcome_note": "answered Prime's focus f1: support (treated)"}
+    with caplog.at_level(logging.WARNING, logger="app.temporal_self_sources"):
+        reader._log_arm_guard_drops([eaten, clean])
+        reader._log_arm_guard_drops([eaten])
+    lines = [r.getMessage() for r in caplog.records if "temporal_self_replica_arm_guard_drop" in r.getMessage()]
+    assert lines == ["temporal_self_replica_arm_guard_drop act_id=act_x actor=curiosity.replica"]

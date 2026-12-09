@@ -129,7 +129,8 @@ tsc --noEmit on the patched tree: only pre-existing stale _generated/api errors 
 ## Restart required
 
 ```bash
-# on circe, from the clean primary main checkout after merge (Convex function deploy, no container env change)
+# circe post-pull rebuild runs pre_rebuild.sh + post_rebuild.sh (Convex push) for this stack.
+# By hand, from circe's clean primary main checkout after merge:
 cd services/orion-ai-town && bash scripts/pre_rebuild.sh && bash scripts/post_rebuild.sh
 ```
 

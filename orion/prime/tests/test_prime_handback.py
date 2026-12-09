@@ -648,15 +648,34 @@ def test_a_graded_project_is_not_protected():
     assert not any("did not push my project out" in o for o in state.recent_outcomes)
 
 
-def test_a_chat_promise_still_pushes_out_the_project_as_before():
+@pytest.mark.parametrize("who", ["chat_juniper", None])
+def test_a_chat_promise_still_pushes_out_the_project_as_before(who):
     # The converse (Juniper 2026-12-09): a promise from a chat with Juniper keeps today's rule. With nothing it may
     # move (the held promises are chat promises too), the project is the weakest non-promise and is displaced.
     from orion.prime import slots
     held = [_dead_promise("3859e80b792dd7af", "c1", who="chat_juniper", evidence_h=7),
             _dead_promise("56c63b5affb9fd6b", "c2", who="chat_juniper", evidence_h=6), _project()]
-    chat = _dead_promise("dddddddddddddddd", "chat", who="chat_juniper", evidence_h=0)
+    # who=None: an unreadable kind is not judged never-carried (as the take-on lets it through), so it keeps the rule.
+    chat = PrimeConcernV1(concern_id="dddddddddddddddd", text="a promise I made in a chat with Juniper (chat)" if who
+                          else "a promise (no kind in its text)", event_ref="turn:chat", opened_at=T0,
+                          last_evidence_at=T0, turn_who=who)
     state, seated, why = slots.seat_promise(PrimeStateV1(concerns=held), chat, T0)
     assert seated and why is None
     assert [r.concern_id for r in state.concern_record] == ["4ae6ca29d94aff9c"]
     assert state.concern_record[-1].end == "displaced"
     assert not any("did not push my project out" in o for o in state.recent_outcomes)
+
+
+def test_a_never_carried_promise_the_loop_guard_queued_still_gets_its_line_once():
+    # Review finding: the hand-back queues a promise its loop guard holds back without seat_promise; the line comes on
+    # the first retry, and only once.
+    from orion.prime import slots
+    held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
+            _project()]
+    new = _dead_promise("652567aaaaaaaaaa", "new", evidence_h=0)
+    state = slots.queue(PrimeStateV1(concerns=held), new)
+    for i in range(3):
+        state, rep = slots.run_contest(state, T0 + timedelta(minutes=i))
+        assert not rep.seated and not rep.displaced
+    assert len([o for o in state.recent_outcomes if "did not push my project out" in o]) == 1
+    assert "4ae6ca29d94aff9c" in {c.concern_id for c in state.concerns}

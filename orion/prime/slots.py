@@ -19,7 +19,7 @@ orion/attention/concern_contest.py; this module applies them to ``PrimeStateV1``
   If every slot holds a promise or something Prime took on, the promise waits, and the turn says so.
 * **A promise Hub can never carry never pushes out Orion's live project** (issue #4777, Juniper 2026-12-09). A held
   project concern (``event_ref`` starts with ``project:``, not graded) is not an intake victim for such a promise: it
-  takes the next weakest slot, or it waits. A promise from a chat with Juniper still can, under the rule above.
+  takes the next weakest slot (never a promise or a taken-on concern), or it waits. A promise from a chat with Juniper still can, under the rule above.
 * **Waiting promises from a chat with Juniper open first.** Live 12-08, Orion's "I'm going to build it." waited 9th
   of 9 behind promises the take-on always refuses.
 * **Every displacement is a close** (a concern whose act already closed, settled or lapsed, gets only the frame line):
@@ -212,8 +212,10 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
         if spared is not None:
             why = (f"waiting: all {MAX_CONCERNS} concerns I hold are promises, taken on, or my live project, which a "
                    f"promise Hub can never carry does not push out")
-            # Once, at intake: the waiting list retries every tick, and the line must not fill my recent outcomes.
-            if promise.concern_id not in {w.concern_id for w in state.waiting}:
+            # Once per promise: the waiting list retries every tick, and the line must not fill my recent outcomes. Keyed
+            # on the lines already there, not on "not yet waiting": a promise the hand-back's loop guard queued first
+            # reaches this rule only on a retry, and it must still get its line.
+            if not any(f"({promise.concern_id}) did not push my project out" in o for o in state.recent_outcomes):
                 state = _outcome_line(state, f"a promise Hub can never carry ({promise.concern_id}) did not push my "
                                              f"project out of its slot ({spared.concern_id}, {spared.text[:100]!r}); "
                                              f"it waits for a slot")

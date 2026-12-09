@@ -377,7 +377,7 @@ on the boxes 2026-10-30 (Hecate GPU count rechecked 2026-11-14).
 | Machine | Model | Processors | RAM | Job | GPUs |
 |---|---|---|---|---|---|
 | **Athena** | HPE ProLiant DL380 Gen10 | 2× Xeon Platinum 8168 (48 cores / 96 threads) | 377 GB | Hub, the message bus, databases, most services, cabinet sensors | Tesla P4 8GB, Tesla T10 16GB |
-| **Circe** | Gigabyte G481-HA0 | 2× Xeon Gold 6150 (36 cores / 72 threads) | 251 GB | Main inference server: chat, agent work, vision, images | 3× V100 32GB (2 PCIe, 1 SXM2), 1× PG500-216 (a V100-class card) |
+| **Circe** | Gigabyte G481-HA0 (10 PCIe slots) | 2× Xeon Gold 6150 (36 cores / 72 threads) | 251 GB | Main inference server: chat, agent work, vision, images | 3× V100 32GB (2 PCIe, 1 SXM2), 1× PG500-216 (a V100-class card) |
 | **Hecate** | Inspur NF5288M5 (8 SXM2 slots) | 2× Xeon Gold 6148 (40 cores / 80 threads) | 183 GB | Deep-reasoning and training box, turned on when needed | 2× V100-SXM2 32GB (with room for 6 more--donations accepted!) |
 
 Athena runs in the chassis that used to be Atlas (disks moved over when Atlas was

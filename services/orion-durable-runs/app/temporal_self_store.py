@@ -74,12 +74,28 @@ class StaleWriterError(RuntimeError):
     """The stored watermark is not the one this window started from."""
 
 
-# The witness-change test for the one kind whose stored event may be updated (issue #4788).
-_WITNESS_CHANGED = ("(temporal_self_event.source_kind = 'embodied_action'"
-                    " AND (temporal_self_event.payload_json->'witness_reason'"
-                    " IS DISTINCT FROM EXCLUDED.payload_json->'witness_reason'"
-                    " OR temporal_self_event.payload_json->'motion_observed'"
-                    " IS DISTINCT FROM EXCLUDED.payload_json->'motion_observed'))")
+# The revision test for the one kind whose stored event may be updated (issue #4788; PR #4797 review, question 2).
+# The label carries status, reason and the witness words, and the verdict is the status, so a late ack (timeout ->
+# completed) or a second terminal outcome counts as well as a late witness. The payload's own witness fields are
+# compared too, for a witness change the label words do not show. available_at alone (stored_at moved, nothing
+# else) is not a revision.
+_REVISED = ("(temporal_self_event.source_kind = 'embodied_action'"
+            " AND (temporal_self_event.label IS DISTINCT FROM EXCLUDED.label"
+            " OR temporal_self_event.verdict IS DISTINCT FROM EXCLUDED.verdict"
+            " OR temporal_self_event.payload_json->'witness_reason'"
+            " IS DISTINCT FROM EXCLUDED.payload_json->'witness_reason'"
+            " OR temporal_self_event.payload_json->'motion_observed'"
+            " IS DISTINCT FROM EXCLUDED.payload_json->'motion_observed'))")
+# The words being replaced, kept in payload.supersedes (oldest first) so a cite made against them stays auditable
+# (PR #4797 review, question 3). The SET expressions read the old row, so these are the superseded values.
+_SUPERSEDED_ENTRY = ("jsonb_build_object('label', temporal_self_event.label,"
+                     " 'verdict', temporal_self_event.verdict,"
+                     " 'witness_reason', temporal_self_event.payload_json->'witness_reason',"
+                     " 'motion_observed', temporal_self_event.payload_json->'motion_observed',"
+                     " 'ingested_at', temporal_self_event.ingested_at)")
+_REVISED_PAYLOAD = ("EXCLUDED.payload_json || jsonb_build_object('supersedes',"
+                    " COALESCE(temporal_self_event.payload_json->'supersedes', '[]'::jsonb)"
+                    " || jsonb_build_array(" + _SUPERSEDED_ENTRY + "))")
 INSERT_EVENT_SQL = """
 INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, source_table, source_ref,
   correlation_id, subject_ref, related_refs, label, verdict, payload_json, late_unfolded, salience, surprise_nats)
@@ -90,20 +106,22 @@ ON CONFLICT (event_id) DO UPDATE SET
   late_unfolded = temporal_self_event.late_unfolded AND EXCLUDED.late_unfolded,
   label = CASE WHEN {_W} THEN EXCLUDED.label ELSE temporal_self_event.label END,
   verdict = CASE WHEN {_W} THEN EXCLUDED.verdict ELSE temporal_self_event.verdict END,
-  payload_json = CASE WHEN {_W} THEN EXCLUDED.payload_json ELSE temporal_self_event.payload_json END,
+  payload_json = CASE WHEN {_W} THEN {_P} ELSE temporal_self_event.payload_json END,
   salience = CASE WHEN {_W} THEN EXCLUDED.salience ELSE temporal_self_event.salience END,
   ingested_at = CASE WHEN {_W} THEN now() ELSE temporal_self_event.ingested_at END
   WHERE (temporal_self_event.late_unfolded AND NOT EXCLUDED.late_unfolded) OR {_W}
-""".replace("{_W}", _WITNESS_CHANGED)
+""".replace("{_P}", _REVISED_PAYLOAD).replace("{_W}", _REVISED)
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
 # Every other conflict keeps the first row: an event is written once.
 #
 # One exception, embodied_action only (issue #4788): a drive that was already consequential (failed, timeout, ...)
-# is stored from its first, unwitnessed row. The camera witness lands later (sql-writer folds it in and moves
-# stored_at, so the adapter emits the same event id again). When the witness fields differ, the stored label,
-# verdict, payload and salience take the new values and ingested_at moves to now, so GET /temporal-self/now (which reads
-# "new since you last looked" by ingested_at) shows the drive again with the witness words. A refold of the same
-# row changes nothing (the fields are equal), so it never resurfaces. occurred_at and the id stay.
+# is stored from its first row. A camera witness or a later terminal outcome lands later (sql-writer folds it in and
+# moves stored_at, so the adapter emits the same event id again). When the label, verdict or witness fields differ,
+# the stored label, verdict, payload and salience take the new values, the replaced words are appended to
+# payload.supersedes, and ingested_at moves to now, so GET /temporal-self/now (which reads "new since you last looked"
+# by ingested_at) shows the drive again. now.now_label prefixes such a row "revised: ", so the second showing reads
+# as the same drive revised, not a second drive. A refold of the same row changes nothing (the fields are equal), so
+# it never resurfaces. occurred_at and the id stay.
 UPSERT_ARC_SQL = """
 INSERT INTO temporal_self_arc (arc_id, day_id, kind, subject_ref, began_at, ended_at, status,
   attention_returns, arc_json, updated_at)

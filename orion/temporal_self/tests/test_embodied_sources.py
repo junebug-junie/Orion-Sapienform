@@ -73,7 +73,7 @@ def test_body_events_only_now_worthy_kinds_emit():
     assert S.embodied_body_event(_body("control_changed", to="E_STOP", frm="HUB_MANUAL")) is not None
     assert S.embodied_body_event(_body("control_changed", to="SAFE_IDLE", frm="RC_CONTROL")) is None
     back = S.embodied_body_event(_body("link_restored", detail={"down_s": 12.34}))
-    assert back is not None and back.label == "car link to the motor board restored after 12.3 s (serial back)"
+    assert back is not None and back.label == "car link to the motor board restored, down up to 12.3 s (serial back)"
     plain = S.embodied_body_event(_body("link_restored"))
     assert plain is not None and plain.label == "car link to the motor board restored (serial back)"
     assert S.embodied_body_event(_body("session_opened", detail={"session_open_fault": 0, "fw": "v2"})) is None
@@ -108,6 +108,8 @@ def test_magnitude_rules_rank_body_rows_against_each_other():
     assert _mag(b, S.embodied_body_event(_body("control_changed", to="E_STOP"))) == 3.0
     assert _mag(b, S.embodied_body_event(_body("control_changed", to="RC_CONTROL"))) == 2.0
     assert _mag(b, S.embodied_body_event(_body("link_lost"))) == 1.0
+    # A recovery ranks with the loss it answers, never NULLS LAST below it (PR #4797 review, question 7).
+    assert _mag(b, S.embodied_body_event(_body("link_restored", detail={"down_s": 3.0}))) == 1.0
 
 
 def test_now_label_and_template_never_claim_motion_without_a_witness():
@@ -159,3 +161,33 @@ def test_pi_clock_behind_keeps_the_pi_time_and_orders_by_stored_at():
     assert ev.occurred_at == T - behind and event_available_at(ev) == stored
     bev = S.embodied_body_event(dict(_body("link_lost"), observed_at=T - behind, stored_at=stored))
     assert bev.occurred_at == T - behind and event_available_at(bev) == stored
+
+
+def _timeline(*statuses):
+    return [{"status": s, "reason": None, "observed_at": f"2026-12-08T18:00:0{i}+00:00", "event_id": f"e{i}"}
+            for i, s in enumerate(statuses)]
+
+
+def test_a_late_ack_after_a_timeout_still_emits_and_says_so():
+    """PR #4797 review, question 2: sql-writer turns a stored timeout into completed when a late ack lands. The
+    unwitnessed completed row must still emit (same event id) so the store can replace the timeout words."""
+    first = S.embodied_action(_action(status="timeout", timeline=_timeline("accepted", "timeout")))
+    late = S.embodied_action(_action(status="completed", reason="applied_output_ttl_elapsed",
+                                     timeline=_timeline("accepted", "timeout", "completed")))
+    assert first is not None and late is not None and late.event_id == first.event_id
+    assert late.verdict == "completed" and "applied after timeout" in late.label
+    assert late.payload["earlier_outcomes"] == ["timeout"]
+    assert "drove" not in late.label  # still no witness
+    # A clean completed drive with no consequential past still emits nothing.
+    assert S.embodied_action(_action(timeline=_timeline("accepted", "applied", "completed"))) is None
+    # The timeline may arrive as JSON text from the driver.
+    import json
+    assert S.embodied_action(_action(timeline=json.dumps(_timeline("failed", "completed")))) is not None
+
+
+def test_now_label_marks_a_revised_row():
+    """PR #4797 review, question 3: a rewritten row is shown as a revision of the same drive."""
+    plain = now_label("embodied_action", "drive 0.2 s at 40/40 — timeout", "timeout", {})
+    revised = now_label("embodied_action", "drive 0.2 s at 40/40 — timeout, witness saw no motion", "timeout",
+                        {"supersedes": [{"label": "drive 0.2 s at 40/40 — timeout", "verdict": "timeout"}]})
+    assert not plain.startswith("revised:") and revised.startswith("revised: embodied action: ")

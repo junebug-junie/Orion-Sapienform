@@ -186,7 +186,8 @@ _SEVERITY = {"degraded": 1.0, "critical": 2.0}
 # Body car magnitudes (action_outcome_magnitude, body_event_magnitude): HAND-SET ranks, UNVERIFIED against any
 # outcome. Inert until a kind has 20 past events (salience is NULL before that), and the car has far fewer today.
 # Revisit at body car Phase 6, when Cortex first acts on a physical goal and real outcomes exist (Orion round 3 on
-# PR #4763). link_restored has no magnitude on purpose: a recovery ranks below the loss it ends.
+# PR #4763). link_restored has the same magnitude as link_lost (Orion's review of PR #4797, question 7): with none it
+# sorts NULLS LAST in NOW_CANDIDATES_SQL and a felt link_lost could be shown without its answer.
 def _action_outcome_magnitude(p: Mapping[str, Any]) -> Optional[float]:
     status = str(p.get("status") or "")
     if status in ("stopped_by_safety", "interrupted_manual_takeover"):
@@ -204,7 +205,7 @@ def _body_event_magnitude(p: Mapping[str, Any]) -> Optional[float]:
         return 3.0
     if kind == "control_changed" and p.get("to_value") == "RC_CONTROL":
         return 2.0
-    if kind == "link_lost":
+    if kind in ("link_lost", "link_restored"):
         return 1.0
     return None
 
@@ -237,7 +238,7 @@ MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     # HAND-SET, UNVERIFIED, inert under 20 past events; revisit at Phase 6 (see _action_outcome_magnitude).
     # embodied_action: safety stop or takeover 3, failure / timeout / gate refusal of an Orion action 2, witnessed 1.
     "action_outcome_magnitude": lambda r: _action_outcome_magnitude(r.get("payload") or {}),
-    # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost 1.
+    # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost / link_restored 1.
     "body_event_magnitude": lambda r: _body_event_magnitude(r.get("payload") or {}),
 }
 
@@ -347,6 +348,11 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
             text = source_kind.replace("_", " ")
     if verdict and str(verdict) not in text:
         text = f"{text} [{verdict}]"
+    # The store rewrote this row (embodied_action only, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
+    # in payload.supersedes: say it is a revision of an experience already shown, not a second one.
+    sup = (payload or {}).get("supersedes")
+    if isinstance(sup, list) and sup:
+        text = f"revised: {text}"
     text = " ".join(text.split())
     return text if len(text) <= NOW_LABEL_MAX else text[: NOW_LABEL_MAX - 1] + "…"
 

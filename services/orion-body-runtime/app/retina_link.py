@@ -66,7 +66,11 @@ class RetinaLink:
 
     # ---------------------------------------------------------------- health
     def poll_once(self) -> None:
-        """One GET /health. Never raises; a failure clears the cached answer."""
+        """One GET /health. Never raises. A failure keeps the last good answer (its
+        poll age keeps growing) and records last_error: senses.camera_leaf turns the
+        camera unreachable only when that answer is older than CAMERA_POLL_MAX_AGE_S,
+        so one or two missed polls do not dark a camera Retina is still serving
+        (Orion's review of PR #4797, question 4)."""
         if not self.camera_enabled:
             return
         try:
@@ -75,8 +79,9 @@ class RetinaLink:
         except Exception as exc:  # noqa: BLE001
             h, err = None, f"{type(exc).__name__}: {exc}"
         with self._lock:
-            self._health = h
-            self._health_mono = self.mono() if h is not None else None
+            if h is not None:
+                self._health = h
+                self._health_mono = self.mono()
             self.last_error = err
 
     def start(self, stop: threading.Event) -> Optional[threading.Thread]:
@@ -96,14 +101,16 @@ class RetinaLink:
         """The cached health as Retina reported it, plus poll_age_s (seconds since
         that poll). The ring frame age is NOT moved forward by the poll age: at a
         2 s poll that put a live ring on the 2 s observed/stale line (issue #4790).
-        senses.camera_leaf judges the poll age on its own. None when the last poll
-        failed (Retina did not answer)."""
+        senses.camera_leaf judges the poll age on its own. None before the first
+        good poll (Retina never answered)."""
         with self._lock:
-            h, at = self._health, self._health_mono
+            h, at, err = self._health, self._health_mono, self.last_error
         if h is None or at is None:
             return None
         out = dict(h)
         out["poll_age_s"] = max(0.0, self.mono() - at)
+        if err:
+            out["poll_error"] = err  # the newest poll failed; the answer above is the last good one
         return out
 
     def policy_enabled(self) -> bool:

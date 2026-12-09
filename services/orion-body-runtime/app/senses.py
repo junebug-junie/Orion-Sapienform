@@ -28,12 +28,19 @@ CAMERA_SOURCE = "retina_local_health"
 # so adding the time since the poll put a live ring near the 2 s line and the
 # leaf flipped observed/stale (issue #4790). The poll's own age is judged
 # apart: an answer older than CAMERA_POLL_MAX_AGE_S means Retina is not
-# answering (the poll thread is stuck or every poll fails), so unreachable.
-# So "observed" can describe a frame up to 2 s + 5 s old in the worst case;
-# observed_at always carries the true frame time (now - poll age - frame age).
+# answering (the poll thread is stuck or polls keep failing), so unreachable.
+# CAMERA_POLL_MAX_AGE_S tolerates two missed polls (Orion's review of PR #4797,
+# question 4). One cycle is HEALTH_POLL_S (2 s wait) + HEALTH_TIMEOUT_S (1 s
+# worst-case request) = 3 s. A good poll lands at t0; two failed polls end by
+# t0 + 6 s; the third poll lands by t0 + 9 s. 10 s is above that, and a third
+# failure in a row (age past 10 s) reads unreachable. A failed poll keeps the
+# last good answer (RetinaLink.poll_once). So "observed" can describe a frame
+# up to 2 s + 10 s old in the worst case; observed_at always carries the true
+# frame time (now - poll age - frame age). A leaf flip writes no durable row
+# (issue #4799); the state publish carries the reason, with the poll error.
 CAMERA_OBSERVED_MAX_AGE_S = 2.0
 CAMERA_UNREACHABLE_AGE_S = 30.0
-CAMERA_POLL_MAX_AGE_S = 5.0
+CAMERA_POLL_MAX_AGE_S = 10.0
 
 # Health keys Retina may report for the newest ring frame age, in seconds.
 _CAMERA_AGE_KEYS = ("ring_last_frame_age_s", "last_frame_age_s")
@@ -166,7 +173,8 @@ def camera_leaf(
             observed_at=t - timedelta(seconds=poll_age) if finite else t,
             source=CAMERA_SOURCE,
             reason=(f"retina health last answered {poll_age:.1f}s ago" if finite
-                    else "retina health poll age unreadable"),
+                    else "retina health poll age unreadable")
+            + (f"; last poll error: {health['poll_error']}" if health.get("poll_error") else ""),
             value={"poll_age_s": round(poll_age, 3)} if finite else None,
         )
     age = _frame_age_s(health)

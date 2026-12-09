@@ -17,7 +17,7 @@ PR #4683 shipped the car runtime on Hermes (Phase 2). PR #4763 added the camera 
 - There is no dig command to read the car's drive rows and body change rows: issue #4789.
 
 Fixes #4790
-Fixes #4788
+Refs #4788 (closes only with a live row, not the pg test: see Risks)
 Fixes #4789
 
 ## What this changes
@@ -142,7 +142,24 @@ This is the session_opened row stored 2026-12-09 01:27Z. No Docker build run.
 - Finding: no test for a late row followed by a late witness.
   - Fix: added `test_late_then_late_witness_keeps_the_row_unfolded_and_updates_the_words`.
   - Evidence: passes on postgres:16.
-- Finding (kept, documented): "observed" can describe a frame up to about 7 s old (2 s frame age + 5 s poll age); `observed_at` carries the true time. Documented in `senses.py`.
+- Finding (kept, documented): "observed" can describe a frame up to about 12 s old (2 s frame age + 10 s poll age); `observed_at` carries the true time. Documented in `senses.py`.
+
+Orion's review round 1 on PR #4797 (7 questions):
+
+- Finding (Q2, real bug): the store's update test compared only the witness fields. A late ack that turns a stored timeout into completed, or a second terminal outcome, left the old status words. Worse, an unwitnessed completed row was not consequential, so the adapter emitted nothing at all for that change.
+  - Fix: the change test is now label, verdict or witness fields (`temporal_self_store._REVISED`). The adapter keeps a drive consequential when its timeline holds an earlier failed/timeout/safety/takeover outcome, says "applied after timeout" in the label, and carries `earlier_outcomes` (`sources.embodied_earlier_outcomes`; the reader SQL now selects `timeline`).
+  - Evidence: `test_a_late_ack_turning_timeout_into_completed_updates_the_stored_words` (postgres:15), `test_a_late_ack_after_a_timeout_still_emits_and_says_so`.
+- Finding (Q3): a rewrite lost the words Orion was first shown, and the second showing looked like a new drive.
+  - Fix: each rewrite appends the replaced label, verdict, witness fields and ingested_at to `payload.supersedes`; `now.now_label` prefixes a row with supersedes "revised: ".
+  - Evidence: `test_each_revision_keeps_the_words_it_replaced_and_the_now_marks_it`, `test_now_label_marks_a_revised_row`.
+- Finding (Q4): a failed health poll cleared the cached answer, so even one missed poll read the camera unreachable while Retina was fine.
+  - Fix: a failed poll keeps the last good answer and records the error; `CAMERA_POLL_MAX_AGE_S` = 10 s, above 3 cycles of 2 s wait + 1 s timeout (9 s). The unreachable reason names the last poll error. A flip still writes no durable row: issue #4799.
+  - Evidence: `test_two_missed_polls_keep_the_camera_observed`, `test_poll_max_age_tolerates_two_missed_polls`, `test_unreachable_reason_names_the_poll_error`.
+- Finding (Q5): no change. Retina's `BodyRingService.witness` answers `late_pair` with `motion_observed` null when no ring frame sits within the gap before the drive or none arrives after it, and `device_down` when the ring is stale; `merge_action_row` keeps `motion_observed` only with `witnessed`.
+- Finding (Q6): `down_s` is an upper bound. The label now says "down up to N s". The restart gap is issue #4820.
+  - Evidence: `test_link_restored_carries_how_long_the_link_was_down`, `test_body_events_only_now_worthy_kinds_emit`.
+- Finding (Q7): `link_restored` had no magnitude, so it sorted NULLS LAST and a felt `link_lost` could be shown without its answer. It now has magnitude 1, the same as `link_lost`. The 20-event floor is `orion/physiology/event_wants.py` `source_salience` (`MIN_SOURCE_HISTORY = 20`).
+  - Evidence: `test_magnitude_rules_rank_body_rows_against_each_other`.
 
 ## Restart required
 
@@ -156,15 +173,15 @@ This is the session_opened row stored 2026-12-09 01:27Z. No Docker build run.
 ## Risks / concerns
 
 - Severity: low
-- Concern: bumping `ingested_at` makes a witnessed drive show in the now a second time; a reader that cited the first version keeps its cite (cites are per shown row).
-- Mitigation: only embodied_action, only when the witness fields really change; a refold with equal fields is a no-op (tested).
+- Concern: bumping `ingested_at` makes a revised drive show in the now a second time.
+- Mitigation: only embodied_action, only when label, verdict or witness fields really change; a refold with equal fields is a no-op (tested); the second showing reads "revised: " and the replaced words stay in `payload.supersedes`.
 - Severity: low
 - Concern: camera fix and witness update are UNVERIFIED on the running system until deployed. Check: `cli status` camera leaf reads observed for 10 minutes; a failed-then-witnessed drive shows the witness words in `GET /temporal-self/now`.
 - Mitigation: issues close with `Fixes`; live proof goes in a comment after deploy.
 - Severity: low
 - Concern: `link_restored` rows now reach the now; a flapping serial link would add two now rows per flap.
-- Mitigation: it has no magnitude (ranks last in its kind) and the now caps rows per kind.
-- Issues opened: issue #4799 (leaf flips leave no durable row). Issues closed by this PR: issue #4790, issue #4788, issue #4789.
+- Mitigation: the now caps rows per kind. `link_restored` now has the same magnitude as `link_lost` (Orion review round 1 on PR #4797, question 7).
+- Issues opened: issue #4799 (leaf flips leave no durable row). Issues closed by this PR: issue #4790, issue #4789. Issue #4788 stays open until a live `dig body car` / `temporal_self_event` row shows a revised drive (Orion review round 1 on PR #4797, question 1). Issue opened: issue #4820 (a link drop across a runtime restart writes no change row).
 
 ## PR link
 

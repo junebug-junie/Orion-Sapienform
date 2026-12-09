@@ -172,3 +172,65 @@ def test_other_kinds_still_keep_the_first_row():
         assert (await _get(pool, "embodied_body_event:pbs-1"))["label"] == "first"
 
     with_db(scenario)
+
+
+def _tl(*statuses):
+    return [{"status": s, "reason": None, "observed_at": f"2026-12-08T18:00:0{i}+00:00", "event_id": f"e{i}"}
+            for i, s in enumerate(statuses)]
+
+
+def test_a_late_ack_turning_timeout_into_completed_updates_the_stored_words():
+    """PR #4797 review, question 2: sql-writer's merge_action_row moves status timeout -> completed when a late ack
+    lands, with no witness change. The stored label and verdict must follow, not keep "timeout" forever."""
+    from orion.temporal_self import sources as S
+
+    async def scenario(pool):
+        first = S.embodied_action(_row(status="timeout", timeline=_tl("accepted", "timeout")))
+        await _store(pool, first)
+        await _age_ingested(pool, first.event_id)
+        aged = await _get(pool, first.event_id)
+        late = S.embodied_action(_row(status="completed", reason="applied_output_ttl_elapsed",
+                                      timeline=_tl("accepted", "timeout", "completed"),
+                                      stored_at=T + timedelta(minutes=1)))
+        assert late is not None and late.event_id == first.event_id
+        await _store(pool, late)
+        after = await _get(pool, first.event_id)
+        assert after["verdict"] == "completed" and "applied after timeout" in after["label"]
+        assert after["ingested_at"] > aged["ingested_at"]
+        (old,) = after["payload_json"]["supersedes"]
+        assert old["verdict"] == "timeout" and old["label"] == aged["label"]
+
+    with_db(scenario)
+
+
+def test_each_revision_keeps_the_words_it_replaced_and_the_now_marks_it():
+    """PR #4797 review, question 3: the words Orion was shown first stay recoverable after each rewrite, and the now
+    shows the rewritten row as a revision of the same drive."""
+    from orion.temporal_self import sources as S
+    from orion.temporal_self.now import now_label
+
+    async def scenario(pool):
+        first = S.embodied_action(_row())
+        await _store(pool, first)
+        shown = await _get(pool, first.event_id)
+        await _store(pool, S.embodied_action(_row(motion_observed=False, witness_reason="witnessed")))
+        second = await _get(pool, first.event_id)
+        await _store(pool, S.embodied_action(_row(status="stopped_by_safety", motion_observed=False,
+                                                  witness_reason="witnessed",
+                                                  timeline=_tl("failed", "stopped_by_safety"))))
+        third = await _get(pool, first.event_id)
+        sup = third["payload_json"]["supersedes"]
+        assert [s["label"] for s in sup] == [shown["label"], second["label"]]
+        assert sup[0]["witness_reason"] is None and sup[1]["motion_observed"] is False
+        assert third["verdict"] == "stopped_by_safety"
+        assert now_label("embodied_action", third["label"], third["verdict"],
+                         third["payload_json"]).startswith("revised: ")
+        assert not now_label("embodied_action", shown["label"], shown["verdict"],
+                             shown["payload_json"]).startswith("revised: ")
+        # A refold of the current row adds nothing.
+        await _store(pool, S.embodied_action(_row(status="stopped_by_safety", motion_observed=False,
+                                                  witness_reason="witnessed",
+                                                  timeline=_tl("failed", "stopped_by_safety"))))
+        assert len((await _get(pool, first.event_id))["payload_json"]["supersedes"]) == 2
+
+    with_db(scenario)

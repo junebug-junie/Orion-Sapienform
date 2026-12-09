@@ -285,7 +285,8 @@ def change_events(prev: PhysicalBodyStateV1, cur: PhysicalBodyStateV1) -> list[d
     """Phase 4 change kinds from two successive snapshots (spec §4.1).
 
     link_lost / link_restored: serial observed <-> unreachable (never-opened "unknown" is neither).
-      link_restored carries down_s (last open -> back) when both times are known.
+      link_restored carries down_s (last open -> back) when both times are known: an upper bound on the outage,
+      since the link dropped some time after it was last seen open (up to one poll later).
     session_opened: the hello session changed to a new one (fw, fw_expected, session_open_fault, boot_reset;
       fw_drift when the Uno's firmware differs from the declared Atlas build).
     control_changed: control_mode changed.

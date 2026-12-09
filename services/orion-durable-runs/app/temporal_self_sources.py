@@ -230,7 +230,7 @@ WHERE event_type = 'room_arrival' AND created_at >= %(lo)s AND created_at < %(hi
     # Optional tables: until manual_migration_embodied_body_v1.sql is applied these kinds are skipped.
     SourceQuery("embodied_action", """
 SELECT action_id, body_id, node, source, who, correlation_id, requested, applied, status, reason,
-  motion_observed, witness_reason, started_at, ended_at, stored_at
+  motion_observed, witness_reason, timeline, started_at, ended_at, stored_at
 FROM embodied_action
 WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
   AND status IN ('failed', 'timeout', 'stopped_by_safety', 'interrupted_manual_takeover', 'rejected', 'completed',

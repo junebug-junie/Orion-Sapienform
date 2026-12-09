@@ -89,11 +89,25 @@ def test_camera_age_is_retinas_own_not_plus_poll_age():
     assert leaf.observed_at == NOW - timedelta(seconds=2.0)
 
 
-@pytest.mark.parametrize("poll_age,expected", [(5.0, "observed"), (5.01, "unreachable"), (60.0, "unreachable"),
+@pytest.mark.parametrize("poll_age,expected", [(5.0, "observed"), (9.0, "observed"), (10.0, "observed"),
+                                               (10.01, "unreachable"), (60.0, "unreachable"),
                                                (float("inf"), "unreachable"), (float("nan"), "unreachable")])
 def test_camera_unreachable_when_the_poll_is_old(poll_age, expected):
     leaf = senses.camera_leaf({"ring_last_frame_age_s": 0.1, "poll_age_s": poll_age}, True, now=NOW)
     assert leaf.availability == expected
+
+
+def test_poll_max_age_tolerates_two_missed_polls():
+    """PR #4797 review, question 4: a good poll, two failed polls, and the third poll's worst-case landing all fit
+    under the limit (3 cycles of wait + timeout), so a live Retina never reads unreachable on two misses."""
+    from app.retina_link import HEALTH_POLL_S, HEALTH_TIMEOUT_S
+    assert senses.CAMERA_POLL_MAX_AGE_S > 3 * (HEALTH_POLL_S + HEALTH_TIMEOUT_S)
+
+
+def test_unreachable_reason_names_the_poll_error():
+    leaf = senses.camera_leaf({"ring_last_frame_age_s": 0.1, "poll_age_s": 12.0, "poll_error": "TimeoutError: t"},
+                              True, now=NOW)
+    assert leaf.availability == "unreachable" and "last poll error: TimeoutError: t" in leaf.reason
 
 
 def test_camera_unreachable_when_retina_does_not_answer():

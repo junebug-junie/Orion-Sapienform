@@ -310,6 +310,10 @@ def test_link_restored_carries_how_long_the_link_was_down():
     up = state(PhysicalBodyLeafV1(availability="observed", observed_at=now, source="t"))
     (ev,) = change_events(down, up)
     assert ev["kind"] == "link_restored" and ev["detail"] == {"down_s": 42.5}
+    # down_s is from the last moment the link was seen open: an upper bound, and the now's label says so.
+    from orion.temporal_self import sources as S
+    label = S.embodied_body_event_label({"kind": "link_restored", "detail": ev["detail"]})
+    assert "down up to 42.5 s" in label
 
 
 def test_change_priority_primary_and_also():

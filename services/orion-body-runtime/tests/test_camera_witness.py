@@ -309,12 +309,35 @@ def test_camera_leaf_never_flaps_over_ten_minutes_of_live_ring(rig):
 
 
 def test_camera_leaf_unreachable_when_polls_stop_answering(rig):
-    """A cached answer older than 5 s means Retina is not answering: unreachable, not stale."""
+    """A cached answer older than 10 s means Retina is not answering: unreachable, not stale."""
     clock, tr, pub, rt, fake, link = rig
     link.poll_once()
-    clock.advance(6.0)  # no poll since
+    clock.advance(10.5)  # no poll since
     leaf = _camera(rt, pub)
     assert leaf.availability == "unreachable" and "last answered" in leaf.reason
+
+
+def test_two_missed_polls_keep_the_camera_observed(rig):
+    """PR #4797 review, question 4: a good poll, then two failed polls at the worst-case cycle (2 s wait +
+    1 s timeout each): the camera stays observed until the third poll. A third failure in a row reads
+    unreachable and names the poll error."""
+    clock, tr, pub, rt, fake, link = rig
+    link.poll_once()  # good, at t0
+    fake.down = True
+    for _ in range(2):
+        clock.advance(3.0)
+        link.poll_once()  # fails; the last good answer is kept
+        assert _camera(rt, pub).availability == "observed"
+    clock.advance(3.0)  # t0 + 9 s: the third poll is due and has not landed yet
+    assert _camera(rt, pub).availability == "observed"
+    link.poll_once()  # third failure in a row
+    clock.advance(1.5)  # t0 + 10.5 s
+    leaf = _camera(rt, pub)
+    assert leaf.availability == "unreachable"
+    assert "last answered" in leaf.reason and "last poll error" in leaf.reason
+    fake.down = False
+    link.poll_once()  # Retina answers again
+    assert _camera(rt, pub).availability == "observed"
 
 
 def test_camera_flip_is_a_state_publish_never_a_change_row(rig):

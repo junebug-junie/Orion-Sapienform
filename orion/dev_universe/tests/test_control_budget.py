@@ -290,8 +290,9 @@ def test_hook_is_fast_on_a_large_transcript(tmp_path):
 
 def test_every_text_the_control_plane_types_is_machine_typed():
     from orion.dev_universe.control import server as S
+    # The builders server.py itself types with, not restated literals (Orion review round 3).
     for text in (S.handoff_prompt("lin-1", "/x/1.md"), S.PRIME_FIRST_PROMPT,
-                 "[flag same_file] run: scripts/universe digest", "[from prime, command cmd-1] look at PR 1"):
+                 S.ping_line("same_file"), S.from_line("prime", "cmd-1", "look at PR 1")):
         assert budget.machine_typed(text), text
     assert not budget.machine_typed("fix the flaky test") and not budget.machine_typed(None)
 

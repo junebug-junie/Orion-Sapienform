@@ -86,6 +86,16 @@ def handoff_prompt(lineage: str, page: Path | str) -> str:
             "Then continue from its Doing and Open sections.")
 
 
+def from_line(actor: str, command_id: str, text: str) -> str:
+    """The line typed into a pane for a delivered message."""
+    return f"[from {actor}, command {command_id}] {text}"
+
+
+def ping_line(kind: str) -> str:
+    """The line typed into Prime's pane for a flag."""
+    return f"[flag {kind}] run: scripts/universe digest"
+
+
 def can_bind(folder: str) -> bool:
     """True when the checkout claude starts in has a SessionStart hook that logs session_bound.
     Claude Code loads hooks from the folder's own checkout, so a worktree on a branch older
@@ -480,7 +490,7 @@ class Control:
         tmux = self.pane_of(session_id)
         if not tmux:
             raise Refused(409, "that session is not in a cc-* tmux pane, so it cannot receive typed text")
-        line = f"[from {actor}, command {command_id}] {text}"
+        line = from_line(actor, command_id, text)
         try:
             self.type_text(tmux, line)
         except (ValueError, RuntimeError) as exc:
@@ -727,7 +737,7 @@ class Control:
                 if seat.get("running"):
                     kind = next(reversed(self.pending_ping))
                     try:
-                        self.type_text(seat["tmux"], f"[flag {kind}] run: scripts/universe digest")
+                        self.type_text(seat["tmux"], ping_line(kind))
                         self.last_ping = now
                         self.pending_ping = {}
                         self._append("prime_pinged", "hook", "observe", None, flag=kind, tmux=seat["tmux"])

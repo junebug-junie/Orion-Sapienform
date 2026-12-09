@@ -274,11 +274,64 @@ def test_camera_leaf_observed_from_retina_health(rig):
     assert _camera(rt, pub).availability == "observed"
 
 
-def test_camera_leaf_ages_forward_between_polls(rig):
+def test_camera_leaf_stays_observed_between_polls(rig):
+    """Issue #4790: Retina said 0.2 s; 1.9 s later (just before the next 2 s poll) the leaf must
+    still read observed. Adding the poll age gave 2.1 s and a stale flip on a live ring."""
     clock, tr, pub, rt, fake, link = rig
     link.poll_once()
-    clock.advance(5.0)  # no poll since: the cached age grows with the clock
-    assert _camera(rt, pub).availability == "stale"
+    clock.advance(1.9)
+    leaf = _camera(rt, pub)
+    assert leaf.availability == "observed"
+    assert leaf.value["ring_last_frame_age_s"] == 0.2
+
+
+def test_camera_leaf_never_flaps_over_ten_minutes_of_live_ring(rig):
+    """The issue's check: car idle, ring running, polls every 2 s, leaf read every 0.5 s ->
+    observed the whole time, and no change event (no embodied_body_event row) from the camera."""
+    from app.body_state import change_events
+    clock, tr, pub, rt, fake, link = rig
+    seen = set()
+    prev = None
+    kinds = []
+    for i in range(1200):  # 600 s at 0.5 s
+        if i % 4 == 0:
+            fake.health = dict(fake.health, ring_last_frame_age_s=0.01 + (i % 3) * 0.1)
+            link.poll_once()
+        clock.advance(0.5)
+        rt._refresh_senses()
+        snap = rt.tracker.snapshot(rt.wall(), rt.mono())
+        seen.add(snap.camera.availability)
+        if prev is not None:
+            kinds += [e["kind"] for e in change_events(prev, snap)]
+        prev = snap
+    assert seen == {"observed"}
+    assert kinds == []
+
+
+def test_camera_leaf_unreachable_when_polls_stop_answering(rig):
+    """A cached answer older than 5 s means Retina is not answering: unreachable, not stale."""
+    clock, tr, pub, rt, fake, link = rig
+    link.poll_once()
+    clock.advance(6.0)  # no poll since
+    leaf = _camera(rt, pub)
+    assert leaf.availability == "unreachable" and "last answered" in leaf.reason
+
+
+def test_camera_flip_is_a_state_publish_never_a_change_row(rig):
+    """Camera availability is in signature() (a flip publishes the state now) but never in
+    change_events(): a camera flip writes no embodied_body_event row."""
+    from app.body_state import change_events, signature
+    clock, tr, pub, rt, fake, link = rig
+    link.poll_once()
+    rt._refresh_senses()
+    a = rt.tracker.snapshot(rt.wall(), rt.mono())
+    fake.health = dict(fake.health, ring_last_frame_age_s=10.0)
+    link.poll_once()
+    rt._refresh_senses()
+    b = rt.tracker.snapshot(rt.wall(), rt.mono())
+    assert (a.camera.availability, b.camera.availability) == ("observed", "stale")
+    assert signature(a) != signature(b)
+    assert change_events(a, b) == []
 
 
 def test_camera_leaf_unreachable_when_retina_down(rig):

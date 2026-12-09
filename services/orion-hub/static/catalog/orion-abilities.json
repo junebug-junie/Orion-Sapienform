@@ -48,6 +48,16 @@
           "source": "orion/dig/__main__.py:cmd_body"
         },
         {
+          "id": "body-car",
+          "title": "What has the car been doing?",
+          "description": "Orion lists the car's recent drives (how each ended, what the camera witness said, and who sent it, as claimed) and its body changes (link lost or back, power-on, control changes, faults). It shows every row, including the ones Orion did not feel.",
+          "message": "Look at your car's recent drives and body changes. Did anything go wrong, and did the camera see it move?",
+          "hint": "(dig: `python -P -m orion.dig body car [<n>]`)",
+          "keywords": ["car", "drive", "witness", "embodied", "power-on", "rc"],
+          "covers": {"dig": ["body"]},
+          "source": "orion/dig/__main__.py:cmd_body_car; orion/dig/body_car.py"
+        },
+        {
           "id": "name-organs",
           "title": "Name your organs",
           "description": "Orion lists the organs that have no name yet and names them by what each one takes in and gives out. The names are saved and show up everywhere Orion reads their body.",

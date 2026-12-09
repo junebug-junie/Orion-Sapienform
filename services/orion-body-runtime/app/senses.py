@@ -23,8 +23,14 @@ CAMERA_SOURCE = "retina_local_health"
 
 # Camera leaf ages (spec §3.1): a ring frame within 2 s is observed; 2-30 s
 # is stale; 30 s or more (or no answer from Retina) is unreachable.
+# The age is the one Retina reported at poll time. The runtime polls every 2 s,
+# so adding the time since the poll put a live ring near the 2 s line and the
+# leaf flipped observed/stale (issue #4790). The poll's own age is judged
+# apart: an answer older than CAMERA_POLL_MAX_AGE_S means Retina is not
+# answering (the poll thread is stuck or every poll fails), so unreachable.
 CAMERA_OBSERVED_MAX_AGE_S = 2.0
 CAMERA_UNREACHABLE_AGE_S = 30.0
+CAMERA_POLL_MAX_AGE_S = 5.0
 
 # Health keys Retina may report for the newest ring frame age, in seconds.
 _CAMERA_AGE_KEYS = ("ring_last_frame_age_s", "last_frame_age_s")
@@ -106,6 +112,18 @@ def _frame_age_s(health: Mapping[str, Any]) -> Optional[float]:
     return None
 
 
+def _poll_age_s(health: Mapping[str, Any]) -> float:
+    """Seconds since Retina gave this answer (0 when the caller did not say)."""
+    raw = health.get("poll_age_s")
+    if raw is None or isinstance(raw, bool):
+        return 0.0
+    try:
+        age = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    return age if age == age and age > 0.0 else 0.0
+
+
 def camera_leaf(
     health: Optional[Mapping[str, Any]],
     enabled: bool,
@@ -115,8 +133,10 @@ def camera_leaf(
 
     enabled False (ORION_BODY_CAMERA_ENABLED=0) -> expected_offline, ageless,
     so a camera off on purpose never reads as broken. health None (Retina did
-    not answer) or no ring frame age -> unreachable. Otherwise by the newest
-    ring frame age: < 2 s observed, 2-30 s stale, >= 30 s unreachable.
+    not answer), a poll older than CAMERA_POLL_MAX_AGE_S (health["poll_age_s"],
+    set by RetinaLink.health) or no ring frame age -> unreachable. Otherwise by
+    the newest ring frame age Retina reported at poll time: < 2 s observed,
+    2-30 s stale, >= 30 s unreachable.
     """
 
     t = now or _utcnow()
@@ -133,6 +153,15 @@ def camera_leaf(
             source=CAMERA_SOURCE,
             reason="retina local health did not answer",
         )
+    poll_age = _poll_age_s(health)
+    if poll_age > CAMERA_POLL_MAX_AGE_S:
+        return PhysicalBodyLeafV1(
+            availability="unreachable",
+            observed_at=t - timedelta(seconds=poll_age),
+            source=CAMERA_SOURCE,
+            reason=f"retina health last answered {poll_age:.1f}s ago",
+            value={"poll_age_s": round(poll_age, 3)},
+        )
     age = _frame_age_s(health)
     if age is None:
         return PhysicalBodyLeafV1(
@@ -141,8 +170,8 @@ def camera_leaf(
             source=CAMERA_SOURCE,
             reason="retina health has no ring frame age (ring empty)",
         )
-    last_frame_at = t - timedelta(seconds=age)
-    value = {"ring_last_frame_age_s": round(age, 3)}
+    last_frame_at = t - timedelta(seconds=poll_age + age)
+    value = {"ring_last_frame_age_s": round(age, 3), "poll_age_s": round(poll_age, 3)}
     if age < CAMERA_OBSERVED_MAX_AGE_S:
         return PhysicalBodyLeafV1(
             availability="observed", observed_at=last_frame_at, source=CAMERA_SOURCE, value=value

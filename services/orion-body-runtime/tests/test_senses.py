@@ -81,6 +81,20 @@ def test_camera_leaf_by_ring_frame_age(age, expected):
     assert leaf.observed_at == NOW - timedelta(seconds=age)
 
 
+def test_camera_age_is_retinas_own_not_plus_poll_age():
+    """Issue #4790: Retina said 0.01 s at a poll 1.99 s ago -> observed (was stale at 2.0)."""
+    leaf = senses.camera_leaf({"ring_last_frame_age_s": 0.01, "poll_age_s": 1.99}, True, now=NOW)
+    assert leaf.availability == "observed"
+    assert leaf.value == {"ring_last_frame_age_s": 0.01, "poll_age_s": 1.99}
+    assert leaf.observed_at == NOW - timedelta(seconds=2.0)
+
+
+@pytest.mark.parametrize("poll_age,expected", [(5.0, "observed"), (5.01, "unreachable"), (60.0, "unreachable")])
+def test_camera_unreachable_when_the_poll_is_old(poll_age, expected):
+    leaf = senses.camera_leaf({"ring_last_frame_age_s": 0.1, "poll_age_s": poll_age}, True, now=NOW)
+    assert leaf.availability == expected
+
+
 def test_camera_unreachable_when_retina_does_not_answer():
     leaf = senses.camera_leaf(None, True, now=NOW)
     assert leaf.availability == "unreachable" and "did not answer" in leaf.reason

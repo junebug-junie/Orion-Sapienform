@@ -1659,7 +1659,9 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     """One consequential terminal embodied_action row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS).
 
     The row is re-read whenever sql-writer changes it (stored_at moves), so a camera witness that lands after an
-    unwitnessed completed row makes the row consequential then, and it is emitted in that later window."""
+    unwitnessed completed row makes the row consequential then, and it is emitted in that later window. A drive that
+    was already consequential (failed, timeout, ...) re-emits the same event id with the witness words; the store
+    updates that one row's label/payload and ingested_at (temporal_self_store.INSERT_EVENT_SQL, issue #4788)."""
     if not embodied_action_consequential(row):
         return None
     status = str(row.get("status") or "")

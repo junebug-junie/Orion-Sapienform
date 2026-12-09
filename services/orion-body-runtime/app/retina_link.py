@@ -93,16 +93,17 @@ class RetinaLink:
         return th
 
     def health(self) -> Optional[dict]:
-        """The cached health, with the ring frame age moved forward by the time
-        since the poll. None when the last poll failed (Retina did not answer)."""
+        """The cached health as Retina reported it, plus poll_age_s (seconds since
+        that poll). The ring frame age is NOT moved forward by the poll age: at a
+        2 s poll that put a live ring on the 2 s observed/stale line (issue #4790).
+        senses.camera_leaf judges the poll age on its own. None when the last poll
+        failed (Retina did not answer)."""
         with self._lock:
             h, at = self._health, self._health_mono
         if h is None or at is None:
             return None
         out = dict(h)
-        age = out.get("ring_last_frame_age_s")
-        if isinstance(age, (int, float)) and not isinstance(age, bool):
-            out["ring_last_frame_age_s"] = float(age) + max(0.0, self.mono() - at)
+        out["poll_age_s"] = max(0.0, self.mono() - at)
         return out
 
     def policy_enabled(self) -> bool:

@@ -74,16 +74,35 @@ class StaleWriterError(RuntimeError):
     """The stored watermark is not the one this window started from."""
 
 
+# The witness-change test for the one kind whose stored event may be updated (issue #4788).
+_WITNESS_CHANGED = ("(temporal_self_event.source_kind = 'embodied_action'"
+                    " AND (temporal_self_event.payload_json->'witness_reason'"
+                    " IS DISTINCT FROM EXCLUDED.payload_json->'witness_reason'"
+                    " OR temporal_self_event.payload_json->'motion_observed'"
+                    " IS DISTINCT FROM EXCLUDED.payload_json->'motion_observed'))")
 INSERT_EVENT_SQL = """
 INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, source_table, source_ref,
   correlation_id, subject_ref, related_refs, label, verdict, payload_json, late_unfolded, salience, surprise_nats)
 VALUES (%(event_id)s, %(day_id)s, %(occurred_at)s, %(source_kind)s, %(source_table)s, %(source_ref)s,
   %(correlation_id)s, %(subject_ref)s, %(related_refs)s, %(label)s, %(verdict)s, %(payload)s::jsonb, %(late)s,
   %(salience)s, %(surprise_nats)s)
-ON CONFLICT (event_id) DO UPDATE SET late_unfolded = false
-  WHERE temporal_self_event.late_unfolded AND NOT EXCLUDED.late_unfolded
-"""
+ON CONFLICT (event_id) DO UPDATE SET
+  late_unfolded = temporal_self_event.late_unfolded AND EXCLUDED.late_unfolded,
+  label = CASE WHEN {_W} THEN EXCLUDED.label ELSE temporal_self_event.label END,
+  verdict = CASE WHEN {_W} THEN EXCLUDED.verdict ELSE temporal_self_event.verdict END,
+  payload_json = CASE WHEN {_W} THEN EXCLUDED.payload_json ELSE temporal_self_event.payload_json END,
+  ingested_at = CASE WHEN {_W} THEN now() ELSE temporal_self_event.ingested_at END
+  WHERE (temporal_self_event.late_unfolded AND NOT EXCLUDED.late_unfolded) OR {_W}
+""".replace("{_W}", _WITNESS_CHANGED)
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
+# Every other conflict keeps the first row: an event is written once.
+#
+# One exception, embodied_action only (issue #4788): a drive that was already consequential (failed, timeout, ...)
+# is stored from its first, unwitnessed row. The camera witness lands later (sql-writer folds it in and moves
+# stored_at, so the adapter emits the same event id again). When the witness fields differ, the stored label,
+# verdict and payload take the new values and ingested_at moves to now, so GET /temporal-self/now (which reads
+# "new since you last looked" by ingested_at) shows the drive again with the witness words. A refold of the same
+# row changes nothing (the fields are equal), so it never resurfaces. occurred_at, salience and the id stay.
 UPSERT_ARC_SQL = """
 INSERT INTO temporal_self_arc (arc_id, day_id, kind, subject_ref, began_at, ended_at, status,
   attention_returns, arc_json, updated_at)

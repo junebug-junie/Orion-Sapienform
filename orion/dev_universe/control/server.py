@@ -56,6 +56,11 @@ PING_SECONDS = 60.0
 EDIT_MEMORY_SECONDS = 600.0
 # At start, events older than this raise no flag (a fresh install must not flood Prime).
 FLAG_LOOKBACK_SECONDS = 600.0
+# A spawn with no session_bound after this long is flagged spawn_unbound: claude is up but never
+# ran a turn (for example it waits at "Do you trust the files in this folder?").
+UNBOUND_SECONDS = 60.0
+# Spawns logged up to this long before the control plane started are still checked once.
+UNBOUND_LOOKBACK_SECONDS = 86_400.0
 MAX_MESSAGE_CHARS = 4000
 # tmux refuses a command line much over ~16 KB. A spawn's prompt, extra args and folder must
 # fit under this, encoded as UTF-8. A handoff prompt is short: it points at the page on disk.
@@ -263,6 +268,7 @@ class Control:
         self.pending_ping: dict[str, int] = {}
         self.last_ping = 0.0
         self.started = clock()
+        self.ticks = 0  # finished flag ticks; /health reports it, install.sh waits for the first
 
     # -- reads
     def _read_snapshot(self) -> dict:
@@ -466,7 +472,9 @@ class Control:
         return {"delivered": True, "tmux": tmux, "note": "delivered does not mean read"}
 
     def _budget_facts(self, session_id: str, *, prime: bool = False) -> dict:
-        """The predecessor's budget kind, prompts and context share at handoff, and where they
+        """The predecessor's budget kind, prompts, context share, the window that share was taken
+        over, the reason the trigger fired, whether the context latch held, the prompts the
+        control plane typed (not counted), and where they
         came from (facts_source): the budget hook's state file ("hook_state"), else the
         predecessor's own transcript read with budget.py ("transcript"), else nulls ("none")."""
         from orion.dev_universe.control import budget as budget_mod
@@ -476,7 +484,11 @@ class Control:
             ev = st.get("last") if isinstance(st, dict) else None
             if isinstance(ev, dict) and ev:
                 return {"budget_kind": ev.get("kind"), "prompts": ev.get("prompts"),
-                        "context_share": ev.get("context_share"), "facts_source": "hook_state"}
+                        "context_share": ev.get("context_share"), "window": ev.get("window"),
+                        "reason": ev.get("reason"),
+                        "context_latched": bool(st.get("context_latched") or ev.get("context_latched")),
+                        "machine_prompts": (st.get("scan") or {}).get("machine_prompts"),
+                        "facts_source": "hook_state"}
         except (OSError, ValueError):
             pass
         try:
@@ -486,10 +498,12 @@ class Control:
                 # The handoff prompts are already in the transcript, so none is pending.
                 ev = budget_mod.evaluate(scan, seat="prime" if prime else None, pending_prompt=False)
                 return {"budget_kind": ev["kind"], "prompts": ev["prompts"], "context_share": ev["context_share"],
-                        "facts_source": "transcript"}
+                        "window": ev["window"], "reason": ev["reason"], "context_latched": ev["context_latched"],
+                        "machine_prompts": scan.get("machine_prompts"), "facts_source": "transcript"}
         except Exception as exc:  # the facts are a record, never a reason to fail a handoff
             print(f"budget facts from transcript failed for {session_id}: {exc}", flush=True)
-        return {"budget_kind": None, "prompts": None, "context_share": None, "facts_source": "none"}
+        return {"budget_kind": None, "prompts": None, "context_share": None, "window": None, "reason": None,
+                "context_latched": None, "machine_prompts": None, "facts_source": "none"}
 
     def submit_handoff(self, page_path: str, *, actor: str, cls: str, command_id: str) -> dict:
         root = (self.state / "handoff").resolve()
@@ -659,6 +673,18 @@ class Control:
             lineages = self.lineage_map()
             events, self.flag_cursor = self.log.read_since(self.flag_cursor)
             new_edits = self.edit_tail.read_new()
+            extra: list[dict] = []
+            gap = self.edit_tail.gap
+            if gap:
+                self.edit_tail.gap = None
+                extra.append({"flag": "edit_gap", "cause": f"edit_gap:{gap['file_inode']}:{gap['lost_after_byte']}",
+                              "sessions": [], "text": gap["note"], "lost_after_byte": gap["lost_after_byte"]})
+            for sp in self.fold.unbound_spawns(older_than=now - UNBOUND_SECONDS,
+                                               newer_than=self.started - UNBOUND_LOOKBACK_SECONDS):
+                extra.append({"flag": "spawn_unbound", "cause": f"spawn_unbound:{sp['spawn_id']}", "sessions": [],
+                              "spawn_id": sp["spawn_id"], "tmux": sp["tmux"],
+                              "text": f"spawn {sp['spawn_id']} in tmux {sp['tmux']} has run no turn after "
+                                      f"{int(UNBOUND_SECONDS)} s (a trust prompt, or stuck)"})
             oldest = max(self.started - FLAG_LOOKBACK_SECONDS, now - EDIT_MEMORY_SECONDS)
             fresh = [e for e in events if (ts_of(e) or 0) >= self.started - FLAG_LOOKBACK_SECONDS]
             self.recent_edits = [e for e in self.recent_edits if (ts_of(e) or 0) >= now - EDIT_MEMORY_SECONDS]
@@ -671,6 +697,10 @@ class Control:
                         if live.get("status") == "ok" else None)
             found = flags_mod.new_flags(self.recent_edits + others, live_ids=live_ids, raised=self.raised, now=now,
                                         lineages=lineages)
+            for f in extra:  # raised once per cause, like every non-same_file flag
+                if f["cause"] not in self.raised:
+                    self.raised[f["cause"]] = now
+                    found.append(f)
             for f in found:
                 self._append("flag", "hook", "observe", None, **f)
                 # Move the kind to the end, so the ping names the newest kind.
@@ -686,6 +716,7 @@ class Control:
                         self._append("prime_pinged", "hook", "observe", None, flag=kind, tmux=seat["tmux"])
                     except (ValueError, RuntimeError) as exc:
                         print(f"prime ping failed: {exc}", flush=True)
+            self.ticks += 1
             return found
 
 
@@ -755,7 +786,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         return web.json_response(result, status=status)
 
     async def health(_):
-        return web.json_response({"ok": True, "cursor": control.log.size()})
+        return web.json_response({"ok": True, "cursor": control.log.size(), "flag_ticks": control.ticks})
 
     async def get_sessions(_):
         return web.json_response(await asyncio.to_thread(control.sessions_view))

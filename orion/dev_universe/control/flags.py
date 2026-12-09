@@ -112,7 +112,8 @@ def digest(*, since: int, cursor: int, new_events: list[dict], tangents: dict[st
     """What changed since the cursor. Deterministic: same input, same output.
     sessions: [{session_id, state, prs?, title?}] (live sessions with their snapshot facts)."""
     handoffs = [{k: e.get(k) for k in ("at", "lineage", "from_session", "spawn_id", "page_path", "budget_kind",
-                                       "prompts", "context_share", "parked", "seconded")}
+                                       "prompts", "context_share", "window", "reason", "context_latched",
+                                       "machine_prompts", "parked", "seconded")}
                 for e in new_events if e.get("kind") == "handoff"]
     parked_ids = [e["tangent_id"] for e in new_events if e.get("kind") == "tangent_parked" and e.get("tangent_id")]
     resolved_ids = [e["tangent_id"] for e in new_events if e.get("kind") == "tangent_resolved" and e.get("tangent_id")]
@@ -125,7 +126,7 @@ def digest(*, since: int, cursor: int, new_events: list[dict], tangents: dict[st
                 "status": t["status"], "resolution": t["resolution"]}
 
     flags_open = [{k: e.get(k) for k in ("at", "flag", "cause", "mode", "repo_path", "paths", "sessions", "text",
-                                         "tangent_id") if e.get(k) is not None}
+                                         "tangent_id", "spawn_id", "tmux", "lost_after_byte") if e.get(k) is not None}
                   for e in new_events if e.get("kind") == "flag"]
     blocked = [{"session_id": e.get("session_id"), "reason": e.get("reason"), "at": e.get("at")}
                for e in new_events if e.get("kind") == "blocked"]

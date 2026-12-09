@@ -53,23 +53,24 @@ def test_handoff_eval_reports_rework_per_kind(tmp_path):
     _handoff(log, "d", "sp-4", "design", 4, 0.1)  # never bound: not counted
     _handoff(log, "e", "sp-5", "design", 3, 0.1, to="s5-gone")  # bound, transcript missing
     folder = projects / "-mnt-scripts-Orion-Sapienform-foo"
-    # s1 edits after its handoff prompt; a sidechain edit and a tool-result echo do not count.
+    # s1 edits after its handoff prompt; the handoff prompt (typed by the control plane), a
+    # sidechain edit and a tool-result echo do not count.
     _transcript(folder, "s1", [_user("You are continuing lineage lin"), _edit(f"{WT}/x.py", isSidechain=True),
                                {"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}},
                                _user("go on"), _user("and this"), _edit(f"{WT}/x.py")])
-    _transcript(folder, "s2", [_user("You are continuing"), _edit(f"{WT}/y.py")])
+    _transcript(folder, "s2", [_user("You are continuing lineage lin"), _edit(f"{WT}/y.py")])
     _transcript(folder, "s3", [_user("You are continuing"), _user("hm")])  # never edited
     out = io.StringIO()
     assert _eval().main(["--state", str(state), "--projects", str(projects)], out=out) == 0
     text = out.getvalue()
     lines = text.splitlines()
     assert sum(1 for line in lines if " prompts=" in line) == 4
-    assert "build prompts=7 context=0.31 successor=s1 before_first_edit=3" in text
+    assert "build prompts=7 context=0.31 successor=s1 before_first_edit=2" in text
     assert "design prompts=4 context=0.2 successor=s3 before_first_edit=none" in text
     assert "successor=s5-gone before_first_edit=no transcript" in text
     summary = json.loads(text[text.index("{"):])
     assert summary["build"] == {"handoffs": 2, "with_transcript": 2, "mean_prompts": 6.5, "mean_context_share": 0.465,
-                                "mean_before_first_edit": 2.0, "median_before_first_edit": 2.0, "never_edited": 0}
+                                "mean_before_first_edit": 1.0, "median_before_first_edit": 1.0, "never_edited": 0}
     assert summary["design"]["handoffs"] == 2 and summary["design"]["never_edited"] == 1
     assert summary["design"]["mean_before_first_edit"] is None
 

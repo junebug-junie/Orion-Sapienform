@@ -37,6 +37,7 @@ class LogFold:
         self._commands: dict[str, dict] = {}  # command_id -> first `command` event
         self._flag_causes: dict[str, float] = {}  # cause -> when it was last raised
         self._spawned_tmux: dict[str, str] = {}  # spawn id -> tmux name
+        self._spawned_at: dict[str, float] = {}  # spawn id -> when it was logged
 
     def _apply(self, e: dict) -> None:
         kind = e.get("kind")
@@ -61,6 +62,7 @@ class LogFold:
         elif kind == "spawned":
             if e.get("spawn_id") and e.get("tmux"):
                 self._spawned_tmux.setdefault(e["spawn_id"], e["tmux"])
+                self._spawned_at.setdefault(e["spawn_id"], ts_of(e) or 0.0)
 
     def refresh(self) -> None:
         """Fold in every complete line written since the last refresh."""
@@ -114,6 +116,15 @@ class LogFold:
         self.refresh()
         with self._lock:
             return dict(self._flag_causes)
+
+    def unbound_spawns(self, *, older_than: float, newer_than: float) -> list[dict]:
+        """Spawns logged between newer_than and older_than (epoch seconds) that no session_bound
+        names yet: claude started but never ran a turn (a trust prompt, say)."""
+        self.refresh()
+        with self._lock:
+            return [{"spawn_id": s, "tmux": self._spawned_tmux.get(s), "at": t}
+                    for s, t in sorted(self._spawned_at.items(), key=lambda kv: kv[1])
+                    if newer_than <= t <= older_than and s not in self._bindings]
 
     def spawned_tmux(self, spawn_id: str) -> str | None:
         self.refresh()

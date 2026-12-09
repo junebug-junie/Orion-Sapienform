@@ -36,14 +36,20 @@ esac
 
 linger=$(loginctl show-user "$USER" -p Linger --value 2>/dev/null || echo unknown)
 listener_pid() { ss -ltnpH "( sport = :$PORT )" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2; }
-# Prints "ok" when the control plane answers GET /health with 200 within 2 s, else the reason.
+# Prints "ok" when the control plane answers GET /health with 200 within 2 s and its flagger
+# has finished at least one pass over the logs (flag_ticks >= 1), else the reason.
 control_health() {
   python3 - "$CONTROL_HEALTH" <<'PY' 2>/dev/null || echo "not answering (no python3?)"
-import sys, urllib.request
+import json, sys, urllib.request
 try:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(sys.argv[1], timeout=2) as r:
-        print("ok" if r.status == 200 else f"not answering (HTTP {r.status})")
+        if r.status != 200:
+            print(f"not answering (HTTP {r.status})")
+        elif int(json.loads(r.read() or b"{}").get("flag_ticks") or 0) < 1:
+            print("answering, but the flagger has not finished its first pass")
+        else:
+            print("ok")
 except Exception as exc:
     print(f"not answering ({exc})")
 PY
@@ -98,7 +104,7 @@ systemctl --user restart "$UNIT" "$CONTROL_UNIT"
 sleep 3
 systemctl --user --no-pager --lines=5 status "$UNIT" "$CONTROL_UNIT" || true
 health=$(control_health)
-for _ in 1 2 3 4 5; do [ "$health" = ok ] && break; sleep 1; health=$(control_health); done
+for _ in $(seq 1 20); do [ "$health" = ok ] && break; sleep 1; health=$(control_health); done
 echo "control plane $CONTROL_HEALTH: $health"
 health_ok=1
 [ "$health" = ok ] || health_ok=0

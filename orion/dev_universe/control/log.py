@@ -225,6 +225,12 @@ class EditTail:
         self.log = log
         self.ino: int | None = None
         self.offset = 0
+        # The last whole line read (bytes). An inode alone cannot say edits.jsonl.1 is the file
+        # this tail was on: after two rotations the deleted file's inode is often reused.
+        self.last_line = b""
+        # Set by read_new when lines were lost: the file it was reading rotated twice between
+        # two reads, so its unread tail was deleted. The caller logs it, then clears it.
+        self.gap: dict | None = None
 
     def read_new(self) -> list[dict]:
         out: list[dict] = []
@@ -234,13 +240,25 @@ class EditTail:
             fh = None
         try:
             ino = os.fstat(fh.fileno()).st_ino if fh else None
-            if self.ino is not None and ino != self.ino:
+            # Rotated when the inode changed, or when the same inode (reused after two rotations)
+            # no longer holds the last line read at the remembered offset.
+            if self.ino is not None and (ino != self.ino or not self._ends_at(fh, self.offset)):
+                # One rotation: the old file is edits.jsonl.1; read its rest. Two or more: the old
+                # file is gone and .1 is a later file never read; read all of .1 and record the gap.
+                lost_from = None
                 try:
                     with self.log.old.open("rb") as ofh:
-                        if os.fstat(ofh.fileno()).st_ino == self.ino:
+                        if os.fstat(ofh.fileno()).st_ino == self.ino and self._ends_at(ofh, self.offset):
                             out += read_lines(ofh, self.offset)[0]
+                        else:
+                            lost_from = self.offset
+                            out += read_lines(ofh, 0)[0]
                 except OSError:
-                    pass
+                    lost_from = self.offset
+                if lost_from is not None:
+                    self.gap = {"lost_after_byte": lost_from, "file_inode": self.ino,
+                                "note": "edits.jsonl rotated more than once between two reads; the unread "
+                                        "tail of the older file is gone"}
                 self.ino, self.offset = None, 0
             if fh is None:
                 return out
@@ -249,10 +267,30 @@ class EditTail:
             if os.fstat(fh.fileno()).st_size < self.offset:  # cut short in place: start over
                 self.offset = 0
             got, self.offset = read_lines(fh, self.offset)
+            self.last_line = self._line_before(fh, self.offset)
             return out + got
         finally:
             if fh:
                 fh.close()
+
+    @staticmethod
+    def _line_before(fh, offset: int) -> bytes:
+        """The whole line that ends at byte offset (up to 8 KB of it), or b"" at offset 0."""
+        if offset <= 0:
+            return b""
+        start = max(0, offset - 8192)
+        fh.seek(start)
+        data = fh.read(offset - start)
+        cut = data.rfind(b"\n", 0, len(data) - 1)
+        return data[cut + 1:] if cut >= 0 else data
+
+    def _ends_at(self, fh, offset: int) -> bool:
+        """True when this file holds, just before offset, the last line this tail read."""
+        if not self.last_line:
+            return offset == 0
+        if os.fstat(fh.fileno()).st_size < offset:
+            return False
+        return self._line_before(fh, offset) == self.last_line
 
 
 def of_kind(events: Iterable[dict], *kinds: str) -> list[dict]:

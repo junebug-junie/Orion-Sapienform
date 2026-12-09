@@ -104,9 +104,29 @@ def context_tokens(usage: Any) -> int | None:
     return total
 
 
+# Text the control plane types or launches with: a delivered message ("[from ..."), a flag
+# ping to Prime ("[flag ..."), a successor's first prompt and Prime's first prompt. These land
+# as typed user turns, but nobody typed them, so they never count against a budget.
+# tests/test_control_budget.py checks every text server.py builds starts with one of these.
+MACHINE_PREFIXES = ("[from ", "[flag ", "You are continuing lineage ",
+                    "Run scripts/universe digest and tell Juniper")
+
+
+def machine_typed(text: Any) -> bool:
+    return isinstance(text, str) and text.lstrip().startswith(MACHINE_PREFIXES)
+
+
+def counts_as_prompt(obj: dict) -> bool:
+    """A typed human turn that the control plane did not type."""
+    if not _is_real_typed_human_turn(obj):
+        return False
+    msg = obj.get("message")
+    return not machine_typed(msg.get("content") if isinstance(msg, dict) else None)
+
+
 def new_scan() -> dict[str, Any]:
-    return {"offset": 0, "prompts": 0, "edits": [], "context_tokens": None, "model": None, "entrypoint": None,
-            "cwd": None}
+    return {"offset": 0, "prompts": 0, "machine_prompts": 0, "edits": [], "context_tokens": None, "model": None,
+            "entrypoint": None, "cwd": None}
 
 
 def scan_transcript(path: Path | str, scan: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -147,8 +167,10 @@ def scan_transcript(path: Path | str, scan: dict[str, Any] | None = None) -> dic
             scan["cwd"] = obj["cwd"]
         kind = obj.get("type")
         if kind == "user":
-            if _is_real_typed_human_turn(obj):
+            if counts_as_prompt(obj):
                 scan["prompts"] = int(scan.get("prompts") or 0) + 1
+            elif _is_real_typed_human_turn(obj):
+                scan["machine_prompts"] = int(scan.get("machine_prompts") or 0) + 1
         elif kind == "assistant":
             msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
             tokens = context_tokens(msg.get("usage"))

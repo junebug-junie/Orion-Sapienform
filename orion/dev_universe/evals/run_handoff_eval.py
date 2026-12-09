@@ -30,8 +30,7 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn  # noqa: E402
-from orion.dev_universe.control.budget import find_transcript  # noqa: E402
+from orion.dev_universe.control.budget import counts_as_prompt, find_transcript  # noqa: E402
 from orion.dev_universe.control.handoff import spawn_bindings  # noqa: E402
 from orion.dev_universe.control.log import EventLog  # noqa: E402
 from orion.dev_universe.snapshot import _EDIT_TOOLS  # noqa: E402
@@ -48,7 +47,7 @@ def prompts_before_first_edit(transcript: Path) -> int | None:
                 continue
             if not isinstance(obj, dict) or obj.get("isSidechain") is True:
                 continue
-            if obj.get("type") == "user" and _is_real_typed_human_turn(obj):
+            if obj.get("type") == "user" and counts_as_prompt(obj):
                 prompts += 1
             elif obj.get("type") == "assistant":
                 msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
@@ -73,6 +72,7 @@ def rows(state: Path | str | None, projects: Path | str | None) -> list[dict[str
         out.append({"at": h.get("at"), "lineage": h.get("lineage"), "from_session": h.get("from_session"),
                     "successor": succ, "kind": h.get("budget_kind") or "unrecorded", "prompts": h.get("prompts"),
                     "context_share": h.get("context_share"), "facts_source": h.get("facts_source"),
+                    "window": h.get("window"), "reason": h.get("reason"), "context_latched": h.get("context_latched"),
                     "transcript": str(path) if path else None,
                     "before_first_edit": prompts_before_first_edit(path) if path else None})
     return out

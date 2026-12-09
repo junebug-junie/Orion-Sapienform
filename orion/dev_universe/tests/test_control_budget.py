@@ -284,3 +284,36 @@ def test_hook_is_fast_on_a_large_transcript(tmp_path):
     assert time.monotonic() - start < 0.3
     st = json.loads((tmp_path / "state" / "budget" / "big.json").read_text())
     assert st["scan"]["prompts"] == 51
+
+
+# ----- Orion review round 2 (PR #4807): text the control plane typed is not a prompt ------
+
+def test_every_text_the_control_plane_types_is_machine_typed():
+    from orion.dev_universe.control import server as S
+    for text in (S.handoff_prompt("lin-1", "/x/1.md"), S.PRIME_FIRST_PROMPT,
+                 "[flag same_file] run: scripts/universe digest", "[from prime, command cmd-1] look at PR 1"):
+        assert budget.machine_typed(text), text
+    assert not budget.machine_typed("fix the flaky test") and not budget.machine_typed(None)
+
+
+def test_pings_and_first_prompts_are_not_counted(tmp_path):
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user("You are continuing lineage lin-1 after a handoff. Read your handoff page first: /x"),
+               _assistant(), _user("[flag blocked] run: scripts/universe digest"), _assistant(),
+               _user("[from juniper, command c1] hi"), _assistant(), _user("real one"), _assistant()])
+    scan = budget.scan_transcript(t)
+    assert scan["prompts"] == 1 and scan["machine_prompts"] == 3
+
+
+def test_hook_does_not_count_a_ping_being_submitted(tmp_path):
+    t = tmp_path / "s.jsonl"
+    _write(t, [_user(str(i)) for i in range(3)])  # 3 typed; the 4th pending would be 4 of 5
+    payload = {"session_id": "ping", "transcript_path": str(t), "prompt": "[flag same_file] run: scripts/universe digest"}
+    with _health_server() as url:
+        env = _env(tmp_path / "state", url)
+        _run_hook(payload, env)
+        st = json.loads((tmp_path / "state" / "budget" / "ping.json").read_text())
+        assert st["last"]["prompts"] == 3
+        _run_hook({**payload, "prompt": "a real question"}, env)
+        st = json.loads((tmp_path / "state" / "budget" / "ping.json").read_text())
+        assert st["last"]["prompts"] == 4

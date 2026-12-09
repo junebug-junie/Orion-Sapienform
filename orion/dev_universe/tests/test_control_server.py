@@ -354,6 +354,9 @@ def test_prime_start_refuses_a_second_seat_and_pings_at_most_once_a_minute(tmp_p
     assert "--append-system-prompt" in launch["args"]
     assert stat.S_IMODE(os.stat(tmp_path / "prime.json").st_mode) == 0o600
     control.started = T0
+    # Prime's own session bound, so its spawn is not flagged spawn_unbound.
+    control.log.append("session_bound", actor="hook", authority_class="observe", session_id="PRIMESID",
+                       spawn_id=launch["env"]["ORION_DEV_UNIVERSE_SPAWN"], at=T0)
     for i in range(2):
         control.log.append("blocked", actor=f"session:{A}", authority_class="propose", session_id=A, reason=f"r{i}", at=T0)
     control.flag_tick()
@@ -540,13 +543,25 @@ def test_budget_facts_fall_back_to_the_transcript(tmp_path):
             fh.write(json.dumps(rec) + "\n")
     c = S.Control(tmp_path / "state", live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False,
                   projects_root=tmp_path / "projects")
-    assert c._budget_facts(A) == {"budget_kind": "build", "prompts": 2, "context_share": 0.25,
+    assert c._budget_facts(A) == {"budget_kind": "build", "prompts": 2, "context_share": 0.25, "window": 200_000,
+                                  "reason": "", "context_latched": False, "machine_prompts": 0,
                                   "facts_source": "transcript"}
-    assert c._budget_facts(B) == {"budget_kind": None, "prompts": None, "context_share": None, "facts_source": "none"}
+    none = c._budget_facts(B)
+    assert none["facts_source"] == "none" and all(v is None for k, v in none.items() if k != "facts_source")
     (tmp_path / "state" / "budget").mkdir(parents=True)
     (tmp_path / "state" / "budget" / f"{A}.json").write_text(json.dumps(
         {"last": {"kind": "design", "prompts": 4, "context_share": 0.1}}))
     assert c._budget_facts(A)["facts_source"] == "hook_state" and c._budget_facts(A)["budget_kind"] == "design"
+    # Orion review round 2: the window, the reason and the latch go on the handoff record, so a
+    # fire on an assumed 200k window can be told from a fire on a real one.
+    (tmp_path / "state" / "budget" / f"{A}.json").write_text(json.dumps(
+        {"context_latched": True, "scan": {"machine_prompts": 3},
+         "last": {"kind": "build", "prompts": 3, "context_share": 0.13, "window": 1_000_000,
+                  "reason": "context passed 60% earlier (now 13% of an assumed 1,000,000 tokens)",
+                  "context_latched": True}}))
+    got = c._budget_facts(A)
+    assert (got["window"], got["context_latched"], got["machine_prompts"]) == (1_000_000, True, 3)
+    assert "earlier" in got["reason"]
 
 
 def test_poke_hook_binds_a_spawned_session_once(tmp_path):
@@ -1032,3 +1047,63 @@ def test_cli_says_install_when_the_control_plane_is_not_running(tmp_path, monkey
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ----- Orion review round 2 (PR #4807) ---------------------------------------------------
+
+def test_two_rotations_between_reads_record_a_gap_and_read_the_newer_old_file(tmp_path):
+    log = EditLog(tmp_path, rotate_bytes=600)
+    tail = EditTail(log)
+    log.append(session_id=A, path=f"{MAIN}/first.py", at=T0)
+    assert [e["path"] for e in tail.read_new()] == [f"{MAIN}/first.py"] and tail.gap is None
+    for i in range(30):  # enough to rotate at least twice before the next read
+        log.append(session_id=A, path=f"{MAIN}/f{i:02d}.py", at=T0 + i)
+    got = [e["path"] for e in tail.read_new()]
+    assert tail.gap is not None and tail.gap["lost_after_byte"] > 0
+    assert got and got[-1] == f"{MAIN}/f29.py"  # the newer old file and the current file are read
+    assert f"{MAIN}/f00.py" not in got  # the first rotated file's tail is gone, and the gap says so
+
+
+def test_flag_tick_logs_an_edit_gap_flag_once(tmp_path):
+    c = S.Control(tmp_path, live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False, clock=lambda: T0)
+    c.started = T0
+    c.edit_tail.gap = {"lost_after_byte": 123, "file_inode": 9, "note": "gone"}
+    found = c.flag_tick()
+    assert [f["flag"] for f in found] == ["edit_gap"] and c.edit_tail.gap is None
+    assert c.flag_tick() == []
+    d = c.digest(0)
+    assert d["flags_open"][0]["lost_after_byte"] == 123
+
+
+def test_a_spawn_that_never_binds_is_flagged_after_60_seconds_once(tmp_path):
+    now = [T0]
+    log = EventLog(tmp_path)
+    log.append("spawned", actor="juniper", authority_class="execute", spawn_id="sp-unbound0001", tmux="cc-main-0001",
+               at=T0)
+    log.append("spawned", actor="juniper", authority_class="execute", spawn_id="sp-bound000001", tmux="cc-main-0002",
+               at=T0)
+    log.append("session_bound", actor="hook", authority_class="observe", spawn_id="sp-bound000001", session_id=B,
+               at=T0 + 3)
+    c = S.Control(tmp_path, live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False, clock=lambda: now[0])
+    c.started = T0
+    now[0] = T0 + 59
+    assert c.flag_tick() == []
+    now[0] = T0 + 61
+    found = c.flag_tick()
+    assert [(f["flag"], f["spawn_id"]) for f in found] == [("spawn_unbound", "sp-unbound0001")]
+    assert "trust prompt" in found[0]["text"]
+    assert c.flag_tick() == []
+    c2 = S.Control(tmp_path, live=lambda: {}, snapshot=lambda: {}, tmux_exists=lambda n: False, clock=lambda: now[0])
+    assert c2.flag_tick() == []  # a restart reads the raised cause back from the log
+    assert "spawn_unbound" in F.render_digest(c.digest(0))
+
+
+def test_health_reports_finished_flag_ticks(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+
+    async def fn(c):
+        assert (await (await c.get("/health")).json())["flag_ticks"] == 0
+        control.flag_tick()
+        assert (await (await c.get("/health")).json())["flag_ticks"] == 1
+    _run(control, fn)

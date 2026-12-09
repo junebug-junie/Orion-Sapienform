@@ -114,7 +114,9 @@ def decide(payload: dict, env) -> dict | None:
         st["skipped"] = "headless"
     else:
         seat = "prime" if env.get("ORION_DEV_UNIVERSE_SEAT") == "prime" else None
-        ev = budget.evaluate(scan, seat=seat, env=env, context_latched=bool(st.get("context_latched")))
+        # A prompt the control plane typed (a ping, a message, a first prompt) is not counted.
+        ev = budget.evaluate(scan, seat=seat, env=env, context_latched=bool(st.get("context_latched")),
+                             pending_prompt=not budget.machine_typed(payload.get("prompt")))
         st["last"] = ev
         if ev.get("context_latched"):
             st["context_latched"] = True

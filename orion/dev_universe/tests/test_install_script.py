@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import json
 import os
 import shutil
 import socket
@@ -45,11 +46,13 @@ def test_check_fails_when_the_control_plane_does_not_answer(tmp_path):
 
 @pytest.mark.skipif(shutil.which("python3") is None, reason="needs python3 on PATH")
 def test_check_passes_when_health_answers(tmp_path):
+    ticks = [0]
+
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200 if self.path == "/health" else 404)
             self.end_headers()
-            self.wfile.write(b'{"ok": true}')
+            self.wfile.write(json.dumps({"ok": True, "flag_ticks": ticks[0]}).encode())
 
         def log_message(self, *a):
             pass
@@ -57,7 +60,11 @@ def test_check_passes_when_health_answers(tmp_path):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         url = f"http://127.0.0.1:{srv.server_address[1]}"
-        p = _run_check(tmp_path, url + "/")
+        p = _run_check(tmp_path, url + "/")  # answering, but the flagger has not finished a pass
+        assert p.returncode == 1 and "has not finished its first pass" in p.stdout, p.stdout + p.stderr
+        ticks[0] = 1
+        (tmp_path / "two").mkdir()
+        p = _run_check(tmp_path / "two", url + "/")
         assert p.returncode == 0, p.stdout + p.stderr
         assert f"control plane {url}/health: ok" in p.stdout
     finally:

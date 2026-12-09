@@ -34,12 +34,13 @@ Orion's experience rows are not part of this grant. Orion already reads them thr
 ## What changed
 
 - `scripts/sql/2026-12-09_grant_orion_readonly_curiosity_finding_bet.sql`: one SELECT grant on `curiosity_finding_bet` to `orion_readonly`, with check and undo commands.
-- `tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py`: pins the grant to one SELECT, pins the table's columns and its writer, and checks that a bet reading this table is still voided by name.
+- `tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py`: pins the grant to one SELECT, pins the table's columns and its writer, fails when any other migration, scripts/sql file or service file ALTERs the table (so a new column is read before the grant covers it), and checks that a bet reading this table is still voided by name.
 
 ## Evidence
 
 - Applied live on 2026-12-09 (Juniper said yes to defaults). `has_table_privilege('orion_readonly', 'public.curiosity_finding_bet', 'SELECT')` returned t afterward.
-- Tests: 6 passed.
+- Tests: 7 passed.
+- Blind check: `python3 scripts/check_orion_readonly_blind_live.py` (2026-12-09 20:30Z) names no line for `curiosity_finding_bet`, and the table has no arm column. The check does fail on other tables; those failures predate this PR.
 
 ## Risks
 

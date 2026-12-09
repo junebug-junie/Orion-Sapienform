@@ -11,8 +11,13 @@ import { defaultWorldId, ensureState, loadState } from './store';
 // A town where every chat is canned must not read as healthy. Bounded read:
 // newest rows by creation time, never the whole table (each row holds a state).
 async function sceneCensus(ctx: any, worldId: any) {
-  const rows = await ctx.db.query('simScenes').order('desc').take(300);
-  return summarizeScenes(rows.filter((r: any) => r.worldId === worldId).slice(0, 100));
+  // Newest 100 of this world only (index 'world', so another world's rows never crowd it out).
+  const rows = await ctx.db
+    .query('simScenes')
+    .withIndex('world', (q: any) => q.eq('worldId', worldId))
+    .order('desc')
+    .take(100);
+  return summarizeScenes(rows);
 }
 
 export const snapshot = internalQuery({

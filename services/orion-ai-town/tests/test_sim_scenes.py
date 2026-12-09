@@ -88,6 +88,10 @@ def test_legacy_state_without_beliefs_is_upgraded(report):
     assert g["current_untouched"] is True
     assert g["keeps_learned_belief"] is True
     assert g["fills_missing_belief"] is True
+    # The upgrade leaves an audit row, saved with the next save.
+    (rec,) = g["upgrades"]
+    assert rec["facts"] == ["generator.fixed", "shipment.cancelled"]
+    assert rec["parts"] > 0 and rec["beliefs"] > 0
     legacy = g["legacy_purposes"]
     assert set(legacy) <= {"breeze", "remapped", "throw"}
     up = g["upgraded_purposes"]
@@ -100,8 +104,19 @@ def test_legacy_state_without_beliefs_is_upgraded(report):
 
 def test_scene_census_counts_canned_by_why(report):
     c = report["census"]
-    assert c["canned"] == 2 and c["model"] == 1 and c["live"] == 1 and c["noScene"] == 1
-    assert c["total"] == 5
+    assert c["canned"] == 2 and c["model"] == 2 and c["live"] == 1 and c["noScene"] == 1
+    assert c["total"] == 6
+    # A remapped-to-breeze scene can be model-written; it still shows as remapped.
+    assert c["remapped"] == 1
+
+
+def test_scene_census_reads_this_world_by_index():
+    state_ts = (_SIM / "state.ts").read_text(encoding="utf-8")
+    assert "withIndex('world'" in state_ts
+    schema = (_SIM / "schema.ts").read_text(encoding="utf-8")
+    assert ".index('world', ['worldId'])" in schema and "remapped: v.optional(v.boolean())" in schema
+    scenes = (_SIM / "scenes.ts").read_text(encoding="utf-8")
+    assert "remapped: intent.remappedToBreeze" in scenes
 
 
 def test_sentence_start_words_are_not_ghost_names(report):

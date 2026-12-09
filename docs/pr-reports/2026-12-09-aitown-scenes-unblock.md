@@ -145,3 +145,12 @@ cd services/orion-ai-town && bash scripts/pre_rebuild.sh && bash scripts/post_re
 https://github.com/junebug-junie/Orion-Sapienform/pull/4824
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+## Orion review, round 1
+
+- Census now counts `remapped` (purpose drawn, no legal result) as its own bucket, from a new `simScenes.remapped` field. The old `error` marker is overwritten later, so it could not be counted.
+- Census reads one world by a new `simScenes.world` index, newest 100. Live today: 1 world, 190 scene rows.
+- `upgradeState` appends an audit row to `state.upgrades`, saved with the next save.
+- README notes that issue #4821 inflates the `abandoned` count.
+- Issue #4867 opened: an invented name at sentence start can reach Orion through the scene transcript.
+- Success bar after deploy: over the first 24 h, `canned` at most 20% and `remapped` at most 40% of non-live scenes. I check it with `sim/state:snapshot` and post on issue #4572.

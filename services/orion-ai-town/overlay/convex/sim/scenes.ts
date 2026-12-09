@@ -124,6 +124,7 @@ export const begin = internalMutation({
       posted: 0,
       live: !!args.live,
       error: intent.remappedToBreeze ? 'remapped: empty legal -> breeze' : null,
+      remapped: intent.remappedToBreeze,
     });
     // Open a forecast keyed to this conversation id so commitScene can score it.
     // Same targetId join as quest forecasts (event id) — closes the dead lane.

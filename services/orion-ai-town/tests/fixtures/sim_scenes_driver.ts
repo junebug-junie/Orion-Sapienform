@@ -351,6 +351,7 @@ out.entities = checkEntities(s0, ['Mara', 'Maggie', 'blacksmith']);
     beliefs_match_new_world: JSON.stringify(up.beliefs) === JSON.stringify(s0.beliefs),
     input_untouched: !('beliefs' in legacy) && Object.keys(legacy.facts).length === 0,
     idempotent: upgradeState(up, SIM_CAST) === up,
+    upgrades: up.upgrades,
     current_untouched: upgradeState(s0, SIM_CAST) === s0,
     legacy_purposes: count(legacy),
     upgraded_purposes: count(up),
@@ -374,6 +375,7 @@ out.census = summarizeScenes([
   { status: 'resolved', scene: { why: 'Mara asks for help' } },
   { status: 'resolved', live: true, scene: { why: 'live transcript result selection' } },
   { status: 'abandoned', scene: null },
+  { status: 'resolved', remapped: true, scene: { why: 'Mara chats about the weather' } },
 ]);
 
 // Sentence-start words are not names; mid-sentence ghosts still fail.

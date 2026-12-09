@@ -82,6 +82,8 @@ export type State = {
   // Keyed `${characterId}|${factKey}`. May disagree with facts (false beliefs).
   beliefs: Record<string, Belief>;
   quests: Record<string, Quest>;
+  // Audit trail of load-time upgrades (upgradeState); saved with the next save.
+  upgrades?: { at_version: number; facts: string[]; parts: number; beliefs: number }[];
 };
 
 // Scene writer / live result picker (living-world design §4).
@@ -295,20 +297,26 @@ export const BREEZE_FALLBACK_WHY = 'breeze fallback after scene checks failed';
 
 // Scene census for sim/state:snapshot. canned = the breeze fallback was posted
 // (its why survives commit and abandon; the "fallback:" error marker does not).
-export function summarizeScenes(rows: { status: string; live?: boolean; scene?: { why?: string } | null }[]) {
+export function summarizeScenes(
+  rows: { status: string; live?: boolean; remapped?: boolean; scene?: { why?: string } | null }[],
+) {
   const byStatus: Record<string, number> = {};
   let canned = 0;
+  // Counted on top of the buckets below: a remapped row can still be model-written,
+  // so a purpose-starved town shows here even when canned reads low.
+  let remapped = 0;
   let live = 0;
   let model = 0;
   let noScene = 0;
   for (const r of rows) {
     byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+    if (r.remapped) remapped += 1;
     if (r.live) live += 1;
     else if (!r.scene) noScene += 1;
     else if (r.scene.why === BREEZE_FALLBACK_WHY) canned += 1;
     else model += 1;
   }
-  return { total: rows.length, byStatus, canned, live, model, noScene };
+  return { total: rows.length, byStatus, canned, live, model, noScene, remapped };
 }
 
 // Visitors (sim: null on the card: Orion, Juniper) are not driven by the NPC
@@ -338,7 +346,14 @@ export function upgradeState(s: State, cast: Cast): State {
   for (const f of missingFacts) next.facts[f] = (cast.facts ?? {})[f];
   for (const id of missingParts) setStock(next, `${id}.parts`, 0);
   if (!hasBeliefs) next.beliefs = {};
+  const before = keys(next.beliefs).length;
   seedBeliefs(next, true);
+  next.upgrades = (next.upgrades ?? []).concat([{
+    at_version: s.version,
+    facts: missingFacts,
+    parts: missingParts.length,
+    beliefs: keys(next.beliefs).length - before,
+  }]);
   return next;
 }
 

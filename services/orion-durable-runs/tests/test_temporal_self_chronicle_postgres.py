@@ -629,3 +629,42 @@ def test_action_outcome_source_reads_act_rows_only():
         assert kinds == ["act:make", "self_regulate"]
 
     with_db(scenario_fn)
+
+
+def test_replica_thought_sql_drops_plans_and_held_back_answers():
+    """Issue #4257 on real Postgres: the replica_thought SQL itself (not only the adapter) never returns a plan act
+    or a held-back (control) answer. Live had no control row yet when this shipped, so this is the only place the
+    ``holdback:control`` clause runs."""
+    async def scenario_fn(pool):
+        at = T0 + timedelta(minutes=10)
+        def act(act_id, actor, obj, note, test_before=None):
+            return {"act_id": act_id, "actor": actor, "verb": "ask", "object_ref": obj, "correlation_id": None,
+                    "opened_at": at, "closed_at": at + timedelta(seconds=5), "outcome_value": 1.0,
+                    "outcome_note": note, "surprise_nats": 0.01, "surprise_kind": "surprisal",
+                    "test_before": test_before}
+        rows = [
+            act("plan", "curiosity.replica", "curiosity_replica_plan:p1", "plan for run r1 | ok"),
+            act("ctl", "curiosity.replica.answer", "curiosity_focus:f1",
+                "challenge: vague | focus f1 | held back (control): not shown to Prime", "holdback:control"),
+            act("trt", "curiosity.replica.answer", "curiosity_focus:f2",
+                "challenge: vague | focus f2 | delivered", "holdback:treated"),
+            act("reply", "curiosity.replica", "curiosity_replica_reply:r2",
+                "answered Prime's focus f2: challenge (treated, delivered)"),
+            act("other", "prime", "curiosity_focus:f3", "not the replica"),
+        ]
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "grammar_acts", rows) == 5
+        import app.temporal_self_sources as sources_mod
+        seen: list[str] = []
+        adapter = sources_mod.ADAPTERS["replica_thought"]
+        sources_mod.ADAPTERS["replica_thought"] = lambda r, tz: (seen.append(r["act_id"]), adapter(r, tz))[1]
+        try:
+            _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(hours=1), kinds=["replica_thought"])
+        finally:
+            sources_mod.ADAPTERS["replica_thought"] = adapter
+        assert sorted(seen) == ["reply", "trt"]  # the SQL alone: no plan, no held-back answer, no other actor
+        got = sorted(e.source_ref for e in events if e.source_kind == "replica_thought")
+        assert got == ["reply", "trt"]
+        assert all("treated" not in e.label for e in events if e.source_kind == "replica_thought")
+
+    with_db(scenario_fn)

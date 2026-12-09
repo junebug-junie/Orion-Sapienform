@@ -390,6 +390,27 @@ def test_rhythm_census_names_a_carried_phase_and_keeps_the_span():
     assert "source_first_tick_at" in clock
 
 
+def test_rhythm_census_says_a_skip_with_no_verified_source_is_unwired_not_dark():
+    """Orion's review of PR #4859, question 4: 18 of 46 clocks skip as unverified_source (the registry names no
+    table yet). The label says so, so the census does not read as "most of my clocks are dark"."""
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 9, 7, 0, tzinfo=timezone.utc)
+    event = S.rhythm_measure({
+        "window_end": at, "clock_count": 3, "measured_count": 1, "burst_count": 0, "skipped_count": 2,
+        "clocks": [{"id": "a", "last_event_phase": 0.1},
+                   {"id": "b", "skip_reason": "unverified_source"},
+                   {"id": "c", "skip_reason": "statement_timeout"}],
+    })
+    assert event is not None
+    assert event.label.endswith("2 skipped (1 with no verified source yet)")
+    plain = S.rhythm_measure({
+        "window_end": at, "clock_count": 2, "measured_count": 1, "burst_count": 0, "skipped_count": 1,
+        "clocks": [{"id": "a", "last_event_phase": 0.1}, {"id": "c", "skip_reason": "statement_timeout"}],
+    })
+    assert plain is not None and plain.label.endswith("1 skipped")
+
+
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():
     from typing import get_args
 

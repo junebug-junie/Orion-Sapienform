@@ -1112,6 +1112,9 @@ REPLICA_STANCES = ("support", "challenge", "refuse")
 # The arm is part of the holdback experiment and never reaches the now.
 _REPLY_ARM = re.compile(r" \((?:treated|control)(?:, delivered)?\)")
 _REPLY_CONTROL = re.compile(r" \(control(?:, delivered)?\)")
+# Drift guard: if the replica's note wording changes and an arm marker survives the strip, the note is dropped,
+# never shown. Losing one thought is cheap; one leaked arm unblinds the holdback test.
+_ARM_LEFT = re.compile(r"\((?:treated|control)\b|\bholdback\b|\breplica_order\b|\barm\s*[=:]", re.IGNORECASE)
 
 
 def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -1131,6 +1134,8 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     if _REPLY_CONTROL.search(raw):
         return None  # a reply thought about a held-back answer: its existence and stance would name the control arm
     note = clip(_REPLY_ARM.sub("", raw))
+    if _ARM_LEFT.search(note):
+        return None  # an arm marker the strip did not know: drop the thought rather than unblind the test
     if not note.strip():
         return None  # a closed act with no note carries no thought: no empty-shell experience
     head = note.split(":", 1)[0].strip().lower() if ":" in note else ""
@@ -1552,8 +1557,13 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     phase_words = f"{regular} with a phase"
     if carried:
         phase_words = f"{regular} with a phase, {carried} carried"
+    # A skip with no verified source is a clock the registry has not wired to a table yet, not a dark clock.
+    unwired = sum(1 for item in trimmed if item.get("skip_reason") == "unverified_source")
+    skip_words = f"{skipped} skipped"
+    if unwired:
+        skip_words = f"{skipped} skipped ({unwired} with no verified source yet)"
     label = clip(
-        f"Clock census: {measured} measured, {phase_words}, {burst} burst, {skipped} skipped"
+        f"Clock census: {measured} measured, {phase_words}, {burst} burst, {skip_words}"
     )
     load = row.get("load_holds_ge_10m")
     payload: dict[str, Any] = {

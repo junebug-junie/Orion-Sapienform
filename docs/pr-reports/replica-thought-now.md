@@ -79,7 +79,7 @@ Replica acts land in `grammar_acts` (actors `curiosity.replica` and `curiosity.r
 - Removed: none
 - Renamed: none
 - Behavior changed: the census is read up to 26 h late, and only when complete.
-- Compatibility notes: `TemporalNowItemV1` forbids unknown kinds. Rebuild the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first `replica_thought`.
+- Compatibility notes: `TemporalNowItemV1` forbids unknown kinds. Every running reader parses the now with `coerce_temporal_now`, which drops one item it cannot parse and keeps the rest (checked in 13 running containers on 2026-12-09). So an old reader does not crash or lose its whole now; it only does not show the `replica_thought` item. Rebuild the readers first so they show it, then orion-durable-runs.
 
 ## Env/config changes
 
@@ -141,6 +141,15 @@ No image built for this branch.
 - Finding: an empty note would crash the adapter (label must be a string). Found by my own test run.
   - Fix: no note, no experience.
   - Evidence: `test_open_acts_other_actors_and_empty_notes_are_not_replica_thoughts`.
+- Finding (Orion, round 1): an arm marker in a reworded note would pass the strip silently.
+  - Fix: a note that still names an arm after the strip is dropped; tests pin the real `answer_note` writer and the reply format string in `replica_loop.py`.
+  - Evidence: `test_a_note_that_still_names_an_arm_after_the_strip_is_dropped`, `test_the_real_answer_note_writer_passes_treated_and_drops_control`, `test_the_reply_note_format_in_replica_loop_is_the_one_the_strip_knows`. Mutation: removing the guard fails the first.
+- Finding (Orion, round 1): the `holdback:control` SQL clause had never met a row (live has no control rows yet).
+  - Fix: a real-Postgres test captures the rows the SQL returns, before the adapter.
+  - Evidence: `test_replica_thought_sql_drops_plans_and_held_back_answers`. Mutations: removing the control clause, or the plan clause, fails it.
+- Finding (Orion, round 1): the census label "18 skipped" reads as dark clocks.
+  - Fix: the label says how many skips have no verified source yet.
+  - Evidence: `test_rhythm_census_says_a_skip_with_no_verified_source_is_unwired_not_dark`.
 - Not changed: each replica act now has both an `action_outcome` and a `replica_thought` experience, the same as Prime's acts. The largest replica surprise (0.88) is under Prime hunger's bar (2.30).
 
 ## Restart required
@@ -152,15 +161,20 @@ scripts/safe_docker_build.sh orion-thought up -d --build
 scripts/safe_docker_build.sh orion-hub up -d --build
 scripts/safe_docker_build.sh orion-mind up -d --build
 scripts/safe_docker_build.sh orion-prediction up -d --build
+scripts/safe_docker_build.sh orion-dream up -d --build
+scripts/safe_docker_build.sh orion-cortex-exec up -d --build
+scripts/safe_docker_build.sh orion-curiosity-peer up -d --build
+scripts/safe_docker_build.sh orion-attention-runtime up -d --build
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ```
 
 ## Risks / concerns
 
-- Severity: medium. Concern: a reader of the now that is not rebuilt rejects `replica_thought`. Mitigation: the deploy order above; durable-runs goes last.
-- Severity: medium. Concern: the design's replica gate counted plans. Without them it sees about 6 acts a week, under its 10-act floor. Mitigation: Juniper decides whether the gate counts shown kinds only, or waits until PR #3183 ends.
+- Severity: low. Concern: a reader of the now that is not rebuilt drops the `replica_thought` item (the rest of its now stays). Mitigation: the deploy order above; durable-runs goes last.
+- Severity: medium. Concern: the design's replica gate counted plans. Without them it sees about 6 acts a week, under its 10-act floor. Mitigation: issue #4873 (needs Juniper), noted in the spec's gate line.
+- Severity: low. Concern: 18 of 46 clocks have no verified source, so the census skips them. Mitigation: the census label now says so; issue #4874 tracks wiring them.
 - Severity: low. Concern: a new registry clock added mid-day makes that day's census wait for the next pass. Mitigation: deploying the service reruns the pass at boot.
-- Issues opened: issue #4858. Issues closed: issue #4564 (`Fixes` below). Issue #4257 stays open for its one-week live check.
+- Issues opened: issue #4858, issue #4873, issue #4874. Issues closed: issue #4564 (`Fixes` below). Issue #4257 stays open for its one-week live check.
 
 Fixes #4564
 

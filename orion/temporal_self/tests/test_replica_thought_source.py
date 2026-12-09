@@ -86,3 +86,41 @@ def test_registered_on_the_curiosity_organ_and_read_by_the_chronicle():
     assert "coalesce(test_before, '') <> 'holdback:control'" in q
     assert "curiosity_offer_plans" not in q  # pick reasons never reach Orion's prompt
     assert "slack=timedelta(days=2)" in q and "interval '2 days'" in q
+
+
+def test_a_note_that_still_names_an_arm_after_the_strip_is_dropped():
+    """Drift guard: the reply wording changes and the arm text survives. The thought is dropped, not shown."""
+    for drifted in ("answered Prime's focus ae70fb33: support [arm=treated]",
+                    "answered Prime's focus ae70fb33: support (treated; delivered)",
+                    "answered Prime's focus ae70fb33: support (control arm)",
+                    "challenge: too vague | focus ae70fb33 | holdback treated"):
+        assert S.replica_thought(_row(outcome_note=drifted)) is None, drifted
+
+
+def test_the_real_answer_note_writer_passes_treated_and_drops_control():
+    """Pins the shared writer (orion/curiosity/replica/answers.py answer_note) against the adapter."""
+    from orion.curiosity.replica.answers import AnswerRecordV1, answer_note
+    def note(arm, stance="challenge", delivered=True):
+        return answer_note(AnswerRecordV1(answer_act_id="a", prime_act_id="p", kind="focus", target_id="ae70fb33",
+                                          stance=stance, reason="the question is vague", arm=arm,
+                                          delivered=delivered, at=T))
+    treated = S.replica_thought(_answer(outcome_note=note("treated")))
+    assert treated is not None and treated.verdict == "challenge"
+    for stance in REPLICA_STANCES_ALL:
+        assert S.replica_thought(_answer(outcome_note=note("control", stance), test_before=None)) is None, stance
+
+
+REPLICA_STANCES_ALL = ("support", "challenge", "refuse")
+
+
+def test_the_reply_note_format_in_replica_loop_is_the_one_the_strip_knows():
+    """Pins services/orion-mind/app/replica_loop.py: if this format string changes, this test fails and the strip
+    (and the drift guard above) must be checked against the new wording."""
+    src = (REPO / "services/orion-mind/app/replica_loop.py").read_text()
+    assert "f\"{record.stance} ({record.arm}{', delivered' if record.delivered else ''})\"" in src
+    assert "f\"answered Prime's {target.kind} {target.target_id}: {what}\"" in src
+    for arm in ("treated", "control"):
+        for delivered in ("", ", delivered"):
+            raw = f"answered Prime's focus f1: challenge ({arm}{delivered})"
+            e = S.replica_thought(_row(outcome_note=raw))
+            assert (e is None) if arm == "control" else (e.label == "answered Prime's focus f1: challenge")

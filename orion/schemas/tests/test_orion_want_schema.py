@@ -63,3 +63,21 @@ def test_also_supersedes_settles_a_race_and_is_checked():
     with pytest.raises(ValidationError):
         OrionWantEventV1(want_id="want_0123456789ab", action="spoke", words="x", because="b", status="active", at=at,
                          also_supersedes=["wantev_000000000002"])
+
+
+def test_an_event_never_supersedes_itself():
+    # Review finding 5: a self-superseding event would leave the want with no head.
+    from datetime import datetime, timezone
+
+    import pytest
+    from pydantic import ValidationError
+
+    from orion.schemas.orion_want import OrionWantEventV1
+
+    at = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    base = dict(want_id="want_0123456789ab", because="b", at=at, action="changed", words="x", status="active",
+                event_id="wantev_000000000009")
+    with pytest.raises(ValidationError, match="supersedes itself"):
+        OrionWantEventV1(supersedes_event_id="wantev_000000000009", **base)
+    with pytest.raises(ValidationError, match="supersedes itself"):
+        OrionWantEventV1(supersedes_event_id="wantev_000000000001", also_supersedes=["wantev_000000000009"], **base)

@@ -107,6 +107,8 @@ class OrionWantEventV1(BaseModel):
             if len(set(self.also_supersedes)) != len(self.also_supersedes) or \
                     self.supersedes_event_id in self.also_supersedes:
                 raise ValueError("also_supersedes names each other head once, never supersedes_event_id again")
+        if self.event_id == self.supersedes_event_id or self.event_id in self.also_supersedes:
+            raise ValueError("an event never supersedes itself (the want would have no head)")
         want_status = "dropped" if self.action == "dropped" else "active"
         if self.status != want_status:
             raise ValueError(f"a {self.action} event leaves the want {want_status}, not {self.status}")

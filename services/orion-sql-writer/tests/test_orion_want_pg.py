@@ -94,6 +94,24 @@ def test_the_real_ddl_stamps_each_row_and_one_change_settles_a_race():
         assert w["current"]["event_id"] == settle.event_id and w["heads"] == 1
         (row,) = q(W.list_sql())
         assert row["want_id"] == "want_aaaaaaaaaaaa" and row["n_heads"] == 1
+
+        # A change-vs-change race in one transaction: no drop to win, so the store clock decides. The turn clocks
+        # (at) read the other way round; the head must be the change stored last.
+        b0 = _ev(want_id="want_bbbbbbbbbbbb", action="spoke", words="b", status="active", at=T)
+        first = _ev(want_id="want_bbbbbbbbbbbb", action="changed", words="b, first stored", status="active",
+                    at=T + timedelta(minutes=9), supersedes_event_id=b0.event_id)
+        last = _ev(want_id="want_bbbbbbbbbbbb", action="changed", words="b, last stored", status="active",
+                   at=T + timedelta(minutes=1), supersedes_event_id=b0.event_id)
+        with Session(engine) as s:
+            for ev in (b0, first, last):
+                s.add(OrionWantEventSQL(**orion_want_event_row(ev)))
+                s.flush()
+                s.execute(sqlalchemy.text("SELECT pg_sleep(0.002)"))
+            s.commit()
+        (head,) = q(W.head_sql("want_bbbbbbbbbbbb"))
+        assert head["event_id"] == last.event_id and head["n_heads"] == 2
+        (w,) = W.fold_wants(q(W.show_sql("want_bbbbbbbbbbbb")))
+        assert w["current"]["event_id"] == last.event_id and w["heads"] == 2
     finally:
         engine.dispose()
         with admin.connect() as c:

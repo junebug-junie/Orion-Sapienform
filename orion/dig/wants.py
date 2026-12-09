@@ -29,6 +29,7 @@ from typing import Any, Callable, Optional, Protocol
 from uuid import uuid4
 
 from orion.schemas.orion_want import (
+    MAX_ALSO_SUPERSEDES,
     MAX_BECAUSE_CHARS,
     MAX_WORDS_CHARS,
     ORION_WANT_CHANNEL,
@@ -175,7 +176,8 @@ def list_sql(words: Optional[list[str]] = None) -> str:
             f"EXISTS (SELECT 1 FROM orion_want_event x WHERE x.want_id = h.want_id "
             f"AND ({_has('x.words', w)} OR {_has('x.because', w)}))" for w in words)
     else:
-        conds = "h.status = 'active'"
+        # A raced want is listed even when the head shown is a drop: its other head may be active.
+        conds = "(h.status = 'active' OR (SELECT count(*) FROM tips x WHERE x.want_id = h.want_id) > 1)"
     return f"""WITH {_HEADS.strip()}
 SELECT row_to_json(t) FROM (
   SELECT h.event_id, h.want_id, h.action, h.words, h.because, h.status, h.at, o.first_at, o.origin_corr,
@@ -463,11 +465,28 @@ def _other_head_ids(head: dict[str, Any]) -> list[str]:
             and o.get("event_id")]
 
 
-def _settled(others: list[str]) -> list[str]:
+def _settled_ids(head: dict[str, Any]) -> list[str]:
+    """The other heads one event may end (at most MAX_ALSO_SUPERSEDES; a later settle ends the rest)."""
+    return _other_head_ids(head)[:MAX_ALSO_SUPERSEDES]
+
+
+def _settled(others: list[str], head: dict[str, Any], runner: PsqlRunner, want_id: str, confirmed: bool) -> list[str]:
+    """What a settling write did, read back: another turn can settle (or change) the same want at once."""
     if not others:
         return []
-    return [f"this settles a race: it also ends {len(others)} other head(s) ({', '.join(others)}), so the want has "
-            "one head again; every version stays in its history"]
+    lines = [f"this settles a race: it also ends {len(others)} other head(s) ({', '.join(others)}); every version "
+             "stays in its history"]
+    if confirmed:
+        try:
+            n = int(psql_rows(runner, head_sql(want_id))[0].get("n_heads") or 1)
+        except (WantError, IndexError, TypeError, ValueError):
+            n = 0
+        if n == 1:
+            lines.append("read back: the want has one head again")
+        elif n > 1:
+            lines.append(f"read back: the want still has {n} heads (another turn wrote at the same time, or there "
+                         f"were more than {MAX_ALSO_SUPERSEDES} to end); dig want {want_id} shows them; settle again")
+    return lines
 
 
 def _head(runner: PsqlRunner, want_id: str) -> dict[str, Any]:
@@ -483,7 +502,7 @@ def cmd_change(want_id: str, words: str, because: str, runner: PsqlRunner, *, pu
     _check_text(words, because)
     corr = _require_turn(turn_corr)
     head = _head(runner, want_id)
-    others = _other_head_ids(head)
+    others = _settled_ids(head)
     if not others and head.get("status") != "active":
         raise WantError(f"{want_id} was dropped ({stamp(head.get('at'))}); say it again as a new want if you want it again")
     if not others and same_words(head.get("words"), words):
@@ -494,7 +513,9 @@ def cmd_change(want_id: str, words: str, because: str, runner: PsqlRunner, *, pu
     confirmed, body = _save(event, runner, publish, sleep)
     lines = [f"changed {want_id}: \"{quote(words, 200)}\"",
              f"was: \"{quote(head.get('words'), 200)}\" (kept in its history)"]
-    return lines + _settled(others) + _unconfirmed(confirmed), body
+    if head.get("status") != "active":
+        lines.append(f"this also undoes the drop of {stamp(head.get('at'))}: the want is active again")
+    return lines + _settled(others, head, runner, want_id, confirmed) + _unconfirmed(confirmed), body
 
 
 def cmd_drop(want_id: str, because: str, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
@@ -503,7 +524,7 @@ def cmd_drop(want_id: str, because: str, runner: PsqlRunner, *, publish: Optiona
     _check_text("", because)
     corr = _require_turn(turn_corr)
     head = _head(runner, want_id)
-    others = _other_head_ids(head)
+    others = _settled_ids(head)
     if not others and head.get("status") != "active":
         raise WantError(f"{want_id} is already dropped ({stamp(head.get('at'))})")
     event = OrionWantEventV1(want_id=want_id, action="dropped", words=str(head.get("words") or ""), because=because,
@@ -511,7 +532,7 @@ def cmd_drop(want_id: str, because: str, runner: PsqlRunner, *, publish: Optiona
                              supersedes_event_id=str(head["event_id"]), also_supersedes=others)
     confirmed, body = _save(event, runner, publish, sleep)
     lines = [f"dropped {want_id}: \"{quote(head.get('words'), 200)}\" (its history stays; `dig want {want_id}`)"]
-    return lines + _settled(others) + _unconfirmed(confirmed), body
+    return lines + _settled(others, head, runner, want_id, confirmed) + _unconfirmed(confirmed), body
 
 
 # --- reads -------------------------------------------------------------------------------------
@@ -523,12 +544,14 @@ def render_list(rows: list[dict[str, Any]], *, words: Optional[list[str]], now: 
     else:
         head = f"{len(rows)} active want(s), newest first" if rows else "no active wants saved yet"
     raced = sum(1 for r in rows if int(r.get("n_heads") or 1) > 1)
+    if raced and not words:
+        head = head.replace(" active want(s)", " active or raced want(s)", 1)
     if raced:
         head += f"; {raced} of them raced (more than one head)"
     lines = [head]
     for r in rows:
         changed = int(r.get("n_events") or 1) - 1
-        extra = [r.get("status") or "?"] if words else []
+        extra = [r.get("status") or "?"] if words or r.get("status") != "active" else []
         if changed:
             extra.append(f"{changed} change(s)" if r.get("status") == "active" else f"{changed} later event(s)")
         if int(r.get("n_heads") or 1) > 1:

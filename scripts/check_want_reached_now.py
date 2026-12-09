@@ -41,7 +41,7 @@ def events_sql(days: int) -> str:
 
 
 def reads_sql(days: int) -> str:
-    """Shown and cited rows for those events, plus whether a turn's stored stages hold a snippet (filled later)."""
+    """Shown and cited rows for those events (whether a run's stages hold the now line: rendered_sql)."""
     return f"""SELECT row_to_json(t) FROM (
   SELECT 'shown' AS row, e.event_id, s.reader_organ AS organ, s.shown_at AS at, s.reader_run_ref AS ref
     FROM temporal_self_event e JOIN experience_shown s ON e.event_id = ANY (s.event_ids)
@@ -58,13 +58,15 @@ def now_token(event_id: str) -> str:
 
 
 def rendered_sql(pairs: list[tuple[str, str]]) -> str:
-    """One row per (run id, event id): whether that run stored any stages, and whether one holds the now token."""
+    """One row per (run id, event id): whether that run's stages hold any now line at all (has_now; a run whose
+    stages never print now lines cannot show this one either way, issue #4813), and whether one holds this token."""
     if not pairs:
         return "SELECT 1 WHERE false"
     vals = ", ".join(f"({_lit(c)}, {_lit(e)})" for c, e in pairs)
     return f"""SELECT row_to_json(t) FROM (
   SELECT 'rendered' AS row, p.corr, p.eid,
-         EXISTS (SELECT 1 FROM cockpit_turn_sighting c WHERE c.correlation_id = p.corr) AS has_stages,
+         EXISTS (SELECT 1 FROM cockpit_turn_sighting c WHERE c.correlation_id = p.corr
+                  AND strpos(c.raw::text, '- [experience:') > 0) AS has_now,
          EXISTS (SELECT 1 FROM cockpit_turn_sighting c WHERE c.correlation_id = p.corr
                   AND strpos(c.raw::text, '- [experience:' || p.eid || ']') > 0) AS hit
     FROM (VALUES {vals}) AS p(corr, eid)) t"""
@@ -85,9 +87,12 @@ def summarize(events: list[dict], reads: list[dict], rendered: list[dict]) -> di
         if r.get("row") == "shown":
             m = RUN_REF_RE.match(str(r.get("ref") or ""))
             got = seen.get((m.group(1), item["event_id"])) if m else None
-            # True / False only when that run stored stages to look in; None when it stores none.
-            entry["rendered"] = bool(got.get("hit")) if got and got.get("has_stages") else None
-            entry["checkable"] = bool(got and got.get("has_stages"))
+            # True / False only when that run's stages hold now lines to look in; None otherwise (no run id in
+            # the ref, no stages, or stages that never print the now: issue #4813).
+            entry["rendered"] = bool(got.get("hit")) if got and got.get("has_now") else None
+            entry["checkable"] = bool(got and got.get("has_now"))
+            entry["why"] = ("" if entry["checkable"] else "the ref names no run" if not m
+                            else "that run's stored stages hold no now lines")
             item["shown"].append(entry)
         elif r.get("row") == "cited":
             item["cited"].append(entry)
@@ -101,8 +106,8 @@ def summarize(events: list[dict], reads: list[dict], rendered: list[dict]) -> di
     elif not shown:
         verdict = f"{len(items)} want act(s), none shown in any now read yet"
     else:
-        verdict = (f"{len(items)} want act(s); shown in {shown} now read(s); {checkable} of those runs store stages, "
-                   f"and {rendered_n} of those hold the want's now line; cited {cited} time(s)")
+        verdict = (f"{len(items)} want act(s); shown in {shown} now read(s); {checkable} of those runs store now lines "
+                   f"in their stages, and {rendered_n} of those hold the want's now line; cited {cited} time(s)")
     return {"events": items, "acts": len(items), "shown": shown, "checkable": checkable, "rendered": rendered_n,
             "cited": cited,
             "verdict": verdict, "verified": bool(items)}
@@ -136,8 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         for i in out["events"]:
             print(f"- {i['at']} {i['label']}")
             for s in i["shown"]:
-                where = {True: "its now line is in the run's stages", False: "the run's stages lack its now line",
-                         None: "that run stores no stages to check"}[s.get("rendered")]
+                where = {True: "its now line is in the run's stages", False: "the run's now lines lack it",
+                         None: f"cannot be checked: {s.get('why')}"}[s.get("rendered")]
                 print(f"    shown to {s['organ']} at {s['at']} ({s['ref']}); {where}")
             for c in i["cited"]:
                 print(f"    cited by {c['organ']} at {c['at']} ({c['ref']})")

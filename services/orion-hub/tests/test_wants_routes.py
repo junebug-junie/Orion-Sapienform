@@ -246,7 +246,7 @@ def test_two_heads_are_said_on_the_card_not_hidden():
     assert got["heads"][0].startswith("This want has 2 heads")
     assert "Other: Changed to “build the senses tool, with sound”" in got["heads"][0]
     assert "Orion settles it with: dig want change want_aaaaaaaaaaaa" in got["heads"][0]
-    assert got["status"].endswith("1 want has two heads (raced); its card says which.")
+    assert got["status"].endswith("1 want has more than one head (raced); its card says which.")
     # clip(): cut at a sentence end, else a word end, then "…"; never mid-word.
     assert got["clipped"] == "I want to hear the street at night.…"
     assert got["worded"] == "one two three four five six…"

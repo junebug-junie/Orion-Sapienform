@@ -58,7 +58,7 @@ class Store:
                 hay = " ".join(f"{e['words']} {e['because']}" for e in w["history"]).lower()
                 if words and all(x.replace("''", "'").lower() in hay for x in words):
                     pass
-                elif words or w["current"]["status"] != "active":
+                elif words or (w["current"]["status"] != "active" and w["heads"] == 1):
                     continue
                 corr = w["origin"]["turn_corr"]
                 out.append({**w["current"], "first_at": w["origin"]["at"], "origin_corr": corr,
@@ -382,3 +382,51 @@ def test_also_supersedes_from_postgres_text_or_json_both_count():
     assert W._list_value(["wantev_000000000001"]) == ["wantev_000000000001"] and W._list_value(None) == []
     assert "also_supersedes" in W.show_sql("want_aaaaaaaaaaaa")
     assert "OR e.event_id = ANY (s.also_supersedes)" in W.head_sql("want_aaaaaaaaaaaa")
+
+
+def test_a_raced_want_whose_shown_head_is_a_drop_stays_in_the_default_list():
+    # Review finding 2: the drop-vs-change race shows the drop, yet the other head is active.
+    s = Store()
+    wid = _race(s)
+    listed = W.cmd_list(None, s, now=T + timedelta(hours=1))[0]
+    assert listed[0].startswith("1 active or raced want(s)") and "1 of them raced" in listed[0]
+    assert any(wid in l and "dropped" in l and "2 heads: raced" in l for l in listed)
+    assert "OR (SELECT count(*) FROM tips x WHERE x.want_id = h.want_id) > 1" in W.list_sql()
+
+
+def test_a_settle_reads_back_its_heads_and_a_change_says_it_undoes_the_drop():
+    s = Store()
+    wid = _race(s)
+    lines, _b = W.cmd_change(wid, "one, at dusk", "settling it", s, **_kw(s, at=T + timedelta(minutes=5)))
+    assert any(l.startswith("this also undoes the drop of") for l in lines)
+    assert "read back: the want has one head again" in lines
+
+
+def test_two_settles_at_once_read_back_two_heads_and_one_more_settles_it():
+    # Review finding 3: a settle can race too. Both settles answer the same two heads.
+    s2 = Store()
+    wid2 = _race(s2)
+    (w2,) = W.fold_wants(s2.events)
+    d2, c2 = w2["current"]["event_id"], w2["other_heads"][0]["event_id"]
+    for words in ("x1", "x2"):
+        s2.publish(OrionWantEventV1(want_id=wid2, action="changed", words=words, because="r", status="active",
+                                    at=T + timedelta(minutes=3), turn_corr=CHAT_TURN, supersedes_event_id=d2,
+                                    also_supersedes=[c2]))
+    (w2,) = W.fold_wants(s2.events)
+    assert w2["heads"] == 2
+    shown = W.cmd_show(wid2, s2, now=T + timedelta(hours=1))[0]
+    assert any("ends all 2 heads" in l for l in shown)
+    lines, body = W.cmd_change(wid2, "settled", "once more", s2, **_kw(s2, at=T + timedelta(minutes=6)))
+    assert "read back: the want has one head again" in lines and len(body["also_supersedes"]) == 1
+
+
+def test_a_settle_ends_at_most_max_also_supersedes_heads_and_says_when_more_remain():
+    s = Store()
+    _l, b = W.cmd_write("one", "r", s, **_kw(s))
+    wid, e0 = b["want_id"], b["event_id"]
+    for i in range(W.MAX_ALSO_SUPERSEDES + 3):
+        s.publish(OrionWantEventV1(want_id=wid, action="changed", words=f"one {i}", because="r", status="active",
+                                   at=T + timedelta(minutes=1), turn_corr=CHAT_TURN, supersedes_event_id=e0))
+    lines, body = W.cmd_change(wid, "settled", "r", s, **_kw(s, at=T + timedelta(minutes=5)))
+    assert len(body["also_supersedes"]) == W.MAX_ALSO_SUPERSEDES
+    assert any(l.startswith("read back: the want still has 3 heads") for l in lines)

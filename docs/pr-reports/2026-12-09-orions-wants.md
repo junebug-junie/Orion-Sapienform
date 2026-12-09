@@ -136,6 +136,35 @@ Live path UNVERIFIED until deploy: first real `dig want` -> orion_want_event row
 
 ## Review findings fixed
 
+Round-2 review (code-review subagent over the round-2 diff ae6b321468..8703bed2e9, the origin/main merge excluded):
+
+- Finding (material): the reach check called a read "checked, not found" whenever its run had any stored stage. Live, chat, reading and metacognition runs always have stages but never hold a now line (issue #4813), so about 450 of 556 reads would have read as failed deliveries from a blind instrument.
+  - Fix: a run is checkable only when its stages hold at least one `- [experience:` token; otherwise the read says "cannot be checked" and why (no run id in the ref, or stages that print no now lines).
+  - Evidence: `tests/test_check_want_reached_now.py` (a stages-but-no-now row reads None). Live dry run over 400 recent `thought_decision` reads: chat 197, reading 79, metacognition 38 all "cannot be checked"; curiosity, memory and dream runs that print now lines stay checkable.
+- Finding: in a drop-vs-change race the head shown is the drop, so `dig wants` (no words) hid the want, active change and all.
+  - Fix: the default list also takes any want with more than one head; its line shows the shown head's status and "2 heads: raced"; the header says "active or raced".
+  - Evidence: `test_a_raced_want_whose_shown_head_is_a_drop_stays_in_the_default_list`.
+- Finding: a settle can race too, yet the output said "one head again" without checking.
+  - Fix: after the row is confirmed, dig reads the heads back and says "one head again" or "still N heads ... settle again".
+  - Evidence: `test_two_settles_at_once_read_back_two_heads_and_one_more_settles_it`, `test_a_settle_reads_back_its_heads_and_a_change_says_it_undoes_the_drop`.
+- Finding: a settling change over a shown drop revived the want without saying so.
+  - Fix: the line "this also undoes the drop of <time>: the want is active again".
+  - Evidence: same test.
+- Finding: the schema let an event supersede itself, leaving a want with no head.
+  - Fix: the validator refuses it.
+  - Evidence: `test_an_event_never_supersedes_itself`.
+- Finding: more than 8 heads raised a raw ValidationError.
+  - Fix: a settle ends at most 8 other heads; the read-back says the rest remain.
+  - Evidence: `test_a_settle_ends_at_most_max_also_supersedes_heads_and_says_when_more_remain`.
+- Finding: the Postgres test never let the store clock decide a head; "drop wins" did.
+  - Fix: a change-vs-change race in one transaction, turn clocks set against the store order; the head must be the change stored last.
+  - Evidence: `test_orion_want_pg.py` passes on Postgres 16 and fails with `DEFAULT now()`.
+- Finding (nit): the Hub status line said "two heads" for any count.
+  - Fix: "more than one head".
+  - Evidence: `test_wants_routes.py`.
+
+Earlier review:
+
 - Finding: a bus error crashed `dig want` with a traceback, and a slow close after a good publish read as "not saved", so Orion could save the same want twice.
   - Fix: the timeout covers connect + publish only; close has its own short timeout and its errors are ignored. Any publish error becomes a plain WantError, but only after the row is checked: if it landed, the want is reported saved.
   - Evidence: `test_a_bus_error_is_said_in_words_and_nothing_is_kept`, `test_a_timeout_after_the_bus_took_it_still_reads_as_saved`.

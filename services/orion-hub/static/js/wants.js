@@ -52,7 +52,7 @@
     const raced = typeof body.raced === "number" ? body.raced : 0;
     return active + (active === 1 ? " want" : " wants") + " held" +
       (letGo > 0 ? ", " + letGo + " let go" + (capped ? " among those shown" : "") : "") + "." + capped +
-      (raced > 0 ? " " + raced + (raced === 1 ? " want has" : " wants have") + " two heads (raced); its card says which." : "");
+      (raced > 0 ? " " + raced + (raced === 1 ? " want has" : " wants have") + " more than one head (raced); its card says which." : "");
   }
 
   // Where it was said, in plain words: [heading, the message, Orion's reply] (empty strings when absent).

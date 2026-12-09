@@ -1268,7 +1268,10 @@ def _field_note_packet(number: int, *, with_docs: bool = True) -> dict:
     earlier["ledger_exists"] = review_path.exists()
     return {"pr": pr, "sha": sha, "files": files, "flags": flags, "atlas": atlas, "atlas_error": atlas_error,
             "body_map": bmap, "not_body": fn.not_body(files), "docs_text": docs_text, "read": read, "cuts": cuts,
-            "full_docs": full_docs, "earlier_review": earlier, "review_skipped": review_skipped}
+            "full_docs": full_docs, "earlier_review": earlier, "review_skipped": review_skipped,
+            "review_records": review_records,
+            # A [reflection] may cite one of these (issue #4636): the live briefs of this PR only.
+            "brief_ids": frozenset(b["brief_id"] for b in earlier["briefs"])}
 
 
 def _map_lines(bmap) -> list[str]:
@@ -1399,7 +1402,7 @@ def cmd_field_note(number: int, out: Out) -> str:
     if pk["review_skipped"]:
         review_lines.append(
             f"review-briefs ledger: {pk['review_skipped']} unreadable line(s) skipped in {review_briefs_path()}")
-    action = [*_field_note_action(number, flags, pr, mine), f"full packet: {path}"]
+    action = [*_field_note_action(number, flags, pr, mine, pk["review_records"]), f"full packet: {path}"]
     review_lines = _fit_review_print(lines, review_lines, action)
     return capped(lines, tail="\n".join([*review_lines, *action]))
 
@@ -1407,14 +1410,17 @@ def cmd_field_note(number: int, out: Out) -> str:
 MAX_MAP_LINES = 12
 
 
-def _field_note_action(number: int, flags, pr: dict, mine) -> list[str]:
+def _field_note_action(number: int, flags, pr: dict, mine, review_records=()) -> list[str]:
     from orion.body_atlas import field_notes as fn
+    from orion.body_atlas import review_briefs as rb
 
     if fn.code_record_only(flags):
         why = "dependency-only" if flags.deps_only else f"docs-only, {pr.get('additions', 0) + pr.get('deletions', 0)} lines"
         return [f"no note for this PR ({why}): it gets a code record, not a note (Juniper, 2026-11-04)"]
     if mine and mine.note:
+        marks = rb.cited_brief_marks([r for c in mine.claims for r in c.refs], list(review_records))
         return [f"your note ({mine.note_id}, {mine.written_at[:10]}): {mine.note[:300]}",
+                *(f"  cites {m}" for m in marks),
                 f'to change it: python -P -m orion.dig field-note {number} rewrite "<note>" because "<refs>"']
     return [fn.note_rule(),
             f'write: python -P -m orion.dig field-note {number} write "[pr_text] ... [reflection] ..." '
@@ -1436,7 +1442,7 @@ def cmd_field_note_write(number: int, note: str, because: str, *, rewrite: bool,
             rec = fn.check(pr_number=number, merge_sha=pk["sha"], merged_at=pr["mergedAt"], title=pr["title"],
                            flags=pk["flags"], bmap=pk["body_map"], files=pk["files"], read=pk["read"], note=note,
                            because=because, atlas=pk["atlas"], records=fn.load(path)[0], denylist=_denylist(),
-                           rewrite=rewrite, dig=out.dig)
+                           rewrite=rewrite, dig=out.dig, brief_ids=pk["brief_ids"])
         except fn.FieldNoteError as exc:
             raise DigError(str(exc)) from exc
         fn.append(path, rec)
@@ -1487,9 +1493,23 @@ def cmd_field_notes(start: date, end: date, out: Out) -> str:
     lines = [f"{start} .. {end}: {n_notes} field notes, {len(notes) - n_notes} code records; {coverage}"]
     if skipped:
         lines.append(f"field-notes ledger: {skipped} unreadable line(s) skipped in {field_notes_path()}")
+    from orion.body_atlas import review_briefs as rb
+
+    review_records = None
     for r in notes:
         text = r.note[:300] if r.note else f"code record, not a note: {r.title[:120]}"
         lines.append(f"#{r.pr_number} {r.merged_at[:10]} {text}")
+        cited = [ref for c in r.claims for ref in c.refs if ref.startswith("rb:")]
+        if cited:
+            if review_records is None:  # read only when a note cites a brief (issue #4636)
+                try:
+                    review_records = rb.load(review_briefs_path())[0]
+                except (OSError, ValueError) as exc:
+                    review_records = str(exc)[:120] or type(exc).__name__
+            if isinstance(review_records, str):
+                lines += [f"  cites {ref}: review briefs UNREAD ({review_records})" for ref in dict.fromkeys(cited)]
+            else:
+                lines += [f"  cites {m}" for m in rb.cited_brief_marks(cited, review_records)]
     if missing:
         lines.append("no note yet: " + " ".join(f"#{n}" for n in missing[:30]) + (" ..." if len(missing) > 30 else ""))
     return capped(lines, tail=f"full result: {path}")
@@ -1806,10 +1826,30 @@ def _rm_world(period_commit: str | None, period: tuple[date, date], body: _LiveB
         q = Path(p).resolve()
         return (home() / "dig").resolve() in q.parents and q.is_file()
 
+    rb_days: list[dict[str, date]] = []
+
+    def review_brief_day(ref: str) -> date | None:
+        """The Denver day a live review brief was written (code-review body-change Patch 3, rb: cites)."""
+        from orion.body_atlas.reminiscence import ReminiscenceError
+
+        if not rb_days:
+            try:
+                rows, _skipped = _review_rows(None)
+            except (OSError, ValueError) as exc:  # unreadable, or not text: UNREAD, never "no such brief"
+                raise ReminiscenceError(f"review-briefs ledger: {exc}") from exc
+            days: dict[str, date] = {}
+            for r in rows:
+                try:
+                    days[r.brief_id] = _utc(r.written_at).astimezone(ZONE).date()
+                except ValueError:
+                    continue
+            rb_days.append(days)
+        return rb_days[0].get(ref)
+
     return World(period_commit=period_commit, period_end_utc=_end_of_day_utc(period[1]), path_then=path_then,
                  path_now=path_now, commit=commit, is_ancestor=is_ancestor, pr_merged_at=_pr_merged_at,
                  field_note_ids=field_note_ids, live_ids=body.ids, lived_day=_lived_day, dig_file=dig_file,
-                 period_start=period[0], period_end=period[1])
+                 period_start=period[0], period_end=period[1], review_brief_day=review_brief_day)
 
 
 def _rm_period(records, episode: date) -> tuple[tuple[date, date] | None, str]:

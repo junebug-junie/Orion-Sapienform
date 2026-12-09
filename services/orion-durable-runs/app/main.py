@@ -633,7 +633,9 @@ def _build_chronicle():
                                             ("street_event", s.temporal_self_street_episodes_enabled),
                                             ("office_session", s.temporal_self_office_sessions_enabled),
                                             ("faculty_status_changed", s.self_monitor_enabled),
-                                            ("rhythm_measure", s.rhythm_census_emit_enabled)) if not on)),
+                                            ("rhythm_measure", s.rhythm_census_emit_enabled),
+                                            ("body_change_review", s.body_change_review_temporal_enabled))
+                                    if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book())
 
 

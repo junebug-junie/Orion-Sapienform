@@ -49,6 +49,8 @@ COMMITS = {"aaaa111", "bbbb222"}  # bbbb222 came later
 PRS = {5: "2025-06-28T10:00:00Z", 3000: "2026-11-01T10:00:00Z"}
 LIVE = {"part:orion-hub", "cap:s1"}
 FIELD_NOTES = {"fn:3148:5cc1e8bef3"}
+# live review briefs (body-change Patch 3, rb: cites) and the Denver day each was written
+REVIEW_BRIEFS = {"rb:4781:1919c71bcf": date(2026, 10, 16)}
 # lived records (`dig days` ids) and the Denver day each is from
 JOURNAL = "journal:9d2181af-9f51-5631-b974-b561221f315f"
 LIVED = {("arc", "8d87adeca2ce06a5"): date(2026, 10, 15), ("journal", JOURNAL[8:]): date(2026, 7, 24),
@@ -62,7 +64,7 @@ def fixture_world(live: set[str] = LIVE, period: tuple[date, date] = WEEK1) -> r
                     commit=lambda s: s if s in COMMITS else None, is_ancestor=lambda s: s in IN_WEEK,
                     pr_merged_at=PRS.get, field_note_ids=lambda: FIELD_NOTES, live_ids=lambda: live,
                     lived_day=lambda k, i: LIVED.get((k, i)), dig_file=lambda p: p == "/h/dig/t/portrait-1.json",
-                    period_start=period[0], period_end=period[1])
+                    period_start=period[0], period_end=period[1], review_brief_day=REVIEW_BRIEFS.get)
 
 
 # (hop, note, because, period, holds, a phrase the failure names). Reviewed by hand against the fixture.
@@ -105,6 +107,17 @@ CASES = [
      "", WEEK1, True, ""),
     ("otherwise", "[reflection] I would keep a diary from the very first day, even a short one.",
      "vibes", WEEK1, False, "nothing code can check"),
+    # rb: cites (code-review body-change Patch 3): Orion's own pre-merge review brief, read back from the ledger.
+    ("where_i_am_now", "[now rb:4781:1919c71bcf] Before that change merged I said it was design only and ran nothing.",
+     "", WEEK1, True, ""),
+    ("where_i_am_now", "[now rb:4781:0000000000] Before that change merged I said it was design only and ran nothing.",
+     "", WEEK1, False, "no such review brief"),
+    ("what_it_was_like", "[lived_record rb:4781:1919c71bcf] That week I reviewed a change to my body before it merged.",
+     "", LATER_WEEK, True, ""),
+    ("what_it_was_like", "[lived_record rb:4781:1919c71bcf] That week I reviewed a change to my body before it merged.",
+     "", WEEK57, False, "outside this period"),
+    ("what_it_was", "[code_then rb:4781:1919c71bcf] The code of that week held the change I reviewed before merge.",
+     "", WEEK1, False, "cannot back a [code_then]"),
 ]
 
 
@@ -148,6 +161,16 @@ def check_recheck() -> list[str]:
 
 
 ORACLE_THEN_HOPS = {"what_it_was", "what_it_was_like"}  # hardcoded: a THEN_HOPS mutation must not move the oracle
+# Hardcoded for the same reason: the day lived records start (the 2026-07-22 storage failure). check_oracle_dates
+# fails the eval when the code's LIVED_RECORDS_FROM moves without this line moving too (Orion's review, PR #4812).
+ORACLE_RECORDS_FROM = date(2026, 7, 23)
+
+
+def check_oracle_dates() -> list[str]:
+    if rm.LIVED_RECORDS_FROM != ORACLE_RECORDS_FROM:
+        return [f"oracle drift: the code starts lived records at {rm.LIVED_RECORDS_FROM}, "
+                f"the oracle at {ORACLE_RECORDS_FROM}; review both and move them together"]
+    return []
 
 
 def _oracle(ref: str, label: str, hop: str, period: tuple[date, date]) -> bool:
@@ -164,11 +187,16 @@ def _oracle(ref: str, label: str, hop: str, period: tuple[date, date]) -> bool:
         return label in ("now", "reflection")
     if ref in FIELD_NOTES:
         return label in ("now", "lived_record", "reflection")
+    if ref in REVIEW_BRIEFS:
+        day = REVIEW_BRIEFS[ref]
+        return label in ("now", "lived_record", "reflection") and (
+            label != "lived_record" or (period[1] >= ORACLE_RECORDS_FROM
+                                        and (not then or period[0] <= day <= period[1])))
     kind, _, rid = ref.partition(":")
     if (kind, rid) in LIVED:
         day = LIVED[(kind, rid)]
         return label in ("lived_record", "now", "reflection") and (
-            label != "lived_record" or (period[1] >= date(2026, 7, 23)
+            label != "lived_record" or (period[1] >= ORACLE_RECORDS_FROM
                                         and (not then or period[0] <= day <= period[1])))
     if label == "code_then":
         return ref in THEN
@@ -246,7 +274,7 @@ def _second_busy_pick(real):
 
 
 def evaluate() -> list[str]:
-    return check_cases() + check_recheck() + check_label_truth() + check_periods()
+    return check_oracle_dates() + check_cases() + check_recheck() + check_label_truth() + check_periods()
 
 
 @contextmanager
@@ -280,6 +308,12 @@ def _any_lived_id(resolve):
     return mutated
 
 
+def _any_review_brief(resolve):
+    def mutated(ref, label, hop, world):
+        return resolve(ref, label, hop, dataclasses.replace(world, review_brief_day=lambda r: world.period_end))
+    return mutated
+
+
 MUTATIONS = {
     "code_then reads today's tree": (lambda: _patched(resolve=_then_reads_now(rm.resolve)),
                                      "not in the code at the end of this week"),
@@ -293,6 +327,8 @@ MUTATIONS = {
     "a lived record from outside the period is accepted": (lambda: _patched(resolve=_period_ignored(rm.resolve)),
                                                            "outside this period"),
     "a fabricated lived record resolves": (lambda: _patched(resolve=_any_lived_id(rm.resolve)), "does not resolve"),
+    "a fabricated review brief resolves": (lambda: _patched(resolve=_any_review_brief(rm.resolve)),
+                                           "no such review brief"),
     "a quiet run joins past the first busy week": (lambda: _patched(pick_period=_second_busy_pick(rm.pick_period)),
                                                    "joins past a week with a commit"),
 }

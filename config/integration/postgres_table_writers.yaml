@@ -23,7 +23,8 @@
 #     tables[]            tables this service is the PRIMARY writer of. One primary per table.
 #       privileges        seed-time evidence from code (SELECT always added). Patch 2 re-reads the code
 #                         before it writes any GRANT; this list is not a GRANT yet.
-#       ref               a file that writes the table and names it (or names evidence_token).
+#       ref               a file that writes the table and names it outside comments (or names
+#                         evidence_token, for a table a library creates, such as LangGraph's checkpoints).
 #       boot_ddl          the service runs CREATE TABLE for it at boot (needs CREATE on the schema, or a fix).
 #       shared_writers    other services that also write it, each with its own ref. primary_basis says how the
 #                         primary was picked (only writer / migration REQUIRED-BY / direct code write /
@@ -31,10 +32,10 @@
 #   operator_writes       tables only an operator script writes (host-side, superuser today).
 #   operator_superuser_env  superuser .env_example files that are operator tooling, not a service.
 #   unattributed          tables with no writer found in code. Each says why. A NEW entry fails the gate:
-#                         attribute the table or drop it, do not park it here.
+#                         attribute the table or drop it, do not park it here. live_only: true marks a table
+#                         that exists only in the live database (no migration or model creates it).
 #
 # Patch 1 is inventory only: no CREATE ROLE, no GRANT, no DSN change, no ceiling change.
-
 version: 1
 meta:
   role_pattern: orion_<service_short>
@@ -172,20 +173,36 @@ services:
     tables:
     - name: public.checkpoint_blobs
       privileges: [INSERT, UPDATE, DELETE, SELECT]
-      ref: services/orion-durable-runs/app/main.py
-      evidence_token: AsyncPostgresSaver
+      ref: services/orion-durable-runs/app/checkpoint_prune.py
+      boot_ddl: true
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-gpu-pool
+        privileges: [DELETE, SELECT]
+        ref: services/orion-gpu-pool/app/store.py
     - name: public.checkpoint_migrations
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/main.py
       evidence_token: AsyncPostgresSaver
+      boot_ddl: true
     - name: public.checkpoint_writes
       privileges: [INSERT, UPDATE, DELETE, SELECT]
-      ref: services/orion-durable-runs/app/main.py
-      evidence_token: AsyncPostgresSaver
+      ref: services/orion-durable-runs/app/checkpoint_prune.py
+      boot_ddl: true
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-gpu-pool
+        privileges: [DELETE, SELECT]
+        ref: services/orion-gpu-pool/app/store.py
     - name: public.checkpoints
       privileges: [INSERT, UPDATE, DELETE, SELECT]
-      ref: services/orion-durable-runs/app/main.py
-      evidence_token: AsyncPostgresSaver
+      ref: services/orion-durable-runs/app/checkpoint_prune.py
+      boot_ddl: true
+      primary_basis: most write paths (tie broken by name)
+      shared_writers:
+      - service: orion-gpu-pool
+        privileges: [DELETE, SELECT]
+        ref: services/orion-gpu-pool/app/store.py
     - name: public.dream_day
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/dream_day_store.py
@@ -366,16 +383,20 @@ services:
     - name: gpu_pool.checkpoint_blobs
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
+      boot_ddl: true
     - name: gpu_pool.checkpoint_migrations
       privileges: [INSERT, SELECT]
       ref: services/orion-gpu-pool/app/main.py
       evidence_token: AsyncPostgresSaver
+      boot_ddl: true
     - name: gpu_pool.checkpoint_writes
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
+      boot_ddl: true
     - name: gpu_pool.checkpoints
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
+      boot_ddl: true
     - name: public.gpu_pool_cards
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
@@ -1717,6 +1738,7 @@ unattributed:
   evidence: 'no migration or model creates it (live only); its writer, the mood-arc encoder, was retired (PR #4323);
     pg_stat_statements still shows 12269 old INSERT calls; no code writes it now; live 2026-12-09: ins=12269 upd=0
     del=0 rows=71885'
+  live_only: true
 - table: public.gpu_pool_orion_shed
   evidence: 'created by manual_migration_gpu_pool_orion_shed_v1.sql (REQUIRED-BY: no header); no non-test code writes
     it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
@@ -1726,18 +1748,23 @@ unattributed:
 - table: public.memory_crystallization_projection_refs
   evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
     del=0 rows=0'
+  live_only: true
 - table: public.memory_crystallization_quarantine
   evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
     del=0 rows=0'
+  live_only: true
 - table: public.notify_attempts
   evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
     del=0 rows=0'
+  live_only: true
 - table: public.notify_digest_runs
   evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
     del=0 rows=101'
+  live_only: true
 - table: public.phi_rewards
   evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
     del=0 rows=32222'
+  live_only: true
 - table: public.reference_document
   evidence: 'created by manual_migration_reference_library_v1.sql (REQUIRED-BY: none); written by orion/reference_library/store.py;
     callers are the operator CLI (python -m orion.reference_library) and orion/dig/library.py write_receipts, which
@@ -1753,12 +1780,14 @@ unattributed:
 - table: public.routing_decision
   evidence: 'no migration or model creates it (live only); no non-test code writes it; live 2026-12-09: ins=0 upd=0
     del=0 rows=0'
+  live_only: true
 - table: public.self_state_predictions
   evidence: 'created by manual_migration_self_state_prediction_v1.sql (REQUIRED-BY: no header); no non-test code
     writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
 - table: public.spark_state_rollups
   evidence: 'no migration or model creates it (live only); frozen history: orion-state-journaler stopped writing
     it 2026-07-28 (services/orion-state-journaler/app/main.py); live 2026-12-09: ins=0 upd=0 del=0 rows=112400'
+  live_only: true
 - table: public.substrate_act_episodes
   evidence: 'created by manual_migration_act_episodes_v1.sql (REQUIRED-BY: none); no non-test code writes it; live
     2026-12-09: not in live DB'
@@ -1795,6 +1824,7 @@ unattributed:
 - table: public.substrate_node_pe_history_snapshot_20261124
   evidence: 'no migration or model creates it (live only); a one-off snapshot read by orion/introspect/node_history.py
     (OLD_SCALE_SNAPSHOT_TABLE); no code or script creates or fills it; live 2026-12-09: ins=14472 upd=0 del=0 rows=14472'
+  live_only: true
 - table: public.substrate_policy_decision_frames
   evidence: 'created by manual_migration_policy_decision_frame_v1.sql (REQUIRED-BY: no header); no non-test code
     writes it; live 2026-12-09: not in live DB'

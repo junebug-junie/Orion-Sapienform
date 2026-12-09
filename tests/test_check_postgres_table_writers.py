@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -75,16 +77,33 @@ def test_a_new_migration_table_without_a_registry_entry_fails(tmp_path: Path) ->
     assert any("public.fixture_new" in f and "rule 1" in f for f in res.failures), res.failures
 
 
-def test_a_required_by_none_migration_table_is_not_required(tmp_path: Path) -> None:
+def test_a_required_by_none_or_headerless_migration_table_still_needs_an_entry(tmp_path: Path) -> None:
     root = _repo(tmp_path, extra_migration="-- ORION-MIGRATION-REQUIRED-BY: none operator-only table\n"
                                            "CREATE TABLE fixture_operator (id INT);\n")
+    res = _eval(root, _base_registry())
+    assert any("public.fixture_operator" in f and "rule 1" in f for f in res.failures), res.failures
+    (root / "services" / "orion-sql-db" / "manual_migration_fixture_v2.sql").write_text(
+        "CREATE TABLE fixture_operator (id INT);\n")
+    res = _eval(root, _base_registry())
+    assert any("public.fixture_operator" in f and "rule 1" in f for f in res.failures), res.failures
+
+
+def test_rollback_and_not_a_migration_files_do_not_count(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    sqldb = root / "services" / "orion-sql-db"
+    (sqldb / "manual_migration_fixture_v1_rollback.sql").write_text("CREATE TABLE fixture_old (id INT);\n")
+    (sqldb / "manual_migration_fixture_doc.sql").write_text(
+        "-- ORION-MIGRATION-NOT-A-MIGRATION: a grant script\nCREATE TABLE fixture_doc (id INT);\n")
     assert _eval(root, _base_registry()).failures == []
 
 
-def test_a_commented_out_create_table_does_not_count(tmp_path: Path) -> None:
-    root = _repo(tmp_path, extra_migration="-- ORION-MIGRATION-REQUIRED-BY: orion-fixture\n"
-                                           "-- CREATE TABLE fixture_ghost (id INT);\n")
-    assert _eval(root, _base_registry()).failures == []
+def test_comments_and_strings_never_create_a_table_but_do_blocks_do() -> None:
+    sql = ("-- CREATE TABLE ghost_a (id INT);\n/* CREATE TABLE ghost_b (id INT); */\n"
+           "COMMENT ON TABLE fixture_events IS 'x -- y';\nCREATE TABLE real_z (id INT);\n"
+           "SELECT 'CREATE TABLE ghost_c (id INT)';\n"
+           "DO $ BEGIN CREATE TABLE IF NOT EXISTS \"Inside_Do\" (id INT); END $;\n"
+           "CREATE TABLE gpu_pool.leases (id INT);\n")
+    assert gate.created_tables(sql) == ["public.real_z", "public.inside_do", "gpu_pool.leases"]
 
 
 def test_a_duplicate_primary_writer_fails(tmp_path: Path) -> None:
@@ -109,6 +128,50 @@ def test_a_stale_registry_table_fails(tmp_path: Path) -> None:
         {"name": "public.fixture_gone", "privileges": ["INSERT"], "ref": "services/orion-fixture/app/store.py"})
     res = _eval(root, reg)
     assert any("public.fixture_gone" in f and "stale" in f for f in res.failures), res.failures
+
+
+def test_a_ref_that_names_the_table_only_in_a_comment_is_stale(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    (root / "services" / "orion-fixture" / "app" / "store.py").write_text("# fixture_events used to live here\n")
+    res = _eval(root, _base_registry())
+    assert any("public.fixture_events" in f and "stale" in f for f in res.failures), res.failures
+
+
+def test_a_non_public_table_ref_must_name_its_schema(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    store = root / "services" / "orion-fixture" / "app" / "store.py"
+    store.write_text(WRITER_CODE + 'Q = "DELETE FROM checkpoints"\n')
+    reg = _base_registry()
+    reg["services"]["orion-fixture"]["tables"].append(
+        {"name": "gpu_pool.checkpoints", "privileges": ["DELETE"], "ref": "services/orion-fixture/app/store.py"})
+    res = _eval(root, reg)
+    assert any("gpu_pool.checkpoints" in f and "'gpu_pool'" in f for f in res.failures), res.failures
+    store.write_text(WRITER_CODE + 'SCHEMA = "gpu_pool"\nQ = "DELETE FROM checkpoints"\n')
+    assert _eval(root, reg).failures == []
+
+
+def test_an_evidence_token_stands_in_for_the_table_name(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    (root / "services" / "orion-fixture" / "app" / "saver.py").write_text("saver = AsyncPostgresSaver(pool)\n")
+    reg = _base_registry()
+    reg["services"]["orion-fixture"]["tables"].append(
+        {"name": "public.checkpoint_migrations", "privileges": ["INSERT"], "ref": "services/orion-fixture/app/saver.py",
+         "evidence_token": "AsyncPostgresSaver"})
+    reg["unattributed"] = []
+    # not created by any migration here, but a ref with its token backs it
+    assert _eval(root, reg).failures == []
+    reg["services"]["orion-fixture"]["tables"][-1]["evidence_token"] = "PostgresSaverGone"
+    res = _eval(root, reg)
+    assert any("PostgresSaverGone" in f and "stale" in f for f in res.failures), res.failures
+
+
+def test_an_unattributed_table_nothing_creates_must_say_live_only(tmp_path: Path) -> None:
+    reg = _base_registry()
+    reg["unattributed"] = [{"table": "public.ghost", "evidence": "only in the live DB"}]
+    res = _eval(_repo(tmp_path), reg)
+    assert any("unattributed[public.ghost]" in f and "live_only" in f for f in res.failures), res.failures
+    reg["unattributed"][0]["live_only"] = True
+    assert _eval(_repo(tmp_path / "again"), reg).failures == []
 
 
 def test_a_ref_that_no_longer_exists_fails(tmp_path: Path) -> None:
@@ -152,6 +215,15 @@ def test_a_read_only_service_with_a_role_fails(tmp_path: Path) -> None:
     assert any("read-only service has no writer role" in f for f in res.failures), res.failures
 
 
+def test_a_writer_that_writes_nothing_fails(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    (root / "services" / "orion-idle").mkdir(parents=True)
+    reg = _base_registry()
+    reg["services"]["orion-idle"] = {"writer": True, "role": "orion_idle", "dsn_env_keys": [], "superuser_dsn": False}
+    res = _eval(root, reg)
+    assert any("orion-idle" in f and "writes no table" in f for f in res.failures), res.failures
+
+
 def test_a_sql_writer_model_without_a_sql_writer_entry_fails(tmp_path: Path) -> None:
     reg = _base_registry()
     reg["services"]["orion-sql-writer"]["tables"] = []
@@ -164,12 +236,44 @@ def test_a_new_unattributed_entry_fails_against_the_base(tmp_path: Path) -> None
     root = _repo(tmp_path)
     base = gate.load_registry_text(yaml.safe_dump(_base_registry()))
     reg = _base_registry()
-    reg["unattributed"] = [{"table": "public.mystery", "evidence": "no code writes it"}]
+    reg["unattributed"] = [{"table": "public.mystery", "evidence": "no code writes it", "live_only": True}]
     res = _eval(root, reg, base=base)
     assert any("public.mystery" in f and "rule 7" in f for f in res.failures), res.failures
     base_with = copy.deepcopy(base)
-    base_with["unattributed"] = [{"table": "public.mystery", "evidence": "no code writes it"}]
+    base_with["unattributed"] = [{"table": "public.mystery", "evidence": "no code writes it", "live_only": True}]
     assert _eval(root, reg, base=base_with).failures == []
+
+
+def test_a_new_operator_write_and_a_silently_dropped_table_fail(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    base = gate.load_registry_text(yaml.safe_dump(_base_registry()))
+    reg = _base_registry()
+    reg["operator_writes"] = [{"table": "public.fixture_events", "ref": "services/orion-fixture/app/store.py",
+                               "why": "moved out of the service"}]
+    reg["services"]["orion-fixture"]["tables"] = []
+    res = _eval(root, reg, base=base)
+    assert any("operator_writes[public.fixture_events]" in f and "rule 7" in f for f in res.failures), res.failures
+    reg["operator_writes"] = []
+    res = _eval(root, reg, base=base)
+    assert any(f.startswith("public.fixture_events: was in") and "rule 7" in f for f in res.failures), res.failures
+
+
+def test_a_service_taking_the_root_superuser_url_must_be_registered(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    other = root / "services" / "orion-other"
+    other.mkdir(parents=True)
+    (other / "docker-compose.yml").write_text("services:\n  app:\n    environment:\n"
+                                              "      - POSTGRES_URI=${POSTGRES_URI}\n")
+    (other / ".env_example").write_text("POSTGRES_URI=\n")
+    res = _eval(root, _base_registry())
+    assert any("services/orion-other" in f and "dsn_from_root_env" in f for f in res.failures), res.failures
+    reg = _base_registry()
+    reg["services"]["orion-other"] = {"writer": False, "access": "read_only", "dsn_env_keys": ["POSTGRES_URI"],
+                                      "superuser_dsn": False}
+    res = _eval(root, reg)
+    assert any("services.orion-other: dsn_from_root_env is False" in f for f in res.failures), res.failures
+    reg["services"]["orion-other"]["dsn_from_root_env"] = True
+    assert _eval(root, reg).failures == []
 
 
 def test_an_unclassified_superuser_env_fails(tmp_path: Path) -> None:
@@ -196,6 +300,42 @@ def test_a_bad_privilege_fails(tmp_path: Path) -> None:
     reg["services"]["orion-fixture"]["tables"][0]["privileges"] = ["INSERT", "OWN"]
     res = _eval(_repo(tmp_path), reg)
     assert any("unknown privilege" in f for f in res.failures), res.failures
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                        "GIT_COMMITTER_EMAIL": "t@t", "ORION_ALLOW_SHARED_CHECKOUT_WRITE": "1"})
+
+
+def test_the_merge_base_ratchet_end_to_end(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    reg_path = root / gate.REGISTRY
+    reg_path.parent.mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "core.hooksPath", "/dev/null")
+    (root / "README").write_text("x\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base without registry")
+    _git(root, "switch", "-q", "-c", "work")
+    reg_path.write_text(yaml.safe_dump(_base_registry()))
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "seed")
+    # seeding: no registry on main, so new-entry checks are skipped and the gate passes
+    assert gate.main(["--root", str(root), "--base", "main"]) == 0
+    # land the registry on main, then add an unattributed entry on the branch
+    _git(root, "switch", "-q", "main")
+    _git(root, "merge", "-q", "--ff-only", "work")
+    _git(root, "switch", "-q", "work")
+    reg = _base_registry()
+    reg["unattributed"] = [{"table": "public.mystery", "evidence": "x", "live_only": True}]
+    reg_path.write_text(yaml.safe_dump(reg))
+    _git(root, "commit", "-q", "-am", "park a table")
+    assert gate.main(["--root", str(root), "--base", "main"]) == 1
+    # no merge base: a note normally, a failure under --require-base
+    reg_path.write_text(yaml.safe_dump(_base_registry()))
+    assert gate.main(["--root", str(root), "--base", "no-such-ref"]) == 0
+    assert gate.main(["--root", str(root), "--base", "no-such-ref", "--require-base"]) == 1
 
 
 def test_the_real_repo_passes_the_gate() -> None:

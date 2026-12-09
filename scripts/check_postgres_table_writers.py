@@ -11,23 +11,29 @@ The registry is config/integration/postgres_table_writers.yaml (its header expla
 
 Rules (each one fails the gate):
 
-  1. coverage: a CREATE TABLE in services/orion-sql-db/manual_migration_*.sql whose
-     ORION-MIGRATION-REQUIRED-BY names a service (not "none") has a primary writer in the registry, or an
-     operator_writes entry, or an unattributed entry;
+  1. coverage: every CREATE TABLE in services/orion-sql-db/manual_migration_*.sql (any REQUIRED-BY,
+     or none; *_rollback.sql and NOT-A-MIGRATION files skipped; comments and string literals never count)
+     has a primary writer in the registry, or an operator_writes entry, or an unattributed entry;
   2. sql-writer models: every __tablename__ in services/orion-sql-writer/app/models/*.py is written by
      orion-sql-writer in the registry (as the primary writer or a shared writer);
-  3. stale: each table entry's ref is a file that still exists and still names the table (or names the
-     entry's evidence_token); a table that no migration, model or ref names any more is stale. Delete it;
+  3. stale: each table entry's ref is a file that still exists and still names the table outside whole-line
+     comments (a non-public table: its schema too), or names the entry's evidence_token (a table a library
+     creates, such as LangGraph's checkpoint tables). An unattributed table that no migration or model
+     creates must say live_only: true. Limit: "names" is a word match, not proof the line writes;
   4. service exists: every services key (and every shared writer) is a directory services/orion-*;
   5. role name: a writer's role is orion_<short> (orion- stripped, - -> _), unless role_exception is
-     {status: decided, why, ref, decided_by, decided_on}. A read-only service has no role and no tables;
+     {status: decided, why, ref, decided_by, decided_on}. A writer writes at least one table (primary or
+     shared). A read-only service has no role and no tables;
   6. one primary writer per table: a table is never the primary of two services, never both a primary and
      unattributed or operator_writes, and a primary is never also its own shared writer;
-  7. ratchet: an unattributed entry that is NEW since the merge base with origin/main fails. Attribute the
-     table (or drop it); the unattributed list only shrinks;
+  7. ratchet, against the merge base with origin/main: a NEW unattributed or operator_writes entry fails
+     (both lists only shrink), and a table that was in the registry and is gone now fails while a migration,
+     a model or non-test code still names it;
   8. census: every tracked .env_example that holds postgresql://postgres: belongs to a registry service (or
-     to operator_superuser_env), each service's superuser_dsn flag matches its .env_example, and each
-     dsn_env_keys entry is named in that service's .env_example or docker-compose file.
+     to operator_superuser_env), each service's superuser_dsn flag matches its .env_example, each
+     dsn_env_keys entry is named in that service's .env_example or docker-compose file, and every service
+     whose compose file fills POSTGRES_URI from the root .env (the superuser URL, which the host_reach
+     ceiling does not count) is registered with dsn_from_root_env: true.
 
 Not checked: the live database (CI has none). The seed used live pg_stat_user_tables and pg_stat_statements;
 re-check live before patch 2 writes a GRANT. Privileges in the registry are seed-time evidence, not grants.
@@ -56,7 +62,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from orion.sql_migration_drift import parse_required_by  # noqa: E402
+from orion.sql_migration_drift import is_rollback_file, parse_required_by, split_statements  # noqa: E402
 
 REGISTRY = "config/integration/postgres_table_writers.yaml"
 MIGRATIONS_DIR = "services/orion-sql-db"
@@ -73,7 +79,7 @@ FIX = "Fix: edit " + REGISTRY + " (its header explains the shape)."
 _IDENT = r'(?:"?[A-Za-z_][A-Za-z0-9_]*"?\.)?"?[A-Za-z_][A-Za-z0-9_]*"?'
 CREATE_TABLE_RE = re.compile(r"(?i)\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(" + _IDENT + ")")
 TABLENAME_RE = re.compile(r"__tablename__\s*=\s*[\"']([^\"']+)[\"']")
-_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+_NOT_A_MIGRATION = re.compile(r"--\s*ORION-MIGRATION-NOT-A-MIGRATION:", re.I)
 
 
 def qualify(name: str) -> str:
@@ -94,9 +100,15 @@ def expected_role(service: str) -> str:
     return "orion_" + service_short(service)
 
 
-def _strip_sql_comments(text: str) -> str:
-    text = _BLOCK_COMMENT.sub(" ", text)
-    return "\n".join(line.split("--", 1)[0] for line in text.splitlines())
+def created_tables(sql: str) -> list[str]:
+    """CREATE TABLE names in one SQL file. Uses the drift module's tokenizer, so comments and string
+    literals never count; CREATE TABLE inside a dollar-quoted DO block does."""
+    out: list[str] = []
+    for st in split_statements(sql):
+        out += [qualify(m.group(1)) for m in CREATE_TABLE_RE.finditer(st.text)]
+        for body in st.bodies:
+            out += created_tables(body)
+    return out
 
 
 # --- what the repo says ----------------------------------------------------------------------
@@ -111,12 +123,16 @@ def migration_tables(root: Path) -> dict[str, list[MigrationTable]]:
     """table -> the migration files that CREATE it, with each file's REQUIRED-BY services."""
     out: dict[str, list[MigrationTable]] = {}
     for path in sorted((root / MIGRATIONS_DIR).glob(MIGRATION_GLOB)):
+        if is_rollback_file(path.name):
+            continue
         text = path.read_text(encoding="utf-8", errors="replace")
+        if _NOT_A_MIGRATION.search(text):
+            continue
         rb = parse_required_by(text)
         services = tuple(rb.services) if rb else ()
         rel = path.relative_to(root).as_posix()
-        for m in CREATE_TABLE_RE.finditer(_strip_sql_comments(text)):
-            out.setdefault(qualify(m.group(1)), []).append(MigrationTable(rel, services))
+        for name in dict.fromkeys(created_tables(text)):
+            out.setdefault(name, []).append(MigrationTable(rel, services))
     return out
 
 
@@ -255,10 +271,25 @@ def _check_ref(files: _Files, where: str, table: str, entry: dict, failures: lis
         failures.append(f"{where}: ref {ref} does not exist (rule 3: stale; the writer moved or is gone)")
         return
     token = str(entry.get("evidence_token") or "")
-    needle = token or bare(table)
-    if not re.search(r"(?<![A-Za-z0-9_])" + re.escape(needle) + r"(?![A-Za-z0-9_])", text):
-        what = f"evidence_token {token!r}" if token else f"the table name {bare(table)!r}"
-        failures.append(f"{where}: ref {ref} no longer names {what} (rule 3: stale)")
+    code = _code_lines(text)
+    schema = table.split(".", 1)[0] if "." in table else "public"
+    needles = [token] if token else [bare(table)]
+    if not token and schema != "public":
+        needles.append(schema)  # gpu_pool.checkpoints must name gpu_pool too, not only "checkpoints"
+    missing = [n for n in needles if not _names(code, n)]
+    if missing:
+        what = f"evidence_token {token!r}" if token else " and ".join(repr(n) for n in missing)
+        failures.append(f"{where}: ref {ref} no longer names {what} outside comments (rule 3: stale)")
+
+
+def _code_lines(text: str) -> str:
+    """The file without whole-line comments (# or --), so a table named only in a comment does not count."""
+    return "\n".join(line for line in text.splitlines()
+                     if not line.lstrip().startswith(("#", "--")))
+
+
+def _names(text: str, word: str) -> bool:
+    return bool(re.search(r"(?<![A-Za-z0-9_])" + re.escape(word) + r"(?![A-Za-z0-9_])", text))
 
 
 def _check_privileges(where: str, entry: dict, failures: list[str]) -> None:
@@ -269,6 +300,43 @@ def _check_privileges(where: str, entry: dict, failures: list[str]) -> None:
     bad = [p for p in privs if p not in PRIVILEGES]
     if bad:
         failures.append(f"{where}: unknown privilege(s) {bad}; allowed: {', '.join(PRIVILEGES)}")
+
+
+_CODE_DIRS = ("services", "orion")
+_SKIP_PARTS = frozenset({"tests", "evals", "__pycache__", "node_modules", ".venv", "venv"})
+
+
+def _named_in_code(root: Path, table: str) -> bool:
+    """True when non-test Python under services/ or orion/ still names the table (outside comments)."""
+    word = bare(table)
+    rx = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(word) + r"(?![A-Za-z0-9_])")
+    for top in _CODE_DIRS:
+        for p in (root / top).rglob("*.py"):
+            if _SKIP_PARTS.intersection(p.relative_to(root).parts) or p.name.startswith("test_"):
+                continue
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if word in text and rx.search(_code_lines(text)):
+                return True
+    return False
+
+
+ROOT_ENV_INTERP_RE = re.compile(r"\$\{POSTGRES_URI(?:[:?-][^}]*)?\}")
+_ENV_POSTGRES_URI = re.compile(r"(?m)^POSTGRES_URI=(.*)$")
+
+
+def takes_root_postgres_uri(root: Path, svc: str) -> bool:
+    """Compose fills POSTGRES_URI from the root .env and the service's own .env_example does not set it."""
+    sdir = root / "services" / svc
+    if not any(ROOT_ENV_INTERP_RE.search(p.read_text(encoding="utf-8", errors="replace"))
+               for p in sdir.glob("docker-compose*.yml")):
+        return False
+    env = sdir / ".env_example"
+    m = _ENV_POSTGRES_URI.search(env.read_text(encoding="utf-8", errors="replace")) if env.is_file() else None
+    value = (m.group(1).strip() if m else "")
+    return value in ("", "${POSTGRES_URI}")
 
 
 def _service_dir_ok(root: Path, svc: str) -> bool:
@@ -304,6 +372,9 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
             if role != want and not _decided(entry.get("role_exception")):
                 fails.append(f"services.{svc}: role {role!r} is not {want!r} (rule 5). Use {want}, or add "
                              "role_exception {status: decided, why, ref, decided_by, decided_on}.")
+            if not entry.get("tables") and not any(svc in ss for ss in ix.shared.values()):
+                fails.append(f"services.{svc}: writer: true but writes no table (rule 5). List its tables, "
+                             "or make it writer: false.")
         elif writer is False:
             if entry.get("role"):
                 fails.append(f"services.{svc}: a read-only service has no writer role (rule 5)")
@@ -357,16 +428,19 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
             fails.append(f"{where}: name must be schema-qualified lower case")
         if not str(e.get("evidence") or "").strip():
             fails.append(f"{where}: no evidence (say what was searched and what the live DB showed)")
+        if name not in migs and name not in models and e.get("live_only") is not True:
+            fails.append(f"{where}: no migration or sql-writer model creates it (rule 3: stale). Delete the "
+                         "entry, or mark live_only: true if the table exists only in the live database.")
 
     # rule 1: coverage of migration tables that a service needs
     covered = set(ix.primary) | set(ix.unattributed) | set(ix.operator)
     for table, rows in sorted(migs.items()):
-        needed = sorted({s for r in rows for s in r.services})
-        if needed and table not in covered:
+        if table not in covered:
             files_ = ", ".join(sorted({r.file for r in rows}))
-            fails.append(f"{table}: created by {files_} (REQUIRED-BY {', '.join(needed)}) but has no writer in "
-                         f"{REGISTRY} (rule 1). Add it to the writing service's tables, or to operator_writes. "
-                         + FIX)
+            needed = sorted({s for r in rows for s in r.services})
+            fails.append(f"{table}: created by {files_} (REQUIRED-BY {', '.join(needed) or 'none'}) but has no "
+                         f"writer in {REGISTRY} (rule 1). Add it to the writing service's tables, or to "
+                         "operator_writes. " + FIX)
 
     # rule 2: sql-writer models
     for table, model in sorted(models.items()):
@@ -375,12 +449,19 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
             fails.append(f"{table}: sql-writer model {model} names it, but {SQL_WRITER} is not its writer in "
                          f"{REGISTRY} (rule 2). " + FIX)
 
-    # rule 7: ratchet on unattributed
+    # rule 7: ratchet. The unattributed and operator lists only shrink, and no table silently leaves.
     if isinstance(base_registry, dict):
-        base_un = {str((e or {}).get("table", "")) for e in base_registry.get("unattributed") or []}
-        for name in sorted(set(ix.unattributed) - base_un):
-            fails.append(f"unattributed[{name}]: NEW since the merge base (rule 7). The unattributed list only "
-                         "shrinks: name the table's writer service (or operator_writes), or drop the table.")
+        bix = index_registry(base_registry)
+        for key, now, before in (("unattributed", ix.unattributed, bix.unattributed),
+                                 ("operator_writes", ix.operator, bix.operator)):
+            for name in sorted(set(now) - set(before)):
+                fails.append(f"{key}[{name}]: NEW since the merge base (rule 7). This list only shrinks: name "
+                             "the table's writer service instead.")
+        gone = (set(bix.primary) | set(bix.unattributed) | set(bix.operator)) - covered
+        for name in sorted(gone):
+            if name in migs or name in models or _named_in_code(root, name):
+                fails.append(f"{name}: was in {REGISTRY} at the merge base and is gone now, but code or a "
+                             "migration still names it (rule 7). Put it back under its writer.")
 
     # rule 8: superuser census + dsn keys
     if dsn_files is None:
@@ -400,13 +481,26 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
         elif rel not in operator_paths:
             fails.append(f"{rel}: holds a postgresql://postgres: DSN and is neither a service .env_example nor "
                          "in operator_superuser_env (rule 8)")
+    services_dir = root / "services"
+    for sdir in sorted(services_dir.iterdir()) if services_dir.is_dir() else []:
+        if sdir.is_dir() and sdir.name not in services and takes_root_postgres_uri(root, sdir.name):
+            fails.append(f"services/{sdir.name}: its compose file takes POSTGRES_URI (the superuser URL) from the "
+                         f"root .env, but services.{sdir.name} is not in {REGISTRY} (rule 8). Add it with "
+                         "dsn_from_root_env: true.")
     for svc, entry in services.items():
         entry = entry or {}
         flag = entry.get("superuser_dsn")
         actual = svc in su_services
-        if flag is not None and bool(flag) != actual:
+        if not isinstance(flag, bool):
+            fails.append(f"services.{svc}: superuser_dsn must be true or false (rule 8)")
+        elif flag != actual:
             fails.append(f"services.{svc}: superuser_dsn is {flag} but services/{svc}/.env_example "
                          f"{'holds' if actual else 'does not hold'} postgresql://postgres: (rule 8)")
+        root_env = takes_root_postgres_uri(root, svc) if (root / "services" / svc).is_dir() else False
+        if bool(entry.get("dsn_from_root_env")) != root_env:
+            fails.append(f"services.{svc}: dsn_from_root_env is {bool(entry.get('dsn_from_root_env'))} but its "
+                         f"compose file {'does' if root_env else 'does not'} take POSTGRES_URI from the root .env "
+                         "(rule 8)")
         keys = entry.get("dsn_env_keys")
         if not isinstance(keys, list):
             fails.append(f"services.{svc}: dsn_env_keys must be a list (may be empty)")

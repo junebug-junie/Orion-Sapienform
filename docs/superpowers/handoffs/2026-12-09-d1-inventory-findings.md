@@ -8,7 +8,7 @@ Registry: `config/integration/postgres_table_writers.yaml`. Gate: `scripts/check
 
 - 422 tables in the inventory: every table a migration creates, every sql-writer model, and every table in
   the live database (406 live tables on `orion-athena-sql-db`, database `conjourney`).
-- 371 tables have a named primary writer service. 43 of them also have other writers ("shared").
+- 371 tables have a named primary writer service. 46 of them also have other writers ("shared").
 - 2 tables are written only by an operator script on the host (`operator_writes`).
 - 49 tables have no writer anywhere in the code (`unattributed`). Each entry says what was searched and
   what the live database showed. 31 of them have had no writes since the server's stats began, and 16 do not
@@ -29,15 +29,18 @@ Registry: `config/integration/postgres_table_writers.yaml`. Gate: `scripts/check
    so it misses them. `orion-durable-runs` (36 tables) and `orion-gpu-pool` are among the busiest writers.
    The registry marks them `dsn_from_root_env: true`. Reaching ceiling 0 does not close issue #4201 until
    these six move too.
-2. **Many services create their own tables at boot.** 9 services run `CREATE TABLE IF NOT EXISTS` for 85
-   table entries (Hub 30, sql-writer 26, topic-foundry 13, and others; `boot_ddl: true` in the registry).
+2. **Many services create their own tables at boot.** 11 services run `CREATE TABLE IF NOT EXISTS` for 93
+   table entries (Hub 30, sql-writer 26, topic-foundry 13, LangGraph's checkpoint tables in durable-runs and
+   gpu-pool, and others; `boot_ddl: true` in the registry).
    On Postgres 15 a role without CREATE on schema `public` may fail that statement even when the table
    already exists. UNVERIFIED: test it once with the pilot role before the swap. The safe fix is the house
    rule "boot DDL must skip satisfied statements" (check `to_regclass` first).
-3. **Shared tables are mostly shared Python modules.** 43 tables have more than one writer. Most come from
+3. **Shared tables are mostly shared Python modules.** 46 tables have more than one writer. Most come from
    one `orion/` module imported by two services (memory cards: cortex-orch and Hub; crystallizations: Hub
-   and memory-crystallizer; episode memory: durable-runs and memory-consolidation). Each shared writer will
-   need its own GRANT on the same table.
+   and memory-crystallizer; episode memory: durable-runs and memory-consolidation). One is a cross-schema
+   move: gpu-pool copies durable-runs' LangGraph tables from `public` into its `gpu_pool` schema at boot and
+   deletes the originals (`adopt_public_checkpoints` in `services/orion-gpu-pool/app/store.py`). Each shared
+   writer will need its own GRANT on the same table.
 4. **Dead tables.** 78 tables with a named writer had no writes since stats began, and most unattributed
    tables are empty. `field_channel_anomaly_score` (71,885 rows) lost its writer when the mood-arc encoder
    was retired (PR #4323). `spark_state_rollups`, `phi_rewards`, `notify_digest_runs` and the reverie tables
@@ -47,8 +50,8 @@ Registry: `config/integration/postgres_table_writers.yaml`. Gate: `scripts/check
    attribution comes from code; live data confirmed it for every table written since stats began, except
    `field_channel_anomaly_score` (retired writer, listed as unattributed).
 6. **Half the migrations have no REQUIRED-BY header.** 132 of 265 `manual_migration_*.sql` files predate the
-   header. Gate rule 1 (coverage) can only enforce headed files; the tables in the old files are still in the
-   registry, attributed from code.
+   header. Gate rule 1 covers every migration table anyway, headed or not, so all of them are in the
+   registry (attributed from code, or listed as unattributed).
 
 ## Pilot for patch 2
 

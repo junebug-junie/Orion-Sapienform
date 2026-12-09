@@ -109,7 +109,9 @@ def test_a_good_answer_is_judged():
                 post=post, clock=_clock(1.0, 1.25))
     assert v.judged and v.choice == "unfinished" and v.kev_error is None
     assert v.kev_ms == 250.0 and v.input_tokens == 77 and v.probabilities["done"] == 0.8
-    assert seen["url"] == "http://kev:8009/v1/systemone" and seen["timeout"] == 2.0
+    assert seen["url"] == "http://kev:8009/v1/systemone"
+    connect, read = seen["timeout"]
+    assert connect + read == pytest.approx(2.0) and connect <= 0.5   # one 2 s budget, not 2 s each
 
 
 @pytest.mark.parametrize("payload", [
@@ -136,6 +138,14 @@ def test_kev_down_or_slow_is_not_judged(exc, error):
 
     v = ask_kev(_review(), base_url="http://kev", layout="state", post=post, clock=_clock(0.0, 2.0))
     assert not v.judged and v.kev_error == error and v.kev_ms == 2000.0
+
+
+def test_non_finite_token_count_does_not_raise():
+    payload = _answer("done")
+    payload["usage"]["input_tokens"] = float("nan")
+    v = ask_kev(_review(), base_url="http://kev", layout="state",
+                post=lambda *a, **kw: _Resp(payload), clock=_clock(0.0, 0.1))
+    assert v.judged and v.input_tokens is None
 
 
 def test_http_error_is_not_judged():

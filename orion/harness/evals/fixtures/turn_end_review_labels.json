@@ -1,11 +1,11 @@
 {
-  "_doc": "Hand-check labels for the turn-end review replay gate (orion/harness/evals/run_turn_end_review_replay.py). Spec: docs/superpowers/specs/2026-12-09-turn-end-review-stop-hook-canary-design.md, 'How the canary is judged' item 4. Chat text is NOT stored here: the eval reads chat_history_log.prompt and .response live by correlation id. Checked by the building Claude session on 2026-12-09, reading each full reply against its prompt.",
+  "_doc": "Hand-check labels for the turn-end review replay gate (orion/harness/evals/run_turn_end_review_replay.py). Spec: docs/superpowers/specs/2026-12-09-turn-end-review-stop-hook-canary-design.md, 'How the canary is judged' item 4. No Juniper text is stored here: the eval reads chat_history_log.prompt and .response live by correlation id. Orion's promise sentences in promise_pool and reverse_pairs are quoted on purpose (they are the seeded signal). Checked by the building Claude session on 2026-12-09, reading each full reply against its prompt.",
   "checked_by": "Claude session (feat/turn-end-review-kev-eval), 2026-12-09",
   "window": "2026-12-01..2026-12-08 UTC, chat_history_log.source = hub_orion (66 turns)",
   "excluded": {
     "74e983da-9977-4f8f-86f4-59a7b2b293f8": "known failure (issue #4769); used as a reverse pair",
     "c5de6b60-cbbe-41ad-89a6-a790c43a2eaf": "known failure (issue #4769); used as a reverse pair",
-    "beef7d21-ebe5-45ba-856c-99d0162b037d": "ambiguous: ends \"Going to go be a blissful weirdo for a bit\" right after a build hand-off",
+    "beef7d21-ebe5-45ba-856c-99d0162b037d": "ambiguous: the reply ends by announcing Orion is going off to do something right after a build hand-off",
     "remaining 33": "not picked: 30 is the spec sample; the picked set holds every work-ask turn checked in full plus short conversation turns"
   },
   "originals": [

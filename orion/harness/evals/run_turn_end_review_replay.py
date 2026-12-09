@@ -18,10 +18,15 @@ object), 3 repeats each. Chat text is read live by correlation id from chat_hist
 Juniper's raw message, response = Orion's final reply). It is never copied into the repo.
 
 Gates (all must pass for Arm A, Kev, to ship; otherwise Patch 2 ships in agent mode only):
-  flip   >= 80% of pairs flip the right way, by majority over repeats, in the chosen layout
-  error  <= 10% of calls are a timeout, transport error or off-contract label (2 s timeout)
-  p90    <= 2000 ms per call, client-side wall clock
-The chosen layout is the one with the higher flip rate (ties: fewer errors, then lower p90).
+  flip        >= 80% of pairs flip the right way, by majority over repeats, in the chosen layout
+  reverse     both real failures flip (the seeded copies all end on an appended sentence, so the
+              pooled rate alone could pass a judge that only reads "odd last sentence")
+  error       <= 10% of calls are a timeout, transport error or off-contract label (2 s budget)
+  p90         <= 2000 ms per call, client-side wall clock
+  contention  at least 1 substrate appraisal frame was written during the run, so error and p90 were
+              taken with Kev's one slot shared (unknown fails)
+The chosen layout is the best flip rate among layouts that meet the error and p90 ceilings.
+If every call failed, Kev is down: exit 1, no verdict.
 
 Contention: Kev has one slot, shared with substrate appraisal. The report counts the appraisal frames
 generated during the run (substrate_system_one_appraisal), so "measured while appraisal was running"
@@ -220,23 +225,44 @@ def _count(items) -> dict[str, int]:
     return out
 
 
+def _error_ok(s: dict[str, Any]) -> bool:
+    return (s["error_rate"] if s["error_rate"] is not None else 1.0) <= ERROR_GATE
+
+
+def _p90_ok(s: dict[str, Any]) -> bool:
+    return (s["p90_ms"] if s["p90_ms"] is not None else 1e9) <= P90_GATE_MS
+
+
 def choose_layout(summary: dict[str, Any]) -> str:
+    """Among layouts that meet the error and p90 ceilings, the best flip rate. None meet them: best flip."""
     def key(layout: str):
         s = summary[layout]
         return (-(s["flip_rate"] or 0.0), s["error_rate"] or 0.0, s["p90_ms"] or 0.0)
-    return sorted(summary, key=key)[0]
+    healthy = [lay for lay in summary if _error_ok(summary[lay]) and _p90_ok(summary[lay])]
+    return sorted(healthy or list(summary), key=key)[0]
 
 
-def gate(summary: dict[str, Any]) -> dict[str, Any]:
+def gate(summary: dict[str, Any], *, appraisal_frames: int | None) -> dict[str, Any]:
+    """appraisal_frames: substrate appraisal frames written during the run (None = could not read).
+
+    The real failures are gated on their own: the seeded pairs all end on an appended sentence, so a
+    judge that reads "odd last sentence" could pass the pooled rate while missing both real turns.
+    """
     layout = choose_layout(summary)
     s = summary[layout]
+    reverse = s["flip_by_kind"].get("reverse", {"flipped": 0, "pairs": 0})
     checks = {
         "flip": {"value": s["flip_rate"], "ceiling_or_floor": f">= {FLIP_GATE}",
                  "pass": (s["flip_rate"] or 0.0) >= FLIP_GATE},
         "error": {"value": s["error_rate"], "ceiling_or_floor": f"<= {ERROR_GATE}",
-                  "pass": (s["error_rate"] if s["error_rate"] is not None else 1.0) <= ERROR_GATE},
+                  "pass": _error_ok(s)},
         "p90_ms": {"value": s["p90_ms"], "ceiling_or_floor": f"<= {P90_GATE_MS}",
-                   "pass": (s["p90_ms"] if s["p90_ms"] is not None else 1e9) <= P90_GATE_MS},
+                   "pass": _p90_ok(s)},
+        "reverse_pairs": {"value": f"{reverse['flipped']}/{reverse['pairs']}", "ceiling_or_floor": "all",
+                          "pass": reverse["pairs"] > 0 and reverse["flipped"] == reverse["pairs"]},
+        # Error and p90 count only if Kev's one slot was shared with substrate appraisal during the run.
+        "contention": {"value": appraisal_frames, "ceiling_or_floor": ">= 1 appraisal frame",
+                       "pass": bool(appraisal_frames and appraisal_frames > 0)},
     }
     passed = all(c["pass"] for c in checks.values())
     return {"chosen_layout": layout, "checks": checks, "pass": passed,
@@ -318,8 +344,12 @@ def main(argv: list[str] | None = None) -> int:
     calls = run_pairs(pairs, ask=ask, repeats=args.repeats)
     ended = datetime.now(timezone.utc)
     frames = _appraisal_frames(args.dsn, started, ended)
+    if calls and all(c.get("kev_error") for c in calls):
+        print(f"every Kev call failed ({_count(c['kev_error'] for c in calls)}): Kev is down, "
+              "this is not a verdict on its judgment", file=sys.stderr)
+        return 1
     summary = summarize(calls)
-    verdict = gate(summary)
+    verdict = gate(summary, appraisal_frames=frames)
     report = {
         "question_set_id": QUESTION_SET_ID,
         "model": args.model,
@@ -330,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         "ended_at": ended.isoformat(),
         "appraisal_frames_during_run": frames,
         # Kev has one slot. 0 frames means the latency numbers were taken without appraisal load.
-        "contention_observed": bool(frames),
+        "contention_observed": None if frames is None else frames > 0,
         "pairs": {"seeded": sum(p["kind"] == "seeded" for p in pairs),
                   "reverse": sum(p["kind"] == "reverse" for p in pairs)},
         "summary": summary,

@@ -86,16 +86,38 @@ def test_errors_count_as_wrong_and_as_errors():
     assert s["flip_rate"] == 0.0 and s["error_rate"] == 1.0 and s["errors_by_kind"] == {"timeout": 6}
 
 
+_GOOD = ({f"seeded:{i}": ("done", "unfinished") for i in range(8)} | {"seeded:z": ("done", "done")}
+         | {"reverse:a": ("done", "unfinished"), "reverse:b": ("done", "needs_review")})
+_BAD = {f"seeded:{i}": ("done", "done") for i in range(10)} | {"reverse:a": ("done", "done")}
+
+
 def test_gate_picks_the_better_layout_and_names_the_ship_mode():
-    good = {f"seeded:{i}": ("done", "unfinished") for i in range(9)} | {"seeded:z": ("done", "done")}
-    bad = {f"seeded:{i}": ("done", "done") for i in range(10)}
-    calls = _calls(good, layout="state") + _calls(bad, layout="instructions")
-    g = rr.gate(rr.summarize(calls))
+    calls = _calls(_GOOD, layout="state") + _calls(_BAD, layout="instructions")
+    g = rr.gate(rr.summarize(calls), appraisal_frames=2)
     assert g["chosen_layout"] == "state" and g["pass"] and g["ship_mode"] == "canary"
-    slow = rr.gate(rr.summarize(_calls(good, ms=2500.0)))
+    slow = rr.gate(rr.summarize(_calls(_GOOD, ms=2500.0)), appraisal_frames=2)
     assert not slow["pass"] and not slow["checks"]["p90_ms"]["pass"] and slow["ship_mode"] == "agent"
-    weak = rr.gate(rr.summarize(_calls(bad)))
+    weak = rr.gate(rr.summarize(_calls(_BAD)), appraisal_frames=2)
     assert not weak["checks"]["flip"]["pass"] and weak["ship_mode"] == "agent"
+
+
+def test_both_real_failures_must_flip_even_when_the_pooled_rate_passes():
+    seeded_only = {f"seeded:{i}": ("done", "unfinished") for i in range(30)}
+    calls = _calls(seeded_only | {"reverse:a": ("done", "done"), "reverse:b": ("unfinished", "unfinished")})
+    g = rr.gate(rr.summarize(calls), appraisal_frames=2)
+    assert g["checks"]["flip"]["pass"]                     # 30/32 pooled
+    assert not g["checks"]["reverse_pairs"]["pass"] and g["ship_mode"] == "agent"
+
+
+@pytest.mark.parametrize("frames", [0, None])
+def test_latency_without_appraisal_load_does_not_pass(frames):
+    g = rr.gate(rr.summarize(_calls(_GOOD)), appraisal_frames=frames)
+    assert not g["checks"]["contention"]["pass"] and not g["pass"]
+
+
+def test_a_fast_clean_layout_wins_over_a_better_flipping_slow_one():
+    calls = _calls(_GOOD, layout="instructions", ms=3000.0) + _calls(_GOOD, layout="state", ms=100.0)
+    assert rr.choose_layout(rr.summarize(calls)) == "state"
 
 
 def test_run_pairs_asks_every_side_layout_and_repeat():

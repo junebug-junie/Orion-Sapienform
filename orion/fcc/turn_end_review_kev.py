@@ -20,6 +20,7 @@ Users: the replay gate (orion/harness/evals/run_turn_end_review_replay.py) and t
 """
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
@@ -179,9 +180,13 @@ def ask_kev(
     def _ms() -> float:
         return round((clock() - started) * 1000.0, 1)
 
+    # requests applies one number to connect and to each read separately, so timeout=2 can take ~4 s.
+    # Split the budget so connect + read stay inside timeout_sec.
+    total = max(0.05, float(timeout_sec))
+    connect = min(0.5, total / 4.0)
     try:
         response = post(url, json=body, headers={"content-type": "application/json"},
-                        timeout=float(timeout_sec))
+                        timeout=(connect, total - connect))
     except requests.Timeout as exc:
         return KevVerdict(None, _ms(), "timeout", detail=type(exc).__name__)
     except requests.RequestException as exc:
@@ -208,5 +213,5 @@ def ask_kev(
         ms,
         None,
         probabilities=dict(answer.probabilities),
-        input_tokens=int(tokens) if isinstance(tokens, (int, float)) else None,
+        input_tokens=(int(tokens) if isinstance(tokens, (int, float)) and math.isfinite(tokens) else None),
     )

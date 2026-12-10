@@ -29,6 +29,7 @@ The body car arc: Orion moves its car body, one small move at a time, only in a 
 
 - It does not make the move faster (issue #4962).
 - It does not change cortex-orch. Other callers still do not see the step's answer in top-level metadata.
+- Live checks owed after the Hub rebuild: a move in an armed session reports `completed` with `body_move_done` in the Hub log; a move with no armed session reports `refused no_session` (the refusal storing its answer in the step is only a code read, executor.py ~3441); Juniper labels the move with `attended_session.sh --label moved|not_moved`.
 - Not verified on the running Hub: UNVERIFIED until the Hub is rebuilt and a live move reports `completed` to Orion. The Pi already runs 600/600 from its .env (`printenv` checked 09:19Z).
 
 ## Summary
@@ -70,7 +71,7 @@ Hub route `/api/body/move`; body-runtime session config defaults. No bus, schema
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: `ORION_BODY_SESSION_IDLE_S=600`, `ORION_BODY_RC_FRESH_S=600`
-- local `.env` synced with `python scripts/sync_local_env_from_example.py`: yes, `--force-keys` on both keys (backup in ~/.orion/env-backups); `--check` ok. Pi hermes .env set to 600/600 by hand earlier (Juniper approved).
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: yes, `--force-keys` on both keys (backup in ~/.orion/env-backups); `--check` ok. Pi hermes .env set to 600/600 by hand earlier. Juniper asked for RC freshness 600 (2026-12-10 09:15Z). The idle change (09:03Z) has no record of her approval; both values wait on her decision in issue #4966.
 - skipped keys requiring operator action: none
 
 ## Tests run

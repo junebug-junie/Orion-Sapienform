@@ -78,15 +78,26 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-durable-runs/requirements.txt
           python -m pip install -r requirements-dev.txt
           python -m pip install "loguru>=0.7" "python-dotenv==1.0.1" "asyncpg==0.29.0" "pyaml==25.7.0"
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            requirements-dev.txt
       - name: Page fold check, eval scorer, RELATIONSHIP render, felt-state lane
         run: |
           python -m pytest -q -p no:cacheprovider orion/memory/pages/tests \
@@ -105,9 +116,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "off"
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -123,14 +135,25 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-equilibrium-service/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            requirements-dev.txt
       - name: Metacog upstream names the page version, never copies its text
         working-directory: services/orion-equilibrium-service
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_metacog_gate_core_pages.py

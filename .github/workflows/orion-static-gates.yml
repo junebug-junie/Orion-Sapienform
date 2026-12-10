@@ -73,6 +73,12 @@ jobs:
       - name: No personal terms in tracked files
         run: python -m pytest tests/test_no_personal_terms.py -q -p no:cacheprovider
 
+      # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
+      # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
+      # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).
+      - name: Body car move verb has no caller yet
+        run: python -m pytest tests/test_body_move_verb_has_no_caller_yet.py -q -p no:cacheprovider
+
       # Orion's organ names stay out of recall/memory until battle-tested (design PR #2888).
       - name: Organ names ledger read only by body atlas + dig
         run: python -m pytest tests/test_organ_names_partition.py -q -p no:cacheprovider

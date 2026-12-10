@@ -46,7 +46,7 @@ Orion may ask for one small move at a time, only inside a session Juniper arms a
 ```bash
 cd services/orion-body-runtime
 ./attended_session.sh --i-am-present --minutes 15 --moves 10   # arm, then move the RC sticks once and let go
-./attended_session.sh --label moved                            # label the next RC drive or nudge
+./attended_session.sh --label moved                            # label the next RC drive or nudge (dropped if unused after 120 s)
 ./attended_session.sh --end                                    # end the session now
 ```
 

@@ -37,6 +37,10 @@ DEMO_TRACE_CAP_S = 30.0
 # A demonstration whose telemetry stops arriving (port still open) is closed as failed after this long.
 DEMO_QUIET_S = 2.0
 RC_DEMO_REASON = "rc_demonstration"
+# A label set with --label and not used by a drive or nudge within this long is dropped (and logged). So a
+# label typed and then forgotten cannot land on a much later stick move. A dropped label is the safe side:
+# an unlabeled row never enters the calibration fit (Orion's review of PR #4941, round 2; issue #4946).
+LABEL_TTL_S = 120.0
 
 DEFAULT_MINUTES = 15
 DEFAULT_MOVES = 10

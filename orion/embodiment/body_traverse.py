@@ -22,12 +22,15 @@ It reads no now and records no use (spec 6.2 step 3 and 6): the trouble guard
 is the Pi lease, and build_now hides an organ's own items.
 
 Orion's reason (why) goes on the request and nowhere else from here. No code
-path in this module copies it to a log line or an outside system.
+path in this module copies it to a log line or an outside system. The one log
+line written at ask time carries the action_id and the four-word shape of the
+move, never why: it is the only trace of an ask the Pi never answers.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from datetime import datetime, timezone
@@ -41,6 +44,8 @@ from orion.schemas.physical_body import (
     ORION_MOVE_MIN_MS,
     PhysicalBodyActionRequestV1,
 )
+
+logger = logging.getLogger("orion.embodiment.body_traverse")
 
 SKILL = "skills.body.traverse.v1"
 REQUEST_CHANNEL = "orion:physical_body:action_request"
@@ -403,6 +408,10 @@ async def traverse(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, 
         effort=clean["effort"], duration_ms=clean["duration_ms"], why=clean["why"],
         orion_session_id=facts["lease_id"], requested_at=now())
     wait_s = clean["duration_ms"] / 1000.0 + OUTCOME_WAIT_EXTRA_S
+    # Written before the publish. A request the Pi never hears makes no row anywhere (the acts open with the
+    # outcome), so this line is how "asked, nothing came back" differs from "never asked". Never log why.
+    logger.info("body_traverse_ask action_id=%s corr_id=%s lease=%s motion=%s effort=%s duration_ms=%s",
+                action_id, correlation_id, facts["lease_id"], clean["motion"], clean["effort"], clean["duration_ms"])
     try:
         outcome, last = await send_and_wait(bus, source=source, request=request, terminal_wait_s=wait_s,
                                             mono=mono)

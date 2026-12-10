@@ -6,7 +6,7 @@
 #       The session goes live when the daemon sees it (60 s limit). Orion may then ask
 #       for one small move at a time. RC always wins.
 #   ./attended_session.sh --label moved|not_moved|wheels_up|confounder:<word>
-#       Label the next RC drive or nudge (one drive only).
+#       Label the next RC drive or nudge (one drive only). A label not used within 120 s is dropped.
 #   ./attended_session.sh --end
 #       End the session now.
 #

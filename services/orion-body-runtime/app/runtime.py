@@ -50,7 +50,7 @@ from app.motion_gate import TELEMETRY_FRESH_S, Admission, GateView, MotionReques
 from app.motion_table import command_for
 from app.retina_link import PIN_TIMEOUT_S, RetinaLink, interpret_witness
 from app.session import (
-    DEFAULT_MINUTES, DEFAULT_MOVES, DEMO_QUIET_S, ENDED_BY_OPERATOR, MIN_GAP_S, RC_DEMO_REASON,
+    DEFAULT_MINUTES, DEFAULT_MOVES, DEMO_QUIET_S, ENDED_BY_OPERATOR, LABEL_TTL_S, MIN_GAP_S, RC_DEMO_REASON,
     RC_PROOF_WINDOW_S, REQUEST_MAX_AGE_S, TAKEOVER_WINDOW_S, Demo, Lease, SessionConfig, clean_who,
     ended_refusal_word, new_lease,
 )
@@ -170,6 +170,7 @@ class Runtime:
         self.lease: Optional[Lease] = None
         self.demo: Optional[Demo] = None
         self._label: Optional[tuple[str, str]] = None      # (human_label, label_by) for the next drive or nudge
+        self._label_set_mono: float = 0.0                  # when it was set; read it through _pending_label()
         self._orion_last_end_mono: Optional[float] = None  # when the last Orion move reached its terminal outcome
         self._requests: queue.Queue = queue.Queue(maxsize=REQUEST_QUEUE_MAX)
         self.requests_dropped = 0
@@ -340,7 +341,7 @@ class Runtime:
             self._sync_session()
             log(f"motion admitted action_id={req.action_id} lease={ls.lease_id} "
                 f"move={ls.moves_used}/{ls.moves_max} correlation_id={req.correlation_id}")
-        elif self._label is not None and ls is not None and ls.armed:
+        elif ls is not None and ls.armed and self._pending_label() is not None:
             # Juniper's label is for the next RC drive or nudge only (spec 6.4). A refused nudge keeps it.
             pd.human_label, pd.label_by = self._label
             self._label = None
@@ -677,9 +678,21 @@ class Runtime:
         if not isinstance(label, str) or not valid_human_label(label):
             return {"status": "rejected", "reason": "bad_label"}
         by = clean_who(who) if who else ls.who
-        self._label = (label, by)
-        log(f"session label set label={label} by={by} (for the next RC drive or nudge only)")
-        return {"status": "ok", "label": label, "label_by": by, "applies_to": "next RC drive or nudge"}
+        self._label, self._label_set_mono = (label, by), self.mono()
+        log(f"session label set label={label} by={by} (for the next RC drive or nudge only, "
+            f"dropped if unused after {LABEL_TTL_S:.0f}s)")
+        return {"status": "ok", "label": label, "label_by": by, "applies_to": "next RC drive or nudge",
+                "expires_in_s": LABEL_TTL_S}
+
+    def _pending_label(self) -> Optional[tuple[str, str]]:
+        """The label still waiting, or None. One not used within LABEL_TTL_S is dropped here and logged."""
+        if self._label is None:
+            return None
+        if self.mono() - self._label_set_mono > LABEL_TTL_S:
+            log(f"session label expired unused label={self._label[0]} by={self._label[1]} "
+                f"after {LABEL_TTL_S:.0f}s: the next drive is unlabeled")
+            self._label = None
+        return self._label
 
     def _session_on_telemetry(self, t: Telemetry, now_w: float, now_m: float) -> None:
         """Every telemetry line: lease end causes, the RC proof, RC freshness and the demonstration trace."""
@@ -764,7 +777,7 @@ class Runtime:
                  kind="arm_proof" if ls.status == "pending_rc_proof" else "drive", uno_session=t.session,
                  correlation_id=str(uuid.uuid4()), start_wall=now_w, start_mono=now_m,
                  last_wall=now_w, last_mono=now_m)
-        if d.kind == "drive" and self._label is not None:
+        if d.kind == "drive" and self._pending_label() is not None:
             # The label is for the next drive only. An arm-proof row never enters the calibration fit,
             # so it does not use up the label.
             d.human_label, d.label_by = self._label
@@ -1149,7 +1162,7 @@ class Runtime:
                             "acks_received": self.acks_received,
                             "rejects_received": self.rejects_received,
                             # Phase 6: the label waiting for the next RC drive or nudge (None: none set).
-                            "session_label": self._label[0] if self._label else None,
+                            "session_label": (self._pending_label() or (None,))[0],
                             "orion_command_enabled": self.cfg.enabled})
             return
         if op in ("arm", "end", "label"):

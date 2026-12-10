@@ -144,6 +144,26 @@ def test_label_also_goes_to_the_next_nudge_and_never_to_an_orion_move(rig):
     assert demo_rows(rig)[-1]["human_label"] is None, "the nudge used the label up"
 
 
+def test_a_label_not_used_in_time_is_dropped_so_it_cannot_land_on_a_later_stick_move(rig):
+    """Orion's review of PR #4941, round 2: a labeled row enters the calibration fit, and that fit unlocks
+    effort medium. A label typed and then forgotten must not bind to a stick move minutes later."""
+    from app.session import LABEL_TTL_S
+    rig.go_live()
+    res = rig.rt.set_label("moved", "juniper")
+    assert res["expires_in_s"] == LABEL_TTL_S
+    rig.run(LABEL_TTL_S - 5.0)
+    assert rig.rt._pending_label() == ("moved", "juniper"), "still waiting inside its lifetime"
+    rig.run(6.0)
+    rig.rc_drive(0.5)
+    rig.run(0.3)
+    assert demo_rows(rig)[-1]["human_label"] is None, "the late drive is unlabeled, so it stays out of the fit"
+    assert rig.rt._label is None
+    rig.rt.set_label("not_moved", "juniper")  # a fresh label starts a fresh clock
+    rig.rc_drive(0.5)
+    rig.run(0.3)
+    assert demo_rows(rig)[-1]["human_label"] == "not_moved"
+
+
 def test_label_does_not_leak_into_the_next_session(rig):
     rig.go_live()
     rig.rt.set_label("moved", "juniper")

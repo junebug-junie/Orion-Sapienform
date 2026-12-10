@@ -286,6 +286,27 @@ def test_no_outcome_in_time_is_outcome_unknown_and_the_verb_never_retries():
     assert bus.clock.t - start == pytest.approx(0.5 + bt.OUTCOME_WAIT_EXTRA_S, abs=0.3)
 
 
+def test_an_ask_the_pi_never_answers_still_leaves_one_log_line_with_its_action_id(caplog):
+    """Orion's review of PR #4941, round 2: a request the Pi never hears makes no row anywhere. The line is
+    written before the publish, so 'asked, nothing came back' can be told from 'never asked'. Never why."""
+    import logging
+    bus = FakeBus(Clock())
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.body_traverse"):
+        result, _ = run(bus=bus)
+    asks = [r.getMessage() for r in caplog.records if r.getMessage().startswith("body_traverse_ask ")]
+    assert len(asks) == 1 and result["status"] == bt.OUTCOME_UNKNOWN
+    assert f"action_id={result['action_id']}" in asks[0] and "motion=" in asks[0] and "lease=" in asks[0]
+    assert ARGS["why"] not in " ".join(r.getMessage() for r in caplog.records), "why never reaches a log line"
+
+
+def test_a_refused_ask_writes_no_ask_line_because_nothing_was_sent(caplog):
+    import logging
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.body_traverse"):
+        result, _ = run(bus=None)
+    assert result["sent"] is False
+    assert not [r for r in caplog.records if r.getMessage().startswith("body_traverse_ask ")]
+
+
 def test_silence_is_outcome_unknown():
     bus = FakeBus(Clock())
     result, _ = run(bus=bus)

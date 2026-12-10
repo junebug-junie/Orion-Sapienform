@@ -215,3 +215,34 @@ def test_the_move_id_fits_the_bus_envelope(client):
     assert corr == body["move_corr"]
     BaseEnvelope(kind="cortex.gateway.chat.request", source=ServiceRef(name="orion-hub"), correlation_id=corr,
                  payload=holder["cortex"].calls[0][0].model_dump())
+
+
+def _real_chat_result(skill_result: dict, *, ok: bool, lifted: bool):
+    """The reply shape cortex-exec and cortex-orch really send (orion/schemas/cortex)."""
+    from orion.schemas.cortex.contracts import CortexChatResult, CortexClientResult
+    from orion.schemas.cortex.types import StepExecutionResult
+
+    out = {"ok": ok, "metadata": {"skill_name": mod.MOVE_VERB, "skill_result": skill_result}}
+    step = StepExecutionResult(status="success" if ok else "fail", verb_name=mod.MOVE_VERB, step_name=mod.MOVE_VERB,
+                               order=0, result={mod.MOVE_VERB: out})
+    cr = CortexClientResult(ok=ok, mode="brain", verb=mod.MOVE_VERB, status="success" if ok else "fail",
+                            final_text="", steps=[step], metadata={"skill_result": skill_result} if lifted else {})
+    return CortexChatResult(cortex_result=cr, final_text="")
+
+
+def test_a_verb_refusal_reaches_orion_from_the_step_result(client):
+    """Live 2026-12-10 08:37Z: the verb said no_session, the Hub read only cortex_result.metadata and told
+    Orion no_skill_result."""
+    tc, holder = client
+
+    class Real(FakeCortex):
+        async def chat(self, request, correlation_id=None, *, rpc_timeout_sec=None):
+            self.calls.append((request, correlation_id, rpc_timeout_sec))
+            return _real_chat_result({"status": "refused", "reason": "no_session", "sent": False,
+                                      "summary": "refused (no_session)"}, ok=False, lifted=False)
+
+    holder["cortex"] = Real()
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 0
+    assert (body["status"], body["reason"]) == ("refused", "no_session")

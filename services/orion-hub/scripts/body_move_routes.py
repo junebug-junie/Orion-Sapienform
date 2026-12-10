@@ -101,6 +101,23 @@ def _refuse(req: BodyMoveRequest, turn: Optional[live_turns.LiveTurn], reason: s
     return _answer("refused", reason, detail)
 
 
+def skill_result_from(cr: Any) -> Optional[dict[str, Any]]:
+    """The verb's own result. cortex-exec puts it in the step: steps[i].result[MOVE_VERB].metadata.skill_result.
+    Only a successful step is also lifted to cortex_result.metadata, so a refusal (ok False: no_session,
+    admission, bad_args) is found only in the step (live 2026-12-10 08:37Z: a no_session refusal read as
+    no_skill_result)."""
+    for step in getattr(cr, "steps", None) or []:
+        result = getattr(step, "result", None)
+        out = result.get(MOVE_VERB) if isinstance(result, dict) else None
+        md = out.get("metadata") if isinstance(out, dict) else None
+        if isinstance(md, dict) and isinstance(md.get("skill_result"), dict):
+            return md["skill_result"]
+    metadata = getattr(cr, "metadata", None)
+    if isinstance(metadata, dict) and isinstance(metadata.get("skill_result"), dict):
+        return metadata["skill_result"]
+    return None
+
+
 @router.post("/move")
 async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
     # dig runs only in the harness governor, on a Docker network. A caller on the LAN, Tailscale or the
@@ -147,10 +164,7 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
             return _answer("outcome_unknown", "cortex_error",
                            f"the Cortex call failed ({type(exc).__name__}); the car may or may not have moved",
                            sent=True, move_corr=move_corr)
-        cr = getattr(resp, "cortex_result", None)
-        metadata = getattr(cr, "metadata", None)
-        metadata = metadata if isinstance(metadata, dict) else {}
-        skill = metadata.get("skill_result")
+        skill = skill_result_from(getattr(resp, "cortex_result", None))
         if not isinstance(skill, dict) or skill.get("skill_name", MOVE_VERB) != MOVE_VERB \
                 or not str(skill.get("action_id") or "orion-").startswith("orion-"):
             return _answer("outcome_unknown", "no_skill_result",

@@ -166,6 +166,27 @@ def test_b_shadow_off_leaves_the_traverse_posterior_untouched(session):
     assert _cell(session) is None and _outcome_rows(session) == 0
 
 
+def _loop_verdicts(sess) -> int:
+    return sess.execute(text("SELECT count(*) FROM attention_loop_outcome")).scalar()
+
+
+@pytest.mark.parametrize("shadow_lifted", [False, True])
+def test_b_a_bound_motor_applied_close_never_writes_orions_acted_verdict(session, shadow_lifted):
+    """Orion's review of PR #4941, round 2: the body car is bound to world:body, and a bound close used to write
+    'acted' whatever the act was. motor_applied is the command path echoing itself, SHADOW or not."""
+    act_ledger.configure_body_traverse_posterior(shadow_lifted)
+    act = build_traverse_act("orion-bound").model_copy(update={"workspace_ref": "world:body"})
+    open_act(session, act_opened_event(act, source_service=TRAVERSE_ACTOR, source_component="test", at=T0,
+                                       correlation_id="corr-bound"))
+    session.commit()
+    assert session.execute(text("SELECT workspace_ref FROM grammar_acts WHERE act_id = :a"),
+                           {"a": act.act_id}).scalar() == "world:body", "the act is bound, so the old code wrote"
+    _embodied(session, "orion-bound", "completed")
+    resolve_due_acts(session, now=T0 + timedelta(seconds=10), commit=session.commit)
+    assert _act_row(session, act.act_id)["outcome_value"] == 1.0
+    assert _loop_verdicts(session) == 0
+
+
 def test_b_shadow_on_updates_the_cell_for_graded_closes_only(session):
     act_ledger.configure_body_traverse_posterior(True)
     _open(session, "orion-on-1")

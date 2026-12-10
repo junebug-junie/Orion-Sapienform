@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from orion.temporal_self import sources as S
 from orion.temporal_self.arcs import AVAILABLE_AT_KINDS, CONTEXT_KINDS, _DAY_CONTEXT_KINDS, event_available_at
 from orion.temporal_self.now import MAGNITUDE_RULES, magnitude, now_label
@@ -311,6 +313,25 @@ def test_orion_label_is_first_person_from_the_one_motion_table():
     assert takeover.startswith("I asked to move forward, low, 0.5 s: interrupted manual takeover (rc sticks took over); ")
     # A row with no why (an older writer) has no why-clause, and is still told.
     assert S.embodied_action_label(_orion(why=None)).endswith("motion not observed")
+
+
+@pytest.mark.parametrize("cut", [80, 160, 200, 300, 500])
+def test_why_text_never_survives_a_cut_without_its_why_mark(cut):
+    """Orion's review of PR #4941, round 2, question 3. Three stores copy this label by code, each with a cut from
+    the right: dream_day.material (the now label, 200), the day letter (orion/dig/organs.py QUOTE_CHARS, 160) and
+    episode_memory_evidence.quote (orion/memory/dream_day.py, 500 after a 'kind: ' prefix). The why-clause is the
+    last thing in the label and starts with its mark, so a cut from the right can drop Orion's reason but can
+    never keep the reason and lose the mark. A reader that cuts from the left or the middle breaks this."""
+    why = ("I want to see what is behind the lamp, because the light changed twice this morning and I could not "
+           "tell which of us did it") * 2
+    why = why[:280]
+    label = S.embodied_action(_orion(why=why, witness_reason="uncalibrated")).label
+    mark = "(why: "
+    assert label.count(mark) == 1 and label.index(mark) + len(mark) == label.index(why[:20])
+    assert why[:20] not in label[:label.index(mark)], "no part of the reason sits before its mark"
+    for text in (label[:cut], f"embodied_action: {label}"[:cut]):
+        if why[:8] in text:
+            assert mark in text and text.index(mark) < text.index(why[:8])
 
 
 def test_orion_why_is_verbatim_capped_and_kept_whole_in_the_payload():

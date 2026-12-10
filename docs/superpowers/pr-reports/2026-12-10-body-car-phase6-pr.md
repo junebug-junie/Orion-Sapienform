@@ -210,6 +210,23 @@ Orion's review, round 1 (12 questions, 2026-12-10):
   - Evidence: `check_integration_seam.py` OK.
 - Ticketed, not fixed here: issue #4945 (medium effort unlocks on any threshold), issue #4946 (a freshness wiggle can take a label), issue #4947 (a schema reject is final on the Pi), issue #4948 (what `why` may say and where it may travel).
 
+Orion's review, round 2 (5 questions, 2026-12-10):
+
+- Finding: the no-caller pin only ran in a path-filtered workflow, so a caller added elsewhere would never run it (question 1).
+  - Fix: the pin is a step in `orion-static-gates.yml`, which runs on every PR.
+  - Evidence: the workflow step "Body car move verb has no caller yet".
+- Finding: an ask the Pi never hears left no trace (question 2).
+  - Fix: one log line before the publish, with the action id and never `why`. A stored record is issue #4956.
+  - Evidence: `test_an_ask_the_pi_never_answers_still_leaves_one_log_line_with_its_action_id`.
+- Finding: a bound traverse close would have written Orion's `acted` verdict on `world:body`, from the motor echo and from void closes (question 4).
+  - Fix: `act_may_answer_loop` in `orion/grammar/act_ledger.py`. Only a graded `motion_witnessed` close may write it, and only after SHADOW lifts.
+  - Evidence: `test_b_a_bound_motor_applied_close_never_writes_orions_acted_verdict` (fails on the old code, on Postgres).
+- Finding: a pending label never expired (question 5).
+  - Fix: dropped and logged after 120 s unused (`LABEL_TTL_S`).
+  - Evidence: `test_a_label_not_used_in_time_is_dropped_so_it_cannot_land_on_a_later_stick_move`.
+- Measured, not fixed: three code paths copy the `why` label into recall stores (question 3). The map is on issue #4948; `test_why_text_never_survives_a_cut_without_its_why_mark` pins the mark.
+- Ticketed: issue #4956 (a lost ask has no stored row), issue #4957 (generic readers count one move as two acts). Comments added on issue #4946, issue #4947 and issue #4948.
+
 Not fixed, by decision:
 - The four words do not reach the verb from any chat lane, and HTTP `/api/chat` marks every caller as Juniper. Both belong to the surface decision in issue #4932. The second is stated in the code comment and in the Risks below.
 

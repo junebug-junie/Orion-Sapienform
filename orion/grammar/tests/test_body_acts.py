@@ -156,6 +156,34 @@ def test_workspace_binding_names_world_body():
     assert ACT_ANSWERS_WORKSPACE_REFS["orion-body-runtime"] == ("world:body",)
 
 
+def test_a_traverse_close_writes_the_acted_verdict_only_from_a_graded_witness_and_only_after_shadow_lifts():
+    """Orion's review of PR #4941, round 2, question 4. The body car is bound to world:body, and the close path
+    wrote Orion's acted verdict for any bound act: shadow, void, and the motor echo included."""
+    from orion.grammar import act_ledger
+    from orion.grammar.body_acts import build_traverse_acts
+
+    motor, witness = build_traverse_acts("orion-move-9")
+    may = act_ledger.act_may_answer_loop
+    try:
+        act_ledger.configure_body_traverse_posterior(False)
+        assert not may(motor, "applied == requested") and not may(witness, "witnessed"), "SHADOW: nothing counts"
+        act_ledger.configure_body_traverse_posterior(True)
+        assert not may(motor, "applied == requested"), "the Uno echoing its own setpoint is never 'acted'"
+        assert not may(witness, "void:body_unwitnessed"), "a censored close is not evidence"
+        assert may(witness, "witnessed"), "a graded camera witness is the one traverse close that counts"
+    finally:
+        act_ledger.configure_body_traverse_posterior(False)
+
+
+def test_other_actors_loop_verdicts_are_unchanged_by_the_body_rule():
+    from orion.grammar import act_ledger
+    from orion.grammar.acts import build_act
+
+    reply = build_act(actor="hub.chat_reply", verb="say", key="turn-1", signal_id="juniper_answered",
+                      horizon_sec=60.0, basis="test")
+    assert act_ledger.act_may_answer_loop(reply, None) and act_ledger.act_may_answer_loop(reply, "void:x")
+
+
 def test_shadow_flag_ships_off():
     from orion.grammar import act_ledger
 

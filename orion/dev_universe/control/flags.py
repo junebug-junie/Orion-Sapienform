@@ -132,6 +132,17 @@ def digest(*, since: int, cursor: int, new_events: list[dict], tangents: dict[st
                for e in new_events if e.get("kind") == "blocked"]
     scopes = [{"session_id": e.get("session_id"), "scope": e.get("scope"), "at": e.get("at")}
               for e in new_events if e.get("kind") == "scope_change"]
+    # A session may retry every turn: one line per (session, worktree, reason), with a count and the last time.
+    refused_by: dict[tuple, dict[str, Any]] = {}
+    for e in new_events:
+        if e.get("kind") != "handoff_refused":
+            continue
+        key = (e.get("from_session"), e.get("worktree"), e.get("reason"))
+        r = refused_by.setdefault(key, {"lineage": e.get("lineage"), "from_session": key[0], "worktree": key[1],
+                                        "reason": key[2], "count": 0})
+        r["count"] += 1
+        r["at"] = e.get("at")
+    refused = list(refused_by.values())
     messages = [{"to": e.get("to_session"), "actor": e.get("actor"), "at": e.get("at"), "text": e.get("text")}
                 for e in new_events if e.get("kind") in ("message_sent", "message_delivered")]
     by_state: dict[str, list[str]] = defaultdict(list)
@@ -149,6 +160,7 @@ def digest(*, since: int, cursor: int, new_events: list[dict], tangents: dict[st
     return {
         "since": since, "cursor": cursor,
         "handoffs": handoffs,
+        "handoffs_refused": refused,
         "tangents_new": [v for v in (tangent_view(t) for t in parked_ids) if v],
         "tangents_resolved": [v for v in (tangent_view(t) for t in resolved_ids) if v],
         "flags_open": flags_open,
@@ -168,6 +180,9 @@ def render_digest(d: dict[str, Any]) -> str:
     for h in d["handoffs"]:
         lines.append(f"handoff: {h.get('from_session')} -> spawn {h.get('spawn_id')} (lineage {h.get('lineage')}, "
                      f"{h.get('budget_kind')}, {h.get('prompts')} prompts, context {h.get('context_share')})")
+    for r in d.get("handoffs_refused") or []:
+        times = f" x{r['count']}" if (r.get("count") or 1) > 1 else ""
+        lines.append(f"handoff refused{times}: {r.get('from_session')} (lineage {r.get('lineage')}): {r.get('reason')}")
     for f in d["flags_open"]:
         who = ", ".join(s for s in f.get("sessions") or [] if s)
         extra = f.get("repo_path") or f.get("text") or ""

@@ -412,7 +412,7 @@ def test_the_market_prices_prime_at_its_ceiling_not_a_whole_window():
     assert err is None
     cfg = families.families["prime"]
     cost = estimate_cost(rt._cost_ceiling().model_dump(), cfg, SimpleNamespace(cost_q={}, lane_slot_s_q={},
-                                                                                total_slot_s_q=None))
+                                                                                total_slot_s_q=None, wh_q=None))
     assert cost.one_of_slot_s == 60.0 and "gpu_slot_s_by_lane" not in cost.unpriced
 
 

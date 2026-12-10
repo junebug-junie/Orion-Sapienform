@@ -39,6 +39,9 @@ class LiveTurn:
     origin: str = ""          # utterance_origin as the turn started ("" when none): for refusal logs
     moves_sent: int = 0
     move_in_flight: bool = False
+    # Set by stop() when Juniper hits stop or the websocket drops. lookup then returns None.
+    # The object stays until opened() exits, so a move that already holds it is not recalled.
+    stopped: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
@@ -73,10 +76,37 @@ def lookup(correlation_id: Optional[str], *, mono: Callable[[], float] = time.mo
         return None
     with _GUARD:
         turn = _TURNS.get(cid)
-        if turn is not None and mono() - turn.started_mono > MAX_TURN_AGE_S:
+        if turn is None:
+            return None
+        if mono() - turn.started_mono > MAX_TURN_AGE_S:
             del _TURNS[cid]
             return None
+        # Stopped, but still unwinding: a later ask is not live. The holder of this object is unaffected.
+        if turn.stopped:
+            return None
         return turn
+
+
+def stop(correlation_id: Optional[str]) -> bool:
+    """Mark the turn stopped. A later lookup is not live. Does not touch a move already claimed."""
+    cid = str(correlation_id or "").strip()
+    if not cid:
+        return False
+    with _GUARD:
+        turn = _TURNS.get(cid)
+        if turn is None or turn.stopped:
+            return False
+        turn.stopped = True
+        return True
+
+
+def is_stopped(correlation_id: Optional[str]) -> bool:
+    cid = str(correlation_id or "").strip()
+    if not cid:
+        return False
+    with _GUARD:
+        turn = _TURNS.get(cid)
+        return turn is not None and turn.stopped
 
 
 def claim_move(turn: LiveTurn) -> Optional[str]:
@@ -102,4 +132,5 @@ def _reset_for_tests() -> None:
         _TURNS.clear()
 
 
-__all__ = ["LiveTurn", "MAX_MOVES_PER_TURN", "MAX_TURN_AGE_S", "claim_move", "finish_move", "lookup", "opened"]
+__all__ = ["LiveTurn", "MAX_MOVES_PER_TURN", "MAX_TURN_AGE_S", "claim_move", "finish_move",
+           "is_stopped", "lookup", "opened", "stop"]

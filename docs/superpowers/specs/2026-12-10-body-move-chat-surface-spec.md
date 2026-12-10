@@ -62,6 +62,12 @@ The same command from a background turn answers `origin_not_allowed` and nothing
 The row's `correlation_id` is the move's own id, not the turn's id. Reusing the turn's id for the Cortex
 call could cross replies with other calls the turn makes under that id, so the log line joins them instead.
 
+## Who decided, stop, and what each outcome leaves
+
+- Who decided: no stored record says Orion chose the move. The route marks the request `utterance_origin="juniper"` only because the verb's gate accepts nothing else. `embodied_action.source='orion'` names the channel, not the decider. The evidence that Orion chose it is the chat turn's own tool-call record (`dig turn-steps`) and the dig result file. An act opened at ask time with Orion as actor belongs with issue #4956.
+- Stop: the stop button cancels only websocket turns. A cancelled turn leaves the live-turn list when `execute_unified_turn` unwinds, so a later ask is refused `not_live`. A turn on the HTTP `/api/chat` fallback cannot be stopped. Stop never recalls a move already sent.
+- Outcome evidence: refused or answered -> dig result file `/mnt/orion-fcc/dig/<date>/body-move-N.json` plus Hub log lines. Unknown (lost connection, Hub 5xx) -> only the Hub's `body_move_ask` and cortex-exec's `body_traverse_ask` log lines, kept as long as Docker keeps the logs.
+
 ## Dangerous failure modes
 
 This gate is a guard against moves nobody asked for, not a security boundary. Orion's turns all run as root

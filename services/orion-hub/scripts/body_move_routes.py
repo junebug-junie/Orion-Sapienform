@@ -55,7 +55,7 @@ class BodyMoveRequest(BaseModel):
     motion: str = Field(..., max_length=40)
     effort: str = Field(..., max_length=40)
     duration_ms: int
-    why: str = Field(..., max_length=2000)
+    why: str = Field(..., max_length=280)  # same cap as dig and the verb until issue #4948 sets the rule
 
 
 def _cortex_client() -> Any:
@@ -129,12 +129,12 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         # Joins the move's own id to the turn. Never logs why.
         logger.info("body_move_ask turn=%s move_corr=%s motion=%s effort=%s duration_ms=%s",
                     req.turn_id, move_corr, req.motion, req.effort, req.duration_ms)
-        request = build_move_request(req, move_corr=move_corr)
+        move_request = build_move_request(req, move_corr=move_corr)
         # From here the request may have left, so every path below counts toward the turn's cap, except a
         # skill result that says it was not sent.
         sent = True
         try:
-            resp = await client.chat(request, correlation_id=move_corr, rpc_timeout_sec=RPC_TIMEOUT_SEC)
+            resp = await client.chat(move_request, correlation_id=move_corr, rpc_timeout_sec=RPC_TIMEOUT_SEC)
         except (TimeoutError, asyncio.TimeoutError):
             return _answer("outcome_unknown", "cortex_timeout",
                            f"no answer from Cortex within {RPC_TIMEOUT_SEC:g} s; the car may or may not have moved",
@@ -149,7 +149,8 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         metadata = getattr(cr, "metadata", None)
         metadata = metadata if isinstance(metadata, dict) else {}
         skill = metadata.get("skill_result")
-        if not isinstance(skill, dict):
+        if not isinstance(skill, dict) or skill.get("skill_name", MOVE_VERB) != MOVE_VERB \
+                or not str(skill.get("action_id") or "orion-").startswith("orion-"):
             return _answer("outcome_unknown", "no_skill_result",
                            "Cortex answered without the verb's result; whether the car moved is unknown",
                            sent=True, move_corr=move_corr)

@@ -125,14 +125,110 @@ def test_command_ttl_matches_firmware_bounds() -> None:
         )
 
 
-def test_action_request_rejects_blank_skill() -> None:
+def _request_fields(**over: object) -> dict:
+    base: dict = dict(
+        action_id="orion-a1",
+        correlation_id="c1",
+        motion="forward",
+        effort="low",
+        duration_ms=500,
+        why="I want to see what is past the desk leg",
+        orion_session_id="session:juniper:abc",
+    )
+    base.update(over)
+    return base
+
+
+def test_action_request_phase6_shape_is_valid() -> None:
+    req = PhysicalBodyActionRequestV1(**_request_fields())
+    assert req.kind == PHYSICAL_BODY_ACTION_REQUEST_KIND
+    assert req.schema_version == "v1"
+    assert req.skill == "traverse"
+    assert req.source_controller == "orion-cortex-exec"
+    # No speed and no ttl travel in a request: the Pi table owns them.
+    assert not {"left_speed", "right_speed", "ttl_ms", "max_speed"} & set(req.model_dump())
+
+
+@pytest.mark.parametrize(
+    "removed",
+    [
+        {"max_speed": 40},
+        {"timeout_ms": 500},
+        {"stop_conditions": ["wall"]},
+        {"goal_ref": "door"},
+        {"state_ref": "s1"},
+        {"deadline_at": "2026-12-09T00:00:00Z"},
+        {"expected_outcome_ref": "o1"},
+    ],
+)
+def test_action_request_refuses_each_removed_field(removed: dict) -> None:
     with pytest.raises(ValidationError):
-        PhysicalBodyActionRequestV1(
-            action_id="a1",
-            correlation_id="c1",
-            skill="",
-            source_controller="cortex",
-        )
+        PhysicalBodyActionRequestV1(**_request_fields(**removed))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"skill": "goto"},
+        {"skill": ""},
+        {"source_controller": "cortex"},
+        {"motion": "left"},
+        {"effort": "high"},
+        {"duration_ms": 199},
+        {"duration_ms": 1001},
+        {"why": ""},
+        {"why": "   "},
+        {"why": "x" * 281},
+        {"orion_session_id": ""},
+    ],
+)
+def test_action_request_refuses_out_of_contract_values(bad: dict) -> None:
+    with pytest.raises(ValidationError):
+        PhysicalBodyActionRequestV1(**_request_fields(**bad))
+
+
+def test_orion_session_status_rules() -> None:
+    from orion.schemas.physical_body import PhysicalBodyOrionSessionV1
+
+    base = dict(lease_id="session:juniper:abc", who="juniper", armed_at=_now(), expires_at=_now(), moves_max=10)
+    assert PhysicalBodyOrionSessionV1(status="pending_rc_proof", **base).moves_used == 0
+    with pytest.raises(ValidationError):
+        PhysicalBodyOrionSessionV1(status="live", **base)  # live needs live_at
+    with pytest.raises(ValidationError):
+        PhysicalBodyOrionSessionV1(status="ended", **base)  # ended needs a reason
+    with pytest.raises(ValidationError):
+        PhysicalBodyOrionSessionV1(status="live", live_at=_now(), ended_reason="idle", **base)
+    ended = PhysicalBodyOrionSessionV1(status="ended", ended_reason="rc_takeover", **base)
+    assert ended.ended_reason == "rc_takeover"
+
+
+def test_outcome_phase6_fields() -> None:
+    base = dict(action_id="rc-s-1", correlation_id="c1", status="completed", reason="rc_demonstration",
+                applied_left=40, applied_right=40)
+    ok = PhysicalBodyOutcomeV1(human_label="confounder:lamp", label_by="juniper", demo_kind="drive",
+                               applied_trace=[[0, 40, 40], [100, 0, 0]], trace_truncated=False, **base)
+    assert ok.applied_trace == [[0, 40, 40], [100, 0, 0]]
+    for bad in (
+        {"human_label": "moved"},  # no label_by
+        {"human_label": "maybe", "label_by": "juniper"},
+        {"human_label": "confounder:", "label_by": "juniper"},
+        {"demo_kind": "replay"},
+        {"applied_trace": [[0, 40]]},
+        {"applied_trace": [[0, 1, 1]] * 601},
+        {"why": "x" * 281},
+        {"retry_after_s": -1},
+    ):
+        with pytest.raises(ValidationError):
+            PhysicalBodyOutcomeV1(**base, **bad)
+
+
+def test_session_ended_is_a_change_kind_and_last_in_priority() -> None:
+    from typing import get_args
+
+    from orion.schemas.physical_body import CHANGE_KIND_PRIORITY, ChangeKind
+
+    assert set(get_args(ChangeKind)) == set(CHANGE_KIND_PRIORITY)
+    assert CHANGE_KIND_PRIORITY[-1] == "session_ended"
 
 
 def test_e_stop_outranks_orion_and_blocks_command() -> None:

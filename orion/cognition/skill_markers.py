@@ -1,0 +1,69 @@
+"""Skill risk markers: ONE copy, read by both skill registries.
+
+``orion/cognition/skills_manifest.py`` (orion-actions daily selector,
+orion-self-experiments) and
+``services/orion-cortex-exec/app/actions_skill_registry.py`` (the capability
+bridge) both classify a ``skills.*`` verb by substring match on these tuples.
+Until 2026-12-09 each file carried its own copy, so a skill added to one list
+could be missed in the other. Both files import from here now (body car
+Phase 6 spec 6.2 "Manifest marker"). A new marker goes in exactly one place.
+``orion/cognition/tests/test_body_skill_classification.py`` pins that the two
+registries give the same class and family for every ``skills.*.yaml`` verb.
+
+History of the lists:
+
+2026-08-13, HOST_MUTATING: before this, each of ``_family_for_skill``,
+``_risk_for_skill`` and the ``requires_execute_opt_in`` expression carried its
+own hand-written substring check. builder_prune was added to none of them and
+advertised itself as read_only + idempotent + observational with
+requires_confirmation=False: the one skill in this repo that deletes host
+data. That was found and patched three separate times on 2026-08-12.
+
+2026-10-01, STATE_CHANGING and ACTUATING: skills that change the world but are
+not host-mutating fell through to the ``read_only`` default, so the daily
+selector could offer them as "read-only skill probes" (daily pulse picked
+compose_service_bringup as one on 2026-08-30).
+"""
+
+from __future__ import annotations
+
+HOST_MUTATING_SKILL_MARKERS = (
+    "docker_prune_stopped_containers",
+    "builder_prune",
+    "image_prune",
+    "up_all_services",
+    "refresh_service_envs",
+)
+
+# STATE_CHANGING: changes host/runtime state. compose_service_bringup runs
+# `docker compose build` + `up -d`. Deliberately NOT in
+# HOST_MUTATING_SKILL_MARKERS: that would also move its family to
+# runtime_housekeeping and change which skill cortex-exec's capability bridge
+# resolves for the system_inspection family (assess_runtime_state). The real
+# runtime gate stays SKILLS_ALLOW_DOCKER_COMPOSE_BRINGUP in cortex-exec.
+STATE_CHANGING_SKILL_MARKERS = (
+    "compose_service_bringup",
+)
+
+# Body car Phase 6: the one skill that moves Orion's car
+# (skills.body.traverse.v1). The literal is not a substring of
+# skills.body.inspect.v1, so the read stays read-only. An unlisted skill
+# defaults to read_only, and the daily selector offers read-only skills as
+# probes: without this marker the move would be offered as a probe.
+BODY_MOVE_SKILL_MARKER = "skills.body.traverse"
+
+# ACTUATING: acts outward without mutating the host. render_scene spends GPU
+# watts on circe and persists a new image through orion-thought's chain; it is
+# not an observation, so it is neither read-only nor idempotent. The body move
+# turns real wheels.
+ACTUATING_SKILL_MARKERS = (
+    "notify",
+    "render_scene",
+    BODY_MOVE_SKILL_MARKER,
+)
+
+
+def is_body_move_skill(skill_id: str) -> bool:
+    """True for the body move verb. Used for the opt-in flag and the family."""
+
+    return BODY_MOVE_SKILL_MARKER in str(skill_id or "").lower()

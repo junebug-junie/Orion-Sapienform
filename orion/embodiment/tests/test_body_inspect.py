@@ -127,3 +127,41 @@ def test_no_frame_yet_is_said_plainly():
 def test_parse_look():
     assert bi.parse_look(True) and bi.parse_look("true") and bi.parse_look("1")
     assert not bi.parse_look(None) and not bi.parse_look("false") and not bi.parse_look(False)
+
+
+# --- Phase 6: the session lease shows in the read ------------------------------------------------
+def _proj_with_session(body="live", **session):
+    base = {"lease_id": "session:juniper:abc", "who": "juniper", "status": "live", "moves_used": 3,
+            "moves_max": 10, "ended_reason": None}
+    return {"status": body, "age_s": 1.0, "observed_age_s": 1.0, "received_age_s": 1.0,
+            "state": {"control_mode": "SAFE_IDLE", "command_owner": "none", "orion_session": {**base, **session}},
+            "outcomes": []}
+
+
+def test_a_live_session_shows_moves_left():
+    from orion.embodiment import body_inspect as bi
+
+    out = bi.build_result(_proj_with_session(), hub_base_url="http://hub")
+    assert out["session"]["lease_id"] == "session:juniper:abc"
+    assert "session live, 7 moves left" in out["summary"]
+
+
+def test_an_ended_session_says_why_and_a_stale_body_never_reads_live():
+    from orion.embodiment import body_inspect as bi
+
+    ended = bi.build_result(_proj_with_session(status="ended", ended_reason="rc_takeover"), hub_base_url="http://hub")
+    assert "session ended (rc_takeover)" in ended["summary"]
+    stale = bi.build_result(_proj_with_session(body="stale"), hub_base_url="http://hub")
+    assert "session unknown (body state not live)" in stale["summary"] and "session live" not in stale["summary"]
+    pending = bi.build_result(_proj_with_session(status="pending_rc_proof"), hub_base_url="http://hub")
+    assert "session waiting for RC proof" in pending["summary"]
+
+
+def test_no_session_adds_no_words():
+    from orion.embodiment import body_inspect as bi
+
+    proj = _proj_with_session()
+    proj["state"]["orion_session"] = None
+    out = bi.build_result(proj, hub_base_url="http://hub")
+    assert out["session"] is None and "session" not in out["summary"]
+    assert bi.build_result(None, hub_base_url="http://hub", hub_error="x")["session"] is None

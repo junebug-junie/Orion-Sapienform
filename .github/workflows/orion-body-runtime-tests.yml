@@ -8,6 +8,38 @@ on:
       - "orion/schemas/physical_body.py"
       - "orion/embodiment/**"
       - "orion/body_atlas/physical_body_declared.py"
+      - "orion/grammar/body_act_build.py"
+      - "orion/grammar/body_acts.py"
+      - "orion/grammar/tests/test_body_acts.py"
+      - "orion/cognition/skill_markers.py"
+      - "orion/cognition/skills_manifest.py"
+      - "orion/cognition/verbs/skills.body.*.yaml"
+      - "orion/cognition/tests/test_body_skill_classification.py"
+      - "orion/schemas/tests/test_physical_body_contract.py"
+      - "orion/dig/body_car.py"
+      - "orion/dig/tests/test_body_car_cmd.py"
+      - "orion/bus/channels.yaml"
+      - "config/integration/organs.yaml"
+      - "services/orion-cortex-exec/app/verb_adapters.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/supervisor.py"
+      - "orion/grammar/tests/test_body_act_build_pure.py"
+      - "tests/test_body_move_verb_has_no_caller_yet.py"
+      - "orion/dig/**"            # a caller of the move verb would most likely land in one of these four
+      - "orion/harness/**"
+      - "orion/hub/**"
+      - "services/orion-hub/scripts/**"
+      - "services/orion-cortex-exec/app/actions_skill_registry.py"
+      - "services/orion-cortex-exec/tests/test_skill_verbs.py"
+      - "services/orion-cortex-exec/tests/test_executor_direct_dispatch_skill_args.py"
+      - "services/orion-vision-retina/app/motion_witness.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v*.sql"
+      - "scripts/body_witness_calibrate.py"
+      - "scripts/orion_sql_read.py"
+      - "scripts/sql/*embodied*.sql"
+      - "tests/test_body_witness_calibrate.py"
+      - "tests/test_physical_body_*.py"
+      - "tests/test_orion_readonly_embodied_witness_reason_counts_grant_sql.py"
       - "docs/hardware/**"
       - "mesh-utilities/common/exclude_services.txt"
       - "mesh-utilities/common/include_services_circe.txt"
@@ -22,6 +54,38 @@ on:
       - "orion/schemas/physical_body.py"
       - "orion/embodiment/**"
       - "orion/body_atlas/physical_body_declared.py"
+      - "orion/grammar/body_act_build.py"
+      - "orion/grammar/body_acts.py"
+      - "orion/grammar/tests/test_body_acts.py"
+      - "orion/cognition/skill_markers.py"
+      - "orion/cognition/skills_manifest.py"
+      - "orion/cognition/verbs/skills.body.*.yaml"
+      - "orion/cognition/tests/test_body_skill_classification.py"
+      - "orion/schemas/tests/test_physical_body_contract.py"
+      - "orion/dig/body_car.py"
+      - "orion/dig/tests/test_body_car_cmd.py"
+      - "orion/bus/channels.yaml"
+      - "config/integration/organs.yaml"
+      - "services/orion-cortex-exec/app/verb_adapters.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/supervisor.py"
+      - "orion/grammar/tests/test_body_act_build_pure.py"
+      - "tests/test_body_move_verb_has_no_caller_yet.py"
+      - "orion/dig/**"            # a caller of the move verb would most likely land in one of these four
+      - "orion/harness/**"
+      - "orion/hub/**"
+      - "services/orion-hub/scripts/**"
+      - "services/orion-cortex-exec/app/actions_skill_registry.py"
+      - "services/orion-cortex-exec/tests/test_skill_verbs.py"
+      - "services/orion-cortex-exec/tests/test_executor_direct_dispatch_skill_args.py"
+      - "services/orion-vision-retina/app/motion_witness.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v*.sql"
+      - "scripts/body_witness_calibrate.py"
+      - "scripts/orion_sql_read.py"
+      - "scripts/sql/*embodied*.sql"
+      - "tests/test_body_witness_calibrate.py"
+      - "tests/test_physical_body_*.py"
+      - "tests/test_orion_readonly_embodied_witness_reason_counts_grant_sql.py"
       - "docs/hardware/**"
       - "mesh-utilities/common/exclude_services.txt"
       - "mesh-utilities/common/include_services_circe.txt"
@@ -76,6 +140,68 @@ jobs:
         with:
           python-version: "3.12"
           cache-dependency-path: services/orion-body-runtime/requirements.txt
+
+  # Body car Phase 6 (2026-12-09). Before this job no workflow ran the shared body contract tests, the
+  # body skill tests in cortex-exec (dig-kit runs test_skill_verbs.py with -k physiology only), the
+  # traverse act grading tests (orion/grammar/tests/test_body_acts.py, since Phase 4), the calibration
+  # script or the witness-count grant file.
+  contracts:
+    name: Body contracts, move verb logic, skill classes, calibration script, grant file (no hardware)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-body-runtime/requirements.txt
+      - name: Install (the Pi's own deps plus what the Athena-side readers need)
+        run: pip install -r services/orion-body-runtime/requirements.txt PyYAML numpy sqlalchemy
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-body-runtime/requirements.txt
+      - name: Contracts, verb logic, classification, act grading, dig body car, calibration, grant file
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            orion/embodiment/tests/test_body_traverse.py \
+            orion/embodiment/tests/test_body_inspect.py \
+            orion/embodiment/tests/test_body_motion_table.py \
+            orion/cognition/tests/test_body_skill_classification.py \
+            orion/schemas/tests/test_physical_body_contract.py \
+            orion/grammar/tests/test_body_acts.py \
+            orion/grammar/tests/test_body_act_build_pure.py \
+            orion/dig/tests/test_body_car_cmd.py \
+            tests/test_physical_body_action_request_catalog.py \
+            tests/test_physical_body_bus_catalog.py \
+            tests/test_body_witness_calibrate.py \
+            tests/test_orion_readonly_embodied_witness_reason_counts_grant_sql.py \
+            tests/test_body_move_verb_has_no_caller_yet.py
+
+  cortex-verb:
+    name: skills.body.* adapters and the chat-only origin gate (orion-cortex-exec)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install cortex-exec deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+          python -m pip install -r services/orion-cortex-exec/requirements.txt
+      - name: Body skill adapters (inspect and traverse)
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=../.. python -m pytest -q -p no:cacheprovider tests/test_skill_verbs.py -k body
+      - name: Turn origin reaches a skill verb
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=../.. python -m pytest -q -p no:cacheprovider tests/test_executor_direct_dispatch_skill_args.py
+
   firmware-compile:
     runs-on: ubuntu-latest
     steps:

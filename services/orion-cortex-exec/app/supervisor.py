@@ -39,7 +39,7 @@ from orion.schemas.agents.bound_capability import (
 
 from .clients import CouncilClient, LLMGatewayClient
 from .bound_capability_exec import execute_bound_capability
-from .executor import _last_user_message, call_step_services, run_recall_step
+from .executor import _last_user_message, call_step_services, ctx_with_tool_input, run_recall_step
 from .pcr_chat_memory import CONTINUITY_PROFILE, run_pcr_phase0_and_1, run_pcr_phase3
 from .recall_utils import delivery_safe_recall_decision, has_inline_recall, hub_chat_lane_from_ctx
 from .settings import settings
@@ -1179,7 +1179,7 @@ class Supervisor:
                 )
         step = _verb_to_step(verb_cfg)
 
-        exec_ctx = {**ctx, **tool_input}
+        exec_ctx = ctx_with_tool_input(ctx, tool_input if isinstance(tool_input, dict) else {})
         exec_ctx.setdefault("verb", tool_id)
 
         step_res = await call_step_services(

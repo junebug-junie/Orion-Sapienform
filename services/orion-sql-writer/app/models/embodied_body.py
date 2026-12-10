@@ -1,7 +1,7 @@
-"""Body car Phase 4 tables (services/orion-sql-db/manual_migration_embodied_body_v1.sql).
+"""Body car tables (services/orion-sql-db/manual_migration_embodied_body_v1.sql, Phase 4; _v2.sql, Phase 6).
 
-Same columns and defaults as the migration, so Base.metadata.create_all at boot and the migration
-build the same table in either order. Written only by app/physical_body_persist.py.
+Same columns and defaults as the migrations, in the same order, so Base.metadata.create_all at boot and
+the migrations build the same table in either order. Written only by app/physical_body_persist.py.
 """
 from sqlalchemy import BigInteger, Boolean, Column, DateTime, String, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -34,6 +34,14 @@ class EmbodiedActionSQL(Base):
     received_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
     stored_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
     evidence_refs = Column(ARRAY(String), nullable=False, server_default=text("'{}'"))
+    # Phase 6 (manual_migration_embodied_body_v2.sql). All nullable: an attended nudge sets none.
+    why = Column(String)
+    orion_session_id = Column(String)
+    human_label = Column(String)
+    label_by = Column(String)
+    demo_kind = Column(String)
+    applied_trace = Column(JSONB)
+    trace_truncated = Column(Boolean)
 
 
 class EmbodiedBodyEventSQL(Base):

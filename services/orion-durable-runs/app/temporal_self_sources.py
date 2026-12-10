@@ -298,14 +298,21 @@ WHERE event_type = 'room_arrival' AND created_at >= %(lo)s AND created_at < %(hi
     # in. A row sql-writer changes later (a camera witness folded in) gets a new stored_at and is read again.
     # The SQL pre-filters to terminal/now-worthy rows; the adapter applies the full rule.
     # Optional tables: until manual_migration_embodied_body_v1.sql is applied these kinds are skipped.
+    # Phase 6 (2026-12-09 spec 6.5): why is Orion's reason for an Orion move, shown in the label; the column
+    # comes from manual_migration_embodied_body_v2.sql (REQUIRED-BY this service, so a deploy applies it).
+    # optional_column still reads why as NULL while the column is missing, so a database with v1 and without
+    # v2 does not fail the whole chronicle window (the label then has no why-clause). An "admission:" refusal
+    # never reaches the now, so it is not read at all; the adapter refuses it again. session_ended is not
+    # now-worthy and stays out of the kind list below.
     SourceQuery("embodied_action", """
 SELECT action_id, body_id, node, source, who, correlation_id, requested, applied, status, reason,
-  motion_observed, witness_reason, timeline, started_at, ended_at, stored_at
+  motion_observed, witness_reason, timeline, started_at, ended_at, stored_at, why
 FROM embodied_action
 WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
   AND status IN ('failed', 'timeout', 'stopped_by_safety', 'interrupted_manual_takeover', 'rejected', 'completed',
                  'unknown')
-""", optional_table="embodied_action"),
+  AND NOT (status = 'rejected' AND COALESCE(reason, '') LIKE 'admission:%%')
+""", optional_table="embodied_action", optional_column=("embodied_action", "why")),
     SourceQuery("embodied_body_event", """
 SELECT event_id, body_id, node, kind, from_value, to_value, detail, observed_at, stored_at
 FROM embodied_body_event

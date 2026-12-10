@@ -44,6 +44,17 @@ OUTCOME_CHANNEL = "orion:physical_body:outcome"
 OUTCOME_RING_MAX = 20
 
 
+def _ring_row(outcome: PhysicalBodyOutcomeV1) -> Dict[str, Any]:
+    """One outcome as the ring keeps it. The ring feeds the Hub chip and Orion's body.inspect (the last 3
+    outcomes go into a turn), so the two bulky Phase 6 fields stay out: traverse_acts (grammar rows that
+    sql-writer opens) and applied_trace (up to 600 RC samples; the stored row keeps them). The sample
+    count is kept so a reader can still see that a demonstration carried a trace."""
+    row = outcome.model_dump(mode="json", exclude={"traverse_acts", "applied_trace"})
+    if outcome.applied_trace is not None:
+        row["applied_trace_samples"] = len(outcome.applied_trace)
+    return row
+
+
 class PhysicalBodyPresenceCache:
     """Newest body state + recent drive outcomes. Thread-safe, in memory."""
 
@@ -98,11 +109,21 @@ class PhysicalBodyPresenceCache:
             self._mark_invalid("outcome")
             return False
         key = (outcome.action_id, outcome.status, outcome.reason)
+        row = _ring_row(outcome)
         with self._lock:
             if key in self._outcome_keys:
+                # The runtime sends the terminal outcome at once and the camera witness as a second
+                # outcome with the same action_id, status and reason. Keep the witness: fill it into
+                # the row already in the ring instead of dropping it as a repeat.
+                if outcome.witness_reason is not None:
+                    for i, old in enumerate(self._outcomes):
+                        if (old.get("action_id"), old.get("status"), old.get("reason")) == key:
+                            if old.get("witness_reason") is None:
+                                self._outcomes[i] = row
+                            break
                 return True
             self._outcome_keys.append(key)
-            self._outcomes.append(outcome.model_dump(mode="json"))
+            self._outcomes.append(row)
         return True
 
     def _mark_invalid(self, what: str) -> None:

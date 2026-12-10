@@ -136,6 +136,18 @@ def _poll_age_s(health: Mapping[str, Any]) -> float:
     return age if age > 0.0 else 0.0
 
 
+def witness_calibrated(health: Optional[Mapping[str, Any]]) -> bool:
+    """True only when Retina's health reports a real witness threshold (Phase 6 seam: "witness_threshold",
+    a float once ORION_BODY_WITNESS_MIN_STRENGTH is set from the labeled pairs, issue #4744; else null).
+    Absent, null, a bool or a non-number all read uncalibrated."""
+    if health is None:
+        return False
+    raw = health.get("witness_threshold")
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return False
+    return math.isfinite(raw)
+
+
 def camera_leaf(
     health: Optional[Mapping[str, Any]],
     enabled: bool,
@@ -186,7 +198,11 @@ def camera_leaf(
             reason="retina health has no ring frame age (ring empty)",
         )
     last_frame_at = t - timedelta(seconds=poll_age + age)
-    value = {"ring_last_frame_age_s": round(age, 3), "poll_age_s": round(poll_age, 3)}
+    # witness_calibrated rides every leaf built from a fresh Retina answer. The Cortex verb and the runtime's
+    # admission both read it to refuse effort=medium while the witness is uncalibrated (Phase 6 D3). A leaf
+    # with no fresh answer carries no key: absent reads uncalibrated.
+    value = {"ring_last_frame_age_s": round(age, 3), "poll_age_s": round(poll_age, 3),
+             "witness_calibrated": witness_calibrated(health)}
     if age < CAMERA_OBSERVED_MAX_AGE_S:
         return PhysicalBodyLeafV1(
             availability="observed", observed_at=last_frame_at, source=CAMERA_SOURCE, value=value

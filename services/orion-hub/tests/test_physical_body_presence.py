@@ -183,3 +183,48 @@ def test_pi_clock_ahead_does_not_keep_silent_body_live() -> None:
     cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
     assert cache.ingest_state(_state(T0 + timedelta(seconds=600), "fast-clock"))
     assert cache.snapshot(now=T0 + timedelta(seconds=30))["status"] == "stale"
+
+
+# --- Phase 6 (body car command mode) ------------------------------------------------------------
+def test_state_with_an_orion_session_is_kept_and_projected() -> None:
+    """The Hub validates state with extra="forbid": it must know orion_session before the runtime sends it."""
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
+    state = _state(T0)
+    state["orion_session"] = {
+        "lease_id": "session:juniper:abc", "who": "juniper", "status": "live",
+        "armed_at": (T0 - timedelta(minutes=1)).isoformat(), "live_at": T0.isoformat(),
+        "expires_at": (T0 + timedelta(minutes=14)).isoformat(), "moves_used": 2, "moves_max": 10,
+    }
+    assert cache.ingest_state(state)
+    sess = cache.snapshot(now=T0 + timedelta(seconds=1))["state"]["orion_session"]
+    assert (sess["status"], sess["moves_used"], sess["moves_max"]) == ("live", 2, 10)
+    assert cache.snapshot(now=T0)["invalid_count"] == 0
+
+
+def test_the_witness_follow_up_fills_the_row_already_in_the_ring() -> None:
+    """The runtime sends the terminal outcome, then the camera witness under the same action_id, status and
+    reason. The ring used to drop the second as a repeat, so body.inspect never saw a witness."""
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
+    cache.ingest_outcome(_outcome("orion-1", "completed"))
+    follow = {**_outcome("orion-1", "completed"), "witness_reason": "uncalibrated",
+              "witness": {"before_sha256": "aa", "after_sha256": "bb"}}
+    assert cache.ingest_outcome(follow)
+    assert cache.ingest_outcome(_outcome("orion-1", "completed"))  # a late replay of the first row
+    outs = cache.snapshot(now=T0)["outcomes"]
+    assert len(outs) == 1
+    assert outs[0]["witness_reason"] == "uncalibrated" and outs[0]["witness"]["after_sha256"] == "bb"
+
+
+def test_the_ring_keeps_bulky_phase6_fields_out_of_the_projection() -> None:
+    """body.inspect passes the last 3 outcomes into a turn. An RC demonstration's 600 samples and the
+    grammar acts stay in the stored row, not in the ring."""
+    cache = pbp.PhysicalBodyPresenceCache(clock=lambda: T0)
+    demo = {**_outcome("rc-session:juniper:abc-1", "completed", "rc_demonstration"), "source": "rc",
+            "demo_kind": "drive", "applied_trace": [[i * 50, 40, 40] for i in range(600)],
+            "trace_truncated": False, "human_label": "moved", "label_by": "juniper"}
+    assert cache.ingest_outcome(demo)
+    row = cache.snapshot(now=T0)["outcomes"][0]
+    assert "applied_trace" not in row and "traverse_acts" not in row
+    assert row["applied_trace_samples"] == 600 and row["human_label"] == "moved" and row["demo_kind"] == "drive"
+    plain = cache.ingest_outcome(_outcome("a9", "accepted")) and cache.snapshot(now=T0)["outcomes"][0]
+    assert "applied_trace_samples" not in plain

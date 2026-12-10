@@ -26,6 +26,7 @@ from datetime import date, datetime
 from typing import Any, Callable, Iterable, Mapping
 
 from orion.dream.correlation import cycle_correlation_id
+from orion.embodiment.body_motion_table import words_for_speeds
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
@@ -1709,6 +1710,14 @@ def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
 # completed drive with no witness is the Uno echoing a command, not something that happened to Orion, and a
 # clean power-on is not news. Those rows stay readable by SQL and `dig body car`. link_restored IS now-worthy (Orion
 # round 3 on PR #4763): a felt link_lost needs its recovery entry, or the now says the link is down for good.
+#
+# Phase 6 (docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode-spec.md section 6.5, decision D4):
+# * source 'orion': every terminal row of an ADMITTED move is consequential, witnessed or not. It is Orion's own act.
+# * a refusal made before the motion gate (reason "admission:...": lease, RC freshness, gap, effort) never reaches
+#   the now, whatever the source. The Pi never tried, so nothing happened to the body.
+# * a "gate:" refusal of an Orion request stays consequential, as in Phase 4: the body itself said no.
+# * an RC demonstration (source 'rc') is Juniper's act and keeps the Phase 4 rule.
+# * a session_ended body event is not now-worthy (the lease is bookkeeping; the trouble that ended it is its own row).
 
 EMBODIED_TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed", "timeout", "stopped_by_safety",
                                         "interrupted_manual_takeover", "unknown"})
@@ -1716,6 +1725,12 @@ EMBODIED_TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed", "time
 EMBODIED_CONSEQUENTIAL_STATUSES = frozenset({"failed", "timeout", "stopped_by_safety", "interrupted_manual_takeover"})
 # The runtime's gate refusal reason prefix (services/orion-body-runtime/app/runtime.py: f"gate:{adm.reason}").
 EMBODIED_GATE_REASON_PREFIX = "gate:"
+# A refusal made before the motion gate. Same literal as orion.schemas.physical_body.ADMISSION_REASON_PREFIX
+# (test_embodied_sources.py pins them equal); written here so this module keeps importing no bus schema.
+EMBODIED_ADMISSION_REASON_PREFIX = "admission:"
+EMBODIED_ORION_SOURCE = "orion"
+# Orion's reason is shown as given, at most this long (the request schema's own cap).
+EMBODIED_WHY_MAX = 280
 # Body events that reach the now. session_opened only with a fault; control_changed only to these modes.
 EMBODIED_NOW_CONTROL_MODES = frozenset({"RC_CONTROL", "E_STOP"})
 
@@ -1728,6 +1743,12 @@ def embodied_witnessed(row: Row) -> bool:
 def embodied_gate_refusal(row: Row) -> bool:
     return (str(row.get("status") or "") == "rejected"
             and str(row.get("reason") or "").startswith(EMBODIED_GATE_REASON_PREFIX))
+
+
+def embodied_admission_refusal(row: Row) -> bool:
+    """Refused before the motion gate (Phase 6 spec 6.3 steps 1-3). Spends nothing, opens no act, never felt."""
+    return (str(row.get("status") or "") == "rejected"
+            and str(row.get("reason") or "").startswith(EMBODIED_ADMISSION_REASON_PREFIX))
 
 
 def embodied_earlier_outcomes(row: Row) -> list[str]:
@@ -1750,13 +1771,20 @@ def embodied_action_consequential(row: Row) -> bool:
     """Spec section 4.3: failed, timeout, stopped_by_safety, interrupted_manual_takeover, a gate refusal that
     blocked an Orion-source action, or any terminal drive a witness judged (motion_observed true or false).
     Also a drive whose final status is ordinary but that earlier reached one of those (a late ack after a
-    timeout): it was already an experience, so its update must reach the store."""
+    timeout): it was already an experience, so its update must reach the store.
+
+    Phase 6 (decision D4): an admission refusal is never consequential; every other terminal row of an
+    Orion-source action is, with motion_observed NULL too (the move was admitted, so it is Orion's own act; a
+    gate refusal of it is the body saying no)."""
     status = str(row.get("status") or "")
     if status not in EMBODIED_TERMINAL_STATUSES:
         return False
-    if status in EMBODIED_CONSEQUENTIAL_STATUSES or embodied_witnessed(row) or embodied_earlier_outcomes(row):
+    if embodied_admission_refusal(row):
+        return False
+    if str(row.get("source") or "") == EMBODIED_ORION_SOURCE:
         return True
-    return embodied_gate_refusal(row) and str(row.get("source") or "") == "orion"
+    return bool(status in EMBODIED_CONSEQUENTIAL_STATUSES or embodied_witnessed(row)
+                or embodied_earlier_outcomes(row))
 
 
 def _speed(v: Any) -> str:
@@ -1775,7 +1803,8 @@ def _embodied_who(row: Row) -> str:
     if source == "orion":
         return "Orion's own"
     if source == "rc":
-        return "RC"
+        # An RC demonstration inside an armed session (Phase 6 spec 6.4). who is the lease's self-declared name.
+        return f"RC; operator claimed: {who}, not verified, issue #4511" if who else "RC"
     return source or "unknown source"
 
 
@@ -1787,16 +1816,80 @@ def _embodied_witness_words(row: Row) -> str:
     return f"motion not observed ({why})" if why else "motion not observed"
 
 
+def _whole(v: Any) -> int | None:
+    n = _finite(v)
+    return int(n) if n is not None and float(n).is_integer() else None
+
+
+def embodied_orion_move_words(req: Mapping[str, Any]) -> str:
+    """'move forward, low, 0.5 s' for a request Orion made, read back through the ONE motion table
+    (orion.embodiment.body_motion_table, the same table the Pi translated the request with). Speeds that are not
+    a table cell are printed as numbers; a word is never guessed."""
+    ttl = _finite(req.get("ttl_ms"))
+    secs = f"{ttl / 1000.0:.1f} s" if ttl is not None else "? s"
+    words = words_for_speeds(_whole(req.get("left")), _whole(req.get("right")))
+    if words is None:
+        return f"move at {_speed(req.get('left'))}/{_speed(req.get('right'))}, {secs}"
+    motion, effort = words
+    phrase = motion.replace("_", " ")
+    return f"{phrase if phrase.startswith('spin') else 'move ' + phrase}, {effort}, {secs}"
+
+
+def embodied_orion_action_label(row: Row) -> str:
+    """Orion's own move, in Orion's first person (Phase 6 spec 6.5):
+    'I asked to move forward, low, 0.5 s: Uno applied it; motion not observed (uncalibrated) (why: ...)'.
+
+    Order is a rule, not style: the witness words come before the why-clause, because the now cuts a label at
+    NOW_LABEL_MAX after adding the kind word and a "revised: " marker (PR #4797 review, question 7), and why may be
+    280 characters. A cut must take Orion's reason, never the witness words. why is Orion's text as given (capped at
+    EMBODIED_WHY_MAX); the stored label is cut at LABEL_MAX and the full why stays in the event payload.
+    "Uno applied it" is the command path echoing itself, never motion."""
+    req = _json(row.get("requested")) or {}
+    req = req if isinstance(req, dict) else {}
+    status = str(row.get("status") or "")
+    earlier = embodied_earlier_outcomes(row)
+    after = (" after " + ", ".join(s.replace("_", " ") for s in earlier)) if earlier else ""
+    if status == "completed":
+        what = "Uno applied it"
+    else:
+        reason = str(row.get("reason") or "").strip()
+        what = status.replace("_", " ") + (f" ({reason})" if reason else "")
+    why = clip(row.get("why"), EMBODIED_WHY_MAX)
+    return clip(f"I asked to {embodied_orion_move_words(req)}: {what}{after}; {_embodied_witness_words(row)}"
+                + (f" (why: {why})" if why else ""))
+
+
+def _embodied_rc_shape(row: Row) -> str:
+    """'3.0 s under the RC sticks' for an RC demonstration (Phase 6 spec 6.4). Nobody requested it, so there is no
+    requested speed or ttl to print: a '?' here would read as lost data. The length runs from the first mode=rc
+    telemetry line (applied.applied_at) to the last (ended_at); it is left out when either is missing."""
+    applied = _json(row.get("applied")) or {}
+    start = applied.get("applied_at") if isinstance(applied, dict) else None
+    end = row.get("ended_at")
+    secs = None
+    if start not in (None, "") and end not in (None, ""):
+        try:
+            secs = (as_utc(end) - as_utc(start)).total_seconds()
+        except (TypeError, ValueError):
+            secs = None
+    return (f"{secs:.1f} s " if secs is not None and secs >= 0 else "") + "under the RC sticks"
+
+
 def embodied_action_label(row: Row) -> str:
     """'drive 0.2 s at 40/40 — applied, motion not observed (attended nudge; operator claimed: hermes, not verified,
-    issue #4511)'. Code-written, no model prose.
+    issue #4511)'. Code-written, no model prose. An Orion-source row reads in Orion's first person
+    (embodied_orion_action_label). An RC demonstration reads 'drove 3.0 s under the RC sticks — ...'.
 
     Says "drove" only when the camera witness saw motion (motion_observed True); the Uno ack is not motion."""
+    source = str(row.get("source") or "")
+    if source == EMBODIED_ORION_SOURCE:
+        return embodied_orion_action_label(row)
     req = _json(row.get("requested")) or {}
     req = req if isinstance(req, dict) else {}
     ttl = _finite(req.get("ttl_ms"))
     secs = f"{ttl / 1000.0:.1f} s" if ttl is not None else "? s"
     speeds = f"{_speed(req.get('left'))}/{_speed(req.get('right'))}"
+    shape = _embodied_rc_shape(row) if source == "rc" else f"{secs} at {speeds}"
     status = str(row.get("status") or "")
     who = _embodied_who(row)
     witness = _embodied_witness_words(row)
@@ -1804,12 +1897,12 @@ def embodied_action_label(row: Row) -> str:
     after = (" after " + ", ".join(s.replace("_", " ") for s in earlier)) if earlier else ""
     if status == "completed":
         verb = "drove" if (embodied_witnessed(row) and row.get("motion_observed") is True) else "drive"
-        return clip(f"{verb} {secs} at {speeds} — applied{after}, {witness} ({who})")
+        return clip(f"{verb} {shape} — applied{after}, {witness} ({who})")
     reason = str(row.get("reason") or "").strip()
     what = status.replace("_", " ") + (f" ({reason})" if reason else "") + after
     # The who-clause goes last (PR #4797 review, question 7): the now cuts a label at NOW_LABEL_MAX after adding the
     # kind word and a "revised: " marker, and a cut must take the unverified operator claim, not the witness words.
-    return clip(f"drive {secs} at {speeds} — {what}, {witness} ({who})")
+    return clip(f"drive {shape} — {what}, {witness} ({who})")
 
 
 def _not_after_stored(t: Any, stored_at: Any) -> datetime | None:
@@ -1824,6 +1917,8 @@ def _not_after_stored(t: Any, stored_at: Any) -> datetime | None:
 
 def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One consequential terminal embodied_action row (body car Phase 4). Ordered by stored_at (AVAILABLE_AT_KINDS).
+    Phase 6: every terminal row of an admitted Orion move is one, in Orion's first person; an "admission:" refusal
+    never is (embodied_action_consequential).
 
     The row is re-read whenever sql-writer changes it (stored_at moves), so a camera witness that lands after an
     unwitnessed completed row makes the row consequential then, and it is emitted in that later window. A drive that
@@ -1842,6 +1937,9 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         "requested": req if isinstance(req, dict) else {}, "applied": applied if isinstance(applied, dict) else {},
         "motion_observed": row.get("motion_observed"), "witness_reason": row.get("witness_reason"),
         **({"earlier_outcomes": embodied_earlier_outcomes(row)} if embodied_earlier_outcomes(row) else {}),
+        # Orion's reason, whole (the label may cut it). Only on Orion's own moves.
+        **({"why": clip(row.get("why"), EMBODIED_WHY_MAX)}
+           if str(row.get("source") or "") == EMBODIED_ORION_SOURCE and str(row.get("why") or "").strip() else {}),
         **_available_payload(row.get("stored_at")),
     }
     return _event(
@@ -1875,7 +1973,7 @@ def embodied_body_event_now_worthy(row: Row) -> bool:
         detail = _json(row.get("detail")) or {}
         code = _fault_code(detail.get("session_open_fault")) if isinstance(detail, dict) else None
         return bool(code)
-    return False  # a clean session_opened, anything unknown
+    return False  # a clean session_opened, session_ended (Phase 6: lease bookkeeping), anything unknown
 
 
 def embodied_body_event_label(row: Row) -> str:

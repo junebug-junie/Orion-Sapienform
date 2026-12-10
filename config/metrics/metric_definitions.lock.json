@@ -1,11 +1,11 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 759,
+  "metric_count": 760,
   "_last_change": {
     "change_count": 1,
     "high_severity_count": 0,
     "changes": [
-      "medium added metric://bus_channel/orion-field-digester/orion:causal_geometry:structure"
+      "medium added metric://bus_channel/orion-cortex-exec/orion:physical_body:action_request"
     ]
   },
   "definitions": {
@@ -979,6 +979,17 @@
       "declared_consumers": [
         "orion-sql-writer",
         "orion-vector-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-cortex-exec/orion:physical_body:action_request": {
+      "schema_id": "PhysicalBodyActionRequestV1",
+      "all_producers": [
+        "orion-cortex-exec"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"

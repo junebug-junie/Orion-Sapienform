@@ -1081,6 +1081,40 @@ class BodyInspectVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                metadata={"skill_name": name, "skill_result": result}), []
 
 
+@verb("skills.body.traverse.v1")
+class BodyTraverseVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion asks its car for ONE bounded move (body car Phase 6 spec 6.2). All the logic is in
+    orion/embodiment/body_traverse.py: origin check (chat turn with Juniper only), the four argument
+    words, the Hub body state read, one PhysicalBodyActionRequestV1 on the bus, and the wait for the Pi's
+    outcome. No model call, no now read, no retry. ok is True only for a completed move; a refusal or
+    outcome_unknown is ok False, so the step is never a false green."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_traverse as bt
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await bt.traverse(
+            args=_skill_args(payload), origin=origin, bus=bus,
+            source=_actions_source(ctx.meta.get("source")) if bus is not None else None,
+            correlation_id=correlation_id, hub_base_url=str(settings.body_inspect_hub_url),
+            timeout_sec=float(settings.body_inspect_timeout_sec))
+        # why is Orion's own text: it stays in the request and the stored row, not in this log line.
+        logger.info("body_traverse corr_id=%s action_id=%s sent=%s status=%s reason=%s", correlation_id,
+                    result.get("action_id"), result.get("sent"), result.get("status"), result.get("reason"))
+        metadata = {"skill_name": bt.SKILL, "skill_result": result}
+        if result["status"] == "completed":
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        status = "unknown" if result["status"] == bt.OUTCOME_UNKNOWN else (
+            "refused" if not result["sent"] or result["status"] == "rejected" else "failed")
+        return SkillVerbOutput(ok=False, status=status, final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
 @verb("skills.biometrics.raw_recent.v1")
 class BiometricsRawRecentVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     input_model = PlanExecutionRequest

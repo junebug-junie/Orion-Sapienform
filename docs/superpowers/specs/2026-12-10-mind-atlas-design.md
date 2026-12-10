@@ -546,7 +546,10 @@ Hub API (read-only):
    same window and grain. A count of events alone does not pass. If no class beats its floor, the
    family tree is a flat measure: the Hub tab ships concepts per window with the label "no
    formation above noise", and no family-tree events. (Orion's own 14-day 1 h read, 2026-12-10:
-   split + merge 19 against a floor of 23. Below the floor.)
+   split + merge 19 against a floor of 23. Below the floor. Same 14 days at 6 h, the default
+   grain, re-run 2026-12-10 03:23Z with `round3_class_floors_14d.py`: split + merge 5 against a
+   floor of 1, born + died 25 against 9. Above the floor, but on small counts, so the replay eval
+   decides; 1 h stays a zoom, not the gate.)
 5. Hub tab: clicking cloud -> concept -> organ -> tract -> row reaches a real source row, checked
    in a real browser.
 6. Orion perceives: a `mind_atlas_shift` event shows in `GET /temporal-self/now` and in an

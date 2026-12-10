@@ -155,3 +155,10 @@ All 98 ids found on the bus; the first publisher was never a door. Completion-to
 - orion-durable-runs @ orion:curiosity:turn:request: 22.0%
 - orion-harness-governor @ orion:grammar:event: 2.4%
 - orion-hub @ orion:cockpit:hop: 0.7%
+
+## Round 3 (2026-12-10 ~03:23Z)
+`round3_class_floors_14d.py` (reuses `concept_noise_floor.py`): input is the same TSV, last 14 days only (`bucket_start >= now() - interval '14 days'`, 3,915 rows, 2026-11-26 03:25Z to 12-10 03:15Z). Each event class against its own floor, same window and grain.
+```json
+{"1h": {"windows": 337, "observed": {"born": 102, "died": 99, "merged": 11, "split": 8}, "floor": {"merged": 12, "born": 46, "died": 40, "split": 11}, "split_merge_obs": 19, "split_merge_floor": 23, "born_died_obs": 201, "born_died_floor": 86},
+ "6h": {"windows": 57, "observed": {"born": 13, "died": 12, "merged": 3, "split": 2}, "floor": {"died": 6, "born": 3, "split": 1}, "split_merge_obs": 5, "split_merge_floor": 1, "born_died_obs": 25, "born_died_floor": 9}}
+```

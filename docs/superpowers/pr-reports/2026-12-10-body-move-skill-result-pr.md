@@ -33,8 +33,8 @@ The body car arc: Orion moves its car body, one small move at a time, only in a 
 
 ## Summary
 
-- `services/orion-hub/scripts/body_move_routes.py`: new `skill_result_from` reads `steps[i].result[skills.body.traverse.v1].metadata.skill_result`, with top-level metadata as fallback.
-- `services/orion-hub/tests/test_body_move_routes.py`: tests for the live 08:54Z refusal shape and the live 09:08Z completed shape.
+- `services/orion-hub/scripts/body_move_routes.py`: new `skill_result_from` reads `steps[i].result[skills.body.traverse.v1].metadata.skill_result` from the highest-order step; top-level metadata is not read (nothing writes it). Unknown outcomes now log `body_move_unknown`.
+- `services/orion-hub/tests/test_body_move_routes.py`: tests for the live refusal shape (08:37Z, 08:54Z) and the live 09:08Z completed shape; the default fake now returns the live step shape.
 - `services/orion-body-runtime`: `ORION_BODY_SESSION_IDLE_S` and `ORION_BODY_RC_FRESH_S` default 300 -> 600 in code, `.env_example`, compose, README and tests. 600 is the existing idle cap.
 
 ## Outcome moved
@@ -62,7 +62,7 @@ Hub route `/api/body/move`; body-runtime session config defaults. No bus, schema
 - Removed: none
 - Renamed: none
 - Behavior changed: the Hub route answers `completed`/`refused` where it said `outcome_unknown`.
-- Compatibility notes: top-level metadata is still read as a fallback.
+- Compatibility notes: top-level metadata.skill_result is no longer read (no producer on this path; issue #4965 tracks other readers).
 
 ## Env/config changes
 
@@ -76,7 +76,7 @@ Hub route `/api/body/move`; body-runtime session config defaults. No bus, schema
 ## Tests run
 
 ```text
-services/orion-hub/tests/test_body_move_routes.py: 20 passed in 0.60s
+services/orion-hub/tests/test_body_move_routes.py: 23 passed (after Orion review fixes) in 0.60s
 services/orion-body-runtime/tests: 285 passed in 13.69s
 ```
 
@@ -99,7 +99,8 @@ Hub: not rebuilt (needs merge).
   - Fix: changed to 600 s.
   - Evidence: `rg "last 300 s"` finds nothing on the branch.
 - Reviewer found no correctness bugs: it confirmed cortex-exec stores the verb output in the step (executor.py:3441) before the failure check, so a refusal keeps its skill_result, and orch passes steps through unchanged.
-- Not changed: services/orion-actions/app/main.py:1232 also reads only top-level metadata.skill_result. The move path does not use it.
+- Not changed here: services/orion-actions/app/main.py:1232 and services/orion-hub/scripts/api_routes.py:1272 also read only top-level metadata.skill_result (issue #4965).
+- Orion review round 1 (commit aa1fec0f66): metadata fallback removed and the default fake switched to the live shape (Q7); the highest-order step wins, and the contract is written in the docstring (Q6); unknown outcomes are logged (Q9); the phase6 spec is updated to 600 s, including both risk lines (Q5); RC-freshness safety went to issue #4966 (Q4); the stance-build cause of the 08:54Z refusal was confirmed from cortex-exec log times (Q1).
 
 ## Restart required
 
@@ -112,7 +113,8 @@ From the primary main checkout on athena, after merge.
 ## Risks / concerns
 
 - Severity: low. The route only reads one more place for the same dict, with the same checks on it.
-- Issues opened: issue #4962. Issues closed: none (issue #4932 closes after the live check).
+- Severity: medium. RC freshness at 600 s doubles the dead-transmitter window (Orion review Q4). Juniper asked for 600; the keep-or-revert decision is issue #4966 (needs Juniper).
+- Issues opened: issue #4962, issue #4965, issue #4966. Issues closed: none (issue #4932 closes after the live check).
 
 ## PR link
 

@@ -238,4 +238,4 @@ Not fixed, by decision:
 
 ## PR link
 
-Not opened. Waiting for Juniper's yes.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4941 (draft; Juniper said yes to this draft PR on 2026-12-09 22:04Z)

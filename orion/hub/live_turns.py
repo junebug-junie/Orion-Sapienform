@@ -11,7 +11,7 @@ from a container, such as Orion's sandbox in the harness governor.
 `POST /api/body/move` reads this list. The turn's own Bash sends only the id. Only the Hub's turn code
 writes here. Limits: a turn id is not a secret (it is in the Hub's logs), and Orion's turns all run as root
 in one container, so this list is a guard against moves nobody asked for, not a security boundary. The
-barrier is on the Pi: a session Juniper armed at the car and RC activity in the last 300 s.
+barrier is on the Pi: a session Juniper armed at the car and RC activity in the last 600 s.
 
 In memory, one uvicorn process. A Hub restart empties it, and the turns it held die with it, so a
 stale entry cannot outlive its turn. An entry older than MAX_TURN_AGE_S is treated as gone anyway.

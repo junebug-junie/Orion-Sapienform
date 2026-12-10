@@ -128,3 +128,63 @@ No restart required.
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4519
+
+## Rev 4 (2026-12-10): Orion's third review
+
+Keep-up run, standing in for the author session. Spec changes only, no code.
+
+- Multi-producer channels: D drops one **service** at a time, with every column that service lists.
+- `orion:spark:signal` has two producers in code (`orion-equilibrium-service`, `orion-biometrics` `app/main.py:598`). Rev 3 said one.
+- Tick null defined (independent circular shifts, 20 draws). A′ partners matched on the kept column set.
+- Planted controls pinned: clock ×1.73 on 4 columns, sparse organ ×1.0 on 4, broad zero-sum organ ×0.7 on 28, broad same-sign as report only.
+- Known bias written down: C removes broad same-sign modes by construction.
+- Every gate run commits its evidence JSON with window bounds.
+
+Evidence commands:
+
+- Bus rollup span: `python3 scripts/orion_sql_read.py "SELECT min(bucket_start), max(bucket_start), count(*) FROM bus_traffic_rollup_5m"` -> `2026-11-13 04:00:00+00|2026-12-10 01:40:00+00|7698`.
+- Top-4 producer count per rank (r3 evidence + `channels.yaml`), result 2, 1, 4, 3, 4, 2, 4, 3:
+
+```python
+import json,yaml,sys
+d=json.load(open('docs/superpowers/evidence/2026-12-06-mode-stability-rerun/stability.json'))
+reg=yaml.safe_load(open('orion/bus/channels.yaml'))
+ch=reg.get('channels',reg)
+items = ch if isinstance(ch,list) else [dict(name=k,**v) for k,v in ch.items()]
+prod={c['name']:c.get('producer_services') for c in items}
+groups=d['whole_body']['merged_copies']['groups']
+print('mode0 keys', list(d['whole_body']['modes'][0].keys()))
+print('groups sample', groups[:2])
+def members(colname):
+  if colname=='bus:orion:signals:*': return [colname]
+  for g in groups:
+    if isinstance(g,dict):
+      if g.get('name')==colname: return g.get('members',[colname])
+    elif isinstance(g,list) and colname in g: return g
+  return [colname]
+for m in d['whole_body']['modes']:
+  import re
+  top=[re.sub(r'(\(\+\d+ copies\))?\([+-][0-9.]+\)$','',c) for c in m['top_channels']]
+  out=[]
+  single=0
+  for c in top:
+    mem=members(c)
+    ps=[]
+    for x in mem:
+      if x.startswith('bus:'):
+        ps.append((x, prod.get(x[4:],'UNREGISTERED')))
+      else:
+        ps.append((x,'level'))
+    fams=set()
+    ok=True
+    for x,p in ps:
+      if p=='level': fams.add(x)
+      elif p in ('UNREGISTERED',None) or p==['*'] or len(p)!=1: ok=False
+      else: fams.add(p[0])
+    if ok and len(fams)==1: single+=1
+    out.append((c,ps))
+  print('rank',m.get('rank'),'single-family top4 =',single,'/4')
+  for o in out: print('   ',o)
+```
+
+Issues: opened issue #4940 (bus rollup retention not pinned). Defaults still wait on Juniper in issue #4927.

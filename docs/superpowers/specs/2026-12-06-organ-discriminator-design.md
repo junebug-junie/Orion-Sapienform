@@ -3,6 +3,9 @@
 Status: PROPOSAL (Juniper sign-off before build: issue #4927).
 Date: 2026-12-06. Rev 3, 2026-12-09: tightened after Orion's second review on PR #4519 (tick
 defined, three-state verdict, 2d lane pinned, family drop, planted controls, raw path kept).
+Rev 4, 2026-12-10: Orion's third review on PR #4519. Per-service drop for multi-producer channels,
+`spark:signal` has two producers in code (not one), tick null defined, planted controls pinned
+(including a broad one), A′ matching on a shared column set, every run commits its evidence.
 Depends on: Patch 2 replay (#3796), mode-stability re-run (#3931 / PR #4470), Φ design (#3296).
 Does **not** claim sentience. An “organ” here means a **stable, functionally distinct
 data-derived mode** that Φ is allowed to cut between — not a consciousness label.
@@ -52,6 +55,21 @@ Facts checked 2026-12-09 (Orion's second review on PR #4519; commands in the PR 
 - **Span.** r3 scored 20.2 days (9 pairs at 2d). The bus rollup starts 2026-11-13 04:00Z.
 - **Columns.** The full-span merge leaves 55 columns of 69. The first-half re-fit leaves 54.
 
+Facts checked 2026-12-10 (Orion's third review; script and commands in the PR report):
+
+- **Producers of each rank's top-4 (r3, `channels.yaml` as of today).** Columns whose members
+  all resolve to exactly one family (one listed service, or a level column), per rank 1 to 8:
+  2, 1, 4, 3, 4, 2, 4, 3. Only ranks 1 and 2 touch a `*` entry (`spark:signal`,
+  `system:health`; `embedding:generate` lists `*` beside three services). Ranks 3 to 8 have
+  no unknown producer, so D can be measured on them today.
+- **`spark:signal` has two producers in code**, not one: `orion-equilibrium-service`
+  (`settings.py:45`, `app/service.py`) and `orion-biometrics` (`app/main.py:598`). Rev 3 was
+  wrong to call it single-producer.
+- **The bus rollup is not pruned.** First row 2026-11-13 04:00Z, the day its writer landed
+  (commit 7b7410c8fe, 01:37Z). On 2026-12-10 01:40Z the first row is unchanged (7,698 rows).
+  No code deletes from `bus_traffic_rollup_5m`. The floor is the service start, not a retention
+  window. No retention is pinned either (issue #4940).
+
 ## Missing questions
 
 1. **Must a mode clear all four checks below?** Default: **all four**. There is no partial
@@ -74,6 +92,13 @@ Facts checked 2026-12-09 (Orion's second review on PR #4519; commands in the PR 
    explain. This is global signal regression, as used on fMRI data. Known side effect (Murphy
    et al. 2009): it pushes the average correlation toward zero and creates negative ones, so a
    residualized mode is only ever matched to its raw reference, never read alone.
+   **Known bias (rev 4):** the tick is the uniform direction across columns. A mode whose
+   loadings are broad and same-sign lies close to it, and C removes it by construction. The
+   gate cannot tell a broad same-sign organ from the clock. It can only pass broad modes whose
+   loadings cancel in sum. The report prints each raw mode's |cos| with the uniform direction,
+   and a broad planted control (acceptance check 3) proves a broad mixed-sign mode can pass.
+   The tick is computed over the matrix the gate receives, planted values included: the gate
+   code never knows which columns are planted.
    Alternative: the bus-wide message total per bucket. Ruled out: a yes/no “anything
    published” flag (constant on live data, see above).
 6. **What does check D drop?** (New in rev 3.) Default: the **publisher family**. For a bus
@@ -82,6 +107,18 @@ Facts checked 2026-12-09 (Orion's second review on PR #4519; commands in the PR 
    `orion:spark:signal`). A level column (`body:*`, `world:cooling_watts`) is its own family:
    it carries a measured value, not a publish count. Consequence: a mode that lives on one
    service's publish loop can never be an organ.
+   **Rev 4, multi-producer channels:** the drop unit is one **service**, not one channel. For
+   each service that is a listed producer of any top-4 column, drop every column (of all 55)
+   whose producer list contains that service. A five-producer channel is dropped five times,
+   once per service, and each drop also takes that service's other columns. That is strict on
+   purpose: a mode must survive losing any one publisher it touches. D fails `one_family`
+   when one service is a producer of 3 or more of the top-4. A `*` entry is unknown: D reads
+   `not_measurable` with reason `unknown_producer:<channel>` printed in the table, so an
+   unknown is never mistaken for a fail. **Authority:** `channels.yaml` stays the one producer
+   map. Each entry O1 corrects gets a code-derived catalog test (the pattern of
+   `tests/test_grammar_event_producer_catalog.py`), so a later drift fails CI instead of
+   silently turning a fail into `not_measurable`. The report prints, per rank, how many of
+   the top-4 resolve to one family.
 
 ## Proposed schema / API changes
 
@@ -120,8 +157,8 @@ PR #4519:
 |---|---|---|---|
 | A | **Stability with min clause** | Day-to-day the mode is the same thing | The `stable_ranks` rule on the **2d lane only**, with pairs ≥ 5: median ≥ 0.7, median above the chance maximum, weakest pair above the chance maximum. Fewer than 5 pairs, or no chance floor (`chance_max_by_rank is None`), reads `not_measurable`. The 4d and other lanes are printed and never decide the verdict. |
 | B | **Half-span name lock** | First and second half of the window agree on who the mode is | The merge is re-fit on each half. Take rank `r`'s **top-4** columns in each half (`mode_names` default, not `TOP_MODES=8`). At least **2** columns must share a member channel across the halves. One shared name is not enough. Empty intersection (r3) fails. B stays on the numerical rank within each half, as r3 measured it. |
-| C | **Cadence residual** | Not just the shared clock | **Hard gate = A′ only:** A's rule on the residualized matrix, for the mode matched to the raw reference by loading. A column with `kept_share` < 0.5 is **dropped** from the A′ fit, not rescaled to unit variance. If 2 or more of the mode's top-4 are dropped, C fails (`mostly_tick`). If the tick's explained variance does not beat its shifted null, C reads `not_measurable` (`no_tick`): an inert residualizer is never a pass. Reported only: `kept_share` per column, \|cos\| between each raw and residualized mode, both top-8 spectra, and the tick's explained share against its null. |
-| D | **Leave one family out** | Not a single channel or one publisher family | Drop the **publisher family** of each of the mode's top-4 columns in turn (missing question 6; a merged column goes with all its members). The reference is the mode's full-span loading vector without the dropped columns, renormalized. In each 2d block the partner is the block mode that best matches the reference (`match_modes_detail`, top 8). A's rule applies to the back-to-back similarity of those partners. Every drop must pass. If a drop leaves fewer than 2 of the top-4, D fails (`one_family`). An unknown producer reads `not_measurable`. This is new code: today's `leave_one_out_rank1` reads numerical rank 1 (issue #4926). Reported only: the same check on 15-minute buckets. |
+| C | **Cadence residual** | Not just the shared clock | **Hard gate = A′ only:** A's rule on the residualized matrix, for the mode matched to the raw reference by loading. A column with `kept_share` < 0.5 is **dropped** from the A′ fit, not rescaled to unit variance. The raw reference is then restricted to the kept columns and renormalized, and each block's A′ partner is the best `match_modes_detail` match among the A′ top 8 on that same column set: A′'s own rank order is never used. If 2 or more of the mode's top-4 are dropped, C fails (`mostly_tick`). **Tick null:** explained share = mean over columns of R² on the tick. Null draw = circularly shift each column by its own random offset of at least `null_min_gap_buckets`, recompute the tick and its share; `null_draws` (20) draws. If the observed share is not above the null maximum, C reads `not_measurable` (`no_tick`): an inert residualizer is never a pass. Reported only: `kept_share` per column and the drop set, the same verdict at floors 0.3 and 0.7, \|cos\| between each raw and residualized mode, each raw mode's \|cos\| with the uniform direction, both top-8 spectra, and the tick's explained share against its null. |
+| D | **Leave one family out** | Not a single channel or one publisher family | B, C's reference and D all take the top-4 from the **raw** full-span fit. Drop the **publisher family** of each of the mode's top-4 columns in turn (missing question 6: one drop per listed service; a merged column goes with all its members). The reference is the mode's full-span loading vector without the dropped columns, renormalized. In each 2d block the partner is the block mode that best matches the reference (`match_modes_detail`, top 8). A's rule applies to the back-to-back similarity of those partners. Every drop must pass. If a drop leaves fewer than 2 of the top-4, D fails (`one_family`). A `*` producer reads `not_measurable` (`unknown_producer:<channel>`). This is new code: today's `leave_one_out_rank1` reads numerical rank 1 (issue #4926). Reported only: the same check on 15-minute buckets. |
 
 Report effect, null spread, and P(real) for A and A′. No BH alpha cutoff for the published
 verdict list.
@@ -165,7 +202,8 @@ Shape of the block (values come from the run):
 - `orion/substrate/whole_body_structure.py` — residualize + gate helpers
 - `orion/substrate/tests/test_whole_body_structure.py` (or new `test_organ_gate.py`)
 - `scripts/whole_body_structure_replay.py` — emit `organ_gate`; anchored leave-one-family-out (issue #4926)
-- `orion/bus/channels.yaml` — correct a `*` producer where code shows one (`orion:spark:signal`)
+- `orion/bus/channels.yaml` — replace `*` with the producers code shows (`orion:spark:signal`: `orion-equilibrium-service`, `orion-biometrics`)
+- `tests/test_spark_signal_producer_catalog.py` (new) — code-derived producer check for each corrected entry
 - Evidence dir under `docs/superpowers/evidence/` on the first labelled run
 - Issue comments on #3296 / #3931 (no new keyword cathedral)
 
@@ -189,11 +227,19 @@ Shape of the block (values come from the run):
    A window with fewer than 5 pairs at 2d reads `not_measurable`, never `not_organ`.
 3. Planted controls on the **real** r3 matrix (hard assertions, written to the evidence JSON).
    Nothing real passes A today, so no real mode can show C at work.
-   - **Planted clock:** the tick series added to four real columns from four families, strong
-     enough to pass A. C must fail it.
-   - **Planted organ:** one stable pattern unrelated to the tick, added to four columns from
-     four families. It must pass all four checks.
-   If the clock is not killed or the organ does not pass, O1 fails.
+   Pinned (rev 4). Columns are z-scored first, so amplitude is in column standard deviations.
+   Targets are picked by seed 3290 from columns with no `*` producer.
+   - **Planted clock:** the standardized tick of the unplanted matrix, times 1.73, added to
+     four columns from four families (about 0.75 of each column's variance). C must fail it
+     with `mostly_tick`.
+   - **Planted organ (sparse):** one latent series, an AR(1) with a one-hour correlation time
+     (seed 3290), with its fit on the tick removed. Added times 1.0 to four columns from four
+     families, signs +,+,−,−. It must pass all four checks.
+   - **Planted organ (broad):** the same latent, times 0.7, added to 28 of the 55 columns, half
+     with sign + and half −, so its sum over columns is 0. It must pass all four checks.
+   - **Broad same-sign (report only):** the latent, times 0.7, on the same 28 columns, all +.
+     Expected to fail C. It documents the bias in missing question 5 and decides nothing.
+   If the clock is not killed or either planted organ does not pass, O1 fails.
 4. Inert check: the evidence prints the tick's explained share against its null, `kept_share`
    per column, |cos| raw against residualized for ranks 1 to 8, and both top-8 spectra. A
    residualizer that does nothing on the window reads `not_measurable` for C and the report
@@ -204,10 +250,12 @@ Shape of the block (values come from the run):
    until the run.
 6. Same day, re-run on the newest window. Publish the gate table for both windows on #3296.
    That table answers “keep heartbeat seats?”. A swap needs a **separate** proposal.
-7. The O1 PR commits the evidence for both windows under
+7. **Every** run of the gate, O1's and later ones, commits the evidence for its windows under
    `docs/superpowers/evidence/<date>-organ-gate/`: `organ_gate.json` per window and one
    `report.md`. The block is keyed per rank 1 to 8 with each rank's failed and not-measurable
-   check ids, so the verdict can be read without a Postgres re-run.
+   check ids, so the verdict can be read without a Postgres re-run. The JSON names each
+   window's first and last bucket and scored days, so a short window reads as `not_measurable`
+   (`short_span`) and never as a negative.
 8. No consumer reads `organ_gate` or a future `WholeBodyOrganSetV1` until that proposal.
 
 ## Recommended next patch

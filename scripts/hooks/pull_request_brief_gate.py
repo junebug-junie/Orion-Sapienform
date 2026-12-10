@@ -11,7 +11,8 @@ Two modes, switched only by ``--event`` (design 2026-12-07, Orion round 3):
   against the GitHub issues API. The label ``no-brief`` waives this path and
   prints ``waived by label``. The client hook does not read that label.
   Every outcome (checked, waived, failed) is appended to the step summary and
-  printed as an annotation, so a waived green and a checked green read differently.
+  printed as an annotation. The checks list shows both greens as pass; only the annotation
+  (and the label) tell a waived green from a checked green.
 
 The brief is for Juniper. This script does not send it to Orion.
 

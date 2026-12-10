@@ -42,6 +42,6 @@ Hook overrides, not service env. `ORION_ALLOW_PR_NO_BRIEF=1` waives the client h
 
 The label `no-brief` waives that GitHub check. The summary says `waived by label`. Adding or removing the label runs the check again. The client hook does not read the label. A local `gh pr create` still needs the brief, or `ORION_ALLOW_PR_NO_BRIEF=1`.
 
-The waiver skips the whole check: the six parts and the issue lookup. Every run leaves one line, as an annotation on the check and in the step summary. It starts with `checked:`, `waived by label` or `failed:`. A green check that was waived does not read like a green check that was checked.
+The waiver skips the whole check: the six parts and the issue lookup. Every run leaves one line, as an annotation on the check and in the step summary. It starts with `checked:`, `waived by label` or `failed:`. In the checks list a waived green and a checked green both read `pass`. The `no-brief` label on the pull request and that annotation are the only places that tell them apart.
 
 The label is a repo setting, not a file. If it is deleted or renamed, nothing can be waived and the check goes red, so the failure is loud. The match ignores letter case. GitHub's timeline on the pull request records who added the label and when. Nothing records why, so say why in a comment.

@@ -18,7 +18,7 @@ Whether a red check blocks a merge, and whether a label may waive it, was Junipe
 
 ## What this changes
 
-`main` now requires the check named `pull-request-brief`. A non-admin cannot merge a pull request with no run of that check, or with a red one. The label `no-brief` exists. Once this patch is on main, that label makes the check pass on any pull request. Adding or removing the label runs the check again. Every run now leaves one line on the check: `checked:` with the issue numbers it looked up, `waived by label no-brief`, or `failed:` with the reason. A waived green no longer looks like a checked green.
+`main` now requires the check named `pull-request-brief`. A non-admin cannot merge a pull request with no run of that check, or with a red one. The label `no-brief` exists. Once this patch is on main, that label makes the check pass on any pull request. Adding or removing the label runs the check again. Every run now leaves one line on the check: `checked:` with the issue numbers it looked up, `waived by label no-brief`, or `failed:` with the reason. A waived green and a checked green look the same in the checks list and in `gh pr checks`: both read `pull-request-brief pass`. Only two places tell them apart: the `no-brief` label on the pull request, and the annotation on the check run (read it with `gh api repos/junebug-junie/Orion-Sapienform/check-runs/<id>/annotations`).
 
 ## What this does not do
 
@@ -130,6 +130,7 @@ Orion's review (thread 2be74074a6ed), commit 2519105083:
   - Evidence: the four live check runs above.
 - Finding: no concurrency group, so an older run could finish after a newer one.
   - Fix: one group per pull request, `cancel-in-progress: true`.
+  - Evidence (keep-up run, 2026-12-10): the label went on at 01:31:04Z and off at 01:31:10Z. Run 148820203851 (label on) ended `cancelled` with "Canceling since a higher priority waiting request for pull-request-brief-4905 exists". While run 148820262316 (label off) was running, `gh pr checks 4905` read `pull-request-brief IN_PROGRESS pending`, never `cancelled` and never `pass`. Then it ended `success` with `checked: ...`. So during a cancel the required check reads pending, which blocks a non-admin merge until the newer run ends.
   - Evidence: `test_skills_match_and_hooks_are_wired` parses the workflow. A live cancel is not shown.
 - Finding: nothing tested label removal, and the wiring test only searched for words.
   - Fix: `test_removing_the_label_turns_the_check_red_again` runs an `unlabeled` event through `main()`. The wiring test parses the YAML.

@@ -570,7 +570,7 @@ def test_measure_interval_is_one_day_and_lifespan_starts_it():
     example = (SERVICE_ROOT / ".env_example").read_text(encoding="utf-8")
     compose = (SERVICE_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     dockerfile = (SERVICE_ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert "RHYTHM_MEASURE_ENABLED=false" in example
+    assert "RHYTHM_MEASURE_ENABLED=true" in example  # live since 2026-12-06; the example matches live
     assert "RHYTHM_MEASURE_RETENTION_DAYS=30" in example
     assert "RHYTHM_MEASURE_ENABLED=${RHYTHM_MEASURE_ENABLED:-false}" in compose
     assert "RHYTHM_MEASURE_RETENTION_DAYS=${RHYTHM_MEASURE_RETENTION_DAYS:-30}" in compose
@@ -581,7 +581,7 @@ def test_measure_interval_is_one_day_and_lifespan_starts_it():
     emit = Settings.model_fields["rhythm_census_emit_enabled"]
     assert emit.default is False
     assert emit.alias == "RHYTHM_CENSUS_EMIT_ENABLED"
-    assert "RHYTHM_CENSUS_EMIT_ENABLED=false" in example
+    assert "RHYTHM_CENSUS_EMIT_ENABLED=true" in example  # on live 2026-12-09 (#4564)
     assert "RHYTHM_CENSUS_EMIT_ENABLED=${RHYTHM_CENSUS_EMIT_ENABLED:-false}" in compose
     chronicle = inspect.getsource(main._build_chronicle)
     assert '("rhythm_measure", s.rhythm_census_emit_enabled)' in chronicle

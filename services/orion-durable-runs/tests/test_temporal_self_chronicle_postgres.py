@@ -631,6 +631,45 @@ def test_action_outcome_source_reads_act_rows_only():
     with_db(scenario_fn)
 
 
+def test_replica_thought_sql_drops_plans_and_held_back_answers():
+    """Issue #4257 on real Postgres: the replica_thought SQL itself (not only the adapter) never returns a plan act
+    or a held-back (control) answer. Live had no control row yet when this shipped, so this is the only place the
+    ``holdback:control`` clause runs."""
+    async def scenario_fn(pool):
+        at = T0 + timedelta(minutes=10)
+        def act(act_id, actor, obj, note, test_before=None):
+            return {"act_id": act_id, "actor": actor, "verb": "ask", "object_ref": obj, "correlation_id": None,
+                    "opened_at": at, "closed_at": at + timedelta(seconds=5), "outcome_value": 1.0,
+                    "outcome_note": note, "surprise_nats": 0.01, "surprise_kind": "surprisal",
+                    "test_before": test_before}
+        rows = [
+            act("plan", "curiosity.replica", "curiosity_replica_plan:p1", "plan for run r1 | ok"),
+            act("ctl", "curiosity.replica.answer", "curiosity_focus:f1",
+                "challenge: vague | focus f1 | held back (control): not shown to Prime", "holdback:control"),
+            act("trt", "curiosity.replica.answer", "curiosity_focus:f2",
+                "challenge: vague | focus f2 | delivered", "holdback:treated"),
+            act("reply", "curiosity.replica", "curiosity_replica_reply:r2",
+                "answered Prime's focus f2: challenge (treated, delivered)"),
+            act("other", "prime", "curiosity_focus:f3", "not the replica"),
+        ]
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "grammar_acts", rows) == 5
+        import app.temporal_self_sources as sources_mod
+        seen: list[str] = []
+        adapter = sources_mod.ADAPTERS["replica_thought"]
+        sources_mod.ADAPTERS["replica_thought"] = lambda r, tz: (seen.append(r["act_id"]), adapter(r, tz))[1]
+        try:
+            _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(hours=1), kinds=["replica_thought"])
+        finally:
+            sources_mod.ADAPTERS["replica_thought"] = adapter
+        assert sorted(seen) == ["reply", "trt"]  # the SQL alone: no plan, no held-back answer, no other actor
+        got = sorted(e.source_ref for e in events if e.source_kind == "replica_thought")
+        assert got == ["reply", "trt"]
+        assert all("treated" not in e.label for e in events if e.source_kind == "replica_thought")
+
+    with_db(scenario_fn)
+
+
 def test_a_late_ack_revises_the_stored_drive_through_the_chronicle():
     """PR #4797 review (commit 7d25d83454): the revision branch was only tested by calling INSERT_EVENT_SQL directly;
     live, the chronicle's moved-row guard dropped the re-emitted drive first. This runs the Chronicler against the real
@@ -733,5 +772,36 @@ def test_a_chronicle_revised_oldest_lowest_drive_keeps_a_seat_in_the_now():
         assert items[0].event_id == eid and items[0].label.startswith("revised: ")
         assert "after timeout" in items[0].label
         assert [i.salience for i in items][0] == 0.1        # the rank stays the first store's (issue #4841)
+
+    with_db(scenario_fn)
+
+
+def test_census_is_read_only_once_every_registry_clock_has_a_row(monkeypatch):
+    """Orion's review of PR #4859, round 2, question 2: the completeness gate on the real SQL. With the registry at 3
+    clocks, a window with 2 rows gives no census; the third row makes it one census."""
+    import app.temporal_self_sources as sources_mod
+
+    monkeypatch.setattr(sources_mod, "rhythm_clock_count", lambda: 3)
+
+    async def scenario_fn(pool):
+        end = T0 + timedelta(minutes=10)
+
+        def clock(cid, skip=None):
+            return {"clock_id": cid, "window_start": end - timedelta(days=14), "window_end": end,
+                    "rate_period_sec": None if skip else 60.0, "median_tick_gap_sec": None if skip else 60.0,
+                    "spread": None if skip else 0.2, "last_event_phase": None, "load_holds_ge_10m": 0,
+                    "burst": False, "skip_reason": skip}
+
+        reader = SourceReader(pool, TZ)
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "rhythm_clock_measure",
+                                    [clock("a"), clock("b", "unverified_source")]) == 2
+        _, events = await reader.read(T0, T0 + timedelta(hours=1), kinds=["rhythm_measure"])
+        assert [e for e in events if e.source_kind == "rhythm_measure"] == []
+        async with pool.connection() as conn:
+            assert await fdb.insert(conn, "rhythm_clock_measure", [clock("c")]) == 1
+        _, events = await reader.read(T0, T0 + timedelta(hours=1), kinds=["rhythm_measure"])
+        (census,) = [e for e in events if e.source_kind == "rhythm_measure"]
+        assert census.payload["clock_count"] == 3 and census.payload["measured_count"] == 2
 
     with_db(scenario_fn)

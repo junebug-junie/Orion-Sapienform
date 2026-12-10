@@ -67,7 +67,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "dream_day", "reverie_question", "intention_close", "day_letter",
                                        "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                       "body_change_review"}
+                                       "replica_thought", "body_change_review"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -88,7 +88,9 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             # body_change_review (Patch 3): a written brief needs a brief id, a PR number and written_at.
             "brief_id": "rb:4781:1919c71bcf", "pr_number": 4781, "written_at": T,
             # orion_want (issue #4693)
-            "action": "spoke", "want_id": "want_aaaaaaaaaaaa", "words": "a quiet hour", "at": T}
+            "action": "spoke", "want_id": "want_aaaaaaaaaaaa", "words": "a quiet hour", "at": T,
+            # replica_thought (issue #4257): its adapter filters on the actor and needs a note
+            "actor": "curiosity.replica", "outcome_note": "plan for run r1"}
 
     tables = {S.ADAPTERS[k](base).source_table for k in S.EXPERIENCE_ONLY_KINDS}
     # room_arrival reuses vision_events (also street/office arc rows), so that table stays

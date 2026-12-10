@@ -12,8 +12,9 @@ description: >
   A refusal tells why (no_session, origin_not_allowed, effort_not_allowed, admission:too_soon with a
   wait time, admission:rc_proof_stale). No outcome in time is outcome_unknown, which is not success.
   The verb never retries: a second move is a new choice.
-  STATUS: not reachable yet. No chat lane can call this verb with its arguments (issue #4932), and no
-  move has ever been made with it. Do not cite it as a working ability until that issue is closed.
+  HOW ORION REACHES IT: `dig body move` in a chat turn with Juniper (issue #4932). The Hub checks the
+  turn is live and typed by her in a Hub browser, then sends this verb with the four words. No other
+  lane passes the words. Until issue #4932 closes with a live move, no move has been proven.
 category: ExecutiveControl
 priority: low
 interruptible: false

@@ -15,6 +15,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from scripts.settings import settings
+from scripts.docker_caller_guard import is_docker_network_caller
 from scripts.cortex_request_builder import (
     HubRequestValidationError,
     build_chat_request,
@@ -1435,6 +1436,10 @@ async def websocket_endpoint(websocket: WebSocket):
                             client_meta=reply_stamp or None,
                             # A guest on the game page is never Juniper (scripts/retro_commentary.py).
                             utterance_origin="juniper" if retro_origin == "juniper" else None,
+                            # A socket opened from a Docker network (Orion's sandbox) is never her browser
+                            # (issue #4932: gates POST /api/body/move).
+                            caller_outside_docker=not is_docker_network_caller(
+                                getattr(websocket.client, "host", None)),
                         ),
                         bus=rpc_bus or bus,
                         correlation_id=trace_id,

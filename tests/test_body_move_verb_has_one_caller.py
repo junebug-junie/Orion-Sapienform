@@ -1,14 +1,17 @@
-"""NO CALLER REACHES THE BODY MOVE VERB YET. This test says so out loud, and fails the day that changes.
+"""ONE CALLER REACHES THE BODY MOVE VERB: `dig body move` through the Hub. This test pins that, and fails
+the day a second path appears.
 
 Body car Phase 6 built skills.body.traverse.v1 (orion-cortex-exec) and the request channel
-orion:physical_body:action_request. On 2026-12-10 nothing can make Orion's chat turn call the verb with its
-four words (issue #4932): the unified turn has no skill-verb tool, the harness is refused by the origin gate,
-and the supervisor passes tool input where the adapter does not read it. Zero Orion moves are stored.
+orion:physical_body:action_request. Issue #4932 built the one caller (spec
+docs/superpowers/specs/2026-12-10-body-move-chat-surface-spec.md):
 
-Orion's review of PR #4941 (question 2): a merged path that nothing calls later gets cited as a capability.
-So the set of files that name the verb or the request channel is pinned here. When a real caller lands (the
-fix for issue #4932), this test fails. Then: add the caller to the pin, replace this docstring with where the
-caller is, and record the live proof (acceptance check 10 of the Phase 6 spec) on the issue.
+  Orion's chat turn -> `dig body move` (orion/dig/body_move.py) -> Hub POST /api/body/move
+  (services/orion-hub/scripts/body_move_routes.py; checks the turn id against orion/hub/live_turns.py)
+  -> Cortex request for the verb with utterance_origin="juniper" and skill_args.
+
+Orion's review of PR #4941 (question 2): a path that nothing calls gets cited as a capability, and a second
+caller is a second way to move the car. So the set of files that name the verb or the request channel is
+pinned here. A new file that names either needs its own review: add it to the pin with what it does.
 """
 
 from __future__ import annotations
@@ -30,6 +33,10 @@ VERB_FILES = {
     "orion/embodiment/body_inspect.py":                    "guidance text only",
     "orion/embodiment/body_traverse.py":                   "the verb's logic",
     "orion/bus/channels.yaml":                             "the channel catalog names its producer verb",
+    "orion/dig/body_move.py":                              "THE CALLER, turn side: docstring only, it posts to the Hub",
+    "orion/dig/README.md":                                 "doc row for body move",
+    "services/orion-hub/scripts/body_move_routes.py":      "THE CALLER, Hub side: sends the verb for a live Juniper turn",
+    "services/orion-hub/README.md":                        "doc section for POST /api/body/move",
     "services/orion-cortex-exec/app/executor.py":          "docstring of the turn-origin block",
     "services/orion-cortex-exec/app/verb_adapters.py":     "the adapter that runs the verb once something calls it",
 }
@@ -66,8 +73,8 @@ def _files_naming(word: str) -> set[str]:
 def test_no_new_file_names_the_move_verb():
     extra = _files_naming(VERB) - set(VERB_FILES)
     assert not extra, (
-        f"{sorted(extra)} now name {VERB}. If this is a caller, the ask path is no longer dark: update this pin, "
-        "say in the docstring where Orion's turn reaches the verb, and post the live proof on issue #4932.")
+        f"{sorted(extra)} now name {VERB}. If this is a second caller, it is a second way for Orion to move the "
+        "car: give it its own review (origin, live-turn check), then add it to this pin.")
 
 
 def test_no_new_file_names_the_request_channel():
@@ -77,11 +84,12 @@ def test_no_new_file_names_the_request_channel():
         "second publisher is a second way to move the car and needs its own review.")
 
 
-def test_the_verb_itself_says_it_is_not_reachable_yet():
-    """The verb is in the catalog every planner reads. While nothing can call it, its own description says so.
-    The caller that fixes issue #4932 removes the STATUS lines and this test together."""
+def test_the_verb_itself_names_its_one_caller():
+    """The verb is in the catalog every planner reads. Its description names the one lane that passes the words,
+    so a planner in another lane is not told it can move the car."""
     text = (ROOT / "orion/cognition/verbs/skills.body.traverse.v1.yaml").read_text(encoding="utf-8")
-    assert "STATUS: not reachable yet" in text and "issue #4932" in text
+    assert "STATUS: not reachable yet" not in text
+    assert "dig body move" in text and "No other" in text and "issue #4932" in text
 
 
 def test_the_pins_name_only_files_that_exist_and_still_match():

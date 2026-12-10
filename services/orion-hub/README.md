@@ -332,6 +332,10 @@ The panel calls:
 - `GET /api/notify/recipients/{recipient_group}/preferences`
 - `PUT /api/notify/recipients/{recipient_group}/preferences`
 
+### 3.9 Body move from a chat turn (`scripts/body_move_routes.py`, issue #4932)
+
+`POST /api/body/move` takes `{turn_id, motion, effort, duration_ms, why}`. Orion's `dig body move` command calls it from inside a chat turn. The Hub looks `turn_id` up in its own list of running turns (`orion/hub/live_turns.py`, written only by `execute_unified_turn`). It sends the Cortex verb `skills.body.traverse.v1` only when the turn is running now and is `browser_turn_outside_docker`: origin juniper, a browser `surface_context` that is not the retro game panel, and a caller outside Docker's address pools at the chat ingress. That flag is not proof she typed it (a host process can post `/api/chat` too). One move at a time per turn; at most 3 sent per turn. The route itself answers only callers on a Docker network (Orion's turn runs in the harness governor). Every other case answers `refused` with a reason, sends nothing, and logs `body_move_refused` with the turn's origin. This is a guard against moves nobody asked for, not a security boundary (Orion's turns run as root in one container; issue #4359). The Pi's lease and admission are the barrier. Log lines `body_move_ask` and `body_move_done` join the turn id to the move's own id (`move_corr`); no log line carries why. Spec: `docs/superpowers/specs/2026-12-10-body-move-chat-surface-spec.md`.
+
 ### 4.0 Consults — Orion asks Claude before Juniper (`scripts/consult_loop.py`)
 
 Plumbing questions (why something works the way it does, something that looks wrong, a fix Orion

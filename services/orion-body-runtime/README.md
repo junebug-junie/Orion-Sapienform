@@ -93,7 +93,7 @@ A refusal at steps 1 to 3 is a `rejected` outcome with reason `admission:<word>`
 | `ORION_BODY_SESSION_MAX_MIN` | `30` | Longest session an arm may ask for (default at arm: 15). |
 | `ORION_BODY_SESSION_MAX_MOVES` | `20` | Largest move budget an arm may ask for (default at arm: 10). |
 | `ORION_BODY_SESSION_IDLE_S` | `600` | Idle end. Capped at 600. A slow chat turn can take over 5 minutes to reach its tools. |
-| `ORION_BODY_RC_FRESH_S` | `300` | How recent the last RC activity must be for an Orion move. |
+| `ORION_BODY_RC_FRESH_S` | `600` | How recent the last RC activity must be for an Orion move. Same as the idle window, so a slow chat turn is not refused as `rc_proof_stale`. |
 
 Roll back: do not arm (instant), or set `ORION_BODY_ORION_COMMAND_ENABLED=0` and restart the daemon.
 

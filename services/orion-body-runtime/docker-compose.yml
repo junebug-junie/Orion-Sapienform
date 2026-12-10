@@ -46,7 +46,7 @@ services:
       ORION_BODY_SESSION_MAX_MIN: ${ORION_BODY_SESSION_MAX_MIN:-30}
       ORION_BODY_SESSION_MAX_MOVES: ${ORION_BODY_SESSION_MAX_MOVES:-20}
       ORION_BODY_SESSION_IDLE_S: ${ORION_BODY_SESSION_IDLE_S:-600}
-      ORION_BODY_RC_FRESH_S: ${ORION_BODY_RC_FRESH_S:-300}
+      ORION_BODY_RC_FRESH_S: ${ORION_BODY_RC_FRESH_S:-600}
     volumes:
       - orion-body-data:/data
       - /proc/asound:/host/proc/asound:ro

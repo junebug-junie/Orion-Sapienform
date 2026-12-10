@@ -104,7 +104,7 @@ class SessionConfig:
     max_minutes: int = 30           # ORION_BODY_SESSION_MAX_MIN
     max_moves: int = 20             # ORION_BODY_SESSION_MAX_MOVES
     idle_s: float = 600.0           # ORION_BODY_SESSION_IDLE_S (capped at IDLE_S_CAP)
-    rc_fresh_s: float = 300.0       # ORION_BODY_RC_FRESH_S
+    rc_fresh_s: float = 600.0       # ORION_BODY_RC_FRESH_S
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None,
@@ -119,7 +119,7 @@ class SessionConfig:
             max_minutes=_whole(e, "ORION_BODY_SESSION_MAX_MIN", 30, log),
             max_moves=_whole(e, "ORION_BODY_SESSION_MAX_MOVES", 20, log),
             idle_s=idle,
-            rc_fresh_s=_number(e, "ORION_BODY_RC_FRESH_S", 300.0, log),
+            rc_fresh_s=_number(e, "ORION_BODY_RC_FRESH_S", 600.0, log),
         )
 
 

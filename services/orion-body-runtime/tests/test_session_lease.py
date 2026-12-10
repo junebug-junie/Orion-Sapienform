@@ -163,14 +163,14 @@ def test_arm_refusals(rig):
 
 def test_session_config_from_env():
     logs = []
-    assert SessionConfig.from_env({}, log=logs.append) == SessionConfig(True, 30, 20, 600.0, 300.0)
+    assert SessionConfig.from_env({}, log=logs.append) == SessionConfig(True, 30, 20, 600.0, 600.0)
     cfg = SessionConfig.from_env({"ORION_BODY_ORION_COMMAND_ENABLED": "0", "ORION_BODY_SESSION_MAX_MIN": "20",
                                   "ORION_BODY_SESSION_MAX_MOVES": "5", "ORION_BODY_SESSION_IDLE_S": "900",
                                   "ORION_BODY_RC_FRESH_S": "120"}, log=logs.append)
     assert cfg == SessionConfig(False, 20, 5, IDLE_S_CAP, 120.0), "idle is capped at 600 s"
     assert any("ORION_BODY_SESSION_IDLE_S" in m for m in logs), "the cap is said out loud"
     junk = SessionConfig.from_env({"ORION_BODY_SESSION_IDLE_S": "soon", "ORION_BODY_RC_FRESH_S": "-1"}, log=logs.append)
-    assert (junk.idle_s, junk.rc_fresh_s) == (600.0, 300.0)
+    assert (junk.idle_s, junk.rc_fresh_s) == (600.0, 600.0)
     assert clean_who("june bug:1") == "june_bug_1" and clean_who("") == "unknown"
 
 

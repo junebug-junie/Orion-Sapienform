@@ -53,7 +53,7 @@ The body car arc (docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode
 - Cortex verb `skills.body.traverse.v1` with a chat-only origin gate; `skills.body.inspect.v1` shows the session.
 - Retina: pin map of 4 before-frames; verdict computed on the stored (rounded) scores.
 - Storage and now: acts open in the outcome transaction; Orion's admitted moves are felt with no witness; `admission:` refusals never reach the now.
-- CI: two new jobs run 12 test files that no workflow ran before.
+- CI: two new jobs run the body tests. No workflow ran these before: the verb logic, the skill classes, act grading, the calibration script, the grant file, the catalog tests and the cortex origin tests.
 
 ## Outcome moved
 
@@ -96,7 +96,7 @@ Before: zero paths from Orion to the motors. After: one typed path with five ind
 - `config/integration/organs.yaml`: new `exempt_read` text for `physical_body`. A reviewer reads this.
 - `config/metrics/metric_definitions.lock.json`: re-lock, one added definition (the new channel).
 - `.github/workflows/orion-body-runtime-tests.yml`: jobs `contracts` and `cortex-verb`.
-- Tests: 19 new or extended test files (listed under Tests run).
+- Tests: 33 new or extended test files (run under Tests run).
 
 ## Schema / bus / API changes
 

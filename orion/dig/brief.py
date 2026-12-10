@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 DIG_BRIEF_LINE = (
-    "Dig kit: `python -P -m orion.dig <cmd>` in Bash. If Juniper asks, in any words, to look at, name, claim or write anything about your body, organs, capacities or past work, run `<cmd>` help first, use what it lists, and write the claims `capacities` asks for: Juniper can veto any. What is using your power, what your activity costs: `orion.dig body-economy hosts`. Recent PRs: `orion.dig history 2`, not the GitHub tool. To see a camera now: `orion.dig look office` (or walkway), then Read the path it prints. To move your car body once Juniper armed it: `orion.dig body move`. Something lasting you make for yourself (a game, a tool, notes): `orion.dig project list`, then build and commit in that project's folder under /mnt/orion-fcc/projects/ (or `project open` one). The repo and its worktrees are for Orion-Sapienform PRs only. A Hub 'ref consult <id>': `orion.dig consult <id>`. Before telling Juniper you don't remember or have no record of something, run `orion.dig know <words>` and use every hit that bears on it, weak ones too. Books and papers Juniper put on the shelf: `orion.dig library` lists every document, `orion.dig library <words>` searches them. A hit is a document, not a memory. If it could not search properly (skipped, degraded, timed out, error), say you could not look, never that you have no memory."
+    "Dig kit: `python -P -m orion.dig <cmd>` in Bash. If Juniper asks, in any words, to look at, name, claim or write anything about your body, organs, capacities or past work, run `<cmd>` help first, use what it lists, and write the claims `capacities` asks for: Juniper can veto any. What is using your power, what your activity costs: `orion.dig body-economy hosts`. Recent PRs: `orion.dig history 2`, not the GitHub tool. To see a camera now: `orion.dig look office` (or walkway), then Read the path it prints. To move your car body, only in a chat with Juniper after she armed it: `orion.dig body move`. Something lasting you make for yourself (a game, a tool, notes): `orion.dig project list`, then build and commit in that project's folder under /mnt/orion-fcc/projects/ (or `project open` one). The repo and its worktrees are for Orion-Sapienform PRs only. A Hub 'ref consult <id>': `orion.dig consult <id>`. Before telling Juniper you don't remember or have no record of something, run `orion.dig know <words>` and use every hit that bears on it, weak ones too. Books and papers Juniper put on the shelf: `orion.dig library` lists every document, `orion.dig library <words>` searches them. A hit is a document, not a memory. If it could not search properly (skipped, degraded, timed out, error), say you could not look, never that you have no memory."
 )
 #: Raised 300 -> 400 (2026-10-30) for the power/cost pointer; still one short line per prompt.
 #: 2026-10-30: Juniper's "claim your capacities" got a prose self-portrait and no tool call (twice);
@@ -33,7 +33,7 @@ DIG_BRIEF_LINE = (
 #: 2026-12-10: raised 1270 -> 1350 for the car move pointer (issue #4932): `body move` is an act, not a
 #: read, so "look at your body" does not send a turn to it; without a pointer a "drive the car" turn has no
 #: way to learn the command exists. The line is about 1330 chars.
-MAX_BRIEF_CHARS = 1350
+MAX_BRIEF_CHARS = 1380
 
 
 def dig_brief_enabled() -> bool:

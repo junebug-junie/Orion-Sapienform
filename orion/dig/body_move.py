@@ -121,8 +121,10 @@ def render(answer: dict, words: dict) -> list[str]:
     if answer.get("guidance"):
         lines.append(str(answer["guidance"]))
     if status == "completed":
-        lines.append("completed = the motor command ran; it does not prove the wheels moved"
-                     + (" (camera saw motion)" if answer.get("motion_observed") is True else ""))
+        if answer.get("motion_observed") is True:
+            lines.append("completed, and the camera saw motion")
+        else:
+            lines.append("completed = the motor command ran; no camera verdict, so it does not prove the wheels moved")
     if answer.get("action_id"):
         lines.append(f"action {answer['action_id']} (body car lists it once the Pi's record lands)")
     return lines

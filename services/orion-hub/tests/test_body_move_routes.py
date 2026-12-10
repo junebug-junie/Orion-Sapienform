@@ -246,3 +246,22 @@ def test_a_verb_refusal_reaches_orion_from_the_step_result(client):
         body = _post(tc)
         assert turn.moves_sent == 0
     assert (body["status"], body["reason"]) == ("refused", "no_session")
+
+
+def test_a_completed_move_reaches_orion_from_the_step_result(client):
+    """Live 2026-12-10 09:08Z: the car moved (embodied_action orion-7908a632 completed), but cortex_result.metadata
+    had no skill_result and the Hub told Orion no_skill_result. The step held it."""
+    tc, holder = client
+
+    class Real(FakeCortex):
+        async def chat(self, request, correlation_id=None, *, rpc_timeout_sec=None):
+            self.calls.append((request, correlation_id, rpc_timeout_sec))
+            return _real_chat_result({"status": "completed", "reason": "applied_output_ttl_elapsed", "sent": True,
+                                      "action_id": "orion-7908a6329de143c98399557a81b41f4f",
+                                      "summary": "completed"}, ok=True, lifted=False)
+
+    holder["cortex"] = Real()
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 1
+    assert (body["status"], body["action_id"]) == ("completed", "orion-7908a6329de143c98399557a81b41f4f")

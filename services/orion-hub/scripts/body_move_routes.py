@@ -103,9 +103,8 @@ def _refuse(req: BodyMoveRequest, turn: Optional[live_turns.LiveTurn], reason: s
 
 def skill_result_from(cr: Any) -> Optional[dict[str, Any]]:
     """The verb's own result. cortex-exec puts it in the step: steps[i].result[MOVE_VERB].metadata.skill_result.
-    Only a successful step is also lifted to cortex_result.metadata, so a refusal (ok False: no_session,
-    admission, bad_args) is found only in the step (live 2026-12-10 08:37Z: a no_session refusal read as
-    no_skill_result)."""
+    cortex_result.metadata did not carry it live, for a refusal (2026-12-10 08:37Z, no_session) or for a move
+    that completed (09:08Z, orion-7908a632): both read as no_skill_result. metadata is kept as a fallback."""
     for step in getattr(cr, "steps", None) or []:
         result = getattr(step, "result", None)
         out = result.get(MOVE_VERB) if isinstance(result, dict) else None

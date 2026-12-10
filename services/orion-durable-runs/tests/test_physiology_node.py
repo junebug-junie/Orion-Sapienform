@@ -206,13 +206,13 @@ def test_a_nested_rebase_record_survives_the_checkpoint():
     def price_body(model, body, carry, now):
         seen.append(carry)
         return model, {"energy": {"price": 0.0, "bind": False, "rule": "activity", "at": now.isoformat(),
-                                  "rebased": dict(rec)}}
+                                  "rebases": [dict(rec)]}}
 
     d = w.driver(price_body=price_body)
     tick(d)
     w.now += timedelta(seconds=120)
     tick(d)
-    assert seen[1]["energy"]["rebased"] == rec
+    assert seen[1]["energy"]["rebases"] == [rec]
 
 
 def test_the_price_carry_crosses_local_midnight():

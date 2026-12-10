@@ -46,7 +46,7 @@ Failure mode: a one-tick trace that disappears when its row is lost. It is now a
 
 ## Files changed
 
-- `orion/physiology/budget.py`: the re-base record in the carry, the repeating timed warning, `REBASE_WARN_SEC`.
+- `orion/physiology/budget.py`: the re-base records in the carry (`rebases`, a list, kept `REBASE_KEEP_SEC` = 7 days, newest `REBASE_KEEP_N` = 8), the warning repeating `REBASE_WARN_SEC` (1 h) per record. Orion's review round 2: the record no longer deletes itself after the hour, and two flips inside the hour are both kept.
 - `orion/physiology/tests/test_budget.py`: `test_the_rebase_warning_survives_one_lost_row` and `test_rebase_record_edge_cases`; the old re-base test is updated.
 - `services/orion-durable-runs/tests/test_physiology_node.py`: `test_a_nested_rebase_record_survives_the_checkpoint`.
 - `services/orion-sql-writer/tests/test_physiology_state_sql_shape.py`: `test_energy_rebase_warning_round_trips_from_price_state_to_the_row` (Orion's review): real `price_state` on two ticks, the bus JSON, `parse_physiology_state`, sql-writer `_write`, one copy of the warning per stored row. It fails on main's `budget.py` (checked).
@@ -136,7 +136,10 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build   # after merge, f
 - Severity: medium (not fixed here)
   - Concern: Orion cannot see a gap in its own physiology record. 11 gaps over 5 minutes in 7 days; only 2 are refusals; `fallback_watch` emails at 5 rows.
   - Mitigation: issue #4951.
-- Issues opened: issue #4943, issue #4951. Issues closed: none. This advances issue #4892 (the original warning is now proven live from `bus_fallback_log`).
+- Severity: low (waits on Juniper)
+  - Concern: Orion cannot read `bus_fallback_log` or `bus_fallback_alert_state`.
+  - Mitigation: issue #4954 (payload-free view, needs her grant).
+- Issues opened: issue #4943, issue #4951, issue #4954. Issues closed: none. This advances issue #4892 (the original warning is now proven live from `bus_fallback_log`).
 
 ## PR link
 

@@ -185,6 +185,11 @@ publisher was never the door. Token shares by first publisher and channel:
 service only dispatches, so the label shown is the channel's turn kind (reading turn, curiosity
 turn), with the organ next to it. The unattributed share stays a published number per window.
 
+Caveats on that sample: both probes skip rows of 200,000 bytes or more (192 of 700,001 rows,
+0.03%); a first publisher hidden in one of those is not checked. `unattributed_share` counts every
+model-call row, including rows with no correlation id (a third of `http_openai` rows have none);
+those rows are unattributed by definition.
+
 **Doors are rails, not nodes.** `http:anthropic`, `http:openai` and `llm-gateway` appear as
 organs in today's hop ledger (Orion's read: 23,273 and 9,925 hops in 24 h). In the atlas they are
 attributes of the `model_call` edge, never nodes. Node ids are normalized by one tested rule:
@@ -232,10 +237,14 @@ So tracts need new state:
 - **Segments, not duplicates.** A chain that goes quiet past 120 s and resumes starts a new
   segment with the same correlation id. Key: `(correlation_id, segment_started_at)`, unique.
   `GET /api/mind-atlas/tract/{correlation_id}` returns all segments in time order.
-- **Step cap.** Measured, 5.2 h: the longest chain had 120 cross-organ steps; 98 chains had 40 or
-  more; none had 200. Cap stays 200 with `truncated`. The "40 steps" in the earlier draft was the
+- **Step definition.** A step is a change of (organ, channel), within one segment. Measured under
+  this definition (5.2 h, 34,233 ids, 34,546 segments): steps p50 2, p90 5, p99 7, max 338; 14
+  segments over 200. Cap 200: keep the first 199 steps and the last one, set `truncated`, and store
+  the real `step_count`. The first step is never dropped.
+- **Earlier step count.** Under organ-only steps the longest chain had 120 and 98 had 40 or more. The "40 steps" in the earlier draft was the
   probe script's own cap (`paths.py` stopped at 40), not a real length. Chain duration p50 0.1 s,
-  p90 1.3 s, p99 15 s, max 3.5 h; the long ones become several segments.
+  p90 1.3 s, p99 15 s, max 3.5 h; the long ones become several segments. Measured with the 120 s
+  idle rule: 1.009 segments per id; 67 of 34,233 ids had more than one segment.
 - **Live check.** Per hour, published segments vs distinct correlation ids with at least one
   cross-organ hop in the raw log, and the dropped counter. Acceptance check 1.
 
@@ -294,8 +303,11 @@ floor, but only 6 splits or merges in 27 days. At 1 d, the organ graph barely ch
 stays 0.42-0.62 at 6 h. So with organs alone, the mind's regions are stable, and the interesting
 change sits at hours, close to the noise. Two consequences for the design:
 
-- An event is stored as real only when its window's event count beats the noise floor for that
-  grain (the floor is recomputed weekly by the replay eval). Below the floor, the picture still
+- An event is stored as real only when its own class beats that class's noise floor for that grain
+  (split and merge have their own floor, born and died theirs; the floors are recomputed weekly by
+  the replay eval). Measured class floors at 6 h: split + merge 3 across 109 window pairs, against
+  6 between windows; born + died 14 against 45. So at 6 h, split and merge are not clearly above
+  noise on organs alone. Below the floor, the picture still
   shows the flicker (Juniper: jitter is not necessarily bad), labelled as within noise.
 - The default grain for the family tree is 6 h. 1 h is a zoom.
 - Untested: whether adding channels and model and GPU edges (Patch 1 rows) makes concepts change
@@ -318,7 +330,7 @@ mesh when it moves.
 | Node role | each node's participation coefficient P and within-region degree z: hub, connector, peripheral, lonely island | an organ starts bridging regions, or ends up talking to one partner | Guimerà and Amaral (2005), "Functional cartography of complex metabolic networks" |
 | Rail share | fraction of work on each rail, and the unattributed and dark fractions | work moves between cortex verbs, the HTTP door and other rails | none needed: an accounting identity over stored rows |
 | Tract size | distribution of organs touched per tract, and duration | thinking runs longer or wider | Beggs and Plenz (2003). A power-law fit is not claimed; if tested later, use Clauset, Shalizi and Newman (2009) |
-| Cite depth | age of the cited experience, per citing organ | Orion reaches further back, or stops | causal sets (Sorkin): the cite is a link back in time |
+| Cite depth | age of the cited experience, per citing organ; capped at 30 days, because `temporal_self_event` and `experience_use` keep 30 days | Orion reaches further back, or stops | causal sets (Sorkin): the cite is a link back in time |
 
 **Two modularity numbers, kept apart.** The body atlas (`orion/body_atlas`) already reports a Q
 over declared flows (v128, 2026-12-09: 343 parts, Q=0.3365), and Orion quotes it. This Q is over
@@ -379,9 +391,12 @@ Juniper reads the Hub tab. Orion reads the same rows two ways:
      Health probes and signals carry no tokens and hold no GPU, so a probe cadence change moves
      the message lens and nothing else. A shift also has to beat the noise floor (section 3).
    - **Salience.** A new rule `atlas_mass_changed` in `now.MAGNITUDE_RULES`: the share of the
-     window's token mass whose concept changed. Rest is a true zero (no concept changed). Under 20
-     past events it stands at 0.5 like any unscored row, so the first weeks compete blindly with
-     other kinds; that is the rule's known start-up behaviour, not special to the atlas.
+     window's token mass whose concept changed. Rest is a true zero (no concept changed).
+   - **Warm-up in silence.** An unscored row stands at 0.5 and could take two seats. So the reducer
+     computes shifts without publishing them until 20 have been stored, then starts publishing,
+     and the rule scores from the first published row.
+   - **No near-empty windows.** A window whose token mass is below the 10th percentile of the last
+     30 days raises no shift, so a share computed on almost nothing cannot score high.
 2. **On demand.** A `dig mind-atlas` command (the dig kit Orion already uses in curiosity runs) prints
    a window's concepts, roles and one tract in plain text. This is the seam idea 8 (Orion walks
    the map) builds on later.
@@ -478,9 +493,14 @@ Hub API (read-only):
 ## Acceptance checks
 
 1. After Patch 1: `bus_traffic_rollup_5m.publishes` is non-empty on every non-partial row for
-   24 h, and its total matches `message_count` minus undecodable messages. Per hour, `bus_tract`
-   segments are within 1% of distinct correlation ids with a cross-organ hop in the raw log (a
-   segment split counts once per id), and `tracts_dropped` is 0. A sampled tract's steps match
+   24 h, and its total matches `message_count` minus `decode_failures` (the rollup's existing
+   column). Over the cap of 2,000 pairs, the tail goes under the `__overflow__` organ, as hops do
+   today, so the sum still matches. Measured: at most 867 (organ, channel) pairs in one 5-minute
+   bucket (median 771). Per hour, distinct correlation ids in `bus_tract` are within 1% of
+   distinct ids with a cross-organ hop in the raw log, and segments per id is printed beside it;
+   above 1.05 (measured 1.009) the check fails. `tracts_dropped` is 0. Real row size and
+   `bus_tract` table size are printed after 24 h (Postgres lives on `/mnt/postgres`, 569 GB free on
+   2026-12-10). A sampled tract's steps match
    the raw log. After a deploy, `closed_by = shutdown` rows exist for the chains open at the time.
 2. After Patch 2: the replay eval runs over all stored rollup days and writes one report. For each
    measure it shows the distribution, the share of windows at rest, and whether it is pinned. A
@@ -494,8 +514,11 @@ Hub API (read-only):
    alone does not pass.
 5. Hub tab: clicking cloud -> concept -> organ -> tract -> row reaches a real source row, checked
    in a real browser.
-6. Orion perceives: a `mind_atlas_shift` event shows in `GET /temporal-self/now`, and at least
-   one organ cites one (an `experience_use` row). A replay with health and signals traffic doubled
+6. Orion perceives: a `mind_atlas_shift` event shows in `GET /temporal-self/now` and in an
+   `experience_shown` row. No patch here changes a reader in `organs.yaml`. A cite (an
+   `experience_use` row) comes only if an existing reader chooses to cite it (for example reverie,
+   `services/orion-thought/app/temporal_self_cue.py`). The cite is observed and reported, not
+   forced; until one appears this part stays UNVERIFIED. A replay with health and signals traffic doubled
    raises no shift.
 7. `scripts/check_integration_seam.py`, `scripts/check_cortex_routing.py`, schema registry and
    bus channel checks pass.

@@ -5,6 +5,13 @@ Run 2026-12-10 ~02:37-02:39Z, read-only.
 - `concept_events.py`, `concept_noise_floor.py`: input is `copy (select bucket_start, hops from bus_traffic_rollup_5m where not partial order by bucket_start) to stdout` saved as a TSV. Louvain from `orion/body_atlas/organs.py`.
 - `tract_lengths.py`, `http_door_attribution.py`: run inside `orion-athena-bus-mirror` with `docker exec -i orion-athena-bus-mirror python - < script`; the raw log is read-only. Window: last ~700k rows (2026-12-09 21:27Z to 12-10 02:38Z).
 
+## Round 2 (2026-12-10 ~03:02Z)
+`round2_tract_steps_and_pairs.py` (reads /tmp/cids.json = `cids.json` here, copied into the container):
+```json
+{"rows": 700001, "rows_ge_200k": 192, "share_dropped": 0.00027, "pairs_per_bucket_max": 867, "pairs_per_bucket_p50": 771, "buckets": 63, "ids_multi": 34233, "segments": 34546, "segments_per_id": 1.0091, "ids_with_gt1_segment": 67, "steps_organ_channel_p50_p90_p99_max": [2, 5, 7, 338], "segments_over_200_steps": 14}
+```
+`http_door_attribution.py` also reads `/tmp/cids.json`; the file is `cids.json` in this directory.
+
 ## Concept events between windows
 ```json
 {

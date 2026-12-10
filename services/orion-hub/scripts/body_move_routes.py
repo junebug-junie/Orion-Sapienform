@@ -101,20 +101,25 @@ def _refuse(req: BodyMoveRequest, turn: Optional[live_turns.LiveTurn], reason: s
     return _answer("refused", reason, detail)
 
 
-def skill_result_from(cr: Any) -> Optional[dict[str, Any]]:
-    """The verb's own result. cortex-exec puts it in the step: steps[i].result[MOVE_VERB].metadata.skill_result.
-    cortex_result.metadata did not carry it live, for a refusal (2026-12-10 08:37Z, no_session) or for a move
-    that completed (09:08Z, orion-7908a632): both read as no_skill_result. metadata is kept as a fallback."""
-    for step in getattr(cr, "steps", None) or []:
+def skill_result_from(cr: Any) -> tuple[Optional[dict[str, Any]], str]:
+    """The verb's own result and where it was found ("step<order>" or "none").
+
+    cortex-exec writes it in the step: steps[i].result[MOVE_VERB].metadata.skill_result (executor.py stores the
+    step output before its failure check, so a refusal keeps it). cortex-orch does not lift it into
+    cortex_result.metadata, so that place is not read: live 2026-12-10 a refusal (08:37Z and 08:54Z, no_session)
+    and a completed move (09:08Z, orion-7908a632) both read there as no_skill_result.
+
+    Contract: the verb's answer wins over the step's own status. A refusal is a failed step, but its skill_result
+    still says what the car did (nothing). If several steps carry the verb, the one with the highest order wins."""
+    steps = [s for s in (getattr(cr, "steps", None) or [])]
+    steps.sort(key=lambda s: getattr(s, "order", 0) or 0)
+    for step in reversed(steps):
         result = getattr(step, "result", None)
         out = result.get(MOVE_VERB) if isinstance(result, dict) else None
         md = out.get("metadata") if isinstance(out, dict) else None
         if isinstance(md, dict) and isinstance(md.get("skill_result"), dict):
-            return md["skill_result"]
-    metadata = getattr(cr, "metadata", None)
-    if isinstance(metadata, dict) and isinstance(metadata.get("skill_result"), dict):
-        return metadata["skill_result"]
-    return None
+            return md["skill_result"], f"step{getattr(step, 'order', '?')}"
+    return None, "none"
 
 
 @router.post("/move")
@@ -154,6 +159,7 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         try:
             resp = await client.chat(move_request, correlation_id=move_corr, rpc_timeout_sec=RPC_TIMEOUT_SEC)
         except (TimeoutError, asyncio.TimeoutError):
+            logger.warning("body_move_unknown turn=%s move_corr=%s reason=cortex_timeout", req.turn_id, move_corr)
             return _answer("outcome_unknown", "cortex_timeout",
                            f"no answer from Cortex within {RPC_TIMEOUT_SEC:g} s; the car may or may not have moved",
                            sent=True, move_corr=move_corr)
@@ -163,17 +169,20 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
             return _answer("outcome_unknown", "cortex_error",
                            f"the Cortex call failed ({type(exc).__name__}); the car may or may not have moved",
                            sent=True, move_corr=move_corr)
-        skill = skill_result_from(getattr(resp, "cortex_result", None))
+        skill, found_in = skill_result_from(getattr(resp, "cortex_result", None))
         if not isinstance(skill, dict) or skill.get("skill_name", MOVE_VERB) != MOVE_VERB \
                 or not str(skill.get("action_id") or "orion-").startswith("orion-"):
+            logger.warning("body_move_unknown turn=%s move_corr=%s reason=no_skill_result found_in=%s",
+                           req.turn_id, move_corr, found_in)
             return _answer("outcome_unknown", "no_skill_result",
                            "Cortex answered without the verb's result; whether the car moved is unknown",
                            sent=True, move_corr=move_corr)
         sent = skill.get("sent") is not False or skill.get("status") == "outcome_unknown"
         result = dict(skill)
         result["move_corr"] = move_corr
-        logger.info("body_move_done turn=%s move_corr=%s action_id=%s status=%s reason=%s", req.turn_id,
-                    move_corr, skill.get("action_id"), skill.get("status"), skill.get("reason"))
+        logger.info("body_move_done turn=%s move_corr=%s action_id=%s status=%s reason=%s found_in=%s",
+                    req.turn_id, move_corr, skill.get("action_id"), skill.get("status"), skill.get("reason"),
+                    found_in)
         return result
     finally:
         live_turns.finish_move(turn, sent=sent)

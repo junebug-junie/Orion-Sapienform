@@ -826,6 +826,26 @@ def test_the_runtime_contest_moves_a_dead_promise_back_to_waiting_and_logs_it(ca
     assert any("moved=1111111111111111>3333333333333333" in r.getMessage() for r in caplog.records)
 
 
+def test_the_runtime_logs_a_kept_project_once_while_the_contest_stays_blocked(caplog):
+    """Orion's review, PR #4904 round 2: a blocked contest repeats every tick; kept= is logged only when it changes."""
+    from orion.prime.state import PrimeConcernV1
+    caplog.set_level(logging.INFO)
+    rt = _contest_rt()
+
+    def c(cid, h, ref=None):
+        at = T0 - timedelta(hours=h)
+        return PrimeConcernV1(concern_id=cid, text=f"concern {cid}", event_ref=ref, opened_at=at, last_evidence_at=at)
+
+    rt.state = PrimeStateV1(concerns=[c("4ae6ca29d94aff9c", 16.2, "project:proj_cd9565849021"), c("aaaaaaaaaaaaaaaa", 2),
+                                      c("bbbbbbbbbbbbbbbb", 3)],
+                            waiting=[c("4ca6bdc59af63e66", 1, "orion_day_letter:2026-12-09#1")], last_thought_at=T0)
+    for i in range(3):
+        rep = rt._run_contest(T0 + timedelta(seconds=15 * i))
+        assert rep.kept == [("4ae6ca29d94aff9c", "4ca6bdc59af63e66")] and not rep.displaced
+    lines = [r.getMessage() for r in caplog.records if "prime_concern_contest" in r.getMessage()]
+    assert len(lines) == 1 and "kept=4ae6ca29d94aff9c<4ca6bdc59af63e66" in lines[0]
+
+
 def test_one_runtime_contest_pass_cannot_open_more_than_four_promises_a_day():
     rt = _contest_rt()
     rt.turn_record = rt.turn_record.model_copy(update={"turn_concerns_opened_at": [T0 - timedelta(hours=1)] * 3})

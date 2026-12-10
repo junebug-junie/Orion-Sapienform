@@ -498,9 +498,9 @@ def test_switching_to_the_activity_rule_rebases_the_carried_envelope_price():
     old = {"energy": {"price": 1.0, "bind": True, "at": (NOW - timedelta(minutes=2)).isoformat()}}   # no rule key
     by, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
     assert by["energy"].price.value == 0.0 and by["energy"].price.bind_state == "slack"
-    assert "energy_price_rebased:envelope->activity" in out.warnings and carry["energy"]["rule"] == "activity"
-    # The next tick under the same rule carries normally: no second re-base (the warning repeats from the carry
-    # for REBASE_WARN_SEC, with the first re-base's time; test_the_rebase_warning_survives_one_lost_row).
+    assert f"energy_price_rebased:envelope->activity@{NOW.isoformat()}" in out.warnings and carry["energy"]["rule"] == "activity"
+    # The next tick under the same rule does not re-base again: the record keeps the first re-base's time (the
+    # warning repeating for an hour is tested in test_the_rebase_warning_survives_one_lost_row).
     _, out2, carry2 = run([reading], b=body(energy=e), carry=carry, now=NOW + timedelta(minutes=2), cfg=cfg)
     assert carry2["energy"]["rebased"]["at"] == carry["energy"]["rebased"]["at"]
 
@@ -535,14 +535,40 @@ def test_the_rebase_warning_survives_one_lost_row():
                 budget_kind="envelope")
     old = {"energy": {"price": 1.0, "bind": True, "at": (NOW - timedelta(minutes=2)).isoformat()}}
     _, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
-    assert "energy_price_rebased:envelope->activity" in out.warnings
+    assert f"energy_price_rebased:envelope->activity@{NOW.isoformat()}" in out.warnings
     assert carry["energy"]["rebased"] == {"from": "envelope", "to": "activity", "at": NOW.isoformat()}
     # The next tick (the row a reader may see first) still says it, and does not re-base again.
     by2, out2, carry2 = run([reading], b=body(energy=e), carry=carry, now=NOW + timedelta(minutes=2), cfg=cfg)
-    assert "energy_price_rebased:envelope->activity" in out2.warnings and by2["energy"].price.value == 0.0
+    assert f"energy_price_rebased:envelope->activity@{NOW.isoformat()}" in out2.warnings
+    assert by2["energy"].price.value == 0.0
     assert carry2["energy"]["rebased"]["at"] == NOW.isoformat()
     # Past the window it is gone.
     late = NOW + timedelta(seconds=REBASE_WARN_SEC + 60)
     _, out3, carry3 = run([reading], b=body(energy=e), carry=carry2, now=late, cfg=cfg)
     assert not any(w.startswith("energy_price_rebased") for w in out3.warnings)
     assert "rebased" not in carry3["energy"]
+
+
+def test_rebase_record_edge_cases():
+    """Review of the fix: malformed records warn nothing; a clock step back keeps the record; a second flip
+    inside the hour replaces it and warns with its own time."""
+    from orion.physiology.budget import REBASE_WARN_SEC  # noqa: F401
+
+    e = _energy(26, 2.0)
+    reading = R(constraint="energy", unit="usd", level=round(26 * 24 * 2.0 * 0.1213, 4), budget=100.0,
+                budget_kind="envelope")
+    act = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    base = {"price": 0.0, "bind": False, "rule": "activity", "at": (NOW - timedelta(minutes=2)).isoformat()}
+    for junk in ("junk", {"at": NOW.isoformat()}, {"from": 1, "to": "activity", "at": NOW.isoformat()}):
+        _, out, carry = run([reading], b=body(energy=e), carry={"energy": {**base, "rebased": junk}}, cfg=act)
+        assert not any(w.startswith("energy_price_rebased") for w in out.warnings) and "rebased" not in carry["energy"]
+    future = {"from": "envelope", "to": "activity", "at": (NOW + timedelta(seconds=30)).isoformat()}
+    _, out, carry = run([reading], b=body(energy=e), carry={"energy": {**base, "rebased": future}}, cfg=act)
+    assert not any(w.startswith("energy_price_rebased") for w in out.warnings)
+    assert carry["energy"]["rebased"] == future                       # kept, not erased by a clock step back
+    # Flip back to the envelope rule 10 minutes after a re-base: a new record with its own time.
+    env = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=None)
+    first = {"from": "envelope", "to": "activity", "at": (NOW - timedelta(minutes=10)).isoformat()}
+    _, out, carry = run([reading], b=body(energy=e), carry={"energy": {**base, "rebased": first}}, cfg=env)
+    assert f"energy_price_rebased:activity->envelope@{NOW.isoformat()}" in out.warnings
+    assert carry["energy"]["rule"] == "envelope" and carry["energy"]["rebased"]["from"] == "activity"

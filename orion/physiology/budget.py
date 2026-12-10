@@ -543,11 +543,19 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
             # The warning repeats on every tick for REBASE_WARN_SEC, carried, so one lost physiology_state row
             # cannot erase the only trace of the re-base (issue #4892: the re-base tick's row was refused by a
             # not-yet-redeployed sql-writer).
+            # A second rule change inside the hour replaces the record (each change still warns on its own tick).
             rb_at = _parse_dt((rebased or {}).get("at"))
-            if rebased is not None and rb_at is not None and 0 <= (now - rb_at).total_seconds() <= REBASE_WARN_SEC:
-                warnings.append(f"energy_price_rebased:{rebased.get('from')}->{rebased.get('to')}")
+            if (rebased is None or rb_at is None or not isinstance(rebased.get("from"), str)
+                    or not isinstance(rebased.get("to"), str)):
+                rebased = None                      # absent or malformed: no record, no warning
             else:
-                rebased = None
+                age = (now - rb_at).total_seconds()
+                if age > REBASE_WARN_SEC:
+                    rebased = None
+                elif age >= 0:
+                    # The re-base time is in the text, so ~30 repeats read as ONE re-base, not 30.
+                    warnings.append(f"energy_price_rebased:{rebased['from']}->{rebased['to']}@{rebased['at']}")
+                # age < 0 (the clock stepped back): keep the record, skip the warning this tick.
         ask = _ask_for(r, body, now, cfg, bool(prev.get("bind")))
         if ask is None:
             readings.append(r)

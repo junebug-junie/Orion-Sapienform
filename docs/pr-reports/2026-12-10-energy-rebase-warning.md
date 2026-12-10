@@ -1,0 +1,140 @@
+## Why this exists
+
+After PR #4852 went live, the energy price reset from 1.0 to 0 as planned. But the warning that should mark that reset never showed in `physiology_state`. Without it, nobody reading the stored rows can tell the price was reset, rather than falling to 0 on its own.
+
+## The broader arc
+
+This continues the needs-not-cost drive design (`docs/superpowers/specs/2026-12-08-needs-not-cost-drive-design.md`), Patches 1-3 (PR #4852). It closes one item on that PR's live checklist (issue #4892).
+
+## What came before
+
+- PR #4852 switched energy pricing to the activity allowance. On the first tick after the switch, it drops the price carried over from the old rule and warns `energy_price_rebased:envelope->activity`. That warning came from Orion's review, round 2.
+
+## Related tickets
+
+- The live checklist for PR #4852 found the reset but no warning. Issue #4892.
+- The deeper cause: the automatic rebuild after a pull restarts services in alphabetical order. durable-runs therefore started before the new sql-writer, and the old sql-writer refused the new rows. Filed as issue #4943.
+
+## What this changes
+
+The reset warning now repeats on every tick for one hour after a pricing-rule change, and it carries the reset time. If one stored row is lost, the next rows still show that the reset happened, and when.
+
+## What this does not do
+
+- It does not bring back the 2026-12-09 warning. That reset already happened, and the live carry already says `rule: activity`.
+- It does not fix the deploy order (issue #4943). If sql-writer stays out of step for more than an hour, the trace is still lost.
+- It changes no prices: only the warning and the carry record.
+
+## Summary
+
+- The cause is proven from stored data. The warning was produced, but on a tick whose row never reached the table.
+- The energy carry now keeps `rebased: {from, to, at}`. The warning `energy_price_rebased:<from>-><to>@<at>` repeats for `REBASE_WARN_SEC` (1 h).
+- A malformed record gives no warning. A clock step back keeps the record. A second rule change inside the hour replaces the record and warns with its own time.
+- Added a regression test for the lost-row case, edge-case tests, and a test that the record survives the LangGraph checkpoint.
+
+## Outcome moved
+
+Failure mode: a one-tick trace that disappears when its row is lost. It is now a one-hour trace.
+
+## Current architecture
+
+`orion/physiology/budget.py` `price_state` prices every reading once per physiology tick (durable-runs, `temporal_self_graph` node `physiology`). Its carry is checkpointed in the graph state `physiology_prices`. The state goes out on the bus `orion:physiology:state`, and sql-writer writes it to `physiology_state`.
+
+## Architecture touched
+
+`orion/physiology/budget.py` only. The carry gains one key under `energy`. No schema, bus, env or migration change.
+
+## Files changed
+
+- `orion/physiology/budget.py`: the re-base record in the carry, the repeating timed warning, `REBASE_WARN_SEC`.
+- `orion/physiology/tests/test_budget.py`: `test_the_rebase_warning_survives_one_lost_row` and `test_rebase_record_edge_cases`; the old re-base test is updated.
+- `services/orion-durable-runs/tests/test_physiology_node.py`: `test_a_nested_rebase_record_survives_the_checkpoint`.
+
+## Schema / bus / API changes
+
+- Added: none.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: the warning text gains `@<at>` and repeats for an hour. Nothing outside the tests reads this warning (checked by grep).
+- Compatibility notes: an old carry with no `rebased` key reads as "no record".
+
+## Env/config changes
+
+- Added keys: none.
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: no.
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+pytest orion/physiology/tests                                   425 passed
+pytest services/orion-durable-runs/tests/test_physiology_node.py   16 passed, 4 skipped
+pytest services/orion-durable-runs/tests -k "physiology or budget or report or market"   passed
+```
+
+## Evals run
+
+```text
+No eval: this is a warning-durability fix. The proof of cause below is a read-only replay of stored data.
+```
+
+### Proof of cause (read-only, live data)
+
+1. The checkpoint carry blobs for `temporal_self:orion:2026-12-09`, channel `physiology_prices`, show the reset:
+   - The 18:24:21 tick carried `{price 1.0, bind true}` with no rule.
+   - The 18:26:59 tick carried `{price 0.0, rule "activity"}`. The reset ran on this tick.
+2. `physiology_state` holds no rows between 18:24:21 and 18:30:57. The 18:26:59 and 18:28:57 ticks are missing.
+3. `want_ledger`, also written by sql-writer, has rows at 18:27 and 18:28, so sql-writer was up.
+4. `~/.orion/post_pull_rebuild.log` shows `orion-durable-runs up` ending at 18:25:53, but `orion-sql-writer up` only at 18:29:01-18:29:22.
+5. So the old sql-writer, whose `PhysiologyStateV1` uses `extra="forbid"` and has no `needs` field, refused both rows. The warning went with them.
+6. The warning list itself works. The same function's `energy_always_on_over_envelope` warning is stored from 18:30:57 on.
+7. The sql-writer logs from that window are gone (its container was recreated at 22:12), so the refusal itself is inferred from the points above, not seen in a log.
+
+## Docker/build/smoke checks
+
+```text
+Not run; no runtime wiring changed.
+```
+
+## Review findings fixed
+
+- Finding: an hour of repeats would read as about 30 resets.
+  - Fix: the warning carries the reset time (`@<at>`).
+  - Evidence: `test_the_rebase_warning_survives_one_lost_row`.
+- Finding: a malformed record printed `None->None`.
+  - Fix: `from`, `to` and `at` must all be valid, or there is no record and no warning.
+  - Evidence: `test_rebase_record_edge_cases`.
+- Finding: a clock step back deleted the record.
+  - Fix: the record is kept and the warning skipped for that tick.
+  - Evidence: `test_rebase_record_edge_cases`.
+- Finding: a second rule change inside the hour was not documented.
+  - Fix: a comment and a test. The newest change replaces the record and warns with its own time.
+  - Evidence: `test_rebase_record_edge_cases`.
+- Finding: nothing tested the record's trip through the checkpoint.
+  - Fix: a node test.
+  - Evidence: `test_a_nested_rebase_record_survives_the_checkpoint`.
+
+## Restart required
+
+```bash
+scripts/safe_docker_build.sh orion-durable-runs up -d --build   # after merge, from the primary main checkout
+```
+
+## Risks / concerns
+
+- Severity: low
+  - Concern: this cannot be shown live right now. The reset is a one-time event and it is already past.
+  - Mitigation: the regression test reproduces the lost-row case. The next real pricing-rule change (turning `ORION_PHYSIOLOGY_ENERGY_ACTIVITY_ALLOWANCE_USD` to 0 or back) will show `energy_price_rebased:...@<at>` on every row for an hour. Check it with: `SELECT generated_at, warnings FROM physiology_state WHERE warnings::text LIKE '%energy_price_rebased%'`.
+- Severity: medium (not fixed here)
+  - Concern: the post-pull rebuild order can drop rows whenever a schema field is added (issue #4943).
+  - Mitigation: tracked in issue #4943.
+- Issues opened: issue #4943. Issues closed: none. This advances issue #4892.
+
+## PR link
+
+(filled after create)
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

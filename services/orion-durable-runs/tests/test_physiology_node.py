@@ -197,6 +197,24 @@ def test_prices_ride_on_the_state_and_the_carry_crosses_ticks():
     assert seen[0] is None and set(seen[1]) >= {"lane:fast", "heat"}   # the checkpointed carry came back
 
 
+def test_a_nested_rebase_record_survives_the_checkpoint():
+    """The energy re-base record ({from, to, at} under the energy carry) rides the checkpointed carry intact."""
+    w = World()
+    seen = []
+    rec = {"from": "envelope", "to": "activity", "at": "2026-12-09T18:26:59+00:00"}
+
+    def price_body(model, body, carry, now):
+        seen.append(carry)
+        return model, {"energy": {"price": 0.0, "bind": False, "rule": "activity", "at": now.isoformat(),
+                                  "rebased": dict(rec)}}
+
+    d = w.driver(price_body=price_body)
+    tick(d)
+    w.now += timedelta(seconds=120)
+    tick(d)
+    assert seen[1]["energy"]["rebased"] == rec
+
+
 def test_the_price_carry_crosses_local_midnight():
     """Review blocker: the graph runs one thread per local day and seeds the next day from
     CARRIED_KEYS. Without physiology_prices there, every price restarted at 0 at midnight."""

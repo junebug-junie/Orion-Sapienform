@@ -516,3 +516,16 @@ def test_the_select_reads_only_columns_the_migrations_create():
     action_model = model.split("class EmbodiedBodyEventSQL")[0]
     for col in sorted(used):
         assert re.search(rf"^    {col} = Column\(", action_model, re.M), col
+
+
+def test_the_table_never_prints_the_operator_name_from_a_lease_id():
+    """Orion's review of PR #4941, question 11: a lease id is session:<who>:<uuid> and the table is pasted
+    into issues. The name is cut; the session column still tells sessions apart."""
+    assert c.redact("rc-session:juniper:0123456789abcdef0123456789abcdef-2 (moved)") == "rc-session:01234567-2 (moved)"
+    assert c.redact("orion-deadbeef no lease here") == "orion-deadbeef no lease here"
+    rows = [dict(r, action_id=f"rc-{r['orion_session_id'].replace(':op:', ':juniper_at_the_car:')}-{i}",
+                 orion_session_id=r["orion_session_id"].replace(":op:", ":juniper_at_the_car:"))
+            for i, r in enumerate(corpus())]
+    text, _ = c.report(rows)
+    assert "juniper_at_the_car" not in text
+    assert "rc-session:aaaa-" in text or "rc-session:bbbb-" in text or "rc-session:cccc-" in text

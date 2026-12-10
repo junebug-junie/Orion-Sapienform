@@ -41,6 +41,7 @@ the grade; 2 = the rows could not be read. Juniper sets the key; this script nev
 
 from __future__ import annotations
 
+import re
 import argparse
 import json
 import os
@@ -288,6 +289,16 @@ def grade(threshold: float, split_: Split) -> Grade:
     return Grade(not failures, failures, lines, notes)
 
 
+# A lease id is session:<who>:<uuid> and <who> is the operator's login name. This table is pasted into issues
+# and reports, so the name is cut and the uuid shortened (Orion's review of PR #4941, question 11). The session
+# column (S1, S2, ...) still tells the sessions apart.
+_LEASE_IN_TEXT = re.compile(r"session:[^:\s]+:([0-9a-fA-F]{1,8})[0-9a-fA-F]*")
+
+
+def redact(text: str) -> str:
+    return _LEASE_IN_TEXT.sub(lambda m: f"session:{m.group(1)}", text)
+
+
 def _fmt(v: Optional[float]) -> str:
     return "-" if v is None else f"{v:g}"
 
@@ -322,7 +333,7 @@ def render(split_: Split, fit: Fit, graded: Optional[Grade]) -> str:
     if fit.threshold is None:
         out.append("No threshold proposed. Missing:")
         out += [f"- {m}" for m in fit.missing]
-        return "\n".join(out) + "\n"
+        return redact("\n".join(out) + "\n")
     wrong = fit.strongest_wrong
     out.append("Strongest wrong fit pair: " + (f"{wrong.strength:g} ({wrong.action_id})" if wrong else
                                                "none, so 0 stands in"))
@@ -335,7 +346,7 @@ def render(split_: Split, fit: Fit, graded: Optional[Grade]) -> str:
     out.append("")
     out.append("PASS: no false 'moved' on held-out not_moved, wheels_up or confounder pairs. Juniper sets the key."
                if graded.passed else "FAIL: do not set this threshold.")
-    return "\n".join(out) + "\n"
+    return redact("\n".join(out) + "\n")
 
 
 def report(rows: list[dict]) -> tuple[str, int]:

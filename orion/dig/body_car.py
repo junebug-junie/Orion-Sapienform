@@ -21,7 +21,9 @@ MAX_N = 200
 ACTIONS_SQL = """
 SELECT action_id, status, reason, witness_reason, motion_observed, source, who, ended_at, stored_at,
   why, orion_session_id, demo_kind, human_label, trace_truncated,
-  CASE WHEN jsonb_typeof(applied_trace) = 'array' THEN jsonb_array_length(applied_trace) END AS trace_samples
+  CASE WHEN jsonb_typeof(applied_trace) = 'array' THEN jsonb_array_length(applied_trace) END AS trace_samples,
+  count(*) FILTER (WHERE source = 'orion') OVER () AS orion_asks_ever,
+  count(*) FILTER (WHERE source = 'orion' AND status <> 'rejected') OVER () AS orion_moves_ever
 FROM embodied_action
 ORDER BY stored_at DESC, action_id
 LIMIT {n}
@@ -98,10 +100,28 @@ def _phase6(r: dict) -> str:
 # Newest first by stored_at (indexed; Athena's clock, as Temporal Self reads them). Each line prints the Pi's time.
 
 
+def _ask_path_line(actions: list[dict]) -> str:
+    """Whether Orion has EVER asked the car to move, over the whole table (not only the rows shown). A built
+    path that nothing calls must not read as a working one (Orion's review of PR #4941, questions 2 and 10)."""
+    if not actions:
+        asks = moves = 0
+    else:
+        try:
+            asks = int((actions[0].get("orion_asks_ever") or "").strip())
+            moves = int((actions[0].get("orion_moves_ever") or "").strip())
+        except ValueError:
+            return "Orion-asked moves ever stored: not counted (the read gave no count)"
+    if asks == 0:
+        return ("Orion-asked moves ever stored: 0. Orion has never asked this car to move: every drive below is "
+                "Juniper's.")
+    return f"Orion-asked moves ever stored: {asks} asked, {moves} admitted (the rest were refused)."
+
+
 def render(actions: list[dict], events: list[dict], n: int, felt: list[dict] | None = None) -> list[str]:
     lines = [f"drives (embodied_action), newest first, {len(actions)} shown (max {n}):"]
     if not actions:
         lines.append("  none stored")
+    lines.insert(0, _ask_path_line(actions))
     for r in actions:
         reason = (r.get("reason") or "").strip()
         lines.append(

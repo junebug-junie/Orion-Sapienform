@@ -134,3 +134,23 @@ def test_body_car_names_the_v2_migration_when_a_phase6_column_is_missing():
 
     with pytest.raises(body_car.BodyCarError, match="manual_migration_embodied_body_v2.sql"):
         body_car.read(5, rows)
+
+
+def test_body_car_says_out_loud_whether_orion_ever_asked_for_a_move(tmp_path, monkeypatch):
+    """Orion's review of PR #4941 (questions 2 and 10): a built ask path that nothing calls must not read as a
+    working one. The count is over the whole table, not the rows shown."""
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    none_yet = ("action_id,status,source,orion_asks_ever,orion_moves_ever\n"
+                "attended-1,completed,attended_operator,0,0\n")
+    runner = FakeRunner([("FROM embodied_action", none_yet)])
+    text = dig.cmd_body_car([], dig.Out("t"), runner=runner)
+    assert "Orion-asked moves ever stored: 0. Orion has never asked this car to move" in text
+    assert "OVER () AS orion_asks_ever" in runner.sql[0], "counted over the whole table, before LIMIT"
+
+    some = ("action_id,status,source,orion_asks_ever,orion_moves_ever\n"
+            "orion-1,completed,orion,3,2\n")
+    text = dig.cmd_body_car([], dig.Out("t2"), runner=FakeRunner([("FROM embodied_action", some)]))
+    assert "Orion-asked moves ever stored: 3 asked, 2 admitted" in text
+
+    empty = dig.cmd_body_car([], dig.Out("t3"), runner=FakeRunner([]))
+    assert "Orion-asked moves ever stored: 0." in empty

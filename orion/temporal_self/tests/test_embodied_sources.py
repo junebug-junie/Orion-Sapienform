@@ -360,10 +360,14 @@ def test_6f_a_revised_uncalibrated_orion_row_keeps_uncalibrated_in_the_shown_lab
 
 
 def test_orion_move_magnitude_never_sorts_nulls_last():
-    """An unwitnessed completed Orion move ranks with a witnessed drive; a nudge of Juniper's has no rank."""
+    """An unwitnessed Orion move has a rank (never NULLS LAST) but below a camera-witnessed drive: its only
+    evidence is the command path reporting on itself (Orion's review of PR #4941, question 3). A nudge of
+    Juniper's has no rank."""
     a = "action_outcome_magnitude"
-    assert _mag(a, S.embodied_action(_orion(witness_reason="uncalibrated"))) == 1.0
-    assert _mag(a, S.embodied_action(_orion("unknown"))) == 1.0
+    witnessed = _mag(a, S.embodied_action(_action(motion_observed=True, witness_reason="witnessed")))
+    assert _mag(a, S.embodied_action(_orion(witness_reason="uncalibrated"))) == 0.5 < witnessed
+    assert _mag(a, S.embodied_action(_orion("unknown"))) == 0.5 < witnessed
+    assert _mag(a, S.embodied_action(_orion(motion_observed=True, witness_reason="witnessed"))) == witnessed
     assert _mag(a, S.embodied_action(_orion("rejected", reason="gate:rc_owns_motors", applied={}))) == 2.0
     assert _mag(a, S.embodied_action(_orion("interrupted_manual_takeover"))) == 3.0
     assert magnitude(a, {"payload": {"status": "completed", "source": "attended_operator"}}) is None

@@ -71,7 +71,7 @@ Failure mode: a one-tick trace that disappears when its row is lost. It is now a
 ## Tests run
 
 ```text
-pytest orion/physiology/tests                                   425 passed
+pytest orion/physiology/tests                                   426 passed (new test fails on the round-2 head: KeyError)
 pytest services/orion-durable-runs/tests/test_physiology_node.py   16 passed, 4 skipped
 pytest services/orion-durable-runs/tests -k "physiology or budget or report or market"   passed
 pytest services/orion-sql-writer/tests/test_physiology_state_sql_shape.py orion/physiology/tests/test_budget.py   45 passed
@@ -94,6 +94,60 @@ No eval: this is a warning-durability fix. The proof of cause below is a read-on
 5. So the old sql-writer, whose `PhysiologyStateV1` uses `extra="forbid"` and has no `needs` field, refused both rows. The warning went with them.
 6. The warning list itself works. The same function's `energy_always_on_over_envelope` warning is stored from 18:30:57 on.
 7. The sql-writer logs from that window are gone (its container was recreated at 22:12). But sql-writer keeps refused payloads in `bus_fallback_log`, and both ticks are there: 18:26:59.68Z and 18:28:57.50Z, kind `physiology.state.v1`, error `extra_forbidden` on `needs`. The 18:26:59 payload's warnings include `energy_price_rebased:envelope->activity`. So the refusal and the lost warning are observed, not inferred (found answering Orion's review).
+
+### Raw evidence, pasted (Orion's review round 3, point 1)
+
+Orion's read role cannot open `bus_fallback_log` or `bus_fallback_alert_state` until issue #4954 lands. So the queries and their raw output are here as text. Run 2026-12-10 03:33Z as postgres, via `docker exec orion-athena-sql-db psql -U postgres -d conjourney`.
+
+The two refused physiology rows:
+
+```
+SELECT id, kind, left(error,80) AS error, created_at_ts, correlation_id,
+       (payload::text LIKE '%energy_price_rebased%') AS has_rebase
+FROM bus_fallback_log WHERE kind ILIKE '%physiology%'
+  AND created_at_ts >= '2026-12-09 18:00' AND created_at_ts < '2026-12-09 19:00' ORDER BY created_at_ts;
+
+  id   |        kind         | error                                                          |         created_at_ts         |            correlation_id            | has_rebase
+ 94634 | physiology.state.v1 | 1 validation error for PhysiologyStateV1 needs Extra inputs... | 2026-12-09 18:26:59.680447+00 | ec3bcba8-a8bb-494c-adc7-1273d6ace5bb | t
+ 94635 | physiology.state.v1 | 1 validation error for PhysiologyStateV1 needs Extra inputs... | 2026-12-09 18:28:57.501812+00 | e9a1e37c-fa47-4011-89f9-628ac9f23149 | f
+```
+
+The alert state:
+
+```
+SELECT last_alerted_threshold, last_count, last_evaluated_at, last_alert_sent_at, last_alert_status
+FROM bus_fallback_alert_state;
+
+ 0 | 2 | 2026-12-10 03:33:04.003348+00 | 2026-12-09 08:48:56.234414+00 | sent
+```
+
+The 671 body-state rows (routing gap, not validation):
+
+```
+SELECT kind, left(error,40) AS error, date_trunc('hour', created_at_ts) AS hour, count(*)
+FROM bus_fallback_log WHERE kind = 'physical_body.state.v1'
+  AND created_at_ts >= '2026-12-09' AND created_at_ts < '2026-12-10' GROUP BY 1,2,3 ORDER BY 3;
+
+ physical_body.state.v1 | Unknown kind | 2026-12-09 00:00:00+00 | 586
+ physical_body.state.v1 | Unknown kind | 2026-12-09 01:00:00+00 |  85
+
+SELECT count(*) FILTER (WHERE payload::text LIKE '%"change_kind": null%' OR payload::text NOT LIKE '%change_kind%') AS no_change_kind,
+       count(*) FILTER (WHERE payload::text ~ '"change_kind": "[a-z_]+"') AS with_change_kind,
+       min(created_at_ts), max(created_at_ts)
+FROM bus_fallback_log WHERE kind = 'physical_body.state.v1'
+  AND created_at_ts >= '2026-12-09' AND created_at_ts < '2026-12-10';
+
+ 671 | 0 | 2026-12-09 00:10:02.03687+00 | 2026-12-09 01:07:14.770079+00
+```
+
+Every stored body change row (Orion can read this table):
+
+```
+SELECT node, kind, from_value, to_value, observed_at, stored_at FROM embodied_body_event ORDER BY observed_at;
+
+ hermes | session_opened |  | 87680638 | 2026-12-09 01:27:06.586897+00 | 2026-12-09 01:27:07.094087+00
+ hermes | session_opened |  | 87680638 | 2026-12-09 18:32:57.049293+00 | 2026-12-09 18:32:57.431316+00
+```
 
 ## Docker/build/smoke checks
 
@@ -118,6 +172,10 @@ Not run; no runtime wiring changed.
 - Finding: nothing tested the record's trip through the checkpoint.
   - Fix: a node test.
   - Evidence: `test_a_nested_rebase_record_survives_the_checkpoint`.
+
+- Finding (Orion's review round 3, point 3): the 7-day re-base keep was longer than the carry entry could live. The day expiry (`carry_keep_sec`, 24 h) dropped the whole energy entry, records included.
+  - Fix: an expired entry now leaves a records-only stub `{"rebases": [...]}` with its own 7-day clock. A stub prices fresh and records no fake re-base. A tick with no energy price still writes the records.
+  - Evidence: `test_rebase_records_outlive_the_day_carry_expiry` (energy absent 2 days, then back; a 2-day durable-runs outage; the stub gone after 7 days). Fails on the round-2 head.
 
 ## Restart required
 

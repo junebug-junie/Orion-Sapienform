@@ -587,3 +587,34 @@ def test_rebase_record_edge_cases():
             for i in range(REBASE_KEEP_N + 3)][::-1]
     _, _, carry = run([reading], b=body(energy=e), carry={"energy": {**base, "rebases": many}}, cfg=act)
     assert carry["energy"]["rebases"] == many[-REBASE_KEEP_N:]
+
+
+def test_rebase_records_outlive_the_day_carry_expiry():
+    """Orion's review round 3, point 3: carry_keep_sec (1 day) dropped the whole energy entry, re-base records
+    included, so the 7-day keep held only while energy ticks kept flowing. Now an expired entry leaves a
+    records-only stub: energy missing from the payload for 2 days, then back, still finds the record, prices
+    fresh, and records no fake re-base. A 2-day durable-runs outage (no ticks at all) keeps it too."""
+    from orion.physiology.budget import REBASE_KEEP_SEC
+
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)
+    reading = R(constraint="energy", unit="usd", level=round(26 * 24 * 2.0 * 0.1213, 4), budget=100.0,
+                budget_kind="envelope")
+    other = R(constraint="heat", unit="c", level=30.0, budget=40.0, budget_kind="envelope")
+    rec = {"from": "envelope", "to": "activity", "at": NOW.isoformat()}
+    start = {"energy": {"price": 0.2, "bind": False, "rule": "activity", "rebases": [rec], "at": NOW.isoformat()}}
+    # Energy absent from the payload for two days: the day expiry turns the entry into a stub.
+    later = NOW + timedelta(days=2)
+    _, _, carry = run([other], b=body(energy=e), carry=start, now=later, cfg=cfg)
+    assert carry["energy"] == {"rebases": [rec]}
+    # Energy returns: fresh price from the stub, the record kept, no new re-base, no warning.
+    by, out, carry2 = run([reading], b=body(energy=e), carry=carry, now=later + timedelta(minutes=2), cfg=cfg)
+    assert carry2["energy"]["rebases"] == [rec] and carry2["energy"]["rule"] == "activity"
+    assert not any(w.startswith("energy_price_rebased") for w in out.warnings)
+    # A durable-runs outage of two days (the old full entry comes straight back) keeps the record as well.
+    _, out3, carry3 = run([reading], b=body(energy=e), carry=start, now=later, cfg=cfg)
+    assert carry3["energy"]["rebases"] == [rec]
+    # Past REBASE_KEEP_SEC the stub itself goes.
+    gone = NOW + timedelta(seconds=REBASE_KEEP_SEC + 60)
+    _, _, carry4 = run([other], b=body(energy=e), carry=carry, now=gone, cfg=cfg)
+    assert "energy" not in carry4

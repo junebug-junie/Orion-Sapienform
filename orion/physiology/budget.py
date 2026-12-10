@@ -483,6 +483,12 @@ def _rebase_records(prev: Mapping) -> list[dict]:
     return out
 
 
+def _live_rebase_records(prev: Mapping, now: datetime) -> list[dict]:
+    """The carried re-base records not older than REBASE_KEEP_SEC, newest REBASE_KEEP_N."""
+    live = [rec for rec in _rebase_records(prev) if (now - _parse_dt(rec["at"])).total_seconds() <= REBASE_KEEP_SEC]
+    return live[-REBASE_KEEP_N:]
+
+
 def strain_dial(constraints: list[PhysiologyConstraintReadingV1]) -> PhysiologyStrainV1:
     """Organ 5: the largest live price / its ceiling, and which constraint. exogenous_bind,
     no_reading and self-spent constraints are listed apart and do not move the dial. A pure
@@ -538,12 +544,18 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
     dial, plus the carry for the next tick ({constraint: {price, bind, ceiling_since, at}})."""
     carry = dict(carry or {})
     # Start from the last carry: a constraint absent this tick (a lane with no reading) keeps its
-    # price, bind flag and ceiling run instead of restarting at 0. Entries unseen for a day expire.
+    # price, bind flag and ceiling run instead of restarting at 0. Entries unseen for a day expire,
+    # except their re-base records: those keep their own REBASE_KEEP_SEC clock in a records-only stub
+    # (Orion's review round 3, point 3: a day without energy ticks must not erase when the rule changed).
     out_carry: dict = {}
     for name, prev in carry.items():
         at = _parse_dt((prev or {}).get("at"))
         if at is not None and 0 <= (now - at).total_seconds() <= cfg.carry_keep_sec:
             out_carry[name] = prev
+        elif isinstance(prev, Mapping):
+            live = _live_rebase_records(prev, now)
+            if live:
+                out_carry[name] = {"rebases": live}
     readings: list[PhysiologyConstraintReadingV1] = []
     warnings = list(state.warnings)
     for r in state.constraints:
@@ -556,7 +568,10 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
             allow = cfg.energy_activity_allowance_usd
             rule = "activity" if allow is not None and allow > 0 else "envelope"
             rebases = _rebase_records(prev)                 # absent or malformed records: dropped, no warning
-            if prev and (prev.get("rule") or "envelope") != rule:
+            if _parse_dt(prev.get("at")) is None:
+                prev = {}                                   # a records-only stub: no price to re-base
+            flipped = bool(prev) and (prev.get("rule") or "envelope") != rule
+            if flipped:
                 rebases.append({"from": prev.get("rule") or "envelope", "to": rule, "at": now.isoformat()})
                 prev = {}
             # Each re-base warns on every tick for REBASE_WARN_SEC, from the carry, so one lost physiology_state
@@ -576,6 +591,12 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
             rebases = kept[-REBASE_KEEP_N:]
         ask = _ask_for(r, body, now, cfg, bool(prev.get("bind")))
         if ask is None:
+            if rule is not None and (flipped or rebases):
+                # No price this tick: still carry the records. After a flip, drop the old rule's price too,
+                # so the next tick does not re-base it again.
+                base = {} if flipped else dict(out_carry.get(r.constraint) or {})
+                base.pop("rebased", None)
+                out_carry[r.constraint] = {**base, **({"rebases": rebases} if rebases else {})}
             readings.append(r)
             continue
         prev_at = _parse_dt(prev.get("at"))

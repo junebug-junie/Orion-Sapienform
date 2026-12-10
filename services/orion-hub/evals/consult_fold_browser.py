@@ -1,0 +1,252 @@
+"""Real-browser smoke for folding a consult in Hub chat (PR #4917).
+
+Loads the real templates/index.html, app.js and consult.js in headless Chromium. Every /api/* call
+is answered here, and the chat websocket is a mock, so no Hub, bus or database is touched. The
+page-load summary comes from a mocked GET /api/consults?recent_hours=48; the live consult arrives
+as consult_turn frames on the mock socket, the same rail a real consult uses.
+
+For the page-load summary line and for a live 40-turn consult, it checks:
+
+  1. A click on the line opens the text; the line then pins to the top of the thread while the
+     text scrolls under it.
+  2. A click in the text waits (still open at 250 ms), then folds, and the folded line is in view.
+  3. A real double-click on a word keeps the text open with the word selected.
+  4. A slow double-click (700 ms apart, longer than the 500 ms wait): click 1 folds, click 2 is
+     dropped before any element sees it, and the wait learns 800 ms. The next slow double-click
+     keeps the text open.
+
+It also measures, without failing on it, what a chat message that lands right after a fold does to
+the folded line's place (app.js scrolls the thread to the bottom on every message; issue #4953).
+
+Run (needs the `playwright` Python package and a Chromium for it; Tailwind comes from its CDN):
+
+    python services/orion-hub/evals/consult_fold_browser.py
+
+Exit 0 on pass, 1 on any failed check.
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import sys
+from pathlib import Path
+
+HUB = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+TURNS = 40
+
+
+def render_index() -> str:
+    from claude_address_browser import render_index as _render
+
+    return _render()
+
+
+def _turns(prefix: str) -> list:
+    return [
+        {"turn_no": i + 1, "speaker": "Claude" if i % 2 else "Orion",
+         "text": f"{prefix} turn {i + 1} sentence one. " + "Words to read and copy in this consult. " * 8}
+        for i in range(TURNS)
+    ]
+
+
+def run() -> int:
+    from playwright.sync_api import sync_playwright
+
+    failures: list = []
+    index_html = render_index()
+
+    def check(cond: bool, label: str) -> None:
+        print(("PASS " if cond else "FAIL ") + label)
+        if not cond:
+            failures.append(label)
+
+    def handle(route, request):
+        url = request.url
+        if url.startswith("https://cdn.tailwindcss.com") or url.startswith("https://fonts."):
+            return route.continue_()
+        if not url.startswith("http://hub.smoke"):
+            return route.abort()
+        rest = url.split("://", 1)[1]
+        path = "/" + rest.split("/", 1)[1] if "/" in rest else "/"
+        path_only = path.split("?", 1)[0]
+        if path_only in ("/", "/index.html"):
+            return route.fulfill(status=200, body=index_html, content_type="text/html")
+        if path_only.startswith("/static/"):
+            file = HUB / path_only.lstrip("/")
+            if file.is_file():
+                ctype = mimetypes.guess_type(str(file))[0] or "application/octet-stream"
+                return route.fulfill(status=200, body=file.read_bytes(), content_type=ctype)
+            return route.fulfill(status=404, body="")
+        if path_only == "/api/consults" and "recent_hours=48" in path:
+            body = {"consults": [{"consult_id": "s1", "status": "answered", "answer": "by design",
+                                  "question": "why does the lease stall?", "created_at": "2026-12-09T01:00:00Z"}]}
+            return route.fulfill(status=200, body=json.dumps(body), content_type="application/json")
+        if path_only == "/api/consults/s1":
+            return route.fulfill(status=200, body=json.dumps({"turns": _turns("Summary")}),
+                                 content_type="application/json")
+        if path_only == "/api/session":
+            return route.fulfill(status=200, body=json.dumps({"session_id": "sess-smoke"}), content_type="application/json")
+        if path_only.startswith("/api/"):
+            return route.fulfill(status=200, body="[]" if request.method == "GET" else "{}", content_type="application/json")
+        return route.fulfill(status=404, body="")
+
+    sockets: list = []
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        errors: list = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.route_web_socket("**/ws", lambda ws: sockets.append(ws))
+        page.route("**/*", handle)
+
+        def frame(obj: dict) -> None:
+            sockets[-1].send(json.dumps(obj))
+
+        def say(text: str) -> None:
+            frame({"kind": "room_claude_utterance", "speaker": "Claude", "llm_response": text, "ok": True,
+                   "correlation_id": "c-" + text[:6], "request_id": "r-" + text[:6], "message_id": "m-" + text[:12]})
+
+        def load() -> None:
+            # A fresh page each scenario, so the fold wait starts at 500 ms (it learns per page).
+            sockets.clear()
+            page.goto("http://hub.smoke/")
+            page.wait_for_selector("#conversation", state="visible", timeout=20000)
+            page.wait_for_selector('#conversation [data-role="consult-summary"]', timeout=20000)
+            page.wait_for_timeout(1000)
+            check(bool(sockets), "chat socket connected to the mock")
+            # Every click that reaches an element (not dropped by the thread's guard) bubbles to document.
+            page.evaluate("""() => { window.reached = []; document.addEventListener('click',
+                e => window.reached.push({detail: e.detail, cls: String(e.target.className || '').slice(0, 40)})); }""")
+            for i in range(3):
+                say(f"Chat bubble before {i}. " + "Plain chat text. " * 10)
+            for t in _turns("Live"):
+                frame({"kind": "consult_turn", "consult_id": "c1", "speaker": t["speaker"], "turn_no": t["turn_no"],
+                       "llm_response": t["text"]})
+            for i in range(8):
+                say(f"Chat bubble after {i}. " + "Plain chat text. " * 10)
+            page.wait_for_function("() => document.querySelectorAll('#conversation [data-role=\"consult-chain\"] [data-role=\"consult\"]').length === %d" % TURNS)
+
+        geo = """([root, lineSel, detailSel]) => {
+            const conv = document.getElementById('conversation');
+            const c = conv.getBoundingClientRect();
+            const r = document.querySelector(root);
+            const line = r.querySelector(lineSel); const detail = r.querySelector(detailSel);
+            const l = line.getBoundingClientRect();
+            let point = null;
+            if (detail.style.display !== 'none') {
+              for (const b of detail.querySelectorAll('div')) {
+                const br = b.getBoundingClientRect();
+                if (!b.children.length && b.textContent.length > 40 && br.top > l.bottom + 4 && br.bottom < c.bottom - 4) {
+                  point = {x: br.left + 30, y: br.top + Math.min(8, br.height / 2)}; break; }
+              }
+            }
+            return {open: detail.style.display !== 'none', lineTop: l.top - c.top, lineBottom: l.bottom - c.top,
+                    height: c.height, pos: getComputedStyle(line).position, point,
+                    inView: l.bottom > c.top && l.top < c.bottom};
+        }"""
+
+        def scenario(name: str, root: str, line_sel: str, detail_sel: str) -> None:
+            args = [root, line_sel, detail_sel]
+            g = lambda: page.evaluate(geo, args)  # noqa: E731
+
+            def open_and_scroll() -> dict:
+                page.evaluate("([root, s]) => document.querySelector(root).querySelector(s).scrollIntoView({block: 'start'})", [root, line_sel])
+                page.wait_for_timeout(100)
+                if not g()["open"]:
+                    page.locator(root).locator(line_sel).click()
+                page.wait_for_timeout(400)
+                page.evaluate("() => { document.getElementById('conversation').scrollTop += 600; }")
+                page.wait_for_timeout(150)
+                return g()
+
+            s = open_and_scroll()
+            check(s["open"], f"{name}: a click on the line opens the text")
+            check(s["pos"] == "sticky" and abs(s["lineTop"]) <= 2, f"{name}: the open line pins to the thread top ({s['pos']}, top {s['lineTop']:.0f})")
+            check(bool(s["point"]), f"{name}: found visible text to click")
+            if not s["point"]:
+                return
+            x, y = s["point"]["x"], s["point"]["y"]
+
+            wait = page.evaluate("() => OrionConsult.foldWaitMs()")
+            page.mouse.click(x, y)
+            page.wait_for_timeout(250)
+            check(g()["open"], f"{name}: a click in the text is still open at 250 ms")
+            page.wait_for_timeout(wait)
+            f = g()
+            check(not f["open"] and f["inView"], f"{name}: then it folds and the folded line is in view (top {f['lineTop']:.0f})")
+
+            s = open_and_scroll()
+            x, y = s["point"]["x"], s["point"]["y"]
+            page.mouse.dblclick(x, y)
+            page.wait_for_timeout(900)
+            sel = page.evaluate("() => String(getSelection())")
+            check(g()["open"] and bool(sel.strip()), f"{name}: a double-click keeps it open and selects a word ({sel.strip()[:20]!r})")
+
+            # Slow double-click: 700 ms apart, longer than the 500 ms wait.
+            page.evaluate("() => { getSelection().removeAllRanges(); window.reached = []; }")
+            wait0 = page.evaluate("() => OrionConsult.foldWaitMs()")
+            s = open_and_scroll()
+            x, y = s["point"]["x"], s["point"]["y"]
+            page.evaluate("() => { window.reached = []; }")
+            page.mouse.move(x, y)
+            page.mouse.down(click_count=1)
+            page.mouse.up(click_count=1)
+            page.wait_for_timeout(700)
+            folded = not g()["open"]
+            page.mouse.down(click_count=2)
+            page.mouse.up(click_count=2)
+            page.wait_for_timeout(100)
+            reached = page.evaluate("() => window.reached")
+            learned = page.evaluate("() => OrionConsult.foldWaitMs()")
+            check(wait0 == 500, f"{name}: the fold wait starts at 500 ms ({wait0})")
+            if wait0 == 500:
+                check(folded, f"{name}: a slow double-click's first click folds (wait {wait0} ms)")
+                check([r["detail"] for r in reached] == [1], f"{name}: its second click is dropped before any element sees it ({reached})")
+                check(780 <= learned <= 1300, f"{name}: the wait learns the slow double-click ({learned} ms)")
+            s = open_and_scroll()
+            x, y = s["point"]["x"], s["point"]["y"]
+            page.mouse.move(x, y)
+            page.mouse.down(click_count=1)
+            page.mouse.up(click_count=1)
+            page.wait_for_timeout(max(0, learned - 350))  # slower than 500 ms, well inside the learned wait
+            page.mouse.down(click_count=2)
+            page.mouse.up(click_count=2)
+            page.wait_for_timeout(learned + 300)
+            check(g()["open"], f"{name}: after learning, a slow double-click keeps it open")
+
+        load()
+        scenario("page-load summary", '#conversation [data-role="consult-summary"]', "button", "div[data-consult-detail], :scope > div:last-child")
+        load()
+        scenario("live consult", '#conversation [data-role="consult-chain"]', "[data-consult-preview]", "[data-consult-detail]")
+
+        # Measured, not asserted: a chat message right after a fold (issue #4953).
+        root, line_sel, detail_sel = '#conversation [data-role="consult-chain"]', "[data-consult-preview]", "[data-consult-detail]"
+        page.evaluate("([root, s]) => document.querySelector(root).querySelector(s).scrollIntoView({block: 'start'})", [root, line_sel])
+        if not page.evaluate(geo, [root, line_sel, detail_sel])["open"]:
+            page.locator(root).locator(line_sel).click()
+        page.wait_for_timeout(300)
+        page.evaluate("() => { document.getElementById('conversation').scrollTop += 600; }")
+        page.wait_for_timeout(150)
+        s = page.evaluate(geo, [root, line_sel, detail_sel])
+        page.mouse.click(s["point"]["x"], s["point"]["y"])
+        page.wait_for_timeout(page.evaluate("() => OrionConsult.foldWaitMs()") + 300)
+        before = page.evaluate(geo, [root, line_sel, detail_sel])
+        say("A chat message that lands right after the fold. " + "Plain chat text. " * 10)
+        page.wait_for_timeout(300)
+        after = page.evaluate(geo, [root, line_sel, detail_sel])
+        print(f"INFO chat message after a fold: folded line in view before={before['inView']} (top {before['lineTop']:.0f}), "
+              f"after={after['inView']} (top {after['lineTop']:.0f}, thread height {after['height']:.0f})")
+
+        check(not errors, f"no page errors ({errors[:2]})")
+        browser.close()
+
+    print("ok" if not failures else f"{len(failures)} failed")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(run())

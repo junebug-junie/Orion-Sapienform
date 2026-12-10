@@ -51,6 +51,7 @@ No bus channel, schema, or API change.
 - `services/orion-hub/static/css/style.css`: `.consult-chain-pin` pins the top line inside its own chain, at the scroll edge, in the thread's own colour
 - `services/orion-hub/tests/test_consult_js.py`: a body click folds; a double-click that has a selection does not; a double-click whose selection lands after click 2, a double-click with no selection, a drag started inside the wait, and a new turn inside the wait all keep it open
 - `services/orion-hub/README.md`: the chat sentence matches the new click
+- `services/orion-hub/evals/consult_fold_browser.py` + `tests/test_consult_fold_browser_smoke.py`: browser smoke on the real index.html + app.js + consult.js, mocked `/api/consults?recent_hours=48` and chat socket; runs on every pull request in `.github/workflows/schedule-browser-smoke.yml` (replaces the hand-run `evals/consult_fold_browser.mjs`)
 
 ## Schema / bus / API changes
 
@@ -73,7 +74,9 @@ No bus channel, schema, or API change.
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest services/orion-hub/tests/test_consult_js.py -q
-26 passed in 8.96s
+37 passed in 23.90s
+python services/orion-hub/evals/consult_fold_browser.py  (wrapped by tests/test_consult_fold_browser_smoke.py)
+26 PASS, ok
 ```
 
 Mutation check: with the mouse-press cancel replaced by a handler that does nothing,
@@ -134,8 +137,10 @@ No restart required. After this is on main, reload the Hub page.
 
 - Severity: low
 - Concern: a click in the text waits 500 ms before the chain folds, so a double-click can select a word. A page cannot read the OS double-click time; 500 ms is the Windows and macOS default. A slower second click finds the text already folded and does not reopen it. Live behavior is UNVERIFIED until this is on main and the Hub page is reloaded.
-- Mitigation: the wait is covered by the node tests and a headless Chromium check. A click on the top line still folds at once. The Chromium page copies the thread box; it is not the real Hub page with Tailwind loaded.
-- Issues: none opened, none closed. Issue #4722 stays open for the live check.
+- Mitigation: the wait is covered by the node tests and a browser smoke on the real index.html and app.js (mocked API and socket, so no live data). A click on the top line still folds at once. A slower OS double-click folds on its first click once; its second click is dropped, and the page then learns the longer wait.
+- Concern: a chat message that lands after a fold scrolls the thread to the bottom, so she loses the folded line. Measured: the line goes from in view to 793 px above the view. This is Hub's general scroll-to-bottom on every message (app.js:8258), not new here. Issue #4953.
+- Issues: opened issue #4953. None closed. Issue #4722 stays open for the live check and now carries needs-juniper.
+- **Juniper, after merge:** reload Hub, open a consult, click once in its text and double-click a word. Tell us if the click folds it and the double-click keeps the word selected.
 
 ## PR link
 
@@ -147,4 +152,28 @@ https://github.com/junebug-junie/Orion-Sapienform/pull/4917
 - The fold wait is 500 ms (was 400 ms). A test pins two clicks 450 ms apart (stays open) and 550 ms apart (folds once, click 2 does not reopen).
 - After a fold, the thread scrolls the folded line back into view if it left it (`keepLineInView`). In headless Chromium with 30 chat bubbles after a 40-turn consult, the old code left the line 1769 px above the view; the new code puts it at the top edge.
 - `test_the_pin_offset_matches_the_thread_padding` ties `top: -12px` in style.css to `p-3` in index.html.
-- `services/orion-hub/evals/consult_fold_browser.mjs` is the browser check, in the repo now (Chromium + Tailwind CDN + style.css): `node services/orion-hub/evals/consult_fold_browser.mjs <chrome>` prints the numbers and `ok`.
+- The browser check was a hand-run `.mjs`; review 3 replaced it with a CI browser smoke (below).
+
+## Orion review 3 (keep-up run, 2026-12-10)
+
+- Q1: a chat message after a fold does move her to the bottom (measured, 793 px). Hub-wide scroll rule; issue #4953. Said in the risk section.
+- Q2: a fold now drops the rest of the double-click it beat. The thread has one capture-phase click listener. A click the OS counts as click 2 or 3 (detail > 1), arriving after a fold that fired since click 1, is stopped before any button sees it.
+- Q3: the wait learns. A double-click whose 2nd click came later than the wait sets the wait to that gap + 100 ms (cap 2000 ms) for the page's life.
+- Q4: browser smoke in `schedule-browser-smoke.yml`, on the real index.html + app.js. Output:
+
+```text
+PASS page-load summary / live consult: line opens; pins (sticky, top 1); still open at 250 ms; folds, line in view;
+     double-click keeps a word selected; slow double-click (700 ms): click 1 folds, click 2 dropped
+     (only the detail-1 click reached an element), wait learns ~807 ms; next slow double-click stays open
+     (each scenario on a fresh page, so both start at 500 ms)
+INFO chat message after a fold: folded line in view before=True (top 0), after=False (top -793, thread height 354)
+ok
+```
+
+- Mutation checks: with the guard's stopPropagation removed, or the learning line removed, test_a_slow_second_click_after_a_fold_is_dropped_and_the_wait_learns_from_it fails.
+- Q5: issue #4722 now carries needs-juniper, so the session-start hook lists it at every session. Juniper's line is in the risk section.
+- Code review subagent (review 3 diff):
+  - Finding: a double-click whose first click the thread never saw left a stale or infinite gap, so the wait jumped to the 2000 ms cap, and the click was dropped with no fold. Fix: learn and drop only when a fold fired after the recorded first click, and ignore a gap above the cap. Evidence: test_a_double_click_whose_first_click_the_thread_never_saw_neither_learns_nor_is_dropped.
+  - Finding: click gaps used the wall clock at handler time. Fix: the click's own `timeStamp` and `performance.now()`, one monotonic clock.
+  - Finding: the smoke's live-consult half silently skipped the drop-and-learn checks (the wait had already learned), and its windows were tight for CI. Fix: a fresh page per scenario, a check that the wait starts at 500 ms, a looser upper bound, and the second slow double-click timed from the learned wait.
+  - Not changed: a fold still pending from a click in a consult can drop click 2 of a double-click elsewhere that lands right after that fold. The layout moved under the cursor, so this is the same case the guard exists for.

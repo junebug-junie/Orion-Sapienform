@@ -642,3 +642,89 @@ def test_the_pin_offset_matches_the_thread_padding():
     padding = {"p-2": 8, "p-3": 12, "p-4": 16}
     found = [padding[c] for c in conv.group(1).split() if c in padding]
     assert found == [-int(top.group(1))]
+
+
+GUARD = """
+      globalThis.document = doc;
+      globalThis.getSelection = () => null;
+      // A browser runs the thread's capture listener first; a stopped click never reaches the chain.
+      function fire(chain, e) {
+        let stopped = false;
+        const ev = Object.assign({stopPropagation() { stopped = true; }, preventDefault() {}}, e);
+        conv.handlers.click(ev);
+        if (!stopped) chain.handlers.click(ev);
+        return stopped;
+      }
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+"""
+
+
+def test_a_slow_second_click_after_a_fold_is_dropped_and_the_wait_learns_from_it():
+    # Orion review 3, Q2 + Q3: her OS double-click time is 700 ms here, longer than the 500 ms wait.
+    # Click 1 folds; click 2 (detail 2) lands on whatever moved under the cursor. The thread drops it,
+    # so it cannot press a button or reopen a consult. The wait learns 700 + 100 ms, so her next slow
+    # double-click keeps the text open.
+    got = _node(GUARD + """
+      fire(chain, {detail: 1, target: preview});
+      const start = api.foldWaitMs();
+      chain.handlers.mousedown({detail: 1, target: body});
+      fire(chain, {detail: 1, target: body});
+      await new Promise(r => setTimeout(r, 700));
+      const folded = detail.style.display;
+      chain.handlers.mousedown({detail: 2, target: preview});
+      const dropped = fire(chain, {detail: 2, target: preview});
+      const afterDropped = detail.style.display;
+      const learned = api.foldWaitMs();
+      fire(chain, {detail: 1, target: preview});
+      chain.handlers.mousedown({detail: 1, target: body});
+      fire(chain, {detail: 1, target: body});
+      await new Promise(r => setTimeout(r, 700));
+      chain.handlers.mousedown({detail: 2, target: body});
+      const secondDropped = fire(chain, {detail: 2, target: body});
+      await new Promise(r => setTimeout(r, 1000));
+      return [start, folded, dropped, afterDropped, learned, secondDropped, detail.style.display];
+    """)
+    start, folded, dropped, after_dropped, learned, second_dropped, final = got
+    assert start == 500
+    assert folded == "none"
+    assert dropped is True
+    assert after_dropped == "none"
+    assert 790 <= learned <= 900
+    assert second_dropped is False
+    assert final == ""
+
+
+def test_the_guard_drops_only_the_rest_of_a_double_click_that_a_fold_beat():
+    # A double-click with no fold since its first click passes (a double-click on a word elsewhere).
+    # A fresh single click after a fold passes (she can click a button right after a fold).
+    got = _node(GUARD + """
+      const quick1 = fire(chain, {detail: 1, target: preview});
+      const quick2 = fire(chain, {detail: 2, target: preview});
+      fire(chain, {detail: 1, target: body});
+      await new Promise(r => setTimeout(r, 600));
+      const folded = detail.style.display;
+      const fresh = fire(chain, {detail: 1, target: preview});
+      return [quick1, quick2, folded, fresh, detail.style.display, api.foldWaitMs()];
+    """)
+    assert got == [False, False, "none", False, "", 500]
+
+
+def test_a_double_click_whose_first_click_the_thread_never_saw_neither_learns_nor_is_dropped():
+    # Code review: its first click landed outside the thread, so no fold fired after it. The wait
+    # must not jump to the 2000 ms cap, and the click must reach its target.
+    got = _node(GUARD + """
+      const dropped = fire(chain, {detail: 2, target: preview});
+      fire(chain, {detail: 1, target: preview});
+      fire(chain, {detail: 1, target: body});
+      await new Promise(r => setTimeout(r, 600));
+      await new Promise(r => setTimeout(r, 3000));
+      const stale = fire(chain, {detail: 2, target: preview});
+      return [dropped, stale, api.foldWaitMs()];
+    """)
+    # A detail-2 click 3.6 s after its recorded first click is a stale gap: dropped (a fold fired
+    # since), but never learned from.
+    assert got == [False, True, 500]

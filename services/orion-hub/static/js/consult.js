@@ -118,6 +118,54 @@
   // is the Windows and macOS default and is longer than GNOME's 400 ms. A second
   // click later than this is a new single click: the text has already folded.
   const FOLD_WAIT_MS = 500;
+  // The page learns a slower OS setting. A double-click whose 2nd click came
+  // later than the wait (its detail is 2, so the OS counted it as one double-
+  // click) sets the wait to that gap plus FOLD_WAIT_MARGIN_MS, for the rest of
+  // the page's life. FOLD_WAIT_MAX_MS caps it so a fold never feels stuck.
+  const FOLD_WAIT_MARGIN_MS = 100;
+  const FOLD_WAIT_MAX_MS = 2000;
+  let foldWaitMs = FOLD_WAIT_MS;
+  let lastSingleClickAt = -Infinity;
+  let lastFoldAt = -Infinity;
+
+  // One capture-phase click listener on the thread, installed once. It runs
+  // before any button inside the thread sees the click.
+  // 1. It times each double-click, so the fold wait can learn (above).
+  // 2. A fold from the text moves what is under her cursor. If the OS still
+  //    counts her next click as part of the same double-click (detail 2 or
+  //    more) and a fold fired since its first click, that click was meant for
+  //    the text that is gone. It is dropped, so it cannot press a Copy or
+  //    Expand button, or open another consult, that moved under the cursor.
+  // One monotonic clock for clicks and folds: a click's own timeStamp (when
+  // she clicked, not when a busy page ran the handler) and performance.now()
+  // share it. Date.now() is the fallback outside a browser.
+  function clock() {
+    const perf = global.performance;
+    return perf && typeof perf.now === "function" ? perf.now() : Date.now();
+  }
+  function clickTime(e) {
+    return typeof e.timeStamp === "number" && e.timeStamp > 0 ? e.timeStamp : clock();
+  }
+
+  function guardClicks(container) {
+    if (!container || container.consultClickGuard || typeof container.addEventListener !== "function") return;
+    container.consultClickGuard = true;
+    container.addEventListener("click", function (e) {
+      if (!e) return;
+      const at = clickTime(e);
+      if (!(e.detail > 1)) { lastSingleClickAt = at; return; }
+      // Only a fold that fired after this double-click's first click counts.
+      if (!(lastFoldAt > lastSingleClickAt)) return;
+      // Learn only from a gap the OS could call one double-click. A missed
+      // first click (it landed outside the thread) leaves a stale gap: ignored.
+      const gap = at - lastSingleClickAt;
+      if (e.detail === 2 && gap > foldWaitMs && gap <= FOLD_WAIT_MAX_MS) {
+        foldWaitMs = Math.min(FOLD_WAIT_MAX_MS, gap + FOLD_WAIT_MARGIN_MS);
+      }
+      if (typeof e.stopPropagation === "function") e.stopPropagation();
+      if (typeof e.preventDefault === "function") e.preventDefault();
+    }, true);
+  }
 
   // After a fold the open text is gone, so the browser no longer knows where she
   // was reading. Bring the folded line into the thread's view if it left it, so
@@ -139,6 +187,7 @@
   // outside the text calls onLine (null when the line has its own handler).
   function foldFromBody(root, line, detail, doc, onLine) {
     let pending = null;
+    guardClicks(conversation(doc));
     root.cancelFold = function () {
       if (pending) { clearTimeout(pending); pending = null; }
     };
@@ -154,8 +203,9 @@
         pending = null;
         if (selectionInside(root)) return;
         detail.style.display = "none";
+        lastFoldAt = clock();
         keepLineInView(conversation(doc), line);
-      }, FOLD_WAIT_MS);
+      }, foldWaitMs);
     });
   }
 
@@ -511,7 +561,8 @@
   }
 
   global.OrionConsult = { onFrame: onFrame, renderTurn: renderTurn, renderBrief: renderBrief, renderSummary: renderSummary,
-    statusText: statusText, refText: refText, loadRecentConsults: loadRecentConsults };
+    statusText: statusText, refText: refText, loadRecentConsults: loadRecentConsults,
+    foldWaitMs: function () { return foldWaitMs; } };
   if (global.document && global.document.addEventListener) {
     global.document.addEventListener("DOMContentLoaded", function () { loadRecentConsults(); });
   }

@@ -175,8 +175,8 @@ No restart required.
 - Concern: the waiver is shown live only on this pull request.
 - Mitigation: issue #4931 (opened, verify-live) holds the second proof after the merge.
 - Severity: low
-- Concern: putting the description back at 20:46:02Z started no new check run, though the edit 70 seconds earlier did. Cause UNVERIFIED.
-- Mitigation: the next push starts a run at a new head. If an edit is missed again, file it.
+- Concern: putting the description back at 20:46:02Z started no new check run, though the edit 70 seconds earlier did. Cause UNVERIFIED. Evidence: the pull request's `userContentEdits` (GraphQL) lists the 20:46:02Z edit; `gh run list --workflow pull-request-brief.yml --branch feat/brief-required-check` and the check runs on head 91c4c42263 have no run between 20:45:29Z and the push at 20:54:52Z. The repo events API is not the source: it showed only label events.
+- Mitigation: a push is not a reliable backstop, because it fires only on a push, and a re-run replays the old description. The procedure doc now says so and says how to force a fresh read. Reading the live description from the API, so that a re-run is fresh, is follow-up work.
 
 Issues opened: issue #4928, issue #4930, issue #4931. Issue closed on merge: issue #4653.
 

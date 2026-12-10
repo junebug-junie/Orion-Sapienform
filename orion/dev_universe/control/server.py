@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -96,8 +97,20 @@ def ping_line(kind: str) -> str:
     return f"[flag {kind}] run: scripts/universe digest"
 
 
+USER_SETTINGS = Path.home() / ".claude" / "settings.json"
+
+
+def _mentions_poke(settings: Path) -> bool:
+    try:
+        return b"dev_universe_poke.py" in settings.read_bytes()
+    except OSError:
+        return False
+
+
 def can_bind(folder: str) -> bool:
-    """True when the checkout claude starts in has a SessionStart hook that logs session_bound.
+    """True when the checkout claude starts in has a SessionStart hook that logs session_bound,
+    registered in that checkout's .claude/settings.json or settings.local.json, or in ~/.claude/settings.json
+    (Claude Code loads all three).
     Claude Code loads hooks from the folder's own checkout, so a worktree on a branch older
     than this feature never binds; spawn_unbound skips those spawns instead of crying wolf."""
     p = Path(folder)
@@ -105,9 +118,12 @@ def can_bind(folder: str) -> bool:
         hook = d / "scripts" / "hooks" / "dev_universe_poke.py"
         if hook.is_file():
             try:
-                return b"session_bound" in hook.read_bytes()
+                if b"session_bound" not in hook.read_bytes():
+                    return False
             except OSError:
                 return False
+            return any(_mentions_poke(s) for s in (d / ".claude" / "settings.json",
+                                                   d / ".claude" / "settings.local.json", USER_SETTINGS))
         if (d / ".git").exists():
             return False
     return False
@@ -566,6 +582,22 @@ class Control:
             raise Refused(403, f"only the session itself ({from_session}) or juniper can submit its handoff")
         # The Prime seat always starts in the main checkout, whatever the page says.
         folder = self.check_folder(self.main_checkout if prime_handoff else self._folder_of(meta.get("worktree")))
+        # A successor in a checkout whose own hooks cannot log session_bound (a branch older than
+        # this feature) would never join its predecessor on the map and nothing would flag it.
+        if not can_bind(folder):
+            raise self._refuse_handoff(actor, cls, command_id, from_session, meta, folder,
+                                       f"{folder} has no hook that binds a successor (its branch predates the "
+                                       "Claude universe handoff); merge main into that worktree first")
+        # One live successor per session. A predecessor left open must not start a second worker
+        # in the same lineage: same_file exempts one lineage, so the two could clobber unseen.
+        for h in self.handoffs():
+            if h.get("from_session") == from_session:
+                prev = self._handoff_result(h).get("tmux")
+                if prev and self.tmux_exists(prev):
+                    raise self._refuse_handoff(actor, cls, command_id, from_session, meta, folder,
+                                               f"this session already handed off to tmux {prev}, which still "
+                                               f"runs; continue there. To see whether it is stuck or working: tmux -L {prev} "
+                                               f"capture-pane -p -t {prev}. Only if stuck: tmux -L {prev} kill-server")
         taken = set(tangents)
         plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
         for t in page["tangents"]:
@@ -623,8 +655,25 @@ class Control:
                      lineage=lineage, spawn_id=got["spawn_id"], tmux=got["tmux"], page_path=str(path), worktree=folder,
                      prs=meta.get("prs") or [], parked=parked, seconded=seconded, prime=prime_handoff,
                      **self._budget_facts(from_session, prime=prime_handoff))
+        # The budget hook reads this and stops nudging the predecessor.
+        try:
+            mark = self.state / "budget" / f"{from_session}.handed_off"
+            mark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _write_private(mark, got["spawn_id"] + "\n")
+        except OSError as exc:
+            print(f"handed-off marker for {from_session} not written: {exc}", flush=True)
         return self._handoff_result({"spawn_id": got["spawn_id"], "tmux": got["tmux"], "lineage": lineage,
                                      "parked": parked, "seconded": seconded, "page_path": str(path)})
+
+    def _refuse_handoff(self, actor: str, cls: str, command_id: str, from_session: str, meta: dict,
+                        folder: str, reason: str) -> "Refused":
+        """Log a refused handoff (the digest shows it, so a stalled lineage is visible) and return the 409."""
+        try:
+            self._append("handoff_refused", actor, cls, command_id, session_id=from_session,
+                         from_session=from_session, lineage=str(meta.get("lineage")), worktree=folder, reason=reason)
+        except Exception as exc:  # the refusal still stands
+            print(f"handoff_refused not logged: {exc}", flush=True)
+        return Refused(409, reason)
 
     def _handoff_result(self, h: dict) -> dict:
         """The submit result, from a result dict or a logged handoff event."""
@@ -753,8 +802,19 @@ def allowed_hosts(port: int) -> frozenset[str]:
     return frozenset({f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"})
 
 
+def started_commit(repo: Path = Path(__file__).resolve().parents[3]) -> str | None:
+    """The git commit this process's code was loaded from, so /health proves which build runs."""
+    try:
+        p = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=10", "HEAD"], capture_output=True,
+                           text=True, timeout=5)
+        return p.stdout.strip() or None if p.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def make_app(control: Control, *, token: Callable[[], str], prime_token: Callable[[], str],
              flag_seconds: float | None = FLAG_SECONDS) -> web.Application:
+    commit = started_commit()
     cmd_lock = asyncio.Lock()
 
     def who(request: web.Request) -> str | None:
@@ -813,7 +873,8 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         return web.json_response(result, status=status)
 
     async def health(_):
-        return web.json_response({"ok": True, "cursor": control.log.size(), "flag_ticks": control.ticks})
+        return web.json_response({"ok": True, "cursor": control.log.size(), "flag_ticks": control.ticks,
+                                  "commit": commit})
 
     async def get_sessions(_):
         return web.json_response(await asyncio.to_thread(control.sessions_view))

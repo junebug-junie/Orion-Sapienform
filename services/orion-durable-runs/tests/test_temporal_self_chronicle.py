@@ -323,6 +323,37 @@ def test_abandoned_deferral_finalised_ninety_minutes_later_is_counted_late():
     assert json.loads(store.frame)["skipped_at_or_before_watermark"] == 1
 
 
+def test_census_written_three_hours_after_its_window_end_is_counted_late():
+    """The measure pass runs 24 h from boot, not at a fixed hour: live 2026-12-09 the row for the 07:00Z window landed
+    ~3 h later. Beyond the 30-min probe it was never read, so Orion never saw a census."""
+    w, store = scenario(), FakeStore()
+    w.add("rhythm_measure", {"window_end": T0 + timedelta(minutes=10), "clock_count": 46, "measured_count": 28,
+                             "burst_count": 0, "skipped_count": 18, "load_holds_ge_10m": 0, "clocks": []},
+          delay=timedelta(hours=3))
+    run(chronicler(w, store), w, T0 + timedelta(hours=3, minutes=30))
+    assert any(i.startswith("rhythm_measure:") for i in event_ids(store, late=True))
+
+
+def test_census_waits_for_every_registry_clock_and_says_so(caplog):
+    """The pass writes one clock at a time; a census stored half-written is never re-read (code review). Orion's
+    review of PR #4859, round 2: a short window is held back WITH a log line, once per window, never in silence."""
+    import logging
+
+    from app.temporal_self_sources import QUERIES, complete_census_rows, rhythm_clock_count
+    (q,) = [x for x in QUERIES if x.kind == "rhythm_measure"]
+    assert "rhythm_clock_count" not in q.sql  # checked in Python, so it can log
+    assert rhythm_clock_count() >= 40  # the registry, not a constant (46 clocks on 2026-12-09)
+    short = {"window_end": "2026-12-09 07:00:00+00:00", "clock_count": 45}
+    full = {"window_end": "2026-12-08 07:00:00+00:00", "clock_count": 46}
+    warned: set = set()
+    with caplog.at_level(logging.WARNING, logger="app.temporal_self_sources"):
+        assert complete_census_rows([short, full], 46, warned) == [full]
+        assert complete_census_rows([short], 46, warned) == []          # still short: not logged twice
+        assert complete_census_rows([dict(short, clock_count=46)], 46, warned) == [dict(short, clock_count=46)]
+    lines = [r.getMessage() for r in caplog.records if "temporal_self_census_incomplete" in r.getMessage()]
+    assert len(lines) == 1 and "rows=45 registry_clocks=46" in lines[0]
+
+
 def test_a_row_whose_available_time_moves_later_is_not_folded_twice():
     """An upsert that rewrites completed_at (curiosity_offer_decisions.py's outcome upsert) makes
     the same run available again later; it must not become a second arc."""
@@ -463,3 +494,39 @@ def test_late_deferrals_count_in_the_body_thermal_refusals():
     first_a = min((json.loads(v) for v in store.arcs.values() if json.loads(v)["subject_ref"] == "A"),
                   key=lambda a: a["began_at"])
     assert first_a["body"]["thermal_refusals"] == 1
+
+
+def test_a_replica_note_the_drift_guard_drops_is_logged_once(caplog):
+    """Orion's review of PR #4859, round 2, question 3: the guard's drops are countable from the log, one line per
+    act, and the note text is never logged."""
+    import logging
+
+    from app.temporal_self_sources import SourceReader
+
+    reader = SourceReader(pool=None, tz_name="America/Denver")
+    eaten = {"act_id": "act_x", "actor": "curiosity.replica", "outcome_note": "answered Prime's focus f1: support [arm=treated]"}
+    clean = {"act_id": "act_y", "actor": "curiosity.replica", "outcome_note": "answered Prime's focus f1: support (treated)"}
+    with caplog.at_level(logging.WARNING, logger="app.temporal_self_sources"):
+        reader._log_arm_guard_drops([eaten, clean])
+        reader._log_arm_guard_drops([eaten])
+    lines = [r.getMessage() for r in caplog.records if "temporal_self_replica_arm_guard_drop" in r.getMessage()]
+    assert lines == ["temporal_self_replica_arm_guard_drop act_id=act_x actor=curiosity.replica"]
+
+
+def test_census_reader_adds_the_band_verdict_from_the_registry():
+    """Orion's review of PR #4859, round 3, question 3: the reader marks each measured clock with the band check the
+    measure pass logs. Skipped clocks and in-band clocks get no key; a JSON string from the driver is parsed."""
+    import json
+
+    from app.temporal_self_sources import census_band_verdicts
+
+    bands = {"phys": (1, 300.0), "inv": (1, 300.0), "ok": (1, 120.0), "ev": (1, None), "skip": (1, 300.0)}
+    clocks = [{"id": "phys", "median_tick_gap_sec": 720.0, "burst": False},
+              {"id": "inv", "median_tick_gap_sec": 3616.0, "burst": False},
+              {"id": "ok", "median_tick_gap_sec": 120.0, "burst": False},
+              {"id": "ev", "median_tick_gap_sec": 99999.0, "burst": False},
+              {"id": "skip", "median_tick_gap_sec": None, "skip_reason": "unverified_source"},
+              {"id": "gone", "median_tick_gap_sec": 5.0}]
+    (row,) = census_band_verdicts([{"window_end": "w", "clocks": json.dumps(clocks)}], bands)
+    got = {c["id"]: c.get("band_verdict") for c in row["clocks"]}
+    assert got == {"phys": "above_band", "inv": "source_mismatch", "ok": None, "ev": None, "skip": None, "gone": None}

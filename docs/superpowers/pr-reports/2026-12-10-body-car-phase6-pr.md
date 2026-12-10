@@ -191,6 +191,25 @@ Two independent reviewers read the branch (Pi runtime; everything else). Neither
   - Fix: tests added; the RC label now reads "drove 3.0 s under the RC sticks".
   - Evidence: storage audit commit `8addddb5d6`.
 
+Orion's review, round 1 (12 questions, 2026-12-10):
+
+- Finding: a built ask path that nothing calls could later be cited as a working ability (questions 2 and 10).
+  - Fix: `tests/test_body_move_verb_has_no_caller_yet.py` pins every file that names the verb or its channel and fails when a caller lands; the verb's own description says "STATUS: not reachable yet"; `dig body car` prints "Orion-asked moves ever stored: N".
+  - Evidence: the new test file; `orion/dig/tests/test_body_car_cmd.py`.
+- Finding: an unwitnessed Orion move ranked equal to a camera-witnessed drive in the now (question 3).
+  - Fix: magnitude 0.5, below witnessed 1.0.
+  - Evidence: `test_orion_move_magnitude_never_sorts_nulls_last`.
+- Finding: a closed `motor_applied` act would have entered Orion's track record as a won bet (question 4).
+  - Fix: the self-monitor adapter leaves out body car traverse acts while they are SHADOW.
+  - Evidence: `orion/self_monitor/tests/test_self_monitor_body_traverse_shadow.py`.
+- Finding: the calibration table printed the operator's name inside lease ids (question 11).
+  - Fix: the name is cut from the output.
+  - Evidence: `test_the_table_never_prints_the_operator_name_from_a_lease_id`.
+- Finding: the `exempt_read` text did not say the chat turn does see body items (question 12).
+  - Fix: one sentence added in `config/integration/organs.yaml`.
+  - Evidence: `check_integration_seam.py` OK.
+- Ticketed, not fixed here: issue #4945 (medium effort unlocks on any threshold), issue #4946 (a freshness wiggle can take a label), issue #4947 (a schema reject is final on the Pi), issue #4948 (what `why` may say and where it may travel).
+
 Not fixed, by decision:
 - The four words do not reach the verb from any chat lane, and HTTP `/api/chat` marks every caller as Juniper. Both belong to the surface decision in issue #4932. The second is stated in the code comment and in the Risks below.
 

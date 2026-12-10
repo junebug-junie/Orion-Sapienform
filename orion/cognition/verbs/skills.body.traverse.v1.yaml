@@ -12,6 +12,8 @@ description: >
   A refusal tells why (no_session, origin_not_allowed, effort_not_allowed, admission:too_soon with a
   wait time, admission:rc_proof_stale). No outcome in time is outcome_unknown, which is not success.
   The verb never retries: a second move is a new choice.
+  STATUS: not reachable yet. No chat lane can call this verb with its arguments (issue #4932), and no
+  move has ever been made with it. Do not cite it as a working ability until that issue is closed.
 category: ExecutiveControl
 priority: low
 interruptible: false
@@ -19,7 +21,7 @@ can_interrupt_others: false
 requires_gpu: false
 requires_memory: false
 side_effect_level: moderate
-timeout_ms: 15000
+timeout_ms: 20000
 max_recursion_depth: 0
 services: []
 input_schema:

@@ -77,6 +77,13 @@ def test_no_new_file_names_the_request_channel():
         "second publisher is a second way to move the car and needs its own review.")
 
 
+def test_the_verb_itself_says_it_is_not_reachable_yet():
+    """The verb is in the catalog every planner reads. While nothing can call it, its own description says so.
+    The caller that fixes issue #4932 removes the STATUS lines and this test together."""
+    text = (ROOT / "orion/cognition/verbs/skills.body.traverse.v1.yaml").read_text(encoding="utf-8")
+    assert "STATUS: not reachable yet" in text and "issue #4932" in text
+
+
 def test_the_pins_name_only_files_that_exist_and_still_match():
     for word, pins in ((VERB, VERB_FILES), (CHANNEL, CHANNEL_FILES)):
         gone = set(pins) - _files_naming(word)

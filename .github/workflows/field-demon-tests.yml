@@ -36,9 +36,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-field-digester/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -46,6 +50,13 @@ jobs:
           # numpy-only imports are not enough. Same deps as causal-geometry-tests.yml.
           python -m pip install -r services/orion-field-digester/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-field-digester/requirements.txt
+            requirements-dev.txt
       - name: Demon core + network + whole-body structure
         env:
           OPENBLAS_NUM_THREADS: "1"  # the chains are tiny; BLAS threads only add handoff cost

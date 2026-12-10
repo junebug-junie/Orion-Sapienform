@@ -47,15 +47,19 @@ def test_a_replaced_entry_is_not_removed_by_the_older_turn():
     assert live_turns.lookup("c1") is not None and live_turns.lookup("c1") is not outer
 
 
-def _run_turn(monkeypatch, *, utterance_origin, payload):
+def _run_turn(monkeypatch, *, utterance_origin, payload, caller_outside_docker=True):
     seen = {}
 
     async def body(**kwargs):
         seen["turn"] = live_turns.lookup(kwargs["correlation_id"])
+        seen["kwargs"] = kwargs
         return []
 
     monkeypatch.setattr(to, "_execute_unified_turn_body", body)
-    asyncio.run(to.execute_unified_turn(correlation_id="corr-9", utterance_origin=utterance_origin, payload=payload))
+    asyncio.run(to.execute_unified_turn(correlation_id="corr-9", utterance_origin=utterance_origin, payload=payload,
+                                        caller_outside_docker=caller_outside_docker))
+    assert "caller_outside_docker" not in seen["kwargs"]  # never reaches the turn body
+
     return seen["turn"]
 
 
@@ -74,6 +78,26 @@ def test_juniper_browser_turn_is_listed_as_hers_while_it_runs(monkeypatch):
 def test_other_turns_are_listed_but_not_as_hers(monkeypatch, origin, payload):
     turn = _run_turn(monkeypatch, utterance_origin=origin, payload=payload)
     assert turn is not None and turn.juniper_browser is False
+
+
+def test_a_browser_shaped_turn_from_a_docker_caller_is_not_hers(monkeypatch):
+    """Orion's sandbox can post /api/chat with surface_context itself (review of issue #4932's PR)."""
+    turn = _run_turn(monkeypatch, utterance_origin="juniper", payload={"surface_context": {"surface": "hub_desktop"}},
+                     caller_outside_docker=False)
+    assert turn is not None and turn.juniper_browser is False
+
+
+def test_a_caller_that_does_not_say_is_not_hers(monkeypatch):
+    seen = {}
+
+    async def body(**kwargs):
+        seen["turn"] = live_turns.lookup(kwargs["correlation_id"])
+        return []
+
+    monkeypatch.setattr(to, "_execute_unified_turn_body", body)
+    asyncio.run(to.execute_unified_turn(correlation_id="corr-8", utterance_origin="juniper",
+                                        payload={"surface_context": {"surface": "hub_desktop"}}))
+    assert seen["turn"].juniper_browser is False
 
 
 def test_a_turn_that_raises_is_removed(monkeypatch):

@@ -17,9 +17,13 @@ pass the move's four words to the verb `skills.body.traverse.v1` (issue #4932). 
    `POST /api/body/move`.
 3. The Hub looks the id up in its own list of running turns (`orion/hub/live_turns.py`). Only
    `execute_unified_turn` writes that list: an entry exists while the turn runs and goes when it ends. At the
-   start the Hub records one fact: did Juniper type this turn in a Hub browser? (`utterance_origin ==
-   "juniper"` and `is_browser_surface_turn(payload)`, the promise ledger's rule.) The sandbox sends only an
-   id, so it cannot make a background turn look like hers.
+   start the Hub records one fact: did Juniper type this turn in a Hub browser? That needs all three:
+   `utterance_origin == "juniper"`, the browser's `surface_context` (`is_browser_surface_turn`, the
+   promise ledger's rule), and a caller outside Docker networks at the turn's ingress (the websocket or
+   `/api/chat`, checked with `scripts/docker_caller_guard.py`). The client writes `surface_context` itself,
+   so without the address check Orion's sandbox (on a Docker network) could post `/api/chat` with one and
+   start a turn that counts as hers. Live 2026-12-10: browser connections reach the Hub from 127.0.0.1;
+   the governor reaches it from 172.18.0.7.
 4. Refused `origin_not_allowed` when the id is not a running turn, or the turn is not hers (a curiosity,
    dream, daily or outreach turn, a `/api/chat` post with no browser surface, an operator smoke).
 5. One move at a time per turn. At most 3 moves SENT per turn (refusals before sending do not count).
@@ -51,8 +55,9 @@ call could cross replies with other calls the turn makes under that id, so the l
 
 ## Dangerous failure modes
 
-- A non-Juniper caller that learns a live Juniper turn id (it is in the turn's own env) could ask during
-  that turn. It still needs the session Juniper armed at the car and RC activity in the last 300 s. Those
+- A turn id is not a secret. A process that learns the id of her running turn could ask during that turn
+  (for example a concurrent background turn, if some Hub read API shows running turn ids). A per-turn token
+  given only to that turn's Bash would close this; it needs a harness change: issue #4959. It still needs the session Juniper armed at the car and RC activity in the last 300 s. Those
   guards are on the Pi and do not depend on the Hub.
 - A loop inside one turn: stopped at 3 moves sent.
 - A lost connection after the request left: the command prints "unknown", never "refused", and points to

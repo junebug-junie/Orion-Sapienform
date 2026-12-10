@@ -122,6 +122,15 @@ def test_cortex_timeout_is_outcome_unknown_and_counts_as_sent(client):
     assert (body["status"], body["sent"]) == ("outcome_unknown", True)
 
 
+def test_a_cortex_error_after_the_call_started_counts_as_sent(client):
+    tc, holder = client
+    holder["cortex"] = FakeCortex(error=RuntimeError("bus dropped"))
+    with live_turns.opened("turn-1", juniper_browser=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 1
+    assert (body["status"], body["reason"], body["sent"]) == ("outcome_unknown", "cortex_error", True)
+
+
 def test_missing_skill_result_is_not_success(client):
     tc, holder = client
     holder["cortex"] = FakeCortex(skill_result=None)

@@ -75,6 +75,15 @@ def test_a_lost_connection_says_unknown_not_refused():
         bm.move(ARGS, post=post, environ=ENV)
 
 
+def test_a_hub_5xx_says_unknown_and_a_4xx_says_nothing_sent():
+    err5 = urllib.error.HTTPError("http://hub.test", 500, "boom", {}, None)
+    with pytest.raises(bm.BodyMoveError, match="whether the car moved is unknown"):
+        bm.move(ARGS, post=Recorder(error=err5), environ=ENV)
+    err4 = urllib.error.HTTPError("http://hub.test", 404, "gone", {}, None)
+    with pytest.raises(bm.BodyMoveError, match="nothing was sent"):
+        bm.move(ARGS, post=Recorder(error=err4), environ=ENV)
+
+
 def test_default_hub_url_is_the_governor_route_to_the_host():
     assert bm.hub_url({}) == "http://host.docker.internal:8080"
 

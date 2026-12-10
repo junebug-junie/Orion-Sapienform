@@ -29,6 +29,7 @@ from orion.hub.chat_route import (
     CHAT_ROUTE_UNIFIED_TURN_HARNESS,
 )
 from .settings import settings
+from .docker_caller_guard import is_docker_network_caller
 from . import vision_affect_ambient
 from . import vision_frame_cache
 from . import vision_live_frame
@@ -3283,6 +3284,9 @@ async def handle_chat_request(
             # A relayed external social-room message is a third party, not Juniper.
             utterance_origin=None if is_third_party_room(payload) else "juniper",
             client_meta=client_meta,
+            # Orion's sandbox reaches /api/chat from a Docker network: never her browser (issue #4932).
+            caller_outside_docker=http_request is not None and not is_docker_network_caller(
+                getattr(getattr(http_request, "client", None), "host", None)),
         )
         final_frame = frames[-1] if frames else {
             "type": "turn_error",

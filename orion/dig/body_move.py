@@ -91,7 +91,10 @@ def move(args: list[str], *, post: Optional[Post] = None, environ: Optional[dict
     try:
         answer = (post or _post_json)(url, payload, HTTP_TIMEOUT_SEC)
     except urllib.error.HTTPError as exc:
-        raise BodyMoveError(f"the Hub refused the request (HTTP {exc.code}); nothing was sent") from exc
+        if 400 <= exc.code < 500:
+            raise BodyMoveError(f"the Hub refused the request (HTTP {exc.code}); nothing was sent") from exc
+        raise BodyMoveError(f"the Hub failed (HTTP {exc.code}): whether the car moved is unknown; "
+                            "check with body car before trying again") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         # The Hub may have sent the request before the connection broke.
         raise BodyMoveError(f"could not hear the Hub ({type(exc).__name__}): whether the car moved is unknown; "

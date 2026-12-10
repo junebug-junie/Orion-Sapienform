@@ -1,11 +1,16 @@
 """The Hub's list of chat turns running right now (issue #4932: Orion's chat turn asks the car for a move).
 
 A unified turn runs inside this Hub process (`execute_unified_turn`). While it runs, its correlation id is
-here with one fact the Hub decided itself at the start: was this turn typed by Juniper in a Hub browser
-(`utterance_origin == "juniper"` and `is_browser_surface_turn(payload)`, the promise ledger's rule)?
+here with one fact the Hub decided itself at the start: was this turn typed by Juniper in a Hub browser?
+That needs all three: `utterance_origin == "juniper"`, the browser's `surface_context`
+(`is_browser_surface_turn`, the promise ledger's rule), and a caller outside Docker networks at the
+turn's ingress (the websocket or /api/chat; scripts/docker_caller_guard.py). The third is what stops
+Orion's sandbox, which sits on a Docker network, from starting a turn that counts as hers: the client
+writes surface_context itself.
 
-`POST /api/body/move` reads this list. The turn's own Bash (Orion's sandbox in the harness governor)
-sends only the id. The sandbox cannot add or change an entry: only the Hub's turn code writes here.
+`POST /api/body/move` reads this list. The turn's own Bash sends only the id. Only the Hub's turn code
+writes here. Limit: a turn id is not a secret; a process that learns the id of her running turn could ask
+during it. The Pi's guards (a session she armed at the car, RC activity in the last 300 s) still apply.
 
 In memory, one uvicorn process. A Hub restart empties it, and the turns it held die with it, so a
 stale entry cannot outlive its turn. An entry older than MAX_TURN_AGE_S is treated as gone anyway.

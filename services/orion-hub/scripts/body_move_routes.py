@@ -6,15 +6,16 @@ Order:
 1. The caller sends the turn id it runs in (`ORION_TURN_CORRELATION_ID`, set by the harness for the turn's
    Bash) and four words. `dig body move` is the caller.
 2. The Hub looks the id up in its own list of running turns (orion/hub/live_turns.py). Not there, or not a
-   turn Juniper typed in a Hub browser: refused `origin_not_allowed`. The sandbox cannot fake this: only
-   the Hub's turn code writes the list.
+   turn Juniper typed in a Hub browser: refused `origin_not_allowed`. Only the Hub's turn code writes the
+   list. "Her browser" needs the browser's surface_context AND a caller outside Docker networks at the turn's
+   ingress, so Orion's sandbox cannot start a turn that counts as hers by posting /api/chat itself.
 3. One move at a time per turn, and at most MAX_MOVES_PER_TURN sent per turn.
 4. The Hub sends the Cortex request for `skills.body.traverse.v1` with `utterance_origin="juniper"` and
    the four words in `skill_args`, the same way the container bring-up route sends its skill. The verb's
    own checks (origin, words, armed session, effort), the Pi's lease and its admission all still apply.
 5. The answer is the verb's result (status, reason, summary, action_id).
 
-Docker-network callers are allowed here on purpose: Orion's turn runs in the harness governor, which is on
+Docker-network callers are allowed on THIS route on purpose: Orion's turn runs in the harness governor, which is on
 a Docker network. The check that matters is step 2, not the caller's address.
 
 Orion's reason (why) goes to Cortex and nowhere else from here: no log line carries it.
@@ -107,27 +108,31 @@ async def body_move(req: BodyMoveRequest) -> dict[str, Any]:
         # Joins the move's own id to the turn. Never logs why.
         logger.info("body_move_ask turn=%s move_corr=%s motion=%s effort=%s duration_ms=%s",
                     req.turn_id, move_corr, req.motion, req.effort, req.duration_ms)
+        request = build_move_request(req, move_corr=move_corr)
+        # From here the request may have left, so every path below counts toward the turn's cap, except a
+        # skill result that says it was not sent.
+        sent = True
         try:
-            resp = await client.chat(build_move_request(req, move_corr=move_corr), correlation_id=move_corr,
-                                     rpc_timeout_sec=RPC_TIMEOUT_SEC)
+            resp = await client.chat(request, correlation_id=move_corr, rpc_timeout_sec=RPC_TIMEOUT_SEC)
         except (TimeoutError, asyncio.TimeoutError):
-            sent = True  # the request left; whether the car moved is unknown
             return _answer("outcome_unknown", "cortex_timeout",
                            f"no answer from Cortex within {RPC_TIMEOUT_SEC:g} s; the car may or may not have moved",
                            sent=True, move_corr=move_corr)
         except Exception as exc:  # noqa: BLE001 - one plain refusal, never a 500
             logger.warning("body_move_failed turn=%s move_corr=%s error=%s", req.turn_id, move_corr,
                            type(exc).__name__)
-            return _answer("outcome_unknown", "cortex_error", f"the Cortex call failed ({type(exc).__name__})",
-                           move_corr=move_corr)
+            return _answer("outcome_unknown", "cortex_error",
+                           f"the Cortex call failed ({type(exc).__name__}); the car may or may not have moved",
+                           sent=True, move_corr=move_corr)
         cr = getattr(resp, "cortex_result", None)
-        metadata = cr.metadata if cr is not None and isinstance(cr.metadata, dict) else {}
+        metadata = getattr(cr, "metadata", None)
+        metadata = metadata if isinstance(metadata, dict) else {}
         skill = metadata.get("skill_result")
         if not isinstance(skill, dict):
             return _answer("outcome_unknown", "no_skill_result",
-                           "Cortex answered without the verb's result (the verb may not have run)",
-                           move_corr=move_corr)
-        sent = bool(skill.get("sent")) or skill.get("status") == "outcome_unknown"
+                           "Cortex answered without the verb's result; whether the car moved is unknown",
+                           sent=True, move_corr=move_corr)
+        sent = skill.get("sent") is not False or skill.get("status") == "outcome_unknown"
         result = dict(skill)
         result["move_corr"] = move_corr
         logger.info("body_move_done turn=%s move_corr=%s action_id=%s status=%s reason=%s", req.turn_id,

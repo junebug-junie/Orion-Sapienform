@@ -2347,7 +2347,11 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     state: dict[str, Any] = {"viewed": False, "logged": False, "corr": None}
     token = _PROMISE_TURN.set(state)
     # Listed while it runs, so POST /api/body/move can ask "is this id a live turn Juniper typed?" (issue #4932).
-    juniper_browser = (kwargs.get("utterance_origin") == "juniper"
+    # surface_context is written by the client, so it is not enough alone: Orion's sandbox (harness governor,
+    # a Docker network) can post /api/chat with one. The ingress decides caller_outside_docker from the
+    # caller's address (scripts/docker_caller_guard.py); any caller that does not pass it is not Juniper's.
+    caller_outside_docker = bool(kwargs.pop("caller_outside_docker", False))
+    juniper_browser = (caller_outside_docker and kwargs.get("utterance_origin") == "juniper"
                        and is_browser_surface_turn(kwargs.get("payload")))
     try:
         with live_turns.opened(kwargs.get("correlation_id"), juniper_browser=juniper_browser):
@@ -2489,6 +2493,7 @@ async def run_unified_turn(
     harness_step_relay: Any | None = None,
     client_meta: dict[str, Any] | None = None,
     utterance_origin: str | None = "juniper",
+    caller_outside_docker: bool = False,
 ) -> list[dict[str, Any]]:
     """Execute unified turn and emit WS frames.
 
@@ -2622,6 +2627,7 @@ async def run_unified_turn(
             utterance_origin="juniper" if utterance_origin == "juniper" else None,
             client_meta=client_meta,
             draft_preview=draft_first,
+            caller_outside_docker=caller_outside_docker,
         )
     except Exception as exc:  # noqa: BLE001 -- re-raised below, after the drain flush
         # Held until the step drain has flushed, so a draft still queued is

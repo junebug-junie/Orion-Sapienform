@@ -12,6 +12,7 @@ while it is live.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import uuid
@@ -76,10 +77,19 @@ def _number(env: Mapping[str, str], key: str, default: float, log: Callable[[str
     except ValueError:
         log(f"{key}={raw!r} is not a number; using {default:g}")
         return default
-    if not val > 0:
-        log(f"{key}={raw!r} must be above 0; using {default:g}")
+    if not math.isfinite(val) or not val > 0:
+        log(f"{key}={raw!r} must be a finite number above 0; using {default:g}")
         return default
     return val
+
+
+def _whole(env: Mapping[str, str], key: str, default: int, log: Callable[[str], None]) -> int:
+    """A whole-number limit of at least 1. 0.5 would round to 0 and refuse every arm with no word why."""
+    val = _number(env, key, default, log)
+    if val < 1:
+        log(f"{key}={val:g} must be at least 1; using {default:g}")
+        return default
+    return int(val)
 
 
 @dataclass(frozen=True)
@@ -102,8 +112,8 @@ class SessionConfig:
             idle = IDLE_S_CAP
         return cls(
             enabled=_flag(e.get("ORION_BODY_ORION_COMMAND_ENABLED"), True),
-            max_minutes=int(_number(e, "ORION_BODY_SESSION_MAX_MIN", 30, log)),
-            max_moves=int(_number(e, "ORION_BODY_SESSION_MAX_MOVES", 20, log)),
+            max_minutes=_whole(e, "ORION_BODY_SESSION_MAX_MIN", 30, log),
+            max_moves=_whole(e, "ORION_BODY_SESSION_MAX_MOVES", 20, log),
             idle_s=idle,
             rc_fresh_s=_number(e, "ORION_BODY_RC_FRESH_S", 300.0, log),
         )

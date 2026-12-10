@@ -52,11 +52,13 @@ cd services/orion-body-runtime
 
 **The lease.** `arm` mints `session:<who>:<uuid>` on the Pi, in memory and in the SQLite store. It is `pending_rc_proof` until the runtime sees a `t mode=rc` line and then a `t mode=stop steer=0 throttle=0 left=0 right=0` line, within 60 s, under the Uno session that was open at arm time. Then it is `live`. The proof shows the RC override path works right now. It does not prove the motors work, and it does not prove who holds the transmitter. The script waits for the proof and exits 0 when the lease is live. The lease is on state as `orion_session` (`lease_id`, `who`, `status`, `armed_at`, `live_at`, `expires_at`, `moves_used`, `moves_max`, `ended_reason`).
 
+**Arm refusals.** `orion_command_disabled`, `operator_not_present`, `session_already_armed`, `command_in_flight` (a command has not reached its outcome yet), `rc_sticks_in_use` (an RC drive from an older session is still running: let go of the sticks, then arm), `minutes_out_of_range`, `moves_out_of_range`, `link_not_ready`, `telemetry_stale`, `estop_latched`.
+
 **Ends.** An ended lease never revives; a new session needs a new arm. Each end publishes one state row with `change_kind=session_ended`, `change_to=<reason>` and `change_detail={lease_id, who, moves_used, moves_max}`.
 
 | reason | when |
 |---|---|
-| `ended_by_operator` | `--end` |
+| `ended_by_operator` | `--end`. An Orion move still running is stopped at once; its outcome reads `failed` / `session_ended_by_operator` |
 | `rc_proof_missing` | no RC proof within 60 s of the arm |
 | `expired` | the minutes ran out (counted from the arm) |
 | `moves_used` | the last move of the budget reached its outcome |

@@ -173,6 +173,7 @@ class Runtime:
         self._orion_last_end_mono: Optional[float] = None  # when the last Orion move reached its terminal outcome
         self._requests: queue.Queue = queue.Queue(maxsize=REQUEST_QUEUE_MAX)
         self.requests_dropped = 0
+        self.requests_bad = 0
         self._restore_session()
 
     # ------------------------------------------------------------------ link
@@ -608,6 +609,13 @@ class Runtime:
             return no("operator_not_present")
         if self.lease is not None and self.lease.armed:
             return no("session_already_armed")
+        if self.pending is not None:
+            # A command still in flight would be judged against the new lease when it ends.
+            return no("command_in_flight")
+        if self.demo is not None:
+            # An RC drive opened under an older lease is still running (sticks held). Its row belongs to
+            # that lease; the new lease's proof wiggle must open its own arm_proof row.
+            return no("rc_sticks_in_use")
         if not 1 <= minutes <= self.cfg.max_minutes:
             return no("minutes_out_of_range")
         if not 1 <= moves <= self.cfg.max_moves:
@@ -813,7 +821,13 @@ class Runtime:
                 raw = self._requests.get_nowait()
             except queue.Empty:
                 return
-            self._handle_action_request(raw)
+            try:
+                self._handle_action_request(raw)
+            except Exception as exc:  # noqa: BLE001 - one bad bus message must not leave step()
+                # An exception here would reach run_forever, which fails the command in flight and so
+                # ends a live session. Anything on the bus could then end Juniper's session. Drop it.
+                self.requests_bad += 1
+                log(f"action request dropped: handling raised {type(exc).__name__} (bad so far {self.requests_bad})")
 
     def _witness_calibrated(self) -> bool:
         cam = self.tracker.camera
@@ -836,6 +850,13 @@ class Runtime:
         payload, env_corr = decode_action_request(raw)
         if payload is None:
             log("action request ignored: not a JSON envelope with an object payload")
+            return None
+        try:
+            json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        except (UnicodeEncodeError, ValueError, RecursionError):
+            # A lone surrogate (a half of a UTF-16 pair, sent as a JSON escape) passes validation as a
+            # str, then SQLite and the outcome encoder raise on it. It cannot be stored or answered.
+            log("action request ignored: its text cannot be stored (not valid UTF-8)")
             return None
         try:
             areq = PhysicalBodyActionRequestV1.model_validate(payload)
@@ -1169,6 +1190,11 @@ class Runtime:
             ls = self.lease
             if not self.end_session(ENDED_BY_OPERATOR):
                 return {"status": "rejected", "reason": "no_session"}
+            pd = self.pending
+            if pd is not None and pd.req.source == "orion":
+                # "End the session now" also stops Orion's move now: _finish writes the stop line. The
+                # lease is already ended, so its reason stays ended_by_operator (not trouble:failed).
+                self._finish("failed", "session_ended_by_operator")
             return {"status": "ok", "lease_id": ls.lease_id, "ended_reason": ENDED_BY_OPERATOR,
                     "session": ls.model().model_dump(mode="json")}
         return self.set_label(msg.get("label"), who)

@@ -108,7 +108,8 @@ def decode_action_request(raw) -> tuple[Optional[dict], Optional[str]]:
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8")
         env = json.loads(raw)
-    except (ValueError, UnicodeDecodeError, TypeError):
+    except (ValueError, UnicodeDecodeError, TypeError, RecursionError):
+        # RecursionError: a deeply nested payload. It must not leave the control loop's step.
         return None, None
     if not isinstance(env, dict) or not isinstance(env.get("payload"), dict):
         return None, None

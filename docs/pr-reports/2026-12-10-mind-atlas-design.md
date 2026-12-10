@@ -90,7 +90,20 @@ Not applicable (docs only).
 
 ## Review findings fixed
 
-- Finding: none yet. Design PR; Orion reviews the spec at the next round-up.
+Orion's first review (13 questions, thread c4420bf06ebd, 2026-12-10 02:35Z). Evidence for each answer is in `docs/superpowers/evidence/2026-12-10-mind-atlas-review/`.
+
+- Finding: concept change might be near zero on existing rows.
+  - Fix: measured it. At 1 d, 2 events in 28 days; at 1 h, splits and merges are about the noise floor. Events now must beat an interleaved-halves noise floor; default grain 6 h; acceptance check 4 rewritten.
+- Finding: tracts cannot come from ChainTracker; tract loss on a quiet bus and on shutdown; duplicate ids.
+  - Fix: separate TractRecorder with per-step state, a 10 s sweep timer, a shutdown flush, a fail-open publish queue with a dropped counter, and segments keyed by (correlation_id, segment_started_at).
+- Finding: "40 steps" had no source.
+  - Fix: it was the probe script's own cap. Measured: max 120 steps, none at 200. Tract volume corrected from 16,000 to about 158,000 a day.
+- Finding: HTTP-door attribution could land on "unattributed".
+  - Fix: measured. 98 of 98 ids on the bus, first publisher never the door; 74.9% of tokens on reading turns, 22.0% curiosity turns. Doors are rails, not nodes; node ids normalized.
+- Finding: mass formula circular; GPU table unreadable to Orion.
+  - Fix: three separate lenses, never summed; GPU seconds from gpu_pool_events.held_ms, which Orion can read.
+- Finding: cites with no correlation id; retention shells; two modularity Qs; wrong registry entry; telemetry could raise a shift; mixed denominators.
+  - Fix: labelled gap in the voyage; enrichment stored on the tract row; "body Q" vs "contact Q", `dig mind-atlas`, reuse body_atlas Louvain (no networkx); new mind_atlas organ entry + exempt_channels + atlas_mass_changed rule; shifts only in token and GPU lenses; each number names its denominator.
 
 ## Restart required
 

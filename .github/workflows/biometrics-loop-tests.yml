@@ -65,9 +65,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
-          python-version: '3.12'
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-biometrics/requirements.txt
       - run: pip install pytest pydantic PyYAML requests
       - name: Reducers, organ, catalog, retired-host prune
         run: |
@@ -93,3 +95,8 @@ jobs:
         run: |
           pip install -r requirements.txt
           python -m pytest -q -p no:cacheprovider tests/test_container_cpu.py
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-biometrics/requirements.txt

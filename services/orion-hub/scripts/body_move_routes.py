@@ -121,7 +121,9 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
                   else f"this turn already sent {live_turns.MAX_MOVES_PER_TURN} moves")
         return _refuse(req, turn, busy, detail, busy)
     sent = False
-    move_corr = f"bodymove-{uuid.uuid4().hex}"
+    # A plain UUID: the bus envelope's correlation_id is typed UUID, so any prefix fails validation before
+    # the request is sent (live 2026-12-10 07:57Z: every move failed with ValidationError).
+    move_corr = str(uuid.uuid4())
     try:
         client = _cortex_client()
         if client is None:

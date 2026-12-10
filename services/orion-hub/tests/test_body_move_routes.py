@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -83,7 +84,7 @@ def test_live_juniper_turn_sends_the_verb_with_the_words_where_the_adapter_reads
     with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         body = _post(tc)
     assert body["status"] == "completed" and body["action_id"] == "orion-abc"
-    assert body["move_corr"].startswith("bodymove-")
+    uuid.UUID(body["move_corr"])  # the bus envelope requires a UUID
     (req, corr, timeout), = holder["cortex"].calls
     assert req.verb == "skills.body.traverse.v1" and corr == body["move_corr"] and timeout == mod.RPC_TIMEOUT_SEC
     assert req.metadata["skill_args"] == WORDS          # verb_adapters._skill_args reads metadata.skill_args
@@ -201,3 +202,16 @@ def test_every_refusal_is_logged_with_the_turn_kind(client, caplog):
     _post(tc, "turn-gone")
     assert "body_move_refused turn=turn-bg reason=origin_not_allowed why_code=not_her_chat listed=True origin=orion" in caplog.text
     assert "body_move_refused turn=turn-gone reason=origin_not_allowed why_code=not_live listed=False" in caplog.text
+
+
+def test_the_move_id_fits_the_bus_envelope(client):
+    """Live 2026-12-10: a 'bodymove-' prefix failed BaseEnvelope's UUID correlation_id before anything was sent."""
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+
+    tc, holder = client
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        body = _post(tc)
+    corr = holder["cortex"].calls[0][1]
+    assert corr == body["move_corr"]
+    BaseEnvelope(kind="cortex.gateway.chat.request", source=ServiceRef(name="orion-hub"), correlation_id=corr,
+                 payload=holder["cortex"].calls[0][0].model_dump())

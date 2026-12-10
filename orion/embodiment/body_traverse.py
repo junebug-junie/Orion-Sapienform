@@ -54,14 +54,20 @@ TERMINAL_STATUSES = frozenset({
     "completed", "rejected", "interrupted_manual_takeover", "stopped_by_safety", "failed", "timeout", "unknown",
 })
 OUTCOME_WAIT_EXTRA_S = 5.0   # terminal outcome: duration_ms + this
-WITNESS_WAIT_S = 2.0         # then this much more for the camera witness fields
+# Then this much more for the camera witness fields. The runtime may spend up to 1.5 s joining its pin
+# thread plus a 2.0 s Retina timeout before it sends the follow-up, so 2 s here missed a slow answer.
+WITNESS_WAIT_S = 4.0
 POLL_S = 0.25
 
 REFUSED = "refused"
 OUTCOME_UNKNOWN = "outcome_unknown"
-# The one origin that may ask (D6). The Hub sets utterance_origin="juniper" only for a message Juniper typed
+# The one origin that may ask (D6). The Hub sets utterance_origin="juniper" for its own chat turns
 # (websocket chat and HTTP /api/chat; services/orion-hub/scripts/cortex_request_builder.py). Curiosity sets
 # "orion"; orion-actions, workflows, the capability bridge and the harness set nothing or a dispatch flag.
+# LIMIT: the mark is the Hub's word, not proof of a keyboard. Any client that posts to Hub /api/chat on the
+# non-unified path (an eval script, a coding session) gets the same mark. The guards that do not depend on
+# it are on the Pi: a lease Juniper armed at the car and RC activity in the last 300 s. Issue #4932 picks
+# the chat surface and should add the browser-surface test (orion.regulation.juniper_turns).
 CHAT_ORIGIN = "juniper"
 CHAT_TRIGGER_SOURCE = "cortex-orch"
 
@@ -219,7 +225,7 @@ def guidance_for(status: str, reason: str, *, retry_after_s: Optional[float] = N
         if motion_observed is False:
             return "The Uno applied the output, but the camera saw no motion."
         return ("The Uno applied the output. Motion was not observed "
-                f"(witness {str(witness_reason or 'not reported').replace('_', ' ')}).")
+                f"(witness {str(witness_reason or 'not reported yet; skills.body.inspect.v1 shows it later').replace('_', ' ')}).")
     if status == "interrupted_manual_takeover":
         return "Juniper took over with the RC sticks. The session ended; she arms a new one."
     if status in ("failed", "timeout", "stopped_by_safety"):
@@ -320,37 +326,44 @@ async def _send_and_wait(bus: Any, envelope: BaseEnvelope, action_id: str, termi
                          stages: list[str]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     terminal: Optional[dict[str, Any]] = None
     last: Optional[str] = None
-    async with bus.subscribe(OUTCOME_CHANNEL) as pubsub:
-        stages[0] = "publish"
-        await bus.publish(REQUEST_CHANNEL, envelope)
-        stages[0] = "wait"
-        deadline = mono() + terminal_wait_s
-        while True:
-            left = deadline - mono()
-            if left <= 0:
-                break
-            msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=min(poll_s, left))
-            if not msg or msg.get("type") != "message":
-                continue
-            payload = _outcome_payload(bus, msg)
-            if payload is None or payload.get("action_id") != action_id:
-                continue
-            status = payload.get("status")
-            if isinstance(status, str):
-                last = status
-            if status not in TERMINAL_STATUSES:
-                continue
-            has_witness = payload.get("witness_reason") is not None
-            if terminal is None:
-                terminal = payload
-                if has_witness or status == "rejected":
-                    break  # a refusal has nothing to witness
-                # The runtime sends the terminal outcome at once and the camera witness as a follow-up
-                # for the same action_id and status.
-                deadline = mono() + witness_wait_s
-            elif has_witness:
-                terminal = payload
-                break
+    try:
+        async with bus.subscribe(OUTCOME_CHANNEL) as pubsub:
+            stages[0] = "publish"
+            await bus.publish(REQUEST_CHANNEL, envelope)
+            stages[0] = "wait"
+            deadline = mono() + terminal_wait_s
+            while True:
+                left = deadline - mono()
+                if left <= 0:
+                    break
+                msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=min(poll_s, left))
+                if not msg or msg.get("type") != "message":
+                    continue
+                payload = _outcome_payload(bus, msg)
+                if payload is None or payload.get("action_id") != action_id:
+                    continue
+                status = payload.get("status")
+                if isinstance(status, str):
+                    last = status
+                if status not in TERMINAL_STATUSES:
+                    continue
+                has_witness = payload.get("witness_reason") is not None
+                if terminal is None:
+                    terminal = payload
+                    if has_witness or status == "rejected":
+                        break  # a refusal has nothing to witness
+                    # The runtime sends the terminal outcome at once and the camera witness as a follow-up
+                    # for the same action_id and status.
+                    deadline = mono() + witness_wait_s
+                elif has_witness:
+                    terminal = payload
+                    break
+    except Exception:
+        # A bus error after the Pi's terminal outcome was read (a dropped connection while waiting for
+        # the witness, or while unsubscribing) must not turn a known result into outcome_unknown: that
+        # would tell Orion "I do not know whether the car moved" and invite a second move.
+        if terminal is None:
+            raise
     return terminal, last
 
 

@@ -3109,8 +3109,32 @@ def _plan_request_from_step_ctx(
             trigger_source=ctx.get("trigger_source"),
             extra=extra,
         ),
-        context={"metadata": ctx_metadata, "turn_origin": _turn_origin_from_ctx(ctx)},
+        context={"metadata": ctx_metadata, "turn_origin": _turn_origin_for_step(ctx)},
     )
+
+
+# Set by ctx_with_tool_input, read by _turn_origin_for_step. Never read from model output.
+TURN_ORIGIN_PIN_KEY = "_turn_origin_before_tool_input"
+
+
+def ctx_with_tool_input(ctx: Dict[str, Any], tool_input: Dict[str, Any]) -> Dict[str, Any]:
+    """The step ctx for a tool the planner chose: ctx with the tool's input spread on top, as before.
+
+    The tool input is MODEL OUTPUT. Spread on top it can overwrite ctx["metadata"], ctx["options"] and
+    ctx["trigger_source"], the very keys the turn origin is read from, so a planner in a machine-started
+    run could write utterance_origin="juniper" for itself. The origin is therefore taken from ctx BEFORE
+    the merge and pinned under a key that is written after it."""
+    origin = _turn_origin_for_step(ctx)
+    merged = {**ctx, **tool_input}
+    merged[TURN_ORIGIN_PIN_KEY] = origin
+    return merged
+
+
+def _turn_origin_for_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    pinned = ctx.get(TURN_ORIGIN_PIN_KEY)
+    if isinstance(pinned, dict):
+        return dict(pinned)
+    return _turn_origin_from_ctx(ctx)
 
 
 def _turn_origin_from_ctx(ctx: Dict[str, Any]) -> Dict[str, Any]:

@@ -54,6 +54,9 @@ class FakePubSub:
         self.bus = bus
 
     async def get_message(self, ignore_subscribe_messages=True, timeout=0.0):
+        self.bus.reads += 1
+        if self.bus.read_error_after is not None and self.bus.reads > self.bus.read_error_after:
+            raise ConnectionError("redis went away")
         if self.bus.inbox:
             return {"type": "message", "channel": bt.OUTCOME_CHANNEL, "data": json.dumps(self.bus.inbox.pop(0))}
         self.bus.clock.t += timeout  # nothing arrived: the wait slice passes
@@ -63,9 +66,11 @@ class FakePubSub:
 class FakeBus:
     """Records publishes. answer(request_payload) returns the outcome payloads the Pi would publish."""
 
-    def __init__(self, clock, answer=None, subscribe_error=None, publish_error=None):
+    def __init__(self, clock, answer=None, subscribe_error=None, publish_error=None, unsubscribe_error=None,
+                 read_error_after=None):
         self.clock, self.answer = clock, answer
         self.subscribe_error, self.publish_error = subscribe_error, publish_error
+        self.unsubscribe_error, self.read_error_after, self.reads = unsubscribe_error, read_error_after, 0
         self.published, self.inbox, self.subscribed = [], [], []
         self.codec = SimpleNamespace(decode=self._decode)
 
@@ -80,6 +85,8 @@ class FakeBus:
             raise self.subscribe_error
         self.subscribed.append(channels)
         yield FakePubSub(self)
+        if self.unsubscribe_error:
+            raise self.unsubscribe_error
 
     async def publish(self, channel, envelope):
         assert self.subscribed, "the outcome subscription must open before the request is published"
@@ -314,3 +321,31 @@ def test_why_is_not_in_the_result_or_the_summary():
     bus = FakeBus(Clock(), answer=lambda req: [oc(req, "completed", witness_reason="uncalibrated")])
     result, _ = run(bus=bus)
     assert ARGS["why"] not in json.dumps(result)
+
+
+# ------------------------------------------------------------------ code review 2026-12-10
+def test_a_bus_error_while_unsubscribing_does_not_turn_a_known_result_into_unknown():
+    bus = FakeBus(Clock(), unsubscribe_error=ConnectionError("redis went away"),
+                  answer=lambda req: [oc(req, "completed", witness_reason="uncalibrated")])
+    result, _ = run(bus=bus)
+    assert (result["status"], result["sent"], result["witness_reason"]) == ("completed", True, "uncalibrated")
+
+
+def test_a_bus_error_after_the_terminal_outcome_keeps_the_outcome():
+    """The Pi said completed; the connection drops while the verb waits for the witness follow-up."""
+    bus = FakeBus(Clock(), read_error_after=1, answer=lambda req: [oc(req, "completed")])
+    result, _ = run(bus=bus)
+    assert result["status"] == "completed" and result["witness_reason"] is None
+    assert "not reported yet" in result["summary"]
+
+
+def test_a_bus_error_before_any_terminal_outcome_is_still_outcome_unknown():
+    bus = FakeBus(Clock(), read_error_after=1, answer=lambda req: [oc(req, "accepted")])
+    result, _ = run(bus=bus)
+    assert (result["status"], result["sent"]) == (bt.OUTCOME_UNKNOWN, True)
+    assert len(bus.published) == 1, "never a second request"
+
+
+def test_the_witness_wait_covers_the_runtimes_worst_case():
+    """Runtime: up to 1.5 s joining the pin thread plus a 2.0 s Retina timeout before the follow-up."""
+    assert bt.WITNESS_WAIT_S >= 1.5 + 2.0

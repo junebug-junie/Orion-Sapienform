@@ -22,6 +22,8 @@ on:
       - "config/integration/organs.yaml"
       - "services/orion-cortex-exec/app/verb_adapters.py"
       - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/supervisor.py"
+      - "orion/grammar/tests/test_body_act_build_pure.py"
       - "services/orion-cortex-exec/app/actions_skill_registry.py"
       - "services/orion-cortex-exec/tests/test_skill_verbs.py"
       - "services/orion-cortex-exec/tests/test_executor_direct_dispatch_skill_args.py"
@@ -61,6 +63,8 @@ on:
       - "config/integration/organs.yaml"
       - "services/orion-cortex-exec/app/verb_adapters.py"
       - "services/orion-cortex-exec/app/executor.py"
+      - "services/orion-cortex-exec/app/supervisor.py"
+      - "orion/grammar/tests/test_body_act_build_pure.py"
       - "services/orion-cortex-exec/app/actions_skill_registry.py"
       - "services/orion-cortex-exec/tests/test_skill_verbs.py"
       - "services/orion-cortex-exec/tests/test_executor_direct_dispatch_skill_args.py"
@@ -144,6 +148,7 @@ jobs:
             orion/cognition/tests/test_body_skill_classification.py \
             orion/schemas/tests/test_physical_body_contract.py \
             orion/grammar/tests/test_body_acts.py \
+            orion/grammar/tests/test_body_act_build_pure.py \
             orion/dig/tests/test_body_car_cmd.py \
             tests/test_physical_body_action_request_catalog.py \
             tests/test_physical_body_bus_catalog.py \

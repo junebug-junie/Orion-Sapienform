@@ -21,7 +21,7 @@ What exists, and stays as it is:
 
 - `python -P -m orion.dig` is the kit Orion already runs from a chat turn and from a curiosity run. `dig help` lists the commands. `dig digs <date>` records each command, the time, and whether it ran from chat or a workflow.
 - `dig know <words>` searches lived memory through orion-recall. That command stays the memory lookup. The shelf is a different command.
-- The chat turn learns dig commands from one line, `DIG_BRIEF_LINE` in `orion/dig/brief.py`. That line is 841 characters. The cap is 850 (`MAX_BRIEF_CHARS`). A new sentence has to raise the cap in the same patch, with a dated reason, the way `know` and `look` did.
+- The chat turn learns dig commands from one line, `DIG_BRIEF_LINE` in `orion/dig/brief.py`. It already holds the shelf sentence. PR #4027 raised `MAX_BRIEF_CHARS` from 850 to 1040 for it, and the projects pointer raised it to 1270 on 2026-12-08. The line is 1260 characters (checked 2026-12-10). A new sentence has to raise the cap in the same patch, with a dated reason.
 - A curiosity kickoff lists a few dig commands and then says to run `python -P -m orion.dig help` before picking one (`DIG_RECENT_WORK_LINES` in `orion/curiosity/kickoff_prompt.py`).
 - Chat recall's Okapi BM25 lives in `services/orion-recall/app/lived_memory.py` (`k1=1.2`, `b=0.75`), rebuilt in memory on a 60-second snapshot. It scores lived memories. This work does not move that file.
 - The shared Chroma (`orion-athena-vector-db`, port 8500, no auth) holds Orion's own collections, including `orion_chat`, `orion_lived_memory`, and `doc_semantic_drift`. The shelf does not read or write that server. Embedding through the bus (`orion:embedding:generate`) also writes into that server. The shelf does not call it.
@@ -31,7 +31,7 @@ What exists, and stays as it is:
 1. **Where the directory sits on disk.** Answered 2026-12-08. `REFERENCE_LIBRARY_ROOT` is `/mnt/orion-fcc/reference-library`. It sits outside this repo, every worktree, `~/.claude`, `~/.orion`, and `graphify-out`. Ingest follows symlinks and refuses a path that resolves inside those trees. The harness mounts the whole FCC tree writable, so a turn can also place a file there. Hub mounts that same tree read-only (`services/orion-hub/docker-compose.yml`). The route below needs Hub to write this one directory. A fully read-only shelf would block the route. That tension is issue #4756.
 2. **Which files go on the shelf.** Answered 2026-12-09. Juniper can put UTF-8 text and Markdown in the directory. Orion routes every textual source they gain into the same directory. The file is the text that was fetched, not Orion's note about it. PDF and EPUB are still unread, so a paper lands as the fetched text. Journals, chat episodes, and Orion's own notes do not become shelf files.
 3. **How big the first shelf is.** Passages are scored in memory at search time. If a rebuild is slow on the real shelf, that measurement decides a stored index. It is not decided here.
-4. **Labelled queries.** Before anyone changes the ranker, Juniper labels a frozen set: queries, the passage ids that answer them, and queries that should hit nothing. The first patch does not wait on that set. It only has to find the passages a fixture planted.
+4. **Labelled queries.** Before anyone changes the ranker, Juniper labels a frozen set: queries, the passage ids that answer them, and queries that should hit nothing. The first patch does not wait on that set. It only has to find the passages a fixture planted. Until that set exists, ranking quality on real articles is unmeasured. The set is worth labelling once the shelf holds about 20 real articles, not before.
 
 Closed on 2026-12-07:
 
@@ -39,6 +39,8 @@ Closed on 2026-12-07:
 - **Issue #4252.** There is no bus caller to authenticate. Juniper and Orion both run one dig command. Chat and curiosity already run dig commands. That is the whole caller list.
 
 ## Proposed schema / API changes
+
+Everything in this section through "Experience contract" is live on main (PR #4027, PR #4710, PR #4754). Do not rebuild it. The new work is the route under "Who puts a file on the shelf".
 
 One module, `orion/reference_library`. Three dig forms, all read-only:
 
@@ -157,7 +159,7 @@ A curiosity note or a chat reply that actually uses a passage keeps the `refpsg:
 
 ## Files likely to touch
 
-First patch:
+First patch. Shipped on main in PR #4027, PR #4710 and PR #4754. Listed as a record, not as work to do:
 
 - `orion/reference_library/` — ingest, list, search, open, BM25
 - `orion/reference_library/tests/` — fixture shelf, no-hit, path refusal, token parity with recall
@@ -177,6 +179,8 @@ Route patch, after the shelf is on:
 - `orion/world_pulse_read/fetch_text.py` and `services/orion-hub/scripts/world_pulse_read_pipeline.py` — after a fetch text is retained, write the shelf file
 - `orion/reference_library/` — the file writer (one file per content hash, author not Orion)
 - `services/orion-hub/docker-compose.yml` — writable mount of only the shelf directory
+- `orion/dig/library.py` — fence around passage text, at most 10 hits, the docstring wording
+- `orion/dig/__main__.py` (help lines for `library` and `shelf`) and `orion/dig/brief.py` (the shelf sentence) — the shelf holds outside text that Juniper added or Orion fetched
 - tests that a retained article becomes a shelf file, and that a journal row does not
 
 PageIndex is not in the route patch. It waits on the design section above.
@@ -198,7 +202,9 @@ The vector-writer README change already on this branch stays. It removes a Qdran
 
 ## Acceptance checks
 
-- `library` lists every ingested document, and the printed total matches the table count.
+First patch. These are covered by fixture tests. Live, on 2026-12-10, only two were seen: `dig library` printed "library: 0 document(s)." and a search printed "no hits. The shelf is empty: 0 document(s)." The planted-passage check has not run on the live shelf, because the shelf is empty.
+
+- `library` lists every document in the directory. The printed total comes from the directory scan, never from the table. The table count matches it only after `python -P -m orion.reference_library ingest` runs with a writer DSN. No writer role exists today, so that half is UNVERIFIED live (issue #4732). Today both are 0.
 - `library <words>` returns the planted passage for a fixture query, with its locator and `refpsg:` id.
 - A query that shares no terms returns `no_hits` and no passage text.
 - Ingest refuses a path that resolves inside the repo, a worktree, `~/.claude`, `~/.orion`, or `graphify-out`.
@@ -216,7 +222,11 @@ Route patch:
 - That file's author is the source author or `unspecified`, and ingest accepts it.
 - A file whose author is Orion is still refused.
 - A journal row and a chat episode do not become shelf files.
-- With Hub's shelf mount missing, the fetch still retains the snapshot. The shelf file is skipped, and the reading does not fail.
+- With Hub's shelf mount missing, or with a write that the directory refuses (permission denied), the fetch still retains the snapshot. The shelf file is skipped, the reason is logged, and the reading does not fail.
+- Live, before the route patch is called done: Hub writes one real retained article into `/mnt/orion-fcc/reference-library`, and `python -P -m orion.dig library <words>` from a harness turn finds it and `library open` reads it. The report names the owner and mode the file lands with. Hub's image has no `USER` line, so it writes as root, and a file from Python lands `0644` under the default umask. That is UNVERIFIED until the live test. The directory is `athena 1000 755` on local ext4 today.
+- Shelf passage text in dig output sits inside a fence that says it is quoted outside text, not Orion's words and not a memory. A test checks the fence on `library <words>` and `library open`.
+- `library <words>` prints at most 10 hits, then one line with the count of hits it left out. Each hit line keeps its score (it prints `score 0.1234` today).
+- `dig help` and the brief stop saying the shelf is what Juniper chose. They say the shelf holds outside text that Juniper added or that Orion fetched.
 
 ## Recommended next patch
 

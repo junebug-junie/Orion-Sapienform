@@ -76,7 +76,11 @@ What the file holds:
 - Title from the fetch when there is one, otherwise the file name.
 - Author from the source when there is one, otherwise `unspecified`. The file must not say the author is Orion. Ingest already refuses author `Orion` and `Orion Sapienform` (`orion/reference_library/shelf.py`). That refusal stays, so Orion's own writing cannot be ingested as a source.
 - Class `paper` when the URL is an arXiv id, otherwise `article`.
-- One file per content hash, so the same text retained twice does not become two documents.
+- One file per content hash, so the same text retained twice does not become two documents. A re-fetch of the same text finds the file and writes nothing. A re-fetch whose text changed writes a second file. The old file stays.
+
+File owner. The directory is `athena` (uid 1000), mode `755`, no sticky bit. Hub runs as root. The writer writes a temporary name in the directory, renames it into place, then sets the file's owner to the directory's owner (uid and gid read from the directory). So every shelf file is owned by uid 1000, the same as a file Juniper drops by hand. Without that step a uid-1000 process could still delete a root-owned file (deleting needs write on the directory, not on the file), but it could not edit one in place. If the owner change fails, the file stays and the reason is logged.
+
+Nothing prunes the shelf. The route does not delete files. Juniper deletes a file by hand. A changed article keeps both versions on the shelf until someone deletes one (issue #4955).
 
 World pulse's own rows stay headlines and abstracts. They are not the article. The article lands when a fetch retains the text.
 
@@ -131,6 +135,8 @@ reference_library_receipt
 
 `orion_readonly` gets `SELECT` on all three. The grant was applied live on 2026-12-08. Search does not refuse when the grant is missing: the command output is the result Orion sees. A test fails if the migration has no grant line.
 
+What a receipt proves today: a dig with this id handed out the passage at this file path and paragraph number, for this query, at this time. It does not prove which words, because `passage_id` is path + paragraph number (issue #4733, point 4). After an edit, the same id names different words. Fixing that waits on Juniper's choice for the Postgres copy (issue #4950). Live, all three tables hold 0 rows (2026-12-10).
+
 `used` is written only when the caller says so, in a later patch. Ingest, search, and open must not invent it.
 
 ### Scoring
@@ -174,13 +180,24 @@ First patch. Shipped on main in PR #4027, PR #4710 and PR #4754. Listed as a rec
 
 Not in the first patch: `services/orion-recall/app/lived_memory.py`, Chroma, the vector writer, the embedding host, chat prompt assembly beyond the one brief sentence, PageIndex.
 
-Route patch, after the shelf is on:
+Dig output patch. It ships before the route, because a file dropped by hand already reaches all three gaps (issue #4939):
+
+- `orion/dig/library.py` and `orion/reference_library/shelf.py` — at most 10 hits, the fence, the docstring wording
+- the wording in `orion/dig/__main__.py` (help lines for `library` and `shelf`), `orion/dig/brief.py` (the shelf sentence and its cap comment), `orion/curiosity/kickoff_prompt.py` (the `library` line) and `orion/reference_library/__init__.py` (docstring)
+- tests for the cap, the fence on both paths, and the receipt count
+
+Where the cap and the fence apply:
+
+- The cap applies to the search result, not only to the printed lines. The payload (the result file) holds the top 10 hits by score, plus `hits_total` and `hits_left_out`. Receipts get one row per payload hit, so the receipt count equals the hits in the result file, at most 10. A hit past the tenth was scored but never handed to the reader, so it gets no receipt.
+- The dig 4000-character cut (`capped()` in `orion/dig/__main__.py`) can still drop hit lines from the printed page. It says so in a line, and the result file holds the rest. Those hits keep their receipts, because the run can read that file.
+- The fence sits on both paths. The printed lines put each passage between a start line and an end line that say it is quoted outside text, not Orion's words and not a memory. In the payload, each hit and the `opened` result carry `"quoted": "outside_text"`, and their `text` field holds the same fence lines around the passage. A run that reads the result file sees the fence the terminal shows. Tests check the fence in the lines and in the payload, for search and for open.
+- The wording says what is true today and after the route: the shelf holds outside documents, added by Juniper or by Orion, and not Orion's own writing. A turn can already write the directory (issue #4756), so "Juniper chose" is not exact even before the route exists. The brief sentence must not grow past `MAX_BRIEF_CHARS`.
+
+Route patch, after the dig output patch:
 
 - `orion/world_pulse_read/fetch_text.py` and `services/orion-hub/scripts/world_pulse_read_pipeline.py` — after a fetch text is retained, write the shelf file
 - `orion/reference_library/` — the file writer (one file per content hash, author not Orion)
 - `services/orion-hub/docker-compose.yml` — writable mount of only the shelf directory
-- `orion/dig/library.py` — fence around passage text, at most 10 hits, the docstring wording
-- `orion/dig/__main__.py` (help lines for `library` and `shelf`) and `orion/dig/brief.py` (the shelf sentence) — the shelf holds outside text that Juniper added or Orion fetched
 - tests that a retained article becomes a shelf file, and that a journal row does not
 
 PageIndex is not in the route patch. It waits on the design section above.
@@ -224,12 +241,17 @@ Route patch:
 - A journal row and a chat episode do not become shelf files.
 - With Hub's shelf mount missing, or with a write that the directory refuses (permission denied), the fetch still retains the snapshot. The shelf file is skipped, the reason is logged, and the reading does not fail.
 - Live, before the route patch is called done: Hub writes one real retained article into `/mnt/orion-fcc/reference-library`, and `python -P -m orion.dig library <words>` from a harness turn finds it and `library open` reads it. The report names the owner and mode the file lands with. Hub's image has no `USER` line, so it writes as root, and a file from Python lands `0644` under the default umask. That is UNVERIFIED until the live test. The directory is `athena 1000 755` on local ext4 today.
-- Shelf passage text in dig output sits inside a fence that says it is quoted outside text, not Orion's words and not a memory. A test checks the fence on `library <words>` and `library open`.
-- `library <words>` prints at most 10 hits, then one line with the count of hits it left out. Each hit line keeps its score (it prints `score 0.1234` today).
-- `dig help` and the brief stop saying the shelf is what Juniper chose. They say the shelf holds outside text that Juniper added or that Orion fetched.
+- A shelf file is owned by the directory's owner (uid 1000), not root. A re-fetch of the same text leaves the file count unchanged.
+
+Dig output patch:
+
+- Shelf passage text sits inside a fence that says it is quoted outside text, not Orion's words and not a memory. A test checks the fence in the printed lines and in the payload `text`, on `library <words>` and `library open`.
+- `library <words>` returns at most 10 hits in the payload and the lines, then one line with the count of hits it left out. Each hit line keeps its score (it prints `score 0.1234` today).
+- The receipt rows equal the payload hits: 11 scoring passages give 10 receipt rows and `hits_left_out: 1`.
+- `dig help`, the brief, the curiosity kickoff list and both module docstrings stop saying the shelf is what Juniper chose. They say the shelf holds outside documents, added by Juniper or by Orion, not Orion's own writing.
 
 ## Recommended next patch
 
-Write the route. When Hub retains a fetch text, write one markdown file into `/mnt/orion-fcc/reference-library`, and give Hub a writable mount of that directory only. Leave journals, chat, and PageIndex untouched.
+Ship the dig output patch first: the cap, the fence on both paths, and the wording. Then write the route. When Hub retains a fetch text, write one markdown file into `/mnt/orion-fcc/reference-library`, and give Hub a writable mount of that directory only. Leave journals, chat, and PageIndex untouched.
 
 PageIndex gets a separate spec before any corpus is built. Do not build that corpus while the directory is empty.

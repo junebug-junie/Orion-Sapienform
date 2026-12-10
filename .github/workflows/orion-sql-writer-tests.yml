@@ -82,9 +82,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-sql-writer/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -93,6 +97,13 @@ jobs:
           # httpx: starlette.testclient (test_notify_attention_*); test-only.
           # fakeredis: tests/test_gpu_pool_event_stream_intake.py (#3920 durable stream); test-only.
           python -m pip install pytest-asyncio "httpx>=0.27,<1" "fakeredis[lua]>=2.23,<3"
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-sql-writer/requirements.txt
+            requirements-dev.txt
       - name: Run transport reducer unit tests
         run: |
           PYTHONPATH=. python -m pytest -q \
@@ -153,9 +164,14 @@ jobs:
       POSTGRES_URI: postgresql://postgres:postgres@localhost:5432/conjourney
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-sql-writer/requirements.txt
+            services/orion-substrate-runtime/requirements.txt
+            requirements-dev.txt
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
@@ -163,6 +179,14 @@ jobs:
           python -m pip install -r services/orion-substrate-runtime/requirements.txt
           python -m pip install -r requirements-dev.txt
           python -m pip install pytest-asyncio jinja2 jsonschema  # promise_acts_mutations runs the promise gate tests
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-sql-writer/requirements.txt
+            services/orion-substrate-runtime/requirements.txt
+            requirements-dev.txt
       - name: Run grammar Postgres integration tests
         run: |
           PYTHONPATH=.:services/orion-sql-writer:services/orion-sql-writer/tests python -m pytest -q -m integration \

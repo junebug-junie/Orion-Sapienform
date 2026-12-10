@@ -49,7 +49,7 @@ No bus channel, schema, or API change.
 
 - `services/orion-hub/static/js/consult.js`: a click in the open text folds the chain after the double-click window; a mouse press or a new turn cancels that waiting fold; the top line carries the `consult-chain-pin` class
 - `services/orion-hub/static/css/style.css`: `.consult-chain-pin` pins the top line inside its own chain, at the scroll edge, in the thread's own colour
-- `services/orion-hub/tests/test_consult_js.py`: a body click folds; a double-click that has a selection does not; a browser-order double-click, a drag started inside the wait, and a new turn inside the wait all keep it open
+- `services/orion-hub/tests/test_consult_js.py`: a body click folds; a double-click that has a selection does not; a double-click whose selection lands after click 2, a double-click with no selection, a drag started inside the wait, and a new turn inside the wait all keep it open
 - `services/orion-hub/README.md`: the chat sentence matches the new click
 
 ## Schema / bus / API changes
@@ -73,10 +73,11 @@ No bus channel, schema, or API change.
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest services/orion-hub/tests/test_consult_js.py -q
-25 passed in 8.52s
+26 passed in 8.96s
 ```
 
-The 4 new or changed tests fail on the previous commit (`4 failed, 21 passed`).
+Mutation check: with the mouse-press cancel replaced by a handler that does nothing,
+the press test and the drag test fail (`2 failed, 24 passed`).
 
 ## Evals run
 
@@ -111,8 +112,11 @@ text in the strip above it. `top: -12px` fixed that.
   - Fix: a mouse press in the chain and a new turn both cancel the waiting fold.
   - Evidence: test_a_drag_started_inside_the_fold_window_cancels_the_fold, test_a_new_turn_inside_the_fold_window_cancels_the_fold, browser check above
 - Finding (Orion review 1, Q2): no test covered a double-click in the order a browser makes it (no selection at click 1).
-  - Fix: added that test.
-  - Evidence: test_a_browser_order_double_click_with_no_selection_yet_stays_open
+  - Fix: added that test, plus one with no selection at all, where only the press of click 2 keeps it open.
+  - Evidence: test_a_double_click_whose_selection_lands_after_click_two_stays_open, test_the_second_press_of_a_double_click_cancels_the_fold_even_with_no_selection
+- Finding (code review subagent): the first version of the browser-order test set a selection, so it passed even with the press cancel turned off.
+  - Fix: split it into the two tests above.
+  - Evidence: mutation check above
 - Finding (Orion review 1, Q4): the pin colour (#030712) was darker than the thread, and the pin stuck 12 px below the thread's top edge, so text showed above it.
   - Fix: the style moved from inline JavaScript to `.consult-chain-pin` in style.css, with the thread's real colour rgb(9, 14, 26) and `top: -12px`.
   - Evidence: browser check above

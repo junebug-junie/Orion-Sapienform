@@ -159,9 +159,29 @@ def test_a_click_in_the_open_text_folds_the_chain_without_scrolling_to_the_ribbo
     assert got == ["", "none", True]
 
 
-def test_a_browser_order_double_click_with_no_selection_yet_stays_open():
-    # The order a browser produces: no selection at click 1, the word is selected only after
-    # click 2. The mouse press of click 2 cancels the fold that click 1 asked for.
+def test_a_double_click_whose_selection_lands_after_click_two_stays_open():
+    # Orion review 1, Q2: no selection at click 1, the word is selected only after click 2.
+    # No mouse press is sent, so the timer's own selection check is what keeps it open.
+    got = _node("""
+      globalThis.document = doc;
+      globalThis.getSelection = () => null;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click({detail: 1, target: preview});
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      chain.handlers.click({detail: 1, target: body});
+      chain.handlers.click({detail: 2, target: body});
+      globalThis.getSelection = () => ({isCollapsed: false, anchorNode: body});
+      await new Promise(r => setTimeout(r, 450));
+      return detail.style.display;
+    """)
+    assert got == ""
+
+
+def test_the_second_press_of_a_double_click_cancels_the_fold_even_with_no_selection():
+    # A double-click on blank space selects nothing. The press of click 2 alone must keep it open.
     got = _node("""
       globalThis.document = doc;
       globalThis.getSelection = () => null;
@@ -175,7 +195,6 @@ def test_a_browser_order_double_click_with_no_selection_yet_stays_open():
       chain.handlers.click({detail: 1, target: body});
       chain.handlers.mousedown({detail: 2, target: body});
       chain.handlers.click({detail: 2, target: body});
-      globalThis.getSelection = () => ({isCollapsed: false, anchorNode: body});
       await new Promise(r => setTimeout(r, 450));
       return detail.style.display;
     """)

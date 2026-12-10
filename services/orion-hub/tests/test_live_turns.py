@@ -18,31 +18,31 @@ def _clean():
 
 
 def test_listed_only_while_open():
-    with live_turns.opened("c1", juniper_browser=True):
-        assert live_turns.lookup("c1").juniper_browser is True
+    with live_turns.opened("c1", browser_turn_outside_docker=True):
+        assert live_turns.lookup("c1").browser_turn_outside_docker is True
     assert live_turns.lookup("c1") is None
 
 
 def test_no_id_lists_nothing():
-    with live_turns.opened("", juniper_browser=True) as turn:
+    with live_turns.opened("", browser_turn_outside_docker=True) as turn:
         assert turn is None
     assert live_turns.lookup("") is None
 
 
 def test_stale_entry_is_dropped():
     clock = [100.0]
-    with live_turns.opened("c1", juniper_browser=True, mono=lambda: clock[0]):
+    with live_turns.opened("c1", browser_turn_outside_docker=True, mono=lambda: clock[0]):
         clock[0] += live_turns.MAX_TURN_AGE_S + 1
         assert live_turns.lookup("c1", mono=lambda: clock[0]) is None
 
 
 def test_a_replaced_entry_is_not_removed_by_the_older_turn():
-    with live_turns.opened("c1", juniper_browser=False):
-        with live_turns.opened("c1", juniper_browser=True):
+    with live_turns.opened("c1", browser_turn_outside_docker=False):
+        with live_turns.opened("c1", browser_turn_outside_docker=True):
             pass
         # inner closed: its own entry removed, the outer one had been replaced, so c1 is gone
         assert live_turns.lookup("c1") is None
-    with live_turns.opened("c1", juniper_browser=False) as outer:
+    with live_turns.opened("c1", browser_turn_outside_docker=False) as outer:
         live_turns._TURNS["c1"] = live_turns.LiveTurn("c1", True, time.monotonic())
     assert live_turns.lookup("c1") is not None and live_turns.lookup("c1") is not outer
 
@@ -63,9 +63,9 @@ def _run_turn(monkeypatch, *, utterance_origin, payload, caller_outside_docker=T
     return seen["turn"]
 
 
-def test_juniper_browser_turn_is_listed_as_hers_while_it_runs(monkeypatch):
+def test_browser_turn_outside_docker_turn_is_listed_as_hers_while_it_runs(monkeypatch):
     turn = _run_turn(monkeypatch, utterance_origin="juniper", payload={"surface_context": {"surface": "hub_desktop"}})
-    assert turn is not None and turn.juniper_browser is True
+    assert turn is not None and turn.browser_turn_outside_docker is True
     assert live_turns.lookup("corr-9") is None
 
 
@@ -77,14 +77,24 @@ def test_juniper_browser_turn_is_listed_as_hers_while_it_runs(monkeypatch):
 ])
 def test_other_turns_are_listed_but_not_as_hers(monkeypatch, origin, payload):
     turn = _run_turn(monkeypatch, utterance_origin=origin, payload=payload)
-    assert turn is not None and turn.juniper_browser is False
+    assert turn is not None and turn.browser_turn_outside_docker is False
 
 
 def test_a_browser_shaped_turn_from_a_docker_caller_is_not_hers(monkeypatch):
     """Orion's sandbox can post /api/chat with surface_context itself (review of issue #4932's PR)."""
     turn = _run_turn(monkeypatch, utterance_origin="juniper", payload={"surface_context": {"surface": "hub_desktop"}},
                      caller_outside_docker=False)
-    assert turn is not None and turn.juniper_browser is False
+    assert turn is not None and turn.browser_turn_outside_docker is False
+
+
+def test_a_retro_game_turn_cannot_move_the_car(monkeypatch):
+    turn = _run_turn(monkeypatch, utterance_origin="juniper", payload={"surface_context": {"surface": "retro"}})
+    assert turn is not None and turn.browser_turn_outside_docker is False
+
+
+def test_the_turn_records_its_origin_for_refusal_logs(monkeypatch):
+    turn = _run_turn(monkeypatch, utterance_origin="orion", payload={})
+    assert turn.origin == "orion"
 
 
 def test_a_caller_that_does_not_say_is_not_hers(monkeypatch):
@@ -97,7 +107,7 @@ def test_a_caller_that_does_not_say_is_not_hers(monkeypatch):
     monkeypatch.setattr(to, "_execute_unified_turn_body", body)
     asyncio.run(to.execute_unified_turn(correlation_id="corr-8", utterance_origin="juniper",
                                         payload={"surface_context": {"surface": "hub_desktop"}}))
-    assert seen["turn"].juniper_browser is False
+    assert seen["turn"].browser_turn_outside_docker is False
 
 
 def test_a_turn_that_raises_is_removed(monkeypatch):

@@ -2351,10 +2351,15 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     # a Docker network) can post /api/chat with one. The ingress decides caller_outside_docker from the
     # caller's address (scripts/docker_caller_guard.py); any caller that does not pass it is not Juniper's.
     caller_outside_docker = bool(kwargs.pop("caller_outside_docker", False))
-    juniper_browser = (caller_outside_docker and kwargs.get("utterance_origin") == "juniper"
-                       and is_browser_surface_turn(kwargs.get("payload")))
+    payload = kwargs.get("payload")
+    surface = (payload or {}).get("surface_context") if isinstance(payload, Mapping) else None
+    # The retro game panel's chat box is a game sitting, not a chat about the car (Orion's review, PR #4960).
+    retro = isinstance(surface, Mapping) and surface.get("surface") == "retro"
+    browser_turn_outside_docker = (caller_outside_docker and kwargs.get("utterance_origin") == "juniper"
+                                   and is_browser_surface_turn(payload) and not retro)
     try:
-        with live_turns.opened(kwargs.get("correlation_id"), juniper_browser=juniper_browser):
+        with live_turns.opened(kwargs.get("correlation_id"), browser_turn_outside_docker=browser_turn_outside_docker,
+                               origin=kwargs.get("utterance_origin")):
             return await _execute_unified_turn_body(**kwargs)
     except BaseException:
         if state["viewed"] and not state["logged"]:

@@ -25,7 +25,16 @@ pass the move's four words to the verb `skills.body.traverse.v1` (issue #4932). 
    start a turn that counts as hers. Live 2026-12-10: browser connections reach the Hub from 127.0.0.1;
    the governor reaches it from 172.18.0.7.
 4. Refused `origin_not_allowed` when the id is not a running turn, or the turn is not hers (a curiosity,
-   dream, daily or outreach turn, a `/api/chat` post with no browser surface, an operator smoke).
+   dream, daily or outreach turn, a `/api/chat` post with no browser surface, an operator smoke, or a turn
+   from the retro game panel: a game sitting is not a chat about the car). The route itself answers only
+   callers on a Docker network, where the governor is. Every refusal logs `body_move_refused` with the
+   turn's origin, so asks from turns nobody asked to move the car can be counted.
+
+   Name check: the flag is called `browser_turn_outside_docker` because that is all it proves. A process
+   on the host (loopback) can post `/api/chat` with a `surface_context` it wrote. Clients that send the
+   field today: `app.js` (typed and spoken, surface `hub_desktop`, also on a phone browser),
+   `thought-process.js`, `retro-panel.js` (surface `retro`, excluded). A client that sends none fails
+   closed with `origin_not_allowed`.
 5. One move at a time per turn. At most 3 moves SENT per turn (refusals before sending do not count).
 6. The Hub sends a `CortexChatRequest` for the verb with `metadata.skill_args` = the four words (where the
    adapter reads them) and `metadata.utterance_origin = "juniper"`. No dispatch flag. This is the same path
@@ -55,13 +64,23 @@ call could cross replies with other calls the turn makes under that id, so the l
 
 ## Dangerous failure modes
 
+This gate is a guard against moves nobody asked for, not a security boundary. Orion's turns all run as root
+in one container (the harness governor), so one turn can read another's environment; turn ids appear in the
+Hub's logs; and issue #4359 (any turn can publish on any bus channel, including
+`orion:physical_body:action_request`) is open. The barrier that does not depend on any of this is on the
+Pi: a session Juniper armed at the car and RC activity in the last 300 s.
+
+
 - A turn id is not a secret. A process that learns the id of her running turn could ask during that turn
   (for example a concurrent background turn, if some Hub read API shows running turn ids). A per-turn token
   given only to that turn's Bash would close this; it needs a harness change: issue #4959. It still needs the session Juniper armed at the car and RC activity in the last 300 s. Those
   guards are on the Pi and do not depend on the Hub.
 - A loop inside one turn: stopped at 3 moves sent.
-- A lost connection after the request left: the command prints "unknown", never "refused", and points to
-  `body car`.
+- A lost connection after the request left: the command prints "unknown", never "refused". `body car`
+  lists only moves the Pi answered (issue #4956), so the printout tells Orion to ask Juniper what the car did.
+- "completed" means the Uno ran the motor command. The camera witness is uncalibrated, so no move has a
+  wheel verdict; Juniper's own label (`attended_session.sh --label moved|not_moved`) is the only check that
+  the wheels turned until calibration (issue #4945). `medium` effort stays refused until then.
 
 ## Non-goals
 

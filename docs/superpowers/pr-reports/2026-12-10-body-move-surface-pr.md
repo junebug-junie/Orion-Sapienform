@@ -118,6 +118,13 @@ None run. The Hub needs a rebuild and restart after merge; the harness governor 
   - Fix: only 4xx says "nothing was sent"; 5xx says "unknown".
   - Evidence: `test_a_hub_5xx_says_unknown_and_a_4xx_says_nothing_sent`.
 - Finding (not fixed here): a live turn id is enough to ask. Filed as issue #4959.
+- Orion's review, round 1 (10 questions), fixed in this PR:
+  - The route answers only callers on a Docker network (LAN, Tailscale and host callers refused).
+  - The flag is renamed `browser_turn_outside_docker`, and its docstrings say it is not proof that Juniper typed the turn.
+  - Retro game panel turns cannot move the car.
+  - Every refusal logs `body_move_refused` with the turn's origin, so unasked attempts from background turns can be counted.
+  - After an unknown outcome the command tells Orion to ask Juniper, because `body car` lists only answered moves (issue #4956).
+  - The spec says plainly that the Hub gate is a guard, not a security boundary: Orion's turns run as root in one container, turn ids are in the Hub's logs, and issue #4359 is open. The Pi is the barrier.
 
 ## Restart required
 

@@ -94,11 +94,11 @@ def move(args: list[str], *, post: Optional[Post] = None, environ: Optional[dict
         if 400 <= exc.code < 500:
             raise BodyMoveError(f"the Hub refused the request (HTTP {exc.code}); nothing was sent") from exc
         raise BodyMoveError(f"the Hub failed (HTTP {exc.code}): whether the car moved is unknown; "
-                            "check with body car before trying again") from exc
+                            "body car lists only moves the Pi answered, so ask Juniper what the car did") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         # The Hub may have sent the request before the connection broke.
         raise BodyMoveError(f"could not hear the Hub ({type(exc).__name__}): whether the car moved is unknown; "
-                            "check with body car before trying again") from exc
+                            "body car lists only moves the Pi answered, so ask Juniper what the car did") from exc
     except ValueError as exc:
         raise BodyMoveError("the Hub answered with something unreadable: whether the car moved is unknown") from exc
     if not isinstance(answer, dict):

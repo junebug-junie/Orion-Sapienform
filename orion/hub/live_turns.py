@@ -1,16 +1,17 @@
 """The Hub's list of chat turns running right now (issue #4932: Orion's chat turn asks the car for a move).
 
 A unified turn runs inside this Hub process (`execute_unified_turn`). While it runs, its correlation id is
-here with one fact the Hub decided itself at the start: was this turn typed by Juniper in a Hub browser?
-That needs all three: `utterance_origin == "juniper"`, the browser's `surface_context`
-(`is_browser_surface_turn`, the promise ledger's rule), and a caller outside Docker networks at the
-turn's ingress (the websocket or /api/chat; scripts/docker_caller_guard.py). The third is what stops
-Orion's sandbox, which sits on a Docker network, from starting a turn that counts as hers: the client
-writes surface_context itself.
+here with one fact the Hub decided itself at the start: `browser_turn_outside_docker`. That is all of:
+`utterance_origin == "juniper"`, a browser `surface_context` (`is_browser_surface_turn`) that is not the
+retro game panel, and a caller outside Docker's address pools at the turn's ingress (the websocket or
+/api/chat; scripts/docker_caller_guard.py). It is NOT proof that Juniper typed it: any process on the host
+itself (loopback) can post /api/chat with a surface_context it wrote. What it does stop is a turn started
+from a container, such as Orion's sandbox in the harness governor.
 
 `POST /api/body/move` reads this list. The turn's own Bash sends only the id. Only the Hub's turn code
-writes here. Limit: a turn id is not a secret; a process that learns the id of her running turn could ask
-during it. The Pi's guards (a session she armed at the car, RC activity in the last 300 s) still apply.
+writes here. Limits: a turn id is not a secret (it is in the Hub's logs), and Orion's turns all run as root
+in one container, so this list is a guard against moves nobody asked for, not a security boundary. The
+barrier is on the Pi: a session Juniper armed at the car and RC activity in the last 300 s.
 
 In memory, one uvicorn process. A Hub restart empties it, and the turns it held die with it, so a
 stale entry cannot outlive its turn. An entry older than MAX_TURN_AGE_S is treated as gone anyway.
@@ -33,8 +34,9 @@ MAX_MOVES_PER_TURN = 3
 @dataclass
 class LiveTurn:
     correlation_id: str
-    juniper_browser: bool
+    browser_turn_outside_docker: bool
     started_mono: float
+    origin: str = ""          # utterance_origin as the turn started ("" when none): for refusal logs
     moves_sent: int = 0
     move_in_flight: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
@@ -45,14 +47,15 @@ _GUARD = threading.Lock()
 
 
 @contextlib.contextmanager
-def opened(correlation_id: Optional[str], *, juniper_browser: bool,
+def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, origin: Optional[str] = None,
            mono: Callable[[], float] = time.monotonic) -> Iterator[Optional[LiveTurn]]:
     """Hold the turn on the list while the body runs. No id: nothing is listed."""
     cid = str(correlation_id or "").strip()
     if not cid:
         yield None
         return
-    turn = LiveTurn(correlation_id=cid, juniper_browser=bool(juniper_browser), started_mono=mono())
+    turn = LiveTurn(correlation_id=cid, browser_turn_outside_docker=bool(browser_turn_outside_docker),
+                    started_mono=mono(), origin=str(origin or ""))
     with _GUARD:
         _TURNS[cid] = turn
     try:

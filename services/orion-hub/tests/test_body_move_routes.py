@@ -37,7 +37,7 @@ def client(monkeypatch):
     monkeypatch.setattr(mod, "_cortex_client", lambda: holder["cortex"])
     app = FastAPI()
     app.include_router(mod.router)
-    yield TestClient(app), holder
+    yield TestClient(app, client=("172.18.0.7", 50000)), holder  # the harness governor on app-net
     live_turns._reset_for_tests()
 
 
@@ -54,15 +54,15 @@ def test_unknown_turn_is_refused_and_nothing_is_sent(client):
 
 def test_a_turn_not_typed_by_juniper_in_a_browser_is_refused(client):
     tc, holder = client
-    with live_turns.opened("turn-1", juniper_browser=False):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=False):
         body = _post(tc)
-    assert body["reason"] == "origin_not_allowed" and "not typed by Juniper" in body["detail"]
+    assert body["reason"] == "origin_not_allowed" and "did not come from Juniper's Hub chat" in body["detail"]
     assert holder["cortex"].calls == []
 
 
 def test_a_finished_turn_is_refused(client):
     tc, holder = client
-    with live_turns.opened("turn-1", juniper_browser=True):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         pass
     assert _post(tc)["reason"] == "origin_not_allowed"
     assert holder["cortex"].calls == []
@@ -70,7 +70,7 @@ def test_a_finished_turn_is_refused(client):
 
 def test_live_juniper_turn_sends_the_verb_with_the_words_where_the_adapter_reads_them(client):
     tc, holder = client
-    with live_turns.opened("turn-1", juniper_browser=True):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         body = _post(tc)
     assert body["status"] == "completed" and body["action_id"] == "orion-abc"
     assert body["move_corr"].startswith("bodymove-")
@@ -87,7 +87,7 @@ def test_the_origin_cortex_exec_builds_from_this_request_passes_the_verbs_gate(c
     """The same turn_origin keys cortex-exec reads (executor._turn_origin_from_ctx): metadata.utterance_origin,
     options.policy_dispatch_only/source, trigger_source from cortex-orch's _plan_args."""
     tc, holder = client
-    with live_turns.opened("turn-1", juniper_browser=True):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         _post(tc)
     req = holder["cortex"].calls[0][0]
     opts = req.options or {}
@@ -101,7 +101,7 @@ def test_the_origin_cortex_exec_builds_from_this_request_passes_the_verbs_gate(c
 
 def test_move_cap_per_turn_counts_only_sent_moves(client):
     tc, holder = client
-    with live_turns.opened("turn-1", juniper_browser=True):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         holder["cortex"].skill_result = {"status": "refused", "reason": "no_session", "sent": False}
         for _ in range(5):
             assert _post(tc)["reason"] == "no_session"
@@ -116,7 +116,7 @@ def test_move_cap_per_turn_counts_only_sent_moves(client):
 def test_cortex_timeout_is_outcome_unknown_and_counts_as_sent(client):
     tc, holder = client
     holder["cortex"] = FakeCortex(error=TimeoutError())
-    with live_turns.opened("turn-1", juniper_browser=True) as turn:
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
         body = _post(tc)
         assert turn.moves_sent == 1 and not turn.move_in_flight
     assert (body["status"], body["sent"]) == ("outcome_unknown", True)
@@ -125,7 +125,7 @@ def test_cortex_timeout_is_outcome_unknown_and_counts_as_sent(client):
 def test_a_cortex_error_after_the_call_started_counts_as_sent(client):
     tc, holder = client
     holder["cortex"] = FakeCortex(error=RuntimeError("bus dropped"))
-    with live_turns.opened("turn-1", juniper_browser=True) as turn:
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
         body = _post(tc)
         assert turn.moves_sent == 1
     assert (body["status"], body["reason"], body["sent"]) == ("outcome_unknown", "cortex_error", True)
@@ -134,7 +134,7 @@ def test_a_cortex_error_after_the_call_started_counts_as_sent(client):
 def test_missing_skill_result_is_not_success(client):
     tc, holder = client
     holder["cortex"] = FakeCortex(skill_result=None)
-    with live_turns.opened("turn-1", juniper_browser=True):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         body = _post(tc)
     assert body["status"] == "outcome_unknown" and body["reason"] == "no_skill_result"
 
@@ -142,21 +142,21 @@ def test_missing_skill_result_is_not_success(client):
 def test_no_cortex_client_is_refused_and_frees_the_turn(client):
     tc, holder = client
     holder["cortex"] = None
-    with live_turns.opened("turn-1", juniper_browser=True) as turn:
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
         assert _post(tc)["reason"] == "bus_unavailable"
         assert not turn.move_in_flight and turn.moves_sent == 0
 
 
 def test_extra_fields_are_rejected(client):
     tc, holder = client
-    with live_turns.opened("turn-1", juniper_browser=True):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         resp = tc.post("/api/body/move", json={"turn_id": "turn-1", **WORDS, "lease_id": "x"})
     assert resp.status_code == 422 and holder["cortex"].calls == []
 
 
 def test_one_move_at_a_time_per_turn():
     live_turns._reset_for_tests()
-    with live_turns.opened("turn-1", juniper_browser=True) as turn:
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
         assert live_turns.claim_move(turn) is None
         assert live_turns.claim_move(turn) == "one_move_at_a_time"
         live_turns.finish_move(turn, sent=True)
@@ -166,6 +166,28 @@ def test_one_move_at_a_time_per_turn():
 def test_why_is_never_logged(client, caplog):
     tc, holder = client
     caplog.set_level("INFO")
-    with live_turns.opened("turn-1", juniper_browser=True):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         _post(tc)
     assert "body_move_ask" in caplog.text and WORDS["why"] not in caplog.text
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "192.168.1.20", "100.64.1.2"])
+def test_callers_outside_docker_are_refused(client, host):
+    """dig runs only in the governor (app-net). LAN, Tailscale and host callers have no reason to call."""
+    _, holder = client
+    app = FastAPI()
+    app.include_router(mod.router)
+    tc = TestClient(app, client=(host, 50000))
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        body = _post(tc)
+    assert body["reason"] == "origin_not_allowed" and holder["cortex"].calls == []
+
+
+def test_every_refusal_is_logged_with_the_turn_kind(client, caplog):
+    tc, _ = client
+    caplog.set_level("INFO")
+    with live_turns.opened("turn-bg", browser_turn_outside_docker=False, origin="orion"):
+        _post(tc, "turn-bg")
+    _post(tc, "turn-gone")
+    assert "body_move_refused turn=turn-bg reason=origin_not_allowed why_code=not_her_chat listed=True origin=orion" in caplog.text
+    assert "body_move_refused turn=turn-gone reason=origin_not_allowed why_code=not_live listed=False" in caplog.text

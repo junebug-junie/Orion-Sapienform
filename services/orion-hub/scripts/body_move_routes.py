@@ -5,18 +5,22 @@ Spec: docs/superpowers/specs/2026-12-10-body-move-chat-surface-spec.md.
 Order:
 1. The caller sends the turn id it runs in (`ORION_TURN_CORRELATION_ID`, set by the harness for the turn's
    Bash) and four words. `dig body move` is the caller.
-2. The Hub looks the id up in its own list of running turns (orion/hub/live_turns.py). Not there, or not a
-   turn Juniper typed in a Hub browser: refused `origin_not_allowed`. Only the Hub's turn code writes the
-   list. "Her browser" needs the browser's surface_context AND a caller outside Docker networks at the turn's
-   ingress, so Orion's sandbox cannot start a turn that counts as hers by posting /api/chat itself.
+2. The Hub looks the id up in its own list of running turns (orion/hub/live_turns.py). Not there, or not
+   `browser_turn_outside_docker` (origin juniper, a non-game browser surface_context, a caller outside
+   Docker's pools at the turn's ingress): refused `origin_not_allowed`. That flag is not proof she typed
+   it; see live_turns.py for its limits.
 3. One move at a time per turn, and at most MAX_MOVES_PER_TURN sent per turn.
 4. The Hub sends the Cortex request for `skills.body.traverse.v1` with `utterance_origin="juniper"` and
    the four words in `skill_args`, the same way the container bring-up route sends its skill. The verb's
    own checks (origin, words, armed session, effort), the Pi's lease and its admission all still apply.
 5. The answer is the verb's result (status, reason, summary, action_id).
 
-Docker-network callers are allowed on THIS route on purpose: Orion's turn runs in the harness governor, which is on
-a Docker network. The check that matters is step 2, not the caller's address.
+This route answers ONLY callers on a Docker network: Orion's turn runs in the harness governor there.
+
+This is a guard against moves nobody asked for, not a security boundary: Orion's turns all run as root in
+one container, turn ids appear in the Hub's logs, and issue #4359 (any turn can publish on any bus channel,
+including the move request channel) is open. The barrier is on the Pi: a session Juniper armed at the car
+and RC activity in the last 300 s.
 
 Orion's reason (why) goes to Cortex and nowhere else from here: no log line carries it.
 """
@@ -27,10 +31,12 @@ import logging
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from orion.hub import live_turns
+
+from .docker_caller_guard import is_docker_network_caller
 
 logger = logging.getLogger("orion-hub.body_move")
 
@@ -85,20 +91,35 @@ def build_move_request(req: BodyMoveRequest, *, move_corr: str) -> Any:
     )
 
 
+def _refuse(req: BodyMoveRequest, turn: Optional[live_turns.LiveTurn], reason: str, detail: str,
+            why_code: str) -> dict[str, Any]:
+    # One line per refusal, so asks from turns nobody asked to move the car can be counted by turn kind
+    # (Orion's review of PR #4960, question 10). Never logs why.
+    logger.info("body_move_refused turn=%s reason=%s why_code=%s listed=%s origin=%s browser_outside_docker=%s",
+                req.turn_id, reason, why_code, turn is not None, (turn.origin or "none") if turn else "-",
+                turn.browser_turn_outside_docker if turn else "-")
+    return _answer("refused", reason, detail)
+
+
 @router.post("/move")
-async def body_move(req: BodyMoveRequest) -> dict[str, Any]:
+async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
+    # dig runs only in the harness governor, on a Docker network. A caller on the LAN, Tailscale or the
+    # host itself has no reason to call this route.
+    if not is_docker_network_caller(getattr(getattr(request, "client", None), "host", None)):
+        return _refuse(req, None, "origin_not_allowed", "this route answers only Orion's turn sandbox", "caller")
     turn = live_turns.lookup(req.turn_id)
     if turn is None:
-        return _answer("refused", "origin_not_allowed",
-                       f"turn {req.turn_id} is not a chat turn running on this Hub now")
-    if not turn.juniper_browser:
-        return _answer("refused", "origin_not_allowed",
-                       "this turn was not typed by Juniper in a Hub browser (a background or API turn)")
+        return _refuse(req, None, "origin_not_allowed",
+                       f"turn {req.turn_id} is not a chat turn running on this Hub now", "not_live")
+    if not turn.browser_turn_outside_docker:
+        return _refuse(req, turn, "origin_not_allowed",
+                       "this turn did not come from Juniper's Hub chat (a background, API or game turn)",
+                       "not_her_chat")
     busy = live_turns.claim_move(turn)
     if busy is not None:
         detail = ("another move from this turn is still waiting for its outcome" if busy == "one_move_at_a_time"
                   else f"this turn already sent {live_turns.MAX_MOVES_PER_TURN} moves")
-        return _answer("refused", busy, detail)
+        return _refuse(req, turn, busy, detail, busy)
     sent = False
     move_corr = f"bodymove-{uuid.uuid4().hex}"
     try:

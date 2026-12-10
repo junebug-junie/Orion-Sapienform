@@ -381,5 +381,5 @@ Order after that:
 
 Separate small patches, one per rail, to light dark matter, biggest first: embeddings and Chroma
 (vector-host writes a usage row like `llm_call_usage`), then cortex-exec's HTTP verb adapters,
-then a caller name on HTTP model calls (so attribution does not need the tract join), then the
+then a caller name on HTTP model calls (issue #4260; so attribution does not need the tract join), then the
 missing correlation id on a third of `http_openai` calls.

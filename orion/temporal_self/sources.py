@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import date, datetime
 from typing import Any, Callable, Iterable, Mapping
 
@@ -1106,6 +1107,59 @@ def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     )
 
 
+REPLICA_ACTORS = ("curiosity.replica", "curiosity.replica.answer")
+REPLICA_STANCES = ("support", "challenge", "refuse")
+# services/orion-mind/app/replica_loop.py writes a reply thought's close note as "... : <stance> (<arm>[, delivered])".
+# The arm is part of the holdback experiment and never reaches the now.
+_REPLY_ARM = re.compile(r" \((?:treated|control)(?:, delivered)?\)")
+_REPLY_CONTROL = re.compile(r" \(control(?:, delivered)?\)")
+# Drift guard: if the replica's note wording changes and an arm marker survives the strip, the note is dropped,
+# never shown. Losing one thought is cheap; one leaked arm unblinds the holdback test.
+_ARM_LEFT = re.compile(r"\((?:treated|control)\b|\bholdback\b|\breplica_order\b|\barm\s*[=:]", re.IGNORECASE)
+
+
+def replica_note_names_arm(row: Row) -> bool:
+    """True when the drift guard drops this row: its note still names an arm after the known strip. The chronicle
+    reader logs each such act once (``temporal_self_replica_arm_guard_drop``), so a count of eaten thoughts exists."""
+    raw = str(row.get("outcome_note") or "")
+    return bool(_ARM_LEFT.search(clip(_REPLY_ARM.sub("", raw))))
+
+
+def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One curiosity-replica thought (issue #4257): a CLOSED act of the replica (grammar_acts). Actor
+    ``curiosity.replica``: a plan for a replica-arm run (object_ref ``curiosity_replica_plan:<id>``, closed when the
+    run's outcome is known) or a reply thought to Prime (``curiosity_replica_reply:<id>``). Actor
+    ``curiosity.replica.answer``: its support / challenge / refuse to Prime's focus (``curiosity_focus:<id>``).
+    Time: opened_at .. closed_at. Label: the act's own outcome note, which the replica wrote. The plan's pick
+    reasons (curiosity_offer_plans) are never read here: the replica design keeps them out of Orion's prompt.
+    Verdict: the stance word of an answer; none for a plan. subject_ref: the act's object_ref."""
+    if row.get("closed_at") is None or row.get("actor") not in REPLICA_ACTORS:
+        return None
+    obj_ref = str(row.get("object_ref") or "")
+    if obj_ref.startswith("curiosity_replica_plan:") or str(row.get("test_before") or "") == "holdback:control":
+        return None  # blind experiments: a plan names the replica arm (#3183); a held-back answer must not reach Prime
+    raw = str(row.get("outcome_note") or "")
+    if _REPLY_CONTROL.search(raw):
+        return None  # a reply thought about a held-back answer: its existence and stance would name the control arm
+    note = clip(_REPLY_ARM.sub("", raw))
+    if _ARM_LEFT.search(note):
+        return None  # an arm marker the strip did not know: drop the thought rather than unblind the test
+    if not note.strip():
+        return None  # a closed act with no note carries no thought: no empty-shell experience
+    head = note.split(":", 1)[0].strip().lower() if ":" in note else ""
+    verdict = head if row.get("actor") == "curiosity.replica.answer" and head in REPLICA_STANCES else None
+    obj = str(row["object_ref"])[:300] if row.get("object_ref") else None
+    return _event(
+        kind="replica_thought", table="grammar_acts", ref=row.get("act_id"), at=row.get("opened_at"),
+        ended=row.get("closed_at"), tz_name=tz_name, correlation_id=row.get("correlation_id") or None,
+        subject_ref=obj, related_refs=[f"act:{row.get('act_id')}"] + ([obj] if obj else []),
+        label=note, verdict=verdict,
+        payload={"actor": row.get("actor"), "verb": row.get("verb"),
+                 "outcome_value": _finite(row.get("outcome_value")), "surprise_nats": _finite(row.get("surprise_nats")),
+                 **_surprise_kind(row)},
+    )
+
+
 def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One finished randomised experiment run: orion-prediction's pooled result row
     (``prediction_effect_estimate``, ``details.estimator = family_c_pooled_run``). Time: created_at, when the run
@@ -1427,6 +1481,7 @@ _CENSUS_CLOCK_KEYS = (
 # Present only when the measure row has them. A null is left off so an old
 # row does not look like a measured empty span.
 _CENSUS_WHEN_PRESENT = (
+    "band_verdict",
     "source_first_tick_at",
     "source_coverage_sec",
     "phase_carried_from",
@@ -1511,8 +1566,19 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     phase_words = f"{regular} with a phase"
     if carried:
         phase_words = f"{regular} with a phase, {carried} carried"
+    # A skip with no verified source is a clock the registry has not wired to a table yet, not a dark clock.
+    unwired = sum(1 for item in trimmed if item.get("skip_reason") == "unverified_source")
+    skip_words = f"{skipped} skipped"
+    if unwired:
+        skip_words = f"{skipped} skipped ({unwired} with no verified source yet)"
+    # The band check the measure pass logs (orion.rhythm.bands.band_verdict), added per clock by the chronicle reader.
+    off_band = sum(1 for item in trimmed if item.get("band_verdict") in ("below_band", "above_band"))
+    mismatch = sum(1 for item in trimmed if item.get("band_verdict") == "source_mismatch")
+    band_words = ""
+    if off_band or mismatch:
+        band_words = f", {off_band} out of band, {mismatch} source mismatch"
     label = clip(
-        f"Clock census: {measured} measured, {phase_words}, {burst} burst, {skipped} skipped"
+        f"Clock census: {measured} measured, {phase_words}, {burst} burst{band_words}, {skip_words}"
     )
     load = row.get("load_holds_ge_10m")
     payload: dict[str, Any] = {
@@ -1521,6 +1587,8 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         "burst_count": burst,
         "skipped_count": skipped,
         "regular_count": regular,
+        "out_of_band_count": off_band,
+        "source_mismatch_count": mismatch,
         "load_holds_ge_10m": int(load) if isinstance(load, (int, float)) and not isinstance(load, bool) else None,
         "clocks": trimmed,
     }
@@ -2037,6 +2105,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "project_step": project_step,
     "rhythm_measure": rhythm_measure,
     "finding_bet": finding_bet,
+    "replica_thought": replica_thought,
     "embodied_action": embodied_action,
     "embodied_body_event": embodied_body_event,
     "body_change_review": body_change_review,
@@ -2055,7 +2124,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
-                                   "body_change_review"})
+                                   "replica_thought", "body_change_review"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",

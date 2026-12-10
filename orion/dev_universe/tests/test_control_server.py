@@ -123,6 +123,18 @@ def test_seeded_two_sessions_same_file_shared_pr_digest_names_both(tmp_path):
 # ----- HTTP routes -----------------------------------------------------------------------
 
 TOKEN = "t" * 40
+
+
+REAL_CAN_BIND = {"test_can_bind_reads_the_checkouts_own_poke_hook",
+                 "test_a_handoff_into_a_checkout_that_cannot_bind_is_refused",
+                 "test_a_folder_that_cannot_bind_is_refused_before_the_live_successor_check"}
+
+
+@pytest.fixture(autouse=True)
+def _every_tmp_checkout_can_bind(monkeypatch, request):
+    """Test folders have no poke hook; the real check has its own tests below."""
+    if request.node.name not in REAL_CAN_BIND:
+        monkeypatch.setattr(S, "can_bind", lambda folder: True)
 PRIME = "p" * 40
 
 
@@ -1103,15 +1115,24 @@ def test_a_spawn_that_never_binds_is_flagged_after_60_seconds_once(tmp_path):
     assert "spawn_unbound" in F.render_digest(c.digest(0))
 
 
-def test_health_reports_finished_flag_ticks(tmp_path):
+def test_health_reports_finished_flag_ticks(tmp_path, monkeypatch):
+    real = S.started_commit
     fakes = Fakes(tmp_path)
     control = _control(tmp_path, fakes)
 
     async def fn(c):
         assert (await (await c.get("/health")).json())["flag_ticks"] == 0
         control.flag_tick()
-        assert (await (await c.get("/health")).json())["flag_ticks"] == 1
+        got = await (await c.get("/health")).json()
+        assert got["flag_ticks"] == 1 and got["commit"] == "start000aa"
+        # Read once at start: a checkout that moves on later does not change what /health says.
+        monkeypatch.setattr(S, "started_commit", lambda: "later0000b")
+        assert (await (await c.get("/health")).json())["commit"] == "start000aa"
+    monkeypatch.setattr(S, "started_commit", lambda: "start000aa")
     _run(control, fn)
+    head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short=10", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    assert real() == head  # the default repo path is this checkout
 
 
 def test_a_file_cut_short_in_place_is_reread_with_no_gap(tmp_path):
@@ -1127,7 +1148,8 @@ def test_a_file_cut_short_in_place_is_reread_with_no_gap(tmp_path):
     assert [e["path"] for e in tail.read_new()] == [f"{MAIN}/after.py"] and tail.gap is None
 
 
-def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path):
+def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "USER_SETTINGS", tmp_path / "home-settings.json")
     assert S.can_bind(str(REPO)) is True  # this branch's hook logs session_bound
     old = tmp_path / "old"
     (old / "scripts" / "hooks").mkdir(parents=True)
@@ -1138,3 +1160,93 @@ def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path):
     bare = tmp_path / "bare"
     (bare / ".git").mkdir(parents=True)
     assert S.can_bind(str(bare)) is False
+    unregistered = tmp_path / "unregistered"  # the hook file is there, but Claude Code never runs it
+    (unregistered / "scripts" / "hooks").mkdir(parents=True)
+    (unregistered / ".git").write_text("gitdir: x\n")
+    (unregistered / "scripts" / "hooks" / "dev_universe_poke.py").write_bytes(
+        (REPO / "scripts" / "hooks" / "dev_universe_poke.py").read_bytes())
+    assert S.can_bind(str(unregistered)) is False
+    line = '{"command": "python3 scripts/hooks/dev_universe_poke.py"}'
+    (tmp_path / "home-settings.json").write_text(line)  # registered at user scope: Claude Code loads it too
+    assert S.can_bind(str(unregistered)) is True
+    (tmp_path / "home-settings.json").unlink()
+    (unregistered / ".claude").mkdir()
+    (unregistered / ".claude" / "settings.local.json").write_text(line)
+    assert S.can_bind(str(unregistered)) is True
+    (unregistered / ".claude" / "settings.local.json").unlink()
+    (unregistered / ".claude" / "settings.json").write_text(line)
+    assert S.can_bind(str(unregistered)) is True
+    (tmp_path / "home-settings.json").write_text(line)
+    assert S.can_bind(str(old / "sub")) is False  # a user-scope line cannot rescue an old hook file
+
+
+# ----- issue #4880 (Orion review round 3) ---------------------------------------------------
+
+def test_a_handoff_into_a_checkout_that_cannot_bind_is_refused(tmp_path):
+    fakes = Fakes(tmp_path)
+    page = _page(tmp_path, "- new: x")
+    before = page.read_text()
+    try:
+        _control(tmp_path, fakes).submit_handoff(str(page), actor=f"session:{A}", cls="coordinate",
+                                                 command_id="cmd-bind-0009")
+        raise AssertionError("a handoff into a checkout with no binding hook was accepted")
+    except S.Refused as exc:
+        assert exc.status == 409 and "merge main" in exc.reason
+    assert fakes.launches == [] and page.read_text() == before
+    refused = [e for e in EventLog(tmp_path).all() if e["kind"] == "handoff_refused"]
+    assert len(refused) == 1 and refused[0]["from_session"] == A and "merge main" in refused[0]["reason"]
+    d = S.flags_mod.digest(since=0, cursor=1, new_events=refused, tangents={}, sessions=[])
+    assert d["handoffs_refused"][0]["from_session"] == A
+    assert "handoff refused: " + A in S.flags_mod.render_digest(d)
+    # A session that retries every turn makes one digest line with a count, not one line per retry.
+    d = S.flags_mod.digest(since=0, cursor=3, new_events=refused * 3, tangents={}, sessions=[])
+    assert len(d["handoffs_refused"]) == 1 and d["handoffs_refused"][0]["count"] == 3
+    assert "handoff refused x3: " + A in S.flags_mod.render_digest(d)
+
+
+def test_a_folder_that_cannot_bind_is_refused_before_the_live_successor_check(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    real = S.can_bind
+    S.can_bind = lambda folder: True
+    try:
+        control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                               command_id="cmd-ord-00001")
+    finally:
+        S.can_bind = real  # the real predicate: these tmp folders have no binding hook
+    try:
+        control.submit_handoff(str(_page(tmp_path, "- new: y", num=2)), actor=f"session:{A}", cls="coordinate",
+                               command_id="cmd-ord-00002")
+        raise AssertionError("accepted")
+    except S.Refused as exc:  # a live successor exists too, but the cause to fix first is the old branch
+        assert exc.status == 409 and "merge main" in exc.reason and "capture-pane" not in exc.reason
+
+
+def test_one_live_successor_per_session_and_the_nudge_stops(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    got = control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                                 command_id="cmd-two-00001")
+    assert (tmp_path / "budget" / f"{A}.handed_off").read_text().strip() == got["spawn_id"]
+    second = _page(tmp_path, "- new: y", num=2)
+    try:
+        control.submit_handoff(str(second), actor=f"session:{A}", cls="coordinate", command_id="cmd-two-00002")
+        raise AssertionError("a second live successor was started")
+    except S.Refused as exc:
+        assert exc.status == 409 and got["tmux"] in exc.reason
+        assert f"tmux -L {got['tmux']} kill-server" in exc.reason  # how to clear a wedged successor
+        assert f"tmux -L {got['tmux']} capture-pane -p -t {got['tmux']}" in exc.reason  # check before killing
+    assert [e["kind"] for e in EventLog(tmp_path).all()].count("handoff_refused") == 1
+    fakes.tmux.discard(got["tmux"])  # the first successor ended: a new handoff is allowed
+    assert control.submit_handoff(str(second), actor=f"session:{A}", cls="coordinate",
+                                  command_id="cmd-two-00003")["tmux"] != got["tmux"]
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("".join(json.dumps({"type": "user", "promptSource": "typed",
+                                              "message": {"role": "user", "content": str(i)}}) + "\n"
+                                  for i in range(9)))
+    (tmp_path / "control.token").write_text("t" * 40)
+    p = _hook("dev_universe_budget.py", {"session_id": A, "transcript_path": str(transcript)},
+              {"ORION_DEV_UNIVERSE_STATE": str(tmp_path), "TMUX": "/tmp/tmux-1000/cc-main-0001,1,0"})
+    assert p.returncode == 0 and p.stdout == ""  # over budget, but its handoff succeeded: no nudge
+    st = json.loads((tmp_path / "budget" / f"{A}.json").read_text())  # still counted
+    assert st["handed_off"] is True and st["last"]["over"] and st["last"]["prompts"] >= 9

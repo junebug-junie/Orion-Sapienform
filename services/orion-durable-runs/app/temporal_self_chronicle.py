@@ -56,6 +56,11 @@ LATE_PROBE_OVERRIDES = {
     # (max 5,408 s, 31 of 31 live) after started_at, its time column. Review finding: with a
     # 30-min probe these vanished uncounted.
     "visual_deferral": 3 * 3600.0,
+    # The daily census row is written by the measure pass, which runs at boot and then every 24 h from boot, not
+    # at a fixed hour. Its row is keyed on the 07:00Z window end, so it can land up to ~24 h after that time
+    # (live 2026-12-09: boot at 09:56Z, row ~3 h late, outside the 30-min probe, never read). 26 h covers a
+    # full interval plus the pass's own run time.
+    "rhythm_measure": 26 * 3600.0,
 }
 # Stop starting new windows after this much wall time in one step (first-boot backfill then
 # spans several steps instead of holding the regulate thread).

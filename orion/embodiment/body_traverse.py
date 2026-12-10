@@ -71,7 +71,7 @@ OUTCOME_UNKNOWN = "outcome_unknown"
 # "orion"; orion-actions, workflows, the capability bridge and the harness set nothing or a dispatch flag.
 # LIMIT: the mark is the Hub's word, not proof of a keyboard. Any client that posts to Hub /api/chat on the
 # non-unified path (an eval script, a coding session) gets the same mark. The guards that do not depend on
-# it are on the Pi: a lease Juniper armed at the car and RC activity in the last 300 s. The one surface that
+# it are on the Pi: a lease Juniper armed at the car and RC activity in the last 600 s. The one surface that
 # passes the four words (issue #4932), Hub POST /api/body/move (services/orion-hub/scripts/body_move_routes.py),
 # sets the mark only for a turn running now that Juniper typed in a Hub browser (orion/hub/live_turns.py).
 CHAT_ORIGIN = "juniper"

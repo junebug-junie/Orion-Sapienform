@@ -2341,10 +2341,17 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     turn that read the promise view and ends by a raise or a cancel anywhere before its ledger line (the
     browser left, Hub shut down, a request that fails validation) logs ``outcome=skipped
     reason=interrupted``, so no viewed turn ends silent (Orion's PR #3598 third-round question 1)."""
+    from orion.hub import live_turns
+    from orion.regulation.juniper_turns import is_browser_surface_turn
+
     state: dict[str, Any] = {"viewed": False, "logged": False, "corr": None}
     token = _PROMISE_TURN.set(state)
+    # Listed while it runs, so POST /api/body/move can ask "is this id a live turn Juniper typed?" (issue #4932).
+    juniper_browser = (kwargs.get("utterance_origin") == "juniper"
+                       and is_browser_surface_turn(kwargs.get("payload")))
     try:
-        return await _execute_unified_turn_body(**kwargs)
+        with live_turns.opened(kwargs.get("correlation_id"), juniper_browser=juniper_browser):
+            return await _execute_unified_turn_body(**kwargs)
     except BaseException:
         if state["viewed"] and not state["logged"]:
             logger.info("promise_ledger corr=%s outcome=skipped reason=interrupted", state["corr"])

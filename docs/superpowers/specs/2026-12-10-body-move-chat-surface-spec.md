@@ -1,0 +1,85 @@
+# Body move from a chat turn: `dig body move` (issue #4932)
+
+Date: 2026-12-10. Juniper said yes to building this surface on 2026-12-10 about 04:52Z.
+Parent spec: `docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode-spec.md` (sections 6.1 to 6.3,
+acceptance check 10).
+
+## What it changes
+
+Orion can choose ONE small move of the car body while talking with Juniper. Before this, no chat lane could
+pass the move's four words to the verb `skills.body.traverse.v1` (issue #4932). This is a new way for Orion to act.
+
+## How it works, in order
+
+1. In a chat turn, Orion runs `python -P -m orion.dig body move forward low 400 --why "to see the doorway"`.
+2. The command reads the turn's id from `ORION_TURN_CORRELATION_ID` (the harness sets it for the turn's Bash).
+   No id: refused, nothing sent. It checks the four words and posts them with the id to Hub
+   `POST /api/body/move`.
+3. The Hub looks the id up in its own list of running turns (`orion/hub/live_turns.py`). Only
+   `execute_unified_turn` writes that list: an entry exists while the turn runs and goes when it ends. At the
+   start the Hub records one fact: did Juniper type this turn in a Hub browser? (`utterance_origin ==
+   "juniper"` and `is_browser_surface_turn(payload)`, the promise ledger's rule.) The sandbox sends only an
+   id, so it cannot make a background turn look like hers.
+4. Refused `origin_not_allowed` when the id is not a running turn, or the turn is not hers (a curiosity,
+   dream, daily or outreach turn, a `/api/chat` post with no browser surface, an operator smoke).
+5. One move at a time per turn. At most 3 moves SENT per turn (refusals before sending do not count).
+6. The Hub sends a `CortexChatRequest` for the verb with `metadata.skill_args` = the four words (where the
+   adapter reads them) and `metadata.utterance_origin = "juniper"`. No dispatch flag. This is the same path
+   the container bring-up route uses to send a skill with arguments.
+7. The verb runs its own checks unchanged: origin gate, the four words, an armed session from the Hub's body
+   state, effort. Then the Pi's lease and admission (RC activity in the last 300 s, rate) decide.
+8. The command prints the verb's answer: status, reason, a wait time, the action id.
+
+## Data touched and privacy
+
+- Orion's why goes to Cortex and on to the Pi's stored record, as in Phase 6. No new log line carries it.
+  Issue #4948 (rule for the why) still applies.
+- New log lines in the Hub: `body_move_ask` and `body_move_done` with the turn id, the move's own id
+  (`move_corr`), the words except why, and the verb's status.
+- No new table, channel or schema. The list of running turns is in memory only.
+
+## What proves it worked (trace)
+
+Acceptance check 10 of the parent spec: in a session Juniper armed, Orion runs the command in a chat turn
+with her. Then an `embodied_action` row with `source='orion'` exists, and the Hub log line `body_move_ask
+turn=<turn id> move_corr=<id>` joins the row's correlation id (the `move_corr`) to the turn.
+The same command from a background turn answers `origin_not_allowed` and nothing reaches
+`orion:physical_body:action_request`.
+
+The row's `correlation_id` is the move's own id, not the turn's id. Reusing the turn's id for the Cortex
+call could cross replies with other calls the turn makes under that id, so the log line joins them instead.
+
+## Dangerous failure modes
+
+- A non-Juniper caller that learns a live Juniper turn id (it is in the turn's own env) could ask during
+  that turn. It still needs the session Juniper armed at the car and RC activity in the last 300 s. Those
+  guards are on the Pi and do not depend on the Hub.
+- A loop inside one turn: stopped at 3 moves sent.
+- A lost connection after the request left: the command prints "unknown", never "refused", and points to
+  `body car`.
+
+## Non-goals
+
+- No agent-pack or planner lane for the verb. The verb's description says `dig body move` is the only lane
+  that passes the words.
+- No stored record at ask time (issue #4956 stays open).
+- No change to the verb, the Pi, the lease, or admission.
+
+## Disable or roll back
+
+- Fastest: Juniper does not arm a session. With no session every ask is refused `no_session`.
+- Remove the route from `services/orion-hub/scripts/main.py` and redeploy the Hub. The dig command then gets
+  HTTP 404 and prints that the Hub refused.
+
+## Acceptance checks
+
+1. Unit: unknown, finished, or non-Juniper turn ids are refused and nothing is sent
+   (`services/orion-hub/tests/test_body_move_routes.py`).
+2. Unit: a live Juniper turn sends the verb with the words in `skill_args`, and the origin cortex-exec builds
+   from it passes `body_traverse.origin_refusal`.
+3. Unit: `execute_unified_turn` lists a turn while it runs and removes it after, also on a raise
+   (`services/orion-hub/tests/test_live_turns.py`).
+4. Unit: the dig command refuses outside a turn and prints unknown on a lost connection
+   (`orion/dig/tests/test_body_move_cmd.py`).
+5. Pin: `tests/test_body_move_verb_has_one_caller.py` names every file that names the verb.
+6. Live (UNVERIFIED until done): acceptance check 10 of the parent spec, in a session Juniper armed.

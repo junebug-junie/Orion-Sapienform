@@ -51,6 +51,7 @@ from scripts.gpu_pool_routes import feed as gpu_pool_feed, page_router as gpu_po
 from scripts.temporal_self_routes import page_router as temporal_self_page_router, router as temporal_self_router
 from scripts.host_reach_census_routes import page_router as host_reach_page_router, router as host_reach_router
 from scripts.body_economy_routes import router as body_economy_router
+from scripts.body_move_routes import router as body_move_router
 from scripts.personality_routes import page_router as personality_page_router, router as personality_router
 from orion.hub.runtime_activity import get_runtime_activity
 import scripts.api_routes as api_routes_runtime
@@ -2411,6 +2412,7 @@ app.include_router(temporal_self_page_router)
 app.include_router(host_reach_router)
 app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
+app.include_router(body_move_router)
 app.include_router(physical_body_router)
 app.include_router(personality_router)
 app.include_router(personality_page_router)

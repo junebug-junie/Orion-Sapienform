@@ -332,6 +332,10 @@ The panel calls:
 - `GET /api/notify/recipients/{recipient_group}/preferences`
 - `PUT /api/notify/recipients/{recipient_group}/preferences`
 
+### 3.9 Body move from a chat turn (`scripts/body_move_routes.py`, issue #4932)
+
+`POST /api/body/move` takes `{turn_id, motion, effort, duration_ms, why}`. Orion's `dig body move` command calls it from inside a chat turn. The Hub looks `turn_id` up in its own list of running turns (`orion/hub/live_turns.py`, written only by `execute_unified_turn`). It sends the Cortex verb `skills.body.traverse.v1` only when the turn is running now and Juniper typed it in a Hub browser (`utterance_origin == "juniper"` and `is_browser_surface_turn`). One move at a time per turn; at most 3 sent per turn. Every other case answers `refused` with a reason and sends nothing. The verb, the Pi's lease and its admission still decide the move. Callers from Docker networks are allowed on purpose: Orion's turn runs in the harness governor. Log lines `body_move_ask` and `body_move_done` join the turn id to the move's own id (`move_corr`); they never carry why. Spec: `docs/superpowers/specs/2026-12-10-body-move-chat-surface-spec.md`.
+
 ### 4.0 Consults — Orion asks Claude before Juniper (`scripts/consult_loop.py`)
 
 Plumbing questions (why something works the way it does, something that looks wrong, a fix Orion

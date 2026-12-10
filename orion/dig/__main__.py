@@ -53,6 +53,7 @@ path of a file with the full result; read only what you need from that file.
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
   body car [<n>]         car drives and body changes.
+  body move <dir> <effort> <ms> --why "..."  ONE car move, in a chat turn with Juniper (bare: usage).
   capacities [gaps]      VSM jobs your parts do: by rule, by Juniper's confirmation, claimed.
   capacity claim <part> <job> because <reason>   claim a job for a live part (a lasting write);
                          cite one of its flows by full id or a repo file. `capacity help`: rule.
@@ -665,6 +666,18 @@ def cmd_body_car(args: list[str], out: Out, runner=None) -> str:
     path = out.write("body-car", {"embodied_action": actions, "embodied_body_event": events,
                                   "temporal_self_event": felt})
     return capped(body_car.render(actions, events, n, felt), tail=f"full result: {path}")
+
+
+def cmd_body_move(args: list[str], out: Out, post=None) -> str:
+    """`body move <motion> <effort> <ms> --why "..."`: ask the car body for one move (orion/dig/body_move.py)."""
+    from orion.dig import body_move as bm
+
+    try:
+        lines, answer = bm.move(args, post=post)
+    except bm.BodyMoveError as exc:
+        raise DigError(f"body move: {exc}") from exc
+    path = out.write("body-move", answer)
+    return capped(lines, tail=f"full result: {path}")
 
 
 def cmd_body_part(atlas, part, out: Out) -> str:
@@ -2648,6 +2661,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_history(*_last_days(a[0]), out)
         elif ns.command == "body" and a[:1] == ["car"]:
             text = cmd_body_car(a[1:], out)
+        elif ns.command == "body" and a[:1] == ["move"]:
+            text = cmd_body_move(a[1:], out)
         elif ns.command == "body" and len(a) <= 1:
             text = cmd_body(a[0] if a else None, out)
         elif ns.command == "capacities" and (not a or a == ["gaps"]):

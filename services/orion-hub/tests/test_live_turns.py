@@ -1,0 +1,87 @@
+"""orion/hub/live_turns.py and its one writer, execute_unified_turn (issue #4932)."""
+from __future__ import annotations
+
+import asyncio
+import time
+
+import pytest
+
+from orion.hub import live_turns
+from orion.hub import turn_orchestrator as to
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    live_turns._reset_for_tests()
+    yield
+    live_turns._reset_for_tests()
+
+
+def test_listed_only_while_open():
+    with live_turns.opened("c1", juniper_browser=True):
+        assert live_turns.lookup("c1").juniper_browser is True
+    assert live_turns.lookup("c1") is None
+
+
+def test_no_id_lists_nothing():
+    with live_turns.opened("", juniper_browser=True) as turn:
+        assert turn is None
+    assert live_turns.lookup("") is None
+
+
+def test_stale_entry_is_dropped():
+    clock = [100.0]
+    with live_turns.opened("c1", juniper_browser=True, mono=lambda: clock[0]):
+        clock[0] += live_turns.MAX_TURN_AGE_S + 1
+        assert live_turns.lookup("c1", mono=lambda: clock[0]) is None
+
+
+def test_a_replaced_entry_is_not_removed_by_the_older_turn():
+    with live_turns.opened("c1", juniper_browser=False):
+        with live_turns.opened("c1", juniper_browser=True):
+            pass
+        # inner closed: its own entry removed, the outer one had been replaced, so c1 is gone
+        assert live_turns.lookup("c1") is None
+    with live_turns.opened("c1", juniper_browser=False) as outer:
+        live_turns._TURNS["c1"] = live_turns.LiveTurn("c1", True, time.monotonic())
+    assert live_turns.lookup("c1") is not None and live_turns.lookup("c1") is not outer
+
+
+def _run_turn(monkeypatch, *, utterance_origin, payload):
+    seen = {}
+
+    async def body(**kwargs):
+        seen["turn"] = live_turns.lookup(kwargs["correlation_id"])
+        return []
+
+    monkeypatch.setattr(to, "_execute_unified_turn_body", body)
+    asyncio.run(to.execute_unified_turn(correlation_id="corr-9", utterance_origin=utterance_origin, payload=payload))
+    return seen["turn"]
+
+
+def test_juniper_browser_turn_is_listed_as_hers_while_it_runs(monkeypatch):
+    turn = _run_turn(monkeypatch, utterance_origin="juniper", payload={"surface_context": {"surface": "hub_desktop"}})
+    assert turn is not None and turn.juniper_browser is True
+    assert live_turns.lookup("corr-9") is None
+
+
+@pytest.mark.parametrize("origin,payload", [
+    ("juniper", {}),                                                   # /api/chat: no browser surface
+    ("juniper", {"surface_context": {"surface": "operator_review"}}),  # operator smoke
+    ("orion", {"surface_context": {"surface": "hub_desktop"}}),       # Orion's own turn
+    (None, {"surface_context": {"surface": "hub_desktop"}}),          # guest / unknown speaker
+])
+def test_other_turns_are_listed_but_not_as_hers(monkeypatch, origin, payload):
+    turn = _run_turn(monkeypatch, utterance_origin=origin, payload=payload)
+    assert turn is not None and turn.juniper_browser is False
+
+
+def test_a_turn_that_raises_is_removed(monkeypatch):
+    async def body(**kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(to, "_execute_unified_turn_body", body)
+    with pytest.raises(RuntimeError):
+        asyncio.run(to.execute_unified_turn(correlation_id="corr-x", utterance_origin="juniper",
+                                            payload={"surface_context": {"surface": "hub_desktop"}}))
+    assert live_turns.lookup("corr-x") is None

@@ -1,0 +1,140 @@
+"""`POST /api/body/move`: Orion's chat turn asks the car body for ONE move (issue #4932).
+
+Spec: docs/superpowers/specs/2026-12-10-body-move-chat-surface-spec.md.
+
+Order:
+1. The caller sends the turn id it runs in (`ORION_TURN_CORRELATION_ID`, set by the harness for the turn's
+   Bash) and four words. `dig body move` is the caller.
+2. The Hub looks the id up in its own list of running turns (orion/hub/live_turns.py). Not there, or not a
+   turn Juniper typed in a Hub browser: refused `origin_not_allowed`. The sandbox cannot fake this: only
+   the Hub's turn code writes the list.
+3. One move at a time per turn, and at most MAX_MOVES_PER_TURN sent per turn.
+4. The Hub sends the Cortex request for `skills.body.traverse.v1` with `utterance_origin="juniper"` and
+   the four words in `skill_args`, the same way the container bring-up route sends its skill. The verb's
+   own checks (origin, words, armed session, effort), the Pi's lease and its admission all still apply.
+5. The answer is the verb's result (status, reason, summary, action_id).
+
+Docker-network callers are allowed here on purpose: Orion's turn runs in the harness governor, which is on
+a Docker network. The check that matters is step 2, not the caller's address.
+
+Orion's reason (why) goes to Cortex and nowhere else from here: no log line carries it.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from typing import Any, Optional
+
+from fastapi import APIRouter
+from pydantic import BaseModel, ConfigDict, Field
+
+from orion.hub import live_turns
+
+logger = logging.getLogger("orion-hub.body_move")
+
+router = APIRouter(prefix="/api/body", tags=["body"])
+
+MOVE_VERB = "skills.body.traverse.v1"
+# The verb waits at most duration (1 s) + 5 s for the outcome + 4 s for the witness, after a Hub read
+# (5 s). cortex-exec's step timeout for the verb is 20 s.
+RPC_TIMEOUT_SEC = 30.0
+
+
+class BodyMoveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    turn_id: str = Field(..., min_length=1, max_length=200)
+    motion: str = Field(..., max_length=40)
+    effort: str = Field(..., max_length=40)
+    duration_ms: int
+    why: str = Field(..., max_length=2000)
+
+
+def _cortex_client() -> Any:
+    from scripts import main as hub_main
+
+    return getattr(hub_main, "cortex_client", None)
+
+
+def _answer(status: str, reason: str, detail: str, **extra: Any) -> dict[str, Any]:
+    out = {"status": status, "reason": reason, "detail": detail, "sent": False, "action_id": None}
+    out.update(extra)
+    out.setdefault("summary", f"{status} ({reason}): {detail}")
+    return out
+
+
+def build_move_request(req: BodyMoveRequest, *, move_corr: str) -> Any:
+    from orion.schemas.cortex.contracts import CortexChatRequest
+
+    return CortexChatRequest(
+        prompt=f"body move from chat turn {req.turn_id}",
+        mode="brain",
+        route_intent="none",
+        verb=MOVE_VERB,
+        recall={"enabled": False, "required": False},
+        trace_id=move_corr,
+        metadata={
+            "skill_args": {"motion": req.motion, "effort": req.effort, "duration_ms": req.duration_ms,
+                           "why": req.why},
+            # Step 2 checked it: a live turn Juniper typed in a Hub browser.
+            "utterance_origin": "juniper",
+            "body_move_turn_id": req.turn_id,
+        },
+    )
+
+
+@router.post("/move")
+async def body_move(req: BodyMoveRequest) -> dict[str, Any]:
+    turn = live_turns.lookup(req.turn_id)
+    if turn is None:
+        return _answer("refused", "origin_not_allowed",
+                       f"turn {req.turn_id} is not a chat turn running on this Hub now")
+    if not turn.juniper_browser:
+        return _answer("refused", "origin_not_allowed",
+                       "this turn was not typed by Juniper in a Hub browser (a background or API turn)")
+    busy = live_turns.claim_move(turn)
+    if busy is not None:
+        detail = ("another move from this turn is still waiting for its outcome" if busy == "one_move_at_a_time"
+                  else f"this turn already sent {live_turns.MAX_MOVES_PER_TURN} moves")
+        return _answer("refused", busy, detail)
+    sent = False
+    move_corr = f"bodymove-{uuid.uuid4().hex}"
+    try:
+        client = _cortex_client()
+        if client is None:
+            return _answer("refused", "bus_unavailable", "the Hub has no Cortex client")
+        # Joins the move's own id to the turn. Never logs why.
+        logger.info("body_move_ask turn=%s move_corr=%s motion=%s effort=%s duration_ms=%s",
+                    req.turn_id, move_corr, req.motion, req.effort, req.duration_ms)
+        try:
+            resp = await client.chat(build_move_request(req, move_corr=move_corr), correlation_id=move_corr,
+                                     rpc_timeout_sec=RPC_TIMEOUT_SEC)
+        except (TimeoutError, asyncio.TimeoutError):
+            sent = True  # the request left; whether the car moved is unknown
+            return _answer("outcome_unknown", "cortex_timeout",
+                           f"no answer from Cortex within {RPC_TIMEOUT_SEC:g} s; the car may or may not have moved",
+                           sent=True, move_corr=move_corr)
+        except Exception as exc:  # noqa: BLE001 - one plain refusal, never a 500
+            logger.warning("body_move_failed turn=%s move_corr=%s error=%s", req.turn_id, move_corr,
+                           type(exc).__name__)
+            return _answer("outcome_unknown", "cortex_error", f"the Cortex call failed ({type(exc).__name__})",
+                           move_corr=move_corr)
+        cr = getattr(resp, "cortex_result", None)
+        metadata = cr.metadata if cr is not None and isinstance(cr.metadata, dict) else {}
+        skill = metadata.get("skill_result")
+        if not isinstance(skill, dict):
+            return _answer("outcome_unknown", "no_skill_result",
+                           "Cortex answered without the verb's result (the verb may not have run)",
+                           move_corr=move_corr)
+        sent = bool(skill.get("sent")) or skill.get("status") == "outcome_unknown"
+        result = dict(skill)
+        result["move_corr"] = move_corr
+        logger.info("body_move_done turn=%s move_corr=%s action_id=%s status=%s reason=%s", req.turn_id,
+                    move_corr, skill.get("action_id"), skill.get("status"), skill.get("reason"))
+        return result
+    finally:
+        live_turns.finish_move(turn, sent=sent)
+
+
+__all__ = ["BodyMoveRequest", "MOVE_VERB", "build_move_request", "router"]

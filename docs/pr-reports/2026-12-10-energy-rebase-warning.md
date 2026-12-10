@@ -49,13 +49,14 @@ Failure mode: a one-tick trace that disappears when its row is lost. It is now a
 - `orion/physiology/budget.py`: the re-base record in the carry, the repeating timed warning, `REBASE_WARN_SEC`.
 - `orion/physiology/tests/test_budget.py`: `test_the_rebase_warning_survives_one_lost_row` and `test_rebase_record_edge_cases`; the old re-base test is updated.
 - `services/orion-durable-runs/tests/test_physiology_node.py`: `test_a_nested_rebase_record_survives_the_checkpoint`.
+- `services/orion-sql-writer/tests/test_physiology_state_sql_shape.py`: `test_energy_rebase_warning_round_trips_from_price_state_to_the_row` (Orion's review): real `price_state` on two ticks, the bus JSON, `parse_physiology_state`, sql-writer `_write`, one copy of the warning per stored row. It fails on main's `budget.py` (checked).
 
 ## Schema / bus / API changes
 
 - Added: none.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: the warning text gains `@<at>` and repeats for an hour. Nothing outside the tests reads this warning (checked by grep).
+- Behavior changed: the warning text gains `@<at>` and repeats for an hour, one copy per row. No code reads the warning's text: `rg "physiology_state"` outside tests finds two analysis scripts (`scripts/analysis/smoke_body_economy_prices.py`, `body_economy_shadow_vs_real.py`) that select the column and pass it through; `rg "energy_price_rebased"` finds only `budget.py` and tests. The warnings list has no length cap, and none is needed: the repeat adds one string per row, never more.
 - Compatibility notes: an old carry with no `rebased` key reads as "no record".
 
 ## Env/config changes
@@ -73,6 +74,7 @@ Failure mode: a one-tick trace that disappears when its row is lost. It is now a
 pytest orion/physiology/tests                                   425 passed
 pytest services/orion-durable-runs/tests/test_physiology_node.py   16 passed, 4 skipped
 pytest services/orion-durable-runs/tests -k "physiology or budget or report or market"   passed
+pytest services/orion-sql-writer/tests/test_physiology_state_sql_shape.py orion/physiology/tests/test_budget.py   45 passed
 ```
 
 ## Evals run
@@ -91,7 +93,7 @@ No eval: this is a warning-durability fix. The proof of cause below is a read-on
 4. `~/.orion/post_pull_rebuild.log` shows `orion-durable-runs up` ending at 18:25:53, but `orion-sql-writer up` only at 18:29:01-18:29:22.
 5. So the old sql-writer, whose `PhysiologyStateV1` uses `extra="forbid"` and has no `needs` field, refused both rows. The warning went with them.
 6. The warning list itself works. The same function's `energy_always_on_over_envelope` warning is stored from 18:30:57 on.
-7. The sql-writer logs from that window are gone (its container was recreated at 22:12), so the refusal itself is inferred from the points above, not seen in a log.
+7. The sql-writer logs from that window are gone (its container was recreated at 22:12). But sql-writer keeps refused payloads in `bus_fallback_log`, and both ticks are there: 18:26:59.68Z and 18:28:57.50Z, kind `physiology.state.v1`, error `extra_forbidden` on `needs`. The 18:26:59 payload's warnings include `energy_price_rebased:envelope->activity`. So the refusal and the lost warning are observed, not inferred (found answering Orion's review).
 
 ## Docker/build/smoke checks
 
@@ -131,7 +133,10 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build   # after merge, f
 - Severity: medium (not fixed here)
   - Concern: the post-pull rebuild order can drop rows whenever a schema field is added (issue #4943).
   - Mitigation: tracked in issue #4943.
-- Issues opened: issue #4943. Issues closed: none. This advances issue #4892.
+- Severity: medium (not fixed here)
+  - Concern: Orion cannot see a gap in its own physiology record. 11 gaps over 5 minutes in 7 days; only 2 are refusals; `fallback_watch` emails at 5 rows.
+  - Mitigation: issue #4951.
+- Issues opened: issue #4943, issue #4951. Issues closed: none. This advances issue #4892 (the original warning is now proven live from `bus_fallback_log`).
 
 ## PR link
 

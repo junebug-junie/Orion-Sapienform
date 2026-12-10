@@ -186,7 +186,7 @@ def test_a_limit_that_is_not_a_usable_whole_number_falls_back_to_the_default_and
                                   "ORION_BODY_RC_FRESH_S": "inf", "ORION_BODY_SESSION_IDLE_S": "nan"},
                                  log=logs.append)
     assert (cfg.max_minutes, cfg.max_moves) == (30, 20)
-    assert (cfg.idle_s, cfg.rc_fresh_s) == (300.0, 300.0)
+    assert (cfg.idle_s, cfg.rc_fresh_s) == (600.0, 300.0)
     for key in ("ORION_BODY_SESSION_MAX_MIN", "ORION_BODY_SESSION_MAX_MOVES", "ORION_BODY_RC_FRESH_S",
                 "ORION_BODY_SESSION_IDLE_S"):
         assert any(key in m for m in logs), key

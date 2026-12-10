@@ -103,14 +103,14 @@ class SessionConfig:
     enabled: bool = True            # ORION_BODY_ORION_COMMAND_ENABLED: 0 refuses the arm op
     max_minutes: int = 30           # ORION_BODY_SESSION_MAX_MIN
     max_moves: int = 20             # ORION_BODY_SESSION_MAX_MOVES
-    idle_s: float = 300.0           # ORION_BODY_SESSION_IDLE_S (capped at IDLE_S_CAP)
+    idle_s: float = 600.0           # ORION_BODY_SESSION_IDLE_S (capped at IDLE_S_CAP)
     rc_fresh_s: float = 300.0       # ORION_BODY_RC_FRESH_S
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None,
                  log: Callable[[str], None] = print) -> "SessionConfig":
         e = os.environ if env is None else env
-        idle = _number(e, "ORION_BODY_SESSION_IDLE_S", 300.0, log)
+        idle = _number(e, "ORION_BODY_SESSION_IDLE_S", 600.0, log)
         if idle > IDLE_S_CAP:
             log(f"ORION_BODY_SESSION_IDLE_S={idle:g} is above the cap; using {IDLE_S_CAP:g}")
             idle = IDLE_S_CAP

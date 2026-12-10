@@ -32,6 +32,7 @@
   const shownBriefs = new Set();
   const shownSummaries = new Set();
   const RECENT_HOURS = 48;
+  const PREVIEW_CLASS = "consult-chain-pin text-xs font-semibold";
 
   function conversation(doc) {
     return (doc || global.document).getElementById("conversation");
@@ -137,15 +138,12 @@
       chain.dataset.role = "consult-chain";
       chain.dataset.consultId = consultId;
       const preview = doc.createElement("div");
-      preview.className = "text-xs font-semibold";
+      // consult-chain-pin (style.css) keeps the line at the top of the thread
+      // while its own chain scrolls past, so a long consult does not make her
+      // scroll back up to find the close line. A folded chain is one line
+      // tall, so its pin has no room to move.
+      preview.className = PREVIEW_CLASS;
       preview.dataset.consultPreview = consultId;
-      // Stays at the top of the scrolling thread, so a long consult does not
-      // make her scroll back up to find the close line.
-      preview.style.position = "sticky";
-      preview.style.top = "0";
-      preview.style.zIndex = "1";
-      preview.style.background = "#030712";
-      preview.style.padding = "4px 0";
       const detail = doc.createElement("div");
       detail.dataset.consultDetail = consultId;
       detail.style.display = "none";
@@ -155,22 +153,24 @@
       // text folds too, after the double-click window, so she can close it
       // where she is reading. The 2nd and 3rd click of a double- or
       // triple-click never fold, and neither does a click that ends a
-      // selection.
+      // selection. A press of the mouse button (the start of a drag or of a
+      // second click) and a new turn landing both cancel a waiting fold.
       let pending = null;
+      chain.cancelFold = function () {
+        if (pending) { clearTimeout(pending); pending = null; }
+      };
+      chain.addEventListener("mousedown", chain.cancelFold);
       chain.addEventListener("click", function (e) {
         if (e && e.detail > 1) return;
-        if (selectionInside(chain)) {
-          if (pending) { clearTimeout(pending); pending = null; }
-          return;
-        }
+        if (selectionInside(chain)) { chain.cancelFold(); return; }
         const inBody = detail.style.display !== "none" && e && e.target &&
           typeof detail.contains === "function" && detail.contains(e.target);
         if (!inBody) {
-          if (pending) { clearTimeout(pending); pending = null; }
+          chain.cancelFold();
           detail.style.display = detail.style.display === "none" ? "" : "none";
           return;
         }
-        if (pending) clearTimeout(pending);
+        chain.cancelFold();
         pending = setTimeout(function () {
           pending = null;
           if (selectionInside(chain)) return;
@@ -178,6 +178,8 @@
         }, 400);
       });
     }
+    // A new turn changes what she is reading, so a fold her last click asked for is dropped.
+    if (!isNew && chain.cancelFold) chain.cancelFold();
     // Each new turn moves the chain to the bottom of the thread, where the chat scrolls,
     // so a consult that advances is seen advancing.
     container.appendChild(chain);
@@ -229,7 +231,7 @@
     const speaker = String(last.dataset.sender || "");
     const lastBody = last.children && last.children[1];
     const text = lastBody ? lastBody.textContent : "";
-    preview.className = "text-xs font-semibold " + speakerColour(speaker);
+    preview.className = PREVIEW_CLASS + " " + speakerColour(speaker);
     preview.textContent = "Consult · " + speaker + (rows.length > 1 ? " · " + rows.length : "") + " · " + firstSentence(text);
     chain.dataset.sender = speaker;
   }

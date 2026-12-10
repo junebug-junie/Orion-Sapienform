@@ -14,7 +14,7 @@ PR #4691 folded each live consult into one line and opened or closed it from tha
 
 ## Related tickets
 
-Issue #4722 asks someone to watch one real consult fold in Hub after PR #4691. This does not close it. The check on that ticket still wants a person's eyes on a live consult. Its step that says only the top line folds is now out of date: a click in the text folds too.
+Issue #4722 asks someone to watch one real consult fold in Hub after PR #4691. This does not close it. The check on that ticket still wants a person's eyes on a live consult. Its steps were updated in a comment on issue #4722 for this change: a click in the text folds too, and the top line stays pinned while she scrolls.
 
 ## What this changes
 
@@ -47,8 +47,9 @@ No bus channel, schema, or API change.
 
 ## Files changed
 
-- `services/orion-hub/static/js/consult.js`: a click in the open text folds the chain after the double-click window, and the top line sticks while the thread scrolls
-- `services/orion-hub/tests/test_consult_js.py`: a body click folds; a double-click that has a selection does not
+- `services/orion-hub/static/js/consult.js`: a click in the open text folds the chain after the double-click window; a mouse press or a new turn cancels that waiting fold; the top line carries the `consult-chain-pin` class
+- `services/orion-hub/static/css/style.css`: `.consult-chain-pin` pins the top line inside its own chain, at the scroll edge, in the thread's own colour
+- `services/orion-hub/tests/test_consult_js.py`: a body click folds; a double-click that has a selection does not; a browser-order double-click, a drag started inside the wait, and a new turn inside the wait all keep it open
 - `services/orion-hub/README.md`: the chat sentence matches the new click
 
 ## Schema / bus / API changes
@@ -72,8 +73,10 @@ No bus channel, schema, or API change.
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest services/orion-hub/tests/test_consult_js.py -q
-22 passed in 6.67s
+25 passed in 8.52s
 ```
+
+The 4 new or changed tests fail on the previous commit (`4 failed, 21 passed`).
 
 ## Evals run
 
@@ -84,14 +87,38 @@ No eval. The node tests drive the body click, the double-click, and the drag.
 ## Docker/build/smoke checks
 
 ```text
-Not run. Static JavaScript only. Hub serves it from the main checkout's static mount.
+No Docker. Static JavaScript and CSS only. Hub serves it from the main checkout's static mount.
+
+Headless Chromium 1255 over the DevTools protocol, real mouse events, a test page that copies
+the thread box (index.html: p-3 padding, gray-950/60 over the gray-900 chat card, overflow-y auto),
+the real style.css and consult.js. Script at /tmp/keepup4917/check.mjs.
+
+pin computed style                        -> sticky, top -12px, rgb(9, 14, 26), z-index 1
+pin top vs thread box, two open chains    -> scroll 0: [13, 693]; 500: [1, 193]; 800: [-131, 1]
+                                             (each line pins only inside its own chain; never stacked)
+single click in text                      -> folds after the wait
+click, then press-and-drag 150 ms later   -> stays open, 65 characters selected
+real double-click on text                 -> stays open
+click, then a new turn 150 ms later       -> stays open
 ```
+
+With `top: 0` the same check put the pinned line 12 px down (pin top 13) and a screenshot showed
+text in the strip above it. `top: -12px` fixed that.
 
 ## Review findings fixed
 
-- Finding: none in this pass. The new test failed before the click handler changed, then passed.
-  - Fix: none
-  - Evidence: 22 tests passed
+- Finding (Orion review 1, Q1): the waiting fold was re-checked only when it fired, so a drag started inside the wait, or a new turn landing in it, could fold the text.
+  - Fix: a mouse press in the chain and a new turn both cancel the waiting fold.
+  - Evidence: test_a_drag_started_inside_the_fold_window_cancels_the_fold, test_a_new_turn_inside_the_fold_window_cancels_the_fold, browser check above
+- Finding (Orion review 1, Q2): no test covered a double-click in the order a browser makes it (no selection at click 1).
+  - Fix: added that test.
+  - Evidence: test_a_browser_order_double_click_with_no_selection_yet_stays_open
+- Finding (Orion review 1, Q4): the pin colour (#030712) was darker than the thread, and the pin stuck 12 px below the thread's top edge, so text showed above it.
+  - Fix: the style moved from inline JavaScript to `.consult-chain-pin` in style.css, with the thread's real colour rgb(9, 14, 26) and `top: -12px`.
+  - Evidence: browser check above
+- Finding (Orion review 1, Q3): two pinned lines could stack. Checked, not a bug: a sticky line stays inside its own chain, and a folded chain is one line tall.
+  - Fix: none needed.
+  - Evidence: browser check above, pins never share the top edge
 
 ## Restart required
 
@@ -103,7 +130,8 @@ No restart required. After this is on main, reload the Hub page.
 
 - Severity: low
 - Concern: a click in the text waits about half a second before the chain folds, so a double-click can select a word. Live behavior is UNVERIFIED until this is on main and the Hub page is reloaded.
-- Mitigation: the wait is covered by the node tests. A click on the top line still folds at once.
+- Mitigation: the wait is covered by the node tests and a headless Chromium check. A click on the top line still folds at once. The Chromium page copies the thread box; it is not the real Hub page with Tailwind loaded.
+- Issues: none opened, none closed. Issue #4722 stays open for the live check.
 
 ## PR link
 

@@ -154,9 +154,70 @@ def test_a_click_in_the_open_text_folds_the_chain_without_scrolling_to_the_ribbo
       chain.handlers.click({detail: 1, target: body});
       const stillOpenForADoubleClick = detail.style.display;
       await new Promise(r => setTimeout(r, 450));
-      return [stillOpenForADoubleClick, detail.style.display, preview.style.position];
+      return [stillOpenForADoubleClick, detail.style.display, preview.className.split(" ").includes("consult-chain-pin")];
     """)
-    assert got == ["", "none", "sticky"]
+    assert got == ["", "none", True]
+
+
+def test_a_browser_order_double_click_with_no_selection_yet_stays_open():
+    # The order a browser produces: no selection at click 1, the word is selected only after
+    # click 2. The mouse press of click 2 cancels the fold that click 1 asked for.
+    got = _node("""
+      globalThis.document = doc;
+      globalThis.getSelection = () => null;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click({detail: 1, target: preview});
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      chain.handlers.mousedown({detail: 1, target: body});
+      chain.handlers.click({detail: 1, target: body});
+      chain.handlers.mousedown({detail: 2, target: body});
+      chain.handlers.click({detail: 2, target: body});
+      globalThis.getSelection = () => ({isCollapsed: false, anchorNode: body});
+      await new Promise(r => setTimeout(r, 450));
+      return detail.style.display;
+    """)
+    assert got == ""
+
+
+def test_a_drag_started_inside_the_fold_window_cancels_the_fold():
+    got = _node("""
+      globalThis.document = doc;
+      globalThis.getSelection = () => null;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click({detail: 1, target: preview});
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      chain.handlers.click({detail: 1, target: body});
+      await new Promise(r => setTimeout(r, 150));
+      chain.handlers.mousedown({detail: 1, target: body});
+      await new Promise(r => setTimeout(r, 450));
+      return detail.style.display;
+    """)
+    assert got == ""
+
+
+def test_a_new_turn_inside_the_fold_window_cancels_the_fold():
+    got = _node("""
+      globalThis.document = doc;
+      globalThis.getSelection = () => null;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", turn_no: 1, llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      chain.handlers.click({detail: 1, target: preview});
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      chain.handlers.click({detail: 1, target: body});
+      await new Promise(r => setTimeout(r, 150));
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Claude", turn_no: 2, llm_response: "New turn."});
+      await new Promise(r => setTimeout(r, 450));
+      return [detail.style.display, preview.className.split(" ").includes("consult-chain-pin")];
+    """)
+    assert got == ["", True]
 
 
 def test_a_double_click_keeps_the_consult_open_so_a_word_can_be_copied():

@@ -116,6 +116,6 @@ From the primary main checkout on athena, after merge.
 
 ## PR link
 
-Set after opening.
+PR #4964: https://github.com/junebug-junie/Orion-Sapienform/pull/4964
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -424,6 +424,39 @@ causal geometry line is an `exempt_channels` reason, not an `exempt_read`. What 
   hops (tracts), lonely islands (role filter). Tears waits for idea 5.
 - **Click to zoom** follows the drill-down table above.
 
+## Decisions from Orion's third review (2026-12-10)
+
+- **Shift rows must beat their class floor.** "Top 3 per 6 h window" picks only among events above
+  their own class floor. Zero rows is a valid outcome. Below-floor flicker stays on the Hub picture,
+  labelled as within noise, and never becomes a temporal source row.
+- **Patch 2 go/no-go includes an offline replay on the 24 h raw log.** Before Patch 3 builds the
+  renderer, run per-hour graphs three ways: organ hops only; hops plus publish edges with publish
+  mass normalized to hop mass; hops plus raw publish counts. Each against its own class floors.
+  Orion's 5 h run of the first two (2026-12-10): channels raise median concepts from 4 to 8 and Q
+  from 0.56 to 0.67, with born + died 8 against a floor of 9 and no split or merge. My prediction
+  for raw counts, UNVERIFIED: telemetry channels (health about 30% of messages) dominate the
+  partition, so concepts become telemetry-shaped, with no more formation. If no variant shows
+  formation above noise, the family tree is dropped from Patch 3 (acceptance check 4).
+- **Tracts do not feed back into the mirror.** Tracts are batched: one `BusTractBatchV1` message
+  per 60 s carrying up to 500 closed segments (about 1,440 bus messages a day, not 158,000). The
+  batch envelope carries its own fresh id, never a described chain's id. The mirror skips
+  `orion:bus:tract` in `publishes`, `hops` and `TractRecorder`, and counts its own tract
+  messages in a separate rollup field `self_published`. The `exempt_channels` entry is only a
+  seam-check exemption; it does nothing at runtime.
+- **Storage.** About 50 MB a day and 9 GB per 180 days (Missing questions, item 2), an estimate
+  before the `calls` and `gpu` columns. Patch 1 measures one real row and the table after 24 h.
+- **Patch 1 env keys** (bus mirror `.env_example`, `settings.py`, compose, synced with
+  `scripts/sync_local_env_from_example.py`): `MIRROR_TRACT_ENABLED=true`,
+  `MIRROR_TRACT_IDLE_SEC=120`, `MIRROR_TRACT_SWEEP_SEC=10`, `MIRROR_TRACT_MAX_STEPS=200`
+  (separate from `MIRROR_GRAPH_MAX_VERB_STEPS`, which bounds verb steps in the graph writer),
+  `MIRROR_TRACT_BATCH_SEC=60`, `MIRROR_TRACT_MAX_PENDING=2000` segments (when full, the oldest
+  closed segment is dropped and `tracts_dropped` counts it, as `TRAFFIC_ROLLUP_MAX_PENDING` does).
+- **Two unattributed numbers, not one.** `no_correlation_share`: model-call work with no
+  correlation id, which can never sit on a path. `unmatched_share`: work with an id but no first
+  publisher found. Last 7 days, the no-id calls are all `http_openai`: route `operator_chat` (206
+  calls, 92k completion tokens), `quick_background` (380, 55k), `memory_distill` (2). The voyage
+  shows their mass with the label "no path possible: caller sends no correlation id".
+
 ## Proposed schema / API changes
 
 Bus and schemas:
@@ -508,10 +541,12 @@ Hub API (read-only):
 3. Rail share for a live day: the model-call rail carries the HTTP door's tokens. The unattributed
    share is printed per window, and no door label is a node. Model tokens in `mind_atlas_contact` for the day equal `llm_call_usage`
    totals for the day.
-4. Concepts change beyond noise: over 14 days, the replay eval prints events per window and the
-   interleaved-halves noise floor per grain, as in the section 3 table. Pass means the 6 h events
-   beat the floor, or the eval says plainly that they do not, with the numbers. A count of events
-   alone does not pass.
+4. Concepts change beyond noise: over the same 14 days, at 1 h and 6 h, the replay eval prints
+   each event class (born, died, split, merged) against its own class floor computed inside that
+   same window and grain. A count of events alone does not pass. If no class beats its floor, the
+   family tree is a flat measure: the Hub tab ships concepts per window with the label "no
+   formation above noise", and no family-tree events. (Orion's own 14-day 1 h read, 2026-12-10:
+   split + merge 19 against a floor of 23. Below the floor.)
 5. Hub tab: clicking cloud -> concept -> organ -> tract -> row reaches a real source row, checked
    in a real browser.
 6. Orion perceives: a `mind_atlas_shift` event shows in `GET /temporal-self/now` and in an
@@ -519,7 +554,8 @@ Hub API (read-only):
    `experience_use` row) comes only if an existing reader chooses to cite it (for example reverie,
    `services/orion-thought/app/temporal_self_cue.py`). The cite is observed and reported, not
    forced; until one appears this part stays UNVERIFIED. A replay with health and signals traffic doubled
-   raises no shift.
+   raises no shift. Only a shift that beats its class floor can pass this check. If none does,
+   check 6 stays open; noise never satisfies it.
 7. `scripts/check_integration_seam.py`, `scripts/check_cortex_routing.py`, schema registry and
    bus channel checks pass.
 

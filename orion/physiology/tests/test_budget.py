@@ -499,9 +499,10 @@ def test_switching_to_the_activity_rule_rebases_the_carried_envelope_price():
     by, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
     assert by["energy"].price.value == 0.0 and by["energy"].price.bind_state == "slack"
     assert "energy_price_rebased:envelope->activity" in out.warnings and carry["energy"]["rule"] == "activity"
-    # The next tick under the same rule carries normally (no second re-base).
-    _, out2, _ = run([reading], b=body(energy=e), carry=carry, now=NOW + timedelta(minutes=2), cfg=cfg)
-    assert not any(w.startswith("energy_price_rebased") for w in out2.warnings)
+    # The next tick under the same rule carries normally: no second re-base (the warning repeats from the carry
+    # for REBASE_WARN_SEC, with the first re-base's time; test_the_rebase_warning_survives_one_lost_row).
+    _, out2, carry2 = run([reading], b=body(energy=e), carry=carry, now=NOW + timedelta(minutes=2), cfg=cfg)
+    assert carry2["energy"]["rebased"]["at"] == carry["energy"]["rebased"]["at"]
 
 
 def test_energy_is_in_exactly_one_strain_list_and_a_stale_ruleless_carry_still_rebases():
@@ -519,3 +520,29 @@ def test_energy_is_in_exactly_one_strain_list_and_a_stale_ruleless_carry_still_r
         by, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
         assert by["energy"].price.value == 0.0, age_h
         assert carry["energy"]["rule"] == "activity"
+
+
+def test_the_rebase_warning_survives_one_lost_row():
+    """Live 2026-12-09 (issue #4892): the re-base happened on the 18:26:59 tick, but that row never reached
+    physiology_state (the post-pull rebuild started durable-runs at 18:25:53 and the new sql-writer only at
+    18:29:22, so the old writer refused the rows with the new needs field). A one-tick warning died with its
+    row. The warning now repeats on every tick for REBASE_WARN_SEC after the re-base, from the carry."""
+    from orion.physiology.budget import REBASE_WARN_SEC
+
+    cfg = BudgetConfig(heat_config=HEAT_CFG, heat_config_error=None, energy_activity_allowance_usd=30.0)
+    e = _energy(26, 2.0)
+    reading = R(constraint="energy", unit="usd", level=round(26 * 24 * 2.0 * 0.1213, 4), budget=100.0,
+                budget_kind="envelope")
+    old = {"energy": {"price": 1.0, "bind": True, "at": (NOW - timedelta(minutes=2)).isoformat()}}
+    _, out, carry = run([reading], b=body(energy=e), carry=old, cfg=cfg)
+    assert "energy_price_rebased:envelope->activity" in out.warnings
+    assert carry["energy"]["rebased"] == {"from": "envelope", "to": "activity", "at": NOW.isoformat()}
+    # The next tick (the row a reader may see first) still says it, and does not re-base again.
+    by2, out2, carry2 = run([reading], b=body(energy=e), carry=carry, now=NOW + timedelta(minutes=2), cfg=cfg)
+    assert "energy_price_rebased:envelope->activity" in out2.warnings and by2["energy"].price.value == 0.0
+    assert carry2["energy"]["rebased"]["at"] == NOW.isoformat()
+    # Past the window it is gone.
+    late = NOW + timedelta(seconds=REBASE_WARN_SEC + 60)
+    _, out3, carry3 = run([reading], b=body(energy=e), carry=carry2, now=late, cfg=cfg)
+    assert not any(w.startswith("energy_price_rebased") for w in out3.warnings)
+    assert "rebased" not in carry3["energy"]

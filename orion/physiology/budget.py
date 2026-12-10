@@ -459,6 +459,9 @@ def price_constraint(reading: PhysiologyConstraintReadingV1, ask: _Ask, prev: Ma
 # still pay its price), never strain. Heat, energy, lanes and claude are not here: the room, the
 # always-on floor, Juniper's turns, perception and Claude's own clock all draw on them too.
 SELF_SPENT_CONSTRAINTS = frozenset({ATTENTION_JUNIPER})
+# How long the energy_price_rebased warning repeats after a pricing-rule change (one hour of ticks), so the trace
+# survives a lost row.
+REBASE_WARN_SEC = 3600.0
 
 
 def strain_dial(constraints: list[PhysiologyConstraintReadingV1]) -> PhysiologyStrainV1:
@@ -533,9 +536,18 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
             # activity price for the hours it takes to decay). A carry with no rule key is the envelope rule.
             allow = cfg.energy_activity_allowance_usd
             rule = "activity" if allow is not None and allow > 0 else "envelope"
+            rebased = prev.get("rebased") if isinstance(prev.get("rebased"), Mapping) else None
             if prev and (prev.get("rule") or "envelope") != rule:
-                warnings.append(f"energy_price_rebased:{prev.get('rule') or 'envelope'}->{rule}")
+                rebased = {"from": prev.get("rule") or "envelope", "to": rule, "at": now.isoformat()}
                 prev = {}
+            # The warning repeats on every tick for REBASE_WARN_SEC, carried, so one lost physiology_state row
+            # cannot erase the only trace of the re-base (issue #4892: the re-base tick's row was refused by a
+            # not-yet-redeployed sql-writer).
+            rb_at = _parse_dt((rebased or {}).get("at"))
+            if rebased is not None and rb_at is not None and 0 <= (now - rb_at).total_seconds() <= REBASE_WARN_SEC:
+                warnings.append(f"energy_price_rebased:{rebased.get('from')}->{rebased.get('to')}")
+            else:
+                rebased = None
         ask = _ask_for(r, body, now, cfg, bool(prev.get("bind")))
         if ask is None:
             readings.append(r)
@@ -545,7 +557,8 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
         tick = min(max(tick, 1.0), cfg.max_tick_sec)
         price, out_carry[r.constraint] = price_constraint(r, ask, prev, now, tick, cfg)
         if rule is not None:
-            out_carry[r.constraint] = {**out_carry[r.constraint], "rule": rule}
+            out_carry[r.constraint] = {**out_carry[r.constraint], "rule": rule,
+                                       **({"rebased": rebased} if rebased is not None else {})}
         update: dict = {}
         if r.constraint == ATTENTION_JUNIPER:
             pacing = juniper_pacing(r, now, cfg)
@@ -576,6 +589,7 @@ __all__ = [
     "BudgetConfig",
     "DEFAULT_SPECS",
     "PriceSpec",
+    "REBASE_WARN_SEC",
     "SELF_SPENT_CONSTRAINTS",
     "energy_activity",
     "energy_ask",

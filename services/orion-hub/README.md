@@ -358,7 +358,8 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   click in the open text, folds the chain. A double-click or a drag selects text and does not fold it. Each new turn
   moves the line to the bottom of the thread, and replaces that consult's page-load summary line. A brief waiting for her answer stays open. On page load, every brief
   still waiting comes back in full, and every other consult touched in the last 48 h is one
-  collapsed line with its status (failures say why); a click opens the status and the turns.
+  collapsed line with its status (failures say why); a click opens the status and the turns. That line pins
+  and folds the same way: a click on it, or in its open text, folds it.
   None of it enters Orion's context.
 - **Claude's turns** go to `orion-room-companion` on the room channels (room id `consult:<id>`).
   Claude reads a read-only `git archive` export of the deployed code (Read/Grep/Glob, no `.git`;

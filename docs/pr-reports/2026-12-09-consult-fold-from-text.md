@@ -22,7 +22,7 @@ In Hub chat, a click in the open consult text folds the whole consult. The top l
 
 ## What this does not do
 
-It does not change briefs that are waiting for a Yes or No. It does not change the one-line summaries that appear after a reload. It is not verified on the running Hub until this is on main and the page is reloaded.
+It does not change briefs that are waiting for a Yes or No. It is not verified on the running Hub until this is on main and the page is reloaded.
 
 ## Summary
 
@@ -133,10 +133,18 @@ No restart required. After this is on main, reload the Hub page.
 ## Risks / concerns
 
 - Severity: low
-- Concern: a click in the text waits about half a second before the chain folds, so a double-click can select a word. Live behavior is UNVERIFIED until this is on main and the Hub page is reloaded.
+- Concern: a click in the text waits 500 ms before the chain folds, so a double-click can select a word. A page cannot read the OS double-click time; 500 ms is the Windows and macOS default. A slower second click finds the text already folded and does not reopen it. Live behavior is UNVERIFIED until this is on main and the Hub page is reloaded.
 - Mitigation: the wait is covered by the node tests and a headless Chromium check. A click on the top line still folds at once. The Chromium page copies the thread box; it is not the real Hub page with Tailwind loaded.
 - Issues: none opened, none closed. Issue #4722 stays open for the live check.
 
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4917
+
+## Orion review 2 (keep-up run, 2026-12-10)
+
+- Page-load summary lines now pin and fold from a click in their text, like a live chain (`foldFromBody` in consult.js).
+- The fold wait is 500 ms (was 400 ms). A test pins two clicks 450 ms apart (stays open) and 550 ms apart (folds once, click 2 does not reopen).
+- After a fold, the thread scrolls the folded line back into view if it left it (`keepLineInView`). In headless Chromium with 30 chat bubbles after a 40-turn consult, the old code left the line 1769 px above the view; the new code puts it at the top edge.
+- `test_the_pin_offset_matches_the_thread_padding` ties `top: -12px` in style.css to `p-3` in index.html.
+- `services/orion-hub/evals/consult_fold_browser.mjs` is the browser check, in the repo now (Chromium + Tailwind CDN + style.css): `node services/orion-hub/evals/consult_fold_browser.mjs <chrome>` prints the numbers and `ok`.

@@ -15,6 +15,16 @@ from scripts import body_move_routes as mod
 WORDS = {"motion": "forward", "effort": "low", "duration_ms": 400, "why": "to see the doorway"}
 
 
+def _client_from(app, host: str) -> TestClient:
+    """A TestClient whose requests arrive from `host` (older Starlette has no client= argument)."""
+    async def asgi(scope, receive, send):
+        if scope.get("type") == "http":
+            scope = dict(scope, client=(host, 50000))
+        await app(scope, receive, send)
+
+    return TestClient(asgi)
+
+
 class FakeCortex:
     def __init__(self, skill_result=None, error: BaseException | None = None, gate: asyncio.Event | None = None):
         self.skill_result, self.error, self.gate = skill_result, error, gate
@@ -37,7 +47,7 @@ def client(monkeypatch):
     monkeypatch.setattr(mod, "_cortex_client", lambda: holder["cortex"])
     app = FastAPI()
     app.include_router(mod.router)
-    yield TestClient(app, client=("172.18.0.7", 50000)), holder  # the harness governor on app-net
+    yield _client_from(app, "172.18.0.7"), holder  # the harness governor on app-net
     live_turns._reset_for_tests()
 
 
@@ -177,7 +187,7 @@ def test_callers_outside_docker_are_refused(client, host):
     _, holder = client
     app = FastAPI()
     app.include_router(mod.router)
-    tc = TestClient(app, client=(host, 50000))
+    tc = _client_from(app, host)
     with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         body = _post(tc)
     assert body["reason"] == "origin_not_allowed" and holder["cortex"].calls == []

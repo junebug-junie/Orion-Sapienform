@@ -46,6 +46,9 @@ class LiveTurn:
 
 
 _TURNS: dict[str, LiveTurn] = {}
+# Ids stop() hid, kept after the turn entry is dropped, so a late ask still says stopped
+# rather than "this turn was never here". A new opened() of the same id clears it.
+_STOPPED: dict[str, float] = {}
 _GUARD = threading.Lock()
 
 
@@ -60,6 +63,7 @@ def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, 
     turn = LiveTurn(correlation_id=cid, browser_turn_outside_docker=bool(browser_turn_outside_docker),
                     started_mono=mono(), origin=str(origin or ""))
     with _GUARD:
+        _STOPPED.pop(cid, None)
         _TURNS[cid] = turn
     try:
         yield turn
@@ -97,16 +101,25 @@ def stop(correlation_id: Optional[str]) -> bool:
         if turn is None or turn.stopped:
             return False
         turn.stopped = True
+        _STOPPED[cid] = time.monotonic()
         return True
 
 
-def is_stopped(correlation_id: Optional[str]) -> bool:
+def is_stopped(correlation_id: Optional[str], *, mono: Callable[[], float] = time.monotonic) -> bool:
     cid = str(correlation_id or "").strip()
     if not cid:
         return False
     with _GUARD:
         turn = _TURNS.get(cid)
-        return turn is not None and turn.stopped
+        if turn is not None and turn.stopped:
+            return True
+        marked = _STOPPED.get(cid)
+        if marked is None:
+            return False
+        if mono() - marked > MAX_TURN_AGE_S:
+            del _STOPPED[cid]
+            return False
+        return True
 
 
 def claim_move(turn: LiveTurn) -> Optional[str]:
@@ -130,6 +143,7 @@ def finish_move(turn: LiveTurn, *, sent: bool) -> None:
 def _reset_for_tests() -> None:
     with _GUARD:
         _TURNS.clear()
+        _STOPPED.clear()
 
 
 __all__ = ["LiveTurn", "MAX_MOVES_PER_TURN", "MAX_TURN_AGE_S", "claim_move", "finish_move",

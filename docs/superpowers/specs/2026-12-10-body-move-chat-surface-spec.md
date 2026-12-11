@@ -46,7 +46,7 @@ pass the move's four words to the verb `skills.body.traverse.v1` (issue #4932). 
 9. Before the Hub call, and again when the answer (or the loss of it) is known, the command appends one
    line to `$ORION_DIG_HOME/body/moves.jsonl`. The line says `chooser` orion. It does not carry why
    (issue #4948). It carries the Hub's refusal code `why_code` (caller, not_live, stopped, not_her_chat,
-   one_move_at_a_time, cap, bus_unavailable) and `witness` null: the line is a receipt, not a verdict, until the camera
+   one_move_at_a_time, move_limit, bus_unavailable) and `witness` null: the line is a receipt, not a verdict, until the camera
    witness is calibrated (issue #4945). Copied upstream words are capped at 160 characters, and an
    `action_id` that does not start with the verb's `ACTION_ID_PREFIX` is dropped. `dig body moves [<n>]`
    reads the file: one entry per ask (its asked line plus its outcome line, joined on turn id and
@@ -89,8 +89,10 @@ The Cortex request carries no chooser field: a `move_chooser` field was removed 
 A stop click, or a dropped websocket, calls `cancel_in_flight_turn`. That marks the live turn
 stopped, then tells the governor to kill the Bash. Whether that kill lands during the command's
 40 s wait is not verified on the running system. A move posted after the mark is refused
-with `why_code` stopped ("this turn was stopped; a move already sent is not recalled"). A turn the Hub
-never had, or one long finished, is `not_live`.
+with `why_code` stopped ("this turn was stopped; a move already sent is not recalled"). The Hub
+remembers that stop after the turn entry is dropped, for the same 30 minutes an entry may live,
+so a late ask is not told the turn was never there. A turn the Hub never had, or one that ended
+without a stop, is `not_live`. A new turn with the same id clears the remembered stop.
 
 Stop does not recall a move that already passed the live-turn check. The Hub does not send a
 cancel to the Pi. The car may still move. The entry object stays until `execute_unified_turn`

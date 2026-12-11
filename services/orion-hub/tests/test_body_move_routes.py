@@ -261,6 +261,15 @@ def test_a_move_posted_after_stop_is_refused_not_live(client, caplog):
     assert holder["cortex"].calls == []
 
 
+def test_a_move_posted_after_the_stopped_turn_ends_is_still_stopped(client):
+    tc, holder = client
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        assert live_turns.stop("turn-1") is True
+    body = _post(tc)
+    assert body["why_code"] == "stopped"
+    assert holder["cortex"].calls == []
+
+
 def test_every_refusal_names_its_why_code_in_the_body(client):
     # The ask file copies why_code, so a gone turn and a background turn read apart (Orion's review of PR #4967, q2).
     tc, holder = client

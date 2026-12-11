@@ -129,4 +129,5 @@ def test_stop_hides_the_turn_and_does_not_clear_a_move_already_claimed():
         # The holder still finishes. Stop does not recall the move.
         live_turns.finish_move(turn, sent=True)
         assert turn.moves_sent == 1 and turn.move_in_flight is False
-    assert live_turns.is_stopped("c1") is False
+    # The entry is gone, and the stop is still remembered, so a late ask is not "never here".
+    assert live_turns.lookup("c1") is None and live_turns.is_stopped("c1") is True

@@ -122,6 +122,58 @@ def test_reader_columns_are_on_the_view_and_the_table_is_revoked():
     assert BODY.strip().startswith("BEGIN;") and BODY.strip().endswith("COMMIT;")
 
 
+def _select_list() -> str:
+    select = re.search(
+        r"CREATE OR REPLACE VIEW orion_scope\.grammar_acts\b.*? AS\s+(SELECT .+?)\s+FROM public\.grammar_acts",
+        BODY,
+        re.S,
+    )
+    assert select, "view select not found"
+    return select.group(1)
+
+
+def _view_columns() -> list[str]:
+    body = re.sub(r"^SELECT\s+", "", _select_list(), count=1, flags=re.I)
+    parts: list[str] = []
+    depth = 0
+    buf: list[str] = []
+    for ch in body:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    names: list[str] = []
+    for part in parts:
+        part = part.strip()
+        alias = re.search(r"\bAS\s+(\w+)\s*$", part, re.I)
+        names.append(alias.group(1) if alias else part.split()[-1])
+    return names
+
+
+def _model_columns() -> list[str]:
+    text = (ROOT / "services/orion-sql-writer/app/models/grammar_trace.py").read_text()
+    block = text.split("class GrammarActSQL", 1)[1].split("\nclass ", 1)[0]
+    return re.findall(r"^    (\w+) = Column\(", block, re.M)
+
+
+def test_the_view_lists_every_column_the_act_model_has():
+    """A column added on grammar_acts and not listed here is invisible to the read role, with no error."""
+    assert _view_columns() == _model_columns()
+
+
+def test_holdback_prefix_matches_the_answer_writer():
+    """Answer rows store the arm as holdback:<arm>. Draft PR #4978 uses that same string on reply closes."""
+    answers = (ROOT / "orion/curiosity/replica/answers.py").read_text()
+    assert 'test_before=f"holdback:{arm}"' in answers
+    assert "LIKE 'holdback:%'" in BODY
+
+
 def test_apply_command_and_undo_are_in_the_header():
     assert (
         "docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "

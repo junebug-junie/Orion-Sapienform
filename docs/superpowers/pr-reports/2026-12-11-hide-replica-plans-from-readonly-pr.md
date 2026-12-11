@@ -89,7 +89,7 @@ No service, bus channel, schema registry, or env key. One hand-applied SQL file,
   -q --tb=short -p no:cacheprovider
 8 passed in 0.39s
 
-The same view-shape file again after the review reply, 7 passed in 0.19s.
+The same view-shape file again after Orion's second review, with the column-list pin and the holdback-prefix pin, plus the rhythm grant test: 10 passed in 0.69s.
 
 From services/orion-durable-runs:
 pytest tests/test_temporal_self_chronicle.py::test_replica_thought_reads_the_raw_table_not_the_readonly_view
@@ -143,9 +143,10 @@ GRANT SELECT ON public.grammar_acts TO orion_readonly;
 
 - Severity: high until apply, then low. Concern: the live role can still read plan rows. Merging this pull request does not change the database. Impact: issue #4858 stays true on the running system until the command above is run. Mitigation: the file is idempotent and the verify queries are in the SQL comment. `needs-juniper` stays meaningful until that apply.
 - Severity: medium. Concern: re-running `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql` or `scripts/sql/2026-11-16_grant_orion_readonly_organ_roundup.sql` grants the raw table again. Mitigation: both files now say to re-run this file after either of those.
-- Severity: low. Concern: the census tick count still includes plan closes, and `expect_basis` on answer rows still names both arms as the grading rule. Mitigation: neither is a per-row arm. Left as written.
+- Severity: low until the census is turned on, then medium. Concern: `tick_count` for the replica clock still includes plan closes, because the measure reads the raw table. After apply, that count minus a count through the view is how many plans closed in the window. It does not name the runs. `RHYTHM_MEASURE_ENABLED` defaults to false. Mitigation: left as the organ's close rate. The decision is issue #5009.
+- Severity: low. Concern: `expect_basis` on answer rows is one shared grading sentence, the same on every answer row. It names both outcomes. It does not say which arm this row drew. Left as written.
 - Severity: low. Concern: graphify community overlap was checked before open. This branch had no pull request yet, so it was not in the overlap list. The listed overlaps are other open pull requests (mind atlas, body move, project step), not this grant. Draft PR #4969 and draft PR #4978 touch other read-role and replica files, not this SQL file.
-- Issues opened: issue #4996 (after apply, the blind check should prove the raw table is closed) and issue #4997 (the blind check does not read text values). Issues closed by this text: Fixes #4858, which will close on merge even though the live check is still owed.
+- Issues opened: issue #4996 (after apply, the blind check should prove the raw table is closed), issue #4997 (the blind check does not read text values), and issue #5009 (the census difference is how many plans closed). Issues closed by this text: Fixes #4858, which will close on merge even though the live check is still owed.
 
 ## PR link
 

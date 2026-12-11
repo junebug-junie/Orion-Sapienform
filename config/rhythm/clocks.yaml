@@ -496,9 +496,11 @@ clocks:
       step that changes the situation publishes durable.run.state.v1;
       sql-writer stores substrate_durable_run_state.generated_at where
       workflow is situation.update. The measured gap is the change rate, not
-      the 900 s tick. The pass logs rhythm_band_alarm when that gap leaves
-      band 2 (above 1 hour) and rhythm_source_mismatch when it is more than
-      ten times 900 s. The row stores the gap. It does not store a drift flag.
+      the 900 s tick. The pass logs rhythm_band_alarm when the median gap
+      leaves band 2 (under 8 minutes, or over 1 hour) and
+      rhythm_source_mismatch when that median is more than ten times 900 s.
+      The alarm reads the median only. The row stores the gap. It does not
+      store a drift flag.
 
   orion-durable-runs.self_monitor:
     organ: metacognition

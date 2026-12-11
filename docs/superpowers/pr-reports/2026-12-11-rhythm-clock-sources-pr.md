@@ -36,7 +36,7 @@ Fixes #4874.
 
 - Six clocks now name the table and time column their loop writes.
 - Twelve clocks stay unmeasured. Each note says what was checked. The source stays the existing UNVERIFIED mark, which is how the loader and the measure pass already skip a clock.
-- The read grant file lists the six new tables. It was not applied.
+- The read grant file lists five new tables. It was not applied. `durable_admission_runs` stays on the column grant from issue #4914, which already includes `created_at` and does not include `request`.
 - The world-pulse clock now points at ACTIONS_WORLD_PULSE_HOUR_LOCAL (06:00 Denver). The old label named a different job, daily_pulse_v1, which does not write this table. The period stays one day.
 - A test pins the six sources and the twelve checked skips.
 
@@ -51,7 +51,7 @@ A census that loads this registry no longer skips a clock for a vague UNVERIFIED
 ## Architecture touched
 
 - `config/rhythm/clocks.yaml` — sources and notes only.
-- `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql` — six more GRANT SELECT lines, plus the undo and verify lists. Not applied.
+- `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql` — five more whole-table GRANT SELECT lines. `durable_admission_runs` is not among them. Not applied.
 - `orion/rhythm/tests/test_registry.py` — pins the eighteen outcomes.
 
 No bus channel. No schema change. The measure loop is unchanged.
@@ -59,7 +59,7 @@ No bus channel. No schema change. The measure loop is unchanged.
 ## Files changed
 
 - `config/rhythm/clocks.yaml`: six real sources, twelve notes that name the check, and the world-pulse configured_from label.
-- `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql`: GRANT SELECT for durable_admission_runs, office_env_sample, substrate_durable_run_state, substrate_field_state, temporal_self_day, and world_pulse_run. None of those tables has an arm column. temporal_self_event stays revoked.
+- `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql`: GRANT SELECT for office_env_sample, substrate_durable_run_state, substrate_field_state, temporal_self_day, and world_pulse_run. None of those tables has an arm column. `durable_admission_runs` is omitted so this file cannot reopen `request` or revoke the column grant. temporal_self_event stays revoked.
 - `orion/rhythm/tests/test_registry.py`: the six wired clocks and the twelve remaining skips.
 - `docs/superpowers/pr-reports/2026-12-11-rhythm-clock-sources-pr.md`: this report.
 
@@ -69,7 +69,7 @@ No bus channel. No schema change. The measure loop is unchanged.
 - Removed: nothing.
 - Renamed: nothing.
 - Behavior changed: the next census that loads this file will measure six clocks it used to skip. Twelve still skip as unverified_source, with a note that says why.
-- Compatibility notes: the grant file is idempotent and is not a migration. Applying it later is safe to re-run. Until it is applied, orion_readonly cannot SELECT the six new tables. The measure pass reads as the postgres writer, so it does not need this grant.
+- Compatibility notes: the grant file is idempotent and is not a migration. Applying it later does not grant `durable_admission_runs`. Until it is applied, orion_readonly cannot SELECT the five new tables. The measure pass reads as the postgres writer, so it does not need this grant. `created_at` on `durable_admission_runs` is already allowed by the column grant.
 
 ## Env/config changes
 
@@ -110,7 +110,16 @@ No separate eval script covers this registry. None was added. The change is whic
 ## Docker/build/smoke checks
 
 ```text
-Not run. This patch does not change a service image, a port, or the measure loop. The running census keeps the old registry until orion-durable-runs is rebuilt from main after merge. That rebuild was not run.
+Not run as a deploy. This patch does not change a service image, a port, or the measure loop. The running census keeps the old registry until orion-durable-runs is rebuilt from main after merge. That rebuild was not run.
+
+A read-only SELECT of the six measure queries, as the postgres writer, over 2026-11-27 07:00Z to 2026-12-11 07:00Z. Nothing was written.
+
+- receipt_poll: tick_count 115389, median gap 2.056 s, coverage 243970 s
+- office publish: tick_count 40234, median gap 30.0 s, coverage 1209580 s
+- situation: tick_count 204, median gap 515.9 s, coverage 1170197 s
+- world pulse: tick_count 17, median gap 86393 s, coverage 1123331 s
+- day close: tick_count 14, median gap 86400 s, coverage 1123200 s
+- reminiscence: tick_count 16, median gap 86307 s, coverage 1123456 s
 ```
 
 ## Review findings fixed
@@ -118,6 +127,9 @@ Not run. This patch does not change a service image, a port, or the measure loop
 - Finding: the day-close note said the row is written at 07:00 UTC. The chronicle sets closed_at to Denver local midnight, which is 07:00 UTC in winter and 06:00 UTC in summer.
   - Fix: the note now says Denver local midnight, and both UTC hours.
   - Evidence: `orion/temporal_self/day.py` `day_window` is the half-open Denver day, and `orion/temporal_self/arcs.py` sets `closed_at=day_end`. Registry tests re-run: 59 passed.
+- Finding: a whole-table GRANT on durable_admission_runs would reopen request, which holds prompts, and the undo would strip the column grant from issue #4914.
+  - Fix: this grant file no longer names that table. The test requires the column grant in the 2026-12-09 file and refuses a table grant here.
+  - Evidence: scripts/sql/2026-12-09_grant_orion_readonly_roundup_and_admission.sql grants run_id, created_at, control, terminal, updated_at only. Live has_column_privilege on request is false. The file was not applied.
 - Finding: the receipt-poll note did not say the table is pruned at 72 hours, or that an idle tick still measures about 2 s when no biometric reading arrived.
   - Fix: the note now says both. The census window stays 14 days. The source stays every field-state row, because this clock is the poll, not a reading.
   - Evidence: `prune_field_state` deletes rows older than `FIELD_STATE_RETENTION_HOURS` (default 72). Live plan for the 14-day query is a sequential scan of the retained table, about 122k rows, because every retained row is inside 14 days. The `generated_at` index exists and is not used for that predicate.
@@ -136,7 +148,7 @@ After merge, from the clean primary checkout synced with origin/main. Do not run
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ```
 
-The read grant is separate, and it was not applied. The census does not need it. Orion's read-only checks of the six new tables do.
+The read grant is separate, and it was not applied. The census does not need it. Orion's read-only checks of the five new tables do. Do not expect this file to grant `durable_admission_runs`.
 
 ```bash
 docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql
@@ -145,7 +157,7 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 ## Risks / concerns
 
 - Severity: low
-- Concern: the grant file is not applied, so orion_readonly still cannot SELECT the six new tables. temporal_self_day includes day_json. The grant is the same whole-table SELECT the earlier source grant uses.
+- Concern: the grant file is not applied, so orion_readonly still cannot SELECT the five new tables. Those tables hold json. A key-name sample found no arm-shaped key. The newest 300 `field_json` rows were sampled, not the whole table. temporal_self_day includes day_json. The grant is the same whole-table SELECT the earlier source grant uses.
 - Mitigation: the measure pass uses the postgres writer, so the next census can measure without this grant. Apply the file when Orion should read those rows. The undo comment matches the grant list.
 
 - Severity: low
@@ -157,6 +169,8 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 - Mitigation: the notes say so. The period was not changed. The measure pass was not given a new per-day collapse.
 
 Opened issue #4998. A clock whose query returns no rows is stored as a measured silence (tick_count 0, burst, skip_reason null). This pull request does not change that. The measure loop was left as it is.
+
+Opened issue #5010. Nothing flags a clock whose `source_coverage_sec` is only a fraction of the 14-day window. The receipt-poll note names that short span. The loop was not changed.
 
 This pull request names the fix for issue #4874. It does not close any other issue.
 

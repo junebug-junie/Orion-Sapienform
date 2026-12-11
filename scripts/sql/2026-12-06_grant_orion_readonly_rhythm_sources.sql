@@ -4,11 +4,16 @@
 -- The measure table grant is scripts/sql/2026-12-05_grant_orion_readonly_rhythm.sql.
 -- These tables have no experiment-arm column. gpu_pool_events is included because
 -- the pass counts agent-card holds from it.
--- Issue #4874 added durable_admission_runs, office_env_sample,
--- substrate_durable_run_state, substrate_field_state, temporal_self_day, and
--- world_pulse_run after a read-only check that none of them have an arm column.
--- This file is not applied by this change. Apply it by hand when Orion should
--- be able to SELECT those six tables.
+-- Issue #4874 added office_env_sample, substrate_durable_run_state,
+-- substrate_field_state, temporal_self_day, and world_pulse_run after a
+-- read-only check that none of them have an arm column. This file is not
+-- applied by this change.
+-- durable_admission_runs is not in this file. Issue #4914 narrowed that table
+-- to run_id, created_at, control, terminal, and updated_at, and left request
+-- revoked (scripts/sql/2026-12-09_grant_orion_readonly_roundup_and_admission.sql).
+-- request holds whole prompts. A table GRANT here would reopen it. A table
+-- REVOKE in the undo would strip the column grant Orion already has.
+-- The reminiscence clock times created_at, which that column grant already allows.
 -- Do not GRANT public.temporal_self_event: a 2026-11-18 revoke left only the
 -- arm-free view orion_scope.temporal_self_event for orion_readonly.
 --
@@ -20,7 +25,6 @@ BEGIN;
 
 SET LOCAL lock_timeout = '10s';
 
-GRANT SELECT ON public.durable_admission_runs TO orion_readonly;
 GRANT SELECT ON public.endogenous_outreach_decisions TO orion_readonly;
 GRANT SELECT ON public.grammar_acts TO orion_readonly;
 GRANT SELECT ON public.gpu_pool_events TO orion_readonly;
@@ -40,8 +44,7 @@ GRANT SELECT ON public.world_pulse_run TO orion_readonly;
 COMMIT;
 
 -- Undo:
---   REVOKE SELECT ON public.durable_admission_runs,
---     public.endogenous_outreach_decisions, public.grammar_acts,
+--   REVOKE SELECT ON public.endogenous_outreach_decisions, public.grammar_acts,
 --     public.gpu_pool_events, public.memory_crystallizations, public.memory_page_fold_guard,
 --     public.office_env_sample,
 --     public.substrate_attention_broadcast_log, public.substrate_attention_frames,
@@ -54,7 +57,6 @@ COMMIT;
 --   SELECT c.relname, has_table_privilege('orion_readonly', c.oid, 'SELECT')
 --   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 --   WHERE n.nspname = 'public' AND c.relname IN (
---     'durable_admission_runs',
 --     'endogenous_outreach_decisions', 'grammar_acts', 'gpu_pool_events',
 --     'memory_crystallizations', 'memory_page_fold_guard', 'office_env_sample',
 --     'substrate_attention_broadcast_log', 'substrate_attention_frames',

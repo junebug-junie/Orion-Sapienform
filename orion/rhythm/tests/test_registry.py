@@ -395,8 +395,18 @@ def test_readonly_grant_covers_measurable_sources(repo_root: Path):
     tables.add("gpu_pool_events")
     # public.temporal_self_event stays revoked. Orion audits the arm-free view.
     tables.discard("temporal_self_event")
+    # request holds whole prompts. The column grant is the 2026-12-09 file (issue #4914).
+    tables.discard("durable_admission_runs")
     for table in sorted(tables):
         assert f"GRANT SELECT ON public.{table} TO orion_readonly;" in grant
+    assert "GRANT SELECT ON public.durable_admission_runs TO orion_readonly;" not in grant
+    admission = (
+        repo_root / "scripts/sql/2026-12-09_grant_orion_readonly_roundup_and_admission.sql"
+    ).read_text()
+    assert (
+        "GRANT SELECT (run_id, created_at, control, terminal, updated_at) "
+        "ON public.durable_admission_runs TO orion_readonly;"
+    ) in admission
     assert "GRANT SELECT ON public.temporal_self_event" not in grant
     assert "orion_scope.temporal_self_event" in grant
     migration = (

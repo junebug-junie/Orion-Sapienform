@@ -33,6 +33,7 @@ from .biometrics_summary import BiometricsSummarySQL
 from .biometrics_induction import BiometricsInductionSQL
 from .causal_geometry_snapshot import CausalGeometrySnapshotSQL
 from .bus_traffic_rollup import BusTrafficRollupSQL
+from .bus_tract import BusTractSQL
 from .whole_body_structure import WholeBodyStructureSQL
 from .heartbeat_seat_rollup import HeartbeatSeatRollupSQL
 from .field_goal_episode import FieldGoalEpisodeArtifactSQL, FieldGoalEpisodeSQL
@@ -161,6 +162,7 @@ __all__ = [
     "BiometricsInductionSQL",
     "CausalGeometrySnapshotSQL",
     "BusTrafficRollupSQL",
+    "BusTractSQL",
     "WholeBodyStructureSQL",
     "HeartbeatSeatRollupSQL",
     "FieldGoalEpisodeSQL",

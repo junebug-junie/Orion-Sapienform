@@ -292,6 +292,24 @@ Check it live:
 docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "SELECT bucket_start, message_count, decode_failures, partial, jsonb_array_length(hops) FROM bus_traffic_rollup_5m ORDER BY bucket_start DESC LIMIT 5"
 ```
 
+### Thought paths
+
+Beside the rollup, the mirror keeps a thought path for each correlation id that
+hops from one organ to another. A step is a change of organ or channel. The same
+pair again only refreshes the idle clock. A path closes after 120 quiet seconds,
+or when the process stops. Closed paths are published once a minute, up to 500
+per message, on `orion:bus:tract` (kind `bus.tract.batch.v1`). `orion-sql-writer`
+stores one row per path in `bus_tract` and deletes rows older than 180 days.
+
+The mirror's own `orion:bus:tract` messages are not counted as traffic, hops, or
+paths. A full publish queue drops the oldest path and adds that to the rollup's
+`tracts_dropped`. A failed publish puts the batch back and tries again.
+
+Config: `MIRROR_TRACT_ENABLED` (default `true`), `MIRROR_TRACT_IDLE_SEC` (120),
+`MIRROR_TRACT_SWEEP_SEC` (10), `MIRROR_TRACT_MAX_STEPS` (200),
+`MIRROR_TRACT_BATCH_SEC` (60), `MIRROR_TRACT_MAX_PENDING` (2000). Table:
+`services/orion-sql-db/manual_migration_mind_atlas_tract_v1.sql`.
+
 ---
 
 ## Quick start (copy/paste)

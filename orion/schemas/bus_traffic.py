@@ -25,6 +25,71 @@ def _require_tz(value: datetime) -> datetime:
     return value
 
 
+class BusTrafficPublishV1(BaseModel):
+    """Messages one organ published on one channel inside a bucket.
+
+    Hops say which organ followed which. They do not say who published on a
+    channel. This row is that edge. Mind atlas Patch 1,
+    docs/superpowers/specs/2026-12-10-mind-atlas-design.md (PR #4942).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    organ: str
+    channel: str
+    count: int = Field(ge=1)
+
+
+class BusTractStepV1(BaseModel):
+    """One change of (organ, channel) inside a thought path."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    organ: str
+    channel: str
+    node: str | None = None
+    offset_ms: int = Field(ge=0)
+
+
+class BusTractV1(BaseModel):
+    """One closed segment of a correlation id. A quiet gap starts a new segment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    correlation_id: str = Field(min_length=1)
+    segment_started_at: datetime
+    ended_at: datetime
+    closed_by: Literal["idle", "shutdown"]
+    steps: list[BusTractStepV1] = Field(min_length=2, max_length=200)
+    # Real step count. Higher than len(steps) when the cap kept the first 199 and the last.
+    step_count: int = Field(ge=2)
+    organ_count: int = Field(ge=2)
+    truncated: bool = False
+
+    @field_validator("segment_started_at", "ended_at")
+    @classmethod
+    def _tract_times_are_tz_aware(cls, value: datetime) -> datetime:
+        return _require_tz(value)
+
+
+class BusTractBatchV1(BaseModel):
+    """Up to 500 closed segments, one bus message. The envelope id is fresh and is
+    never one of the correlation ids inside the batch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["bus.tract.batch.v1"] = "bus.tract.batch.v1"
+    batch_id: str = Field(min_length=1)
+    node: str
+    tracts: list[BusTractV1] = Field(min_length=1, max_length=500)
+
+
+BUS_TRACT_CHANNEL = "orion:bus:tract"
+BUS_TRACT_BATCH_KIND = "bus.tract.batch.v1"
+# Juniper, 2026-12-11: thought paths are kept 180 days, then pruned.
+BUS_TRACT_RETENTION_DAYS = 180
+
+
 class BusTrafficHopV1(BaseModel):
     """Cross-organ hops seen in one bucket: a message from `to_organ` that shares a
     correlation_id with an earlier message from `from_organ` (orion-bus-mirror's ChainTracker)."""
@@ -54,7 +119,15 @@ class BusTrafficRollupV1(BaseModel):
     # per-request reply channels collapse onto their wildcard catalog entry.
     channel_counts: dict[str, int] = Field(default_factory=dict)
     hops: list[BusTrafficHopV1] = Field(default_factory=list)
+    # Empty on rows written before this field existed. The sql-writer ships the
+    # column before the mirror starts filling it (the model is extra="forbid").
+    publishes: list[BusTrafficPublishV1] = Field(default_factory=list)
     decode_failures: int = Field(default=0, ge=0)
+    # Closed thought-path segments dropped because the publish queue was full.
+    tracts_dropped: int = Field(default=0, ge=0)
+    # This mirror's own orion:bus:tract messages. Kept off channel_counts and hops
+    # so the tract channel cannot become a concept member.
+    self_published: int = Field(default=0, ge=0)
     # True when the mirror was not listening for part of the bucket (process start, or a
     # silence longer than the mirror's gap threshold, e.g. a Redis drop and resubscribe).
     # Counts in a partial bucket are an undercount, not a traffic dip: readers exclude them.
@@ -77,6 +150,9 @@ BUS_TRAFFIC_ROLLUP_SQL_COLUMNS: tuple[str, ...] = (
     "message_count",
     "channel_counts",
     "hops",
+    "publishes",
     "decode_failures",
+    "tracts_dropped",
+    "self_published",
     "partial",
 )

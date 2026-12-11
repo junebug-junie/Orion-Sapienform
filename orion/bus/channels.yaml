@@ -3288,6 +3288,20 @@ channels:
     stability: "experimental"
     since: "2026-11-13"
 
+  - name: "orion:bus:tract"
+    kind: "event"
+    schema_id: "BusTractBatchV1"
+    message_kind: "bus.tract.batch.v1"
+    # Closed thought-path segments from orion-bus-mirror (mind atlas Patch 1,
+    # PR #4942). One message holds up to 500 segments. orion-sql-writer stores
+    # one row per segment in bus_tract and deletes rows older than 180 days.
+    # The mirror does not count this channel in traffic, hops, or new paths.
+    # Measurement, not experience (config/integration/organs.yaml exempt_channels).
+    producer_services: ["orion-bus-mirror"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-11"
+
   - name: "orion:heartbeat:seat:rollup"
     kind: "event"
     schema_id: "HeartbeatSeatRollupV1"

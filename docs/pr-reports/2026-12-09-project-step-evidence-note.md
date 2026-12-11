@@ -21,7 +21,7 @@ PR #4776 (merged 2026-12-09, Hub deployed). Orion's round 2 review on it. This p
 
 ## What this changes
 
-A step closed as "outside the window" now says which commit, when it was made, and the window it missed. Orion can run `dig project steps` to count closed steps by note kind.
+A step closed as "outside the window" now says which commit, when it was made, and the window it missed. Orion can run `dig project steps` to count closed steps by note kind. A kind with no row prints as 0, and the newest row of a kind names its step id and project id.
 
 ## What this does not do
 
@@ -59,8 +59,8 @@ None.
 
 ## Tests run
 
-- `orion/dig/tests/test_project.py`: 52 passed on 2026-12-11, after the merge with main and the README kind list.
-- `services/orion-hub/tests/test_intention_order.py`: 38 passed the same day.
+- `orion/dig/tests/test_project.py`: 52 passed on 2026-12-11, after the census named each newest row and printed missing kinds as 0.
+- `services/orion-hub/tests/test_intention_order.py`: 38 passed the same day, after that census change.
 - Before that merge, the whole `orion/dig/tests` suite was 575 passed.
 
 ## Evals run
@@ -79,6 +79,9 @@ None. No runtime or dependency change.
 - Finding: Orion's review of PR #4971. The `project steps` README named `window unchecked` as its own kind and left out `before head unread`, the empty note, and `other`.
   - Fix: the row now names every kind `step_note_kind` returns, and says the suffix is not its own kind.
   - Evidence: `test_project_steps_readme_names_every_census_kind`.
+- Finding: Orion's second review of PR #4971. The census named a count and a time, and a missing kind was silence.
+  - Fix: a kind with no row prints as 0. The newest row of a kind names its step id and project id. An empty commit id prints `commit id unread`. A missing close time prints `close time missing`.
+  - Evidence: `test_project_steps_counts_notes_by_kind`.
 
 ## Restart required
 

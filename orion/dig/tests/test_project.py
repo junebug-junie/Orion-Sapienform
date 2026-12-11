@@ -852,22 +852,51 @@ def test_project_steps_readme_names_every_census_kind() -> None:
     ):
         assert kind in row, kind
     assert "not its own kind" in row
+    assert "still prints, as 0" in row
 
 
 def test_project_steps_counts_notes_by_kind() -> None:
     rows = [
-        {"produced": 1, "note": None, "closed_at": "2026-12-08T04:31:20+00:00"},
-        {"produced": 1, "note": 'commit: "built it"', "closed_at": "2026-12-09T10:00:00+00:00"},
-        {"produced": 1, "note": 'commit: "more"', "closed_at": "2026-12-10T10:00:00+00:00"},
-        {"produced": 1, "note": pr._UNTRUSTED_NOTE, "closed_at": "2026-12-11T10:00:00+00:00"},
-        {"produced": 0, "note": pr.NO_TRACE_NOTE, "closed_at": "2026-12-12T10:00:00+00:00"},
+        {"step_id": "step_old", "project_id": "proj_aaa", "produced": 1, "note": None,
+         "closed_at": "2026-12-08T04:31:20+00:00"},
+        {"step_id": "step_a", "project_id": "proj_aaa", "produced": 1, "note": 'commit: "built it"',
+         "closed_at": "2026-12-09T10:00:00+00:00"},
+        {"step_id": "step_b", "project_id": "proj_bbb", "produced": 1, "note": 'commit: "more"',
+         "closed_at": "2026-12-10T10:00:00+00:00"},
+        {"step_id": "step_c", "project_id": "proj_ccc", "produced": 1, "note": pr._UNTRUSTED_NOTE,
+         "closed_at": "2026-12-11T10:00:00+00:00"},
+        {"step_id": "step_d", "project_id": "proj_ddd", "produced": 0, "note": pr.NO_TRACE_NOTE,
+         "closed_at": "2026-12-12T10:00:00+00:00"},
     ]
     runner = _StepPsql(rows)
     lines, full = pr.run("steps", [], runner, Path("/unused"))
     assert lines[0] == "5 project step(s)"
-    assert lines[1] == "2 subject quoted (produced 2, newest 2026-12-10T10:00:00+00:00)"
-    assert "1 commit unread (produced 1, newest 2026-12-11T10:00:00+00:00)" in lines
-    assert "1 no lasting trace (produced 0, newest 2026-12-12T10:00:00+00:00)" in lines
+    assert lines[1] == (
+        "2 subject quoted (produced 2, newest 2026-12-10T10:00:00+00:00, step_b, proj_bbb)"
+    )
+    assert "1 commit unread (produced 1, newest 2026-12-11T10:00:00+00:00, step_c, proj_ccc)" in lines
+    assert "1 no lasting trace (produced 0, newest 2026-12-12T10:00:00+00:00, step_d, proj_ddd)" in lines
+    assert "0 commit outside the window" in lines
+    assert "0 before head unread" in lines
+    # A missing close time does not print a question mark that looks like a clock.
+    blank = _StepPsql([{"step_id": "step_x", "project_id": "proj_x", "produced": 0,
+                        "note": pr.NO_TRACE_NOTE, "closed_at": ""}])
+    assert any("close time missing" in line for line in pr.run("steps", [], blank, Path("/unused"))[0])
+    # An empty commit id does not look like a name. A real close always passes the after-HEAD.
+    start = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 12, 8, 16, 30, tzinfo=timezone.utc)
+    assert "commit id unread" in pr.out_of_window_note(
+        None, start - timedelta(hours=2), start, end)
+    assert "commit id unread" not in pr.out_of_window_note(
+        "abc1234", start - timedelta(hours=2), start, end)
+    # A zero "commit unread" must not also print the packed-after-gc warning.
+    only_subject = _StepPsql([{
+        "step_id": "step_s", "project_id": "proj_s", "produced": 1,
+        "note": 'commit: "built it"', "closed_at": "2026-12-10T10:00:00+00:00",
+    }])
+    quiet = pr.run("steps", [], only_subject, Path("/unused"))[0]
+    assert "0 commit unread" in quiet
+    assert not any(line.startswith("commit unread: Hub could not") for line in quiet)
     assert any(line.startswith("commit unread: Hub could not read the commit") for line in lines)
     assert full["steps"] == 5 and full["kinds"]["subject quoted"]["count"] == 2
     # Read-only, bare rows, one statement.

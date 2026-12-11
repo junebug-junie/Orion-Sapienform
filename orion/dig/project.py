@@ -1019,7 +1019,11 @@ def out_of_window_note(sha: Optional[str], committer_at: datetime,
     committer clock, and the window Hub compared it to. Anyone who can read the row and the
     folder can check the verdict, and a later rule (issue #4800) can re-judge the row.
     """
-    return (f"{OUT_OF_WINDOW_NOTE}: {(sha or '').strip() or 'unknown commit'} clocked {_iso_z(committer_at)}; "
+    sha_s = (sha or "").strip()
+    # An empty id must not look like a name. A real close always has the after-HEAD here:
+    # produced 1 requires a non-empty after, and "outside" is only reached from that path.
+    named = sha_s if sha_s else "commit id unread"
+    return (f"{OUT_OF_WINDOW_NOTE}: {named} clocked {_iso_z(committer_at)}; "
             f"window {_iso_z(window_start)} to {_iso_z(window_end)}")
 # A commit clocked at most this far before the run was created is still this step's: the
 # carry facts can lag object writes by seconds, and a few minutes of skew between the
@@ -1113,8 +1117,23 @@ def close_project_step(store: ProjectStore, project_id: str, correlation_id: str
 
 STEP_NOTE_UNREAD = "commit unread"
 STEP_NOTE_OTHER = "other"
-_STEPS_SQL = ("SELECT row_to_json(t) FROM (SELECT produced, note, closed_at FROM orion_project_step "
-              "ORDER BY closed_at) t")
+# Printed even at 0, so a missing kind is a line and not silence. ``other`` is omitted until a row
+# has a note this code does not write.
+CENSUS_KINDS = (
+    "subject quoted",
+    "subject quoted, window unchecked",
+    "no subject line",
+    "no subject line, window unchecked",
+    "commit unread",
+    "commit outside the window",
+    "before head unread",
+    "no lasting trace",
+    "empty (closed before the commit was read)",
+)
+_STEPS_SQL = (
+    "SELECT row_to_json(t) FROM (SELECT step_id, project_id, produced, note, closed_at "
+    "FROM orion_project_step ORDER BY closed_at) t"
+)
 
 
 def step_note_kind(note: Optional[str]) -> str:
@@ -1154,19 +1173,38 @@ def cmd_steps(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
         raise ProjectError(_readonly_hint(exc)) from exc
     if not rows:
         return ["no project steps yet"], {"steps": 0, "kinds": {}}
-    kinds: dict[str, dict[str, Any]] = {}
+    kinds: dict[str, dict[str, Any]] = {
+        kind: {"count": 0, "produced": 0, "newest": "", "step_id": "", "project_id": ""}
+        for kind in CENSUS_KINDS
+    }
     for row in rows:  # oldest first, so the last one seen is the newest
-        entry = kinds.setdefault(step_note_kind(row.get("note")), {"count": 0, "produced": 0, "newest": ""})
+        entry = kinds.setdefault(step_note_kind(row.get("note")), {
+            "count": 0, "produced": 0, "newest": "", "step_id": "", "project_id": "",
+        })
         entry["count"] += 1
         entry["produced"] += 1 if str(row.get("produced")) == "1" else 0
-        entry["newest"] = row.get("closed_at") or entry["newest"]
+        if row.get("closed_at"):
+            entry["newest"] = row.get("closed_at")
+            entry["step_id"] = row.get("step_id") or ""
+            entry["project_id"] = row.get("project_id") or ""
     lines = [f"{len(rows)} project step(s)"]
     for kind, entry in sorted(kinds.items(), key=lambda kv: (-kv[1]["count"], kv[0])):
-        lines.append(f"{entry['count']} {kind} (produced {entry['produced']}, newest {entry['newest'] or '?'})")
-    if STEP_NOTE_UNREAD in kinds:
+        if entry["count"] == 0 and kind == STEP_NOTE_OTHER:
+            continue
+        if entry["count"] == 0:
+            lines.append(f"0 {kind}")
+            continue
+        newest = entry["newest"] or "close time missing"
+        step = entry["step_id"] or "step id missing"
+        project = entry["project_id"] or "project id missing"
+        lines.append(
+            f"{entry['count']} {kind} (produced {entry['produced']}, "
+            f"newest {newest}, {step}, {project})"
+        )
+    if kinds.get(STEP_NOTE_UNREAD, {}).get("count"):
         lines.append("commit unread: Hub could not read the commit (packed after gc, missing, or git failed), "
                      "so those steps have no subject and no window check")
-    if STEP_NOTE_OTHER in kinds:
+    if kinds.get(STEP_NOTE_OTHER, {}).get("count"):
         lines.append("other: a note this code does not write; read the rows")
     return lines, {"steps": len(rows), "kinds": kinds}
 

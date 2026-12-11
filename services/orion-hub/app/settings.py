@@ -1265,6 +1265,9 @@ class Settings(BaseSettings):
     # Integration patch 4: the letter reads the daily organ roundup (orion/dig/organs.py) and the email shows
     # it as "What each organ did". Kill switch: false = not read; the letter input keeps its old tail.
     ORION_DAY_ORGAN_ROUNDUP_ENABLED: bool = Field(default=True, alias="ORION_DAY_ORGAN_ROUNDUP_ENABLED")
+    # Code-review body-change Patch 4: the letter cites body-touching review briefs from that Denver day.
+    # Kill switch: false = not read. Briefs already written stay in the ledger and the SQL mirror.
+    ORION_DAY_BODY_CHANGE_REVIEWS: bool = Field(default=True, alias="ORION_DAY_BODY_CHANGE_REVIEWS")
     # Soft Mind work-shape lines into the curiosity / self-inquiry role teach
     # (advisory only; Orion still authors :InvestigationRole / HelpRequest).
     # Default on; set false to leave motor kickoff prompts unchanged.

@@ -10,11 +10,12 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-REF_KINDS = ("experience", "cite", "corr", "organ", "service", "link", "arc")
+REF_KINDS = ("experience", "cite", "corr", "organ", "service", "link", "arc", "review_brief")
 MAX_ID_CHARS = 400
 # No backslash: the dig path renders ids into psql text, and ReadOnlyPsql refuses any backslash (meta commands).
 _ID_RE = re.compile(r"[^\s\x00-\x1f\x7f\\]{1,%d}" % MAX_ID_CHARS)
 _KIND_HEAD_RE = re.compile(r"[a-z][a-z0-9_]*")
+_REVIEW_BRIEF_ID_RE = re.compile(r"rb:\d+:[0-9a-f]{10}")
 
 
 class SkyRefError(ValueError):
@@ -63,6 +64,9 @@ def check_shape(ref: SkyRef, *, experience_kinds: Iterable[str], organs: Iterabl
     elif ref.kind == "organ":
         if ref.id not in set(organs):
             raise SkyRefUnknown(f"no organ {ref.id!r} in config/integration/organs.yaml")
+    elif ref.kind == "review_brief":
+        if not _REVIEW_BRIEF_ID_RE.fullmatch(ref.id):
+            raise SkyRefUnknown(f"review brief ids are rb:<pr>:<10 hex>, got {ref.id!r}")
     elif ref.kind == "link":
         a, b = ref.link_ends
         if "->" not in ref.id or not a or not b:

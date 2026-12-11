@@ -1455,7 +1455,8 @@ def cmd_field_note_write(number: int, note: str, because: str, *, rewrite: bool,
             rec = fn.check(pr_number=number, merge_sha=pk["sha"], merged_at=pr["mergedAt"], title=pr["title"],
                            flags=pk["flags"], bmap=pk["body_map"], files=pk["files"], read=pk["read"], note=note,
                            because=because, atlas=pk["atlas"], records=fn.load(path)[0], denylist=_denylist(),
-                           rewrite=rewrite, dig=out.dig, brief_ids=pk["brief_ids"])
+                           rewrite=rewrite, dig=out.dig, brief_ids=pk["brief_ids"],
+                           briefs_unread=not pk["earlier_review"].get("ledger_exists", True))
         except fn.FieldNoteError as exc:
             raise DigError(str(exc)) from exc
         fn.append(path, rec)

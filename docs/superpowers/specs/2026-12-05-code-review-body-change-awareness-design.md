@@ -1,9 +1,11 @@
 # Code-review body-change awareness (design)
 
-**Status:** design only. Proposal mode for memory / temporal self / day letter /
-body-atlas / session-thread seams. Nothing here is built until Juniper asks for
-a patch. **Missing-question defaults and Orion round-1 answers below are locked
-for this design** (session reply on thread `99875f1abed9`, PR #4446).
+**Status:** Patches 1–3 are live (PR #4495, PR #4626, PR #4812). Option D
+(issue #4876), the day letter (Patch 4), and the inner sky (Patch 5) are
+implemented and are not live until Hub and orion-durable-runs deploy together,
+outside the letter's 08:30 window. **Missing-question defaults and Orion
+round-1 answers below are locked for this design** (session reply on thread
+`99875f1abed9`, PR #4446).
 
 **Date:** 2026-12-05. Updated after Orion review rounds 1–2 on PR #4446.
 

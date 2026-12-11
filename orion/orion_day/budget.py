@@ -57,10 +57,42 @@ REVERIE_PER_CHAIN = 1
 REVERIE_FRAME_CHARS = 400
 MIN_CLIP_CHARS = 400
 
-_REF_RE = re.compile(r"\[((?:curiosity|curiosity_failed|self_sense|reading|reading_journal|dream|dream_offered|"
+_REF_RE = re.compile(r"\[((?:rb|curiosity|curiosity_failed|self_sense|reading|reading_journal|dream|dream_offered|"
                      r"chat_compactor|github_compactor|world_pulse_digest|walkway_day|visual_reverie|reverie|reverie_theme|reverie_question|correction|"
                      r"arc|day|event|juniper_chat|experience|act|dream_day)"
                      r":[^\]\s]+)\]")
+
+
+REVIEW_HEADING = "## Reviews of changes to my body"
+REVIEW_SECTION_CHARS = 2000
+REVIEW_LINE_CHARS = 200
+
+
+def review_lines(material: OrionDayMaterialV1) -> list[str]:
+    """One line per body-touching brief. A code record says ``code record``, never that a body change was noticed."""
+    lines = []
+    for r in material.body_change_reviews:
+        words = "code record" if r.code_record else " ".join((r.impact or "").split())
+        if len(words) > REVIEW_LINE_CHARS:
+            words = words[: REVIEW_LINE_CHARS - 1].rstrip() + "…"
+        organs = ", ".join(r.organ_ids) if r.organ_ids else "none named"
+        lines.append(f"- [{r.brief_id}] PR #{r.pr_number}: {words}. Organs: {organs}.")
+    return lines
+
+
+def review_section_lines(material: OrionDayMaterialV1) -> list[str]:
+    """The heading plus as many lines as fit in about 2,000 characters. Empty when there is nothing to cite."""
+    lines = review_lines(material)
+    if not lines:
+        return []
+    out = [REVIEW_HEADING]
+    spent = len(REVIEW_HEADING)
+    for line in lines:
+        if spent + 1 + len(line) > REVIEW_SECTION_CHARS:
+            break
+        out.append(line)
+        spent += 1 + len(line)
+    return out
 
 
 def extract_refs(text: str) -> list[str]:
@@ -228,6 +260,9 @@ def _full_text_blocks(material: OrionDayMaterialV1) -> list[tuple[str, list]]:
         c = material.chat_compactor
         sections.append(("## Conversations with Juniper (chat digest)",
                          [[f"### [chat_compactor:{c.entry_id}] {c.title or 'Chat digest'}", _Body(c.body)]]))
+    review_bits = review_section_lines(material)
+    if len(review_bits) > 1:
+        sections.append((review_bits[0], [[line] for line in review_bits[1:]]))
     if material.github_compactor is not None:
         g = material.github_compactor
         sections.append(("## Changes to my code (GitHub digest)",
@@ -442,6 +477,7 @@ def material_ref_records(material: OrionDayMaterialV1) -> dict[str, dict[str, An
         records.setdefault(f"reverie_theme:{c.theme_key or 'unthemed'}", dump(c))
     if material.dream_day is not None and material.dream_day.status == "produced":  # day-dream Patch 3
         records[f"dream_day:{material.dream_day.day.isoformat()}"] = dump(material.dream_day)
+    records |= {r.brief_id: dump(r) for r in material.body_change_reviews}
     if material.organ_roundup is not None:  # integration patch 4: the roundup line that showed each ref
         lines = material.organ_roundup.lines
         for ref in material.organ_roundup.refs:

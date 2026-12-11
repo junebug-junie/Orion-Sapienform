@@ -326,6 +326,23 @@ class DreamDayNightV1(_Model):
     error: str | None = None
 
 
+class BodyChangeReviewLetterV1(_Model):
+    """One written review brief the day letter may cite (code-review body-change Patch 4).
+
+    A code record (no impact words) is included only when the brief touched a body part or left an atlas gap.
+    ROLLOUT as ``juniper_chat``: Hub writes this into the brief and orion-durable-runs reads it with a forbid
+    model. Deploy orion-hub and orion-durable-runs together, outside the letter's 08:30 fire window.
+    """
+
+    brief_id: str
+    pr_number: int
+    written_at: datetime
+    impact: str | None = None
+    code_record: bool = False
+    organ_ids: list[str] = Field(default_factory=list)
+    flags: list[str] = Field(default_factory=list)
+
+
 class OrionDayMaterialV1(_Model):
     """Everything gathered for one Denver calendar day, full length."""
 
@@ -384,6 +401,9 @@ class OrionDayMaterialV1(_Model):
     # ``juniper_chat``: both orion-hub and orion-durable-runs read it with forbid models. Deploy them together,
     # outside the letter's 08:30 fire window.
     dream_day: DreamDayNightV1 | None = None
+    # Added 2026-12-11 (code-review body-change Patch 4): body-touching review briefs written that Denver day.
+    # Default-empty so letter rows stored before it still validate. ROLLOUT as ``juniper_chat``.
+    body_change_reviews: list[BodyChangeReviewLetterV1] = Field(default_factory=list)
     sources: dict[str, OrionDaySourceStatusV1] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -401,7 +421,7 @@ class OrionDayMaterialV1(_Model):
             self.curiosity_runs, self.self_sense, self.readings, self.reading_journals,
             self.dream_narratives, self.dream_hypotheses, self.reverie_thoughts,
             self.reverie_questions, self.visual_reveries, self.chat_compactor, self.github_compactor,
-            any(t.prompt.strip() for t in self.juniper_chat),
+            any(t.prompt.strip() for t in self.juniper_chat), self.body_change_reviews,
         ))
 
 

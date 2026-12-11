@@ -46,6 +46,9 @@ Sources:
   letter), and when there is none, the night's latest failed ``dream.day`` run (substrate_durable_run_state).
 * walkway_day -- the walkway camera's deterministic day rollup line (``vision_rollup``,
   grain ``day``, written by orion-sql-writer; orion/vision/walkway_rollup.py). Counts only.
+* reviews -- written review briefs that touched the body or carried impact (``body_change_review_event``),
+  the Denver day, on or after the review cutoff. A tooling-only code record is not included. Read only when
+  the caller asks (Hub: ``ORION_DAY_BODY_CHANGE_REVIEWS``, default on).
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ import logging
 from datetime import date, datetime, timezone
 from typing import Any, Awaitable, Callable
 
+from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
 from orion.cognition.chat_history_compactor.digest import stable_chat_compactor_journal_entry_id
 from orion.cognition.compactor.index import build_compactor_index
 from orion.cognition.github_compactor.digest import stable_github_compactor_journal_entry_id
@@ -65,6 +69,7 @@ from orion.schemas.orion_day import (
     ORION_DAY_TIMEZONE,
     CuriosityFailedRunV1,
     CuriosityRunItemV1,
+    BodyChangeReviewLetterV1,
     DreamDayNightV1,
     DreamHypothesisV1,
     DreamNarrativeV1,
@@ -605,6 +610,83 @@ async def gather_dream_day(conn: Any, letter_date: date) -> DreamDayNightV1:
     return DreamDayNightV1(day=letter_date, status="no_row")
 
 
+REVIEWS_LIMIT = 12
+REVIEWS_FETCH = REVIEWS_LIMIT + 1
+# One map: the prompt-time body_map when it has entries, else the write-time map (the chronicle's rule).
+# A tooling-only code record (no impact, no organ, no atlas gap) is not a body change and is left out.
+BODY_CHANGE_REVIEWS_SQL = """
+SELECT brief_id, pr_number, written_at,
+  NULLIF(btrim(payload_json->>'impact'), '') AS impact,
+  payload_json->'flags' AS flags,
+  (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)
+     FROM jsonb_array_elements(m.entries) e) AS organ_ids,
+  EXISTS (SELECT 1 FROM jsonb_array_elements(m.entries) g WHERE g->>'atlas_gap' = 'true') AS atlas_gap
+FROM body_change_review_event
+CROSS JOIN LATERAL (SELECT CASE
+  WHEN jsonb_typeof(payload_json->'body_map') = 'array' AND jsonb_array_length(payload_json->'body_map') > 0
+    THEN payload_json->'body_map'
+  WHEN jsonb_typeof(payload_json->'write_body_map') = 'array' AND jsonb_array_length(payload_json->'write_body_map') > 0
+    THEN payload_json->'write_body_map'
+  ELSE '[]'::jsonb END AS entries) m
+WHERE status = 'written' AND brief_id IS NOT NULL
+  AND written_at >= $1 AND written_at < $2 AND written_at >= $3
+  AND (
+    NULLIF(btrim(payload_json->>'impact'), '') IS NOT NULL
+    OR EXISTS (SELECT 1 FROM jsonb_array_elements(m.entries) e
+               WHERE COALESCE(e->>'organ_id', '') <> '' OR e->>'atlas_gap' = 'true')
+  )
+ORDER BY written_at DESC, brief_id
+LIMIT $4
+"""
+
+
+def _str_list(raw: Any) -> list[str]:
+    raw = _obj(raw)
+    if isinstance(raw, list):
+        return [str(x) for x in raw if str(x or "").strip()]
+    return []
+
+
+def _flag_names(raw: Any) -> list[str]:
+    raw = _obj(raw)
+    if isinstance(raw, dict):
+        return [str(k) for k, v in raw.items() if v]
+    return _str_list(raw)
+
+
+def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> BodyChangeReviewLetterV1 | None:
+    """The SQL include rule again, so a fake that returns every row still drops a tooling-only record."""
+    brief_id = str(row["brief_id"] or "")
+    if not brief_id.startswith("rb:"):
+        return None
+    written = _aware(row["written_at"])
+    if written is None or written < start or written >= end or written < floor:
+        return None
+    impact = " ".join(str(row["impact"] or "").split()) or None
+    organs = _str_list(row["organ_ids"])
+    atlas_gap = _bool(row["atlas_gap"]) is True
+    if not impact and not organs and not atlas_gap:
+        return None
+    try:
+        pr_number = int(row["pr_number"])
+    except (TypeError, ValueError):
+        return None
+    return BodyChangeReviewLetterV1(
+        brief_id=brief_id, pr_number=pr_number, written_at=written, impact=impact,
+        code_record=impact is None, organ_ids=organs, flags=_flag_names(row["flags"]),
+    )
+
+
+async def gather_body_change_reviews(conn: Any, start: datetime, end: datetime) -> tuple[list[BodyChangeReviewLetterV1], bool]:
+    """Body-touching briefs written in [start, end), on or after the review cutoff. At most 12; the 13th says more existed."""
+    floor = datetime.fromisoformat(REVIEWS_BEGAN_AT)
+    rows = await conn.fetch(BODY_CHANGE_REVIEWS_SQL, start, end, floor, REVIEWS_FETCH)
+    items = [item for row in rows if (item := _review_item(row, start, end, floor)) is not None]
+    items.sort(key=lambda r: r.brief_id)
+    items.sort(key=lambda r: r.written_at, reverse=True)
+    return items[:REVIEWS_LIMIT], len(items) > REVIEWS_LIMIT
+
+
 async def gather_orion_day(
     conn: Any,
     letter_date: date,
@@ -615,6 +697,7 @@ async def gather_orion_day(
     temporal_day: bool = True,
     prior_lookup: PriorLookup | None = None,
     organ_roundup: bool = False,
+    body_change_reviews: bool = True,
 ) -> OrionDayMaterialV1:
     """Read everything Orion did on ``letter_date`` (local ``tz_name`` day). Read-only.
 
@@ -658,6 +741,18 @@ async def gather_orion_day(
     if organ_roundup:  # off: not read at all, and the letter keeps its trimmed tail
         roundup = await _read(sources, "organ_roundup", lambda: gather_organ_roundup(conn, letter_date), None)
     dream_day = await _read(sources, "dream_day", lambda: gather_dream_day(conn, letter_date), None)
+    reviews: list[BodyChangeReviewLetterV1] = []
+    if body_change_reviews:  # off: not read at all, and the letter has no review section
+        review_truncated = False
+
+        async def _reviews() -> list[BodyChangeReviewLetterV1]:
+            nonlocal review_truncated
+            items, review_truncated = await gather_body_change_reviews(conn, start, end)
+            return items
+
+        reviews = await _read(sources, "reviews", _reviews, [])
+        if review_truncated and sources.get("reviews") is not None and sources["reviews"].status != "error":
+            sources["reviews"] = sources["reviews"].model_copy(update={"truncated": True})
     return OrionDayMaterialV1(
         letter_date=letter_date,
         timezone=tz_name,
@@ -683,5 +778,6 @@ async def gather_orion_day(
         temporal_core=core,
         organ_roundup=roundup,
         dream_day=dream_day,
+        body_change_reviews=reviews,
         sources=sources,
     )

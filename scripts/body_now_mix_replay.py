@@ -37,7 +37,7 @@ sys.path[:0] = [str(ROOT)]
 
 from orion.integration.organs import load_organs  # noqa: E402
 from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN  # noqa: E402
-from orion.temporal_self.now import build_now  # noqa: E402
+from orion.temporal_self.now import build_now, keep_latest_review_per_pr  # noqa: E402
 
 WATCHED = ("chat", "curiosity")
 BODY_ORGAN = "physical_body"
@@ -52,13 +52,34 @@ SELECT coalesce(json_agg(t), '[]'::json) FROM (
   FROM temporal_self_event WHERE ingested_at > '{lo}'::timestamptz AND ingested_at <= '{hi}'::timestamptz) t
 """
 # The live candidate SQL (temporal_self_store.NOW_CANDIDATES_SQL), for --check-sql.
+# Supersedes-first ranking is not copied here (pre-existing drift). The review collapse is: issue #4876
+# option D, one seated review per pull request, the latest round in the window (pr_number, round_index).
 CHECK_SQL = """
 SELECT coalesce(json_agg(event_id ORDER BY event_id), '[]'::json) FROM (
   SELECT e.event_id, row_number() OVER (PARTITION BY e.source_kind
                        ORDER BY e.salience DESC NULLS LAST, e.occurred_at DESC, e.event_id) AS rk
   FROM temporal_self_event e
   WHERE e.ingested_at > '{since}'::timestamptz AND e.ingested_at <= '{as_of}'::timestamptz
-    AND e.source_kind <> ALL(ARRAY[{own}]::text[])) x WHERE rk <= {per_kind}
+    AND e.source_kind <> ALL(ARRAY[{own}]::text[])
+    AND NOT (
+      e.source_kind = 'body_change_review'
+      AND COALESCE(e.payload_json->>'pr_number', '') <> ''
+      AND EXISTS (
+        SELECT 1 FROM temporal_self_event n
+        WHERE n.source_kind = 'body_change_review'
+          AND n.ingested_at > '{since}'::timestamptz AND n.ingested_at <= '{as_of}'::timestamptz
+          AND n.payload_json->>'pr_number' = e.payload_json->>'pr_number'
+          AND (
+            CASE WHEN (n.payload_json->>'round_index') ~ '^[0-9]+$'
+                 THEN (n.payload_json->>'round_index')::int ELSE 0 END,
+            n.occurred_at, n.event_id
+          ) > (
+            CASE WHEN (e.payload_json->>'round_index') ~ '^[0-9]+$'
+                 THEN (e.payload_json->>'round_index')::int ELSE 0 END,
+            e.occurred_at, e.event_id
+          )
+      )
+    )) x WHERE rk <= {per_kind}
 """
 
 
@@ -112,10 +133,12 @@ def _rank_key(r: dict) -> tuple:
 
 
 def candidates(rows: list[dict], since: datetime, as_of: datetime, own: set[str], per_kind: int) -> list[dict]:
+    windowed = [r for r in rows if since < r["ingested_at"] <= as_of and r["source_kind"] not in own]
+    # Issue #4876 option D, before the per-kind cut, so kind_total is the collapsed count.
+    windowed = keep_latest_review_per_pr(windowed)
     by_kind: dict[str, list[dict]] = defaultdict(list)
-    for r in rows:
-        if since < r["ingested_at"] <= as_of and r["source_kind"] not in own:
-            by_kind[r["source_kind"]].append(r)
+    for r in windowed:
+        by_kind[r["source_kind"]].append(r)
     out = []
     for kind_rows in by_kind.values():
         total = len(kind_rows)

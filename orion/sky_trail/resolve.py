@@ -7,6 +7,7 @@ shown as if nothing were there.
 
 from __future__ import annotations
 
+import json
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional, get_args
@@ -447,6 +448,89 @@ def _resolve_arc(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                     row=SkyRowV1(table=src, key=f"arc_id={ref.id}", fields={k: clip_value(v) for k, v in a.items()}))
 
 
+# Named keys only. The prompt-time body_map wins when it has entries; otherwise the write-time map.
+# Organ ids are taken in Python, off the two map columns.
+REVIEW_BRIEF_SQL = f"""
+SELECT brief_id, pr_number, status, round_index,
+  NULLIF(btrim(payload_json->>'impact'), '') AS impact,
+  payload_json->'flags' AS flags,
+  payload_json->'body_map' AS body_map,
+  payload_json->'write_body_map' AS write_body_map
+FROM {rel('body_change_review_event')}
+WHERE brief_id = :b AND status = 'written'
+LIMIT 1
+"""
+
+
+def _json_list(raw: Any) -> list:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return []
+    return list(raw) if isinstance(raw, list) else []
+
+
+def _flag_names(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return []
+    if isinstance(raw, Mapping):
+        return [str(k) for k, v in raw.items() if v]
+    return [str(x) for x in raw if x] if isinstance(raw, list) else []
+
+
+def _resolve_review_brief(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
+    """One review brief from the SQL mirror. Plain is a template. No model writes it.
+
+    ``dig field-note <pr>`` is a pointer. This does not claim the note exists.
+    """
+    try:
+        rows = ctx.db.query(REVIEW_BRIEF_SQL, {"b": ref.id})
+    except NoGrant as exc:
+        return _no_grant(ref, ctx, exc.table)
+    if not rows:
+        return _not_found(ref, ctx, "review brief")
+    row = rows[0]
+    impact = " ".join(str(row.get("impact") or "").split())
+    words = impact or "code record"
+    body_map = _json_list(row.get("body_map"))
+    write_map = _json_list(row.get("write_body_map"))
+    organs = []
+    for entry in body_map or write_map:
+        if isinstance(entry, Mapping):
+            organ = str(entry.get("organ_id") or "").strip()
+            if organ:
+                organs.append(organ)
+    flags = _flag_names(row.get("flags"))
+    pr = row.get("pr_number")
+    plain = " ".join((
+        f"PR #{pr}: {words}.",
+        f"Organs: {', '.join(organs) if organs else 'none named'}.",
+        f"Flags: {', '.join(flags) if flags else 'none'}.",
+        f"dig review-brief {ref.id}.",
+        f"dig field-note {pr}.",
+    ))
+    event_id = f"body_change_review:{ref.id}"
+    read_gaps: list[str] = []
+    found = soft_query(ctx.db, f"SELECT event_id FROM {rel('temporal_self_event')} WHERE event_id = :e",
+                       {"e": event_id}, read_gaps)
+    trail: list[SkyHopV1] = []
+    gaps = list(read_gaps)
+    if not read_gaps and found:
+        trail.append(SkyHopV1(ref=f"experience:{event_id}", relation="experience", label=event_id,
+                              source="temporal_self_event.event_id"))
+    elif not read_gaps:
+        gaps.append("no experience row for this brief yet")
+    return _dossier(ref, ctx, title=f"Review brief {ref.id}"[:160], plain=plain,
+                    status=SkyStatusV1(severity="normal", rule="code record" if not impact else "impact"),
+                    facts=[SkyFactV1(name="pull request", value=pr, source="body_change_review_event.pr_number"),
+                           SkyFactV1(name="brief", value=ref.id, source="body_change_review_event.brief_id")],
+                    trail=trail, gaps=gaps)
+
+
 RESOLVERS: dict[str, Callable[[SkyRef, _Ctx], SkyDossierV1]] = {
     "experience": _resolve_experience,
     "cite": _resolve_cite,
@@ -455,6 +539,7 @@ RESOLVERS: dict[str, Callable[[SkyRef, _Ctx], SkyDossierV1]] = {
     "service": _resolve_service,
     "link": _resolve_link,
     "arc": _resolve_arc,
+    "review_brief": _resolve_review_brief,
 }
 
 

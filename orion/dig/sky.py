@@ -22,8 +22,8 @@ def parse_args(args: list[str]) -> str:
         return f"corr:{args[1]}"
     if len(args) == 1:
         return args[0]
-    raise SkyDigError("usage: sky <ref>   (experience:<id>, cite:<id>, corr:<id>, organ:<name>, arc:<id>, "
-                      "service:<id>, link:<a>-><b>)   or: sky corr <correlation id>")
+    raise SkyDigError("usage: sky <ref>   (experience:<id>, review_brief:<id>, cite:<id>, corr:<id>, organ:<name>, "
+                      "arc:<id>, service:<id>, link:<a>-><b>)   or: sky corr <correlation id>")
 
 
 def open_ref(ref: str, runner: Any = None) -> SkyDossierV1:

@@ -129,8 +129,8 @@ The dig command ships in the governor image too. Rebuild that only if the runnin
 ## Risks / concerns
 
 - Severity: low. The route change is a refusal path and an ask file. The UUID id from PR #4961 is kept.
-- Concern: the recreated `feat/body-move-surface` branch does not contain PR #4961. Do not merge that branch.
-- Mitigation: this pull request is the one that contains both.
+- Concern: none beyond the Hub still running the pre-rebuild route.
+- Mitigation: rebuild the Hub from the main checkout after merge.
 - Issues opened: none. Issues closed: none. Issue #4932 stays open until a live move.
 
 ## PR link

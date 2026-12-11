@@ -2,10 +2,12 @@
 --
 -- WHY. Until 2026-12-02 a default privilege (pg_default_acl, postgres in schema public -> orion_readonly) granted
 -- every new public table to orion_readonly. 2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql removed it, but
--- removing a default does not take back grants it already made. These 17 tables were readable live on 2026-12-02
+-- removing a default does not take back grants it already made. These tables were readable live on 2026-12-02
 -- (has_table_privilege = t) and named by no file in scripts/sql or services/*/*.sql. Some are load-bearing for
--- Orion's curiosity runner, replay sandbox and dig kit (journal_entries, chat_history_log, cockpit_turn_sighting,
--- vision_events). Without a file, the next migration that re-creates one of them would cut Orion off silently.
+-- Orion's curiosity runner, replay sandbox and dig kit (journal_entries, chat_history_log, vision_events).
+-- cockpit_turn_sighting left this list on 2026-12-11: raw held a structural arm key. The stripped view is
+-- scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql. Putting the table grant back here reopens that key.
+-- Without a file, the next migration that re-creates one of them would cut Orion off silently.
 -- Juniper, 2026-12-02: Orion gets the source rows ("i dont see why we wouldnt give orion access").
 --
 -- Each was checked for an experiment arm: none has an arm column, and the live gate's content sweep found no arm
@@ -22,7 +24,6 @@ BEGIN;
 SET LOCAL lock_timeout = '10s';
 
 GRANT SELECT ON public.chat_history_log TO orion_readonly;
-GRANT SELECT ON public.cockpit_turn_sighting TO orion_readonly;
 GRANT SELECT ON public.cognition_traces TO orion_readonly;
 GRANT SELECT ON public.episode_memory_referent TO orion_readonly;
 GRANT SELECT ON public.field_goal_episode TO orion_readonly;

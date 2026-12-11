@@ -17,8 +17,9 @@
 --
 -- WHAT THIS DOES NOT COVER. strip_arm_keys does not open JSON stored as a string. The gate treats these view
 -- columns as turn transcripts, so a quoted "arm" in text Orion already wrote does not fail the sweep. A real
--- key still does. The day letter and the turn step have no structural arm key (counted 2026-12-11); they stay
--- granted, and the gate uses the same transcript rule. The recall_telemetry sweep timeout is issue #4356.
+-- key still does. The day letter and the turn step are unchanged: a quoted arm there still fails the sweep.
+-- The recall_telemetry sweep timeout is issue #4356. A heavy view cannot use TABLESAMPLE, so its second sample
+-- is the first 300 rows the view returns, plus the newest 300. That sample can miss a rare key.
 --
 -- Hub's self-inquiry grant check looks at public.harness_turn_trace until the code in this same change is
 -- what Hub is running. Apply this file only after that Hub is up. Applying it first blocks every self-inquiry

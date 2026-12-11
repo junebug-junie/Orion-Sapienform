@@ -3,8 +3,8 @@
 Rule: use ``orion_scope.<table>`` whenever that view exists, else ``public.<table>``. That is what
 orion_readonly's search_path (``orion_scope, public``) resolves an unqualified name to. Naming the schema means
 the Hub (role postgres) reads the same object as ``dig sky`` (role orion_readonly), so a Hub dossier never
-holds what the blind views hide from Orion. ``tests/test_relations.py`` keeps SCOPED_VIEWS equal to the views
-created in scripts/sql and greps the resolver SQL for unqualified names.
+holds what the blind views hide from Orion. ``orion/sky_trail/tests/test_coverage_and_relations.py`` keeps
+SCOPED_VIEWS equal to the views created in scripts/sql and greps the resolver SQL for unqualified names.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ SCOPED_VIEWS = frozenset({
     "attention_loop_outcome",
     "dream_day",
     "thought_decision",  # issue #4318 narrow citations view
+    "cockpit_turn_sighting",  # issue #4958 arm key stripped
+    "harness_turn_trace",
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _VIEW_RE = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+orion_scope\.(\w+)", re.IGNORECASE)

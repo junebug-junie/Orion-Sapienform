@@ -21,14 +21,17 @@
 -- 20260910T022934Z-e863f0, question "what can't you do"). Without this
 -- grant a self-inquiry run cannot see how its own definition is actually
 -- landing in chat. `orion_scope` search_path from the AI Town scoping script is
--- unaffected: none of these tables are shadowed there.
+-- unaffected for every table still granted here. harness_turn_trace left this
+-- list on 2026-12-11. The read is orion_scope.harness_turn_trace
+-- (scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql). Granting the public
+-- table again reopens the arm key.
 --
 -- Apply (from the host):
 --   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
 --     < scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql
 --
 -- TO UNDO, in full:
---   REVOKE SELECT ON public.dreams, public.harness_turn_trace,
+--   REVOKE SELECT ON public.dreams,
 --     public.substrate_reverie_chain, public.substrate_reverie_thought,
 --     public.reverie_visual_chain,
 --     public.substrate_attention_schema, public.chat_stance_belief_log,
@@ -39,7 +42,6 @@ BEGIN;
 
 GRANT SELECT ON
   public.dreams,
-  public.harness_turn_trace,
   public.substrate_reverie_chain,
   public.substrate_reverie_thought,
   public.reverie_visual_chain,
@@ -55,7 +57,7 @@ COMMIT;
 
 -- Verify (each row should be `t`):
 --   SELECT t, has_table_privilege('orion_readonly', 'public.' || t, 'SELECT')
---   FROM unnest(ARRAY['dreams','harness_turn_trace','substrate_reverie_chain',
+--   FROM unnest(ARRAY['dreams','substrate_reverie_chain',
 --     'substrate_reverie_thought','reverie_visual_chain','substrate_attention_schema','chat_stance_belief_log',
 --     'self_knowledge_items','self_concept_history',
 --     'substrate_endogenous_curiosity_candidates','self_sense_eval_log']) AS t;

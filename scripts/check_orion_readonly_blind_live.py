@@ -38,7 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # table re-create that takes those three tables back fails this gate instead of moving in silence.
 GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql",
                ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql",
-               ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql")
+               ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql",
+               ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql")
 APPLY = " ; ".join(f"docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
                    f"< {p.relative_to(ROOT)}" for p in GRANT_FILES)
 PSQL = ["docker", "exec", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
@@ -110,8 +111,6 @@ TRANSCRIPT_COLUMNS = frozenset({
     "public.harness_turn_trace.verdict_molecule", "public.harness_turn_trace.closure",
     "orion_scope.harness_turn_trace.run_artifact", "orion_scope.harness_turn_trace.verdict_molecule",
     "orion_scope.harness_turn_trace.outcome_molecule", "orion_scope.harness_turn_trace.closure",
-    # Quoted "arm" inside Orion's own letter and turn step (0 structural keys on 2026-12-11). A real key still fails.
-    "public.orion_day_letter.material", "public.orion_turn_step.step",
 })
 # Extension views PUBLIC can read; no grant file is expected to name them.
 PUBLIC_BY_EXTENSION = frozenset({"public.pg_stat_statements", "public.pg_stat_statements_info"})
@@ -161,12 +160,16 @@ def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     if full:
         src = f"SELECT {name}::text AS t FROM {rel}"
     elif heavy:
-        # The newest 300 rows by the time column (its index, no scan) plus 300 sampled ones.
+        # The newest 300 rows by the time column (its index, no scan) plus 300 more.
+        # TABLESAMPLE works on a table only. A view (the arm-stripped turn records) uses LIMIT instead.
         recent = (f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} ORDER BY {tcol} DESC LIMIT 300) r)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
-        src = (f"{recent} UNION ALL "
-               f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() "
-               "LIMIT 300) x)")
+        if kind == "table":
+            sample = (f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) "
+                      "ORDER BY random() LIMIT 300) x)")
+        else:
+            sample = f"(SELECT {name}::text AS t FROM {rel} LIMIT 300)"
+        src = f"{recent} UNION ALL {sample}"
     else:
         recent = (f"(SELECT {name}::text AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")

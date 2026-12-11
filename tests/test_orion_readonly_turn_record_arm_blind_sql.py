@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SQL = (ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql").read_text()
@@ -78,15 +81,61 @@ def test_later_revoke_wins_over_the_older_grants():
     assert "orion_scope.harness_turn_trace" in readable
 
 
-def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_base_table_as_heavy():
+def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tablesample():
     g = _gate()
     for col in (
         "orion_scope.cockpit_turn_sighting.raw",
         "orion_scope.harness_turn_trace.run_artifact",
-        "public.orion_day_letter.material",
-        "public.orion_turn_step.step",
     ):
         assert col in g.TRANSCRIPT_COLUMNS
-    sql = g.section_sql(("orion_scope.cockpit_turn_sighting", "raw", "created_at", "view"))
+    assert "public.orion_day_letter.material" not in g.TRANSCRIPT_COLUMNS
+    sql = g.section_sql(("orion_scope.cockpit_turn_sighting", "raw", "created_at", "view", "heavy"))
     assert g.KEY_RE_STRUCTURAL in sql
+    assert "TABLESAMPLE" not in sql and "LIMIT 300" in sql
+    table = g.section_sql(("public.cockpit_turn_sighting", "raw", "created_at", "table", "heavy"))
+    assert "TABLESAMPLE SYSTEM (1)" in table
     assert "pg_rewrite" in g.JSON_COLS_SQL and "pg_total_relation_size(base.oid)" in g.JSON_COLS_SQL
+    assert any(p.name == "2026-12-11_blind_turn_record_arm_keys.sql" for p in g.GRANT_FILES)
+
+
+def test_a_reopened_public_table_fails_the_self_inquiry_check_and_a_view_alone_passes():
+    from orion.curiosity.self_inquiry import SELF_INQUIRY_GRANTS_SQL
+
+    check = SELF_INQUIRY_GRANTS_SQL.replace("$2::text[]", "ARRAY['zz_blind_probe']::text[]").replace(
+        "$1", "'orion_readonly'")
+    script = f"""
+BEGIN;
+CREATE TABLE public.zz_blind_probe (n int);
+GRANT SELECT ON public.zz_blind_probe TO orion_readonly;
+SELECT 'public_only_missing' FROM ({check}) q;
+CREATE VIEW orion_scope.zz_blind_probe AS SELECT n FROM public.zz_blind_probe;
+GRANT SELECT ON orion_scope.zz_blind_probe TO orion_readonly;
+SELECT 'reopened_missing' FROM ({check}) q;
+REVOKE ALL ON public.zz_blind_probe FROM orion_readonly;
+SELECT 'view_only_missing' FROM ({check}) q;
+ROLLBACK;
+"""
+    run = subprocess.run(
+        ["docker", "exec", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney",
+         "-q", "-v", "ON_ERROR_STOP=1", "-At"],
+        input=script, capture_output=True, text=True, timeout=60)
+    if run.returncode != 0 and "No such container" in (run.stderr + run.stdout):
+        pytest.skip("no live sql database")
+    if run.returncode != 0 and "Cannot connect" in (run.stderr + run.stdout):
+        pytest.skip("no live sql database")
+    assert run.returncode == 0, run.stderr
+    lines = [line for line in run.stdout.splitlines() if line.strip()]
+    assert lines == ["reopened_missing"], lines
+
+
+def test_a_later_add_column_must_be_on_the_view():
+    added = re.compile(r"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:public\.)?(\w+)\s+ADD\s+COLUMN(?:\s+IF\s+NOT\s+EXISTS)?\s+(\w+)", re.I)
+    found: dict[str, set[str]] = {"cockpit_turn_sighting": set(), "harness_turn_trace": set()}
+    for path in (ROOT / "services/orion-sql-db").glob("*.sql"):
+        for table, col in added.findall(path.read_text(errors="ignore")):
+            if table in found:
+                found[table].add(col)
+    assert found["harness_turn_trace"] == {"workflow"}
+    assert "workflow" in _cols(_view("harness_turn_trace"))
+    for col in found["cockpit_turn_sighting"]:
+        assert col in _cols(_view("cockpit_turn_sighting"))

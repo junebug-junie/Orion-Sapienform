@@ -33,7 +33,7 @@ It does not apply the SQL. Applying it before Hub is deployed blocks every self-
 - A view in `orion_scope` strips every arm-shaped key from the JSON columns of `cockpit_turn_sighting` and `harness_turn_trace`, then the public table grant is revoked.
 - Hub's self-inquiry check accepts that view, and still accepts the public table until the view exists.
 - The blind-gate sweep treats the views as turn transcripts, and treats a view as heavy when the table under it is over 1 GB, so the cockpit view is not fully scanned.
-- The day letter and the turn step use the existing transcript rule. A quoted `arm` does not fail. A real key still does.
+- The day letter and the turn step are not moved onto the transcript list. A quoted `arm` there still fails the sweep.
 
 ## Outcome moved
 
@@ -122,8 +122,8 @@ The second command is the production privilege change. Do not run it before the 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the blind gate can stay red after apply because four `recall_telemetry` columns still time out (issue #4356).
-- Mitigation: that failure is a different kind. The arm keys in the two turn tables are what this change removes.
+- Concern: the blind gate can stay red after apply because four `recall_telemetry` columns still time out (issue #4356), and a quoted `arm` in the day letter and the turn step still fails the sweep.
+- Mitigation: those are different failures. This change removes the structural keys in the two turn tables. The heavy view sample is the newest 300 rows plus the first 300, because a view cannot use TABLESAMPLE.
 
 - Severity: high
 - Concern: re-running the older grant files re-opens the public tables.

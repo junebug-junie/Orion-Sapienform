@@ -233,6 +233,15 @@ def _without_backoff(hold: dict) -> dict:
     return {k: v for k, v in hold.items() if k not in ("retry_at", "refusals")}
 
 
+def _role_dsn(uri: str) -> str:
+    from orion.postgres.dsn import require_nonempty, with_application_name
+
+    return with_application_name(
+        require_nonempty(uri, "DURABLE_RUNS_PG_DSN", "orion_durable_runs"),
+        "orion-durable-runs",
+    )
+
+
 from app.admitted_graph import LISTENER_WAIT_HOLD_KEY, HoldLost
 
 # release() reasons of a pool take-back (HoldLost / HoldPreempted): the node goes straight back to
@@ -285,7 +294,7 @@ class AdmissionRuntime:
             REVERIE_VISUAL_WORKFLOW: build_reverie_visual_graph(self._reverie_step, admission_deps, runner._checkpointer),
             # Late-bound (like reading above): the runner's method is read per call.
             CURIOSITY_COMPACTION_WORKFLOW: build_curiosity_compaction_graph(
-                CuriosityCompactionStore(lambda: settings.postgres_uri, driver="psycopg"),
+                CuriosityCompactionStore(lambda: _role_dsn(settings.postgres_uri), driver="psycopg"),
                 lambda *args, **kwargs: runner._call_verb_text(*args, **kwargs),
                 lambda entry: runner._publish_journal(entry), admission_deps, runner._checkpointer),
             COMPACTOR_DIGEST_WORKFLOW: build_compactor_digest_graph(

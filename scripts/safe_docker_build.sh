@@ -267,7 +267,35 @@ if [ "$_GATE_UP" = "1" ] && [ -f "scripts/check_sql_migrations_applied.py" ]; th
     fi
 fi
 
-# Check-only: every refusal above ran (deploy pin, migration gate); stop before
+# --- 2d. Refuse to bring up a service whose limited Postgres role is not ready.
+# The migration gate only reads services/orion-sql-db/*.sql and only confirms
+# tables, columns, indexes, and sequences. A REQUIRED-BY header on
+# scripts/sql/*_create_role_*.sql would not hold this `up`: CREATE ROLE is
+# none of those objects, and the file needs a password so it must not be
+# auto-applied. This check reads pg_roles and the service .env. It runs before
+# compose, so a refusal leaves the running container up.
+if [ "$_GATE_UP" = "1" ] && [ -f "scripts/check_service_role_ready.py" ]; then
+    if [ "${ORION_ALLOW_ROLE_NOT_READY:-}" = "1" ]; then
+        echo "safe_docker_build.sh: ORION_ALLOW_ROLE_NOT_READY=1 -- SKIPPING the role gate for $SERVICE." >&2
+    else
+        _ROLE_PY=python3
+        _ROLE_CD=$(git rev-parse --git-common-dir 2>/dev/null || true)
+        if [ -x .venv/bin/python ]; then
+            _ROLE_PY=.venv/bin/python
+        elif [ -n "$_ROLE_CD" ] && [ -x "$_ROLE_CD/../.venv/bin/python" ]; then
+            _ROLE_PY="$_ROLE_CD/../.venv/bin/python"
+        fi
+        _ROLE_RC=0
+        "$_ROLE_PY" scripts/check_service_role_ready.py --service "$SERVICE" || _ROLE_RC=$?
+        if [ "$_ROLE_RC" != "0" ]; then
+            echo "REFUSING to bring up $SERVICE: its Postgres role is not ready (see above)." >&2
+            echo "Deliberate exception: ORION_ALLOW_ROLE_NOT_READY=1 scripts/safe_docker_build.sh $SERVICE ..." >&2
+            exit 1
+        fi
+    fi
+fi
+
+# Check-only: every refusal above ran (deploy pin, migration gate, role gate); stop before
 # compose. rebuild_services_from_git_diff.sh asks this before it waits for chat
 # turns to drain, so it never waits for an `up` that would be refused.
 if [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" = "1" ]; then

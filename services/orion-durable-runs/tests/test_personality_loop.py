@@ -713,7 +713,8 @@ def test_lifespan_starts_personality_only_when_enabled(main_mod, monkeypatch, en
 
     s = main_mod._settings
     for k, v in dict(enabled=True, orion_bus_enabled=False, resume_on_boot=False, admission_enabled=False,
-                     situation_graph_enabled=False, temporal_self_enabled=False, personality_enabled=enabled).items():
+                     situation_graph_enabled=False, temporal_self_enabled=False, personality_enabled=enabled,
+                     checkpoint_prune_mode="off").items():
         monkeypatch.setattr(s, k, v)
     monkeypatch.setattr(main_mod, "HeartbeatOnly", Heartbeat)
     monkeypatch.setattr(main_mod, "_open_checkpointer", no_pool)

@@ -205,6 +205,14 @@ def test_shared_writer_privileges_count_for_the_shared_role() -> None:
     assert ("public.later_rows", "UPDATE") in want and ("public.later_rows", "INSERT") in want
 
 
+def test_a_reads_list_is_select_on_that_role() -> None:
+    reg = _reg()
+    reg["services"]["orion-pilot"]["reads"] = ["public.other_rows"]
+    want = drift.expected_grants(reg)["orion_pilot"]
+    assert ("public.other_rows", "SELECT") in want
+    assert ("public.other_rows", "INSERT") not in want
+
+
 def test_sessions_are_a_note_unless_required() -> None:
     sessions = {"postgres": 117, "orion_readonly": 1}
     d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, sessions=sessions)
@@ -229,6 +237,13 @@ def test_a_service_that_names_itself_must_log_in_as_its_current_role() -> None:
                                                                 ("postgres", "orion-hub", 15)])
     assert not d.failed and d.wrong_login == []
     assert "orion-pilot as orion_pilot: 1" in drift.render(d, _reg())
+    bet = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES,
+                     app_sessions=[("postgres", "orion-prediction-finding-bet", 1)])
+    assert bet.failed
+    assert any("orion-prediction-finding-bet" in line and "orion_prediction" in line for line in bet.wrong_login)
+    ok = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES,
+                    app_sessions=[("orion_prediction", "orion-prediction-finding-bet", 1)])
+    assert ok.wrong_login == []
 
 
 def test_a_known_role_must_read_its_listed_tables() -> None:

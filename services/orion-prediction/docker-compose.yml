@@ -22,7 +22,8 @@ services:
       - ORION_BUS_URL=${ORION_BUS_URL}
       - ORION_BUS_ENABLED=${ORION_BUS_ENABLED:-true}
       - HEARTBEAT_INTERVAL_SEC=${HEARTBEAT_INTERVAL_SEC:-10}
-      - POSTGRES_URI=${POSTGRES_URI}
+      # Own role orion_prediction. Not the root .env POSTGRES_URI (that URL is the superuser).
+      - POSTGRES_URI=${PREDICTION_PG_DSN}
       - PREDICTION_SERIES_PATH=${PREDICTION_SERIES_PATH:-/app/config/prediction/series.v1.yaml}
       - PREDICTION_ENABLED=${PREDICTION_ENABLED:-true}
       - PREDICTION_PUBLISH_ENABLED=${PREDICTION_PUBLISH_ENABLED:-true}

@@ -34,6 +34,7 @@ from .biometrics_induction import BiometricsInductionSQL
 from .causal_geometry_snapshot import CausalGeometrySnapshotSQL
 from .bus_traffic_rollup import BusTrafficRollupSQL
 from .bus_tract import BusTractSQL
+from .mind_atlas import MindAtlasConceptSQL, MindAtlasContactSQL, MindAtlasWindowSQL
 from .whole_body_structure import WholeBodyStructureSQL
 from .heartbeat_seat_rollup import HeartbeatSeatRollupSQL
 from .field_goal_episode import FieldGoalEpisodeArtifactSQL, FieldGoalEpisodeSQL

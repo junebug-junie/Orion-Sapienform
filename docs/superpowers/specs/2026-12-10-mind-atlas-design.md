@@ -1,6 +1,6 @@
 # Orion Mind Atlas: technical design
 
-Status: design only. Nothing is built. Proposal mode (this touches how Orion perceives its own mind).
+Status: Patch 1 (storage) shipped in PR #4977. Patch 2 is the reducer in `orion/mind_atlas`. The picture and Orion's now are still later patches.
 Date: 2026-12-10. Asked by Juniper (2026-12-09 and 2026-12-10).
 Prototype: private artifact "Orion Mind Atlas" (https://claude.ai/artifact/9bcc3k6XH3ffdeKJWK9UbD).
 Prototype source, kept off the repo: `/home/athena/.orion/handoffs/mind-atlas-2026-12-09/`.

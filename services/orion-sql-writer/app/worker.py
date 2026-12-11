@@ -49,6 +49,7 @@ from app.models import (
     CausalGeometrySnapshotSQL,
     BusTrafficRollupSQL,
     BusTractSQL,
+    MindAtlasWindowSQL,
     WholeBodyStructureSQL,
     HeartbeatSeatRollupSQL,
     FieldGoalEpisodeSQL,
@@ -225,7 +226,9 @@ from orion.schemas.causal_geometry import (
     WholeBodyStructureV1,
 )
 from orion.schemas.bus_traffic import BUS_TRACT_BATCH_KIND, BusTractBatchV1, BusTrafficRollupV1
+from orion.schemas.mind_atlas import MIND_ATLAS_BATCH_KIND, MindAtlasBatchV1
 from app.tract_persist import write_tract_batch
+from app.mind_atlas_persist import write_mind_atlas_batch
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.telemetry.dream import DreamRequest, DreamResultV1
@@ -592,6 +595,8 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     # The batch is not one row. handle_envelope fans it out and returns
     # before this map is used. The map entry keeps the kind routable.
     "BusTractSQL": (BusTractSQL, BusTractBatchV1),
+    # One message, three shapes. handle_envelope fans it out before this map.
+    "MindAtlasWindowSQL": (MindAtlasWindowSQL, MindAtlasBatchV1),
     "WholeBodyStructureSQL": (WholeBodyStructureSQL, WholeBodyStructureV1),
     "HeartbeatSeatRollupSQL": (HeartbeatSeatRollupSQL, HeartbeatSeatRollupV1),
     # Not a generic _write_row model: folded into episodes by app/field_goal_episode.py.
@@ -2874,6 +2879,20 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
             await asyncio.to_thread(write_tract_batch, payload)
         except Exception as exc:
             logger.exception("bus tract batch write failed")
+            await asyncio.to_thread(
+                _write_fallback,
+                env.kind,
+                str(env.correlation_id or ""),
+                payload,
+                str(exc),
+            )
+        return
+
+    if env.kind == MIND_ATLAS_BATCH_KIND:
+        try:
+            await asyncio.to_thread(write_mind_atlas_batch, payload)
+        except Exception as exc:
+            logger.exception("mind atlas batch write failed")
             await asyncio.to_thread(
                 _write_fallback,
                 env.kind,

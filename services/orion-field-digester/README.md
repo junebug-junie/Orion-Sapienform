@@ -141,6 +141,19 @@ shifted copies it beats). Nothing reads these to decide yet. Settings:
 `CAUSAL_GEOMETRY_STRUCTURE_ENABLED` (default true), `CAUSAL_GEOMETRY_STRUCTURE_INTERVAL_MINUTES`
 (60). The heartbeat's `details.causal_geometry_structure` reports the last cycle.
 
+## Mind atlas reducer (Patch 2, 2026-12-11)
+
+A few minutes after each hour, `_mind_atlas_loop` runs `orion/mind_atlas/cycle.py`.
+It reads the closed hour of bus rollups, model calls, GPU releases, now-reads,
+cites, notify, mind runs, and durable runs. It publishes one batch per window
+on `orion:mind_atlas:batch`. sql-writer stores `mind_atlas_contact`,
+`mind_atlas_window`, and `mind_atlas_concept`, and stamps model calls and GPU
+holds onto `bus_tract`. The 6-hour and 1-day windows publish when those
+boundaries close. Nothing reads these rows to decide. The replay
+(`evals/mind_atlas_replay/run_replay.py`) says whether concept change beats
+noise before a picture is drawn. Settings: `MIND_ATLAS_REDUCER_ENABLED`
+(default true), `MIND_ATLAS_REDUCER_INTERVAL_MINUTES` (60).
+
 ## `capability_provenance` vs. attention salience (Phase 4, 2026-07-12)
 
 `FieldStateV1.capability_provenance` records which edge source contributed the largest weighted amount to each capability channel this tick (`app/digestion/diffusion.py`) — a magnitude-comparison primitive, distinct from `orion-attention-runtime`'s salience scoring (which factors in novelty/urgency/confidence too, threshold-gated). Cross-checked against live data

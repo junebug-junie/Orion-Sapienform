@@ -926,11 +926,15 @@ def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> Tuple[str,
       round thread, all of them, in prompt order;
     - no session-data fence sits inside.
     The outer fence lines are taken by position, so inner ``body_change`` fences with the same marks
-    survive (Orion, PR #4855 Q3). Otherwise the text is returned unchanged (the round stays unparsed).
+    survive (Orion, PR #4855 Q3). Otherwise the text is returned unchanged.
 
-    Returns the text and what happened: "" (the reply does not end in a code block: nothing to do),
-    "unwrapped", plus "+fence_repaired:<n>" and/or "+fence_left_flat:<n>", or "refused:<guard>" naming the rule that kept the
-    block whole (Orion, PR #4855 r2 Q3/Q4: a normalization of Orion's words is never silent)."""
+    Returns the text and what happened: "" (nothing to do), "unwrapped", plus "+fence_repaired:<n>"
+    and/or "+fence_left_flat:<n>", or "refused:<guard>" naming the rule that kept the block whole
+    (Orion, PR #4855 r2 Q3/Q4: a normalization of Orion's words is never silent). "" is also the
+    answer when a heading comes before the first fence and no round-thread heading sits inside a
+    code block: a normal review reply ends in its own fence, and nothing was wrapped (issue #4922).
+    ``refused:heading_before_block`` stays only when a heading comes before the fence and a round
+    thread's heading also sits inside a code block."""
     lines = text.split("\n")
     nonblank = [i for i, ln in enumerate(lines) if ln.strip()]
     close = _CODE_FENCE_RE.match(lines[nonblank[-1]]) if nonblank else None
@@ -942,7 +946,16 @@ def _unwrap_whole_reply_block(text: str, round_ids: Sequence[str]) -> Tuple[str,
     if opening is None or opening == nonblank[-1]:
         return text, "refused:no_opening_fence"
     if _HEADER_RE.search("\n".join(lines[:opening])):
-        return text, "refused:heading_before_block"
+        # A heading before the first fence is not one wrapped answer. Refuse only when a
+        # round thread's heading also sits inside a code block. A normal reply ends in its
+        # own fence: nothing to unwrap, and nothing to mark (issue #4922).
+        spans = _code_spans(text)
+        starts = [a for a, _ in spans]
+        ids = {str(t).lower() for t in round_ids}
+        if any(m.group(1).lower() in ids and _in_spans(m.start(), starts, spans)
+               for m in _HEADER_RE.finditer(text)):
+            return text, "refused:heading_before_block"
+        return text, ""
     om = _CODE_FENCE_RE.match(lines[opening])
     if om.group(2).strip() == "body_change":
         return text, "refused:opens_as_body_change"

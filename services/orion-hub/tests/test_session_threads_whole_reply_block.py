@@ -85,6 +85,31 @@ def test_a_block_after_a_real_heading_is_still_not_trusted():
     assert all(x.unparsed and x.normalized == "refused:heading_before_block" for x in answers)
 
 
+def test_a_normal_reply_that_ends_in_a_body_change_fence_is_not_marked_refused():
+    """Issue #4922: a section that ends in its own fence was marked refused:heading_before_block."""
+    text = ("### thread:aaa111\nWhy does X happen?\n\n" + FENCE + "body_change\n" + FENCE_BODY
+            + "\n" + FENCE + "\n")
+    (a,) = core.parse_roundup_reply(text, ["aaa111"])
+    assert not a.unparsed and a.normalized == ""
+    assert "Why does X happen?" in a.text and a.body_change_fence is not None
+
+
+def test_two_threads_that_each_end_in_a_fence_are_not_marked_refused():
+    section = "\n\n" + FENCE + "body_change\n" + FENCE_BODY + "\n" + FENCE + "\n"
+    text = "### thread:aaa111\nWhy does X happen?" + section + "### thread:bbb222\nNO QUESTIONS" + section
+    a, b = core.parse_roundup_reply(text, ["aaa111", "bbb222"])
+    assert not a.unparsed and not b.unparsed
+    assert a.normalized == b.normalized == ""
+    assert "Why does X happen?" in a.text and b.no_questions
+
+
+def test_a_normal_reply_that_ends_in_an_ordinary_code_block_is_not_marked_refused():
+    text = "### thread:aaa111\nSee this.\n\n" + FENCE + "\nprint(1)\n" + FENCE + "\n"
+    (a,) = core.parse_roundup_reply(text, ["aaa111"])
+    assert not a.unparsed and a.normalized == ""
+    assert "See this." in a.text and "print(1)" in a.text
+
+
 def test_a_plain_reply_is_not_marked():
     (a,) = core.parse_roundup_reply("### thread:aaa111\nQ?", ["aaa111"])
     assert a.normalized == ""

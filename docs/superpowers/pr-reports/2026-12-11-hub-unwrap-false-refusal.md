@@ -16,7 +16,7 @@ Hub marks every normal Orion round-up reply as a refused unwrap, even though the
 
 ## What this changes
 
-A normal review reply that ends in its own code block, including the body-change fence at the end of a section, no longer gets `reply_normalized`. Hub still refuses, and still records `refused:heading_before_block`, when a heading comes before a code block that also contains a round thread's heading.
+A normal review reply that ends in its own code block, including the body-change fence at the end of a section, no longer gets `reply_normalized`. Hub still refuses, and still records `refused:heading_before_block`, when a heading comes before a code block that also contains a round thread's heading. When Hub will not post the round because a round heading sits in a quote, and the unwrap mark was empty, the turn records `refused:quoted_round_heading` instead of nothing.
 
 ## What this does not do
 
@@ -26,7 +26,7 @@ It does not deploy Hub. It does not prove a real wrapped reply has been unwrappe
 
 - A heading before the first code fence is no longer enough to mark the reply refused.
 - The refused mark stays when a round thread's heading also sits inside a code block.
-- Regression tests cover a body-change fence, two threads that each end in a fence, an ordinary code block, and an open fence left by a clock cut.
+- Regression tests cover a body-change fence, two threads that each end in a fence, an ordinary code block, an open fence left by a clock cut, and a quoted round heading with words after the block.
 - The existing test that a quoted thread heading after a real heading is not trusted still expects the refused mark.
 
 ## Outcome moved
@@ -68,7 +68,7 @@ Hub's session-thread parser. No bus channel, schema, or config change. The mark 
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/pytest services/orion-hub/tests/test_session_threads_whole_reply_block.py services/orion-hub/tests/test_session_threads_core.py -q --tb=short
-151 passed in 0.86s
+152 passed in 0.53s
 ```
 
 ## Evals run

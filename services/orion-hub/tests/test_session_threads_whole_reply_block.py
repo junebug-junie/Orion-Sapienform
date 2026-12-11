@@ -110,6 +110,14 @@ def test_a_normal_reply_that_ends_in_an_ordinary_code_block_is_not_marked_refuse
     assert "See this." in a.text and "print(1)" in a.text
 
 
+def test_a_quoted_round_heading_with_words_after_the_block_names_why():
+    """The round is not posted, and the mark says so when unwrap itself had nothing to mark."""
+    text = ("### thread:aaa111\nAnswer.\n\n" + FENCE + "\n### thread:bbb222\nquoted\n"
+            + FENCE + "\nmore words after\n")
+    answers = core.parse_roundup_reply(text, ["aaa111", "bbb222"])
+    assert all(a.unparsed and a.normalized == "refused:quoted_round_heading" for a in answers)
+
+
 def test_an_open_fence_before_the_body_change_fence_is_not_marked_refused():
     """A clock cut can leave a fence open. The words stay, and the reply is not a refused unwrap."""
     text = ("### thread:aaa111\nClock cut after an open fence.\n\n" + FENCE + "\nsome code\n\n"

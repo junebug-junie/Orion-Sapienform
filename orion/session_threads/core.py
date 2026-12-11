@@ -1013,10 +1013,6 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
     whole = strip_echoed_data(str(text or ""), list(wanted)).strip()
     whole, normalized = _unwrap_whole_reply_block(whole, list(thread_ids))
     whole = whole.strip()
-    if normalized.startswith("unwrapped"):
-        logger.info("session_roundup_reply_normalized threads=%s how=%s", ",".join(thread_ids), normalized)
-    elif normalized:
-        logger.info("session_roundup_reply_unwrap_refused threads=%s why=%s", ",".join(thread_ids), normalized)
     if not _has_words(_HEADER_RE.sub("", whole)):
         raise ValueError("empty_reply")
     found: Dict[str, str] = {}
@@ -1044,6 +1040,14 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
     order = [tid for tid in thread_ids if tid in seen]
     if len(seen) != len(set(seen)) or seen != order or quoted_round_heading:
         found = {}
+    if quoted_round_heading and not normalized:
+        # Unwrap had nothing to mark, but Hub will not post the round: a round heading
+        # sits in a code block or a session-data fence. Say why (issue #5002).
+        normalized = "refused:quoted_round_heading"
+    if normalized.startswith("unwrapped"):
+        logger.info("session_roundup_reply_normalized threads=%s how=%s", ",".join(thread_ids), normalized)
+    elif normalized:
+        logger.info("session_roundup_reply_unwrap_refused threads=%s why=%s", ",".join(thread_ids), normalized)
     closing = set(answer_phase_ids)
     out: List[ThreadAnswer] = []
     for tid in thread_ids:

@@ -199,7 +199,7 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 
 ### Allowance (2026-12-11 — **in force**)
 
-**Decided 2026-12-11 (Juniper, this chat):** There will never be a battery meter on this car. `not_fitted` stays. Optional exploration is allowed without a reading. Do not estimate watt-hours from motor commands. Soft-reserve and Wh learning are dropped, not deferred. This does not unlock unattended drive. Presence stays the armed session and the remote-control freshness rule. Spec: `docs/superpowers/specs/2026-12-11-body-car-phase7-attention-spike.md`.
+**Decided 2026-12-11 07:47 UTC (Juniper, working session on the phase 7 spike):** "yup, and override the battery stuff because we dont have a way to measure it ever." That sentence is not in `chat_history_log`. There will never be a battery meter on this car. `not_fitted` stays. Optional exploration is allowed without a reading. Do not estimate watt-hours from motor commands. Soft-reserve and Wh learning are dropped, not deferred. This does not unlock unattended drive. Presence stays the armed session and the remote-control freshness rule. Spec: `docs/superpowers/specs/2026-12-11-body-car-phase7-attention-spike.md`.
 
 The 2026-12-06 allowance below is history. It kept Phase 7 blocked. Juniper replaced it because the car has no way to measure the pack.
 

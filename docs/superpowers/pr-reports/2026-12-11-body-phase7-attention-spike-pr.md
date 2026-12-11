@@ -64,7 +64,7 @@ Documents only. No service, bus channel, schema, or config.
 - Removed: none
 - Renamed: none
 - Behavior changed: none on the running system
-- Compatibility notes: the later patch must ship the writer and every reader of the broadcast together, because an old model rejects the new keys.
+- Compatibility notes: the later code patch rebuilds substrate-runtime and sql-writer. Only substrate-runtime reloads the projection model. The act bind ignores new keys until its SQL selects them. The broadcast log itself is stopped (issue #5004), so a stamp cannot be live until that log moves.
 
 ## Env/config changes
 
@@ -113,9 +113,8 @@ No restart required.
 - Severity: low
 - Concern: the parent plan still contains the old "exploration stays blocked" bullet, with the override underneath it. A reader who stops early can miss the override.
 - Mitigation: the wiring doc puts the 2026-12-11 allowance first and marks the old one superseded. The spike states the same decision.
-- Issues opened: none
-- Issues closed: none
+- Issues opened: issue #5004 (broadcast log stopped). Issues closed: none
 
 ## PR link
 
-Filled in after the draft is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4986

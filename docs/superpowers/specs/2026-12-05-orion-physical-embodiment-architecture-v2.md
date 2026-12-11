@@ -818,7 +818,7 @@ Distinguish:
 - When `not_fitted` and Juniper has not allowed exploration-without-battery: optional exploration (Phase 7 situated curiosity) stays blocked — honest, not silent. Observe / RC / bounded Orion command phases may still proceed.
 - §18.3 Wh learning waits on fitted sensing; same Phase 0 decision covers both inhibit and Wh paths.
 
-**Allowance 2026-12-11 (Juniper):** This car will never have a battery meter. `not_fitted` stays. The blocked-exploration bullet above is overridden: optional exploration may be designed and built with no battery reading. Do not estimate watt-hours from motor speed (§18.3 still forbids that). Soft-reserve and Wh learning are dropped, not deferred. Unattended drive stays locked. Recorded in `docs/hardware/orion-body-wiring.md` §7 and `docs/superpowers/specs/2026-12-11-body-car-phase7-attention-spike.md`.
+**Allowance 2026-12-11 07:47 UTC (Juniper, working session, not `chat_history_log`):** "override the battery stuff because we dont have a way to measure it ever." This car will never have a battery meter. `not_fitted` stays. The blocked-exploration bullet above is overridden: optional exploration may be designed and built with no battery reading. Do not estimate watt-hours from motor speed (§18.3 still forbids that). Soft-reserve and Wh learning are dropped, not deferred. Unattended drive stays locked. Recorded in `docs/hardware/orion-body-wiring.md` §7 and `docs/superpowers/specs/2026-12-11-body-car-phase7-attention-spike.md`.
 
 ### 18.3 Cost learning
 

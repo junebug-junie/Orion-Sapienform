@@ -825,10 +825,15 @@ def test_the_grant_script_grants_exactly_the_tables_the_gate_requires() -> None:
 
     from orion.curiosity.self_inquiry import SELF_INQUIRY_PG_TABLE_NAMES, LEDGER_TS_COLUMNS
 
-    sql = (Path(__file__).resolve().parents[3] / "scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql").read_text()
+    root = Path(__file__).resolve().parents[3]
+    sql = (root / "scripts/sql/2026-09-08_grant_orion_readonly_self_inquiry.sql").read_text()
     body = sql.split("GRANT SELECT ON", 1)[1].split("TO orion_readonly", 1)[0]
     granted = set(re.findall(r"public\.([a-z_]+)", body))
-    assert granted == set(SELF_INQUIRY_PG_TABLE_NAMES)
+    # harness_turn_trace left the public grant. The view is the read, and a public grant reopens the arm key.
+    view_sql = (root / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql").read_text()
+    assert "GRANT SELECT ON orion_scope.harness_turn_trace TO orion_readonly;" in view_sql
+    assert "harness_turn_trace" in SELF_INQUIRY_PG_TABLE_NAMES
+    assert granted == set(SELF_INQUIRY_PG_TABLE_NAMES) - {"harness_turn_trace"}
     assert set(LEDGER_TS_COLUMNS) == set(SELF_INQUIRY_PG_TABLE_NAMES)
 
 

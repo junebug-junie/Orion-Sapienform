@@ -147,8 +147,8 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 - Mitigation: it is one load, not one per cycle. Checked live at 09:10 UTC on 11 December 2026: the last buckets of the two noted hours (00:55 and 17:55 UTC on 10 December) are both `partial = true` in `bus_traffic_rollup_5m`. The loader skips partial rows, and that table is insert-only, so a later complete bucket cannot replace them. Waiting will not repair those two hours. Filed as issue #4994.
 - Severity: medium
 - Concern: not on the live digester until the restart above. The read grant is not applied.
-- Mitigation: issue #4848 stays open. Do not treat this patch as live until those containers are rebuilt. Juniper applies the grant. That step is issue #4995. This pull request does not apply it.
-- Opened: issue #4993 (hours older than 48 hours stay invisible), issue #4994 (a partial rollup bucket cannot be repaired), issue #4995 (apply the read grant).
+- Mitigation: issue #4848 stays open. Do not treat this patch as live until those containers are rebuilt. Juniper applies the grant. That step is issue #4995. This pull request does not apply it. The grant file is on the live read-only gate, so an unapplied grant fails that check instead of staying quiet.
+- Opened: issue #4993 (hours older than 48 hours stay invisible), issue #4994 (a partial rollup bucket cannot be repaired), issue #4995 (apply the read grant), issue #5019 (the first live replace line).
 - Closed: none.
 
 ## PR link

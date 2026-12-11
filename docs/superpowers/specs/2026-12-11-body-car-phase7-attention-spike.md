@@ -55,13 +55,21 @@ No new bus channel and no new table. One optional object on the broadcast projec
 - `held_node_ids: list[str]` default empty. First id is `world:body`. The lease id is the next ref.
 - `held_since: datetime | None = None`. This is the state's `observed_at`. It is a timestamp, not a tick count.
 
-Old rows lack these keys and still load. The only service that reloads the projection with `extra="forbid"` is `services/orion-substrate-runtime/app/store.py`. The act path does not. It reads five keys by hand in `_BROADCAST_AT_SQL` (`orion/grammar/act_ledger.py`) and would ignore the new ones. The later patch adds those keys to that query. It does not need every Orion process rebuilt.
+Old rows lack these keys and still load. The projection model is `extra="forbid"`. Three running readers validate it, not one:
+
+- `services/orion-substrate-runtime/app/store.py` `load_attention_broadcast` reloads the row it just wrote.
+- `orion/hub/association.py` `_parse_broadcast` runs `model_validate` on the stored row. `build_hub_association_bundle` catches that error (`association.py` around the read), logs it at debug, and continues the turn with `broadcast=None` and `broadcast_stale=True`. The turn does not crash. Hub silently loses the real broadcast, including the chat winner.
+- `services/orion-thought/app/bus_listener.py` validates `StanceReactRequestV1`, and that request nests the same projection. A new key fails the nested model. The handler logs `stance_react error` and publishes a failure thought. The chat turn fails out loud.
+
+The act path does not validate the model. It reads five keys by hand in `_BROADCAST_AT_SQL` (`orion/grammar/act_ledger.py`) and would ignore the new ones. The later patch adds those keys to that query.
+
+While the flag is off, the writer omits the three keys. A null value still counts as a present key, and `extra="forbid"` rejects it. Substrate-runtime can be deployed alone only because the keys are absent. Before the flag turns on, `orion-hub` and `orion-thought` are already running the new model. Shipping the writer first, with the keys present, trips the Hub catch or the thought failure.
 
 Also:
 
 - Add `WORLD_BODY_SOURCE_ID = "world:body"` next to the other world ids in `orion/schemas/attention_candidate.py`. The hold uses that constant. The car is not added to `_world_first_external_candidates`.
 - Add `orion-substrate-runtime` to `consumer_services` on `orion:physical_body:state`. It reads the newest state. It does not command the car.
-- One settings flag, `ATTENTION_WORLD_BODY_ENABLED`, default off.
+- Two settings. `ATTENTION_WORLD_BODY_ENABLED`, default off. `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC`, default 360. The 360 is a stored ceiling, not a median read at bind time. Issue #3456 measured the gap between broadcast rows at 37 seconds, then 117, then 138, clustering near 45, 92, 137, and 182 seconds. The gap is the graph reload plus the 30 second sleep. 360 covers that slowest documented cluster and still refuses a row from a log that has been dead for hours. A bind does not compute a median. A median over a stalled log would widen with the stall.
 
 The worker reads the newest `PhysicalBodyStateV1` on `orion:physical_body:state`. It does not read `embodied_body_event`. That table's `session_opened` is the Uno serial session. Its `session_ended` is the lease end (`detail.lease_id`). Heartbeats are not stored, and `detail` does not carry `orion_session.status`. A count of those kinds cannot say whether the lease is live.
 
@@ -84,7 +92,7 @@ Rules:
 
 Bind, in `bind_act_to_workspace`:
 
-- Actor `orion-body-runtime`: read `held_open_loop_id` from the newest broadcast row that has one. Do not use the 90 second window and do not use `dwell_ticks`. Those belong to the contest winner. Do not stamp from `held_since`. That timestamp is the state's `observed_at` when the row was written, so it ages with the row. Stamp when the row's `generated_at` is inside twice the measured median gap of the act's open. The floor of that window is the configured broadcast interval (30 seconds today). On 2026-12-10 the median gap was 94.2 seconds over 445 gaps, while the container's interval was 30 seconds. The 30 seconds is the sleep after the tick, not the gap between rows. The tick takes a full graph snapshot first (`store.snapshot()` inside `_attention_broadcast_tick`), then the loop sleeps. That is why a 30 second setting produced a 94 second median (issue #3456). A 60 second stamp window would miss most of those rows. Do not hardcode 60, 90, or 188. Measure the gap after the log is moving, and set the window from that measurement. Do not look at `selected_open_loop_id`.
+- Actor `orion-body-runtime`: read the newest broadcast row. Stamp only if that row has a hold and its `generated_at` is inside `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC` of the act's open. Do not skip a newer empty row to find an older hold. That walk would let a dead lease stamp a later move. Do not use the 90 second window and do not use `dwell_ticks`. Those belong to the contest winner. Do not stamp from `held_since`. Do not compute a median at bind time. Do not look at `selected_open_loop_id`.
 - Actor `hub.chat_reply`: unchanged. It still uses the 90 second window and stamps only when the selected winner is `world:chat`.
 - Do not let a chat reply stamp the hold. Do not let a traverse act stamp `world:chat`.
 
@@ -92,7 +100,13 @@ Bind, in `bind_act_to_workspace`:
 
 Do not turn on `ORION_BODY_TRAVERSE_POSTERIOR`. A stamp can exist. An `acted` verdict on `world:body` still cannot, until a real witness grades the close. There is no salience on the hold, and this spike does not invent one. `write_orion_loop_outcome` looks salience up in `frame.open_loops`. That lookup is a later concern, for the patch that turns the posterior on. Until then it is not used for a traverse close. A chat reply's `acted` verdict stays on the chat loop.
 
-The hold cannot be seen on a broadcast row until the log is writing again (issue #5004). The flag stays off until the log is moving, the measured median gap is one this window covers, and one live session is seen to set the hold and clear it.
+The hold cannot be seen on a broadcast row until the log is writing again (issue #5004). The flag stays off until all three of these are true. Each one can fail.
+
+1. The newest row is younger than `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC`. A log stopped for hours fails this. The window does not grow to fit the stop.
+2. Over a moving hour, the median gap between rows, ignoring any gap longer than 10 minutes, is at most that same setting. If the reload has gotten slower than the stored ceiling, the flag stays off. Do not raise the setting to make this pass.
+3. One live session sets the hold and clears it.
+
+Issue #5004's fix is not a person restarting the container. Both dead loops are one `asyncio.to_thread` call, and nothing starts the task again if that call never returns. The fix times the call out so the loop logs and schedules the next tick, and the worker starts the task again if it has exited. A restart that only makes lines appear does not close the issue. The flag stays off until that behavior is in the running process.
 
 ### Metric gate (the "session is live" bit)
 
@@ -114,7 +128,7 @@ The code patch, after this design is accepted:
 - `services/orion-body-runtime/app/body_state.py` (one line: the battery leaf reason still says "issue #4448 allowance"; cite the 2026-12-11 decision)
 - `orion/grammar/act_ledger.py` (`_BROADCAST_AT_SQL` returns the hold keys; the body actor reads them; the chat actor does not)
 - `orion/bus/channels.yaml` (add the consumer)
-- the substrate-runtime settings flag and `.env_example`
+- the substrate-runtime settings flag, the stamp-age setting, and `.env_example`
 - tests for the hold rules and for one broadcast where a chat reply stamps `world:chat` and a traverse act stamps `world:body`
 
 This design change already edits:
@@ -140,13 +154,13 @@ This design change already edits:
 1. Fresh state, status `live`: the hold's loop id is `open_loop_id` of that lease, `held_since` is the state's `observed_at`, and the selected winner is unchanged. The id is not added to `frame.open_loops`.
 2. Fresh state, status `pending_rc_proof`, `ended`, or no session: the hold is empty.
 3. A failed or stale read keeps the hold only while `held_since` is inside 60 seconds. Older than that, the hold is empty. No tick counter is consulted.
-4. On one broadcast, chat is the selected winner and the hold is set. A chat reply stamps `world:chat` through the existing 90 second path. A traverse act stamps the hold when the row's `generated_at` is inside twice the measured median gap of the act's open. It does not use `held_since`, `dwell_ticks`, or the 90 second cutoff. Neither stamps the other's loop. The traverse act does not write `acted` while the posterior flag is off. `frame.open_loops` is unchanged by the hold.
+4. On one broadcast, chat is the selected winner and the hold is set. A chat reply stamps `world:chat` through the existing 90 second path. A traverse act stamps the hold only from the newest row, and only when that row has a hold and its `generated_at` is inside `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC`. A newer row with an empty hold does not fall through to an older hold. It does not use `held_since`, `dwell_ticks`, a median, or the 90 second cutoff. Neither stamps the other's loop. The traverse act does not write `acted` while the posterior flag is off. `frame.open_loops` is unchanged by the hold.
 5. The car id does not appear in `_world_first_external_candidates`. `yield_reading_to_chat` is unchanged.
-6. Flag off: the hold fields stay empty. Motors are not referenced from the hold or the bind branch.
+6. Flag off: the written row omits the three hold keys. Motors are not referenced from the hold or the bind branch. An old Hub and an old thought still validate the row.
 7. Wiring §7 and parent §18.2 both say exploration is allowed without a meter, and both say unattended drive stays locked.
 
 ## Recommended next patch
 
-One patch, flag off: the hold fields, the bus read, the bind query, the channel consumer line, the tests above, and the battery leaf reason in `body_state.py`. No Hermes rebuild and no Hub rebuild for the attention path. The reason string is on the body runtime, so that one line shows on the live state only after a later body-runtime deploy. Rebuild `orion-substrate-runtime` (it writes the row and reloads the model) and `orion-sql-writer` (it runs the act bind). Turn the flag on only after issue #5004 shows the broadcast log moving again, the measured median gap is one the stamp window covers, and one live session is seen to set the hold and clear it.
+One patch, flag off: the hold fields, the bus read, the bind query, the channel consumer line, the stamp-age setting, the tests above, and the battery leaf reason in `body_state.py`. The reason string is on the body runtime, so that one line shows on the live state only after a later body-runtime deploy. Rebuild `orion-hub` and `orion-thought` before any writer emits the three keys. Rebuild `orion-substrate-runtime` (it writes the row) and `orion-sql-writer` (it runs the act bind). While the flag is off the writer omits the keys, so the substrate deploy does not wait on Hub. Turn the flag on only after Hub and thought are on the new model, issue #5004's loop recovers itself without a person restarting the container, the newest row is younger than the stamp ceiling, the healthy median gap is at most that ceiling, and one live session is seen to set the hold and clear it.
 
 After that flag is on, the following patch is the one that was deferred here: long jobs let go of the GPU while a session is live, and pick up at the next real boundary. The roaming loop waits until something can measure a place.

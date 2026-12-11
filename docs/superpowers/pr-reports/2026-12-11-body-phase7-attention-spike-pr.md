@@ -64,7 +64,7 @@ Documents only. No service, bus channel, schema, or config.
 - Removed: none
 - Renamed: none
 - Behavior changed: none on the running system
-- Compatibility notes: the later code patch rebuilds substrate-runtime and sql-writer. Only substrate-runtime reloads the projection model. The act bind ignores new keys until its SQL selects them. The broadcast log itself is stopped (issue #5004), so a stamp cannot be live until that log moves.
+- Compatibility notes: the projection model rejects unknown keys. Hub validates the stored row and, on failure, keeps the turn but drops the broadcast. Thought validates the same row inside the stance request and, on failure, fails the turn. The later patch omits the three keys while the flag is off. Hub and thought are rebuilt before the flag turns on. Substrate-runtime writes the row. Sql-writer runs the act bind. The broadcast log is stopped (issue #5004), and that loop has to recover itself before the flag turns on.
 
 ## Env/config changes
 
@@ -101,6 +101,12 @@ No Docker. No service is rebuilt.
 - Finding: appending the hold onto `frame.open_loops` hands a fake 0.0 loop to coalition, stance, the self-model, retrieval, and the salience lookup.
   - Fix: the hold lives only on the three new fields. No salience is invented. The posterior flag stays off.
   - Evidence: the spike names those readers and acceptance checks 1 and 4.
+- Finding: a stamp window defined as twice the live median cannot fail, and a stalled log would widen it.
+  - Fix: the window is the setting `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC`, default 360. The bind reads the newest row only. It does not compute a median and it does not walk back to an older hold.
+  - Evidence: the spike's bind section and the three flag gates. 360 covers the slowest gap cluster in issue #3456 (near 182 seconds) and refuses the current multi-hour stall.
+- Finding: Hub and thought both validate the projection, so a new key breaks chat before the flag is on.
+  - Fix: the writer omits the three keys while the flag is off. Hub and thought are rebuilt before the flag turns on. Hub's catch drops the broadcast and continues. Thought's catch fails the turn.
+  - Evidence: `orion/hub/association.py` `build_hub_association_bundle`; `services/orion-thought/app/bus_listener.py` stance request validate.
 
 ## Restart required
 

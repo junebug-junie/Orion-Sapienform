@@ -108,7 +108,12 @@ def _filled(*, gap: datetime | None = None, degraded: dict[datetime, str] | None
 
 
 def test_degraded_is_the_never_stored_note_or_more_than_a_quarter_of_the_buckets():
-    from orion.schemas.causal_geometry import STRUCTURE_BUCKETS_MISSING_DEGRADED, structure_row_degraded
+    from orion.schemas.causal_geometry import (
+        STRUCTURE_BUCKETS_MISSING_DEGRADED,
+        STRUCTURE_PUBLISHED_DEGRADED_KEY,
+        structure_row_degraded,
+        structure_row_should_replace,
+    )
     from orion.substrate.whole_body_structure_live import WINDOW_BUCKETS
 
     assert WINDOW_BUCKETS // 4 == STRUCTURE_BUCKETS_MISSING_DEGRADED
@@ -119,6 +124,18 @@ def test_degraded_is_the_never_stored_note_or_more_than_a_quarter_of_the_buckets
         {"meta:window_bus_buckets_missing": 37},
         ["window's last bucket was never stored (bus or body)"],
     )
+    # The stamp flags a row even when the note is gone and the hole count is under 72.
+    assert structure_row_degraded({STRUCTURE_PUBLISHED_DEGRADED_KEY: 1, "meta:window_bus_buckets_missing": 6}, [])
+    clean = {"meta:window_bus_buckets_missing": 50, "meta:window_body_buckets_missing": 0}
+    worse = {"meta:window_bus_buckets_missing": 60, "meta:window_body_buckets_missing": 0}
+    noted = {"meta:window_bus_buckets_missing": 37, "meta:window_body_buckets_missing": 0}
+    note = ["window's last bucket was never stored"]
+    assert structure_row_should_replace(worse, [], clean, [])
+    assert not structure_row_should_replace(clean, [], worse, [])
+    assert not structure_row_should_replace(clean, [], clean, [])
+    assert structure_row_should_replace(noted, note, clean, [])
+    # Fewer holes do not win while the new row is still degraded.
+    assert not structure_row_should_replace(worse, [], {**clean, STRUCTURE_PUBLISHED_DEGRADED_KEY: 1}, [])
 
 
 def test_backlog_picks_the_oldest_gap_before_a_degraded_hour():
@@ -252,6 +269,8 @@ def test_hour_with_its_last_bus_bucket_missing_is_not_published(monkeypatch):
                                    require_closed=False)
     assert out["published"]
     assert any("never stored" in n for n in published[0]["structure"].notes)
+    from orion.schemas.causal_geometry import STRUCTURE_PUBLISHED_DEGRADED_KEY
+    assert published[0]["structure"].source_row_counts[STRUCTURE_PUBLISHED_DEGRADED_KEY] == 1
 
 
 def test_closed_hour_is_published_without_a_note(monkeypatch):
@@ -260,6 +279,8 @@ def test_closed_hour_is_published_without_a_note(monkeypatch):
     published = _patch_load(monkeypatch, raw, names, group, idx)
     prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
     assert not any("never stored" in n for n in published[0]["structure"].notes)
+    from orion.schemas.causal_geometry import STRUCTURE_PUBLISHED_DEGRADED_KEY
+    assert STRUCTURE_PUBLISHED_DEGRADED_KEY not in published[0]["structure"].source_row_counts
 
 
 def test_hour_with_its_last_body_bucket_missing_is_not_closed():

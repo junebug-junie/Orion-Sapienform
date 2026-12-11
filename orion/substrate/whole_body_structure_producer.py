@@ -9,7 +9,9 @@ orion-hub shows it at ``/api/causal-geometry/structure``.
 
 After the current hour, the same loop scores one older hour (issue #4886): the oldest missing
 hour in the last 48 h, or else the oldest hour that was published degraded. A degraded hour is
-published again only when the new row is clean. sql-writer then replaces that one row.
+published again only when the new row is clean. sql-writer then replaces that one row, and it
+also replaces a clean row when the new one is missing fewer buckets. A hour this process could
+not publish is left alone for six hours, then tried once more.
 
 Display only: nothing in attention, curiosity or prompts reads this (spec non-goal until a
 feature passes the metric gate for wiring).
@@ -25,6 +27,7 @@ from typing import Any, Dict
 import numpy as np
 
 from orion.schemas.causal_geometry import (
+    STRUCTURE_PUBLISHED_DEGRADED_KEY,
     StructureFeatureV1,
     WholeBodyStructureV1,
     structure_row_degraded,
@@ -48,6 +51,9 @@ STRUCTURE_SEED = 3290  # replay seed; each hour offsets it by its bucket so draw
 STRUCTURE_TIMEOUT_SECONDS = 10 * 60
 # How far back a restart or a degraded publish can be repaired. One hour per cycle.
 BACKLOG_HOURS = 48
+# A hour that stayed degraded is not loaded again until this many hours have passed.
+# One permanently bad hour used to reload 30 days on every cycle.
+BACKLOG_RETRY_HOURS = 6
 
 
 def hour_floor(ts: datetime) -> datetime:
@@ -321,6 +327,8 @@ def run_structure_cycle(
                 f"{missing['meta:window_bus_buckets_missing']} bus and "
                 f"{missing['meta:window_body_buckets_missing']} body buckets of {live.WINDOW_BUCKETS} missing"
             )
+        if structure_row_degraded(row.source_row_counts, row.notes):
+            row.source_row_counts[STRUCTURE_PUBLISHED_DEGRADED_KEY] = 1
     except Exception as exc:
         logger.warning("whole_body_structure_cycle_failed: %s", exc, exc_info=True)
         return {"ok": False, "stage": "measurement", "error": str(exc), "structure_id": None,

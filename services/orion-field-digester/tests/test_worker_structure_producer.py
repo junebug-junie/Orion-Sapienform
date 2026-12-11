@@ -215,3 +215,44 @@ def test_a_hour_that_is_not_ready_does_not_block_the_next_degraded_hour(monkeypa
     worker._structure_backlog_tick()
     worker._structure_backlog_tick()
     assert calls == [older + timedelta(minutes=2), newer + timedelta(minutes=2)]
+    # Both hours are stuck. The next tick must not clear the skip and load the older one again.
+    worker._structure_backlog_tick()
+    assert calls == [older + timedelta(minutes=2), newer + timedelta(minutes=2)]
+
+
+def test_a_stuck_hour_is_tried_again_after_the_cooldown(monkeypatch) -> None:
+    from orion.substrate.whole_body_structure_producer import (
+        BACKLOG_RETRY_HOURS,
+        StoredStructureHour,
+        StructureHistory,
+    )
+
+    worker = _make_worker(monkeypatch)
+    moment = datetime(2026, 12, 11, 6, 2, tzinfo=timezone.utc)
+    _freeze_now(monkeypatch, moment)
+    older = datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 9, 6, tzinfo=timezone.utc)
+    stored = []
+    for i in range(48):
+        hour = start + timedelta(hours=i)
+        note = ("window's last bucket was never stored",) if hour == older else ()
+        missing = 37 if note else 6
+        stored.append(StoredStructureHour(
+            hour,
+            {"meta:window_bus_buckets_missing": missing, "meta:window_body_buckets_missing": 0},
+            note,
+        ))
+    history = StructureHistory(first_window_end=start, hours=stored)
+    monkeypatch.setattr(worker_module, "list_stored_structure_hours", lambda uri, *, now: history)
+    worker._structure_backlog_skip = {older: moment - timedelta(hours=BACKLOG_RETRY_HOURS, minutes=1)}
+    calls = []
+    monkeypatch.setattr(
+        worker_module,
+        "run_structure_cycle",
+        lambda **kwargs: calls.append(kwargs["now"]) or {
+            "ok": False, "published": False, "stage": "still_degraded", "structure_id": "wbs",
+            "elapsed_seconds": 1.0,
+        },
+    )
+    worker._structure_backlog_tick()
+    assert calls == [older + timedelta(minutes=2)]

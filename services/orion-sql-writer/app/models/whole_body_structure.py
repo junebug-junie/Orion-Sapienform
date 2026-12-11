@@ -30,8 +30,9 @@ class WholeBodyStructureSQL(Base):
     (`orion.schemas.causal_geometry.WholeBodyStructureV1`), produced by orion-field-digester
     (`orion/substrate/whole_body_structure_producer.py`). Column names match the pydantic fields
     and `WHOLE_BODY_STRUCTURE_SQL_COLUMNS`. `structure_id` = "wbs:<window_end iso>" is
-    deterministic, so a re-delivered hour is skipped. The one exception is a row the producer
-    flagged as degraded: a later clean row for that same hour replaces it once (issue #4886).
+    deterministic, so a re-delivered hour is skipped. Two exceptions (issue #4886): a degraded
+    hour is replaced by a clean one, and a clean hour is replaced when the new row is missing
+    fewer buckets. The replace takes a Postgres advisory lock on ``structure_id``.
     Reader: orion-hub `/api/causal-geometry/structure`.
     """
 
@@ -71,24 +72,45 @@ def prune_old_structure_rows(session, *, keep_days: int = STRUCTURE_RETENTION_DA
     )
 
 
-def replace_degraded_structure_row(session, data: dict) -> bool:
-    """Overwrite one stored hour when it was published degraded and the new row is not.
+def _lock_structure_row(session, structure_id: str) -> None:
+    """Block a second writer of this hour until this transaction ends.
 
-    Same primary key, new columns. A redelivery of a clean hour is left as it is. So is
-    another degraded row: the stored hour stays until a clean one arrives, and that clean
-    row is itself not replaced.
+    SQLite tests have no ``hashtext``. The lock is Postgres only. It uses the same
+    statement as the chat-history row lock in ``app.worker``.
     """
-    from orion.schemas.causal_geometry import structure_row_degraded
+    bind = session.get_bind()
+    if bind is None or getattr(bind.dialect, "name", "") != "postgresql":
+        return
+    from sqlalchemy import text
+
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:row_id)::bigint)"),
+        {"row_id": structure_id},
+    )
+
+
+def replace_degraded_structure_row(session, data: dict) -> bool:
+    """Overwrite one stored hour when the new row is a real improvement.
+
+    Same primary key, new columns. A still-degraded delivery is left as it is.
+    A clean delivery replaces a degraded hour. A clean delivery also replaces a
+    clean hour when it is missing strictly fewer buckets.
+    """
+    from orion.schemas.causal_geometry import structure_row_should_replace
 
     structure_id = data.get("structure_id")
     if not structure_id:
         return False
+    _lock_structure_row(session, str(structure_id))
     existing = session.get(WholeBodyStructureSQL, structure_id)
     if existing is None:
         return False
-    if not structure_row_degraded(existing.source_row_counts, existing.notes):
-        return False
-    if structure_row_degraded(data.get("source_row_counts"), data.get("notes")):
+    if not structure_row_should_replace(
+        existing.source_row_counts,
+        existing.notes,
+        data.get("source_row_counts"),
+        data.get("notes"),
+    ):
         return False
     for key, value in data.items():
         if key != "structure_id":

@@ -153,7 +153,7 @@ def test_a_review_still_writing_past_the_ceiling_keeps_the_earlier_answer(monkey
     assert final["error_code"] == h.REVIEW_CEILING_ERROR_CODE
     assert final["llm_response"] == ANSWER
     row = json.loads((tmp_path / h.DECISIONS_FILE).read_text().splitlines()[-1])
-    assert row["answer_rule"] == "cut" and row["kept_earlier"] is True
+    assert row["answer_rule"] == "ceiling" and row["kept_earlier"] is True
 
 
 def test_a_quiet_review_is_cut_at_the_ceiling_not_the_stall_timer(monkeypatch):

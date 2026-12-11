@@ -225,16 +225,21 @@ def _served_model_from_assistant(event: Dict[str, Any]) -> Optional[str]:
 
 async def _resolve_cut_answer(
     correlation_id: Optional[str], accumulated: str, pre_block_answer: Optional[str], saw_result: bool,
+    rule: Optional[str] = None,
 ) -> Optional[str]:
-    """The reply on a cut path (timeout, stall, line limit, context ceiling). After a turn-end review
-    push it also writes the answer line (answer_rule "cut"), so cut turns are countable on the artifact."""
+    """The reply on a cut path (timeout, stall, line limit, context ceiling, review ceiling).
+
+    After a turn-end review push it also writes the answer line, so the cut is countable
+    on the artifact. rule is the stored answer_rule. The review ceiling passes "ceiling".
+    Other cuts leave it unset, and the line says "cut".
+    """
     from orion.fcc.turn_end_review_hook import keep_answer, record_answer
 
     resolved = keep_answer(accumulated, pre_block_answer, completed=saw_result)
     if pre_block_answer is not None:
         await asyncio.to_thread(
             record_answer, correlation_id, earlier=pre_block_answer, after_push=accumulated,
-            resolved=resolved, completed=saw_result,
+            resolved=resolved, completed=saw_result, rule=rule,
         )
     return resolved
 
@@ -2133,7 +2138,9 @@ async def _drive_fcc_turn(
                 "error_code": turn_end_review.REVIEW_CEILING_ERROR_CODE,
                 "steps_seen": steps_seen,
                 "llm_response": (
-                    await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, False)
+                    await _resolve_cut_answer(
+                        correlation_id, accumulated, pre_block_answer, False, rule="ceiling",
+                    )
                 ) or None,
                 "metadata": {"fcc_served_model": served_model, "fcc_result_seen": False},
             }

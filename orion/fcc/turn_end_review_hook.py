@@ -494,15 +494,19 @@ def answer_rule(final_text: str | None, pre_block_answer: str, resolved: str | N
 
 
 def record_answer(correlation_id: str | None, *, earlier: str, after_push: str | None, resolved: str | None,
-                  completed: bool, root: Path | None = None) -> dict | None:
+                  completed: bool, rule: str | None = None, root: Path | None = None) -> dict | None:
     """The motor's answer line in the decisions file, so the governor joins it onto
-    run_artifact.turn_end_review (motor metadata never reaches the artifact). Never raises."""
+    run_artifact.turn_end_review (motor metadata never reaches the artifact). Never raises.
+
+    rule overrides the computed name. The review ceiling passes "ceiling". A Stop or a
+    timeout stays "cut", so the two are countable apart in this file.
+    """
     if not correlation_id:
         return None
     row = {"line": "answer", "correlation_id": correlation_id, "ts": time.time(),
            "earlier_chars": len(earlier), "after_push_chars": len(after_push or ""),
            "kept_earlier": resolved == earlier and (after_push or "") != earlier,
-           "answer_rule": answer_rule(after_push, earlier, resolved, completed=completed)}
+           "answer_rule": rule or answer_rule(after_push, earlier, resolved, completed=completed)}
     try:
         _append_line(row, root or state_dir())
     except OSError:

@@ -23,7 +23,7 @@ The turn-end review canary, designed in `docs/superpowers/specs/2026-12-09-turn-
 
 ## What this changes
 
-When a review is still running 120 seconds plus 15 seconds of grace after the push, the motor kills it. Juniper gets the answer from before the review. The error code is `fcc_turn_end_review_ceiling`. That code is not a cut-short code, so the harness does not replace the answer with a dump of tool notes.
+When a review is still running 120 seconds plus 15 seconds of grace after the push, the motor kills it. Juniper gets the answer from before the review. The error code is `fcc_turn_end_review_ceiling`. That code is not a cut-short code, so the harness does not replace the answer with a dump of tool notes. The answer line in the decisions file says `answer_rule` `ceiling`, and the turn record's `stop_reason` is that same error code. A Stop during a review still says `cut`.
 
 ## What this does not do
 
@@ -40,10 +40,11 @@ When a review is still running 120 seconds plus 15 seconds of grace after the pu
 - A quiet review is cut at that clock. It does not wait for the 420 second stall timer.
 - A review that finishes inside the ceiling is unchanged. A finished review (`saw_result`) is not cut while the process exits.
 - The new error code is left out of `CUT_SHORT_CODES` on purpose.
+- The answer line for this cut stores `answer_rule` `ceiling`. A Stop or a timeout still stores `cut`.
 
 ## Outcome moved
 
-A review that calls the helper can no longer hold the turn for 155 to 1034 seconds. The answer written before the review is what gets sent.
+A review that calls the helper can no longer hold the turn for 155 to 1034 seconds. The answer written before the review is what gets sent. After deploy, a ceiling cut is countable as `run_artifact->>'stop_reason' = 'fcc_turn_end_review_ceiling'` and as an answer line with `answer_rule` `ceiling`.
 
 ## Current architecture
 
@@ -90,7 +91,7 @@ PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
   orion/harness/tests/test_fcc_motor_turn_end_review.py \
   orion/harness/tests/test_fcc_context_ceiling_compaction.py::test_review_ceiling_keeps_the_earlier_answer_even_when_the_review_used_tools \
   orion/fcc/tests/test_turn_end_review_hook.py -q --tb=short
-# 58 passed in 2.27s
+# 58 passed in 2.46s
 ```
 
 ## Evals run
@@ -107,9 +108,13 @@ No image build. The governor image copies orion/, so the cut is live only after 
 
 ## Review findings fixed
 
-- Finding: none. A review of the uncommitted diff found no material bug in the clock, the deadline arming, a double write, or the runner path.
+- Finding: none in the first code review. No material bug in the clock, the deadline arming, a double write, or the runner path.
 - Fix: none
-- Evidence: the 58 passed tests above. One residual risk is in Risks, not fixed here.
+- Evidence: 58 passed tests. One residual risk is in Risks.
+
+- Finding: Orion's review of PR #4975, question 2. A ceiling cut would be stored as `answer_rule` `cut`, the same label as a Stop, so the decisions file could not count them apart.
+- Fix: the ceiling cut stores `answer_rule` `ceiling`.
+- Evidence: `test_a_review_still_writing_past_the_ceiling_keeps_the_earlier_answer` asserts that label. 58 passed in 2.46s.
 
 ## Restart required
 

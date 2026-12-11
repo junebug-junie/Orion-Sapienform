@@ -177,8 +177,9 @@ def test_release_unclaims_only_that_run():
 
 
 def test_the_experiment_restart_gates_the_offer():
-    """#4914: hypotheses made before the fresh blind (pair order leaked through 2026-12-11) are never offered."""
+    """#4914: hypotheses made before the fresh blind are never offered. The clock is after the 09:20:52Z old-prompt dream-day."""
     assert dh.RESTARTED_AT.tzinfo is not None
+    assert dh.RESTARTED_AT >= datetime(2026, 12, 11, 9, 21, tzinfo=timezone.utc)
     assert f"created_at >= TIMESTAMPTZ '{dh.RESTARTED_AT.isoformat()}'" in dh.TAKE_FOR_OFFER_SQL
     assert dh.OFFERED_SQL == "SELECT hypothesis_id, arm, created_at FROM dream_hypothesis WHERE offered_at IS NOT NULL"
 

@@ -302,6 +302,20 @@ def test_prompt_pair_order_ignores_the_arm_and_the_stored_position():
     assert 0 < last_is_control < 16
 
 
+def test_prompt_pair_order_does_not_restore_stored_order_when_refs_are_missing():
+    """A hash of the refs alone ties here. Stable sort would keep the control pair last. Outcome and answer break that."""
+    pairs = [
+        {"arm": "dream", "ref_a": "", "ref_b": "", "outcome": "link", "answer": "one"},
+        {"arm": "dream", "ref_a": "", "ref_b": "", "outcome": "no_link", "answer": "two"},
+        {"arm": "control", "ref_a": "", "ref_b": "", "outcome": "no_link", "answer": "four"},
+    ]
+    ordered = prompt_pair_order("cycle-1", pairs)
+    assert [p["answer"] for p in prompt_pair_order("cycle-1", list(reversed(pairs)))] == [p["answer"] for p in ordered]
+    assert [p["answer"] for p in ordered] != [p["answer"] for p in pairs]
+    last_is_control = sum(prompt_pair_order(f"cycle-{i}", pairs)[-1]["arm"] == "control" for i in range(16))
+    assert 0 < last_is_control < 16
+
+
 def test_dream_day_prompt_does_not_keep_stored_pair_order_or_the_arm_label():
     pairs = _blind_pairs()
     cycle = DreamDayCycleV1(
@@ -318,6 +332,24 @@ def test_dream_day_prompt_does_not_keep_stored_pair_order_or_the_arm_label():
     prompt = build_prompt(DreamDayBriefV1(dream_day="dream.day", day=DAY, timeout_sec=900, llm_route="m"),
                           material(dreams=[cycle]))
     assert pair_lines[0] in prompt and pair_lines[-1] in prompt
+
+
+def test_dream_day_prompt_sorts_hypotheses_by_id_not_stored_arm_order():
+    """One sleep stamps every hypothesis at the same time, then appends dream before control. The prompt sorts by id."""
+    hyps = [
+        DreamDayHypothesisV1(hypothesis_id="dh-fff", arm="dream", claim="stored first", why="walk order"),
+        DreamDayHypothesisV1(hypothesis_id="dh-000", arm="control", claim="stored last", why="written second"),
+    ]
+    cycle = DreamDayCycleV1(
+        cycle_id="cycle-1", status="completed", started_at=T0, trigger="sleep",
+        hypothesis_count=2, no_link_count=0, pair_answers=_blind_pairs(), hypotheses=hyps)
+    lines = material_lines(material(dreams=[cycle]))
+    hyp_lines = [ln for ln in lines if "dream_hypothesis:" in ln]
+    assert [ln.split("]")[0] for ln in hyp_lines] == [
+        "  [dream_hypothesis:dh-000",
+        "  [dream_hypothesis:dh-fff",
+    ]
+    assert all("control" not in ln for ln in hyp_lines)
 
 
 def test_prompt_shows_every_part_with_refs_and_says_unread():

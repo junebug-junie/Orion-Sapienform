@@ -17,12 +17,13 @@ The dream hypothesis experiment. A sleep pairs memories and also builds comparis
 - The dream test was shown the answer key, and Juniper picked a fresh start after the order leak is fixed; issue #4914. This patch is that choice.
 - The dream-day prompt lists pairs in stored order, and the comparison pair is last in 32 of 37 sleeps; issue #4929. This patch changes the prompt order and tests it. The note that still says how many pairs were dream and how many were comparison is left open there.
 - Orion's read-only role could read every hypothesis's arm, which is why the experiment restarted on 2 December; issue #4085. Closed by PR #4238. Named here because this patch moves that restart forward.
+- Orion's 9 December notes that compare the dream arm to the control are still readable. Whether they stay is issue #5001. This patch does not delete them.
 
 ## What this changes
 
-- The nightly dream-day prompt orders a sleep's pairs by a hash of the sleep id and the two memory refs. The arm is not an input, and stored position is not kept. The same sleep always prints the same order.
-- The prompt does not print the arm label.
-- Hypotheses made before 2026-12-11 07:48 UTC are not offered to Orion and are not scored. Older rows stay in the table. Priors formed from them are counted apart, as before.
+- The nightly dream-day prompt orders a sleep's pairs by a hash of the sleep id, the two memory refs, the outcome, and the answer. The arm is not an input, and stored position is not kept. The same sleep always prints the same order.
+- The prompt does not print the arm label. Hypotheses under a sleep are printed in id order, not in the order they were stored.
+- Hypotheses made before 2026-12-11 09:21 UTC are not offered to Orion and are not scored. Older rows stay in the table. Priors formed from them are counted apart, as before.
 
 ## What this does not do
 
@@ -33,8 +34,9 @@ The dream hypothesis experiment. A sleep pairs memories and also builds comparis
 
 ## Summary
 
-- `prompt_pair_order` hashes the cycle id and the two refs, then the prompt shows that order, and only then cuts to six pairs.
-- `RESTARTED_AT` moves from 2026-12-02 10:53:01 UTC to 2026-12-11 07:48:00 UTC, the moment Juniper chose a fresh blind (issue #4914, option c).
+- `prompt_pair_order` hashes the cycle id, the two refs, the outcome, and the answer, then the prompt shows that order, and only then cuts to six pairs.
+- Hypotheses in that prompt are sorted by hypothesis id.
+- `RESTARTED_AT` moves from 2026-12-02 10:53:01 UTC to 2026-12-11 09:21:00 UTC. Juniper chose the fresh blind at 07:48 UTC (issue #4914, option c). A dream-day on the old prompt finished at 09:20:52 UTC, so the clock is 09:21:00 UTC, after that finish.
 - A comment on the sleep writer says stored order names the arm and must not be printed.
 
 ## Outcome moved
@@ -65,7 +67,7 @@ A sleep writes dream pairs, then comparison pairs, into `dream_cycle.cycle_json.
 - Removed: none
 - Renamed: none
 - Behavior changed: the dream-day prompt's pair order, and which hypotheses are offered and scored.
-- Compatibility notes: old rows stay. A hypothesis created before 2026-12-11 07:48 UTC is no longer offered. One already offered stays offered, and the scorecard does not count it.
+- Compatibility notes: old rows stay. A hypothesis created before 2026-12-11 09:21 UTC is no longer offered. One already offered stays offered, and the scorecard does not count it.
 
 ## Env/config changes
 
@@ -81,7 +83,7 @@ A sleep writes dream pairs, then comparison pairs, into `dream_cycle.cycle_json.
 ```text
 PYTHONPATH=<worktree>/services/orion-durable-runs:<worktree> \
   .venv/bin/python -m pytest services/orion-durable-runs/tests/test_dream_day.py -q
-48 passed
+50 passed
 
 PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_dream_hypotheses.py -q
 20 passed
@@ -106,6 +108,18 @@ returned no rows: Orion's read-only role cannot read those columns.
 - Finding: cutting the stored list to six pairs before reordering would keep the dream pairs and drop the comparison pair when a sleep has more than six.
   - Fix: order the full list, then cut.
   - Evidence: the comment in `material_lines`, and the order test uses a four-pair sleep whose printed order is the hash order.
+- Finding: Orion's review of PR #4985. The 07:48 clock was already behind dream-day-2026-12-10, which finished at 2026-12-11 09:20:52 UTC on the old prompt.
+  - Fix: `RESTARTED_AT` is 2026-12-11 09:21:00 UTC.
+  - Evidence: live query the same morning. That run's `generated_at` is 09:20:52.11037Z. Sleep `dc-e42e627f6bef` at 08:26Z wrote 0 hypotheses. `dream_hypothesis` max `created_at` is still 2026-12-06 17:44:08Z. Re-checked immediately before the follow-up commit.
+- Finding: the same prompt printed hypotheses in stored order, and that order is dream then control.
+  - Fix: `material_lines` sorts by hypothesis id before it prints.
+  - Evidence: `test_dream_day_prompt_sorts_hypotheses_by_id_not_stored_arm_order`.
+- Finding: missing or duplicate refs made the hash tie, and a stable sort put the comparison pair last again.
+  - Fix: the hash also includes the outcome and the answer. It does not include the stored index or the arm.
+  - Evidence: `test_prompt_pair_order_does_not_restore_stored_order_when_refs_are_missing`.
+- Finding: the comment said the clock was one minute after 09:20:52 UTC. 09:21:00 UTC is eight seconds later, and the offer-gate test did not pin the clock.
+  - Fix: the comment and this report say the clock is 09:21:00 UTC, after that finish. The offer-gate test requires `RESTARTED_AT` at or after that instant.
+  - Evidence: `test_the_experiment_restart_gates_the_offer`.
 
 ## Restart required
 
@@ -121,12 +135,15 @@ Hub serves the offer gate. Durable-runs serves the prompt. A dream cycle stored 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the fresh window is not real until both services are running this code. The clock in the file is the decision time, 2026-12-11 07:48 UTC, not a deploy time.
+- Concern: the fresh window is not real until both services are running this code. The clock is 2026-12-11 09:21:00 UTC, after dream-day-2026-12-10 finished at 09:20:52 UTC on the old prompt. A later sleep shown on the old prompt would sit inside the window.
 - Mitigation: no new dream hypothesis has been written since 2026-12-06. Deploy before the next sleep, or move the clock if a sleep lands first.
 - Severity: low
 - Concern: the sleep note still says the pair counts (`pairs dream=N control=N`). It does not say which pair is which.
 - Mitigation: left on issue #4929. Not part of the order fix.
+- Severity: low
+- Concern: Orion's 9 December reading of the arms is still in `curiosity_finding_register` and in a completed-run note. This patch fences the offer and the score only.
+- Mitigation: issue #5001. This patch does not delete those notes.
 
 ## PR link
 
-(filled when the pull request is open)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4985

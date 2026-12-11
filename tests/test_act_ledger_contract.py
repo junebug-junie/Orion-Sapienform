@@ -274,6 +274,56 @@ def test_ran_false_needs_value_zero_and_unsaid_ran_is_not_on_the_wire():
     assert ActOutcomeV1.model_validate(said.model_dump(mode="json")).ran is False
 
 
+class _CloseRows:
+    def __init__(self, row):
+        self.row = row
+
+    def first(self):
+        return self.row
+
+
+class _CloseConn:
+    """Just enough connection for one producer close: the open-row SELECT, then the close UPDATE."""
+
+    def __init__(self, row):
+        self.row = row
+        self.updates: list[tuple[str, dict]] = []
+
+    def execute(self, stmt, params=None):
+        sql = str(stmt)
+        if "outcome_value = :value" in sql:
+            self.updates.append((sql, params or {}))
+            return _CloseRows(None)
+        return _CloseRows(self.row)
+
+
+def test_close_fills_a_null_test_before_and_does_not_replace_one_set_at_open():
+    """Issue #4882: a reply act learns holdback:<arm> only at close. COALESCE keeps an answer act's open value."""
+    from orion.grammar.act_ledger import close_act
+    from orion.schemas.grammar import ActOutcomeV1, ActV1
+
+    opened = datetime(2026, 12, 11, 6, 0, tzinfo=timezone.utc)
+    outcome = ActOutcomeV1(value=1.0, observed_at=opened, source="producer",
+                           note="answered Prime's focus f1: challenge")
+    # closed_at, predicted, opened_at, horizon_at, workspace_ref, correlation_id, cost_json, signal_id
+    row = (None, None, opened, None, None, None, None, None)
+    act = ActV1(act_id="act_reply", level="metabolic", actor="curiosity.replica", verb="infer",
+                object_ref="curiosity_replica_reply:abc", test_before="holdback:control")
+    conn = _CloseConn(row)
+    result = close_act(conn, None, act=act, outcome=outcome, close_event_id="close:1")
+    assert result.closed is True and result.reason == "closed"
+    sql, params = conn.updates[-1]
+    assert "test_before = COALESCE(test_before, :close_test_before)" in sql
+    from orion.grammar import act_ledger
+    assert "COALESCE(grammar_acts.test_before, EXCLUDED.test_before)" in str(act_ledger._INSERT_OPEN_SQL)
+    assert params["close_test_before"] == "holdback:control"
+
+    bare = act.model_copy(update={"act_id": "act_reply_bare", "test_before": None})
+    conn2 = _CloseConn(row)
+    close_act(conn2, None, act=bare, outcome=outcome, close_event_id="close:2")
+    assert conn2.updates[-1][1]["close_test_before"] is None
+
+
 def test_act_closed_event_carries_ran_only_when_false():
     from orion.grammar.acts import act_closed_event, build_act
 

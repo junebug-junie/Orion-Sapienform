@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
+import urllib.error
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.worker import EmbodimentWorker
 from orion.schemas.embodiment import WorldPerceptionV1
@@ -82,7 +85,7 @@ def test_injectable_reply_is_injected():
     assert si.call_count >= 1
 
 
-def test_self_repeat_retries_then_skips_and_exhausts():
+def test_self_repeat_retries_then_skips_and_exhausts(caplog):
     """Exact Orion self-repeat: one cortex retry, then no inject + partner line exhausted."""
     w = _worker()
     perc = _perception_in_convo()
@@ -91,11 +94,14 @@ def test_self_repeat_retries_then_skips_and_exhausts():
         {"author_id": "p9", "author": "Juniper", "text": "bruh, you be repeating"},
     ]
     req = AsyncMock(return_value="I'm here. Let's see what we've got.")
-    with patch.object(w, "_request_utterance", new=req), \
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"), \
+         patch.object(w, "_request_utterance", new=req), \
          patch("app.worker.aitown_client.send_input") as si, \
          patch.object(w, "_fetch_participant_continuity", return_value=None):
         result = asyncio.run(w._speak_once(perc))
     assert result is None
+    assert "embodiment_speech_self_repeat_skipped" in caplog.text
+    assert "embodiment_speech_partner_echo_skipped" not in caplog.text
     assert req.await_count == 2
     si.assert_not_called()
     assert any(k.startswith("conv1:") for k in w._speech_exhausted_partner_lines)
@@ -105,6 +111,33 @@ def test_self_repeat_retries_then_skips_and_exhausts():
          patch.object(w, "_fetch_participant_continuity", return_value=None):
         assert asyncio.run(w._speak_once(perc)) is None
     req_again.assert_not_awaited()
+
+
+def test_partner_echo_retries_then_skips(caplog):
+    """A word-for-word copy of the partner is not Orion's line. Retry once, then drop it."""
+    w = _worker()
+    copied = (
+        "The mesh hum is fine, Orion. You don't have to watch the walkway "
+        "to keep it steady; that's just how the world works."
+    )
+    perc = _perception_in_convo()
+    perc.active_conversation["messages"] = [
+        {"author_id": "p9", "author": "Sofia", "text": copied},
+    ]
+    req = AsyncMock(return_value=copied)
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"), \
+         patch.object(w, "_request_utterance", new=req), \
+         patch("app.worker.aitown_client.send_input") as si, \
+         patch.object(w, "_fetch_participant_continuity", return_value=None):
+        result = asyncio.run(w._speak_once(perc))
+    assert result is None
+    assert "embodiment_speech_partner_echo_skipped" in caplog.text
+    assert "overlap=1.00" in caplog.text
+    assert "embodiment_speech_self_repeat_skipped" not in caplog.text
+    assert req.await_count == 2
+    si.assert_not_called()
+    nudge = req.await_args.args[0]
+    assert "do not copy them" in nudge
 
 
 def test_worker_does_not_send_finish_sending_message_directly():
@@ -226,6 +259,59 @@ def test_prompt_sent_to_cortex_centers_latest_partner_line():
     prompt = req.await_args.args[0]
     assert "Your task is to answer this latest line from Juniper:\ncan you answer me?" in prompt
     assert "I am with you." in prompt
+
+
+def _summary_response(body: dict) -> MagicMock:
+    raw = json.dumps(body).encode("utf-8")
+    resp = MagicMock()
+    resp.read.return_value = raw
+    resp.__enter__.return_value = resp
+    resp.__exit__.return_value = False
+    return resp
+
+
+def test_continuity_present_logs_length_not_text(caplog):
+    w = _worker()
+    w._settings.conversation_memory_enabled = True
+    w._settings.social_memory_url = "http://social"
+    w._settings.social_memory_timeout_sec = 1.0
+    note = "Sofia keeps the campfire story from last night."
+    body = {"participant": {"safe_continuity_summary": note}}
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"), \
+         patch("app.worker.urllib.request.urlopen", return_value=_summary_response(body)):
+        text = w._fetch_participant_continuity("Sofia Bell", "conv9")
+    assert text == note
+    assert f"embodiment_participant_continuity_present convo=conv9 chars={len(note)}" in caplog.text
+    assert "campfire" not in caplog.text
+
+
+def test_continuity_absent_names_the_reason(caplog):
+    w = _worker()
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"):
+        assert w._fetch_participant_continuity("Sofia Bell", "conv9") is None
+    assert "embodiment_participant_continuity_absent convo=conv9 reason=disabled" in caplog.text
+
+    caplog.clear()
+    w._settings.conversation_memory_enabled = True
+    w._settings.social_memory_url = "http://social"
+    w._settings.social_memory_timeout_sec = 1.0
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"):
+        assert w._fetch_participant_continuity("Not A Cast Member", "conv9") is None
+    assert "reason=no_slug" in caplog.text
+
+    caplog.clear()
+    empty = {"participant": {"safe_continuity_summary": "  "}}
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"), \
+         patch("app.worker.urllib.request.urlopen", return_value=_summary_response(empty)):
+        assert w._fetch_participant_continuity("Sofia Bell", "conv9") is None
+    assert "reason=empty_summary" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="orion.embodiment.worker"), \
+         patch("app.worker.urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
+        assert w._fetch_participant_continuity("Sofia Bell", "conv9") is None
+    assert "reason=fetch_failed" in caplog.text
+    assert "down" not in caplog.text
 
 
 def test_heartbeat_logs_once_then_throttles():

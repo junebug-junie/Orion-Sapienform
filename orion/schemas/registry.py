@@ -821,7 +821,14 @@ from orion.schemas.causal_geometry import (
     StructureFeatureV1,
     WholeBodyStructureV1,
 )
-from orion.schemas.bus_traffic import BusTrafficHopV1, BusTrafficRollupV1
+from orion.schemas.bus_traffic import (
+    BusTractBatchV1,
+    BusTractStepV1,
+    BusTractV1,
+    BusTrafficHopV1,
+    BusTrafficPublishV1,
+    BusTrafficRollupV1,
+)
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.brain_frame import (
     BrainEdgeSampleV1,
@@ -1617,8 +1624,12 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CausalGeometrySnapshotV2": CausalGeometrySnapshotV2,
     "StructureFeatureV1": StructureFeatureV1,
     "WholeBodyStructureV1": WholeBodyStructureV1,
+    "BusTrafficPublishV1": BusTrafficPublishV1,
     "BusTrafficHopV1": BusTrafficHopV1,
     "BusTrafficRollupV1": BusTrafficRollupV1,
+    "BusTractStepV1": BusTractStepV1,
+    "BusTractV1": BusTractV1,
+    "BusTractBatchV1": BusTractBatchV1,
     "HeartbeatSeatRollupV1": HeartbeatSeatRollupV1,
     "BrainRegionV1": BrainRegionV1,
     "BrainSpotlightV1": BrainSpotlightV1,
@@ -2238,6 +2249,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "BusTrafficRollupV1": SchemaRegistration(
         model=BusTrafficRollupV1,
         kind="bus.traffic.rollup.v1",
+    ),
+    "BusTractBatchV1": SchemaRegistration(
+        model=BusTractBatchV1,
+        kind="bus.tract.batch.v1",
     ),
     "HeartbeatSeatRollupV1": SchemaRegistration(
         model=HeartbeatSeatRollupV1,

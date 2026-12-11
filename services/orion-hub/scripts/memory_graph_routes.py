@@ -209,7 +209,12 @@ async def memory_graph_approve(
         raise HTTPException(status_code=503, detail="memory_store_error") from exc
 
     if not result.ok:
-        return {"ok": False, "violations": result.violations, "card_ids": []}
+        return {
+            "ok": False,
+            "violations": result.violations,
+            "card_ids": [],
+            "unresolved": list(getattr(result, "unresolved", []) or []),
+        }
     await _emit_approved_cards_for_crystallizer(pool, result.card_ids, settings=settings)
     if consolidation_draft_id:
         consolidation_draft_marked = False
@@ -229,6 +234,7 @@ async def memory_graph_approve(
                 "ok": True,
                 "violations": [],
                 "card_ids": [str(x) for x in result.card_ids],
+                "unresolved": list(getattr(result, "unresolved", []) or []),
                 "consolidation_draft_id": consolidation_draft_id,
                 "consolidation_draft_marked": False,
                 "consolidation_draft_status": "update_failed",
@@ -237,6 +243,7 @@ async def memory_graph_approve(
             "ok": True,
             "violations": [],
             "card_ids": [str(x) for x in result.card_ids],
+            "unresolved": list(getattr(result, "unresolved", []) or []),
             "consolidation_draft_id": consolidation_draft_id,
             "consolidation_draft_marked": True,
         }
@@ -244,4 +251,5 @@ async def memory_graph_approve(
         "ok": True,
         "violations": [],
         "card_ids": [str(x) for x in result.card_ids],
+        "unresolved": list(getattr(result, "unresolved", []) or []),
     }

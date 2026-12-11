@@ -37,7 +37,8 @@ class FakeCortex:
             await self.gate.wait()
         if self.error is not None:
             raise self.error
-        return SimpleNamespace(cortex_result=SimpleNamespace(metadata={"skill_result": self.skill_result}))
+        # The live shape: the verb's answer sits in the step, never in cortex_result.metadata.
+        return _real_chat_result(self.skill_result, ok=True)
 
 
 @pytest.fixture
@@ -215,3 +216,94 @@ def test_the_move_id_fits_the_bus_envelope(client):
     assert corr == body["move_corr"]
     BaseEnvelope(kind="cortex.gateway.chat.request", source=ServiceRef(name="orion-hub"), correlation_id=corr,
                  payload=holder["cortex"].calls[0][0].model_dump())
+
+
+def _real_chat_result(skill_result: dict | None, *, ok: bool, steps: int = 1, top_metadata: dict | None = None):
+    """The reply shape cortex-exec and cortex-orch really send (orion/schemas/cortex)."""
+    from orion.schemas.cortex.contracts import CortexChatResult, CortexClientResult
+    from orion.schemas.cortex.types import StepExecutionResult
+
+    out = {"ok": ok, "metadata": {"skill_name": mod.MOVE_VERB, "skill_result": skill_result}}
+    step_list = [StepExecutionResult(status="success" if ok else "fail", verb_name=mod.MOVE_VERB,
+                                     step_name=mod.MOVE_VERB, order=i, result={mod.MOVE_VERB: out})
+                 for i in range(steps)]
+    cr = CortexClientResult(ok=ok, mode="brain", verb=mod.MOVE_VERB, status="success" if ok else "fail",
+                            final_text="", steps=step_list, metadata=top_metadata or {})
+    return CortexChatResult(cortex_result=cr, final_text="")
+
+
+def test_a_verb_refusal_reaches_orion_from_the_step_result(client):
+    """Live 2026-12-10 08:37Z and 08:54Z: the verb said no_session, the Hub read only cortex_result.metadata and told
+    Orion no_skill_result."""
+    tc, holder = client
+
+    class Real(FakeCortex):
+        async def chat(self, request, correlation_id=None, *, rpc_timeout_sec=None):
+            self.calls.append((request, correlation_id, rpc_timeout_sec))
+            return _real_chat_result({"status": "refused", "reason": "no_session", "sent": False,
+                                      "summary": "refused (no_session)"}, ok=False)
+
+    holder["cortex"] = Real()
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 0
+    assert (body["status"], body["reason"]) == ("refused", "no_session")
+
+
+def test_a_completed_move_reaches_orion_from_the_step_result(client):
+    """Live 2026-12-10 09:08Z: the car moved (embodied_action orion-7908a632 completed), but cortex_result.metadata
+    had no skill_result and the Hub told Orion no_skill_result. The step held it."""
+    tc, holder = client
+
+    class Real(FakeCortex):
+        async def chat(self, request, correlation_id=None, *, rpc_timeout_sec=None):
+            self.calls.append((request, correlation_id, rpc_timeout_sec))
+            return _real_chat_result({"status": "completed", "reason": "applied_output_ttl_elapsed", "sent": True,
+                                      "action_id": "orion-7908a6329de143c98399557a81b41f4f",
+                                      "summary": "completed"}, ok=True)
+
+    holder["cortex"] = Real()
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 1
+    assert (body["status"], body["action_id"]) == ("completed", "orion-7908a6329de143c98399557a81b41f4f")
+
+
+def test_metadata_only_answer_is_not_read(client):
+    """Nothing on this path writes cortex_result.metadata.skill_result; the route no longer falls back to it."""
+    tc, holder = client
+
+    class MetaOnly(FakeCortex):
+        async def chat(self, request, correlation_id=None, *, rpc_timeout_sec=None):
+            self.calls.append((request, correlation_id, rpc_timeout_sec))
+            r = _real_chat_result(None, ok=True, top_metadata={"skill_result": {"status": "completed",
+                                                                                "action_id": "orion-x"}})
+            return r
+
+    holder["cortex"] = MetaOnly()
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        body = _post(tc)
+    assert (body["status"], body["reason"]) == ("outcome_unknown", "no_skill_result")
+
+
+def test_the_last_step_with_the_verb_wins():
+    from orion.schemas.cortex.contracts import CortexClientResult
+    from orion.schemas.cortex.types import StepExecutionResult
+
+    def step(order, status):
+        md = {"skill_name": mod.MOVE_VERB, "skill_result": {"status": status}}
+        return StepExecutionResult(status="success", verb_name=mod.MOVE_VERB, step_name=mod.MOVE_VERB,
+                                   order=order, result={mod.MOVE_VERB: {"metadata": md}})
+
+    cr = CortexClientResult(ok=True, mode="brain", verb=mod.MOVE_VERB, status="success", final_text="",
+                            steps=[step(2, "completed"), step(1, "refused")])
+    skill, where = mod.skill_result_from(cr)
+    assert (skill["status"], where) == ("completed", "step2")
+
+
+def test_unknown_outcomes_are_logged(client, caplog):
+    tc, holder = client
+    holder["cortex"] = FakeCortex(skill_result=None)
+    with caplog.at_level("WARNING"), live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        _post(tc)
+    assert any("body_move_unknown" in r.getMessage() and "no_skill_result" in r.getMessage() for r in caplog.records)

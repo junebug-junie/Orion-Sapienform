@@ -323,8 +323,34 @@ def test_a_handoff_successor_joins_its_predecessors_galaxy(tmp_path):
     assert by[("a", "b", "c")]["id"] == "galaxy:a"
     sess = {s["id"]: s for s in out["sessions"]}
     assert sess["b"]["handoff_from"] == "a" and sess["a"]["handoff_from"] is None
+    assert "handoff_refused" not in sess["a"]
     assert out["overlaps"] == []
     assert out["schema"] == "orion.dev_universe.snapshot.v1"
+
+
+def test_a_refused_handoff_shows_on_the_predecessor_until_it_is_cleared(tmp_path):
+    """The map star reads handoff_refused. A later handoff, or stopping the successor, drops it.
+    It is not a SessionRecord field, and it is not copied onto other sessions."""
+    state = tmp_path / "state"
+    log = EventLog(state)
+    log.append("handoff_refused", actor="session:a", authority_class="coordinate", from_session="a",
+               reason="first reason", lineage="a")
+    log.append("handoff_refused", actor="session:a", authority_class="coordinate", from_session="a",
+               reason="already handed off to tmux cc-old, which still runs", lineage="a")
+    out = _build(_records(tmp_path), state)
+    sess = {s["id"]: s for s in out["sessions"]}
+    assert sess["a"]["handoff_refused"] == "already handed off to tmux cc-old, which still runs"
+    assert "handoff_refused" not in sess["b"] and "handoff_refused" not in sess["c"]
+    log.append("successor_stopped", actor="juniper", authority_class="execute", from_session="a",
+               session_id="a", stopped=[{"tmux": "cc-old"}], nudge=True)
+    cleared = {s["id"]: s for s in _build(_records(tmp_path), state)["sessions"]}
+    assert "handoff_refused" not in cleared["a"]
+    log.append("handoff_refused", actor="session:a", authority_class="coordinate", from_session="a",
+               reason="again", lineage="a")
+    log.append("handoff", actor="session:a", authority_class="coordinate", command_id="c-sp-clear",
+               session_id="a", from_session="a", lineage="a", spawn_id="sp-clear")
+    after = {s["id"]: s for s in _build(_records(tmp_path), state)["sessions"]}
+    assert "handoff_refused" not in after["a"]
 
 
 def test_a_handoff_without_session_bound_joins_nothing(tmp_path):

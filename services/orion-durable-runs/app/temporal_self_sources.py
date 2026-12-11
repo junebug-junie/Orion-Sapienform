@@ -489,7 +489,11 @@ WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
     # closed_at. Two blind experiments shape what is read (code review of the branch):
     #   * plans (curiosity_replica_plan:*) are never read: the replica plans only replica_order runs, so a plan in the
     #     now would tell Orion which runs drew that arm of the three-arm curiosity test (issue #3183);
-    #   * a held-back answer (test_before 'holdback:control') is never read: it must not reach Prime.
+    #   * a held-back answer or reply (test_before 'holdback:control') is never read: it must not reach Prime.
+    #   * a reply (curiosity_replica_reply:*) with a finished stance and an empty stamp is not read: that shape is
+    #     the restart window, where a held-back reply cannot be told from a treated one. An old treated sentence
+    #     (null stamp and ' (treated)' or ' (treated, delivered)') is still read. A failure, a preemption, and
+    #     "no answer made" drew no arm, so an empty stamp still reads.
     # This query reads the raw table. The postgres role's search_path is "$user", public, so grammar_acts
     # is public.grammar_acts. The read-role view (orion_scope.grammar_acts, issue #4858) nulls holdback:
     # on replica rows. coalesce(null, '') would pass the control filter and a held-back row would enter
@@ -503,6 +507,24 @@ WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer') AND opened_at >
   AND closed_at >= %(lo)s::timestamptz + interval '2 days' AND closed_at < %(hi)s
   AND object_ref NOT LIKE 'curiosity_replica_plan:%%'
   AND coalesce(test_before, '') <> 'holdback:control'
+  AND (
+    object_ref NOT LIKE 'curiosity_replica_reply:%%'
+    OR coalesce(test_before, '') = 'holdback:treated'
+    OR (
+      coalesce(test_before, '') = ''
+      AND (
+        outcome_note LIKE '%% (treated)%%'
+        OR outcome_note LIKE '%% (treated, delivered)%%'
+      )
+    )
+    OR (
+      coalesce(test_before, '') = ''
+      AND coalesce(outcome_note, '') NOT LIKE '%% (control%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: support%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: challenge%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: refuse%%'
+    )
+  )
 """, slack=timedelta(days=2), optional_table="grammar_acts", surprise_kind_from="grammar_acts",
         # test_before is live on grammar_acts (holdback answers write it); a test fixture without it reads NULL.
         optional_columns=(("grammar_acts", "test_before"),)),

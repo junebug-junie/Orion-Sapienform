@@ -198,3 +198,55 @@ def is_self_repeat(reply_text: Optional[str], perception: WorldPerceptionV1, own
     if not norm:
         return False
     return any(_normalize_spoken_line(line) == norm for line in own_recent_lines(perception, own_player_id))
+
+
+# Same cut as the NPC gate in orion-live-turn-roles.patch. Measured there on
+# 9,391 town turns: overlap >= 0.7 is a copy; below that is a shared topic.
+# Lines under 4 words are exempt. After a question only an exact copy counts,
+# because a real answer restates the question.
+_PARTNER_ECHO_MIN_OVERLAP = 0.7
+_PARTNER_ECHO_MIN_WORDS = 4
+
+
+def _word_set(text: str) -> set[str]:
+    return {word for word in _normalize_spoken_line(text).split() if word}
+
+
+def partner_echo_overlap(
+    reply_text: Optional[str], perception: WorldPerceptionV1, own_player_id: str,
+) -> Optional[float]:
+    """Word-set overlap of the reply against the latest partner line.
+
+    None when the gate does not apply (empty reply, under 4 words, or no
+    partner line). Otherwise the Jaccard score, including a question, so a
+    drop can be counted later. The score does not know that "not" flipped
+    the meaning.
+    """
+    if not is_injectable(reply_text):
+        return None
+    partner = latest_partner_line(perception, own_player_id) or ""
+    reply_words = _word_set(str(reply_text))
+    partner_words = _word_set(partner)
+    if len(reply_words) < _PARTNER_ECHO_MIN_WORDS or not partner_words:
+        return None
+    if partner.rstrip().endswith("?"):
+        same = _normalize_spoken_line(str(reply_text)) == _normalize_spoken_line(partner)
+        return 1.0 if same else 0.0
+    shared = len(reply_words & partner_words)
+    return shared / len(reply_words | partner_words)
+
+
+def is_partner_echo(reply_text: Optional[str], perception: WorldPerceptionV1, own_player_id: str) -> bool:
+    """True when the reply copies the partner's latest line.
+
+    Live 2026-12-10: Orion posted Sofia's line back to her word for word
+    ("The mesh hum is fine, Orion..."). Exact self-repeat does not see that,
+    because the line was hers, not Orion's.
+    """
+    score = partner_echo_overlap(reply_text, perception, own_player_id)
+    if score is None:
+        return False
+    partner = latest_partner_line(perception, own_player_id) or ""
+    if partner.rstrip().endswith("?"):
+        return score == 1.0
+    return score >= _PARTNER_ECHO_MIN_OVERLAP

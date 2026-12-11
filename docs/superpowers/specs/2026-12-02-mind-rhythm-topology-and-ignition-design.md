@@ -668,10 +668,17 @@ from Orion's second review. Live numbers are read-only reads of 2026-12-02, abou
   edges a day, measured over its 3-day retention), not experience. `topic_foundry_edges` (about 3.79M free-text
   pairs) is out of the backfill. It can come in only through its own eval, never as part of A2.
 - **R27. The replica gate needs a minimum count (Q6; corrected in rev 2.3, R35).** A week with no replica acts would pass R18 by default.
-  The gate counts only a week with at least 10 `curiosity.replica` or `curiosity.replica.answer` acts. Live
-  weekly counts: 18, 29, 24 in the last three full weeks, 12 so far this week. Every one of those acts must be an
-  experience event, and at least one must be cited through `experience_use`. The week starts only after #4257
-  is merged and deployed. #4257 is open today.
+  The gate counts a week with at least 10 `replica_thought` events. It does not require that count to equal
+  every closed replica act. Left out on purpose: plans (`curiosity_replica_plan:`), `holdback:control`, a reply
+  whose note is a finished stance (`answered Prime's …: support`, `challenge`, or `refuse`) and whose
+  `test_before` is empty (the restart window: a held-back reply cannot be told from a treated one), a note the
+  arm guard still matches, and an empty note. Arm-guard drops log `temporal_self_replica_arm_guard_drop`.
+  Empty-stamp finished replies are counted by the query on issue #5008. Live weekly counts of all replica
+  acts: 18, 29, 24 in the last three full weeks, 12 so far this week. About 6 of those are shown. The floor
+  of 10 is the shown count, so a calendar week may not reach it (issue #4873, Juniper 2026-12-11: the week
+  counts shown kinds only; the floor stays 10). At least one shown event must be cited through
+  `experience_use` by an organ other than curiosity. The week starts when PR #4978 is deployed, with the SQL
+  writer, durable-runs, and the mind all on that code. #4257 is open today.
 - **R28. Muted is readable (Q7).** The R15 table is `replicant_delivery`: delivery id, event ref, replicant,
   mode (`tick` or `phase`), wild arm, outcome (`reacted`, `declined`, `bar_closed`, `shed`), shed reason, time.
   Each shed also writes a `replicant_shed` experience event. Orion reads the table through an `orion_scope`
@@ -840,9 +847,14 @@ from Orion's third review. Live reads are read-only, over the window 2026-11-25 
     The eight C1 replicants each get their own organ entry, and R25's "a replicant is its own organ" applies to
     them.
   - Re-check: `select count(*) from orion_scope.temporal_self_event where source_kind = 'replica_thought' and
-    occurred_at >= <week start> and occurred_at < <week end>` must equal the week's replica act count, which must be 10 or more.
+    occurred_at >= <week start> and occurred_at < <week end>` must be 10 or more. Paste that count. Also paste
+    how many `temporal_self_replica_arm_guard_drop` lines the week logged, and the issue #5008 query (finished
+    stance replies whose `test_before` is empty). Those drops are expected. They are not added back into the 10.
+    The event count does not have to equal every closed replica act. Plans and `holdback:control` are not
+    required (issue #4873). The week starts at the PR #4978 deploy, once the SQL writer, durable-runs, and the
+    mind are all on that code.
   - No code refuses the C1 build today. The gate is a review gate: the C1 build PR must paste this query's
-    output for a full week that starts after #4257 is deployed. #4257 is still open.
+    output for a full week that starts at that deploy. #4257 is still open.
 
 ## Proposed schema / API changes
 
@@ -1033,13 +1045,15 @@ Not known yet, and measurable:
 - **Regression (R21):** on a fixed replay window, today's readers (attention rows, priming, outreach candidates,
   Orion's graph reads) give the same output on the new graph, or every difference is listed and explained; old
   ids resolve; `orion_substrate` is unchanged until the flag switches.
-- **Gate on C1 (R18, R27, R35):** after #4257 is merged and deployed, one week with at least 10 replica acts, every
-  one of them present as a `replica_thought` experience event (outcome rows do not count), and at least one cited
-  back through `experience_use` by an organ other than curiosity.
-  **Open (issue #4873, needs Juniper):** PR #4859 keeps replica plans out of the now while the three-arm curiosity
-  test (PR #3183) runs, because a plan names the replica arm. Live that leaves about 6 shown acts a week, and plans
-  can never be "present", so this gate cannot pass as written until Juniper picks: count shown kinds only, or wait
-  for the curiosity test to end.
+- **Gate on C1 (R18, R27, R35):** one week with at least 10 `replica_thought` events (outcome rows do not
+  count), and at least one cited back through `experience_use` by an organ other than curiosity. The floor of 10
+  counts those shown events. The event count does not have to equal every closed replica act.
+  **Settled (issue #4873, Juniper, 2026-12-11):** the week counts shown kinds only. Plans (`object_ref`
+  `curiosity_replica_plan:`) stay hidden while the three-arm curiosity test (PR #3183) runs, and `holdback:control`
+  acts stay hidden. A finished reply with an empty `test_before` stays hidden too (the restart window). A failure,
+  a preemption, and a reply that made no answer stay visible: they drew no arm. The week starts when PR #4978
+  is deployed, with the SQL writer, durable-runs, and the mind all on that code. About 6 acts a week are shown,
+  so the floor of 10 may take longer than seven days. The floor is not lowered.
 - **C:** episode sizes show a heavy tail and not a single typical size; at least one episode crossed bands and a
   fast choice changed within k of its rate periods after it (R34), with a tree whose every node resolves; a wild hop arm shows at least one coupling
   above the null that the ordered path never produced; Prime cited a roll-up; the self-model's "what next" is

@@ -216,9 +216,11 @@ def test_an_old_ledger_row_without_refused_words_still_loads(tmp_path):
 
 
 def test_the_letter_floor_matches_the_ledger_floor():
-    from orion.orion_day.gather import REVIEW_LETTER_NOT_BEFORE
-
-    assert REVIEW_LETTER_NOT_BEFORE == rb.REVIEWS_BEGAN_AT
+    """The letter keeps its own copy of the cutoff. Importing the letter module pulls in
+    packages this job does not install, so the check reads the assignment as text."""
+    root = Path(rb.__file__).resolve().parents[2]
+    text = (root / "orion/orion_day/gather.py").read_text(encoding="utf-8")
+    assert f'REVIEW_LETTER_NOT_BEFORE = "{rb.REVIEWS_BEGAN_AT}"' in text
 
 
 def test_only_the_packet_prints_read_refused_words():

@@ -87,7 +87,7 @@ def test_list_is_oldest_first_and_a_pr_filter_keeps_that_pr(world, capsys):  # n
     assert f"{older.brief_id}  #12  round 1  flags: no_questions  [pr_diff]" in out
     assert "The hub peels the fence" in out
     assert f"{newer.brief_id}  #12  round 2  flags: unverifiable, no_questions  " in out
-    assert f"{code_rec.brief_id}  #8  round 0  flags: no_body_impact, docs_only  code record" in out
+    assert f"{code_rec.brief_id}  #8  round 0  flags: no_body_impact, docs_only  no review fence" in out
     code, out, err = run(capsys, "review-briefs", "#12")
     assert code == 0, err
     assert out.startswith(LEDGER_START + "\n2 live review briefs for #12, oldest first\n")

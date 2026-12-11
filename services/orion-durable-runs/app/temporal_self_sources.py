@@ -658,6 +658,8 @@ WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened
 SELECT turn_id, brief_id, pr_number, thread_id, round_index, status, correlation_id, occurred_at, written_at,
   GREATEST(updated_at, written_at) AS available_at,
   payload_json->>'impact' AS impact,
+  NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason,
+  (fence_json IS NOT NULL) AS had_fence,
   payload_json->'flags' AS flags,
   m.organ_map,
   (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)

@@ -325,6 +325,10 @@ def test_keep_answer_rules():
     assert h.keep_answer("", "old", completed=True) == "old"
     assert h.keep_answer("full new answer", "old", completed=True) == "full new answer"
     assert h.keep_answer("half a review", "old", completed=False) == "old"   # cut during the review
+    # A rewrite already in hand still loses on a cut. The result frame is what finishes the review.
+    assert h.keep_answer("REPLACE_ANSWER\nnew full answer", "old", completed=False) == "old"
+    # A blank earlier answer has nothing to keep, so the text after the push is the reply.
+    assert h.keep_answer("review summary", "  ", completed=False) == "review summary"
 
 
 def test_review_feedback_is_recognised_only_for_this_hook():

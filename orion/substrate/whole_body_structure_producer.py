@@ -7,6 +7,10 @@ last 24 h against 20 shifted copies, and publishes one ``WholeBodyStructureV1`` 
 ``orion:causal_geometry:structure``. orion-sql-writer stores it in ``whole_body_structure_hourly``;
 orion-hub shows it at ``/api/causal-geometry/structure``.
 
+After the current hour, the same loop scores one older hour (issue #4886): the oldest missing
+hour in the last 48 h, or else the oldest hour that was published degraded. A degraded hour is
+published again only when the new row is clean. sql-writer then replaces that one row.
+
 Display only: nothing in attention, curiosity or prompts reads this (spec non-goal until a
 feature passes the metric gate for wiring).
 """
@@ -14,12 +18,17 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
 import numpy as np
 
-from orion.schemas.causal_geometry import StructureFeatureV1, WholeBodyStructureV1
+from orion.schemas.causal_geometry import (
+    StructureFeatureV1,
+    WholeBodyStructureV1,
+    structure_row_degraded,
+)
 from orion.substrate import whole_body_structure as wbs
 from orion.substrate import whole_body_structure_live as live
 from orion.substrate.causal_geometry_bus_publish import publish_structure
@@ -37,6 +46,120 @@ STRUCTURE_SEED = 3290  # replay seed; each hour offsets it by its bucket so draw
 # A timed-out thread keeps running (to_thread cannot cancel it) and may later overwrite the
 # worker's "timeout" record with its own result; that is harmless.
 STRUCTURE_TIMEOUT_SECONDS = 10 * 60
+# How far back a restart or a degraded publish can be repaired. One hour per cycle.
+BACKLOG_HOURS = 48
+
+
+def hour_floor(ts: datetime) -> datetime:
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    else:
+        ts = ts.astimezone(timezone.utc)
+    return ts.replace(minute=0, second=0, microsecond=0)
+
+
+@dataclass(frozen=True)
+class StoredStructureHour:
+    window_end: datetime
+    source_row_counts: dict[str, Any]
+    notes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StructureHistory:
+    """Rows in the backlog window, plus the earliest hour ever stored.
+
+    Hours before that first row are not misses. The table had not started yet.
+    """
+
+    first_window_end: datetime | None
+    hours: list[StoredStructureHour]
+
+
+def stored_hours_from_rows(rows: list[tuple[Any, Any, Any]]) -> list[StoredStructureHour]:
+    out: list[StoredStructureHour] = []
+    for window_end, counts, notes in rows:
+        if not isinstance(window_end, datetime):
+            continue
+        note_list: list[str]
+        if isinstance(notes, str):
+            note_list = [notes]
+        elif isinstance(notes, (list, tuple)):
+            note_list = [str(note) for note in notes]
+        else:
+            note_list = []
+        out.append(StoredStructureHour(
+            window_end=hour_floor(window_end),
+            source_row_counts=counts if isinstance(counts, dict) else {},
+            notes=tuple(note_list),
+        ))
+    return out
+
+
+def list_stored_structure_hours(uri: str, *, now: datetime) -> StructureHistory:
+    """Hours already stored in the backlog window, and the earliest hour ever stored.
+
+    The current hour is excluded from the window. It belongs to the live cycle.
+    """
+    import psycopg2
+
+    moment = hour_floor(now)
+    start = moment - timedelta(hours=BACKLOG_HOURS)
+    conn = psycopg2.connect(uri)
+    try:
+        cur = conn.cursor()
+        cur.execute("SET statement_timeout = 15000")
+        cur.execute("SELECT min(window_end) FROM whole_body_structure_hourly")
+        first = cur.fetchone()[0]
+        cur.execute(
+            "SELECT window_end, source_row_counts, notes "
+            "FROM whole_body_structure_hourly "
+            "WHERE window_end >= %s AND window_end < %s",
+            (start, moment),
+        )
+        rows = cur.fetchall()
+    finally:
+        conn.close()
+    first_end = hour_floor(first) if isinstance(first, datetime) else None
+    return StructureHistory(first_window_end=first_end, hours=stored_hours_from_rows(rows))
+
+
+def next_backlog_hour(
+    stored: list[StoredStructureHour],
+    *,
+    now: datetime,
+    skip: set[datetime] | None = None,
+    first_window_end: datetime | None = None,
+) -> datetime | None:
+    """Oldest missing hour in the last 48 closed hours, else the oldest degraded one.
+
+    ``skip`` holds hours this process already tried and could not publish. The current
+    hour is the live cycle's job, so it is not a candidate. Hours before the first row
+    the table ever stored are not candidates either: the producer had not started.
+    """
+    if first_window_end is None:
+        if not stored:
+            return None
+        first_window_end = min(row.window_end for row in stored)
+    blocked = {hour_floor(item) for item in (skip or set())}
+    moment = hour_floor(now)
+    start = max(moment - timedelta(hours=BACKLOG_HOURS), hour_floor(first_window_end))
+    expected: list[datetime] = []
+    hour = start
+    while hour < moment:
+        expected.append(hour)
+        hour += timedelta(hours=1)
+    have = {hour_floor(row.window_end): row for row in stored}
+    for hour in expected:
+        if hour not in have and hour not in blocked:
+            return hour
+    for hour in expected:
+        row = have.get(hour)
+        if row is None or hour in blocked:
+            continue
+        if structure_row_degraded(row.source_row_counts, row.notes):
+            return hour
+    return None
 
 
 def window_closed(raw: np.ndarray, names: list[str], idx: np.ndarray, window_end: datetime) -> bool:
@@ -168,11 +291,14 @@ def run_structure_cycle(
     biometrics_node: str = DEFAULT_BIOMETRICS_NODE,
     now: datetime | None = None,
     require_closed: bool = True,
+    publish_degraded: bool = True,
 ) -> Dict[str, Any]:
     """Load, compute, publish. Never raises; returns a summary for the worker to log.
 
     With require_closed, an hour whose last bus bucket is not stored yet is not published
-    (stage "window_incomplete"); the worker retries. Without it, the row is published with a note."""
+    (stage "window_incomplete"); the worker retries. Without it, the row is published with a note.
+    With publish_degraded false, a row that is still degraded is not published (stage
+    "still_degraded"), so a backlog pass does not overwrite a bad hour with another bad hour."""
     started = time.monotonic()
     moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     window_end = moment.replace(minute=0, second=0, microsecond=0)
@@ -199,6 +325,10 @@ def run_structure_cycle(
         logger.warning("whole_body_structure_cycle_failed: %s", exc, exc_info=True)
         return {"ok": False, "stage": "measurement", "error": str(exc), "structure_id": None,
                 "published": False, "elapsed_seconds": round(time.monotonic() - started, 3)}
+    if not publish_degraded and structure_row_degraded(row.source_row_counts, row.notes):
+        return {"ok": False, "stage": "still_degraded", "error": "hour still degraded; left the stored row",
+                "structure_id": row.structure_id, "published": False,
+                "elapsed_seconds": round(time.monotonic() - started, 3)}
     result = publish_structure(
         bus_url=bus_url,
         bus_enabled=bus_enabled,

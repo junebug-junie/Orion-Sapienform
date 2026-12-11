@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -196,3 +196,35 @@ WHOLE_BODY_STRUCTURE_SQL_COLUMNS: tuple[str, ...] = (
     "source_row_counts",
     "notes",
 )
+
+# A quarter of the 24 h window (288 five-minute buckets). A normal hour misses fewer than
+# this: the bus mirror leaves some buckets partial. More than this, or a row published
+# before its last bucket was stored, is a degraded hour (issue #4886).
+STRUCTURE_BUCKETS_MISSING_DEGRADED = 72
+_NEVER_STORED_NOTE = "never stored"
+
+
+def _missing_buckets(counts: Mapping[str, Any] | None, key: str) -> int:
+    if not isinstance(counts, Mapping):
+        return 0
+    raw = counts.get(key)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 0
+    return int(raw)
+
+
+def structure_row_degraded(source_row_counts: Mapping[str, Any] | None, notes: Any) -> bool:
+    """True when this hour was published on a hole the producer itself flagged.
+
+    A later clean row for the same hour may replace it once. A redelivery of a clean
+    hour, or another degraded row, must not.
+    """
+    if _missing_buckets(source_row_counts, "meta:window_bus_buckets_missing") > STRUCTURE_BUCKETS_MISSING_DEGRADED:
+        return True
+    if _missing_buckets(source_row_counts, "meta:window_body_buckets_missing") > STRUCTURE_BUCKETS_MISSING_DEGRADED:
+        return True
+    if isinstance(notes, str):
+        return _NEVER_STORED_NOTE in notes
+    if isinstance(notes, (list, tuple)):
+        return any(_NEVER_STORED_NOTE in str(note) for note in notes)
+    return False

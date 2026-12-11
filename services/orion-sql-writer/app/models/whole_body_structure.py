@@ -30,8 +30,9 @@ class WholeBodyStructureSQL(Base):
     (`orion.schemas.causal_geometry.WholeBodyStructureV1`), produced by orion-field-digester
     (`orion/substrate/whole_body_structure_producer.py`). Column names match the pydantic fields
     and `WHOLE_BODY_STRUCTURE_SQL_COLUMNS`. `structure_id` = "wbs:<window_end iso>" is
-    deterministic, so the model is insert-only and a re-delivered hour is skipped. Reader:
-    orion-hub `/api/causal-geometry/structure`.
+    deterministic, so a re-delivered hour is skipped. The one exception is a row the producer
+    flagged as degraded: a later clean row for that same hour replaces it once (issue #4886).
+    Reader: orion-hub `/api/causal-geometry/structure`.
     """
 
     __tablename__ = "whole_body_structure_hourly"
@@ -68,3 +69,29 @@ def prune_old_structure_rows(session, *, keep_days: int = STRUCTURE_RETENTION_DA
         .filter(WholeBodyStructureSQL.window_end < newest - timedelta(days=keep_days))
         .delete(synchronize_session=False)
     )
+
+
+def replace_degraded_structure_row(session, data: dict) -> bool:
+    """Overwrite one stored hour when it was published degraded and the new row is not.
+
+    Same primary key, new columns. A redelivery of a clean hour is left as it is. So is
+    another degraded row: the stored hour stays until a clean one arrives, and that clean
+    row is itself not replaced.
+    """
+    from orion.schemas.causal_geometry import structure_row_degraded
+
+    structure_id = data.get("structure_id")
+    if not structure_id:
+        return False
+    existing = session.get(WholeBodyStructureSQL, structure_id)
+    if existing is None:
+        return False
+    if not structure_row_degraded(existing.source_row_counts, existing.notes):
+        return False
+    if structure_row_degraded(data.get("source_row_counts"), data.get("notes")):
+        return False
+    for key, value in data.items():
+        if key != "structure_id":
+            setattr(existing, key, value)
+    session.commit()
+    return True

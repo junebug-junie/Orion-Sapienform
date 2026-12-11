@@ -658,10 +658,14 @@ def test_replica_thought_sql_drops_plans_and_held_back_answers():
                 "answered Prime's focus f2: challenge, delivered"),
             act("reply_old_ctl", "curiosity.replica", "curiosity_replica_reply:r6",
                 "answered Prime's focus f1: challenge (control)"),
+            act("reply_fail", "curiosity.replica", "curiosity_replica_reply:r7",
+                "woke: Prime's new focus f2 (act act_p) | failed: invalid_answer"),
+            act("reply_none", "curiosity.replica", "curiosity_replica_reply:r8",
+                "woke: Prime's new focus f2 (act act_p) | answered Prime's focus f2: no answer made (see notes)"),
             act("other", "prime", "curiosity_focus:f3", "not the replica"),
         ]
         async with pool.connection() as conn:
-            assert await fdb.insert(conn, "grammar_acts", rows) == 9
+            assert await fdb.insert(conn, "grammar_acts", rows) == 11
         import app.temporal_self_sources as sources_mod
         seen: list[str] = []
         adapter = sources_mod.ADAPTERS["replica_thought"]
@@ -672,9 +676,9 @@ def test_replica_thought_sql_drops_plans_and_held_back_answers():
             sources_mod.ADAPTERS["replica_thought"] = adapter
         # the SQL alone: no plan, no held-back answer, no held-back reply, no unstamped clean reply,
         # no old control sentence, no other actor. An old treated sentence and a stamped treated reply stay.
-        assert sorted(seen) == ["reply", "reply_new", "trt"]
+        assert sorted(seen) == ["reply", "reply_fail", "reply_new", "reply_none", "trt"]
         got = sorted(e.source_ref for e in events if e.source_kind == "replica_thought")
-        assert got == ["reply", "reply_new", "trt"]
+        assert got == ["reply", "reply_fail", "reply_new", "reply_none", "trt"]
         assert all("treated" not in e.label for e in events if e.source_kind == "replica_thought")
 
     with_db(scenario_fn)

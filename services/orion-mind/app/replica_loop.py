@@ -662,6 +662,16 @@ class ReplicaRuntime(MindLoopRuntime):
             return f"woke: Prime's new {t.kind} {t.target_id} (act {t.prime_act_id})"
         return f"woke: plan request for run {self._current.request.run_id}" if self._current else "woke: no request"
 
+    def _thought_close_note(self, woke: str, note: str) -> str:
+        """A reply stores the wake sentence and the conclusion as one note. The wake sentence repeats the
+        target id, so a guard that only saw the conclusion would miss it. An empty conclusion, or a joined
+        sentence that still names an arm, is stored empty: an empty note is not a replica thought."""
+        if woke.startswith("woke: Prime's new "):
+            joined = f"{woke} | {note}" if note else woke
+            if not str(note or "").strip() or _ARM_IN_NOTE.search(joined):
+                return ""
+        return f"{woke} | {note}"
+
     def _want_extras(self) -> dict[str, Any]:
         if self._current is None and self._current_reply is not None:
             return {"object_ref": f"prime_act:{self._current_reply.prime_act_id}"}

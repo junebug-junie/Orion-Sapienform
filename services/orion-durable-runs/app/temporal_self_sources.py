@@ -490,9 +490,10 @@ WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
     #   * plans (curiosity_replica_plan:*) are never read: the replica plans only replica_order runs, so a plan in the
     #     now would tell Orion which runs drew that arm of the three-arm curiosity test (issue #3183);
     #   * a held-back answer or reply (test_before 'holdback:control') is never read: it must not reach Prime.
-    #   * a reply (curiosity_replica_reply:*) is read only when test_before is holdback:treated, or the note is an
-    #     old treated sentence (null test_before and ' (treated)' or ' (treated, delivered)'). A clean reply with a
-    #     null stamp is the restart-skew window and is not read, so restart order cannot show a held-back reply.
+    #   * a reply (curiosity_replica_reply:*) with a finished stance and an empty stamp is not read: that shape is
+    #     the restart window, where a held-back reply cannot be told from a treated one. An old treated sentence
+    #     (null stamp and ' (treated)' or ' (treated, delivered)') is still read. A failure, a preemption, and
+    #     "no answer made" drew no arm, so an empty stamp still reads.
     # Answer horizons are 24 h, so opened_at (the indexed column) is widened by two days.
     SourceQuery("replica_thought", """
 SELECT act_id, actor, verb, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note,
@@ -511,6 +512,13 @@ WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer') AND opened_at >
         outcome_note LIKE '%% (treated)%%'
         OR outcome_note LIKE '%% (treated, delivered)%%'
       )
+    )
+    OR (
+      coalesce(test_before, '') = ''
+      AND coalesce(outcome_note, '') NOT LIKE '%% (control%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: support%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: challenge%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: refuse%%'
     )
   )
 """, slack=timedelta(days=2), optional_table="grammar_acts", surprise_kind_from="grammar_acts",

@@ -1120,25 +1120,33 @@ REPLICA_STANCES = ("support", "challenge", "refuse")
 _REPLY_ARM = re.compile(r" \((?:treated|control)(?:, delivered)?\)")
 _REPLY_CONTROL = re.compile(r" \(control(?:, delivered)?\)")
 _REPLY_LEGACY_TREATED = re.compile(r" \(treated(?:, delivered)?\)")
+# A finished reply names a stance. With no stored arm, that shape is the restart window: treated and
+# control cannot be told apart. A failure, a preemption, and "no answer made" do not name a stance.
+_REPLY_STANCE_ANSWER = re.compile(r"answered Prime's .*: (?:support|challenge|refuse)\b", re.IGNORECASE)
 # Drift guard: if the replica's note wording changes and an arm marker survives the strip, the note is dropped,
 # never shown. Losing one thought is cheap; one leaked arm unblinds the holdback test.
 _ARM_LEFT = re.compile(r"\((?:treated|control)\b|\bholdback\b|\breplica_order\b|\barm\s*[=:]", re.IGNORECASE)
 
 
 def _reply_stamp_shown(row: Row, raw: str) -> bool:
-    """A reply is shown only with a stored treated arm, or an old treated sentence.
+    """A finished reply is shown only with a stored treated arm, or an old treated sentence.
 
     Answers are not replies, so they pass. ``holdback:treated`` is the new close. A null stamp plus
-    `` (treated)`` or `` (treated, delivered)`` is a row written before the arm was stored. Anything
-    else with a null stamp, including a clean treated note from a restart skew, is not shown."""
+    `` (treated)`` or `` (treated, delivered)`` is a row written before the arm was stored. A null stamp
+    plus a finished stance (``answered Prime's …: support|challenge|refuse``) is the restart window, and
+    is not shown. A failure, a preemption, or "no answer made" drew no arm, so a null stamp still shows."""
     if not str(row.get("object_ref") or "").startswith("curiosity_replica_reply:"):
         return True
     arm = str(row.get("test_before") or "")
     if arm == "holdback:treated":
         return True
-    if not arm:
-        return _REPLY_LEGACY_TREATED.search(raw) is not None
-    return False
+    if arm:
+        return False
+    if _REPLY_LEGACY_TREATED.search(raw):
+        return True
+    if _REPLY_CONTROL.search(raw) or _REPLY_STANCE_ANSWER.search(raw):
+        return False
+    return True
 
 
 def replica_note_names_arm(row: Row) -> bool:

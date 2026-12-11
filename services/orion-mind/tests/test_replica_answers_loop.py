@@ -219,6 +219,16 @@ def test_a_reply_thought_records_the_arm_on_the_close_and_not_in_the_note():
     # A bare arm word in the stance cannot be cleaned. An empty note is not an experience.
     assert reply_close_note("focus", "f1", stance="control", delivered=True) == ""
     assert reply_close_note("focus", "f1 (treated)", stance="treated", delivered=False) == ""
+    # The stored note is the wake sentence plus the conclusion. The wake sentence repeats the target id.
+    rt = answers_runtime(REFUSE)
+    woke = "woke: Prime's new focus f1 (treated) (act act_prime)"
+    conclusion = reply_close_note("focus", "f1 (treated)", stance="challenge", delivered=True)
+    assert conclusion == "answered Prime's focus: challenge, delivered"
+    assert rt._thought_close_note(woke, conclusion) == ""
+    assert rt._thought_close_note("woke: Prime's new focus f1 (act act_prime)", "") == ""
+    clean_woke = "woke: Prime's new signal sig1 (act act_prime)"
+    clean_note = reply_close_note("signal", "sig1", stance="refuse", delivered=True)
+    assert rt._thought_close_note(clean_woke, clean_note) == f"{clean_woke} | {clean_note}"
 
 
 def test_a_held_back_refusal_is_recorded_but_never_applied_or_shown_to_prime():

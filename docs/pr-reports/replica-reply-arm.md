@@ -35,7 +35,7 @@ It does not rewrite old reply rows. Those still lose the arm by the old sentence
 
 ## Outcome moved
 
-A control reply can no longer reach Orion's now just because its sentence changed shape. The week gate can be checked while the curiosity test is still hiding plans.
+A control reply can no longer reach Orion's now just because its sentence changed shape. The week gate can be counted while plans stay hidden. It cannot be checked on the current week. It starts when this code is deployed on the SQL writer, durable-runs, and the mind. About 6 acts a week are shown, so the floor of 10 may take longer than seven days.
 
 ## Current architecture
 
@@ -87,14 +87,14 @@ The replica opens a reply thought before the model answers, so the arm does not 
   services/orion-mind/tests/test_replica_loop.py \
   tests/test_act_ledger_contract.py \
   -q --tb=short -p no:cacheprovider
-85 passed after the unstamped-reply drop, the empty-note fallback, and the answer-log pin.
+99 passed after the joined-note guard and the narrower unstamped drop (that run includes the mind-loop tests).
 services/orion-sql-writer/tests/test_act_ledger_integration.py::test_late_open_keeps_an_arm_the_close_already_stored
 1 passed on a disposable Postgres (postgres:16, database scratch, port 55433).
 
 services/orion-durable-runs/tests/test_temporal_self_chronicle_postgres.py
 passed on that same disposable Postgres, then the container was removed: 1 passed.
-Rows in: plan, held-back answer, treated answer, old treated reply, clean control reply, stamped clean reply, unstamped clean reply, old control sentence, other actor (9).
-Rows out: the old treated reply, the stamped clean reply, and the treated answer. The plan, both held-back replies, the unstamped clean reply, the held-back answer, and the other actor were absent.
+Rows in: plan, held-back answer, treated answer, old treated reply, clean control reply, stamped clean reply, unstamped finished reply, old control sentence, failed reply, no-answer reply, other actor (11).
+Rows out: the old treated reply, the stamped clean reply, the failed reply, the no-answer reply, and the treated answer. The plan, both held-back replies, the unstamped finished reply, the held-back answer, and the other actor were absent.
 ```
 
 ## Evals run
@@ -128,10 +128,16 @@ UNVERIFIED on the running system.
   - Evidence: `test_a_new_reply_note_does_not_name_the_arm_and_old_notes_still_strip` pins the log format string.
 - Finding: a new mind with an old writer would store a clean note and a null stamp, and the chronicle would show a held-back reply.
   - Fix: a reply is shown only with `holdback:treated`, or with a null stamp and an old ` (treated)` sentence. A clean note with a null stamp is dropped, in the SQL and in the Python reader.
-  - Evidence: chronicle test, 9 rows in, 3 out. The unstamped clean reply was absent.
+  - Evidence: chronicle test, 11 rows in, 5 out. The unstamped finished reply was absent. The failed reply and the no-answer reply were present.
 - Finding: if the note cannot be cleaned, the fallback `answered Prime` would still count toward the floor of 10.
   - Fix: the fallback is an empty note. An empty note is not a replica thought.
   - Evidence: `reply_close_note("focus", "f1", stance="control", delivered=True)` returns `""`.
+- Finding: the stored note is the wake sentence plus the conclusion, so an empty conclusion was still a non-empty note, and the wake sentence puts the target id back.
+  - Fix: a reply whose conclusion is empty, or whose joined sentence still names an arm, is stored with an empty note.
+  - Evidence: `test_a_reply_thought_records_the_arm_on_the_close_and_not_in_the_note` checks the joined string.
+- Finding: a reply that failed, or that made no answer, has an empty stamp. The first unstamped filter hid those thoughts too.
+  - Fix: only a finished stance with an empty stamp is hidden. A failure and "no answer made" stay.
+  - Evidence: chronicle test includes both, and both are in the rows that come out.
 
 ## Restart required
 

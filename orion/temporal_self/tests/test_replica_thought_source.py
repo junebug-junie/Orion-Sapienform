@@ -88,6 +88,9 @@ def test_registered_on_the_curiosity_organ_and_read_by_the_chronicle():
     assert "coalesce(test_before, '') = 'holdback:treated'" in q
     assert "outcome_note LIKE '%% (treated)%%'" in q
     assert "outcome_note LIKE '%% (treated, delivered)%%'" in q
+    assert "NOT LIKE '%%answered Prime''s %%: support%%'" in q
+    assert "NOT LIKE '%%answered Prime''s %%: challenge%%'" in q
+    assert "NOT LIKE '%%answered Prime''s %%: refuse%%'" in q
     assert "curiosity_offer_plans" not in q  # pick reasons never reach Orion's prompt
     assert "slack=timedelta(days=2)" in q and "interval '2 days'" in q
 
@@ -140,6 +143,11 @@ def test_a_new_reply_note_does_not_name_the_arm_and_old_notes_still_strip():
     assert S.replica_thought(_row(outcome_note=clean, test_before="holdback:control")) is None
     assert S.replica_thought(_row(outcome_note=clean)) is None
     assert S.replica_thought(_row(outcome_note=clean, test_before="")) is None
+    failed = "woke: Prime's new focus 82d8e2a1 (act act_41) | failed: invalid_answer"
+    failed_row = S.replica_thought(_row(outcome_note=failed))
+    assert failed_row is not None and "invalid_answer" in failed_row.label
+    no_answer = "woke: Prime's new focus f1 (act act_p) | answered Prime's focus f1: no answer made (see notes)"
+    assert S.replica_thought(_row(outcome_note=no_answer)) is not None
     shown = S.replica_thought(_row(outcome_note=clean, test_before="holdback:treated"))
     assert shown is not None and shown.label == clean
     assert "treated" not in shown.label and "control" not in shown.label and "holdback" not in shown.label

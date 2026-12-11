@@ -8,7 +8,7 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 from orion.schemas.temporal_self import ARC_CITE_MARK, SEED_CITE_MARK, sql_model_cite
 
@@ -44,9 +44,21 @@ def _at_least_flood(experiences: int, total: int) -> bool:
 
 
 def _used_count(organ: dict) -> int:
-    if "used_by_other" in organ:
+    """The used count on a report dict. The letter passes objects, which never reach this.
+
+    A dict with neither key is a bookkeeping gap, not a real zero. A dict with both keys at
+    different numbers is two stories, and neither is chosen.
+    """
+    has_used = "used_by_other" in organ
+    has_cites = "cites_received" in organ
+    if has_used and has_cites and int(organ["used_by_other"]) != int(organ["cites_received"]):
+        raise ValueError(
+            f"organ {organ.get('organ')!r} has used_by_other {organ['used_by_other']!r} "
+            f"and cites_received {organ['cites_received']!r}"
+        )
+    if has_used:
         return int(organ["used_by_other"])
-    if "cites_received" in organ:
+    if has_cites:
         return int(organ["cites_received"])
     raise ValueError(f"organ {organ.get('organ')!r} has no used count")
 
@@ -56,6 +68,8 @@ def _organ_counts(organs) -> list[tuple[str, int, int]]:
     rows: list[tuple[str, int, int]] = []
     for organ in organs:
         if isinstance(organ, dict):
+            if "organ" not in organ or "experiences" not in organ:
+                raise ValueError(f"organ row is missing organ or experiences: {sorted(organ)}")
             rows.append((str(organ["organ"]), int(organ["experiences"]), _used_count(organ)))
         else:
             rows.append((str(organ.organ), int(organ.experiences), int(organ.used_by_other)))
@@ -68,24 +82,40 @@ def _pct(used: int, experiences: int) -> str:
     return f"{used / experiences:.2%}"
 
 
-def use_rate_summary(*, used: int, experiences: int, closed: list[str], registered: int, organs) -> list[str]:
+def use_rate_summary(*, used: int, experiences: int, closed: list[str], registered: int, organs,
+                     read_at: datetime | None = None) -> list[str]:
     """The summary lines shared by the daily roundup and the coverage report.
 
-    Line 1 is the headline rate, then how many organs were cited at least once. Line 2 names
-    every organ that wrote at least 1 in 10 of this window's registered rows, that group's rate,
-    and the rate for the other rows. The two groups have to add up to the headline counts. When
-    they do not, line 2 says the flood line was withheld and prints both totals. When no organ
-    is that large, line 2 says so. A window with no experiences has line 1 only.
+    Line 1 is the headline rate, then how many organs were cited at least once. Those words are
+    the print name for the field ``closed_organs``. The spec, the JSON, and eval E4 still say
+    closed organs. They count the same set. Line 2 names every organ that wrote at least 1 in 10
+    of this window's registered rows, that group's rate, and the rate for the other rows.
+
+    The two groups have to add up to the headline counts. When they do not, line 2 says the flood
+    line was withheld and prints both totals. That withhold is insurance for a caller that passes
+    two different totals. Both live callers pass one ``use_rate`` result, whose organ rows already
+    sum to the headline, so the withheld line does not fire on them and it is not a cross-check of
+    the letter against the report. When no organ is that large, line 2 says so. A window with no
+    experiences has line 1 only.
+
+    ``read_at`` is the clock of this read. The rate is the rows and cites stored by then. A cite
+    or a row written later is absent, so a stored letter is that read, not a later settled count.
+    A naive ``read_at`` is refused.
 
     Arguments are keyword-only. A swapped count would otherwise print a sentence that looks finished.
     """
+    if read_at is not None and read_at.tzinfo is None:
+        raise ValueError("read_at needs a timezone")
     phrase = flood_cut_phrase()
     names = ", ".join(closed) or "none"
-    lines = [
+    headline = (
         f"experience use rate: {used} / {experiences} = {_pct(used, experiences)} "
         f"(cited by another organ within 24 h). "
         f"Cited at least once: {len(closed)} of {registered} ({names})."
-    ]
+    )
+    if read_at is not None:
+        headline += f" Read at {read_at.isoformat(timespec='seconds')}."
+    lines = [headline]
     if experiences <= 0:
         return lines
     rows = sorted(_organ_counts(organs), key=lambda row: (-row[1], row[0]))

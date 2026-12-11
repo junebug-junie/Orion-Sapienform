@@ -73,6 +73,7 @@ def test_gather_reads_the_roundup_only_when_asked():
     assert m.organ_roundup is not None and m.organ_roundup.day == fx.LETTER_DATE and not m.organ_roundup.unread
     assert m.sources["organ_roundup"] == OrionDaySourceStatusV1(status="ok", count=1)
     organs.check_lines(m.organ_roundup.lines)
+    assert any("Read at " in line for line in m.organ_roundup.lines)
 
 
 def test_the_letter_renders_the_shared_summary_lines():

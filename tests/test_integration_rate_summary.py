@@ -86,10 +86,66 @@ def test_a_row_with_no_used_count_is_refused():
 
 
 def test_a_flood_line_is_withheld_when_the_rows_do_not_add_up():
+    # Neither live caller builds this input. The letter passes use_rate objects. The report
+    # copies cites_received from the same use_rate headline. This is insurance, not coverage
+    # of a path that runs today.
     lines = _summary(used=5, experiences=100, closed=["a"], registered=2,
                      organs=_organs([("a", 60, 0), ("b", 40, 0)]))
     assert lines[1] == "flood line withheld: organ rows 0/100, headline 5/100."
     assert "together" not in lines[1]
+
+
+def test_one_use_rate_result_is_not_withheld():
+    from datetime import datetime, timezone
+
+    from orion.integration.organs import load_organs
+    from orion.temporal_self.now import use_rate
+
+    rate = use_rate(
+        {"reading_turn": 4, "gpu_wait": 2},
+        [("reading_turn:a", "reading_turn", "prime")],
+        window_start=datetime(2026, 12, 10, tzinfo=timezone.utc),
+        window_end=datetime(2026, 12, 11, tzinfo=timezone.utc),
+        registry=load_organs(),
+    )
+    shared = dict(used=rate.used_by_other, experiences=rate.experiences,
+                  closed=list(rate.closed_organs), registered=rate.registered_organs)
+    from_objects = use_rate_summary(**shared, organs=rate.organs)
+    from_dicts = use_rate_summary(**shared, organs=[
+        {"organ": o.organ, "experiences": o.experiences, "cites_received": o.used_by_other}
+        for o in rate.organs])
+    assert from_objects == from_dicts
+    assert not any("withheld" in line for line in from_objects)
+
+
+def test_two_used_counts_that_disagree_are_refused():
+    with pytest.raises(ValueError, match="cites_received"):
+        _summary(used=1, experiences=10, closed=[], registered=1, organs=[{
+            "organ": "a", "experiences": 10, "used_by_other": 1, "cites_received": 0,
+        }])
+    lines = _summary(used=1, experiences=10, closed=["a"], registered=1, organs=[{
+        "organ": "a", "experiences": 10, "used_by_other": 1, "cites_received": 1,
+    }])
+    assert "withheld" not in lines[1]
+
+
+def test_a_row_missing_its_name_or_its_experiences_is_refused():
+    with pytest.raises(ValueError, match="missing organ or experiences"):
+        _summary(used=0, experiences=1, closed=[], registered=1,
+                 organs=[{"experiences": 1, "cites_received": 0}])
+
+
+def test_the_read_clock_is_printed_on_the_headline():
+    from datetime import datetime, timezone
+
+    when = datetime(2026, 12, 11, 7, 24, 58, tzinfo=timezone.utc)
+    lines = _summary(used=23, experiences=2679, closed=["dream"], registered=21,
+                     organs=_organs([("dream", 1, 1), ("prediction", 2678, 22)]),
+                     read_at=when)
+    assert lines[0].endswith(" Read at 2026-12-11T07:24:58+00:00.")
+    with pytest.raises(ValueError, match="timezone"):
+        _summary(used=0, experiences=0, closed=[], registered=1, organs=[],
+                 read_at=datetime(2026, 12, 11, 7, 24, 58))
 
 
 def test_the_summary_refuses_positional_arguments():

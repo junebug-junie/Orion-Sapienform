@@ -263,7 +263,8 @@ def _counts(pairs: Iterable[tuple[str, int]]) -> str:
 
 
 def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: OrganRegistry,
-          unread: Optional[Mapping[str, str]] = None) -> Roundup:
+          unread: Optional[Mapping[str, str]] = None, *,
+          read_at: datetime | None = None) -> Roundup:
     """Pure: the roundup from the query rows (missing names read as no rows; ``unread`` names why)."""
     unread = dict(unread or {})
     a, b = day_bounds(day)
@@ -415,7 +416,7 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
         L.append(f"quiet organs (0 experiences, 0 acts, 0 reads, 0 cites): {len(quiet)} ({', '.join(quiet)})")
     L.extend(use_rate_summary(
         used=rate.used_by_other, experiences=rate.experiences, closed=list(rate.closed_organs),
-        registered=rate.registered_organs, organs=rate.organs))
+        registered=rate.registered_organs, organs=rate.organs, read_at=read_at))
     note = integration_rate_footnote(as_of=day)
     if note:
         L.append(f"  {note}")
@@ -450,7 +451,8 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
 # --------------------------------------------------------------------------- readers
 
 
-def read_sync(day: date, fetch: Callable[[str], list[Mapping[str, Any]]], registry: OrganRegistry) -> Roundup:
+def read_sync(day: date, fetch: Callable[[str], list[Mapping[str, Any]]], registry: OrganRegistry, *,
+              read_at: datetime | None = None) -> Roundup:
     """The dig CLI's reader: ``fetch(sql)`` returns rows or raises (ReadOnlyPsql through psql_rows)."""
     rows: dict[str, list[Mapping[str, Any]]] = {}
     unread: dict[str, str] = {}
@@ -459,10 +461,11 @@ def read_sync(day: date, fetch: Callable[[str], list[Mapping[str, Any]]], regist
             rows[name] = fetch(sql)
         except Exception as exc:  # noqa: BLE001 -- named in an UNREAD line, never shown as empty
             unread[name] = f"{type(exc).__name__}: {exc}"[:300]
-    return build(day, rows, registry, unread)
+    return build(day, rows, registry, unread, read_at=read_at)
 
 
-async def read_async(conn: Any, day: date, registry: OrganRegistry) -> Roundup:
+async def read_async(conn: Any, day: date, registry: OrganRegistry, *,
+                     read_at: datetime | None = None) -> Roundup:
     """The day letter's reader: an asyncpg-style connection (``fetch``)."""
     rows: dict[str, list[Mapping[str, Any]]] = {}
     unread: dict[str, str] = {}
@@ -471,7 +474,7 @@ async def read_async(conn: Any, day: date, registry: OrganRegistry) -> Roundup:
             rows[name] = [dict(r) for r in await conn.fetch(sql)]
         except Exception as exc:  # noqa: BLE001
             unread[name] = f"{type(exc).__name__}: {exc}"[:300]
-    return build(day, rows, registry, unread)
+    return build(day, rows, registry, unread, read_at=read_at)
 
 
 def check_window(start: date, end: date) -> None:

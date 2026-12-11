@@ -22,11 +22,11 @@ The parent epic is one now, hunger, projects, and choice. issue #3434.
 
 ## What this changes
 
-The day letter's organ section and the coverage report end on two lines. The first is still the headline rate, and it says "cited at least once" instead of "closed organs." The second names every organ that wrote at least 1 in 10 of this window's registered rows, with that group's rate, then the rate for the other rows. The two groups have to add up to the headline. When they do not, the second line says the flood line was withheld and prints both totals. A row with no used count is refused instead of printed as zero.
+The day letter's organ section and the coverage report end on two lines. The first is still the headline rate. It says "cited at least once" for the set the field `closed_organs` already counts, and it names the clock of the read. The second names every organ that wrote at least 1 in 10 of this window's registered rows, with that group's rate, then the rate for the other rows. The two groups have to add up to the headline. When they do not, the second line says the flood line was withheld and prints both totals. A row with no used count, or two used counts that disagree, is refused instead of printed as zero.
 
 ## What this does not do
 
-It does not change which cites count. It does not make an organ read the now. It does not retire the old act-use table. It does not change the JSON from GET /temporal-self/integration. The running Hub has not been rebuilt, so tonight's letter is unchanged until Hub is rebuilt from main after merge.
+It does not change which cites count. It does not make an organ read the now. It does not retire the old act-use table. It does not change the JSON from GET /temporal-self/integration, and it does not rename the field `closed_organs`. It does not rewrite letters already stored. The running Hub has not been rebuilt, so tonight's letter is unchanged until Hub is rebuilt from main after merge.
 
 ## Summary
 
@@ -50,8 +50,9 @@ No service contract, bus channel, or schema. Printed text only, in the roundup t
 ## Files changed
 
 - `orion/integration/coverage.py`: the shared summary lines.
-- `orion/dig/organs.py`: the roundup uses them.
-- `scripts/report_integration_coverage.py`: the report uses them.
+- `orion/dig/organs.py`: the roundup uses them. The letter reader and the dig reader can stamp the read clock.
+- `orion/orion_day/gather.py` and `orion/dig/__main__.py`: the live readers pass that clock.
+- `scripts/report_integration_coverage.py`: the report uses them, and stamps its own read.
 - `tests/test_integration_rate_summary.py`: a 24-hour coverage shape from 2026-12-11 18:51Z (not a letter day), the quiet window, the exact 1-in-10 boundary, a missing used count, and a withheld flood line.
 - `orion/dig/tests/test_organs.py` and `tests/test_report_integration_coverage.py`: the new ending string.
 - `orion/orion_day/tests/test_organ_roundup_letter.py`: the letter fixture's ending is the shared summary, and the rendered letter includes those lines.
@@ -77,7 +78,7 @@ No service contract, bus channel, or schema. Printed text only, in the roundup t
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/pytest tests/test_integration_rate_summary.py tests/test_report_integration_coverage.py orion/dig/tests/test_organs.py orion/orion_day/tests/test_organ_roundup_letter.py -q
-53 passed
+57 passed
 ```
 
 ## Evals run
@@ -99,7 +100,7 @@ The second line is a partition of the existing use rate, not a new sensor.
 1. Provenance. `experiences` and `used_by_other` come from `use_rate`, which counts `temporal_self_event` and valid `experience_use` rows. The 1-in-10 cut only chooses which names are printed. The words "this window's registered rows" match that total: kinds no organ claims stay in `unregistered_kinds` and out of the headline.
 2. Independence. The flood group and the rest add up to the headline's used count and its experience count, or the flood sentence is withheld. Same cites, split by who wrote the row. The cut is `n * 10 >= total`, from `FLOOD_NUMERATOR = 1` and `FLOOD_DENOMINATOR = 10`.
 3. Theory. A single rate is dominated by whoever writes the most rows. Naming anyone who wrote at least 1 in 10 keeps that visible. 1 in 10 is a length rule for the sentence, not a claim about a special boundary. Which organs cross it depends on the window. A daily letter can name camera while a 7-day coverage window does not. The header already names the window.
-4. Live letter day, Denver 10 December, re-read 2026-12-11 through `scripts/orion_sql_read.py` (window 2026-12-10 07:00Z to 2026-12-11 07:00Z). 2,680 registered experiences, 0 unregistered. Cited by another organ within 24 h: 26 (0.97%), 13 of 21 organs. The four largest writers: prediction 798, metacognition 795, camera 443, body 354, together 2,390. Of those, 7 were cited (0.29%). The other rows: 19 of 290. Cites the letter SQL still counts after Denver midnight: 3 experiences (intention, personality, projects). Capped at day end the headline is 23 of 2,680 (0.86%). The flood stays 7 of 2,390. The gap between the flood and the rest is not an artifact of when the letter renders.
+4. Live letter day, Denver 10 December, read through `scripts/orion_sql_read.py`. The stored letter was written at 2026-12-11 07:24:58Z and prints `23 / 2679 = 0.86%`, 10 of 21 organs. A later re-read of the same window (2026-12-10 07:00Z to 2026-12-11 07:00Z) is 26 of 2,680 (0.97%), 13 of 21, 0 unregistered. Three cites that the 24 h rule still counts landed after that letter: personality at 07:27:24Z, intention and projects at 10:02:42Z. The denominator grew by one experience after the letter. Which organ wrote that row is UNVERIFIED. Those three cites are not the four large writers (prediction 798, metacognition 795, camera 443, body 354, together 2,390 on the later read; 7 of them cited). The flood's used count on this day did not move with the letter clock. The headline and the cited-once list did. The new line prints the read clock so a stored letter can be compared with a later re-read. The rate is still whatever had been written at that clock.
 5. Existing mechanism. The per-organ lines above the summary already listed every organ. This changes the summary both readers share.
 6. Reversibility. Delete the second line. No schema, no training default.
 
@@ -125,6 +126,18 @@ The 24-hour shape frozen in `tests/test_integration_rate_summary.py` is the cove
 - Finding: the letter fixture still hard-coded the old ending.
   - Fix: the fixture tail is `use_rate_summary` output, and the rendered letter must include it.
   - Evidence: `test_the_letter_renders_the_shared_summary_lines`.
+- Finding: the withheld line cannot fire on either live caller, and a raise inside the roundup would drop the whole organ section.
+  - Fix: the withhold stays insurance for two different totals. A test pins that one `use_rate` result, as objects and as the report's dicts, is not withheld. The letter passes those objects, so the dict raise is not on the letter path. The existing gather rule still names a broken source and drops that section. It was not changed.
+  - Evidence: `test_one_use_rate_result_is_not_withheld`. `gather_organ_roundup` is still inside `_read`.
+- Finding: two used-count keys could disagree, and a row missing its name failed with `KeyError`.
+  - Fix: disagreeing keys raise `ValueError`. A row missing `organ` or `experiences` raises `ValueError`.
+  - Evidence: `test_two_used_counts_that_disagree_are_refused`, `test_a_row_missing_its_name_or_its_experiences_is_refused`.
+- Finding: the stored 10 December letter prints 23 of 2,679 at 07:24:58Z, and a later re-read of that day is 26 of 2,680. The headline is the read, not a settled day.
+  - Fix: the letter, the dig command, and the coverage report print `Read at` with the clock of that read.
+  - Evidence: the stored row and the three later cites, in the metric gate. `test_the_read_clock_is_printed_on_the_headline`. The letter gather test asserts the stamp.
+- Finding: the print says "Cited at least once" while the spec, the JSON, and eval E4 still say closed organs.
+  - Fix: the summary docstring and the report docstring record the alias. The field name stays `closed_organs`. The next done-when count is that field, which is the same set the sentence lists.
+  - Evidence: `use_rate_summary` docstring. E4 compares `closed_organs`, `experience_use_rate`, and `experiences`, not the sentence.
 
 ## Restart required
 

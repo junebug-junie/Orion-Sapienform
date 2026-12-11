@@ -41,12 +41,12 @@ pass the move's four words to the verb `skills.body.traverse.v1` (issue #4932). 
    (only a chat with Juniper may ask). It is not a claim that she chose the motion. No dispatch flag. This is the same path the container
    bring-up route uses to send a skill with arguments.
 7. The verb runs its own checks unchanged: origin gate, the four words, an armed session from the Hub's body
-   state, effort. Then the Pi's lease and admission (RC activity in the last 300 s, rate) decide.
-8. The command prints the verb's answer: status, reason, a wait time, the action id.
+   state, effort. Then the Pi's lease and admission (RC activity in the last 600 s, rate) decide.
+8. The command prints the verb's answer: status, reason, a wait time, the action id. The Hub reads that answer from the verb's step, the highest order that carries it. It does not read the top-level metadata. That place never has the answer, and a completed move read from there comes back as unknown (PR #4964).
 9. Before the Hub call, and again when the answer (or the loss of it) is known, the command appends one
    line to `$ORION_DIG_HOME/body/moves.jsonl`. The line says `chooser` orion. It does not carry why
    (issue #4948). It carries the Hub's refusal code `why_code` (caller, not_live, stopped, not_her_chat,
-   one_move_at_a_time, cap) and `witness` null: the line is a receipt, not a verdict, until the camera
+   one_move_at_a_time, cap, bus_unavailable) and `witness` null: the line is a receipt, not a verdict, until the camera
    witness is calibrated (issue #4945). Copied upstream words are capped at 160 characters, and an
    `action_id` that does not start with the verb's `ACTION_ID_PREFIX` is dropped. `dig body moves [<n>]`
    reads the file: one entry per ask (its asked line plus its outcome line, joined on turn id and
@@ -142,12 +142,12 @@ This gate is a guard against moves nobody asked for, not a security boundary. Or
 in one container (the harness governor), so one turn can read another's environment; turn ids appear in the
 Hub's logs; and issue #4359 (any turn can publish on any bus channel, including
 `orion:physical_body:action_request`) is open. The barrier that does not depend on any of this is on the
-Pi: a session Juniper armed at the car and RC activity in the last 300 s.
+Pi: a session Juniper armed at the car and RC activity in the last 600 s.
 
 
 - A turn id is not a secret. A process that learns the id of her running turn could ask during that turn
   (for example a concurrent background turn, if some Hub read API shows running turn ids). A per-turn token
-  given only to that turn's Bash would close this; it needs a harness change: issue #4959. It still needs the session Juniper armed at the car and RC activity in the last 300 s. Those
+  given only to that turn's Bash would close this; it needs a harness change: issue #4959. It still needs the session Juniper armed at the car and RC activity in the last 600 s. Those
   guards are on the Pi and do not depend on the Hub.
 - A loop inside one turn: stopped at 3 moves sent.
 - A lost connection after the request left: the command prints "unknown", never "refused". `body car`

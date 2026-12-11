@@ -167,7 +167,7 @@ def _moves_used(r, ls):
 
 
 def _rc_stale(r, ls):
-    ls.last_rc_mono -= 301.0
+    ls.last_rc_mono -= r.rt.cfg.rc_fresh_s + 1.0
     return r.ask(ls.lease_id)
 
 

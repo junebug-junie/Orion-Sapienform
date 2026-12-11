@@ -52,7 +52,8 @@ path of a file with the full result; read only what you need from that file.
   body [<date>|<organ>|<part>]  your body: machines, services, stores, ... -> organs. None =
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
-  body car|moves [<n>]   car drives, body changes | your move asks.
+  body car [<n>]         car drives and body changes.
+  body moves [<n>]       your asks to move the car, one line per ask.
   body move <dir> <effort> <ms> --why "..."  ONE car move, in a chat turn with Juniper.
   capacities [gaps]      VSM jobs your parts do: by rule, by Juniper's confirmation, claimed.
   capacity claim <part> <job> because <reason>   claim a job for a live part (a lasting write);

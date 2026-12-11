@@ -71,7 +71,7 @@ OUTCOME_UNKNOWN = "outcome_unknown"
 # "orion"; orion-actions, workflows, the capability bridge and the harness set nothing or a dispatch flag.
 # LIMIT: the mark is the Hub's word, not proof of a keyboard. Any client that posts to Hub /api/chat on the
 # non-unified path (an eval script, a coding session) gets the same mark. The guards that do not depend on
-# it are on the Pi: a lease Juniper armed at the car and RC activity in the last 300 s. The one surface that
+# it are on the Pi: a lease Juniper armed at the car and RC activity in the last 600 s. The one surface that
 # passes the four words (issue #4932), Hub POST /api/body/move (services/orion-hub/scripts/body_move_routes.py),
 # sets the mark only after the live-turn check. The mark means the ask is inside her chat. It is not
 # authorship. The Pi's source=orion names the channel. The dig ask file says chooser=orion.

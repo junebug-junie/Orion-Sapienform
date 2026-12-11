@@ -25,14 +25,15 @@ Nothing runs differently. Juniper and later builders get a decided plan: what ro
 
 ## What this does not do
 
-It builds nothing. No schema, no service change, no Hub tab. It does not fill the parent-chain field across organs (it decides not to, and says what that costs). It does not cover ideas 5-8. All measures except link turnover are UNVERIFIED on live data until the Patch 2 replay eval.
+It builds nothing. No schema, no service change, no new Hub section. Juniper decided on 2026-12-11 that the picture shares the Inner Sky card, as tabs beside the sky, and that thought paths are kept 180 days. It does not fill the parent-chain field across organs (it decides not to, and says what that costs). It does not cover ideas 5-8. All measures except link turnover are UNVERIFIED on live data until the Patch 2 replay eval.
 
 ## Summary
 
 - New design spec for the Orion Mind Atlas, in design-mode headings.
 - Rail inventory for Juniper's "not everything goes through cortex" concern: which organ-to-organ paths leave a stored row with time, caller and correlation id, and which do not.
-- Decisions: mass = work (tokens + GPU seconds); concepts recomputed per window with a birth/split/merge family tree; tracts stored 180 days; parent chain not filled fleet-wide.
-- Patch order: storage first (rollup publishers + `bus_tract`), then reducer + replay eval, Hub tab, Orion's read, journal tool.
+- Decisions: mass = work (tokens + GPU seconds); concepts recomputed per window with a birth/split/merge family tree; tracts stored 180 days, then pruned; parent chain not filled fleet-wide.
+- Juniper, 2026-12-11: the atlas lives in the Inner Sky card (tabs: Inner Sky, Clouds, Mesh, Block, Cites), not a new Hub section. Thought paths are kept 180 days. Windows and concepts are kept.
+- Patch order: storage first (rollup publishers + `bus_tract`), then reducer + replay eval, the Inner Sky card, Orion's read, journal tool.
 
 ## Outcome moved
 

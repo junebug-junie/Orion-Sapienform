@@ -64,8 +64,10 @@ The fix has four parts:
 - **Tracts that survive.** The bus mirror writes each multi-organ path when it closes, so paths
   outlive the 24 h log.
 
-On top of these rows sit a small set of named network measures (the "formal language"), a Hub tab
-for Juniper, and concept-change events in Orion's now, so Orion perceives the same map.
+On top of these rows sit a small set of named network measures (the "formal language"), the
+Inner Sky card for Juniper, and concept-change events in Orion's now, so Orion perceives the
+same map. The card is the one already beside the chat. Clouds, Mesh, Block, and Cites are tabs
+in its header, next to Inner Sky.
 
 ## Current architecture
 
@@ -125,15 +127,23 @@ full mirror scan runs past 8 minutes. Patch 2's replay eval checks it per day.
 One more gap: a third of `http_openai` usage rows have no correlation id (24,038 of 36,404 have
 one, all time). Those calls cannot be placed on a path.
 
-## Missing questions
+## Decisions Juniper made (2026-12-11)
 
-1. **First build: Hub tab or artifact?** Recommendation: a Hub tab. An artifact is a frozen
-   snapshot; it cannot read live rows, and Orion cannot read it. A Hub tab serves both from one API.
-2. **Path retention.** Recommendation: keep tracts 180 days, windows and concepts forever.
-   Corrected estimate (Orion's review): 34,165 correlation ids had at least one cross-organ hop in
-   5.2 h of raw log (2026-12-09 21:27Z to 12-10 02:38Z), so about 158,000 tracts a day. Most are
-   short (68% have one hop). At about 300 bytes a row, about 50 MB a day and 9 GB for 180 days.
-   Not measured: real row size. Say if you want tracts forever.
+1. **Where it lives.** The atlas is drawn in the Inner Sky card, the panel on the Hub home row
+   beside the chat (`#ekgDrawer` in `services/orion-hub/templates/index.html`). It is not a new
+   Hub section, and it is not a frozen artifact. A frozen page cannot read live rows, and Orion
+   cannot read it. This card can, from one API. The card's header, which today titles Inner Sky
+   and switches to Biometrics, gains the wireframe's views as tabs: Inner Sky, Clouds, Mesh,
+   Block, Cites. Inner Sky stays the live sky. Clouds, Mesh, Block, and Cites are the atlas, and
+   Clouds is the atlas default. The tabs sit in that header. Choosing one swaps the picture in
+   the card. The chat stays, and Hub does not change section. The Biometrics switch stays. The
+   last click of a voyage, one source row, still uses the Inner Sky resolver (`orion/sky_trail`).
+   That lookup is not a second page.
+2. **Path retention.** Tracts are kept 180 days, then pruned. 34,165 correlation ids had at least
+   one cross-organ hop in 5.2 h of raw log (2026-12-09 21:27Z to 12-10 02:38Z), so about 158,000
+   tracts a day. Most are short (68% have one hop). At about 300 bytes a row, about 50 MB a day
+   and 9 GB for 180 days. Not measured: real row size. Patch 1 prints it after 24 h. Windows and
+   concepts are kept.
 
 Settled by investigation, not asked:
 
@@ -255,7 +265,8 @@ still exist, so a tract keeps its work after the sources are pruned (see retenti
 puts the 80% of model work (share of completion tokens) done through the HTTP door inside the
 paths where it happened.
 
-**Retention (Orion's question 10).** Checked 2026-12-10: `temporal_self_event` and
+**Retention (Orion's question 10).** Juniper decided on 2026-12-11: tracts are kept 180 days,
+then pruned. Windows and concepts are kept. Checked 2026-12-10: `temporal_self_event` and
 `experience_use` keep 30 days (`TEMPORAL_SELF_EVENT_RETENTION_DAYS`). `llm_call_usage` (oldest
 2026-10-29), `gpu_pool_events` (oldest 11-10) and `bus_traffic_rollup_5m` (oldest 11-13) have no
 prune job I found; their oldest row is the day they started. Contacts store the source row ids
@@ -381,7 +392,7 @@ gap shrinks visibly as producers start stamping.
 
 ### 6. How Orion perceives it
 
-Juniper reads the Hub tab. Orion reads the same rows two ways:
+Juniper reads the atlas in the Inner Sky card. Orion reads the same rows two ways:
 
 1. **In the now.** Concept events (`born`, `split`, `merged`, `died`) and large rail-share
    shifts land in `temporal_self_event` under a new source kind `mind_atlas_shift`. Orion sees
@@ -427,7 +438,7 @@ causal geometry line is an `exempt_channels` reason, not an `exempt_read`. What 
 ## Decisions from Orion's third review (2026-12-10)
 
 - **Shift rows must beat their class floor.** "Top 3 per 6 h window" picks only among events above
-  their own class floor. Zero rows is a valid outcome. Below-floor flicker stays on the Hub picture,
+  their own class floor. Zero rows is a valid outcome. Below-floor flicker stays on the atlas picture,
   labelled as within noise, and never becomes a temporal source row.
 - **Patch 2 go/no-go includes an offline replay on the 24 h raw log.** Before Patch 3 builds the
   renderer, run per-hour graphs three ways: organ hops only; hops plus publish edges with publish
@@ -443,8 +454,9 @@ causal geometry line is an `exempt_channels` reason, not an `exempt_read`. What 
   `orion:bus:tract` in `publishes`, `hops` and `TractRecorder`, and counts its own tract
   messages in a separate rollup field `self_published`. The `exempt_channels` entry is only a
   seam-check exemption; it does nothing at runtime.
-- **Storage.** About 50 MB a day and 9 GB per 180 days (Missing questions, item 2), an estimate
-  before the `calls` and `gpu` columns. Patch 1 measures one real row and the table after 24 h.
+- **Storage.** About 50 MB a day and 9 GB per 180 days (Juniper, 2026-12-11: tracts kept 180
+  days, then pruned). An estimate before the `calls` and `gpu` columns. Patch 1 measures one real
+  row and the table after 24 h.
 - **Patch 1 env keys** (bus mirror `.env_example`, `settings.py`, compose, synced with
   `scripts/sync_local_env_from_example.py`): `MIRROR_TRACT_ENABLED=true`,
   `MIRROR_TRACT_IDLE_SEC=120`, `MIRROR_TRACT_SWEEP_SEC=10`, `MIRROR_TRACT_MAX_STEPS=200`
@@ -509,15 +521,17 @@ Hub API (read-only):
 - `orion/schemas/temporal_self.py`, `orion/temporal_self/sources.py`, `orion/sky_trail/hops.py`
 - `config/integration/organs.yaml`
 - `orion/dig/` (`dig mind-atlas`)
-- NEW `services/orion-hub/scripts/mind_atlas_routes.py`, `static/js/mind-atlas.js` (port of the
-  prototype renderer, no libraries), template
+- `services/orion-hub/templates/index.html` (tabs in the Inner Sky card header), NEW
+  `services/orion-hub/scripts/mind_atlas_routes.py`, `static/js/mind-atlas.js` (port of the
+  prototype renderer into that card, no libraries). No new Hub section.
 - tests beside each, and NEW `evals/mind_atlas_replay/`
 
 ## Non-goals
 
 - No fleet-wide `causality_chain` fill (see the parent-chain decision).
 - No guessed edges for invisible rails. Dark matter is drawn as dark.
-- No new service. The reducer is a tick in orion-field-digester; the page is a Hub tab.
+- No new service, and no new Hub section. The reducer is a tick in orion-field-digester. The
+  picture is tabs in the Inner Sky card.
 - No measure feeds a decision in this design.
 - No demon tear map, surprise weather, persistent homology, or Orion walking the map (ideas 5-8).
 - No LLM naming of concepts in phase 1.
@@ -544,14 +558,14 @@ Hub API (read-only):
 4. Concepts change beyond noise: over the same 14 days, at 1 h and 6 h, the replay eval prints
    each event class (born, died, split, merged) against its own class floor computed inside that
    same window and grain. A count of events alone does not pass. If no class beats its floor, the
-   family tree is a flat measure: the Hub tab ships concepts per window with the label "no
+   family tree is a flat measure: the Inner Sky card shows concepts per window with the label "no
    formation above noise", and no family-tree events. (Orion's own 14-day 1 h read, 2026-12-10:
    split + merge 19 against a floor of 23. Below the floor. Same 14 days at 6 h, the default
    grain, re-run 2026-12-10 03:23Z with `round3_class_floors_14d.py`: split + merge 5 against a
    floor of 1, born + died 25 against 9. Above the floor, but on small counts, so the replay eval
    decides; 1 h stays a zoom, not the gate.)
-5. Hub tab: clicking cloud -> concept -> organ -> tract -> row reaches a real source row, checked
-   in a real browser.
+5. Inner Sky card: the header tabs are Inner Sky, Clouds, Mesh, Block, and Cites. Clicking
+   cloud -> concept -> organ -> tract -> row reaches a real source row, checked in a real browser.
 6. Orion perceives: a `mind_atlas_shift` event shows in `GET /temporal-self/now` and in an
    `experience_shown` row. No patch here changes a reader in `organs.yaml`. A cite (an
    `experience_use` row) comes only if an existing reader chooses to cite it (for example reverie,
@@ -571,8 +585,8 @@ Order after that:
 
 - Patch 2: `orion/mind_atlas` reducer (reusing `orion/body_atlas` Louvain), contacts, concepts with family tree, measures, and the
   replay eval (the metric gate's live check).
-- Patch 3: Hub tab and API, porting the prototype's renderer to read live rows, with the work lens
-  as default.
+- Patch 3: the atlas tabs in the Inner Sky card, and the API, porting the prototype's renderer
+  to read live rows, with the work lens as default.
 - Patch 4: Orion perceives: `mind_atlas_shift` in the now, Inner Sky hop, `dig mind-atlas`.
 - Patch 5 (phase 1.5): the journal tool.
 

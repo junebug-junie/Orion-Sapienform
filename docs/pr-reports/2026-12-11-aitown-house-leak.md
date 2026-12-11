@@ -29,6 +29,7 @@ It does not change what is live. Nothing has been deployed. It does not stop Ori
 - The quick template, the general template, and the stance template omit the house digest and the Juniper summary on that surface.
 - A copied partner line is retried once, then dropped, using the same overlap cut as the NPC gate. The drop logs `embodiment_speech_partner_echo_skipped` and the overlap score. A repeat of Orion's own line still logs `embodiment_speech_self_repeat_skipped`.
 - `town_forecast` and `town_add_event` keep a digest if one is ever on the context. They do not load one today.
+- A town chat turn does not run the recall step that builds that digest. Hub chat still does.
 - Each speech attempt logs `embodiment_participant_continuity_present` with a character count, or `embodiment_participant_continuity_absent` with a reason. The note text is not logged.
 
 ## Outcome moved

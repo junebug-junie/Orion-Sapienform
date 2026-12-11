@@ -1940,6 +1940,27 @@ def town_speech_surface(ctx: Any) -> bool:
     return str(metadata.get("surface") or "") == "aitown"
 
 
+_TOWN_CHAT_VERBS = frozenset({"chat_general", "chat_quick", "chat_kids_story"})
+
+
+def town_chat_turn(ctx: Any, verb_name: str | None = None) -> bool:
+    """Town speech on a chat verb. Forecast and add-event are not this.
+
+    A missing verb still counts. The prompt tests build a town context
+    before the router has stamped ``ctx['verb']``.
+    """
+    if not town_speech_surface(ctx):
+        return False
+    if verb_name is None:
+        verb = str(ctx.get("verb") or "") if isinstance(ctx, dict) else ""
+    else:
+        verb = str(verb_name or "")
+    verb = verb.strip().lower()
+    if not verb:
+        return True
+    return verb in _TOWN_CHAT_VERBS
+
+
 def memory_digest_for_prompt(ctx: Any) -> str:
     """Digest text that may be appended to this turn's prompt.
 
@@ -1951,14 +1972,9 @@ def memory_digest_for_prompt(ctx: Any) -> str:
     Only the chat verbs. ``town_forecast`` and ``town_add_event`` set the
     same surface, say they do not use recall, and never load a digest.
     """
+    if town_chat_turn(ctx):
+        return ""
     if not isinstance(ctx, dict):
-        return ""
-    verb = str(ctx.get("verb") or "")
-    if town_speech_surface(ctx) and verb in {"chat_general", "chat_quick", "chat_kids_story"}:
-        return ""
-    # A town speech context with no verb yet is still speech. Forecast always
-    # has its verb set before the gateway hop.
-    if town_speech_surface(ctx) and not verb:
         return ""
     return str(ctx.get("memory_digest") or "").strip()
 

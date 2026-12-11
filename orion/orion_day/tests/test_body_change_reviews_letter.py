@@ -88,6 +88,18 @@ def test_the_thirteenth_brief_marks_the_read_truncated():
     assert "OVER ()" not in BODY_CHANGE_REVIEWS_SQL
 
 
+def test_a_long_line_seats_fewer_than_twelve_and_names_that_count():
+    """The 2,000-character cap can seat fewer than 12. The cut line uses the lines that fit."""
+    impact = "touched " + ("word " * 40)
+    rows = [_row(f"rb:{4800 + i}:{i:010x}", 4800 + i, impact=impact, organ_ids=["organ:aaaaaaaaaa"],
+                 written_at=WHEN - timedelta(minutes=i)) for i in range(13)]
+    section = render_day_input(_gather(fx.FakeConn(reviews=rows))).digest_md
+    body = section.split("## Reviews of changes to my body", 1)[1]
+    seated = [ln for ln in body.splitlines() if ln.startswith("- [rb:")]
+    assert 0 < len(seated) < 12
+    assert f"{len(seated)} of 13 across 13 pull requests" in body
+
+
 def test_twelve_slots_name_twelve_pull_requests_before_a_second_round():
     rows = [_row(f"rb:4900:{i:010x}", 4900, impact="touched", organ_ids=["organ:aaaaaaaaaa"],
                  written_at=WHEN - timedelta(minutes=i)) for i in range(12)]

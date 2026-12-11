@@ -195,7 +195,7 @@ def test_a_refused_impact_keeps_its_words_as_refused():
     assert rec.refused_impact == words
     lines = rb.earlier_review_lines(rb.earlier_review_section([rec], 12))
     text = "\n".join(lines)
-    assert "impact: code record" in text
+    assert "impact: a refused claim (reason:" in text
     assert "refused words, not checked: Nothing I perceive" in text
 
 

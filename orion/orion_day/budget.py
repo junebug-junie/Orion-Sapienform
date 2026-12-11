@@ -105,13 +105,16 @@ def review_section_lines(material: OrionDayMaterialV1) -> list[str]:
         return []
     out = [REVIEW_HEADING]
     spent = len(REVIEW_HEADING)
+    status = material.sources.get("reviews")
+    truncated = status is not None and status.truncated
+    # Leave room for the cut line. A section that fills 2,000 characters still names the cut.
+    limit = REVIEW_SECTION_CHARS - (80 if truncated else 0)
     for line in lines:
-        if spent + 1 + len(line) > REVIEW_SECTION_CHARS:
+        if spent + 1 + len(line) > limit:
             break
         out.append(line)
         spent += 1 + len(line)
-    status = material.sources.get("reviews")
-    if status is not None and status.truncated:
+    if truncated:
         seated = len(out) - 1
         passing = material.body_change_review_passing
         prs = material.body_change_review_prs

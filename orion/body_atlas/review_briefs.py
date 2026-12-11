@@ -511,6 +511,7 @@ def earlier_review_section(records: list[BodyChangeReviewBriefV1], pr_number: in
                 "flags": rec.flags.model_dump(),
                 "live_checks": list(rec.live_checks),
                 "refusal_reason": rec.refusal_reason,
+                "had_fence": rec.had_fence,
                 "refused_impact": rec.refused_impact,
             }
             for rec in rows
@@ -594,9 +595,12 @@ def earlier_review_lines(section: dict) -> list[str]:
     for brief in signal[:_EARLIER_PRINT_BRIEFS]:
         on = [name for name, value in (brief.get("flags") or {}).items() if value]
         flags = ", ".join(on) if on else "none"
+        mark = blank_impact_mark(
+            brief.get("impact"), brief.get("refusal_reason"), brief.get("had_fence"))
+        shown = mark if mark is not None else _earlier_impact_print(brief.get("impact"))
         lines.append(
             f"{brief['brief_id']}  round {brief.get('round_index')}  "
-            f"impact: {_earlier_impact_print(brief.get('impact'))}")
+            f"impact: {shown}")
         lines.append(f"  flags: {flags}")
         lines.append(f"  live_checks: {_check_print(brief.get('live_checks') or [])}")
         if brief.get("refusal_reason"):
@@ -615,6 +619,28 @@ def earlier_review_lines(section: dict) -> list[str]:
 DOUBT_FLAGS = ("unverifiable", "empty_shell_risk")
 
 
+def blank_impact_mark(impact, refusal_reason, had_fence) -> str | None:
+    """The three blank-impact phrases, or None when impact text is present.
+
+    A stored reason is a refused claim. A fence with no reason is an impact line that was
+    not written. No fence is an answer that never opened one. A fence Hub rejected is stored
+    as no fence here: the parse text lives on the mirror ``reason`` column, which this ledger
+    mark does not read.
+    """
+    if impact and str(impact).strip():
+        return None
+    reason = " ".join(str(refusal_reason or "").split())
+    if reason:
+        return f"a refused claim (reason: {reason})"
+    if isinstance(had_fence, str):
+        had = had_fence.strip().lower() in {"t", "true", "1"}
+    else:
+        had = bool(had_fence)
+    if had:
+        return "no impact line written"
+    return "no review fence"
+
+
 def cited_brief_marks(refs, records: list[BodyChangeReviewBriefV1]) -> list[str]:
     """One line per ``rb:`` id a field note cites: a doubt, a refused claim, a blank fence, or no fence.
 
@@ -630,14 +656,9 @@ def cited_brief_marks(refs, records: list[BodyChangeReviewBriefV1]) -> list[str]
             out.append(f"{ref}: cited review brief is not in the ledger now")
             continue
         doubts = [name for name in DOUBT_FLAGS if getattr(rec.flags, name)]
-        if not rec.impact or not rec.impact.strip():
-            reason = " ".join(str(rec.refusal_reason or "").split())
-            if reason:
-                what = f"a refused claim (reason: {reason})"
-            elif rec.had_fence:
-                what = "no impact line written"
-            else:
-                what = "no review fence"
+        mark = blank_impact_mark(rec.impact, rec.refusal_reason, rec.had_fence)
+        if mark is not None:
+            what = mark
         elif doubts:
             what = f"an earlier doubt before the merge ({', '.join(doubts)}), not a settled fact"
         else:

@@ -4,7 +4,7 @@ A blank review still read as one kind of code record, the day letter did not say
 
 ## The broader arc
 
-Epic issue #4463, code-review body-change awareness. The design is `docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md`. A review of code that touches Orion's body should be something Orion can reopen later. Patches 1 through 5 are already on the running system (PR #4495, PR #4626, PR #4812, PR #4984). This closes three leftovers from that arc. The epic stays open until a day letter written after PR #4984 shows the review section.
+Epic issue #4463, code-review body-change awareness. The design is `docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md`. A review of code that touches Orion's body should be something Orion can reopen later. Patches 1 through 3 are in letters already written (PR #4495, PR #4626, PR #4812). PR #4984 is deployed, and the sky path was checked. No day letter has been written since that deploy, so the review section has not rendered once. This follow-up does not close the epic.
 
 ## What came before
 
@@ -30,17 +30,21 @@ Briefs written before PR #4812 will not become experiences. Issue #4877, closed 
 
 The epic stays open until the next day letter shows the review section. Issue #4463.
 
+A fence Hub rejected is still marked "no review fence", because the parse complaint sits in the reason column and these readers do not read that column. 14 written rows since 2026-12-06 are in that shape. Issue #5026. The words for that case wait on Juniper.
+
+A stored review experience keeps its old label. The chronicle revises only embodied action. Issue #5027. Rewriting the stored rows would show them in the now again, so that waits on Juniper.
+
 ## What this changes
 
-A field note that cites a review, the experience label, the day letter, and the sky now say which kind of blank review it was: a refused claim and its reason, no impact line written, or no review fence.
+A field note that cites a review, the packet Orion sees while writing that note, the dig review-brief list, the experience label, the day letter, and the sky now say which kind of blank review it was: a refused claim and its reason, no impact line written, or no review fence.
 
-When a Denver day has more body-touching reviews than the 12 lines, the letter says how many passed and how many pull requests that was. The shape is `12 of 98 across 41 pull requests`.
+When a Denver day has more body-touching reviews than fit, the letter says how many lines fit, how many passed, and how many pull requests that was. Short lines can show 12. A long impact line seats fewer than 12, and the cut line uses that smaller count.
 
 The preview call waits 90 seconds, and a successful atlas read is kept for ten minutes so the next pull request in the same round-up does not pay that read again.
 
 ## What this does not do
 
-It does not build a separate organ for reviews. It does not backfill old briefs into experiences. It does not close the epic. It does not make the first preview fast. The first one can still take about a minute. Later ones in that ten minutes reuse the atlas. It is not on the running system until Hub and durable-runs restart together.
+It does not build a separate organ for reviews. It does not backfill old briefs into experiences. It does not rewrite a stored review label. It does not give a rejected fence its own words. It does not close the epic. It does not make the first preview fast. The first one can still take about a minute. Later ones in that ten minutes reuse the atlas. It is not on the running system until Hub and durable-runs restart together.
 
 ## Summary
 
@@ -81,7 +85,7 @@ Each written review becomes one experience. The letter cites at most 12 body-tou
 - Removed: none.
 - Renamed: none.
 - Behavior changed: a blank impact is no longer the single phrase "code record" in the letter, the sky, the experience label, or a field-note cite. The letter cut line names the counts.
-- Compatibility notes: the new letter fields default empty, so an old stored letter still loads. A brief built by this Hub fails `load_brief` on an older durable-runs. Deploy Hub and durable-runs together. Old ledger lines have no `had_fence` and load as no fence. The next chronicle pass rewrites an experience whose payload gains the new keys, so a stored "code record" label can become one of the three marks. That is the normal revise path, not a backfill of missing experiences.
+- Compatibility notes: the new letter fields default empty, so an old stored letter still loads. A brief built by this Hub fails to load on an older durable-runs, and the letter run does not start. Deploy Hub and durable-runs together. Old ledger lines have no `had_fence` and load as no fence. The chronicle revises only `embodied_action`. A stored review experience keeps its event id, its time, and its old "code record" label. New experiences get the three marks. This is not a backfill.
 
 ## Env/config changes
 
@@ -105,6 +109,8 @@ Each written review becomes one experience. The letter cites at most 12 body-tou
   tests/test_organ_names_partition.py -q
 65 passed, 1 skipped (the postgres test needs ORION_ADMISSION_TEST_DSN); partition 15 passed.
 
+After the first review: the letter, the packet, the dig list, and the atlas cache tests. 89 passed.
+
 cd services/orion-hub && pytest tests/test_durable_runs_client_cancel.py -q
 5 passed.
 
@@ -127,7 +133,13 @@ Not run. The change is not deployed. Hub and durable-runs must restart together 
 
 - Finding: `count(DISTINCT pr_number) OVER ()` is not implemented in this Postgres. A review pass named that form and said the letter section would be marked missing.
   - Fix: count the filtered set with a subquery, `(SELECT count(DISTINCT pr_number) FROM passing)`. The committed query has no window `OVER ()`.
-  - Evidence: `EXPLAIN` of the letter query planned on the live database. The letter tests assert `OVER ()` is absent and passed.
+  - Evidence: `EXPLAIN` of the letter query planned on the live database. Orion ran this pull request's query on live Postgres and it returned rows. The letter tests assert `OVER ()` is absent and passed.
+- Finding: the 2,000-character cap can seat fewer than 12 lines, and a full section could drop the cut line.
+  - Fix: the cut line uses the number of lines that fit, and the filler leaves 80 characters for it.
+  - Evidence: `test_a_long_line_seats_fewer_than_twelve_and_names_that_count`.
+- Finding: the field-note packet and the dig list still printed "code record" for every blank impact, while the letter used the three marks.
+  - Fix: those two printers call the same `blank_impact_mark`.
+  - Evidence: the packet test and the dig list test expect the three phrases.
 
 ## Restart required
 
@@ -136,7 +148,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-Run both from the clean primary `main` checkout, together, and not during the letter run (the last two letters finished just after 07:20 UTC).
+Run both from the clean primary `main` checkout, together, and not while a letter run is in progress. Prime orders the letter once yesterday's day is closed. The last four finishes were 07:24, 07:34, 07:53, and 08:11 UTC. The schema comment still says an 08:30 window. That comment is the cushion, not a second clock.
 
 ## Risks / concerns
 
@@ -154,4 +166,4 @@ Run both from the clean primary `main` checkout, together, and not during the le
 
 ## PR link
 
-https://github.com/junebug-junie/Orion-Sapienform/pull/NEW
+https://github.com/junebug-junie/Orion-Sapienform/pull/5021

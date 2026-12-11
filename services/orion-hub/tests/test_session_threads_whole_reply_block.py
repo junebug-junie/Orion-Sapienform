@@ -110,6 +110,15 @@ def test_a_normal_reply_that_ends_in_an_ordinary_code_block_is_not_marked_refuse
     assert "See this." in a.text and "print(1)" in a.text
 
 
+def test_an_open_fence_before_the_body_change_fence_is_not_marked_refused():
+    """A clock cut can leave a fence open. The words stay, and the reply is not a refused unwrap."""
+    text = ("### thread:aaa111\nClock cut after an open fence.\n\n" + FENCE + "\nsome code\n\n"
+            + FENCE + "body_change\n" + FENCE_BODY + "\n" + FENCE + "\n")
+    (a,) = core.parse_roundup_reply(text, ["aaa111"])
+    assert not a.unparsed and a.normalized == ""
+    assert "Clock cut after an open fence." in a.text
+
+
 def test_a_plain_reply_is_not_marked():
     (a,) = core.parse_roundup_reply("### thread:aaa111\nQ?", ["aaa111"])
     assert a.normalized == ""

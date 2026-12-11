@@ -20,13 +20,13 @@ A normal review reply that ends in its own code block, including the body-change
 
 ## What this does not do
 
-It does not deploy Hub. It does not prove a real wrapped reply has been unwrapped on the live system. It does not add a warning for a durable run that spins with no progress (issue #4924). It does not change the round-up prompt.
+It does not deploy Hub. It does not prove a real wrapped reply has been unwrapped on the live system. The live count of old marks keeps growing until Hub is rebuilt, so the report does not treat any count as the acceptance check. After the rebuild, a new Orion turn that parses normally has no `reply_normalized` key. It does not teach Hub to post a round that quotes that round's own heading inside a code block (issue #5002). It does not make Hub read a body-change fence that follows an open fence (issue #5003). It does not add a warning for a durable run that spins with no progress (issue #4924). It does not change the round-up prompt.
 
 ## Summary
 
 - A heading before the first code fence is no longer enough to mark the reply refused.
 - The refused mark stays when a round thread's heading also sits inside a code block.
-- Three regression tests cover a body-change fence, two threads that each end in a fence, and an ordinary code block.
+- Regression tests cover a body-change fence, two threads that each end in a fence, an ordinary code block, and an open fence left by a clock cut.
 - The existing test that a quoted thread heading after a real heading is not trusted still expects the refused mark.
 
 ## Outcome moved
@@ -68,7 +68,7 @@ Hub's session-thread parser. No bus channel, schema, or config change. The mark 
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/pytest services/orion-hub/tests/test_session_threads_whole_reply_block.py services/orion-hub/tests/test_session_threads_core.py -q --tb=short
-150 passed in 0.80s
+151 passed in 0.86s
 ```
 
 ## Evals run
@@ -106,7 +106,7 @@ cd /mnt/scripts/Orion-Sapienform && git pull --ff-only && scripts/safe_docker_bu
 - Concern: a real wrapped reply has still not arrived since the 9 December deploy, so the unwrap path is still unverified on the live Hub.
 - Mitigation: the existing unwrap tests still pass. After the Hub restart, a normal reply should have no `reply_normalized` key. A wrapped reply should still log `session_roundup_reply_normalized`.
 - Severity: low
-- Concern: 70 Orion turns already stored still carry the false mark. Counted 2026-12-11: since midnight 9 December, 612 turns, 70 marks, all `refused:heading_before_block`, none of them unparsed. The next prompt does not read the key.
+- Concern: Orion turns already stored still carry the false mark. A count during review (70, then 80) goes stale while Hub still runs the old code. The next prompt does not read the key. The acceptance check is after the rebuild, not a frozen count.
 - Mitigation: left in place. Clearing them is a live database write. issue #4989, waiting on Juniper.
 
 ## Orion's first review

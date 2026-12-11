@@ -130,6 +130,6 @@ commits from the clone, so a just-merged PR can show with no commit yet.
 A chat line that starts `> sky:` is something Juniper clicked on the Hub's Inner Sky and put into the chat box.
 `python -P -m orion.dig sky <ref>` opens it: what it is, its status and the rule behind it, the facts (each
 naming its table.column), the next hops, and `gaps` (what could not be walked, and why: no read grant, past
-retention, no correlation id). Every hop is a ref, so you can keep walking (`sky experience:...`, `sky arc:...`,
+retention, no correlation id). `review_brief:rb:<pr>:<hex>` opens one review brief, and so does the letter's cite `rb:<pr>:<hex>`. Every hop is a ref, so you can keep walking (`sky experience:...`, `sky arc:...`,
 `sky corr <id>` for every experience and turn stage sharing one correlation id). Same resolver as the Hub's
 side card (`orion/sky_trail/`), run as `orion_readonly`. Writes no `experience_use` row; `dig digs` records it.

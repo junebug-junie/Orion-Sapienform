@@ -169,6 +169,7 @@ class OrionDayOrderDesk:
         durable: Any,
         temporal_day_enabled: bool = True,
         organ_roundup_enabled: bool = True,
+        body_change_reviews_enabled: bool = True,
         prior_reader_provider: Callable[[], Any] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
@@ -179,6 +180,8 @@ class OrionDayOrderDesk:
         self.temporal_day_enabled = bool(temporal_day_enabled)
         # Integration patch 4 (ORION_DAY_ORGAN_ROUNDUP_ENABLED): read the daily organ roundup.
         self.organ_roundup_enabled = bool(organ_roundup_enabled)
+        # Code-review body-change Patch 4 (ORION_DAY_BODY_CHANGE_REVIEWS): cite body-touching review briefs.
+        self.body_change_reviews_enabled = bool(body_change_reviews_enabled)
         # Orion's graph, read-only: credits a belief a read moved ("What I read").
         self._prior_lookup = prior_lookup_from_reader(prior_reader_provider) if prior_reader_provider else None
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -252,6 +255,7 @@ class OrionDayOrderDesk:
                     temporal_day=self.temporal_day_enabled, prior_lookup=self._prior_lookup,
                     prime_act_id=order.prime_act_id, missed_letters=missed,
                     organ_roundup=self.organ_roundup_enabled,
+                    body_change_reviews=self.body_change_reviews_enabled,
                 )
         except OrionDayEmptyError:
             return self._result(order, "empty_day", run_id=None, detail="the day holds nothing to write about")

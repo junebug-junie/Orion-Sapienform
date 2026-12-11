@@ -695,9 +695,10 @@ async def mirror_bus() -> None:
                 )
                 await conn.commit()
 
-                # Counted after the SQLite commit, so the rollup counts what the raw
-                # log holds. The tract channel is stored above and then ignored, so
-                # it cannot become a hop or a concept member.
+                # Counted after the SQLite commit. A message on the tract channel
+                # is already in the raw log above. It stays out of message_count,
+                # publishes, and hops. self_published counts those messages.
+                # The day-after check compares hop correlation ids, not raw row totals.
                 note_mirrored_traffic(
                     channel=channel,
                     decoded=decoded,

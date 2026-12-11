@@ -12,7 +12,7 @@ PR #3282 stored one row per 5-minute bucket of bus traffic, which is the table t
 
 ## Related tickets
 
-No issue. The design this follows is PR #4942. I searched the issue list for "mind atlas" and did not find a ticket for this storage.
+Issue #4988 is the live check after deploy. The design this follows is PR #4942. I searched the issue list for "mind atlas" and did not find an older ticket for this storage.
 
 ## What this changes
 
@@ -128,6 +128,9 @@ Not run. This patch is not deployed. The migration is not applied on the live da
 - Finding: the publish test used a path id of `c1` and only checked that the envelope id was some uuid, so it did not prove the envelope id is not the path id.
   - Fix: the fixture path id is a uuid, and the test asserts the envelope id and correlation id both differ from it.
   - Evidence: `test_failed_publish_restores_the_batch_and_success_counts_self` passed.
+- Finding: the rollup comment and the README said the 5-minute count matches the raw log. Path messages stay in that log and stay out of `message_count`.
+  - Fix: both texts now say the path channel is stored, left out of the count, and counted in `self_published`. The day-after check compares hop ids.
+  - Evidence: comment in `services/orion-bus-mirror/app/main.py` and the traffic-rollup section of that service's README.
 
 ## Restart required
 
@@ -151,8 +154,8 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < services/ori
 - Concern: the path channel is a new exemption from the experience seam. A reviewer has to read it.
 - Mitigation: `check_integration_seam.py` prints the exemption. No organ reads the channel.
 
-- Issues opened: none. Issues closed: none.
+- Issues opened: issue #4988 (live check after deploy). Issues closed: none.
 
 ## PR link
 
-Filled in when the draft pull request is open.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4977

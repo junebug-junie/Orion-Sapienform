@@ -13,8 +13,8 @@ report". For every organ in ``config/integration/organs.yaml``, over the last ``
 * via arc / via seed (integration patch 7d / #4090): code-expanded cites, shown apart from the headline rate (#4186),
   with uses, decisions/runs, arcs, and distinct experiences (#4242).
 
-Then the experience use rate. The summary names every organ that wrote at least 1 in 10 of the
-rows, and the rate for the other rows. Same SQL as orion-durable-runs
+Then the experience use rate. The summary names every organ that wrote at least 1 in 10 of this
+window's registered rows, and the rate for the other rows. Same SQL as orion-durable-runs
 ``GET /temporal-self/integration`` (``orion/integration/coverage.py``) and the same arithmetic
 (``orion.temporal_self.now.use_rate``). A missing ``experience_*`` table (the migration not applied yet) reads
 as no reads and no cites, and is named. The gate (scripts/check_integration_seam.py) cannot see a producer
@@ -133,8 +133,9 @@ def render(rep: Mapping[str, Any]) -> str:
         lines.append(f"{o['organ']:<14}{o['experiences']:>8}{o['now_reads']:>7}{o['reads_no_cite']:>9}"
                      f"{o['reads_unclosed']:>10}{o['reads_empty']:>7}"
                      f"{o['cites_made']:>7}{o['cites_received']:>9}  {'yes' if o['closed'] else 'no'}")
-    lines.extend(use_rate_summary(rep["used_by_other"], rep["experiences"], list(rep["closed_organs"]),
-                                 rep["registered_organs"], rep["organs"]))
+    lines.extend(use_rate_summary(
+        used=rep["used_by_other"], experiences=rep["experiences"], closed=list(rep["closed_organs"]),
+        registered=rep["registered_organs"], organs=rep["organs"]))
     as_of = datetime.fromisoformat(rep["window_end"].replace("Z", "+00:00")).date()
     foot = integration_rate_footnote(as_of=as_of)
     if foot:

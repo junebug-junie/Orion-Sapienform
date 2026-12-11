@@ -12,7 +12,8 @@ day, no model call. The organ registry (``config/integration/organs.yaml``) name
 * breaks: 0 of a kind where the 14 days before had a median of at least 1 a day.
 
 Then the day's experience use rate. The last lines name every organ that wrote at least 1 in 10 of
-the rows, and the rate for the other rows, so one blended percent is not the whole story. Same SQL
+this window's registered rows, and the rate for the other rows, so one blended percent is not the
+whole story. Same SQL
 (``orion/integration/coverage.py``) and the same arithmetic (``orion.temporal_self.now.use_rate``) as
 ``scripts/report_integration_coverage.py``. Then the notification counts that used to be the
 "Orion Daily Digest" email (retired with this roundup).
@@ -412,8 +413,9 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
                 L.append(f"  break: 0 {k} today; usual {usual[k]:g} a day (median of the {HISTORY_DAYS} days before)")
     if quiet:
         L.append(f"quiet organs (0 experiences, 0 acts, 0 reads, 0 cites): {len(quiet)} ({', '.join(quiet)})")
-    L.extend(use_rate_summary(rate.used_by_other, rate.experiences, list(rate.closed_organs),
-                              rate.registered_organs, rate.organs))
+    L.extend(use_rate_summary(
+        used=rate.used_by_other, experiences=rate.experiences, closed=list(rate.closed_organs),
+        registered=rate.registered_organs, organs=rate.organs))
     note = integration_rate_footnote(as_of=day)
     if note:
         L.append(f"  {note}")

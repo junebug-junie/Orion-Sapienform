@@ -25,10 +25,30 @@ def integration_rate_footnote(*, as_of: date) -> str | None:
             "via-arc / via-seed lines carry code-expanded cites")
 
 
-# Display cut only. An organ that wrote at least this share of the window is named in the summary,
-# so a few high-volume writers cannot be the only story the last line tells. Not a new sensor:
-# both groups are a partition of the same use_rate counts (experiences and used_by_other).
-FLOOD_SHARE = 0.10
+# Display cut only. An organ is named when it wrote at least FLOOD_NUMERATOR in FLOOD_DENOMINATOR
+# of this window's registered rows, so a few high-volume writers cannot be the only story the last
+# line tells. Not a new sensor: both groups are a partition of the same use_rate counts. The sentence
+# is built from these two ints, so the words and the compare stay the same cut.
+FLOOD_NUMERATOR = 1
+FLOOD_DENOMINATOR = 10
+
+
+def flood_cut_phrase() -> str:
+    """The cut in the same words the compare uses."""
+    return (f"{FLOOD_NUMERATOR} in {FLOOD_DENOMINATOR} of this window's registered rows")
+
+
+def _at_least_flood(experiences: int, total: int) -> bool:
+    """True when ``experiences`` is at least ``FLOOD_NUMERATOR`` in ``FLOOD_DENOMINATOR`` of ``total``."""
+    return experiences * FLOOD_DENOMINATOR >= total * FLOOD_NUMERATOR
+
+
+def _used_count(organ: dict) -> int:
+    if "used_by_other" in organ:
+        return int(organ["used_by_other"])
+    if "cites_received" in organ:
+        return int(organ["cites_received"])
+    raise ValueError(f"organ {organ.get('organ')!r} has no used count")
 
 
 def _organ_counts(organs) -> list[tuple[str, int, int]]:
@@ -36,8 +56,7 @@ def _organ_counts(organs) -> list[tuple[str, int, int]]:
     rows: list[tuple[str, int, int]] = []
     for organ in organs:
         if isinstance(organ, dict):
-            used = organ.get("used_by_other", organ.get("cites_received", 0))
-            rows.append((str(organ["organ"]), int(organ["experiences"]), int(used)))
+            rows.append((str(organ["organ"]), int(organ["experiences"]), _used_count(organ)))
         else:
             rows.append((str(organ.organ), int(organ.experiences), int(organ.used_by_other)))
     return rows
@@ -49,14 +68,18 @@ def _pct(used: int, experiences: int) -> str:
     return f"{used / experiences:.2%}"
 
 
-def use_rate_summary(used: int, experiences: int, closed: list[str], registered: int, organs) -> list[str]:
+def use_rate_summary(*, used: int, experiences: int, closed: list[str], registered: int, organs) -> list[str]:
     """The summary lines shared by the daily roundup and the coverage report.
 
     Line 1 is the headline rate, then how many organs were cited at least once. Line 2 names
-    every organ that wrote at least 1 in 10 of the rows, that group's rate, and the rate for
-    the other rows. The two groups add up to the headline counts. When no organ is that large,
-    line 2 says so. A window with no experiences has line 1 only.
+    every organ that wrote at least 1 in 10 of this window's registered rows, that group's rate,
+    and the rate for the other rows. The two groups have to add up to the headline counts. When
+    they do not, line 2 says the flood line was withheld and prints both totals. When no organ
+    is that large, line 2 says so. A window with no experiences has line 1 only.
+
+    Arguments are keyword-only. A swapped count would otherwise print a sentence that looks finished.
     """
+    phrase = flood_cut_phrase()
     names = ", ".join(closed) or "none"
     lines = [
         f"experience use rate: {used} / {experiences} = {_pct(used, experiences)} "
@@ -66,20 +89,25 @@ def use_rate_summary(used: int, experiences: int, closed: list[str], registered:
     if experiences <= 0:
         return lines
     rows = sorted(_organ_counts(organs), key=lambda row: (-row[1], row[0]))
-    # Integer compare: n * 10 >= total means n is at least 1 in 10 of the rows.
-    flood = [row for row in rows if row[1] * 10 >= experiences]
-    rest = [row for row in rows if row[1] * 10 < experiences]
-    if not flood:
-        lines.append("no organ wrote 1 in 10 of the rows.")
-        return lines
-    parts = ", ".join(f"{name} {u}/{n}" for name, n, u in flood)
+    flood = [row for row in rows if _at_least_flood(row[1], experiences)]
+    rest = [row for row in rows if not _at_least_flood(row[1], experiences)]
     flood_used = sum(u for _, _, u in flood)
     flood_n = sum(n for _, n, _ in flood)
     rest_used = sum(u for _, _, u in rest)
     rest_n = sum(n for _, n, _ in rest)
+    if flood_used + rest_used != used or flood_n + rest_n != experiences:
+        lines.append(
+            f"flood line withheld: organ rows {flood_used + rest_used}/{flood_n + rest_n}, "
+            f"headline {used}/{experiences}."
+        )
+        return lines
+    if not flood:
+        lines.append(f"no organ wrote {phrase}.")
+        return lines
+    parts = ", ".join(f"{name} {u}/{n}" for name, n, u in flood)
     rest_txt = f"{rest_used}/{rest_n}" if rest_n <= 0 else f"{rest_used}/{rest_n} = {_pct(rest_used, rest_n)}"
     lines.append(
-        "flood, each wrote at least 1 in 10 of the rows: "
+        f"flood, each wrote at least {phrase}: "
         f"{parts} (together {flood_used}/{flood_n} = {_pct(flood_used, flood_n)}). "
         f"The rest: {rest_txt}."
     )

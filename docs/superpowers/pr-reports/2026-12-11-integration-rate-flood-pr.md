@@ -1,6 +1,8 @@
 ## Why this exists
 
-The day letter ends the organ section on one percent and a count of organs that were cited at least once. On 11 December that percent was 0.9% over 7 days, and the count was 20 of 21. Four organs wrote 18,431 of the 20,002 rows. The ending made the day look both dead and finished.
+The day letter ends the organ section on one percent and a count of organs that were cited at least once. The newest stored letter is the Denver day of 10 December. That day was 26 of 2,680 experiences cited, 0.97%, and 13 of 21 organs cited at least once. Four organs wrote 2,390 of those 2,680 rows. The ending made the day look both dead and finished.
+
+A separate 7-day coverage read, ending 2026-12-11 18:51Z, was 175 of 20,002, about 0.9%, with 20 of 21 organs cited at least once, and four organs writing 18,431 of the 20,002 rows. That read is not a letter day. The letter never prints it.
 
 ## The broader arc
 
@@ -20,7 +22,7 @@ The parent epic is one now, hunger, projects, and choice. issue #3434.
 
 ## What this changes
 
-The day letter's organ section and the coverage report end on two lines. The first is still the headline rate, and it says "cited at least once" instead of "closed organs." The second names every organ that wrote at least 1 in 10 of the rows, with that group's rate, then the rate for the other rows. The two groups add up to the headline.
+The day letter's organ section and the coverage report end on two lines. The first is still the headline rate, and it says "cited at least once" instead of "closed organs." The second names every organ that wrote at least 1 in 10 of this window's registered rows, with that group's rate, then the rate for the other rows. The two groups have to add up to the headline. When they do not, the second line says the flood line was withheld and prints both totals. A row with no used count is refused instead of printed as zero.
 
 ## What this does not do
 
@@ -28,9 +30,9 @@ It does not change which cites count. It does not make an organ read the now. It
 
 ## Summary
 
-- The roundup and the coverage report share one summary function, `use_rate_summary`.
-- An organ is named when its rows are at least 1 in 10 of the window. The cut is display only.
-- The two groups are a partition of the same counts the headline already uses.
+- The roundup and the coverage report share one summary function, `use_rate_summary`. Its arguments are keyword-only.
+- An organ is named when its rows are at least 1 in 10 of this window's registered rows. The same two ints drive the compare and the words. The cut is display only.
+- The two groups are a partition of the same counts the headline already uses. If they do not add up, the flood sentence is withheld.
 - A window where no organ is that large says so. A window with no experiences keeps a single line.
 
 ## Outcome moved
@@ -50,8 +52,9 @@ No service contract, bus channel, or schema. Printed text only, in the roundup t
 - `orion/integration/coverage.py`: the shared summary lines.
 - `orion/dig/organs.py`: the roundup uses them.
 - `scripts/report_integration_coverage.py`: the report uses them.
-- `tests/test_integration_rate_summary.py`: the 11 December shape, the quiet window, and the exact 1-in-10 boundary.
-- `orion/dig/tests/test_organs.py` and `tests/test_report_integration_coverage.py`: the old ending string.
+- `tests/test_integration_rate_summary.py`: a 24-hour coverage shape from 2026-12-11 18:51Z (not a letter day), the quiet window, the exact 1-in-10 boundary, a missing used count, and a withheld flood line.
+- `orion/dig/tests/test_organs.py` and `tests/test_report_integration_coverage.py`: the new ending string.
+- `orion/orion_day/tests/test_organ_roundup_letter.py`: the letter fixture's ending is the shared summary, and the rendered letter includes those lines.
 
 ## Schema / bus / API changes
 
@@ -74,7 +77,7 @@ No service contract, bus channel, or schema. Printed text only, in the roundup t
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/pytest tests/test_integration_rate_summary.py tests/test_report_integration_coverage.py orion/dig/tests/test_organs.py orion/orion_day/tests/test_organ_roundup_letter.py -q
-49 passed
+53 passed
 ```
 
 ## Evals run
@@ -93,18 +96,35 @@ No image build. The running letter is UNVERIFIED until Hub is rebuilt after merg
 
 The second line is a partition of the existing use rate, not a new sensor.
 
-1. Provenance. `experiences` and `used_by_other` come from `use_rate`, which counts `temporal_self_event` and valid `experience_use` rows. The 1-in-10 cut only chooses which names are printed.
-2. Independence. The flood group and the rest add up to the headline's used count and its experience count. Same cites, split by who wrote the row.
-3. Theory. A single rate is dominated by whoever writes the most rows. Naming anyone who wrote at least 1 in 10 keeps that visible. 1 in 10 is a length rule for the sentence, not a claim about a special boundary.
-4. Live shape, 24 hours ending 2026-12-11 18:51Z (read earlier this evening, frozen as a fixture, not re-read for this sentence): prediction 806, metacognition 653, body 472, camera 440 of 2,645 cross the cut. Together 6/2,371. The rest 10/274. Sums to 16/2,645. Chat at 95 stays in the rest.
+1. Provenance. `experiences` and `used_by_other` come from `use_rate`, which counts `temporal_self_event` and valid `experience_use` rows. The 1-in-10 cut only chooses which names are printed. The words "this window's registered rows" match that total: kinds no organ claims stay in `unregistered_kinds` and out of the headline.
+2. Independence. The flood group and the rest add up to the headline's used count and its experience count, or the flood sentence is withheld. Same cites, split by who wrote the row. The cut is `n * 10 >= total`, from `FLOOD_NUMERATOR = 1` and `FLOOD_DENOMINATOR = 10`.
+3. Theory. A single rate is dominated by whoever writes the most rows. Naming anyone who wrote at least 1 in 10 keeps that visible. 1 in 10 is a length rule for the sentence, not a claim about a special boundary. Which organs cross it depends on the window. A daily letter can name camera while a 7-day coverage window does not. The header already names the window.
+4. Live letter day, Denver 10 December, re-read 2026-12-11 through `scripts/orion_sql_read.py` (window 2026-12-10 07:00Z to 2026-12-11 07:00Z). 2,680 registered experiences, 0 unregistered. Cited by another organ within 24 h: 26 (0.97%), 13 of 21 organs. The four largest writers: prediction 798, metacognition 795, camera 443, body 354, together 2,390. Of those, 7 were cited (0.29%). The other rows: 19 of 290. Cites the letter SQL still counts after Denver midnight: 3 experiences (intention, personality, projects). Capped at day end the headline is 23 of 2,680 (0.86%). The flood stays 7 of 2,390. The gap between the flood and the rest is not an artifact of when the letter renders.
 5. Existing mechanism. The per-organ lines above the summary already listed every organ. This changes the summary both readers share.
 6. Reversibility. Delete the second line. No schema, no training default.
+
+The 24-hour shape frozen in `tests/test_integration_rate_summary.py` is the coverage window ending 2026-12-11 18:51Z (16 of 2,645, four organs 2,371). It is a fixture for the sentence. It is not the letter's day.
 
 ## Review findings fixed
 
 - Finding: a float compare of `n >= total * 0.10` can miss an organ that sits on the exact boundary.
-  - Fix: compare `n * 10 >= total`.
-  - Evidence: `test_an_organ_at_exactly_one_in_ten_is_named` passed after the change.
+  - Fix: compare `n * 10 >= total`, from `FLOOD_NUMERATOR` and `FLOOD_DENOMINATOR`. The sentence is built from the same ints.
+  - Evidence: `test_an_organ_at_exactly_one_in_ten_is_named`.
+- Finding: the report treated a 7-day coverage window as the day letter.
+  - Fix: the letter example is Denver 10 December. The 18:51Z numbers are labeled as a coverage window.
+  - Evidence: `queries()` binds one Denver day. Live re-read of that day is in the metric gate.
+- Finding: a missing used count printed as 0, so the flood line could contradict the headline.
+  - Fix: a missing count raises. When the organ rows do not add up to the headline, the flood sentence is withheld and both totals are printed.
+  - Evidence: `test_a_row_with_no_used_count_is_refused`, `test_a_flood_line_is_withheld_when_the_rows_do_not_add_up`.
+- Finding: five positional arguments could be swapped without a test noticing.
+  - Fix: keyword-only.
+  - Evidence: `test_the_summary_refuses_positional_arguments`. Both call sites pass keywords.
+- Finding: "the rows" could be read as including kinds the headline leaves out.
+  - Fix: the sentence says "this window's registered rows."
+  - Evidence: the letter, report, and summary tests assert that phrase.
+- Finding: the letter fixture still hard-coded the old ending.
+  - Fix: the fixture tail is `use_rate_summary` output, and the rendered letter must include it.
+  - Evidence: `test_the_letter_renders_the_shared_summary_lines`.
 
 ## Restart required
 
@@ -116,8 +136,8 @@ No restart from this branch. After merge, rebuild Hub from the primary main chec
 
 - Severity: low
 - Concern: the next letter will not show the new ending until Hub is rebuilt. Tonight's stored letter keeps the old sentence.
-- Mitigation: the sentence is covered by unit tests, including the 11 December shape. Nothing in the rate itself moved.
+- Mitigation: the sentence is covered by unit tests. Nothing in the rate itself moved. No new issue. The findings from Orion's first review are fixed on this branch.
 
 ## PR link
 
-Filled in after the draft is opened.
+Draft: https://github.com/junebug-junie/Orion-Sapienform/pull/5030

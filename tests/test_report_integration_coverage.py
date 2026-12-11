@@ -34,7 +34,8 @@ def test_a_cite_by_another_organ_closes_one_by_its_own_organ_does_not():
     text = rep_mod.render(rep)
     assert "experience use rate: 1 / 6 = 16.67% (cited by another organ within 24 h). " \
            "Cited at least once: 1 of" in text
-    assert "flood, each wrote at least 1 in 10 of the rows: reading 1/4, body 0/2" in text
+    assert ("flood, each wrote at least 1 in 10 of this window's registered rows: "
+            "reading 1/4, body 0/2") in text
     assert "unregistered kinds (no organ claims them): {'immune_finding': 1}" in text
 
 

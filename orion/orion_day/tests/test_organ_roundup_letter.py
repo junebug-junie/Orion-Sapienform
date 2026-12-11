@@ -8,6 +8,7 @@ import asyncio
 from datetime import datetime, timezone
 
 from orion.dig import organs
+from orion.integration.coverage import use_rate_summary
 from orion.orion_day import day_input as di
 from orion.orion_day.brief import brief_from_material
 from orion.orion_day.gather import gather_orion_day
@@ -16,12 +17,22 @@ from orion.orion_day.tests import fixtures as fx
 from orion.schemas.orion_day import OrganRoundupV1, OrionDayLetterV1, OrionDaySourceStatusV1
 
 NOW = datetime(2026, 9, 30, 14, 30, tzinfo=timezone.utc)
+# The letter stores whatever the roundup built. This tail is that builder's summary for the
+# fixture's 1-of-7 rate, so a render check is tied to use_rate_summary and not to a hand-written ending.
+_LETTER_TAIL = use_rate_summary(
+    used=1, experiences=7, closed=["dream"], registered=16,
+    organs=[
+        {"organ": "reading", "experiences": 4, "used_by_other": 0},
+        {"organ": "dream", "experiences": 2, "used_by_other": 1},
+        {"organ": "painting", "experiences": 1, "used_by_other": 0},
+    ],
+)
 ROUNDUP_LINES = [
     "organs 2026-09-29 (Denver): 16 organs, 7 experiences",
     "dream: 2 experiences (dream_cycle 2)",
     '  "dream cycle: pressure" [experience:dream_cycle:dc-1] salience none',
     "  break: 0 dream_hypothesis today; usual 8 a day (median of the 14 days before)",
-    "experience use rate: 1 / 7 = 14.29% (cited by another organ within 24 h); closed organs: 1 of 16 (dream)",
+    *_LETTER_TAIL,
 ]
 
 
@@ -62,6 +73,17 @@ def test_gather_reads_the_roundup_only_when_asked():
     assert m.organ_roundup is not None and m.organ_roundup.day == fx.LETTER_DATE and not m.organ_roundup.unread
     assert m.sources["organ_roundup"] == OrionDaySourceStatusV1(status="ok", count=1)
     organs.check_lines(m.organ_roundup.lines)
+
+
+def test_the_letter_renders_the_shared_summary_lines():
+    assert len(_LETTER_TAIL) == 2
+    assert ROUNDUP_LINES[-2:] == _LETTER_TAIL
+    assert "Cited at least once: 1 of 16 (dream)." in _LETTER_TAIL[0]
+    assert "1 in 10 of this window's registered rows" in _LETTER_TAIL[1]
+    organs.check_lines(_LETTER_TAIL)
+    view = di.render_day_input(_material())
+    for line in _LETTER_TAIL:
+        assert line in view.digest_md
 
 
 def test_roundup_sits_after_juniper_and_before_curiosity_whole():

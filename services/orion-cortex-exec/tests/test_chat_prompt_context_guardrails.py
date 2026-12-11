@@ -275,12 +275,18 @@ def test_hub_turn_still_builds_the_house_situation() -> None:
 
 
 def test_town_speech_does_not_append_the_general_memory_digest() -> None:
-    town = {"metadata": {"surface": "aitown"}, "memory_digest": "walkway camera vehicle"}
+    town = {"metadata": {"surface": "aitown"}, "verb": "chat_quick", "memory_digest": "walkway camera vehicle"}
     hub = {"metadata": {}, "memory_digest": "walkway camera vehicle"}
+    forecast = {
+        "metadata": {"surface": "aitown"},
+        "verb": "town_forecast",
+        "memory_digest": "walkway camera vehicle",
+    }
     assert town_speech_surface(town) is True
     assert town_speech_surface(hub) is False
     assert memory_digest_for_prompt(town) == ""
     assert memory_digest_for_prompt(hub) == "walkway camera vehicle"
+    assert memory_digest_for_prompt(forecast) == "walkway camera vehicle"
 
 
 def test_chat_quick_frames_non_aitown_surface_as_outside_the_game() -> None:

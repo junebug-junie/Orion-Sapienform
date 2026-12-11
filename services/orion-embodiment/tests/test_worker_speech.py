@@ -132,6 +132,7 @@ def test_partner_echo_retries_then_skips(caplog):
         result = asyncio.run(w._speak_once(perc))
     assert result is None
     assert "embodiment_speech_partner_echo_skipped" in caplog.text
+    assert "overlap=1.00" in caplog.text
     assert "embodiment_speech_self_repeat_skipped" not in caplog.text
     assert req.await_count == 2
     si.assert_not_called()

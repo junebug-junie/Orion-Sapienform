@@ -212,6 +212,30 @@ def _word_set(text: str) -> set[str]:
     return {word for word in _normalize_spoken_line(text).split() if word}
 
 
+def partner_echo_overlap(
+    reply_text: Optional[str], perception: WorldPerceptionV1, own_player_id: str,
+) -> Optional[float]:
+    """Word-set overlap of the reply against the latest partner line.
+
+    None when the gate does not apply (empty reply, under 4 words, or no
+    partner line). Otherwise the Jaccard score, including a question, so a
+    drop can be counted later. The score does not know that "not" flipped
+    the meaning.
+    """
+    if not is_injectable(reply_text):
+        return None
+    partner = latest_partner_line(perception, own_player_id) or ""
+    reply_words = _word_set(str(reply_text))
+    partner_words = _word_set(partner)
+    if len(reply_words) < _PARTNER_ECHO_MIN_WORDS or not partner_words:
+        return None
+    if partner.rstrip().endswith("?"):
+        same = _normalize_spoken_line(str(reply_text)) == _normalize_spoken_line(partner)
+        return 1.0 if same else 0.0
+    shared = len(reply_words & partner_words)
+    return shared / len(reply_words | partner_words)
+
+
 def is_partner_echo(reply_text: Optional[str], perception: WorldPerceptionV1, own_player_id: str) -> bool:
     """True when the reply copies the partner's latest line.
 
@@ -219,14 +243,10 @@ def is_partner_echo(reply_text: Optional[str], perception: WorldPerceptionV1, ow
     ("The mesh hum is fine, Orion..."). Exact self-repeat does not see that,
     because the line was hers, not Orion's.
     """
-    if not is_injectable(reply_text):
+    score = partner_echo_overlap(reply_text, perception, own_player_id)
+    if score is None:
         return False
     partner = latest_partner_line(perception, own_player_id) or ""
-    reply_words = _word_set(str(reply_text))
-    partner_words = _word_set(partner)
-    if len(reply_words) < _PARTNER_ECHO_MIN_WORDS or not partner_words:
-        return False
     if partner.rstrip().endswith("?"):
-        return _normalize_spoken_line(str(reply_text)) == _normalize_spoken_line(partner)
-    shared = len(reply_words & partner_words)
-    return (shared / len(reply_words | partner_words)) >= _PARTNER_ECHO_MIN_OVERLAP
+        return score == 1.0
+    return score >= _PARTNER_ECHO_MIN_OVERLAP

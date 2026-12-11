@@ -12,7 +12,7 @@ PR #4824 unblocked the scene writer, which had been posting the canned breeze li
 
 ## Related tickets
 
-This pull request does not close a ticket. Issue #4990 is the live check after deploy. Issue #4991 is the leftover: openers can still repeat the nearest town place. Issue #4572 is a different count (resolved versus fallback scenes).
+This pull request does not close a ticket. Issue #4990 is the live check after deploy. Issue #4991 is the leftover: openers can still repeat the nearest town place. Issue #5016 is the leftover: a one-word denial can score as a copy. Issue #4572 is a different count (resolved versus fallback scenes).
 
 ## What this changes
 
@@ -24,10 +24,11 @@ It does not change what is live. Nothing has been deployed. It does not stop Ori
 
 ## Summary
 
-- Town speech (`metadata.surface == aitown`) no longer loads the house situation brief, so those turns also stop stamping the session clock as if Juniper had just spoken.
+- Town speech (`metadata.surface == aitown` on `chat_quick`, `chat_general`, or `chat_kids_story`) no longer loads the house situation brief. That build is also where a missing session id would write the fallback key `global`. Town speech sends no session id. Hub chat sends its own. This does not by itself change Hub's `resumed_thread` phases.
 - The general memory digest is not appended to a town prompt.
 - The quick template, the general template, and the stance template omit the house digest and the Juniper summary on that surface.
-- A copied partner line is retried once, then dropped, using the same overlap cut as the NPC gate. The drop logs `embodiment_speech_partner_echo_skipped`. A repeat of Orion's own line still logs `embodiment_speech_self_repeat_skipped`.
+- A copied partner line is retried once, then dropped, using the same overlap cut as the NPC gate. The drop logs `embodiment_speech_partner_echo_skipped` and the overlap score. A repeat of Orion's own line still logs `embodiment_speech_self_repeat_skipped`.
+- `town_forecast` and `town_add_event` keep a digest if one is ever on the context. They do not load one today.
 - Each speech attempt logs `embodiment_participant_continuity_present` with a character count, or `embodiment_participant_continuity_absent` with a reason. The note text is not logged.
 
 ## Outcome moved
@@ -116,7 +117,7 @@ scripts/safe_docker_build.sh orion-embodiment up
 ## Risks / concerns
 
 - Severity: medium
-- Concern: live chats are UNVERIFIED until those two services are redeployed. Openers can still repeat the nearest town place, because the speech line still asks for one concrete thing nearby. That is issue #4991. The live camera count is issue #4990 and waits on Juniper to deploy.
+- Concern: live chats are UNVERIFIED until those two services are redeployed. Openers can still repeat the nearest town place, because the speech line still asks for one concrete thing nearby. That is issue #4991. The live house-word count is issue #4990 and waits on Juniper to deploy. A one-word denial can still score as a copy. That is issue #5016. The drop now logs the overlap so that count is possible after deploy.
 - Mitigation: the prompt test shows the camera text is absent. After deploy, an operator runs the query on issue #4990.
 
 ## PR link

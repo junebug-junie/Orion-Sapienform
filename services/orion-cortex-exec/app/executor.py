@@ -1929,8 +1929,8 @@ def town_speech_surface(ctx: Any) -> bool:
     Juniper's affect. Live 2026-12-10, after the scene writer was unblocked:
     26 of 37 town openers narrated the walkway camera, because chat_quick put
     that brief in the prompt and the speech line asks for one concrete thing
-    nearby. The same build defaults record_user_turn to True, so each town
-    line also stamped the global session as Juniper having just spoken.
+    nearby. Town speech sends no session_id, so the skipped build would have
+    written the fallback key "global". Hub chat carries its own session id.
     """
     if not isinstance(ctx, dict):
         return False
@@ -1947,8 +1947,18 @@ def memory_digest_for_prompt(ctx: Any) -> str:
     user_message. The general digest is Hub recall, including prior camera
     monologues, and appending it put the loop back into the prompt after the
     template stopped printing it.
+
+    Only the chat verbs. ``town_forecast`` and ``town_add_event`` set the
+    same surface, say they do not use recall, and never load a digest.
     """
-    if town_speech_surface(ctx) or not isinstance(ctx, dict):
+    if not isinstance(ctx, dict):
+        return ""
+    verb = str(ctx.get("verb") or "")
+    if town_speech_surface(ctx) and verb in {"chat_general", "chat_quick", "chat_kids_story"}:
+        return ""
+    # A town speech context with no verb yet is still speech. Forecast always
+    # has its verb set before the gateway hop.
+    if town_speech_surface(ctx) and not verb:
         return ""
     return str(ctx.get("memory_digest") or "").strip()
 
@@ -3521,8 +3531,9 @@ async def call_step_services(
         # IMPORTANT: render prompts per-service so MetacogContextService mutations take effect
         if step.verb_name in {"chat_general", "chat_quick", "chat_kids_story"}:
             # Town speech is a different world. Skip the house brief so this
-            # turn neither narrates the walkway camera nor stamps Juniper's
-            # session clock. See town_speech_surface.
+            # turn does not narrate the walkway camera. The same skip also
+            # leaves the fallback session key "global" unstamped. See
+            # town_speech_surface.
             if town_speech_surface(ctx):
                 ctx.pop("situation_brief", None)
                 ctx.pop("situation_prompt_fragment", None)

@@ -33,6 +33,7 @@ from orion.embodiment.speech import (
     is_injectable,
     is_partner_echo,
     is_self_repeat,
+    partner_echo_overlap,
     should_speak,
 )
 from orion.embodiment.dead_chat import should_abandon_dead_chat
@@ -1231,7 +1232,12 @@ class EmbodimentWorker:
                     if repeated:
                         logger.info("embodiment_speech_self_repeat_skipped convo=%s", convo_id)
                     if echoed:
-                        logger.info("embodiment_speech_partner_echo_skipped convo=%s", convo_id)
+                        score = partner_echo_overlap(reply, perception, own)
+                        logger.info(
+                            "embodiment_speech_partner_echo_skipped convo=%s overlap=%.2f",
+                            convo_id,
+                            -1.0 if score is None else score,
+                        )
                     if not repeated and not echoed:
                         logger.info("embodiment_speech_empty_reply_skipped convo=%s", convo_id)
                     self._speech_exhausted_partner_lines.add(exhausted_key)

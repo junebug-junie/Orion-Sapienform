@@ -76,7 +76,9 @@ def _cached_live_atlas() -> Any:
     global _atlas_cache
     now = time.monotonic()
     if _atlas_cache is not None and now - _atlas_cache[0] < _ATLAS_TTL_SEC:
+        log.info("body_map_atlas_cache hit")
         return _atlas_cache[1]
+    log.info("body_map_atlas_cache miss")
     atlas = _try_atlas()
     if atlas is not None:
         _atlas_cache = (now, atlas)

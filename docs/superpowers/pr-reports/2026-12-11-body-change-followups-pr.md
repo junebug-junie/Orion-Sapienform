@@ -34,6 +34,8 @@ A fence Hub rejected is still marked "no review fence", because the parse compla
 
 A stored review experience keeps its old label. The chronicle revises only embodied action. Issue #5027. Rewriting the stored rows would show them in the now again, so that waits on Juniper.
 
+An impact line of NONE is stored the same as a fence that omits the impact key. Both read "no impact line written". Issue #5029. A separate phrase waits on Juniper.
+
 ## What this changes
 
 A field note that cites a review, the packet Orion sees while writing that note, the dig review-brief list, the experience label, the day letter, and the sky now say which kind of blank review it was: a refused claim and its reason, no impact line written, or no review fence.
@@ -140,6 +142,12 @@ Not run. The change is not deployed. Hub and durable-runs must restart together 
 - Finding: the field-note packet and the dig list still printed "code record" for every blank impact, while the letter used the three marks.
   - Fix: those two printers call the same `blank_impact_mark`.
   - Evidence: the packet test and the dig list test expect the three phrases.
+- Finding: a failed preview logged only the exception type, so a timeout and a connection error look the same.
+  - Fix: the log line includes the exception message.
+  - Evidence: `session_roundup_body_map_preview_failed` now has `detail=`.
+- Finding: nothing in the log showed whether the atlas cache was reused.
+  - Fix: a hit and a miss each write one line, `body_map_atlas_cache`.
+  - Evidence: the cache tests still pass. A live preview of PR #5021, against the running durable-runs, returned HTTP 200 in 70.5 seconds, 3 organs, 24 files, no error. That fits in 90 seconds. A pull request that pages the file list out to 30 pages is UNVERIFIED.
 
 ## Restart required
 

@@ -140,6 +140,26 @@ def test_a_dropped_impact_is_named_on_the_code_record_line():
     assert "noticed" not in section.split("## Reviews of changes to my body", 1)[1]
 
 
+def test_python_keeps_a_row_only_when_the_sql_filter_would():
+    """The letter states the SQL count. Python must keep the same rows that filter keeps."""
+    window = orion_day_window(DAY)
+    floor = datetime.fromisoformat("2026-12-06T00:00:00+00:00")
+    kept = _row(IMPACT, 4812, impact="the grasp changed", organ_ids=["organ:aaaaaaaaaa"])
+    organs_only = _row("rb:4815:dddddddddd", 4815, organ_ids=["organ:aaaaaaaaaa"])
+    gap_only = _row("rb:4816:eeeeeeeeee", 4816, atlas_gap=True)
+    tooling = _row(TOOL, 4814)
+    bad_id = _row("brief:1", 1, impact="the grasp changed", organ_ids=["organ:aaaaaaaaaa"])
+    bad_pr = _row("rb:4817:ffffffffff", "nope", impact="the grasp changed", organ_ids=["organ:aaaaaaaaaa"])
+    early = _row("rb:4818:1111111111", 4818, impact="old words", organ_ids=["organ:aaaaaaaaaa"],
+                 written_at=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    blank_time = _row("rb:4819:2222222222", 4819, impact="the grasp changed", organ_ids=["organ:aaaaaaaaaa"],
+                      written_at=None)
+    start, end = window.window_start, window.window_end
+    survivors = [row for row in (kept, organs_only, gap_only, tooling, bad_id, bad_pr, early, blank_time)
+                 if _review_item(row, start, end, floor) is not None]
+    assert [row["brief_id"] for row in survivors] == [IMPACT, "rb:4815:dddddddddd", "rb:4816:eeeeeeeeee"]
+
+
 def test_a_brief_from_before_the_cutoff_is_not_a_letter_line():
     window = orion_day_window(DAY)
     early = _row(IMPACT, 4812, impact="old words", organ_ids=["organ:aaaaaaaaaa"],

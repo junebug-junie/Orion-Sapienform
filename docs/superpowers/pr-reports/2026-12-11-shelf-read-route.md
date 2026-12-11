@@ -118,7 +118,7 @@ Only after this is on main. The compose mount is not on the running tree until t
 ## Risks / concerns
 
 - Severity: low
-- Concern: Hub writes as root into a directory owned by uid 1000. The writer chowns the file to the directory owner. A refused chown still leaves the file. Re-fetch of the same text does not replace the file.
+- Concern: Hub writes as root into a directory owned by uid 1000. The writer chowns the file to the directory owner. A refused chown still leaves the file. Re-fetch of the same text does not replace the file. Recreating Hub also applies the compose read-only mount of `/mnt/orion-fcc`. The running container is still writable on that tree.
 - Mitigation: a failed write is logged and the read continues. `REFERENCE_LIBRARY_ENABLED=0` stops the write.
 
 ## PR link

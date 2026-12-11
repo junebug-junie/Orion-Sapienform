@@ -121,8 +121,10 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
     assert g.granted_relations(sql) == ["public.c", "orion_scope.f", "public.g"]
 
 
-def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"])):
+def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0"):
     def read(q: str) -> list[str]:
+        if "bus_fallback_log_meta" in q:
+            return [fallback]
         if "has_column_privilege('orion_readonly', format" in q:
             return list(arm_cols)
         if "'json'::regtype" in q:
@@ -151,6 +153,15 @@ def test_gate_skips_only_where_no_sql_db_should_run(capsys):
     g = _gate()
     assert g.main(["--line"], *_fake([]), named=set(), host_runs_sql_db=lambda: False) == 0
     assert capsys.readouterr().out.strip() == "skipped reason=no_sql_db_on_this_host"
+
+
+def test_a_body_left_in_the_fallback_view_fails_the_gate(capsys):
+    """The view's error is text, so the JSON arm sweep never sees a pasted body (issue #4954)."""
+    g = _gate()
+    rel = _all_granted()
+    read, run = _fake([], readable=sorted(rel), fallback="2")
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    assert "failed reason=fallback_text" in capsys.readouterr().out
 
 
 def test_gate_fails_on_each_kind_of_problem(capsys):

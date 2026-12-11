@@ -38,7 +38,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # table re-create that takes those three tables back fails this gate instead of moving in silence.
 GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql",
                ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql",
-               ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql")
+               ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql",
+               # Forward: after this file is on main, a missing apply fails the gate (issue #4954).
+               ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_bus_fallback_meta.sql")
 APPLY = " ; ".join(f"docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
                    f"< {p.relative_to(ROOT)}" for p in GRANT_FILES)
 PSQL = ["docker", "exec", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
@@ -60,6 +62,12 @@ DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
                 "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
+# Plain text, so the JSON arm sweep does not cover it. position() is not a regex.
+FALLBACK_TEXT_SQL = (
+    "SELECT count(*) FROM public.bus_fallback_log_meta "
+    "WHERE position('{\"' in error) > 0 OR position('\"prompt\"' in error) > 0 "
+    "OR length(error) > 300"
+)
 TIME_COLS = ("created_at", "occurred_at", "generated_at", "updated_at", "ingested_at", "completed_at", "started_at",
              "decided_at")
 JSON_COLS_SQL = f"""
@@ -222,6 +230,15 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     named = named_anywhere() if named is None else named
     out += [("unnamed_grant", f"orion_readonly can read {r}, but no grant file names it")
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
+    # The fallback view's error is plain text, so the JSON arm sweep never sees it. Once the view
+    # is readable, a pasted body (a JSON object or a "prompt" key) or a value over the 300-character
+    # bound fails here. Before the view exists, grant_missing already fired and this query is not run.
+    if "public.bus_fallback_log_meta" in readable:
+        leaked = read(FALLBACK_TEXT_SQL)
+        if leaked != ["0"]:
+            out.append(("fallback_text",
+                        "bus_fallback_log_meta.error still holds a body marker or is over 300 characters "
+                        f"(count={leaked[0] if leaked else 'none'})"))
     # A column the sweep could not finish is not a pass (two same failures in a row reach session start).
     out += [("unswept", f"the content sweep could not finish {u}") for u in unswept]
     return out

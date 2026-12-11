@@ -28,7 +28,9 @@ ALERT_COLUMNS = (
 )
 # Markers the live census (2026-12-11) found in front of a pasted body. The flag must stay g.
 # n makes '.' stop at a newline, and the body continues on the next line.
+# The replacement keeps the marker (\1) and drops what followed. left() bounds a body that uses none of them.
 CUT = "(input_value=|\\[SQL:|\\[parameters:|LINE [0-9]+:|DETAIL:).*"
+REPLACEMENT = "\\1 [redacted]"
 
 
 def _columns(path: str) -> list[str]:
@@ -59,8 +61,8 @@ def test_statements_revoke_the_log_make_the_view_and_grant_only_the_two_relation
     )
     select = create.split(" AS ", 1)[1]
     assert select == (
-        "SELECT kind, regexp_replace( coalesce(error, ''), "
-        f"'{CUT}', '[redacted]', 'g' ) AS error, created_at_ts, correlation_id FROM {LOG}"
+        "SELECT kind, left(regexp_replace( coalesce(error, ''), "
+        f"'{CUT}', '{REPLACEMENT}', 'g' ), 300) AS error, created_at_ts, correlation_id FROM {LOG}"
     )
     assert "'n'" not in create and ", 'n'" not in create
 

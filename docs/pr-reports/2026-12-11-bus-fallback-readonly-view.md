@@ -31,7 +31,7 @@ It does not change the running database. The view was created in a transaction a
 ## Summary
 
 - Add `public.bus_fallback_log_meta` with kind, a cut error, time, and correlation id.
-- The cut drops everything from `input_value=`, `[SQL:`, `[parameters:`, `LINE n:`, or `DETAIL:` onward. Those markers were followed by message bodies on the live table.
+- The cut keeps the marker (`input_value=`, `[SQL:`, `[parameters:`, `LINE n:`, or `DETAIL:`) and drops what follows. Then it keeps at most 300 characters.
 - Revoke Orion's read role on `bus_fallback_log`, including each column, so `payload` stays denied.
 - Grant that role the view, and the alert bookkeeping table `bus_fallback_alert_state` (counts, times, and the word sent, failed, or error). The word error means the notify call raised. It is not the message body.
 
@@ -98,9 +98,9 @@ No image change. No container was restarted. The view statement was executed onl
 
 ## Review findings fixed
 
-- Finding: none material. The review confirmed the view grants only kind, the cut error, time, and correlation id, and that the base table stays revoked.
-  - Fix: none required. The header now also names the third status word, error, which means the notify call raised.
-  - Evidence: review of the uncommitted diff. Live rolled-back read: 3390 rows, 0 pasted bodies left, longest remaining error 285 characters.
+- Finding: a local review found no leak. Orion's first review (thread bfc8a1079bc8) asked for a length bound, the marker kept, a census, and a gate that fails when the file is merged but not applied.
+  - Fix: the view keeps the marker and then stops at 300 characters. The blind gate names this file, so a missing apply fails it, and it checks the surviving text for `{"`, `"prompt"`, and length. The header records the 22 kinds, that every row has a correlation id, and how to read the alert row.
+  - Evidence: 20 tests passed. Through the view, rolled back: 3390 rows, 0 with `{"` or `"prompt"`, longest error 298, 8 extra_forbidden kept, 2207 Unknown kind kept, 194 markers kept with nothing after them.
 
 ## Restart required
 
@@ -119,8 +119,9 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 - Severity: medium
 - Concern: the cut is a list of markers seen on 11 December. A future error that pastes a body without those markers would show the body in the view. The blind gate does not sweep text columns.
 - Mitigation: the header records the census and the re-run command. The test fails if the cut or its flag changes. `payload` is not a column of the view, and the base table grant is revoked.
-- Issues opened: none. Issues closed: none yet. `Fixes #4954` closes issue #4954 when this merges.
+- Issues opened: none. Issue #4954 stays open until the four privilege values are pasted on it. This pull request does not close it.
+- PR #4969 also edits the blind-gate file. If that merges first, this branch needs the extra grant-file line kept.
 
 ## PR link
 
-Filled when the draft is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4973

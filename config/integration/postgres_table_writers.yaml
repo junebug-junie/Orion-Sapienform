@@ -251,6 +251,7 @@ services:
     - public.energy_cost_accrued
     - public.gpu_pool_events
     - public.gpu_pool_leases
+    - public.gpu_pool_orion_shed
     - public.gpu_pool_state_history
     - public.grammar_acts
     - public.memory_episode_shadow
@@ -504,6 +505,10 @@ services:
     - name: public.gpu_pool_leases
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
+    - name: public.gpu_pool_orion_shed
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-gpu-pool/app/orion_shed_store.py
+      boot_ddl: true
   orion-graph-compression:
     writer: true
     role: orion_graph_compression
@@ -1898,9 +1903,6 @@ unattributed:
     pg_stat_statements still shows 12269 old INSERT calls; no code writes it now; live 2026-12-09: ins=12269 upd=0
     del=0 rows=71885'
   live_only: true
-- table: public.gpu_pool_orion_shed
-  evidence: 'created by manual_migration_gpu_pool_orion_shed_v1.sql (REQUIRED-BY: no header); no non-test code writes
-    it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
 - table: public.identity_snapshots
   evidence: 'created by manual_migration_identity_snapshot_v1.sql (REQUIRED-BY: no header); no non-test code writes
     it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'

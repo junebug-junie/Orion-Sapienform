@@ -67,11 +67,12 @@ GRANT SELECT, DELETE ON public.checkpoint_writes TO orion_gpu_pool;
 GRANT SELECT, DELETE ON public.checkpoints TO orion_gpu_pool;
 GRANT SELECT, INSERT, UPDATE ON public.gpu_pool_cards TO orion_gpu_pool;
 GRANT SELECT, INSERT, DELETE ON public.gpu_pool_leases TO orion_gpu_pool;
+GRANT SELECT, INSERT, UPDATE ON public.gpu_pool_orion_shed TO orion_gpu_pool;
 
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON gpu_pool.checkpoint_blobs, gpu_pool.checkpoint_migrations, gpu_pool.checkpoint_writes, gpu_pool.checkpoints, public.checkpoint_blobs, public.checkpoint_writes, public.checkpoints, public.gpu_pool_cards, public.gpu_pool_leases FROM orion_gpu_pool;
+--   REVOKE ALL ON gpu_pool.checkpoint_blobs, gpu_pool.checkpoint_migrations, gpu_pool.checkpoint_writes, gpu_pool.checkpoints, public.checkpoint_blobs, public.checkpoint_writes, public.checkpoints, public.gpu_pool_cards, public.gpu_pool_leases, public.gpu_pool_orion_shed FROM orion_gpu_pool;
 --   REVOKE USAGE ON SCHEMA gpu_pool, public FROM orion_gpu_pool;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_gpu_pool;
 --   DROP ROLE orion_gpu_pool;

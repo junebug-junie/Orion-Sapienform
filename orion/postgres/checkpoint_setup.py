@@ -14,6 +14,19 @@ from __future__ import annotations
 ALLOWED_SCHEMAS = ("public", "gpu_pool")
 
 
+def schema_is_present(row) -> bool:
+    """True when to_regnamespace found the schema.
+
+    A connection with dict_row returns a mapping. A plain connection returns a tuple.
+    Indexing a tuple with the column name raises TypeError and would stop boot.
+    """
+    if row is None:
+        return False
+    if isinstance(row, dict):
+        return bool(row["present"])
+    return bool(row[0])
+
+
 def decide(table_present: bool, version: int | None, latest: int) -> str:
     """skip, missing, or behind. latest is the last MIGRATIONS index (len - 1)."""
     if not table_present:

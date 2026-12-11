@@ -837,8 +837,11 @@ class PostgresStore:
 
         query = wrapped(sql)
         try:
+            # Not "orion-prediction". SET LOCAL ROLE does not change usename, so the
+            # drift check would count this bet session as the writer. This name is
+            # listed and not compared, because it is not a service directory.
             conn = psycopg.connect(self._conninfo, autocommit=True, row_factory=dict_row, connect_timeout=10,
-                                   application_name="orion-prediction")
+                                   application_name="orion-prediction-finding-bet")
         except Exception as exc:  # noqa: BLE001
             raise ReadUnavailable(f"connect: {type(exc).__name__}: {exc}"[:200]) from exc
         try:

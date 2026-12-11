@@ -8,7 +8,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from orion.postgres.checkpoint_setup import decide, refusal, version_sql  # noqa: E402
+from orion.postgres.checkpoint_setup import decide, refusal, schema_is_present, version_sql  # noqa: E402
 from orion.postgres.dsn import require_nonempty, with_application_name  # noqa: E402
 
 
@@ -45,11 +45,33 @@ def test_an_empty_dsn_fails_and_a_name_is_appended_once() -> None:
         assert "orion_durable_runs" in str(exc)
     else:
         raise AssertionError("empty DSN was accepted")
+    empty_pw = "postgresql://orion_durable_runs:@orion-athena-sql-db:5432/conjourney"
+    try:
+        require_nonempty(empty_pw, "DURABLE_RUNS_PG_DSN", "orion_durable_runs")
+    except ValueError as exc:
+        assert "no password" in str(exc)
+        assert "secret" not in str(exc)
+    else:
+        raise AssertionError("empty password was accepted")
+    kept = require_nonempty(
+        "postgresql://orion_durable_runs:secret@orion-athena-sql-db:5432/conjourney",
+        "DURABLE_RUNS_PG_DSN",
+        "orion_durable_runs",
+    )
+    assert "secret" in kept
     dsn = "postgresql://orion_gpu_pool:@orion-athena-sql-db:5432/conjourney"
     named = with_application_name(dsn, "orion-gpu-pool")
     assert named.endswith("?application_name=orion-gpu-pool")
     assert with_application_name(named, "other") == named
     assert "application_name=kept" in with_application_name(dsn + "?application_name=kept", "x")
+
+
+def test_schema_present_reads_a_tuple_or_a_dict() -> None:
+    assert schema_is_present({"present": True}) is True
+    assert schema_is_present({"present": False}) is False
+    assert schema_is_present((True,)) is True
+    assert schema_is_present((None,)) is False
+    assert schema_is_present(None) is False
 
 
 def test_shed_boot_runs_only_the_missing_statements() -> None:

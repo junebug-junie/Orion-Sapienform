@@ -43,3 +43,5 @@ docker exec -u postgres orion-athena-sql-db psql
 ```
 
 Apply the six role files first, while this file is still trust. Then change these lines and reload. Wait for Juniper. Do not apply this file from a migrator.
+
+Nothing in the migration gate waits for those role files. They are not `manual_migration_*.sql`, and they have no `ORION-MIGRATION-REQUIRED-BY` header, on purpose: CREATE ROLE is not a post-pull migration. The primary checkout has `.orion/post-merge-rebuild-enabled`. A merge of this branch rebuilds the six services. Their new env keys are already in the live `.env` with an empty password. A rebuild before the password is written and the role exists fails those six at login. Do not merge until both are done.

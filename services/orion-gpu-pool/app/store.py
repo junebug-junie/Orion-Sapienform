@@ -106,12 +106,17 @@ async def ensure_checkpoint_schema(conninfo: str) -> None:
     CREATE on the database, which this role does not have, even when gpu_pool is there.
     A missing schema refuses boot. The operator creates it as postgres."""
     import psycopg
+    from psycopg.rows import dict_row
 
-    async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
+    from orion.postgres.checkpoint_setup import schema_is_present
+
+    async with await psycopg.AsyncConnection.connect(
+        conninfo, autocommit=True, row_factory=dict_row
+    ) as conn:
         row = await (await conn.execute(
             "SELECT to_regnamespace(%s) IS NOT NULL AS present", (CHECKPOINT_SCHEMA,)
         )).fetchone()
-        if not row["present"]:
+        if not schema_is_present(row):
             raise RuntimeError(
                 "schema gpu_pool is missing. This role has no CREATE. "
                 "Create the schema as postgres before boot."

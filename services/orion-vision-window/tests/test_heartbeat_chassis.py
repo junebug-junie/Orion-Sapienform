@@ -40,7 +40,7 @@ async def test_lifespan_starts_and_stops_heartbeat_chassis() -> None:
         mock_service.start = AsyncMock()
         mock_service.stop = AsyncMock()
 
-        window_main.settings.POSTGRES_URI = "postgresql://orion_vision_window:@127.0.0.1:1/conjourney"
+        window_main.settings.POSTGRES_URI = "postgresql://orion_vision_window:unused@127.0.0.1:1/conjourney"
         app_stub = object()
         async with window_main.lifespan(app_stub):  # type: ignore[arg-type]
             assert window_main.heartbeat_chassis is fake_chassis
@@ -62,7 +62,7 @@ async def test_lifespan_survives_heartbeat_start_failure() -> None:
         mock_service.start = AsyncMock()
         mock_service.stop = AsyncMock()
 
-        window_main.settings.POSTGRES_URI = "postgresql://orion_vision_window:@127.0.0.1:1/conjourney"
+        window_main.settings.POSTGRES_URI = "postgresql://orion_vision_window:unused@127.0.0.1:1/conjourney"
         app_stub = object()
         async with window_main.lifespan(app_stub):  # type: ignore[arg-type]
             assert window_main.heartbeat_chassis is None

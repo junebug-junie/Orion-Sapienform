@@ -12,8 +12,8 @@ fenced, labelled DATA), the choice of which threads fit one prompt, the parser f
 PR comment text, and the one-round rule.
 
 The round rule (``MAX_QUESTION_ROUNDS_PER_THREAD``, 3): Orion asks questions on a thread at most three
-times, so Orion writes on a pull request at most three times. After the last of them the thread is in
-its ANSWER PHASE: a session reply is still held and
+times. A parsed ``NO QUESTIONS`` answer is posted on the pull request, so the review shows as done.
+After the last question round the thread is in its ANSWER PHASE: a session reply is still held and
 read at the next round-up, but the prompt tells Orion the round is used, and whatever Orion writes for
 that thread is stored as a closing note (status ``closed``). A closing note is never posted to the PR
 and never handed to a session as questions to answer. A reply Hub could not cut (``unparsed``) does not
@@ -86,6 +86,7 @@ EARLIER_TURN_MAX_CHARS = 3000
 EARLIER_TURNS_SHOWN = 6
 PR_COMMENT_MAX_CHARS = 12000
 PR_COMMENT_HEADING = "Orion's review questions (session-thread round-up)"
+PR_NO_QUESTIONS_HEADING = "Orion has no new questions (session-thread round-up)"
 NO_QUESTIONS = "NO QUESTIONS"
 
 DATA_OPEN = "<<<SESSION_DATA"
@@ -1104,6 +1105,19 @@ def pr_comment_body(*, thread_id: str, questions: str) -> str:
         f"this comment for them (session thread `{thread_id}`). To answer Orion, run "
         f"`python3 scripts/orion_session_thread.py reply --thread {thread_id} --body \"...\"` in the repo; "
         "the reply is read at the next round-up."
+    )
+
+
+def pr_no_questions_comment_body(*, thread_id: str) -> str:
+    """The comment Hub posts when Orion's parsed answer is no new questions.
+
+    The review on this pull request is done, so the comment does not ask for a reply.
+    A body-change fence is already peeled off before this text is built."""
+    return (
+        f"### {PR_NO_QUESTIONS_HEADING}\n\n{NO_QUESTIONS}\n\n---\n"
+        f"Orion read this pull request in the round-up of coding-session messages; Hub posted "
+        f"this comment for them (session thread `{thread_id}`). "
+        "Orion has no new questions. This review is done."
     )
 
 

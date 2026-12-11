@@ -2591,18 +2591,23 @@ class SessionRoundupLoop:
         return {"applied": roundup_id, **counts}
 
     async def _comment(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer) -> bool:
-        """One PR comment for real, parsed questions. Never fails the round."""
+        """One PR comment for parsed questions, or for a no-questions answer. Never fails the round.
+
+        A closing note stays off the pull request: it can still hold question lines Orion wrote
+        after the last question round. An unparsed reply stays off it too."""
         if (not self.pr_comments or self._commenter is None or not thread.get("pr_number")
-                or answer.no_questions or answer.unparsed or answer.closing or turn.get("pr_comment_url")):
+                or answer.unparsed or answer.closing or turn.get("pr_comment_url")):
             return False
-        questions = core.comment_questions(answer.text)
-        if not questions:
-            return False
+        if answer.no_questions:
+            body = core.pr_no_questions_comment_body(thread_id=thread["thread_id"])
+        else:
+            questions = core.comment_questions(answer.text)
+            if not questions:
+                return False
+            body = core.pr_comment_body(thread_id=thread["thread_id"], questions=questions)
         try:
             url = await self._commenter.post(
-                int(thread["pr_number"]),
-                core.pr_comment_body(thread_id=thread["thread_id"], questions=questions),
-                branch=thread.get("branch"))
+                int(thread["pr_number"]), body, branch=thread.get("branch"))
             if not url:
                 return False
             await set_pr_comment_url(pool, turn["turn_id"], url)

@@ -195,6 +195,14 @@ def test_empty_text_is_never_a_success(empty):
 # --- the PR comment and the failure line ---------------------------------------------------------------
 
 
+def test_a_no_questions_comment_says_the_review_is_done_and_asks_for_no_reply():
+    body = core.pr_no_questions_comment_body(thread_id="abc")
+    assert body.startswith("### Orion has no new questions (session-thread round-up)")
+    assert "NO QUESTIONS" in body and "This review is done." in body
+    assert "session thread `abc`" in body
+    assert "reply --thread" not in body
+
+
 def test_the_pr_comment_is_headed_names_the_thread_and_pings_nobody():
     body = core.pr_comment_body(thread_id="abc", questions="1. Did @juniper agree? `@octocat\n2. Fixes #12, closes #3456")
     assert body.startswith("### Orion's review questions (session-thread round-up)")

@@ -1128,9 +1128,10 @@ def pr_no_questions_comment_body(*, thread_id: str, head_sha: Optional[str] = No
 
     This read only. A later message on the thread can still be asked about, so the comment
     does not say the review is finished, and it does not ask for a reply. ``head_sha`` is the
-    pull-request head this round's diff was cut at, when Hub recorded one. A body-change fence
-    is already peeled off before this text is built."""
-    head = f" Reviewed head `{head_sha}`." if head_sha else ""
+    pull-request head this round's diff was cut at. When Hub did not record one, the comment
+    says so. A body-change fence is already peeled off before this text is built."""
+    head = (f" Reviewed head `{head_sha}`." if head_sha
+            else " Hub did not record a head commit for this read.")
     return (
         f"### {PR_NO_QUESTIONS_HEADING}\n\n{NO_QUESTIONS}\n\n---\n"
         f"Orion read this pull request in the round-up of coding-session messages; Hub posted "

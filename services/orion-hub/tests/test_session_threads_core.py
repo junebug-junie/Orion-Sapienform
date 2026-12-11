@@ -203,7 +203,9 @@ def test_a_no_questions_comment_names_this_read_and_the_head_and_asks_for_no_rep
     assert "Reviewed head `94c8bd915c`" in body
     assert "session thread `abc`" in body
     assert "reply --thread" not in body
-    assert "Reviewed head" not in core.pr_no_questions_comment_body(thread_id="abc")
+    missing = core.pr_no_questions_comment_body(thread_id="abc")
+    assert "Reviewed head" not in missing
+    assert "did not record a head commit" in missing
 
 
 def test_a_second_no_questions_comment_is_skipped_once_one_landed():

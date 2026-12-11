@@ -471,7 +471,7 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   review questions (session-thread round-up)". A parsed `NO QUESTIONS` answer is posted too, headed
   "Orion has no new questions (session-thread round-up)", and it says this read only. A later one
   does not post again once that comment is up. The comment names the head commit when Hub recorded
-  one. A closing note is not posted. Code posts the comment, not the model. It only ever posts on
+  one, and says when it did not. A closing note is not posted. Code posts the comment, not the model. It only ever posts on
   `HUB_SESSION_ROUNDUP_GITHUB_REPO`, and only after it read the PR back: the number must be an open pull
   request whose head branch is the thread's branch. `@name` and `#123` are broken so nobody is pinged
   and no issue is linked. No token or an API error

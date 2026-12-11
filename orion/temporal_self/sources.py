@@ -1682,19 +1682,28 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
 # words a claim check refused are never an impact (the body atlas's review-brief tests guard that).
 
 BODY_CHANGE_REVIEW_IMPACT_CHARS = 120
-BODY_CHANGE_CODE_RECORD = "code record"
 # Flags a reader needs to tell a doubt from a settled fact, or a tooling change from a body change.
 BODY_CHANGE_REVIEW_FLAGS = ("unverifiable", "empty_shell_risk", "atlas_gap", "atlas_unavailable", "tooling_only",
                             "docs_only", "design_only", "no_body_impact", "fence_organs_rejected", "claims_refused")
 
 
-def body_change_review_label(pr_number: Any, impact: Any) -> str:
-    """``Reviewed body change on PR #N: <impact, first 120 chars>``, or ``... : code record`` when the brief kept no
-    impact words. A code record never reads as a noticed body change (acceptance check 8)."""
+def body_change_review_label(pr_number: Any, impact: Any, *, refusal_reason: Any = None,
+                             had_fence: bool = False) -> str:
+    """``Reviewed body change on PR #N: <impact, first 120 chars>``.
+
+    A blank impact is one of three marks (issue #4884): a refused claim when a reason was stored,
+    ``no impact line written`` when a fence was present, ``no review fence`` when it was not.
+    None of those read as a noticed body change (acceptance check 8)."""
     words = " ".join(str(impact or "").split())
     if not words:
-        words = BODY_CHANGE_CODE_RECORD
-    elif len(words) > BODY_CHANGE_REVIEW_IMPACT_CHARS:
+        reason = " ".join(str(refusal_reason or "").split())
+        if reason:
+            words = f"a refused claim (reason: {reason})"
+        elif had_fence:
+            words = "no impact line written"
+        else:
+            words = "no review fence"
+    if len(words) > BODY_CHANGE_REVIEW_IMPACT_CHARS:
         words = words[: BODY_CHANGE_REVIEW_IMPACT_CHARS - 1].rstrip() + "…"
     return f"Reviewed body change on PR #{pr_number}: {words}"
 
@@ -1714,6 +1723,12 @@ def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     if written is None:
         return None
     impact = " ".join(str(row.get("impact") or "").split()) or None
+    reason = " ".join(str(row.get("refusal_reason") or "").split()) or None
+    had_fence = row.get("had_fence")
+    if isinstance(had_fence, str):
+        had_fence = had_fence.strip().lower() in {"t", "true", "1"}
+    else:
+        had_fence = bool(had_fence)
     flags = _json(row.get("flags")) or {}
     if not isinstance(flags, Mapping):
         flags = {}
@@ -1723,11 +1738,13 @@ def body_change_review(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     return _event(
         kind="body_change_review", table="body_change_review_event", ref=brief_id,
         at=row.get("occurred_at") or written, ended=written, tz_name=tz_name, subject_ref=None,
-        related_refs=refs, label=clip(body_change_review_label(pr_number, impact)),
+        related_refs=refs, label=clip(body_change_review_label(
+            pr_number, impact, refusal_reason=reason, had_fence=had_fence)),
         verdict="impact" if impact else "code_record", correlation_id=row.get("correlation_id") or None,
         payload={"available_at": _iso(row.get("available_at")),
                  "pr_number": pr_number, "brief_id": brief_id, "thread_id": thread, "turn_id": row.get("turn_id"),
                  "round_index": row.get("round_index"), "has_impact": impact is not None, "organ_ids": organs,
+                 "refusal_reason": reason, "had_fence": had_fence,
                  # Which body map the organ ids came from: "prompt" (shown to Orion), "write" (mapped at write
                  # time), or None (neither map held an entry).
                  "organ_map": row.get("organ_map") if row.get("organ_map") in ("prompt", "write") else None,

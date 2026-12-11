@@ -577,7 +577,7 @@ async def gather_organ_roundup(conn: Any, letter_date: date) -> OrganRoundupV1:
     from orion.dig.organs import read_async
     from orion.integration.organs import load_organs
 
-    r = await read_async(conn, letter_date, load_organs())
+    r = await read_async(conn, letter_date, load_organs(), read_at=datetime.now(timezone.utc))
     return OrganRoundupV1(day=letter_date, lines=r.lines, refs=r.refs, unread=r.unread, use_rate=r.use_rate,
                           closed_organs=r.closed_organs, organ_experiences=r.organ_experiences)
 
@@ -619,9 +619,11 @@ REVIEWS_FETCH = 200
 # One map: the prompt-time body_map when it has entries, else the write-time map (the chronicle's rule).
 # A tooling-only code record (no impact, no organ, no atlas gap) is not a body change and is left out.
 BODY_CHANGE_REVIEWS_SQL = """
+WITH passing AS (
 SELECT brief_id, pr_number, written_at, round_index, m.organ_map,
   NULLIF(btrim(payload_json->>'impact'), '') AS impact,
   NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason,
+  (fence_json IS NOT NULL) AS had_fence,
   payload_json->'flags' AS flags,
   (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)
      FROM jsonb_array_elements(m.entries) e) AS organ_ids,
@@ -646,6 +648,11 @@ WHERE status = 'written' AND brief_id IS NOT NULL
     OR EXISTS (SELECT 1 FROM jsonb_array_elements(m.entries) e
                WHERE COALESCE(e->>'organ_id', '') <> '' OR e->>'atlas_gap' = 'true')
   )
+)
+SELECT p.*,
+  (SELECT count(*) FROM passing) AS passing_n,
+  (SELECT count(DISTINCT pr_number) FROM passing) AS passing_prs
+FROM passing p
 ORDER BY written_at DESC, brief_id
 LIMIT $4
 """
@@ -684,6 +691,11 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
     except (TypeError, ValueError):
         return None
     organ_map = row.get("organ_map") if row.get("organ_map") in ("prompt", "write") else None
+    had_fence = row.get("had_fence")
+    if isinstance(had_fence, str):
+        had_fence = had_fence.strip().lower() in {"t", "true", "1"}
+    else:
+        had_fence = bool(had_fence)
     try:
         round_index = int(row.get("round_index") or 0)
     except (TypeError, ValueError):
@@ -691,19 +703,46 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
     return BodyChangeReviewLetterV1(
         brief_id=brief_id, pr_number=pr_number, written_at=written, impact=impact,
         code_record=impact is None, impact_refused=impact is None and reason is not None,
-        refusal_reason=reason if impact is None else None,
+        refusal_reason=reason if impact is None else None, had_fence=had_fence,
         organ_ids=organs, organ_map=organ_map, round_index=round_index,
         flags=_flag_names(row["flags"]),
     )
 
 
-async def gather_body_change_reviews(conn: Any, start: datetime, end: datetime) -> tuple[list[BodyChangeReviewLetterV1], bool]:
-    """Body-touching briefs written in [start, end), on or after the review cutoff. At most 12; the 13th says more existed."""
+def _review_totals(rows: list[Any]) -> tuple[int, int]:
+    """Passing briefs and distinct pull requests from the SQL window, before the 12-line cap.
+
+    The window columns are the day's true totals. A fake that omits them falls back to the rows
+    that were returned.
+    """
+    if not rows:
+        return 0, 0
+    raw_n = rows[0].get("passing_n")
+    raw_prs = rows[0].get("passing_prs")
+    if raw_n is not None and raw_prs is not None:
+        try:
+            return int(raw_n), int(raw_prs)
+        except (TypeError, ValueError):
+            pass
+    prs = {row.get("pr_number") for row in rows if row.get("pr_number") is not None}
+    return len(rows), len(prs)
+
+
+async def gather_body_change_reviews(
+    conn: Any, start: datetime, end: datetime,
+) -> tuple[list[BodyChangeReviewLetterV1], bool, int, int]:
+    """Body-touching briefs in [start, end), on or after the review cutoff.
+
+    At most 12 are returned. The two ints are the day's passing briefs and distinct pull
+    requests, from the SQL window, so the letter can say ``12 of N across M pull requests``.
+    """
     floor = datetime.fromisoformat(REVIEW_LETTER_NOT_BEFORE)
     rows = await conn.fetch(BODY_CHANGE_REVIEWS_SQL, start, end, floor, REVIEWS_FETCH)
     items = [item for row in rows if (item := _review_item(row, start, end, floor)) is not None]
     ordered = _latest_round_first(items)
-    return ordered[:REVIEWS_LIMIT], len(ordered) > REVIEWS_LIMIT or len(rows) >= REVIEWS_FETCH
+    passing, prs = _review_totals(rows)
+    truncated = passing > REVIEWS_LIMIT or len(ordered) > REVIEWS_LIMIT or len(rows) >= REVIEWS_FETCH
+    return ordered[:REVIEWS_LIMIT], truncated, passing, prs
 
 
 def _latest_round_first(items: list[BodyChangeReviewLetterV1]) -> list[BodyChangeReviewLetterV1]:
@@ -783,12 +822,15 @@ async def gather_orion_day(
         roundup = await _read(sources, "organ_roundup", lambda: gather_organ_roundup(conn, letter_date), None)
     dream_day = await _read(sources, "dream_day", lambda: gather_dream_day(conn, letter_date), None)
     reviews: list[BodyChangeReviewLetterV1] = []
+    review_passing = 0
+    review_prs = 0
     if body_change_reviews:  # off: not read at all, and the letter has no review section
         review_truncated = False
 
         async def _reviews() -> list[BodyChangeReviewLetterV1]:
-            nonlocal review_truncated
-            items, review_truncated = await gather_body_change_reviews(conn, start, end)
+            nonlocal review_truncated, review_passing, review_prs
+            items, review_truncated, review_passing, review_prs = await gather_body_change_reviews(
+                conn, start, end)
             return items
 
         reviews = await _read(sources, "reviews", _reviews, [])
@@ -820,5 +862,7 @@ async def gather_orion_day(
         organ_roundup=roundup,
         dream_day=dream_day,
         body_change_reviews=reviews,
+        body_change_review_passing=review_passing,
+        body_change_review_prs=review_prs,
         sources=sources,
     )

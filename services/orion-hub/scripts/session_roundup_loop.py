@@ -1913,7 +1913,10 @@ class SessionRoundupLoop:
         try:
             data = await fn(int(pr_number))
         except Exception as exc:  # noqa: BLE001 -- a failed preview still lets the round-up run
-            logger.warning("session_roundup_body_map_preview_failed pr=%s err=%s", pr_number, type(exc).__name__)
+            logger.warning(
+                "session_roundup_body_map_preview_failed pr=%s err=%s detail=%s",
+                pr_number, type(exc).__name__, core.one_line(str(exc), 200),
+            )
             return None
         if not isinstance(data, dict) or data.get("error"):
             err = data.get("error") if isinstance(data, dict) else "bad_payload"

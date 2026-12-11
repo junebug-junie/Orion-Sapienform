@@ -36,10 +36,11 @@ async def test_lifespan_starts_and_stops_heartbeat_chassis() -> None:
     fake_chassis = AsyncMock(spec=HeartbeatOnly)
     with patch.object(window_main, "service") as mock_service, patch(
         "app.main.build_heartbeat_chassis", return_value=fake_chassis
-    ):
+    ), patch("app.presence.assert_service_login"):
         mock_service.start = AsyncMock()
         mock_service.stop = AsyncMock()
 
+        window_main.settings.POSTGRES_URI = "postgresql://orion_vision_window:unused@127.0.0.1:1/conjourney"
         app_stub = object()
         async with window_main.lifespan(app_stub):  # type: ignore[arg-type]
             assert window_main.heartbeat_chassis is fake_chassis
@@ -57,10 +58,11 @@ async def test_lifespan_survives_heartbeat_start_failure() -> None:
     fake_chassis.start_background.side_effect = RuntimeError("bus unreachable")
     with patch.object(window_main, "service") as mock_service, patch(
         "app.main.build_heartbeat_chassis", return_value=fake_chassis
-    ):
+    ), patch("app.presence.assert_service_login"):
         mock_service.start = AsyncMock()
         mock_service.stop = AsyncMock()
 
+        window_main.settings.POSTGRES_URI = "postgresql://orion_vision_window:unused@127.0.0.1:1/conjourney"
         app_stub = object()
         async with window_main.lifespan(app_stub):  # type: ignore[arg-type]
             assert window_main.heartbeat_chassis is None

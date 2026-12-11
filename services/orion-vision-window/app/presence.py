@@ -466,7 +466,10 @@ def _engine_for(postgres_uri: str) -> Any:
         if engine is None:
             from sqlalchemy import create_engine
 
-            engine = create_engine(postgres_uri, pool_pre_ping=True, pool_size=2, max_overflow=2)
+            engine = create_engine(
+                postgres_uri, pool_pre_ping=True, pool_size=2, max_overflow=2,
+                connect_args={"application_name": "orion-vision-window"},
+            )
             _ENGINES[postgres_uri] = engine
         return engine
 
@@ -525,6 +528,16 @@ INSERT INTO vision_presence_transition
 VALUES (:transition_id, :presence_id, :from_state, :to_state, :occurred_at, :identity_confirmed, :label)
 ON CONFLICT (transition_id) DO NOTHING
 """
+
+
+def assert_service_login(postgres_uri: str, role: str) -> None:
+    """Open one connection and refuse a login that is not this service's role."""
+    from sqlalchemy import text
+
+    from orion.postgres.dsn import require_role
+
+    with _engine_for(postgres_uri).connect() as conn:
+        require_role(conn.execute(text("SELECT current_user")).scalar(), role)
 
 
 def write_transitions_to_postgres(rows: list[dict[str, Any]], *, postgres_uri: str) -> int:

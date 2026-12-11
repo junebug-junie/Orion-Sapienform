@@ -36,7 +36,7 @@ def test_a_code_record_experience_names_the_brief_and_does_not_say_noticed():
     ])
     dossier = _go(f"experience:{EVENT_ID}", db)
     assert dossier.plain.strip()
-    assert "code record" in dossier.plain and "noticed" not in dossier.plain
+    assert "no review fence" in dossier.plain and "noticed" not in dossier.plain
     assert any(hop.ref == f"review_brief:{BRIEF}" for hop in dossier.trail)
     assert dossier.trail or dossier.gaps
 
@@ -50,7 +50,7 @@ def test_review_brief_opens_the_mirror_and_points_at_the_field_note_command():
         })),
     ])
     dossier = _go(f"review_brief:{BRIEF}", db)
-    assert "code record" in dossier.plain and "noticed" not in dossier.plain
+    assert "no review fence" in dossier.plain and "noticed" not in dossier.plain
     assert "Organs (from changed files): organ:aaaaaaaaaa" in dossier.plain and "atlas_gap" in dossier.plain
     assert "dig field-note 4781" in dossier.plain and "dig review-brief" in dossier.plain
     assert any("no experience row" in gap for gap in dossier.gaps)
@@ -68,7 +68,7 @@ def test_the_letter_cite_opens_the_same_brief():
     ])
     dossier = _go(f"rb:{BRIEF.split(':', 1)[1]}", db)
     assert dossier.ref.startswith("rb:")
-    assert "code record, impact refused: every impact sentence carries a label" in dossier.plain
+    assert "a refused claim (reason: every impact sentence carries a label)" in dossier.plain
     assert "noticed" not in dossier.plain
     assert "dig field-note 4781" in dossier.plain
 
@@ -82,7 +82,7 @@ def test_the_experience_names_a_dropped_impact_and_its_reason():
         })),
     ])
     dossier = _go(f"experience:{EVENT_ID}", db)
-    assert "code record, impact refused: every impact sentence carries a label" in dossier.plain
+    assert "a refused claim (reason: every impact sentence carries a label)" in dossier.plain
     assert "noticed" not in dossier.plain
 
 

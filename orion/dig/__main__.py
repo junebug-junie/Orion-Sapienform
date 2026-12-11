@@ -1599,10 +1599,13 @@ def _flag_summary(flags) -> str:
     return ", ".join(on) if on else "none"
 
 
-def _impact_oneline(impact: str | None) -> str:
-    if not impact or not impact.strip():
-        return "code record"
-    line = " ".join(impact.split())
+def _impact_oneline(rec) -> str:
+    from orion.body_atlas.review_briefs import blank_impact_mark
+
+    mark = blank_impact_mark(rec.impact, rec.refusal_reason, rec.had_fence)
+    if mark is not None:
+        return mark
+    line = " ".join(str(rec.impact).split())
     if len(line) <= _IMPACT_LINE:
         return line
     return line[: _IMPACT_LINE - 3].rstrip() + "..."
@@ -1630,13 +1633,16 @@ def _current_ids(rows) -> set[str]:
 
 
 def _brief_lines(rec, *, current: bool = False) -> list[str]:
+    from orion.body_atlas.review_briefs import blank_impact_mark
+
     head = f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  written {rec.written_at}"
     if current:
         head += "  current"
+    mark = blank_impact_mark(rec.impact, rec.refusal_reason, rec.had_fence)
     lines = [
         head,
         f"thread {rec.thread_id}  turn {rec.turn_id}  head {rec.mapped_head_sha}",
-        "impact: " + ("code record" if not rec.impact or not rec.impact.strip() else rec.impact),
+        "impact: " + (mark if mark is not None else (rec.impact or "")),
         f"flags: {_flag_summary(rec.flags)}",
         f"organs: {_map_organs(rec.body_map)}",
         "live_checks: " + ("; ".join(rec.live_checks) if rec.live_checks else "none"),
@@ -1693,7 +1699,7 @@ def cmd_review_briefs(pr: int | None, out: Out) -> str:
         mark = " current" if rec.brief_id in current else ""
         lines.append(
             f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  "
-            f"flags: {_flag_summary(rec.flags)}  {_impact_oneline(rec.impact)}{mark}")
+            f"flags: {_flag_summary(rec.flags)}  {_impact_oneline(rec)}{mark}")
     return capped(lines, tail=f"full result: {path}")
 
 
@@ -2304,7 +2310,8 @@ def cmd_organs(start: date, end: date, out: Out, runner=None) -> str:
     days, lines = [], []
     d = max(start, organs.ROUNDUP_FROM)
     while d <= end:
-        r = organs.read_sync(d, lambda sql: psql_rows(runner, sql), registry)
+        r = organs.read_sync(d, lambda sql: psql_rows(runner, sql), registry,
+                             read_at=datetime.now(timezone.utc))
         days.append(dataclasses.asdict(r))
         lines += r.lines
         d += timedelta(days=1)
@@ -2397,7 +2404,8 @@ def cmd_dream_day(day: date, out: Out, runner=None, claude_home: Path | None = N
     runner = runner or ReadOnlyPsql(timeout_sec=60.0)
     unread: dict[str, str] = {}
     try:
-        roundup = organs.read_sync(day, lambda sql: psql_rows(runner, sql), load_organs())
+        roundup = organs.read_sync(day, lambda sql: psql_rows(runner, sql), load_organs(),
+                                   read_at=datetime.now(timezone.utc))
     except Exception as exc:  # noqa: BLE001 -- named in an UNREAD line, never shown as empty
         roundup = organs.Roundup(day=day.isoformat(), unread={"organ roundup": f"{type(exc).__name__}: {exc}"[:300]})
     unread.update({f"roundup {k}": v for k, v in roundup.unread.items()})

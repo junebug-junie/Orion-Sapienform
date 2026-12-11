@@ -109,7 +109,20 @@ def _belief_edges(pack) -> dict[str, tuple]:
     return out
 
 
-def test_padded_polarity_links_its_own_belief_card() -> None:
+def test_padded_polarity_still_links_its_belief_card() -> None:
+    raw = _joey_draft()
+    first = raw["dispositions"][0]
+    first.pop("id")
+    first["trustPolarity"] = " ambivalent"
+    pack = _project(raw)
+    edges = _belief_edges(pack)
+    assert len(edges) == 1
+    _title, (fi, ti, event_i) = next(iter(edges.items()))
+    assert ti == event_i
+    assert "belief" in pack.creates[fi].types
+
+
+def test_space_only_polarity_twins_do_not_cross_link(caplog) -> None:
     raw = _joey_draft()
     first = raw["dispositions"][0]
     first.pop("id")
@@ -119,12 +132,11 @@ def test_padded_polarity_links_its_own_belief_card() -> None:
     second["description"] = "Padded polarity"
     second["trustPolarity"] = " ambivalent"
     raw["dispositions"] = [first, second]
-    pack = _project(raw)
-    edges = _belief_edges(pack)
-    assert edges["Clean polarity"][0] != edges["Padded polarity"][0]
-    assert edges["Clean polarity"][1] == edges["Clean polarity"][2]
-    assert edges["Padded polarity"][1] == edges["Padded polarity"][2]
-    assert all(not title.startswith("https://") for title in edges)
+    with caplog.at_level("INFO", logger="orion.memory_graph.project"):
+        pack = _project(raw)
+    assert _belief_edges(pack) == {}
+    unresolved = [r for r in caplog.records if "memory_graph_disposition_unresolved" in r.message]
+    assert len(unresolved) == 2
 
 
 def test_missing_id_keeps_edge_beside_an_identified_disposition() -> None:

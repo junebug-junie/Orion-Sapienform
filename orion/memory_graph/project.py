@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,8 @@ from orion.memory_graph.dto import (
 
 from .draft_sanitize import is_blank_ref, is_resolvable_entity_ref
 from .json_to_rdf import ORIONMEM, SCHEMA, entity_uri
+
+logger = logging.getLogger(__name__)
 
 
 def _repo_root() -> Path:
@@ -110,8 +113,9 @@ def _disposition_node(
     """The disposition node for this draft row.
 
     Compare the id as the IRI the graph stores. A missing id still has holder
-    and target links. Polarity is compared as stored, spaces included. A node
-    already claimed by another row's id is not reused.
+    and target links. The trust word is compared with surrounding spaces
+    removed on both sides, so a padded word cannot claim another feeling's
+    node. A node already claimed by another row's id is not reused.
     """
     want = _node_uri_for_ref(disp.id, entity_base=entity_base)
     if want is not None:
@@ -136,11 +140,11 @@ def _disposition_node(
         if (dnode, RDF.type, ORIONMEM.AffectiveDisposition) not in g:
             continue
         candidates.append(dnode)
-    polarity = str(disp.trustPolarity or "")
+    polarity = str(disp.trustPolarity or "").strip()
     same_polarity = [
         dnode
         for dnode in candidates
-        if (_literal_one(g, dnode, ORIONMEM.trustPolarity) or "") == polarity
+        if (_literal_one(g, dnode, ORIONMEM.trustPolarity) or "").strip() == polarity
     ]
     if len(same_polarity) == 1:
         return same_polarity[0]
@@ -563,6 +567,12 @@ def _project_situation_centric(
             continue
         disp_uri = _disposition_node(g, disp, draft, entity_base=entity_base)
         if disp_uri is None:
+            logger.info(
+                "memory_graph_disposition_unresolved holder=%s target=%s polarity=%s",
+                disp.holder_id,
+                disp.target_id,
+                str(disp.trustPolarity or "").strip(),
+            )
             continue
         di = node_index.get(str(disp_uri))
         si = node_index.get(str(situation_uri_by_draft_index[sit_idx]))

@@ -14,6 +14,8 @@ The projector landed with the memory-graph library. GitHub has no pull request n
 
 The live memory-card link table has no rows, while thousands of cards exist. Either a real writer fills it, or the table is retired. This patch keeps the table and stops approve from dropping a link the draft already contains. issue #4898.
 
+Recall does not follow that feeling-to-situation link when it looks at neighboring cards. That choice waits. issue #4992.
+
 ## What this changes
 
 After this patch, approving a draft keeps the link from a feeling's card to its situation card when the feeling has no id, or when the id is a web address. Two feelings about the same people keep their own links, including when one trust word has a stray space, or only one of them has an id.
@@ -27,7 +29,9 @@ It does not invent links between people or things that are not cards. It does no
 - The projector now matches a node by the same address the graph stored, not by forcing every id back into `urn:uuid`.
 - A feeling with no id is found from its holder, its target, and the trust word as stored, spaces included.
 - A node already claimed by another feeling's id is not reused.
-- Tests cover a missing id, a web address, a padded trust word, and a missing id next to a feeling that already has an id.
+- A trust word is stored and compared with surrounding spaces removed, so a padded word cannot take another feeling's card.
+- When two feelings cannot be told apart, approve logs `memory_graph_disposition_unresolved` and writes no link.
+- Tests cover a missing id, a web address, a padded trust word, a missing id next to a feeling that already has an id, and two feelings that differ only by a space.
 
 ## Outcome moved
 
@@ -43,8 +47,10 @@ Approve turns a draft into a small graph, then into memory cards. In the current
 
 ## Files changed
 
-- `orion/memory_graph/project.py`: find the feeling node when the id is missing or is a web address, without taking another feeling's node.
-- `tests/test_memory_graph_project.py`: regression tests for the dropped link and the two review cases.
+- `orion/memory_graph/project.py`: find the feeling node when the id is missing or is a web address, without taking another feeling's node. Log when the node cannot be chosen.
+- `orion/memory_graph/draft_sanitize.py`: strip spaces around the trust word before the graph is built.
+- `tests/test_memory_graph_project.py`: regression tests for the dropped link, the review cases, and the unresolved log.
+- `tests/test_memory_graph_draft_sanitize.py`: a padded trust word is stored without the spaces.
 - `docs/superpowers/pr-reports/2026-12-11-memory-card-edge-drop-pr.md`: this report.
 
 ## Schema / bus / API changes
@@ -75,8 +81,9 @@ PYTHONPATH=/mnt/scripts/Orion-Sapienform-memory-card-edge-producer \
 
 PYTHONPATH=/mnt/scripts/Orion-Sapienform-memory-card-edge-producer \
   /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
-  tests/test_memory_graph_project.py -q --tb=line
-8 passed
+  tests/test_memory_graph_project.py tests/test_memory_graph_draft_sanitize.py \
+  tests/test_memory_graph_approve.py -q --tb=short
+17 passed
 ```
 
 ## Evals run
@@ -101,11 +108,14 @@ Live read (no writes), 2026-12-11:
 ## Review findings fixed
 
 - Finding: a trust word with a leading or trailing space could put `co_occurs_with` on the other feeling's card, or drop every link in the group.
-  - Fix: compare the trust word to the graph literal as stored, spaces included. Do not fall back to every node that shares the holder and target.
-  - Evidence: `test_padded_polarity_links_its_own_belief_card` passed.
+  - Fix: strip the trust word in sanitize, and compare both sides with spaces removed. If more than one node still matches, write no link.
+  - Evidence: `test_padded_polarity_still_links_its_belief_card` and `test_space_only_polarity_twins_do_not_cross_link` passed.
 - Finding: a feeling with no id lost its link when another feeling with an id had the same holder, target, and trust word.
   - Fix: skip nodes already claimed by a draft id, then match the remaining node by the trust word.
   - Evidence: `test_missing_id_keeps_edge_beside_an_identified_disposition` passed.
+- Finding: two feelings that cannot be told apart dropped their links with no log line.
+  - Fix: log `memory_graph_disposition_unresolved` once per feeling that had a situation and no chosen node.
+  - Evidence: `test_space_only_polarity_twins_do_not_cross_link` expects two log lines.
 
 ## Restart required
 
@@ -118,9 +128,9 @@ The running Hub still has the old projector until that image is rebuilt. This pu
 ## Risks / concerns
 
 - Severity: low
-- Concern: the live link table is still 0. This patch does not write a row. Two feelings with no ids, the same holder, the same target, and the same trust word still produce no link, because the graph cannot tell them apart.
-- Mitigation: the table stays. The next approve of a draft that contains a feeling writes the link. People and things that are not cards still do not become links.
+- Concern: the live link table is still 0. This patch does not write a row. Two feelings with no ids, the same holder, the same target, and the same trust word still produce no link, because the graph cannot tell them apart. Recall does not walk this link. That is issue #4992.
+- Mitigation: the table stays. issue #4898 stays open until a real approve writes a row. People and things that are not cards still do not become links.
 
 ## PR link
 
-Link is added in the next commit once the pull request exists.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4980

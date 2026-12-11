@@ -39,15 +39,21 @@ None. The clock, the held talk control, and the one Hub path are the mode.
 
 ## Proposed schema / API changes
 
-No new chat service and no new bus channel. The Pi does not publish to `orion:stt:intake` or `orion:tts:intake`. While she holds talk, the Pi records a clip and hands it to Hub the same way the browser socket hands Hub a clip. Hub calls the transcribe path it already has. The transcript enters the same chat turn, marked as the car session. Hub calls the speak path it already has. The Pi plays the audio Hub returns.
+No new chat service and no new bus channel. The Pi does not publish to `orion:stt:intake` or `orion:tts:intake`.
 
-One switch, `EXPLORE_TALK_ENABLED`, default off. It is not added to env files in this change. Off means the Pi does not record and does not play, even if a speaker is plugged in. On means the clock may run only while `orion_session.status` is `live`.
+The only transcribe call on main is the browser websocket. `websocket_handler.py` transcribes when that socket sends `audio`. The HTTP chat path can synthesize a reply (`api_routes.py`, lane `http_fallback`) and does not transcribe. The later patch does not add an HTTP audio route. The Pi opens the same `/ws` endpoint the browser uses. Hold-to-talk sends that same `audio` message. `session_id` on the Pi socket is the car lease id. `audio_response` is queued to the socket that owns the turn (`run_tts_remote` pushes onto that connection's queue). The Pi plays that audio on the speaker. A browser socket is a different connection, so it does not play the speaker. The text is the normal stored turn for that `session_id`.
 
-One quiet setting, `EXPLORE_TALK_QUIET_SEC`, default 300. The quiet starts when the speaker has finished the reply, not when the turn starts. A slow turn can take five minutes, so the time from one line to the next is about ten minutes. A shorter quiet starts the next line sooner after she hears him. Zero means he only answers her. A 180 second gap is rejected. It is shorter than a slow turn, so it would fire before the line exists.
+`client_audio_meta` cannot carry the origin. `sanitize_client_audio_meta` keeps a fixed key list and drops anything else. The later patch reads one sibling key on that same websocket message, `audio_origin=car`, before that filter. No stored turn row says "car" today. The lease id as `session_id` is the marker this design requires. The extra key is how a reader tells that socket from a browser that reused an id.
+
+One switch, `EXPLORE_TALK_ENABLED`, default off. Hub owns it, because Hub owns the turn and the quiet timer. It is not added to an env file in this change, so nothing can read it as on. The later patch adds it to the Hub example file, still default off. Off means the Pi does not record and does not play, even if a speaker is plugged in. On means the clock may run only while `orion_session.status` is `live`.
+
+One quiet setting, `EXPLORE_TALK_QUIET_SEC`, default 300. Hub holds that timer. It is not a Pi duty, so a Pi restart does not keep a half-finished quiet. The quiet starts when the speaker has finished the reply, not when the turn starts. A slow turn can take five minutes, so the time from one line to the next is about ten minutes. A shorter quiet starts the next line sooner after she hears him. Zero means he only answers her. A 180 second gap is rejected. It is shorter than a slow turn, so it would fire before the line exists. The setting is not clamped to `IDLE_S_CAP` (600 seconds in `services/orion-body-runtime/app/session.py`). She locked 300. The lease check is the guard: if the lease is gone, the clock does not speak.
 
 The next line does not start while a turn is still running. If she holds talk during the quiet, her turn wins and the clock waits until she has heard the reply.
 
-Each clock line is one normal chat turn. If the camera has a new look from this session, he talks about that. If it does not, he asks one short question. An empty line is a failed tick. The clock does not open the camera when the session has ended. The camera still runs only in a drive window or on request (Phase 3 D2). An explore session she armed is that request.
+Each clock line is one normal chat turn. The frame router accepts only `drive_window` and `inspect_look` for the body stream (`services/orion-vision-frame-router/app/policy.py`). This design adds no third tag. A clock line may talk about a frame only when that frame already carries one of those two tags, and it cites that frame id. If no such frame exists, he asks one short question, and the line does not pretend he noticed something. The line does not write `motion_observed`. That bar stays the labeled pairs (issue #4744). An empty line is a failed tick. A tick that does not speak because the lease ended is a Hub log line, not a new table. Issue #4799 already covers a body leaf that flips with no durable row. This design does not add a leaf write. The clock does not open the camera after the session has ended.
+
+If the lease ends while a turn is already in flight, that turn finishes as chat and may still play on the Pi socket. It does not start a motor, and it does not start the next clock line.
 
 A spoken reply stamps `world:chat`. A move stamps the car session. Neither starts the other. Speech resets neither `last_activity_mono` nor `last_rc_mono`. Talking does not keep the lease alive, and it does not refresh the stick gate that allows the next move.
 
@@ -55,7 +61,7 @@ A slow turn plus five minutes of quiet is about the same ten minutes as the idle
 
 This design does not decide issue #4966. That issue asks whether stick freshness stays at 600 seconds or goes back to 300. This design reads the idle clock and leaves that choice alone.
 
-The wiring note keeps the speaker as no playback device measured. Juniper's 2026-12-11 plug-in is an operator note, playback **UNVERIFIED**, until `/proc/asound` names the card. The mic line stays the camera mic, card 1, capture only. The note does not say the bridge is live until acceptance check 2 has happened on the car.
+The wiring note keeps the speaker as no playback device measured. Juniper's 2026-12-11 plug-in is an operator note, playback **UNVERIFIED**, until a person reads `/proc/asound` and it shows a playback section. That reading is not the runtime probe. `audio_leaf` in `services/orion-body-runtime/app/senses.py` keeps only cards whose `stream0` has a `Capture:` line, then writes `"playback": False`. A playback-only card, including the Pi headphone jack, has no `stream0` and is never seen. The declared mic fact pins `speaker_fitted` to `"false"` (`orion/body_atlas/physical_body_declared.py`), and a test pins that value. This change does not flip either one. There is no measurement yet. The later patch changes the probe and the declared fact together, after the playback section is measured. The mic line stays the camera mic, card 1, capture only. The note does not say the bridge is live until acceptance check 2 has happened on the car.
 
 ## Files likely to touch
 
@@ -69,8 +75,10 @@ This change touches only:
 
 A later patch, after Juniper says to build it, would touch:
 
-- the Pi body runtime, for hold-to-talk capture and speaker playback
-- Hub, so a car clip enters the turn it already runs, and the spoken audio goes back to the Pi
+- the Pi body runtime, for hold-to-talk capture, speaker playback, and a `/ws` client
+- Hub, so that socket's `audio` message is the turn it already runs, and `audio_response` goes back to the Pi
+- `services/orion-body-runtime/app/senses.py`, so a playback device can be observed
+- `orion/body_atlas/physical_body_declared.py`, so `speaker_fitted` can change after a measurement, and the test that pins `"false"` today
 - the switch and the quiet setting, still defaulting off and to 300 seconds
 - tests that a live session can speak once, and that ending the session stops the clock
 

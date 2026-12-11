@@ -42,6 +42,12 @@ def test_spec_uses_design_headings_and_the_locked_gap() -> None:
     assert "ORION_BODY_SESSION_IDLE_S" in text
     assert "lease is still `live`" in text
     assert "issue #4966" in text
+    assert "audio_origin=car" in text
+    assert "drive_window" in text
+    assert "inspect_look" in text
+    assert "speaker_fitted" in text
+    assert "Hub owns it" in text
+    assert '"playback": False' in text
     assert "wake word" in text
     assert "never drives" in text or "does not start a motor" in text
 

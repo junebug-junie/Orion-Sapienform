@@ -109,6 +109,9 @@ Not applicable. No service, image, or compose file changed.
 - Finding: the wiring table said the speaker was plugged in. That table is for measured devices, and nothing has read `/proc/asound` for playback.
   - Fix: the table says no playback device measured. Juniper's report stays an unverified note.
   - Evidence: `docs/hardware/orion-body-wiring.md` opens by saying anything not measured is `UNVERIFIED` or `not_fitted`.
+- Finding: Orion's first review. "The same way the browser does" did not say which socket plays audio, and `client_audio_meta` drops unknown keys. The audio leaf forces playback false. The declared mic fact pins `speaker_fitted` false. The frame router only accepts `drive_window` and `inspect_look`. The doc test was not named in a workflow.
+  - Fix: the spec names the `/ws` client, `audio_origin=car`, the probe gap, the two frame tags, and Hub as the owner of the quiet timer. The test is named in `orion-static-gates.yml` and `orion-body-runtime-tests.yml`. The probe and the declared fact stay for a follow-up, because there is still no measurement.
+  - Evidence: `websocket_handler.py` transcribes `audio`; `voice_stt_errors.py` allowlist; `senses.py` `audio_leaf`; `policy.py` selection tags.
 
 ## Restart required
 
@@ -127,4 +130,4 @@ No restart required.
 
 ## PR link
 
-Filled after the pull request opens.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5022

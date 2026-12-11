@@ -10,17 +10,20 @@ Order:
    Docker's pools at the turn's ingress): refused `origin_not_allowed`. That flag is not proof she typed
    it; see live_turns.py for its limits.
 3. One move at a time per turn, and at most MAX_MOVES_PER_TURN sent per turn.
-4. The Hub sends the Cortex request for `skills.body.traverse.v1` with `utterance_origin="juniper"` and
-   the four words in `skill_args`, the same way the container bring-up route sends its skill. The verb's
-   own checks (origin, words, armed session, effort), the Pi's lease and its admission all still apply.
+4. The Hub sends the Cortex request for `skills.body.traverse.v1` with `utterance_origin="juniper"`
+   (the verb's chat gate: this ask is inside her turn, not a claim that she chose the motion) and the
+   four words in `skill_args`. The verb's own checks (origin, words,
+   armed session, effort), the Pi's lease and its admission all still apply. The Pi stores the move
+   as source=orion, who=orion.
 5. The answer is the verb's result (status, reason, summary, action_id).
 
 This route answers ONLY callers on a Docker network: Orion's turn runs in the harness governor there.
 
 This is a guard against moves nobody asked for, not a security boundary: Orion's turns all run as root in
 one container, turn ids appear in the Hub's logs, and issue #4359 (any turn can publish on any bus channel,
-including the move request channel) is open. The barrier is on the Pi: a session Juniper armed at the car
-and RC activity in the last 300 s.
+including the move request channel) is open. The barrier is on the Pi: a session Juniper armed at the car and RC activity within
+ORION_BODY_RC_FRESH_S (the Pi default is 600 s). This route does not time that window. The 60 s
+lease-arm proof is a different window.
 
 Orion's reason (why) goes to Cortex and nowhere else from here: no log line carries it.
 """
@@ -46,6 +49,8 @@ MOVE_VERB = "skills.body.traverse.v1"
 # The verb waits at most duration (1 s) + 5 s for the outcome + 4 s for the witness, after a Hub read
 # (5 s). cortex-exec's step timeout for the verb is 20 s.
 RPC_TIMEOUT_SEC = 30.0
+# Must equal orion/embodiment/body_traverse.ACTION_ID_PREFIX; test_body_move_routes pins the two.
+ACTION_ID_PREFIX = "orion-"
 
 
 class BodyMoveRequest(BaseModel):
@@ -84,7 +89,8 @@ def build_move_request(req: BodyMoveRequest, *, move_corr: str) -> Any:
         metadata={
             "skill_args": {"motion": req.motion, "effort": req.effort, "duration_ms": req.duration_ms,
                            "why": req.why},
-            # Step 2 checked it: a live turn Juniper typed in a Hub browser.
+            # Gate mark only (D6): the verb accepts a chat turn with Juniper and nothing else.
+            # Not authorship. The Pi writes source=orion, who=orion on the stored row: that names who chose.
             "utterance_origin": "juniper",
             "body_move_turn_id": req.turn_id,
         },
@@ -98,7 +104,9 @@ def _refuse(req: BodyMoveRequest, turn: Optional[live_turns.LiveTurn], reason: s
     logger.info("body_move_refused turn=%s reason=%s why_code=%s listed=%s origin=%s browser_outside_docker=%s",
                 req.turn_id, reason, why_code, turn is not None, (turn.origin or "none") if turn else "-",
                 turn.browser_turn_outside_docker if turn else "-")
-    return _answer("refused", reason, detail)
+    # why_code in the body too, so the ask file can tell a stopped turn, a non-chat turn, the cap and a
+    # non-Docker caller apart (Orion's review of PR #4967, q2).
+    return _answer("refused", reason, detail, why_code=why_code)
 
 
 def skill_result_from(cr: Any) -> tuple[Optional[dict[str, Any]], str]:
@@ -130,6 +138,10 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         return _refuse(req, None, "origin_not_allowed", "this route answers only Orion's turn sandbox", "caller")
     turn = live_turns.lookup(req.turn_id)
     if turn is None:
+        if live_turns.is_stopped(req.turn_id):
+            # Stop hid the entry. A move that already passed this check is still in flight.
+            return _refuse(req, None, "origin_not_allowed",
+                           "this turn was stopped; a move already sent is not recalled", "stopped")
         return _refuse(req, None, "origin_not_allowed",
                        f"turn {req.turn_id} is not a chat turn running on this Hub now", "not_live")
     if not turn.browser_turn_outside_docker:
@@ -148,7 +160,8 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
     try:
         client = _cortex_client()
         if client is None:
-            return _answer("refused", "bus_unavailable", "the Hub has no Cortex client")
+            return _answer("refused", "bus_unavailable", "the Hub has no Cortex client",
+                           why_code="bus_unavailable")
         # Joins the move's own id to the turn. Never logs why.
         logger.info("body_move_ask turn=%s move_corr=%s motion=%s effort=%s duration_ms=%s",
                     req.turn_id, move_corr, req.motion, req.effort, req.duration_ms)
@@ -170,8 +183,24 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
                            f"the Cortex call failed ({type(exc).__name__}); the car may or may not have moved",
                            sent=True, move_corr=move_corr)
         skill, found_in = skill_result_from(getattr(resp, "cortex_result", None))
-        if not isinstance(skill, dict) or skill.get("skill_name", MOVE_VERB) != MOVE_VERB \
-                or not str(skill.get("action_id") or "orion-").startswith("orion-"):
+        if not isinstance(skill, dict) or skill.get("skill_name", MOVE_VERB) != MOVE_VERB:
+            logger.warning("body_move_unknown turn=%s move_corr=%s reason=no_skill_result found_in=%s",
+                           req.turn_id, move_corr, found_in)
+            return _answer("outcome_unknown", "no_skill_result",
+                           "Cortex answered without the verb's result; whether the car moved is unknown",
+                           sent=True, move_corr=move_corr)
+        action_id = skill.get("action_id")
+        id_ok = isinstance(action_id, str) and action_id.startswith(ACTION_ID_PREFIX)
+        # A refusal before send has no action id. That is still the verb's answer, and it does not
+        # spend a move. Anything else with no id that starts with orion- cannot join to the Pi row,
+        # so it is not returned as a finished ask (Orion's review of PR #4967, round 2).
+        if skill.get("status") != "refused" and not id_ok:
+            logger.warning("body_move_unknown turn=%s move_corr=%s reason=action_id_missing found_in=%s",
+                           req.turn_id, move_corr, found_in)
+            return _answer("outcome_unknown", "action_id_missing",
+                           "the verb's answer had no action id starting with orion-; it is not recorded as finished",
+                           sent=True, move_corr=move_corr)
+        if isinstance(action_id, str) and action_id and not id_ok:
             logger.warning("body_move_unknown turn=%s move_corr=%s reason=no_skill_result found_in=%s",
                            req.turn_id, move_corr, found_in)
             return _answer("outcome_unknown", "no_skill_result",
@@ -188,4 +217,4 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         live_turns.finish_move(turn, sent=sent)
 
 
-__all__ = ["BodyMoveRequest", "MOVE_VERB", "build_move_request", "router"]
+__all__ = ["ACTION_ID_PREFIX", "BodyMoveRequest", "MOVE_VERB", "build_move_request", "router"]

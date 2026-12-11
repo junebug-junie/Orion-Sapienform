@@ -69,18 +69,20 @@ REVIEW_LINE_CHARS = 200
 
 
 def review_lines(material: OrionDayMaterialV1) -> list[str]:
-    """One line per body-touching brief. A code record says ``code record``.
+    """One line per body-touching brief.
 
-    When the check dropped Orion's impact words, the line says ``code record, impact refused``.
+    A blank impact is a refused claim, ``no impact line written``, or ``no review fence``.
     """
     lines = []
     for r in material.body_change_reviews:
         if r.code_record and r.impact_refused:
-            words = "code record, impact refused"
+            words = "a refused claim"
             if r.refusal_reason:
-                words = f"{words}: {r.refusal_reason}"
+                words = f"{words} (reason: {r.refusal_reason})"
+        elif r.code_record and r.had_fence:
+            words = "no impact line written"
         elif r.code_record:
-            words = "code record"
+            words = "no review fence"
         else:
             words = " ".join((r.impact or "").split())
         if len(words) > REVIEW_LINE_CHARS:
@@ -103,14 +105,25 @@ def review_section_lines(material: OrionDayMaterialV1) -> list[str]:
         return []
     out = [REVIEW_HEADING]
     spent = len(REVIEW_HEADING)
+    status = material.sources.get("reviews")
+    truncated = status is not None and status.truncated
+    # Leave room for the cut line. A section that fills 2,000 characters still names the cut.
+    limit = REVIEW_SECTION_CHARS - (80 if truncated else 0)
     for line in lines:
-        if spent + 1 + len(line) > REVIEW_SECTION_CHARS:
+        if spent + 1 + len(line) > limit:
             break
         out.append(line)
         spent += 1 + len(line)
-    status = material.sources.get("reviews")
-    if status is not None and status.truncated:
-        note = "- more body-touching reviews were written this day than fit here"
+    if truncated:
+        seated = len(out) - 1
+        passing = material.body_change_review_passing
+        prs = material.body_change_review_prs
+        if passing > seated:
+            noun = "pull request" if prs == 1 else "pull requests"
+            briefs = "brief" if passing == 1 else "briefs"
+            note = f"- {seated} of {passing} {briefs} across {prs} {noun}"
+        else:
+            note = "- more body-touching reviews were written this day than fit here"
         if spent + 1 + len(note) <= REVIEW_SECTION_CHARS:
             out.append(note)
     return out

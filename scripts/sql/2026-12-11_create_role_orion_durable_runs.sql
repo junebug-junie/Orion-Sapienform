@@ -1,0 +1,173 @@
+-- D1 swing 1: orion-durable-runs logs in as orion_durable_runs.
+-- Spec: docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md
+--
+-- The service's compose file used to copy the root superuser URL into POSTGRES_URI.
+-- This role gets the privileges in config/integration/postgres_table_writers.yaml
+-- (its tables, shared tables it writes, and SELECT on reads). No CREATE on any schema.
+-- tests/test_d1_swing1_role_sql.py keeps this file equal to the registry.
+--
+-- Idempotent: creates the role, or resets its password if it exists. GRANT repeats are no-ops.
+-- Hand-applied. CREATE ROLE is not a post-pull migration. Not applied yet: wait for Juniper.
+-- The psql variable pw is a SCRAM-SHA-256 verifier from scripts/pg_scram_verifier.py, never
+-- the plain password. Apply from the primary checkout root. The password is read from the
+-- gitignored services/orion-durable-runs/.env and piped on stdin, never on a command line:
+--   { printf '\\set pw %s\n' "$(sed -nE 's|^DURABLE_RUNS_PG_DSN=postgresql://orion_durable_runs:([^@]+)@.*|\1|p' services/orion-durable-runs/.env | python3 scripts/pg_scram_verifier.py)"; cat scripts/sql/2026-12-11_create_role_orion_durable_runs.sql; } | docker exec -u postgres -i orion-athena-sql-db psql -d conjourney -v ON_ERROR_STOP=1
+--
+-- Hex password only, at least 24 characters:
+--   python3 -c 'import secrets; print(secrets.token_hex(24))'
+-- Write it into DURABLE_RUNS_PG_DSN in that .env first. Do not commit it. Do not print it.
+--
+-- Lost password: no data is lost. Write a new DSN into the .env, re-run the command
+-- (the ALTER ROLE path), then redeploy.
+--
+-- A failed CREATE/ALTER ROLE re-raises with the SQLSTATE only.
+
+\set ON_ERROR_STOP on
+\if :{?pw}
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'refused: pass the SCRAM verifier with \set pw (see the header)'; END $$;
+\endif
+
+BEGIN;
+
+-- "IS NOT NULL" so psql prints t, not the verifier.
+SELECT set_config('orion_d1.pw', :'pw', true) IS NOT NULL AS pw_received;
+
+DO $$
+DECLARE
+  pw text := current_setting('orion_d1.pw');
+BEGIN
+  IF pw IS NULL OR pw !~ '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$' THEN
+    RAISE EXCEPTION 'refused: pw is not a SCRAM-SHA-256 verifier (pipe the password through scripts/pg_scram_verifier.py)';
+  END IF;
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_durable_runs') THEN
+      EXECUTE format('ALTER ROLE orion_durable_runs WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
+    ELSE
+      EXECUTE format('CREATE ROLE orion_durable_runs WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'create/alter role orion_durable_runs failed (SQLSTATE %)', SQLSTATE;
+  END;
+END
+$$;
+
+SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
+
+GRANT CONNECT ON DATABASE conjourney TO orion_durable_runs;
+GRANT USAGE ON SCHEMA public TO orion_durable_runs;
+
+GRANT SELECT ON public.act_downstream_use TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.attention_loop_outcome TO orion_durable_runs;
+GRANT SELECT ON public.attention_salience_trace TO orion_durable_runs;
+GRANT SELECT, UPDATE ON public.body_change_review_event TO orion_durable_runs;
+GRANT SELECT ON public.cabinet_ambient_spike TO orion_durable_runs;
+GRANT SELECT ON public.chat_history_log TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.checkpoint_blobs TO orion_durable_runs;
+GRANT SELECT ON public.checkpoint_migrations TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.checkpoint_writes TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.checkpoints TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE ON public.curiosity_compaction TO orion_durable_runs;
+GRANT SELECT ON public.curiosity_finding_bet TO orion_durable_runs;
+GRANT SELECT ON public.curiosity_offer_decisions TO orion_durable_runs;
+GRANT SELECT ON public.curiosity_run_outcomes TO orion_durable_runs;
+GRANT SELECT ON public.dev_economics_ledger_log TO orion_durable_runs;
+GRANT SELECT ON public.dream_cycle TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.dream_day TO orion_durable_runs;
+GRANT SELECT ON public.dream_hypothesis TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE ON public.durable_admission_runs TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE ON public.durable_resource_events TO orion_durable_runs;
+GRANT SELECT ON public.embodied_action TO orion_durable_runs;
+GRANT SELECT ON public.embodied_body_event TO orion_durable_runs;
+GRANT SELECT ON public.endogenous_outreach_decisions TO orion_durable_runs;
+GRANT SELECT ON public.energy_cost_accrued TO orion_durable_runs;
+GRANT SELECT ON public.energy_run_cost TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.episode_distill_run TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE ON public.episode_memory TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.episode_memory_event TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.episode_memory_evidence TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.episode_memory_referent TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.experience_shown TO orion_durable_runs;
+GRANT SELECT, INSERT, DELETE ON public.experience_use TO orion_durable_runs;
+GRANT SELECT ON public.field_dominance_run TO orion_durable_runs;
+GRANT SELECT ON public.field_goal_episode TO orion_durable_runs;
+GRANT SELECT ON public.gpu_pool_events TO orion_durable_runs;
+GRANT SELECT ON public.gpu_pool_leases TO orion_durable_runs;
+GRANT SELECT ON public.gpu_pool_orion_shed TO orion_durable_runs;
+GRANT SELECT ON public.gpu_pool_state_history TO orion_durable_runs;
+GRANT SELECT ON public.grammar_acts TO orion_durable_runs;
+GRANT SELECT ON public.llm_call_usage TO orion_durable_runs;
+GRANT SELECT ON public.memory_consolidation_windows TO orion_durable_runs;
+GRANT SELECT ON public.memory_episode_shadow TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.memory_page_fold_attempt TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.memory_page_fold_guard TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.memory_page_fold_tick TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.memory_supersede_run TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.memory_tension_shadow TO orion_durable_runs;
+GRANT SELECT ON public.metacog_trigger TO orion_durable_runs;
+GRANT SELECT ON public.notify_requests TO orion_durable_runs;
+GRANT SELECT ON public.orion_ask TO orion_durable_runs;
+GRANT SELECT ON public.orion_biometrics_cluster TO orion_durable_runs;
+GRANT SELECT ON public.orion_biometrics_summary TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.orion_day_letter TO orion_durable_runs;
+GRANT SELECT ON public.orion_disposition_naming TO orion_durable_runs;
+GRANT SELECT ON public.orion_energy_attribution_hourly TO orion_durable_runs;
+GRANT SELECT ON public.orion_energy_hourly TO orion_durable_runs;
+GRANT SELECT ON public.orion_metacog TO orion_durable_runs;
+GRANT SELECT ON public.orion_project TO orion_durable_runs;
+GRANT SELECT ON public.orion_project_step TO orion_durable_runs;
+GRANT SELECT ON public.orion_want_event TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.personality_choice TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.personality_cursor TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE ON public.personality_disposition TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.personality_evidence TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.personality_juniper_verdict TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.personality_weight_history TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.physiology_need_relief TO orion_durable_runs;
+GRANT SELECT ON public.physiology_state TO orion_durable_runs;
+GRANT SELECT ON public.prediction_effect_estimate TO orion_durable_runs;
+GRANT SELECT ON public.prediction_exceedance TO orion_durable_runs;
+GRANT SELECT ON public.prediction_joint_surprise TO orion_durable_runs;
+GRANT SELECT ON public.prediction_turn_self_bet TO orion_durable_runs;
+GRANT SELECT, UPDATE ON public.reading_resonance TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE ON public.referent_alias TO orion_durable_runs;
+GRANT SELECT ON public.retro_play_sessions TO orion_durable_runs;
+GRANT SELECT ON public.retro_sitting TO orion_durable_runs;
+GRANT SELECT ON public.retro_watch_look TO orion_durable_runs;
+GRANT SELECT ON public.reverie_question TO orion_durable_runs;
+GRANT SELECT ON public.reverie_visual_attempt TO orion_durable_runs;
+GRANT SELECT ON public.reverie_visual_chain TO orion_durable_runs;
+GRANT SELECT, INSERT, DELETE ON public.rhythm_clock_measure TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.substrate_action_effect_posterior TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.substrate_action_outcomes TO orion_durable_runs;
+GRANT SELECT ON public.substrate_attention_broadcast_log TO orion_durable_runs;
+GRANT SELECT ON public.substrate_attention_schema TO orion_durable_runs;
+GRANT SELECT ON public.substrate_durable_run_state TO orion_durable_runs;
+GRANT SELECT ON public.substrate_field_state TO orion_durable_runs;
+GRANT SELECT, INSERT, DELETE ON public.substrate_self_monitor_history TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.substrate_signal_control_cells TO orion_durable_runs;
+GRANT SELECT, INSERT, UPDATE ON public.substrate_world_action_episodes TO orion_durable_runs;
+GRANT SELECT, INSERT, DELETE ON public.temporal_self_arc TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.temporal_self_cursor TO orion_durable_runs;
+GRANT SELECT, INSERT, DELETE ON public.temporal_self_day TO orion_durable_runs;
+GRANT SELECT, INSERT, DELETE ON public.temporal_self_event TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.temporal_self_projection TO orion_durable_runs;
+GRANT SELECT, INSERT ON public.temporal_self_state TO orion_durable_runs;
+GRANT SELECT ON public.vision_events TO orion_durable_runs;
+GRANT SELECT ON public.vision_handoff TO orion_durable_runs;
+GRANT SELECT ON public.vision_handoff_street_outbox TO orion_durable_runs;
+GRANT SELECT ON public.vision_motion_story TO orion_durable_runs;
+GRANT SELECT ON public.vision_motion_story_verdict TO orion_durable_runs;
+GRANT SELECT ON public.vision_office_session TO orion_durable_runs;
+GRANT SELECT ON public.vision_presence_transition TO orion_durable_runs;
+GRANT SELECT ON public.want_ledger TO orion_durable_runs;
+GRANT SELECT ON public.world_pulse_read_seed TO orion_durable_runs;
+GRANT USAGE, SELECT ON SEQUENCE public.substrate_action_outcomes_id_seq TO orion_durable_runs;
+COMMIT;
+
+-- Undo (after the service is back on another DSN):
+--   REVOKE ALL ON public.act_downstream_use, public.attention_loop_outcome, public.attention_salience_trace, public.body_change_review_event, public.cabinet_ambient_spike, public.chat_history_log, public.checkpoint_blobs, public.checkpoint_migrations, public.checkpoint_writes, public.checkpoints, public.curiosity_compaction, public.curiosity_finding_bet, public.curiosity_offer_decisions, public.curiosity_run_outcomes, public.dev_economics_ledger_log, public.dream_cycle, public.dream_day, public.dream_hypothesis, public.durable_admission_runs, public.durable_resource_events, public.embodied_action, public.embodied_body_event, public.endogenous_outreach_decisions, public.energy_cost_accrued, public.energy_run_cost, public.episode_distill_run, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.episode_memory_referent, public.experience_shown, public.experience_use, public.field_dominance_run, public.field_goal_episode, public.gpu_pool_events, public.gpu_pool_leases, public.gpu_pool_orion_shed, public.gpu_pool_state_history, public.grammar_acts, public.llm_call_usage, public.memory_consolidation_windows, public.memory_episode_shadow, public.memory_page_fold_attempt, public.memory_page_fold_guard, public.memory_page_fold_tick, public.memory_supersede_run, public.memory_tension_shadow, public.metacog_trigger, public.notify_requests, public.orion_ask, public.orion_biometrics_cluster, public.orion_biometrics_summary, public.orion_day_letter, public.orion_disposition_naming, public.orion_energy_attribution_hourly, public.orion_energy_hourly, public.orion_metacog, public.orion_project, public.orion_project_step, public.orion_want_event, public.personality_choice, public.personality_cursor, public.personality_disposition, public.personality_evidence, public.personality_juniper_verdict, public.personality_weight_history, public.physiology_need_relief, public.physiology_state, public.prediction_effect_estimate, public.prediction_exceedance, public.prediction_joint_surprise, public.prediction_turn_self_bet, public.reading_resonance, public.referent_alias, public.retro_play_sessions, public.retro_sitting, public.retro_watch_look, public.reverie_question, public.reverie_visual_attempt, public.reverie_visual_chain, public.rhythm_clock_measure, public.substrate_action_effect_posterior, public.substrate_action_outcomes, public.substrate_attention_broadcast_log, public.substrate_attention_schema, public.substrate_durable_run_state, public.substrate_field_state, public.substrate_self_monitor_history, public.substrate_signal_control_cells, public.substrate_world_action_episodes, public.temporal_self_arc, public.temporal_self_cursor, public.temporal_self_day, public.temporal_self_event, public.temporal_self_projection, public.temporal_self_state, public.vision_events, public.vision_handoff, public.vision_handoff_street_outbox, public.vision_motion_story, public.vision_motion_story_verdict, public.vision_office_session, public.vision_presence_transition, public.want_ledger, public.world_pulse_read_seed FROM orion_durable_runs;
+--   REVOKE ALL ON SEQUENCE public.substrate_action_outcomes_id_seq FROM orion_durable_runs;
+--   REVOKE USAGE ON SCHEMA public FROM orion_durable_runs;
+--   REVOKE CONNECT ON DATABASE conjourney FROM orion_durable_runs;
+--   DROP ROLE orion_durable_runs;

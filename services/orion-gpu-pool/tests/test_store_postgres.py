@@ -50,6 +50,8 @@ async def _pool():
         await _apply(conn, MIGRATION_V4)
         await conn.execute("RESET lock_timeout")
         await AsyncPostgresSaver(conn).setup()          # durable-runs' tables, in public
+        # The service role cannot CREATE SCHEMA. The operator creates gpu_pool; boot only checks.
+        await conn.execute("CREATE SCHEMA gpu_pool")
     await ensure_checkpoint_schema(URI)
     pool = AsyncConnectionPool(conninfo=URI, min_size=1, max_size=6, open=False, kwargs=pool_kwargs())
     await pool.open()

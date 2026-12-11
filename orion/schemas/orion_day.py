@@ -339,11 +339,13 @@ class BodyChangeReviewLetterV1(_Model):
     written_at: datetime
     impact: str | None = None
     code_record: bool = False
-    # The fence had impact words and the check dropped them. The line says so. A plain code record
-    # (Orion wrote no impact) stays "code record".
+    # The fence had impact words and the check dropped them. The line names the reason.
     impact_refused: bool = False
     # Why the check dropped the impact, when it did. Empty when Orion wrote no impact.
     refusal_reason: str | None = None
+    # The answer had a body_change fence. A code record with this false had no fence at all.
+    # Default false so a letter item stored before this field still loads.
+    had_fence: bool = False
     organ_ids: list[str] = Field(default_factory=list)
     # Which map the organ ids came from. ``prompt`` is the map Orion was shown.
     # ``write`` is the map built from the changed files after the answer.
@@ -414,6 +416,12 @@ class OrionDayMaterialV1(_Model):
     # Added 2026-12-11 (code-review body-change Patch 4): body-touching review briefs written that Denver day.
     # Default-empty so letter rows stored before it still validate. ROLLOUT as ``juniper_chat``.
     body_change_reviews: list[BodyChangeReviewLetterV1] = Field(default_factory=list)
+    # How many body-touching briefs the day had, and how many pull requests, before the 12-line cap.
+    # 0 on a letter gathered before this field, or when the review read did not run. ROLLOUT as
+    # ``juniper_chat``: a new Hub sends these and an old durable-runs forbid model rejects them.
+    # Deploy orion-hub and orion-durable-runs together, outside the letter's fire window.
+    body_change_review_passing: int = 0
+    body_change_review_prs: int = 0
     sources: dict[str, OrionDaySourceStatusV1] = Field(default_factory=dict)
 
     @model_validator(mode="after")

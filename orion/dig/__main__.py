@@ -1599,10 +1599,13 @@ def _flag_summary(flags) -> str:
     return ", ".join(on) if on else "none"
 
 
-def _impact_oneline(impact: str | None) -> str:
-    if not impact or not impact.strip():
-        return "code record"
-    line = " ".join(impact.split())
+def _impact_oneline(rec) -> str:
+    from orion.body_atlas.review_briefs import blank_impact_mark
+
+    mark = blank_impact_mark(rec.impact, rec.refusal_reason, rec.had_fence)
+    if mark is not None:
+        return mark
+    line = " ".join(str(rec.impact).split())
     if len(line) <= _IMPACT_LINE:
         return line
     return line[: _IMPACT_LINE - 3].rstrip() + "..."
@@ -1630,13 +1633,16 @@ def _current_ids(rows) -> set[str]:
 
 
 def _brief_lines(rec, *, current: bool = False) -> list[str]:
+    from orion.body_atlas.review_briefs import blank_impact_mark
+
     head = f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  written {rec.written_at}"
     if current:
         head += "  current"
+    mark = blank_impact_mark(rec.impact, rec.refusal_reason, rec.had_fence)
     lines = [
         head,
         f"thread {rec.thread_id}  turn {rec.turn_id}  head {rec.mapped_head_sha}",
-        "impact: " + ("code record" if not rec.impact or not rec.impact.strip() else rec.impact),
+        "impact: " + (mark if mark is not None else (rec.impact or "")),
         f"flags: {_flag_summary(rec.flags)}",
         f"organs: {_map_organs(rec.body_map)}",
         "live_checks: " + ("; ".join(rec.live_checks) if rec.live_checks else "none"),
@@ -1693,7 +1699,7 @@ def cmd_review_briefs(pr: int | None, out: Out) -> str:
         mark = " current" if rec.brief_id in current else ""
         lines.append(
             f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  "
-            f"flags: {_flag_summary(rec.flags)}  {_impact_oneline(rec.impact)}{mark}")
+            f"flags: {_flag_summary(rec.flags)}  {_impact_oneline(rec)}{mark}")
     return capped(lines, tail=f"full result: {path}")
 
 

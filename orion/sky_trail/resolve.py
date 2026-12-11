@@ -454,6 +454,7 @@ REVIEW_BRIEF_SQL = f"""
 SELECT brief_id, pr_number, status, round_index,
   NULLIF(btrim(payload_json->>'impact'), '') AS impact,
   NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason,
+  (fence_json IS NOT NULL) AS had_fence,
   payload_json->'flags' AS flags,
   payload_json->'body_map' AS body_map,
   payload_json->'write_body_map' AS write_body_map
@@ -509,12 +510,19 @@ def _resolve_review_brief(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     row = rows[0]
     impact = " ".join(str(row.get("impact") or "").split())
     reason = " ".join(str(row.get("refusal_reason") or "").split())
+    had_fence = row.get("had_fence")
+    if isinstance(had_fence, str):
+        had_fence = had_fence.strip().lower() in {"t", "true", "1"}
+    else:
+        had_fence = bool(had_fence)
     if impact:
         words = impact
     elif reason:
-        words = f"code record, impact refused: {reason}"
+        words = f"a refused claim (reason: {reason})"
+    elif had_fence:
+        words = "no impact line written"
     else:
-        words = "code record"
+        words = "no review fence"
     body_map = _json_list(row.get("body_map"))
     write_map = _json_list(row.get("write_body_map"))
     organs = []

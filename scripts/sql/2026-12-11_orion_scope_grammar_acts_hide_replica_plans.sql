@@ -21,6 +21,9 @@
 -- (config/rhythm/clocks.yaml, orion-mind.curiosity_replica_tick). The measure pass itself still reads
 -- public.grammar_acts as the postgres writer. This view lists every column grammar_acts has today so
 -- that audit can see the rest of the row. A column added later is not here until this file lists it.
+-- Column order follows GrammarActSQL, not the live catalog. surprise_kind was added later
+-- (services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql) and is last on the table.
+-- Readers name columns. A SELECT * by position would not match the raw table.
 --
 -- The chronicle (services/orion-durable-runs/app/temporal_self_sources.py, replica_thought) also reads
 -- the raw table. The postgres role's search_path is "$user", public, so an unqualified grammar_acts is

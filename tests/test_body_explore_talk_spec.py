@@ -29,9 +29,9 @@ def test_spec_uses_design_headings_and_the_locked_gap() -> None:
     text = SPEC.read_text(encoding="utf-8")
     for heading in HEADINGS:
         assert heading in text
-    assert "EXPLORE_TALK_ENABLED" in text
+    assert "HUB_EXPLORE_TALK_ENABLED" in text
     assert "default off" in text
-    assert "EXPLORE_TALK_QUIET_SEC" in text
+    assert "HUB_EXPLORE_TALK_QUIET_SEC" in text
     assert "default 300" in text
     assert "180 second gap is rejected" in text
     assert "five minutes" in text
@@ -40,7 +40,11 @@ def test_spec_uses_design_headings_and_the_locked_gap() -> None:
     assert "does not publish" in text
     assert "orion-whisper-tts" in text
     assert "ORION_BODY_SESSION_IDLE_S" in text
-    assert "lease is still `live`" in text
+    assert "orion_session" in text
+    assert "fails closed" in text
+    assert "#5034" in text
+    assert "#5035" in text
+    assert "#5031" in text
     assert "issue #4966" in text
     assert "audio_origin=car" in text
     assert "does not register the car socket" in text

@@ -98,8 +98,8 @@ def test_orion_request_age_and_lease_words():
 
 
 PHASE6_ENV = {"ORION_BODY_ORION_COMMAND_ENABLED": "1", "ORION_BODY_SESSION_MAX_MIN": "30",
-              "ORION_BODY_SESSION_MAX_MOVES": "20", "ORION_BODY_SESSION_IDLE_S": "300",
-              "ORION_BODY_RC_FRESH_S": "300"}
+              "ORION_BODY_SESSION_MAX_MOVES": "20", "ORION_BODY_SESSION_IDLE_S": "600",
+              "ORION_BODY_RC_FRESH_S": "600"}
 
 
 def test_phase6_env_keys_are_in_every_config_surface_with_the_code_defaults():
@@ -116,4 +116,4 @@ def test_phase6_env_keys_are_in_every_config_surface_with_the_code_defaults():
         assert f"{key}: ${{{key}:-{default}}}" in compose, key
         assert key in readme, key
     assert SessionConfig.from_env(example, log=lambda m: None) == SessionConfig()
-    assert SessionConfig() == SessionConfig(enabled=True, max_minutes=30, max_moves=20, idle_s=300.0, rc_fresh_s=300.0)
+    assert SessionConfig() == SessionConfig(enabled=True, max_minutes=30, max_moves=20, idle_s=600.0, rc_fresh_s=600.0)

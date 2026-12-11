@@ -163,14 +163,14 @@ def test_arm_refusals(rig):
 
 def test_session_config_from_env():
     logs = []
-    assert SessionConfig.from_env({}, log=logs.append) == SessionConfig(True, 30, 20, 300.0, 300.0)
+    assert SessionConfig.from_env({}, log=logs.append) == SessionConfig(True, 30, 20, 600.0, 600.0)
     cfg = SessionConfig.from_env({"ORION_BODY_ORION_COMMAND_ENABLED": "0", "ORION_BODY_SESSION_MAX_MIN": "20",
                                   "ORION_BODY_SESSION_MAX_MOVES": "5", "ORION_BODY_SESSION_IDLE_S": "900",
                                   "ORION_BODY_RC_FRESH_S": "120"}, log=logs.append)
     assert cfg == SessionConfig(False, 20, 5, IDLE_S_CAP, 120.0), "idle is capped at 600 s"
     assert any("ORION_BODY_SESSION_IDLE_S" in m for m in logs), "the cap is said out loud"
     junk = SessionConfig.from_env({"ORION_BODY_SESSION_IDLE_S": "soon", "ORION_BODY_RC_FRESH_S": "-1"}, log=logs.append)
-    assert (junk.idle_s, junk.rc_fresh_s) == (300.0, 300.0)
+    assert (junk.idle_s, junk.rc_fresh_s) == (600.0, 600.0)
     assert clean_who("june bug:1") == "june_bug_1" and clean_who("") == "unknown"
 
 
@@ -201,17 +201,18 @@ def test_expiry_ends_the_lease(rig):
     assert verdict == "admission:lease_expired"
 
 
-def test_idle_ends_after_5_min_with_no_request_and_no_rc(rig):
-    ls = rig.go_live()
-    rig.run(200.0, dt=0.25)
+def test_idle_ends_after_10_min_with_no_request_and_no_rc(rig):
+    ls = rig.go_live(minutes=30)  # longer than the 3 idle windows below, so idle (not expiry) ends it
+    rig.run(590.0, dt=0.25)
+    assert ls.status == "live", "590 s since the session went live"
     rig.rc_drive()  # RC activity: the idle clock starts again
-    rig.run(250.0, dt=0.25)
-    assert ls.status == "live", "250 s since the last RC activity"
+    rig.run(280.0, dt=0.25)  # inside ORION_BODY_RC_FRESH_S, so the ask below is admitted
+    assert ls.status == "live", "280 s since the last RC activity"
     verdict, _ = rig.ask(ls.lease_id)  # an Orion request also restarts it
     assert verdict == "admitted"
     rig.finish_move()
-    rig.run(290.0, dt=0.25)
-    assert ls.status == "live", "under 5 min since the Orion request"
+    rig.run(590.0, dt=0.25)
+    assert ls.status == "live", "under 10 min since the Orion request"
     rig.run(12.0, dt=0.25)
     assert_ended(rig, ls.lease_id, "idle")
 

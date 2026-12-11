@@ -24,6 +24,14 @@ const snap = {
   overlaps: [{ a: 'a', b: 'b', shared_files: ['hub/sky.js'], score: 0.5 }],
 };
 
+test('a refused handoff stays on the predecessor session node', () => {
+  const s = JSON.parse(JSON.stringify(snap));
+  s.sessions[0].handoff_refused = 'already handed off to tmux cc-x, which still runs';
+  const m = U.layout(s, NOW);
+  assert.equal(m.byId.get('session:a').data.handoff_refused, s.sessions[0].handoff_refused);
+  assert.equal(m.byId.get('session:b').data.handoff_refused, undefined);
+});
+
 test('layout is stable: same snapshot, same positions', () => {
   const m1 = U.layout(snap, NOW), m2 = U.layout(snap, NOW);
   assert.deepEqual(m1.nodes.map((n) => U.positionAt(n, 3, 0)), m2.nodes.map((n) => U.positionAt(n, 3, 0)));

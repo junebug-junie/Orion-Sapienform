@@ -399,7 +399,28 @@ class ChronicleStore:
 # late witness on an old drive (first-store salience kept, never re-scored: issue #4841) is pushed out of the
 # per-kind cut by two newer drives with higher salience (PR #4797 review, question 4). now._kind_key uses the same
 # order. ranked_at: when the row became news, occurred_at except a revised row's revision time (ingested_at).
-NOW_CANDIDATES_SQL = """
+# Issue #4876 option D: a review memory seats once per pull request (the latest round in this window). Earlier
+# rounds stay stored. The filter runs before rk and kind_total, so a busy PR does not look like many memories.
+# Latest: higher round_index, then later occurred_at, then greater event_id. A row with no pr_number is kept.
+_REVIEW_ROUND = (
+    "CASE WHEN (e.payload_json->>'round_index') ~ '^[0-9]+$' "
+    "THEN (e.payload_json->>'round_index')::int ELSE 0 END"
+)
+_REVIEW_ROUND_N = _REVIEW_ROUND.replace("e.", "n.")
+_LATEST_REVIEW_PER_PR = f"""
+    AND NOT (
+      e.source_kind = 'body_change_review'
+      AND COALESCE(e.payload_json->>'pr_number', '') <> ''
+      AND EXISTS (
+        SELECT 1 FROM temporal_self_event n
+        WHERE n.source_kind = 'body_change_review'
+          AND n.ingested_at > %(since)s AND n.ingested_at <= %(as_of)s
+          AND n.payload_json->>'pr_number' = e.payload_json->>'pr_number'
+          AND ({_REVIEW_ROUND_N}, n.occurred_at, n.event_id)
+              > ({_REVIEW_ROUND}, e.occurred_at, e.event_id)
+      )
+    )"""
+NOW_CANDIDATES_SQL = f"""
 SELECT event_id, source_kind, occurred_at, label, verdict, related_refs, payload_json, salience, surprise_nats,
   source_ref, correlation_id, subject_ref, kind_total, ranked_at
 FROM (
@@ -414,6 +435,7 @@ FROM (
   CROSS JOIN LATERAL (SELECT CASE WHEN e.payload_json->'supersedes' IS NOT NULL
                                   THEN GREATEST(e.occurred_at, e.ingested_at) ELSE e.occurred_at END AS ranked_at) r
   WHERE e.ingested_at > %(since)s AND e.ingested_at <= %(as_of)s AND e.source_kind <> ALL(%(own)s)
+  {_LATEST_REVIEW_PER_PR}
 ) x WHERE rk <= %(per_kind)s
 """
 # Held-concern rows (#3783): other organs' rows in (lo, as_of] whose own ids equal one of the reader's held keys

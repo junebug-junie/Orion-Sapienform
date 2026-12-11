@@ -48,6 +48,7 @@ from app.models import (
     BiometricsInductionSQL,
     CausalGeometrySnapshotSQL,
     BusTrafficRollupSQL,
+    BusTractSQL,
     WholeBodyStructureSQL,
     HeartbeatSeatRollupSQL,
     FieldGoalEpisodeSQL,
@@ -223,7 +224,8 @@ from orion.schemas.causal_geometry import (
     CausalGeometrySnapshotV2,
     WholeBodyStructureV1,
 )
-from orion.schemas.bus_traffic import BusTrafficRollupV1
+from orion.schemas.bus_traffic import BUS_TRACT_BATCH_KIND, BusTractBatchV1, BusTrafficRollupV1
+from app.tract_persist import write_tract_batch
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.telemetry.dream import DreamRequest, DreamResultV1
@@ -587,6 +589,9 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "CausalGeometrySnapshotSQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV1),
     "CausalGeometrySnapshotV2SQL": (CausalGeometrySnapshotSQL, CausalGeometrySnapshotV2),
     "BusTrafficRollupSQL": (BusTrafficRollupSQL, BusTrafficRollupV1),
+    # The batch is not one row. handle_envelope fans it out and returns
+    # before this map is used. The map entry keeps the kind routable.
+    "BusTractSQL": (BusTractSQL, BusTractBatchV1),
     "WholeBodyStructureSQL": (WholeBodyStructureSQL, WholeBodyStructureV1),
     "HeartbeatSeatRollupSQL": (HeartbeatSeatRollupSQL, HeartbeatSeatRollupV1),
     # Not a generic _write_row model: folded into episodes by app/field_goal_episode.py.
@@ -2861,6 +2866,22 @@ def _write_family_for_kind(kind: str) -> str:
 async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) -> None:
     route_key = settings.route_map.get(env.kind)
     payload = env.payload if isinstance(env.payload, dict) else {}
+
+    # Thought-path batch: many segments, one message. The generic row path
+    # would try to store the batch as one bus_tract row and fail.
+    if env.kind == BUS_TRACT_BATCH_KIND:
+        try:
+            await asyncio.to_thread(write_tract_batch, payload)
+        except Exception as exc:
+            logger.exception("bus tract batch write failed")
+            await asyncio.to_thread(
+                _write_fallback,
+                env.kind,
+                str(env.correlation_id or ""),
+                payload,
+                str(exc),
+            )
+        return
 
     # Body car Phase 4: store, then ack the Pi on orion:physical_body:stored (also on conflict).
     # Every physical_body.* kind lands here, so an unknown one is dead-lettered and acked as

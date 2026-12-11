@@ -32,8 +32,17 @@ services:
       MIRROR_GRAPH_LONG_RUNNING_THRESHOLD_SEC: ${MIRROR_GRAPH_LONG_RUNNING_THRESHOLD_SEC:-30}
       MIRROR_GRAPH_MAX_VERB_STEPS: ${MIRROR_GRAPH_MAX_VERB_STEPS:-200}
       MIRROR_TRAFFIC_ROLLUP_ENABLED: ${MIRROR_TRAFFIC_ROLLUP_ENABLED:-true}
+      MIRROR_TRACT_ENABLED: ${MIRROR_TRACT_ENABLED:-true}
+      MIRROR_TRACT_IDLE_SEC: ${MIRROR_TRACT_IDLE_SEC:-120}
+      MIRROR_TRACT_SWEEP_SEC: ${MIRROR_TRACT_SWEEP_SEC:-10}
+      MIRROR_TRACT_MAX_STEPS: ${MIRROR_TRACT_MAX_STEPS:-200}
+      MIRROR_TRACT_BATCH_SEC: ${MIRROR_TRACT_BATCH_SEC:-60}
+      MIRROR_TRACT_MAX_PENDING: ${MIRROR_TRACT_MAX_PENDING:-2000}
     volumes:
       - "${MIRROR_DATA_DIR:-./data}:/data"
+    # Docker stop sends SIGTERM. The process cancels and publishes open paths
+    # before it exits. 30s covers that drain (a few bus publishes).
+    stop_grace_period: 30s
     restart: unless-stopped
     networks:
       - app-net

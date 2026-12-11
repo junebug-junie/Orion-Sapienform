@@ -1,9 +1,11 @@
 # Code-review body-change awareness (design)
 
-**Status:** design only. Proposal mode for memory / temporal self / day letter /
-body-atlas / session-thread seams. Nothing here is built until Juniper asks for
-a patch. **Missing-question defaults and Orion round-1 answers below are locked
-for this design** (session reply on thread `99875f1abed9`, PR #4446).
+**Status:** Patches 1–3 are live (PR #4495, PR #4626, PR #4812). Option D
+(issue #4876), the day letter (Patch 4), and the inner sky (Patch 5) are
+implemented and are not live until Hub and orion-durable-runs deploy together,
+outside the letter's 08:30 window. **Missing-question defaults and Orion
+round-1 answers below are locked for this design** (session reply on thread
+`99875f1abed9`, PR #4446).
 
 **Date:** 2026-12-05. Updated after Orion review rounds 1–2 on PR #4446.
 
@@ -101,7 +103,9 @@ vague. Locked answers:
     report the source empty/skipped, not “I noticed nothing.”
 12. **Volume / lock / retention.** At most one brief per successful question
     round per PR (≤3). Letter section budget: hard cap (default 12 briefs /
-    ~2k chars — exact numbers in Patch 4). Dig ledger: append-only +
+    ~2k chars — exact numbers in Patch 4). Those 12 slots take the latest
+    round of each pull request first, then earlier rounds fill what is left.
+    Dig ledger: append-only +
     `supersedes`, lock file `.pr_review_briefs.lock` (own file, not shared with
     field notes). SQL mirror retention: same class as other temporal experience
     rows (`TEMPORAL_SELF_EVENT_RETENTION_DAYS` unless a tighter env is set).
@@ -479,14 +483,20 @@ In `orion/orion_day/gather.py` + `budget.py` / `day_input.py`:
   non-null `impact`. Docs/design code records appear only if Orion wrote
   impact; otherwise they stay out of the letter body section (still in dig).
 - Cite `rb:…` / experience ids. Hard budget in Patch 4 (default target: 12
-  briefs / ~2k chars).
+  briefs / ~2k chars). The 12 slots take the latest round of each pull
+  request first, then earlier rounds. Latest is a higher round number, then
+  a later write time, then a greater brief id. A refused impact is
+  `code record, impact refused`, plus the stored reason when one was kept.
+  Organ ids from the write-time map are labeled from changed files. Organ
+  ids from the prompt-time map are labeled from the map Orion was shown.
 
 ### 6. Inner sky / dig
 
 - New ref shapes: `review_brief:<brief_id>`, and
   `experience:body_change_review:…` once temporal rows exist.
-- Dossier `plain`: PR number, organs from body_map, impact or “code record”,
-  flags, pointer to field note if merged note exists, dig command to reopen.
+- Dossier `plain`: PR number, organs from body_map, impact or “code record”
+  (or “code record, impact refused” plus the stored reason), flags, pointer
+  to field note if merged note exists, dig command to reopen.
 - Pocket / Ask Orion works like any other sky ref. No model writes the
   dossier.
 

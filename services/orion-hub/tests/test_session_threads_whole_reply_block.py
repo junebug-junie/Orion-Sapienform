@@ -85,6 +85,48 @@ def test_a_block_after_a_real_heading_is_still_not_trusted():
     assert all(x.unparsed and x.normalized == "refused:heading_before_block" for x in answers)
 
 
+def test_a_normal_reply_that_ends_in_a_body_change_fence_is_not_marked_refused():
+    """Issue #4922: a section that ends in its own fence was marked refused:heading_before_block."""
+    text = ("### thread:aaa111\nWhy does X happen?\n\n" + FENCE + "body_change\n" + FENCE_BODY
+            + "\n" + FENCE + "\n")
+    (a,) = core.parse_roundup_reply(text, ["aaa111"])
+    assert not a.unparsed and a.normalized == ""
+    assert "Why does X happen?" in a.text and a.body_change_fence is not None
+
+
+def test_two_threads_that_each_end_in_a_fence_are_not_marked_refused():
+    section = "\n\n" + FENCE + "body_change\n" + FENCE_BODY + "\n" + FENCE + "\n"
+    text = "### thread:aaa111\nWhy does X happen?" + section + "### thread:bbb222\nNO QUESTIONS" + section
+    a, b = core.parse_roundup_reply(text, ["aaa111", "bbb222"])
+    assert not a.unparsed and not b.unparsed
+    assert a.normalized == b.normalized == ""
+    assert "Why does X happen?" in a.text and b.no_questions
+
+
+def test_a_normal_reply_that_ends_in_an_ordinary_code_block_is_not_marked_refused():
+    text = "### thread:aaa111\nSee this.\n\n" + FENCE + "\nprint(1)\n" + FENCE + "\n"
+    (a,) = core.parse_roundup_reply(text, ["aaa111"])
+    assert not a.unparsed and a.normalized == ""
+    assert "See this." in a.text and "print(1)" in a.text
+
+
+def test_a_quoted_round_heading_with_words_after_the_block_names_why():
+    """The round is not posted, and the mark says so when unwrap itself had nothing to mark."""
+    text = ("### thread:aaa111\nAnswer.\n\n" + FENCE + "\n### thread:bbb222\nquoted\n"
+            + FENCE + "\nmore words after\n")
+    answers = core.parse_roundup_reply(text, ["aaa111", "bbb222"])
+    assert all(a.unparsed and a.normalized == "refused:quoted_round_heading" for a in answers)
+
+
+def test_an_open_fence_before_the_body_change_fence_is_not_marked_refused():
+    """A clock cut can leave a fence open. The words stay, and the reply is not a refused unwrap."""
+    text = ("### thread:aaa111\nClock cut after an open fence.\n\n" + FENCE + "\nsome code\n\n"
+            + FENCE + "body_change\n" + FENCE_BODY + "\n" + FENCE + "\n")
+    (a,) = core.parse_roundup_reply(text, ["aaa111"])
+    assert not a.unparsed and a.normalized == ""
+    assert "Clock cut after an open fence." in a.text
+
+
 def test_a_plain_reply_is_not_marked():
     (a,) = core.parse_roundup_reply("### thread:aaa111\nQ?", ["aaa111"])
     assert a.normalized == ""

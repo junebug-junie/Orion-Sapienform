@@ -9,7 +9,9 @@ from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
-from app.replica_loop import FOCUS_REFUSED_SQL, PENDING_FOCUS_SQL, REPLY_RETRY_SEC, ReplicaRuntime
+from app.replica_loop import (
+    FOCUS_REFUSED_SQL, PENDING_FOCUS_SQL, REPLY_RETRY_SEC, ReplicaRuntime, reply_close_note,
+)
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity.replica.answers import question_act_id
 from orion.mindloop.turns import JuniperTurns
@@ -192,6 +194,41 @@ def test_a_new_prime_signal_wakes_one_reply_thought_and_a_refusal_lifts_the_char
     advance(rt, 15)
     asyncio.run(rt.tick())
     assert len(rt.bids) == 1 and len(rt.llm.calls) == 1 and rt.state.pending_targets == []
+
+
+def test_a_reply_thought_records_the_arm_on_the_close_and_not_in_the_note():
+    """Issue #4882: the reply act opens before the arm exists. The close carries holdback:<arm>. The note does not."""
+    for holdback, arm in ((0.0, "treated"), (1.0, "control")):
+        rt = answers_runtime(REFUSE, refusal_holdback=holdback)
+        put_signal(rt)
+        asyncio.run(rt.tick())
+        infer = [(k, a) for k, a in rt.bus.acts() if a["verb"] == "infer"]
+        assert [k for k, _ in infer] == ["act_opened", "act_closed"]
+        opened, closed = infer[0][1], infer[1][1]
+        assert opened["test_before"] is None
+        assert closed["test_before"] == f"holdback:{arm}"
+        note = closed["outcome"]["note"]
+        assert "(treated" not in note and "(control" not in note
+        assert "holdback" not in note and "replica_order" not in note
+        assert "treated" not in note and "control" not in note
+        tail = ", delivered" if arm == "treated" else ""
+        assert note.endswith(f"answered Prime's signal sig1: refuse{tail}")
+    poisoned = reply_close_note("focus", "f1 (treated)", stance="challenge", delivered=True)
+    assert "(treated" not in poisoned and "holdback" not in poisoned and "control" not in poisoned
+    assert poisoned == "answered Prime's focus: challenge, delivered"
+    # A bare arm word in the stance cannot be cleaned. An empty note is not an experience.
+    assert reply_close_note("focus", "f1", stance="control", delivered=True) == ""
+    assert reply_close_note("focus", "f1 (treated)", stance="treated", delivered=False) == ""
+    # The stored note is the wake sentence plus the conclusion. The wake sentence repeats the target id.
+    rt = answers_runtime(REFUSE)
+    woke = "woke: Prime's new focus f1 (treated) (act act_prime)"
+    conclusion = reply_close_note("focus", "f1 (treated)", stance="challenge", delivered=True)
+    assert conclusion == "answered Prime's focus: challenge, delivered"
+    assert rt._thought_close_note(woke, conclusion) == ""
+    assert rt._thought_close_note("woke: Prime's new focus f1 (act act_prime)", "") == ""
+    clean_woke = "woke: Prime's new signal sig1 (act act_prime)"
+    clean_note = reply_close_note("signal", "sig1", stance="refuse", delivered=True)
+    assert rt._thought_close_note(clean_woke, clean_note) == f"{clean_woke} | {clean_note}"
 
 
 def test_a_held_back_refusal_is_recorded_but_never_applied_or_shown_to_prime():

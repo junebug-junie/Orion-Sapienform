@@ -96,7 +96,7 @@ path of a file with the full result; read only what you need from that file.
   project open "<title>" --why "<why>"   open a project folder under /mnt/orion-fcc/projects (git
                          init + orion_project row via bus mirror). Refuses if the Docker wall is down
                          or 3 are active.
-  project list|close <id>   list projects, or close one by id.
+  project list|steps|close <id>  list, count step notes, close.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
@@ -1440,6 +1440,17 @@ def _field_note_action(number: int, flags, pr: dict, mine, review_records=()) ->
             f'because "#{number} <changed files you cite>"']
 
 
+def _briefs_unread(earlier) -> bool:
+    """True when the review-brief ledger was not confirmed present.
+
+    A missing ``ledger_exists`` key is unread. Treating a missing key as present made a bad
+    ``rb:`` cite say no brief exists, which is the false claim this flag exists to avoid.
+    """
+    if not isinstance(earlier, dict) or "ledger_exists" not in earlier:
+        return True
+    return not bool(earlier.get("ledger_exists"))
+
+
 def cmd_field_note_write(number: int, note: str, because: str, *, rewrite: bool, out: Out) -> str:
     """A lasting append to the field-notes ledger, after code checks the note."""
     from orion.body_atlas import field_notes as fn
@@ -1455,7 +1466,8 @@ def cmd_field_note_write(number: int, note: str, because: str, *, rewrite: bool,
             rec = fn.check(pr_number=number, merge_sha=pk["sha"], merged_at=pr["mergedAt"], title=pr["title"],
                            flags=pk["flags"], bmap=pk["body_map"], files=pk["files"], read=pk["read"], note=note,
                            because=because, atlas=pk["atlas"], records=fn.load(path)[0], denylist=_denylist(),
-                           rewrite=rewrite, dig=out.dig, brief_ids=pk["brief_ids"])
+                           rewrite=rewrite, dig=out.dig, brief_ids=pk["brief_ids"],
+                           briefs_unread=_briefs_unread(pk.get("earlier_review")))
         except fn.FieldNoteError as exc:
             raise DigError(str(exc)) from exc
         fn.append(path, rec)
@@ -2622,7 +2634,7 @@ def cmd_project(args: list[str], out: Out, runner=None) -> str:
         lines, full = project.run(cmd, tail, runner or _project_psql(), home())
     except project.ProjectError as exc:
         raise DigError(f"project: {exc}") from exc
-    slug = cmd if cmd == "list" else f"{cmd}-{full.get('project_id', 'all')}"
+    slug = cmd if cmd in ("list", "steps") else f"{cmd}-{full.get('project_id', 'all')}"
     path = out.write(f"project-{slug}", full)
     return capped(lines, tail=f"full: {path}")
 

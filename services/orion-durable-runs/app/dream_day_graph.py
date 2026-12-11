@@ -49,6 +49,7 @@ grades 0 with the note "no lasting trace".
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from dataclasses import dataclass
@@ -196,6 +197,31 @@ def _local(at: datetime) -> str:
     return at.astimezone(ZONE).strftime("%H:%M")
 
 
+def prompt_pair_order(cycle_id: str, pairs: list[dict]) -> list[dict]:
+    """Order the pairs the dream-day prompt shows.
+
+    Stored ``pair_answers`` are the dream pairs, then the control pair (``d_pairs + c_pairs`` in
+    services/orion-dream/app/cycle.py), so the last pair is the control arm (issue #4929). The prompt
+    order is a hash of the cycle id, the two refs, the outcome, and the answer. It does not read the
+    arm, and it does not keep stored position. A hash of the refs alone ties when the refs are missing
+    or duplicated, and Python's sort is stable, so that tie would put the control pair last again.
+    Outcome and answer are already on the printed line, so they add no arm information. Two pairs that
+    match on all four still tie; their lines look the same, so position adds nothing. The same cycle
+    always shows the same order.
+    """
+    def key(pair: dict) -> str:
+        raw = "\n".join([
+            cycle_id,
+            str(pair.get("ref_a") or ""),
+            str(pair.get("ref_b") or ""),
+            str(pair.get("outcome") or ""),
+            str(pair.get("answer") or ""),
+        ])
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    return sorted(pairs, key=key)
+
+
 def material_lines(m: DreamDayMaterialV1) -> list[str]:
     """What code laid out, every line with its ref. A part that could not be read says so."""
     lines = [f"YOUR SLEEPS THAT DAY ({len(m.dreams)} dream_cycle rows):"]
@@ -207,10 +233,14 @@ def material_lines(m: DreamDayMaterialV1) -> list[str]:
     for c in m.dreams:
         lines.append(f"- [dream_cycle:{c.cycle_id}] {_local(c.started_at)} {c.trigger or 'sleep'} {c.status}: "
                      f"{c.hypothesis_count or 0} link(s), {c.no_link_count or 0} pair(s) declined")
-        for p in c.pair_answers[:PROMPT_PAIRS_PER_CYCLE]:
+        # Order first, then cut. Cutting the stored list first would keep the dream pairs and drop the
+        # control pair whenever a sleep has more than PROMPT_PAIRS_PER_CYCLE pairs.
+        for p in prompt_pair_order(c.cycle_id, list(c.pair_answers))[:PROMPT_PAIRS_PER_CYCLE]:
             lines.append(f"  pair {p.get('ref_a')} x {p.get('ref_b')}: {p.get('outcome')} "
                          f"({_cut(p.get('answer'), 120)})")
-        for h in c.hypotheses:
+        # One sleep stamps every hypothesis with the same created_at, and the writer appends them
+        # while walking dream pairs then the control pair, so list order names the arm. The id does not.
+        for h in sorted(c.hypotheses, key=lambda h: h.hypothesis_id):
             lines.append(f"  [dream_hypothesis:{h.hypothesis_id}] {_cut(h.claim)} (why: {_cut(h.why, 140)})")
     lines += ["", f"CONCERNS PRIME HOLDS NOW ({len(m.concerns)}):"]
     if m.concerns_status != "ok":

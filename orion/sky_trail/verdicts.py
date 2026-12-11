@@ -46,6 +46,8 @@ VERDICT_NORMAL = frozenset({
     # replica_thought (issue #4257): the curiosity replica's answer to Prime. Supporting, challenging and refusing are
     # all its normal work, not breakage.
     "support", "challenge", "refuse",
+    # body_change_review: Orion wrote an impact, or the brief is a code record. Neither is breakage.
+    "impact", "code_record",
 })
 # Verdicts whose colour depends on the row (Orion r4 on #4106): a goal_episode "failed" is amber once the payload says
 # discount_shadow is False (the failure is cutting attention), and neutral while it is in shadow or unrecorded.

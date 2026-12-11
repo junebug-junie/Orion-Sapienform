@@ -182,7 +182,8 @@ class FakeConn:
                  read_links: list[dict] | None = None, prior_moves: list[dict] | None = None,
                  immune: list[dict] | None = None, walkway: dict | None = None,
                  juniper_chat: list[dict] | None = None, temporal_events: list[dict] | None = None,
-                 dream_day: dict | None = None, dream_day_failed: dict | None = None):
+                 dream_day: dict | None = None, dream_day_failed: dict | None = None,
+                 reviews: list[dict] | None = None):
         self.calls: list[tuple[str, tuple]] = []
         self.fail = fail or set()
         self.fetch_map = {
@@ -207,6 +208,7 @@ class FakeConn:
             gather.JUNIPER_CHAT_SQL: ("juniper_chat", juniper_chat or []),
             # temporal_self_event rows for the closed day's frame ids (temporal core).
             gather.TEMPORAL_CORE_EVENTS_SQL: ("temporal_core", temporal_events or []),
+            gather.BODY_CHANGE_REVIEWS_SQL: ("reviews", reviews or []),
         }
         self.github = github
         self.chat = chat

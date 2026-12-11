@@ -63,6 +63,7 @@ def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, 
     turn = LiveTurn(correlation_id=cid, browser_turn_outside_docker=bool(browser_turn_outside_docker),
                     started_mono=mono(), origin=str(origin or ""))
     with _GUARD:
+        _forget_old_stops(mono())
         _STOPPED.pop(cid, None)
         _TURNS[cid] = turn
     try:
@@ -74,11 +75,22 @@ def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, 
                 del _TURNS[cid]
 
 
+def _forget_old_stops(now: float) -> None:
+    """Drop remembered stops older than MAX_TURN_AGE_S. Caller holds _GUARD.
+
+    A stop that nobody asks about again must not live for the life of the process.
+    """
+    stale = [k for k, marked in _STOPPED.items() if now - marked > MAX_TURN_AGE_S]
+    for k in stale:
+        del _STOPPED[k]
+
+
 def lookup(correlation_id: Optional[str], *, mono: Callable[[], float] = time.monotonic) -> Optional[LiveTurn]:
     cid = str(correlation_id or "").strip()
     if not cid:
         return None
     with _GUARD:
+        _forget_old_stops(mono())
         turn = _TURNS.get(cid)
         if turn is None:
             return None
@@ -91,17 +103,22 @@ def lookup(correlation_id: Optional[str], *, mono: Callable[[], float] = time.mo
         return turn
 
 
-def stop(correlation_id: Optional[str]) -> bool:
-    """Mark the turn stopped. A later lookup is not live. Does not touch a move already claimed."""
+def stop(correlation_id: Optional[str], *, mono: Callable[[], float] = time.monotonic) -> bool:
+    """Mark the turn stopped. A later lookup is not live. Does not touch a move already claimed.
+
+    No entry: return False and write no tombstone. The turn already ended on its own, so a late
+    ask is not_live, not stopped."""
     cid = str(correlation_id or "").strip()
     if not cid:
         return False
+    now = mono()
     with _GUARD:
+        _forget_old_stops(now)
         turn = _TURNS.get(cid)
         if turn is None or turn.stopped:
             return False
         turn.stopped = True
-        _STOPPED[cid] = time.monotonic()
+        _STOPPED[cid] = now
         return True
 
 
@@ -109,17 +126,13 @@ def is_stopped(correlation_id: Optional[str], *, mono: Callable[[], float] = tim
     cid = str(correlation_id or "").strip()
     if not cid:
         return False
+    now = mono()
     with _GUARD:
+        _forget_old_stops(now)
         turn = _TURNS.get(cid)
         if turn is not None and turn.stopped:
             return True
-        marked = _STOPPED.get(cid)
-        if marked is None:
-            return False
-        if mono() - marked > MAX_TURN_AGE_S:
-            del _STOPPED[cid]
-            return False
-        return True
+        return cid in _STOPPED
 
 
 def claim_move(turn: LiveTurn) -> Optional[str]:

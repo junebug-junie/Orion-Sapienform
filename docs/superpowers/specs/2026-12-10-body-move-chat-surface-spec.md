@@ -47,9 +47,12 @@ pass the move's four words to the verb `skills.body.traverse.v1` (issue #4932). 
    line to `$ORION_DIG_HOME/body/moves.jsonl`. The line says `chooser` orion. It does not carry why
    (issue #4948). It carries the Hub's refusal code `why_code` (caller, not_live, stopped, not_her_chat,
    one_move_at_a_time, move_limit, bus_unavailable) and `witness` null: the line is a receipt, not a verdict, until the camera
-   witness is calibrated (issue #4945). A refusal whose JSON has no `why_code` key is stored as `absent`
-   (the Hub route is not on the running Hub until that image is rebuilt). A completed answer omits the key
-   on purpose, and that line stays null. Copied `reason` is the verb's reason, cut at 160 characters. It is
+   witness is calibrated (issue #4945). A gate refusal whose JSON has no `why_code` key and no `move_corr`
+   is stored as `absent` (the running Hub, until it is rebuilt). A verb refusal also has no `why_code` —
+   the verb does not set one — but the route adds `move_corr`, so that line keeps `why_code` null and
+   `body moves` prints the verb's reason (`no_session`, and the others). A completed answer omits the key
+   on purpose, and that line stays null. The outcome line copies `motion_observed` (true, false, or null)
+   and a code-shaped `witness_reason`. `witness` stays null. Copied `reason` is the verb's reason, cut at 160 characters. It is
    not a code. The Pi stores why on the outcome row as its own field. This file copies `reason`, never why.
    An `action_id` that does not start with the verb's `ACTION_ID_PREFIX` is dropped. A non-refusal with no
    such id is stored as `outcome_unknown`, and the line sets `action_id_dropped` when an id was present and
@@ -97,7 +100,9 @@ stopped, then tells the governor to kill the Bash. Whether that kill lands durin
 with `why_code` stopped ("this turn was stopped; a move already sent is not recalled"). The Hub
 remembers that stop after the turn entry is dropped, for the same 30 minutes an entry may live,
 so a late ask is not told the turn was never there. A turn the Hub never had, or one that ended
-without a stop, is `not_live`. A new turn with the same id clears the remembered stop.
+without a stop, is `not_live`. A stop click that finds no entry writes nothing: the turn already ended,
+so a late ask stays `not_live`. Remembered stops older than 30 minutes are dropped whenever the list
+is touched, including stops nobody asks about again. A new turn with the same id clears the remembered stop.
 
 Stop does not recall a move that already passed the live-turn check. The Hub does not send a
 cancel to the Pi. The car may still move. The entry object stays until `execute_unified_turn`
@@ -139,6 +144,7 @@ call could cross replies with other calls the turn makes under that id, so the l
 - Refused by the Hub before Cortex (not live, not her chat, the cap, the caller): `body_move_refused` in the Hub log, and both lines in `body/moves.jsonl` when the command ran. No `body_move_ask`. No Pi row. The dig result file is written, because the Hub answers HTTP 200.
 - Refused by the verb before it publishes (no session, bad words, effort): the verb's answer in the dig result file and in `body/moves.jsonl`. No Pi row. Issue #4956 does not cover this.
 - Answered by the Pi: an `embodied_action` row, `body_move_ask` then `body_move_done`, the verb's `body_traverse_ask`, the dig result file, and `body/moves.jsonl`.
+- Hub said unknown while the Pi completed the move: live on 2026-12-10 at 09:08:55Z, `embodied_action` `orion-7908a6329de143c98399557a81b41f4f`, `source=orion`, `status=completed`, reason `applied_output_ttl_elapsed (no encoders: wheel motion not observed)`, `motion_observed` null, `witness_reason` uncalibrated, correlation id `941eabc1-18a7-425d-b602-525173b1f735`. The Hub read only top-level metadata and told Orion `no_skill_result` (PR #4964). The ask file did not exist yet, so that ask is not in it. Nothing in this change backfills it. Acceptance check 10 of the parent spec is not met: it wants one chat-turn move, wheels down, one correlation id Orion can read. Issue #4932 stays open until Juniper is at the car.
 - Unknown (lost connection, Hub 5xx, Cortex timeout): `body_move_ask` was logged before the Cortex call when the request reached the Hub. `body/moves.jsonl` has the line written before the post. The dig result file is not written. No Pi row when the Pi never answered (issue #4956). Hub and cortex-exec log lines last as long as those container logs are kept. The ask file lasts with the other files under `$ORION_DIG_HOME`.
 
 The dig result file is `$ORION_DIG_HOME/dig/<date>/body-move-N.json` (live default home `/mnt/orion-fcc`). This command does not prune those day folders.

@@ -164,6 +164,32 @@ def test_a_refusal_with_no_why_code_key_is_marked_absent(tmp_path):
     assert done["outcome"] == "refused" and done["why_code"] == "absent" and done["action_id"] is None
 
 
+def test_a_verb_refusal_with_move_corr_is_not_marked_absent(tmp_path):
+    # The verb's own refusal has no why_code. The route adds move_corr. absent would hide no_session.
+    post = Recorder({"status": "refused", "reason": "no_session", "sent": False,
+                     "move_corr": "941eabc1-18a7-425d-b602-525173b1f735"})
+    bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
+    done = json.loads((tmp_path / "body" / "moves.jsonl").read_text().splitlines()[-1])
+    assert done["why_code"] is None and done["reason"] == "no_session"
+    text = "\n".join(bm.render_asks(*bm.read_asks(tmp_path), 10))
+    assert "no_session" in text and "absent" not in text
+
+
+def test_the_ask_line_keeps_the_verbs_motion_bool(tmp_path):
+    post = Recorder({"status": "completed", "reason": "applied_output_ttl_elapsed", "sent": True,
+                     "action_id": "orion-9", "motion_observed": False, "witness_reason": "uncalibrated"})
+    lines, _ = bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
+    done = json.loads((tmp_path / "body" / "moves.jsonl").read_text().splitlines()[-1])
+    assert done["motion_observed"] is False and done["witness_reason"] == "uncalibrated"
+    assert done["witness"] is None
+    assert any("camera saw no motion" in line for line in lines)
+    none = Recorder({"status": "completed", "reason": "applied", "sent": True, "action_id": "orion-8"})
+    lines2, _ = bm.move(ARGS, post=none, environ={**ENV, "ORION_TURN_CORRELATION_ID": "turn-8"}, home=tmp_path)
+    other = json.loads((tmp_path / "body" / "moves.jsonl").read_text().splitlines()[-1])
+    assert other["motion_observed"] is None and other["witness_reason"] is None
+    assert any("no camera verdict" in line for line in lines2)
+
+
 def test_a_completed_answer_with_no_action_id_is_not_stored_as_finished(tmp_path):
     post = Recorder({"status": "completed", "reason": "applied", "sent": True})
     bm.move(ARGS, post=post, environ=ENV, home=tmp_path)

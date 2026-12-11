@@ -26,7 +26,7 @@ A move posted after stop is still refused, and the refusal now says the turn was
 
 ## What this does not do
 
-- No live move is claimed. The first chat move failed on the id (PR #4961) and has not been retried on the running Hub.
+- The 2026-12-10 07:57Z tries failed on the move id (PR #4961). At 09:08:55Z the Pi completed `orion-7908a6329de143c98399557a81b41f4f` (`source=orion`, `motion_observed` null, `witness_reason` uncalibrated) while the Hub told Orion unknown (PR #4964). That row is not in the ask file. Acceptance check 10 is not met. Issue #4932 stays open.
 - Stop does not call the car back. The Hub publishes the same governor cancel every stop uses. Whether that kill lands inside the 40 second wait is not verified on the running system.
 - The Hub page's normal chat is the websocket, and the stop button only knows that connection. `POST /api/chat` is the fallback when the socket is down, and that path cannot be stopped.
 - `source=orion` on the Pi row names the channel. It does not record that Orion picked the direction, the effort, and the why. No act is opened at ask time.
@@ -91,7 +91,7 @@ A move posted after stop is refused. An ask that never gets a result file is sti
 ## Tests run
 
 ```text
-pytest services/orion-hub/tests/test_body_move_routes.py services/orion-hub/tests/test_live_turns.py services/orion-hub/tests/test_turn_cancel.py orion/dig/tests/test_body_move_cmd.py orion/dig/tests/test_body_car_cmd.py -> 92 passed
+pytest services/orion-hub/tests/test_body_move_routes.py services/orion-hub/tests/test_live_turns.py services/orion-hub/tests/test_turn_cancel.py orion/dig/tests/test_body_move_cmd.py orion/dig/tests/test_body_car_cmd.py -> 96 passed
 ```
 
 ## Evals run
@@ -120,6 +120,9 @@ No image build. The Hub route is not on the running Hub until a rebuild from the
 - Finding: Orion's review of PR #4967, round 2. The route note still said RC activity in the last 300 s. A finished answer with no `orion-` action id could be stored as completed with a null id. A Hub that omits `why_code` stored a blank code.
   - Fix: the note names `ORION_BODY_RC_FRESH_S` (Pi default 600 s; live on the Pi this turn, both freshness and idle printed 600). A non-refusal without that id is `outcome_unknown` (`action_id_missing` at the Hub; `action_id_dropped` on the ask line when an id was bad or a finished status had none). A refusal JSON with no `why_code` key is stored as `absent`. `reason` stays truncated prose. Why is not copied into it (issue #4948). The ask file is reached by pulling `/mnt/orion-fcc/repo`, not by a governor rebuild. Off-cabinet copy of that mount is issue #4475.
   - Evidence: `test_a_non_refusal_without_a_prefix_action_id_is_not_finished`, `test_a_refusal_with_no_why_code_key_is_marked_absent`, `test_a_completed_answer_with_no_action_id_is_not_stored_as_finished`, `test_the_trace_drops_copied_text_that_is_not_code_shaped`.
+- Finding: Orion's review of PR #4967, round 3. `absent` also covered a verb refusal, so `body moves` hid `no_session`. The report said no live move had happened. The ask line dropped `motion_observed`. A remembered stop could sit for the life of the process.
+  - Fix: `absent` only when a refusal has no `why_code` and no `move_corr`. The outcome line copies `motion_observed` (true, false, or null) and a code-shaped `witness_reason`. False prints "the camera saw no motion"; null prints "no camera verdict". The 09:08:55Z row is in the spec: Pi completed, Hub said unknown, ask file does not have it. Remembered stops older than 30 minutes are dropped whenever the list is touched. A stop that finds no entry writes nothing.
+  - Evidence: `test_a_verb_refusal_with_move_corr_is_not_marked_absent`, `test_the_ask_line_keeps_the_verbs_motion_bool`, `test_old_stops_are_forgotten_even_if_nobody_asks_about_them`, `test_a_stop_after_the_turn_ended_is_not_remembered`. The row was read from Postgres this turn.
 
 ## Restart required
 

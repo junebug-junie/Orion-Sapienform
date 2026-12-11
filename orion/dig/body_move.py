@@ -114,7 +114,9 @@ def append_trace(home: Optional[Path], record: dict[str, Any]) -> bool:
 def _trace(home: Optional[Path], *, asked_at: str, turn_id_value: str, words: dict[str, Any],
            outcome: str, reason: str = "", sent: Optional[bool] = None,
            action_id: Optional[str] = None, move_corr: Optional[str] = None,
-           why_code: Optional[str] = None, action_id_dropped: bool = False) -> bool:
+           why_code: Optional[str] = None, action_id_dropped: bool = False,
+           motion_observed: Any = None, witness_reason: Optional[str] = None,
+           record_motion: bool = False) -> bool:
     record = {
         "asked_at": asked_at,
         "turn_id": turn_id_value,
@@ -126,8 +128,8 @@ def _trace(home: Optional[Path], *, asked_at: str, turn_id_value: str, words: di
         # The verb's reason, cut to 160 characters. Not a code: unknown-path reasons are prose.
         # The free-text why is a different field and is not copied here (issue #4948).
         "reason": reason[:COPIED_MAX_CHARS],
-        # Hub refusal code (caller, not_live, stopped, not_her_chat, one_move_at_a_time,
-        # move_limit, bus_unavailable), or "absent" when a refusal body omitted the key.
+        # Hub refusal code, or "absent" when a gate refusal omitted the key and never left
+        # (no move_corr). A verb refusal carries move_corr and keeps why_code null.
         "why_code": why_code if isinstance(why_code, str) and _CODE.match(why_code) else None,
         "sent": sent,
         "action_id": action_id if isinstance(action_id, str) and action_id.startswith(ACTION_ID_PREFIX)
@@ -139,6 +141,11 @@ def _trace(home: Optional[Path], *, asked_at: str, turn_id_value: str, words: di
     }
     if action_id_dropped:
         record["action_id_dropped"] = True
+    if record_motion:
+        # The verb's own bool, or null when it sent none. Not a camera verdict (issue #4945).
+        record["motion_observed"] = motion_observed if isinstance(motion_observed, bool) else None
+        record["witness_reason"] = (witness_reason if isinstance(witness_reason, str)
+                                    and _CODE.match(witness_reason) else None)
     return append_trace(home, record)
 
 
@@ -212,10 +219,16 @@ def move(args: list[str], *, post: Optional[Post] = None, environ: Optional[dict
     # on any non-refusal, must not be stored as a joinable completed ask.
     finished_without_id = raw_status not in ("refused", "outcome_unknown", "unknown") and not kept
     bad_id = raw_id is not None and not kept and raw_status != "refused"
-    if "why_code" not in answer and raw_status == "refused":
+    # absent is only a Hub gate that omitted the key (no move_corr: the call never left).
+    # A verb refusal has no why_code either, but the route adds move_corr. Stamping absent
+    # there hides no_session, because body moves prints why_code before reason.
+    left_hub = isinstance(move_corr, str) and bool(move_corr)
+    if "why_code" not in answer and raw_status == "refused" and not left_hub:
         code: Optional[str] = "absent"
     else:
         code = answer.get("why_code") if isinstance(answer.get("why_code"), str) else None
+    seen = answer.get("motion_observed")
+    witness_reason = answer.get("witness_reason")
     recorded = _trace(home, asked_at=asked_at, turn_id_value=tid, words=words,
                       outcome="outcome_unknown" if finished_without_id else raw_status,
                       reason=str(answer.get("reason") or ""),
@@ -223,7 +236,9 @@ def move(args: list[str], *, post: Optional[Post] = None, environ: Optional[dict
                       action_id=raw_id,
                       move_corr=move_corr if isinstance(move_corr, str) else None,
                       why_code=code,
-                      action_id_dropped=finished_without_id or bad_id) or recorded
+                      action_id_dropped=finished_without_id or bad_id,
+                      motion_observed=seen, witness_reason=witness_reason if isinstance(witness_reason, str) else None,
+                      record_motion=True) or recorded
     return render(answer, words, traced=recorded), answer
 
 
@@ -242,8 +257,11 @@ def render(answer: dict, words: dict, *, traced: bool = False) -> list[str]:
     if answer.get("guidance"):
         lines.append(str(answer["guidance"]))
     if status == "completed":
-        if answer.get("motion_observed") is True:
+        seen = answer.get("motion_observed")
+        if seen is True:
             lines.append("completed, and the camera saw motion")
+        elif seen is False:
+            lines.append("completed, and the camera saw no motion")
         else:
             lines.append("completed = the motor command ran; no camera verdict, so it does not prove the wheels moved")
     if answer.get("action_id"):
@@ -298,11 +316,14 @@ def render_asks(asks: list[dict[str, Any]], bad: int, n: int, *, today: Optional
         lines.append(f"  {a.get('asked_at')}  turn {a.get('turn_id') or '-'}  {a.get('motion')} {a.get('effort')} "
                      f"{a.get('duration_ms')} ms -> {a.get('outcome')}" + (f" ({why})" if why else "")
                      + f"  sent={a.get('sent')}" + (f"  {a['action_id']}" if a.get("action_id") else "")
-                     + ("  id dropped" if a.get("action_id_dropped") else ""))
+                     + ("  id dropped" if a.get("action_id_dropped") else "")
+                     + ("  camera saw motion" if a.get("motion_observed") is True else "")
+                     + ("  camera saw no motion" if a.get("motion_observed") is False else ""))
     if not asks:
         lines.append("  no asks yet")
-    lines.append("completed = the motor command ran; witness is null on every ask until the camera is calibrated "
-                 "(issue #4945). body car shows what the Pi stored, by action id.")
+    lines.append("completed = the motor command ran. motion_observed is the verb's bool, or null when the "
+                 "verb sent none. witness stays null until the camera is calibrated (issue #4945). "
+                 "body car shows what the Pi stored, by action id.")
     if bad:
         lines.append(f"{bad} unreadable line(s) skipped")
     return lines

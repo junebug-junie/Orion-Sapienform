@@ -131,3 +131,17 @@ def test_stop_hides_the_turn_and_does_not_clear_a_move_already_claimed():
         assert turn.moves_sent == 1 and turn.move_in_flight is False
     # The entry is gone, and the stop is still remembered, so a late ask is not "never here".
     assert live_turns.lookup("c1") is None and live_turns.is_stopped("c1") is True
+
+
+def test_a_stop_after_the_turn_ended_is_not_remembered():
+    with live_turns.opened("c9", browser_turn_outside_docker=True):
+        pass
+    assert live_turns.stop("c9") is False
+    assert live_turns.is_stopped("c9") is False
+
+
+def test_old_stops_are_forgotten_even_if_nobody_asks_about_them():
+    live_turns._STOPPED["old"] = 0.0
+    live_turns._STOPPED["also-old"] = 0.0
+    assert live_turns.is_stopped("never", mono=lambda: live_turns.MAX_TURN_AGE_S + 1) is False
+    assert live_turns._STOPPED == {}

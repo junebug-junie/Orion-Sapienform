@@ -156,12 +156,12 @@ def test_a_click_in_the_open_text_folds_the_chain_without_scrolling_to_the_ribbo
       await new Promise(r => setTimeout(r, 600));
       return [stillOpenForADoubleClick, detail.style.display, preview.className.split(" ").includes("consult-chain-pin")];
     """)
-    assert got == ["", "none", True]
+    assert got == ["none", "none", True]
 
 
-def test_a_double_click_whose_selection_lands_after_click_two_stays_open():
-    # Orion review 1, Q2: no selection at click 1, the word is selected only after click 2.
-    # No mouse press is sent, so the timer's own selection check is what keeps it open.
+def test_a_stationary_click_folds_even_if_a_selection_appears_on_the_next_click():
+    # A tap on the words used to be thrown away once the browser selected them.
+    # The tap folds at once. A later click that is part of a double-click does not reopen it.
     got = _node("""
       globalThis.document = doc;
       globalThis.getSelection = () => null;
@@ -177,11 +177,11 @@ def test_a_double_click_whose_selection_lands_after_click_two_stays_open():
       await new Promise(r => setTimeout(r, 600));
       return detail.style.display;
     """)
-    assert got == ""
+    assert got == "none"
 
 
-def test_the_second_press_of_a_double_click_cancels_the_fold_even_with_no_selection():
-    # A double-click on blank space selects nothing. The press of click 2 alone must keep it open.
+def test_the_second_press_of_a_double_click_does_not_reopen_a_folded_consult():
+    # The first tap folds at once. The second press must not open the text again.
     got = _node("""
       globalThis.document = doc;
       globalThis.getSelection = () => null;
@@ -198,10 +198,10 @@ def test_the_second_press_of_a_double_click_cancels_the_fold_even_with_no_select
       await new Promise(r => setTimeout(r, 600));
       return detail.style.display;
     """)
-    assert got == ""
+    assert got == "none"
 
 
-def test_a_drag_started_inside_the_fold_window_cancels_the_fold():
+def test_a_drag_does_not_fold_the_open_text():
     got = _node("""
       globalThis.document = doc;
       globalThis.getSelection = () => null;
@@ -211,16 +211,14 @@ def test_a_drag_started_inside_the_fold_window_cancels_the_fold():
       const detail = chain.children[1];
       chain.handlers.click({detail: 1, target: preview});
       const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
-      chain.handlers.click({detail: 1, target: body});
-      await new Promise(r => setTimeout(r, 150));
-      chain.handlers.mousedown({detail: 1, target: body});
-      await new Promise(r => setTimeout(r, 600));
+      chain.handlers.mousedown({clientX: 0, clientY: 0, target: body});
+      chain.handlers.click({detail: 1, clientX: 40, clientY: 0, target: body});
       return detail.style.display;
     """)
     assert got == ""
 
 
-def test_a_new_turn_inside_the_fold_window_cancels_the_fold():
+def test_a_new_turn_does_not_reopen_a_consult_she_just_folded():
     got = _node("""
       globalThis.document = doc;
       globalThis.getSelection = () => null;
@@ -236,10 +234,10 @@ def test_a_new_turn_inside_the_fold_window_cancels_the_fold():
       await new Promise(r => setTimeout(r, 600));
       return [detail.style.display, preview.className.split(" ").includes("consult-chain-pin")];
     """)
-    assert got == ["", True]
+    assert got == ["none", True]
 
 
-def test_a_double_click_keeps_the_consult_open_so_a_word_can_be_copied():
+def test_a_drag_keeps_the_consult_open_so_the_words_can_be_copied():
     got = _node("""
       globalThis.document = doc;
       api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
@@ -249,14 +247,12 @@ def test_a_double_click_keeps_the_consult_open_so_a_word_can_be_copied():
       chain.handlers.click({detail: 1, target: preview});
       const opened = detail.style.display;
       const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
-      globalThis.getSelection = () => ({isCollapsed: false, anchorNode: body});
-      chain.handlers.click({detail: 1, target: body});
-      chain.handlers.click({detail: 2, target: body});
-      await new Promise(r => setTimeout(r, 600));
-      const afterBodyDouble = detail.style.display;
-      globalThis.getSelection = () => null;
-      chain.handlers.click({detail: 1, target: preview});
-      return [opened, afterBodyDouble, detail.style.display];
+      chain.handlers.mousedown({clientX: 0, clientY: 0, target: body});
+      chain.handlers.click({detail: 1, clientX: 28, clientY: 6, target: body});
+      const afterDrag = detail.style.display;
+      chain.handlers.mousedown({clientX: 28, clientY: 6, target: body});
+      chain.handlers.click({detail: 1, clientX: 28, clientY: 6, target: body});
+      return [opened, afterDrag, detail.style.display];
     """)
     assert got == ["", "", "none"]
 
@@ -266,17 +262,16 @@ def test_selecting_text_in_an_open_consult_does_not_fold_it():
       globalThis.document = doc;
       api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
       const chain = conv.children[0];
+      const preview = chain.children[0];
       const detail = chain.children[1];
-      chain.handlers.click();
-      await new Promise(r => setTimeout(r, 600));
+      chain.handlers.click({detail: 1, target: preview});
       const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
       globalThis.getSelection = () => ({isCollapsed: false, anchorNode: body});
-      chain.handlers.click();
-      await new Promise(r => setTimeout(r, 600));
+      chain.handlers.mousedown({clientX: 2, clientY: 2, target: body});
+      chain.handlers.click({detail: 1, clientX: 30, clientY: 2, target: body});
       const stayedOpen = detail.style.display;
-      globalThis.getSelection = () => ({isCollapsed: true, anchorNode: body});
-      chain.handlers.click();
-      await new Promise(r => setTimeout(r, 600));
+      chain.handlers.mousedown({clientX: 30, clientY: 2, target: body});
+      chain.handlers.click({detail: 1, clientX: 31, clientY: 2, target: body});
       return [stayedOpen, detail.style.display];
     """)
     assert got == ["", "none"]
@@ -429,12 +424,11 @@ def test_a_drag_that_ends_inside_the_chain_does_not_fold_it():
       api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
       const chain = conv.children[0];
       const detail = chain.children[1];
-      chain.handlers.click({detail: 1});
-      await new Promise(r => setTimeout(r, 600));
+      chain.handlers.click({detail: 1, target: chain.children[0]});
       const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
       globalThis.getSelection = () => ({isCollapsed: false, anchorNode: el("p"), focusNode: body});
-      chain.handlers.click({detail: 1});
-      await new Promise(r => setTimeout(r, 600));
+      chain.handlers.mousedown({clientX: 0, clientY: 0, target: body});
+      chain.handlers.click({detail: 1, clientX: 24, clientY: 8, target: body});
       return detail.style.display;
     """)
     assert got == ""
@@ -493,10 +487,10 @@ def test_a_page_load_summary_line_is_pinned_and_a_click_in_its_open_text_folds_i
       await new Promise(r => setTimeout(r, 600));
       return [line.className.split(" ").includes("consult-chain-pin"), opened, waiting, folded, detail.style.display];
     """)
-    assert got == [True, "", "", "none", ""]
+    assert got == [True, "", "none", "none", ""]
 
 
-def test_a_double_click_in_a_summary_text_does_not_fold_it():
+def test_a_click_in_summary_text_folds_and_the_second_press_does_not_reopen():
     got = _node("""
       globalThis.getSelection = () => null;
       await api.loadRecentConsults(fetchFn, doc);
@@ -512,13 +506,47 @@ def test_a_double_click_in_a_summary_text_does_not_fold_it():
       await new Promise(r => setTimeout(r, 600));
       return detail.style.display;
     """)
-    assert got == ""
+    assert got == "none"
+
+
+def test_a_drag_on_a_summary_line_does_not_open_it():
+    got = _node("""
+      await api.loadRecentConsults(fetchFn, doc);
+      const row = conv.children.find(c => c.dataset.consultId === "c8");
+      const [line, detail] = row.children;
+      row.handlers.mousedown({clientX: 0, clientY: 0, target: line});
+      await line.handlers.click({detail: 1, target: line, clientX: 30, clientY: 0});
+      const afterDrag = detail.style.display;
+      row.handlers.mousedown({clientX: 30, clientY: 0, target: line});
+      await line.handlers.click({detail: 1, target: line, clientX: 30, clientY: 0});
+      return [afterDrag, detail.style.display];
+    """)
+    assert got == ["none", ""]
+
+
+def test_a_four_pixel_shift_still_folds_and_five_does_not():
+    got = _node("""
+      globalThis.document = doc;
+      api.onFrame({kind: "consult_turn", consult_id: "c1", speaker: "Orion", llm_response: "Consult open. Hello."});
+      const chain = conv.children[0];
+      const preview = chain.children[0];
+      const detail = chain.children[1];
+      const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
+      chain.handlers.click({detail: 1, target: preview, clientX: 10, clientY: 10});
+      chain.handlers.mousedown({clientX: 10, clientY: 10, target: body});
+      chain.handlers.click({detail: 1, target: body, clientX: 14, clientY: 10});
+      const four = detail.style.display;
+      chain.handlers.mousedown({clientX: 10, clientY: 10, target: preview});
+      chain.handlers.click({detail: 1, target: preview, clientX: 10, clientY: 10});
+      chain.handlers.mousedown({clientX: 10, clientY: 10, target: body});
+      chain.handlers.click({detail: 1, target: body, clientX: 15, clientY: 10});
+      return [four, detail.style.display];
+    """)
+    assert got == ["none", ""]
 
 
 def test_two_clicks_further_apart_than_the_fold_wait_fold_once_and_do_not_reopen():
-    # Orion review 2, Q2: the wait is 500 ms. A second click after it is too late to count as a
-    # double-click here: the first click folded the text. If the OS still counts it as click 2
-    # (detail 2), it must not reopen the chain. Clicks 450 ms apart (inside the wait) stay open.
+    # A tap folds at once. If the OS still counts the next press as click 2, it must not reopen.
     got = _node("""
       globalThis.document = doc;
       globalThis.getSelection = () => null;
@@ -544,7 +572,7 @@ def test_two_clicks_further_apart_than_the_fold_wait_fold_once_and_do_not_reopen
       await new Promise(r => setTimeout(r, 600));
       return [at450, firstFolded, detail.style.display];
     """)
-    assert got == ["", "none", "none"]
+    assert got == ["none", "", ""]
 
 
 def test_a_fold_from_mid_text_brings_the_folded_line_back_into_the_thread_view():
@@ -611,7 +639,7 @@ def test_a_live_turn_that_replaces_a_summary_cancels_the_summarys_waiting_fold()
       await new Promise(r => setTimeout(r, 600));
       return [conv.children.includes(row), detail.style.display];
     """)
-    assert got == [False, ""]
+    assert got == [False, "none"]
 
 
 def test_a_double_click_on_a_summary_line_opens_it_once():
@@ -664,10 +692,10 @@ GUARD = """
 
 
 def test_a_slow_second_click_after_a_fold_is_dropped_and_the_wait_learns_from_it():
-    # Orion review 3, Q2 + Q3: her OS double-click time is 700 ms here, longer than the 500 ms wait.
-    # Click 1 folds; click 2 (detail 2) lands on whatever moved under the cursor. The thread drops it,
-    # so it cannot press a button or reopen a consult. The wait learns 700 + 100 ms, so her next slow
-    # double-click keeps the text open.
+    # Orion review 3, Q2 + Q3: her OS double-click time is 700 ms here, longer than the 500 ms window.
+    # Click 1 folds at once; click 2 (detail 2) lands on whatever moved under the cursor. The thread
+    # drops it, so it cannot press a button or reopen a consult. The window learns 700 + 100 ms. The
+    # next click still folds at once; its own late second click is dropped too.
     got = _node(GUARD + """
       fire(chain, {detail: 1, target: preview});
       const start = api.foldWaitMs();
@@ -694,8 +722,24 @@ def test_a_slow_second_click_after_a_fold_is_dropped_and_the_wait_learns_from_it
     assert dropped is True
     assert after_dropped == "none"
     assert 790 <= learned <= 900
-    assert second_dropped is False
-    assert final == ""
+    assert second_dropped is True
+    assert final == "none"
+
+
+def test_a_second_click_is_dropped_when_the_fold_shares_the_first_clicks_clock_tick():
+    # The fold used to read the clock a moment after the click. On a coarse clock those
+    # two times tie, the guard required a strictly later fold, and the second press landed
+    # on whatever had moved under the cursor.
+    got = _node(GUARD + """
+      globalThis.performance = { now() { return 4990; } };
+      fire(chain, {detail: 1, target: preview, timeStamp: 4000, clientX: 1, clientY: 1});
+      chain.handlers.mousedown({clientX: 1, clientY: 1, target: body});
+      fire(chain, {detail: 1, target: body, timeStamp: 5000, clientX: 1, clientY: 1});
+      const folded = detail.style.display;
+      const dropped = fire(chain, {detail: 2, target: preview, timeStamp: 5600, clientX: 1, clientY: 1});
+      return [folded, dropped, detail.style.display];
+    """)
+    assert got == ["none", True, "none"]
 
 
 def test_the_guard_drops_only_the_rest_of_a_double_click_that_a_fold_beat():

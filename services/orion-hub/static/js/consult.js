@@ -8,8 +8,8 @@
   // /api/consults/{id}/decision. Live turns of one consult fold into a single
   // line (who spoke last, how many turns, the first sentence). That line stays
   // pinned to the top of the thread while the consult is open. A click on it,
-  // or a click in the open text, folds the chain. A double-click or a drag
-  // selects text and does not fold it.
+  // or a click in the open text, folds the chain at once. A drag selects text
+  // and does not fold it.
   // A brief waiting for her answer stays open. Hub chat keeps no history
   // across a reload, so on page load GET /api/consults?recent_hours=48 brings
   // back: every brief still waiting for her answer (in full, with its
@@ -67,18 +67,6 @@
     return sentence.length > 140 ? sentence.slice(0, 139) + "…" : sentence;
   }
 
-  // A selection touches the chain if either end of it is inside, or it spans
-  // the chain. A drag that starts outside and ends inside still counts.
-  function selectionInside(el) {
-    let sel = null;
-    try { sel = global.getSelection && global.getSelection(); } catch (_e) { sel = null; }
-    if (!sel || sel.isCollapsed) return false;
-    const has = typeof el.contains === "function";
-    if (has && sel.anchorNode && el.contains(sel.anchorNode)) return true;
-    if (has && sel.focusNode && el.contains(sel.focusNode)) return true;
-    try { return typeof sel.containsNode === "function" && sel.containsNode(el, true); } catch (_e) { return false; }
-  }
-
   function childWith(parent, key) {
     const kids = parent.children || [];
     for (let i = 0; i < kids.length; i++) {
@@ -113,15 +101,17 @@
     if (container) container.scrollTop = container.scrollHeight;
   }
 
-  // A click in the open text waits this long before it folds, so a double-click
-  // can select a word first. A page cannot read the OS double-click time. 500 ms
-  // is the Windows and macOS default and is longer than GNOME's 400 ms. A second
-  // click later than this is a new single click: the text has already folded.
+  // The fold itself does not wait. This window is how late a second click can
+  // arrive and still teach the page a slower double-click setting. The guard
+  // below drops that second click whenever a fold already fired, so it cannot
+  // press whatever moved under the cursor. A page cannot read the OS
+  // double-click time. 500 ms is the Windows and macOS default and is longer
+  // than GNOME's 400 ms.
   const FOLD_WAIT_MS = 500;
   // The page learns a slower OS setting. A double-click whose 2nd click came
-  // later than the wait (its detail is 2, so the OS counted it as one double-
-  // click) sets the wait to that gap plus FOLD_WAIT_MARGIN_MS, for the rest of
-  // the page's life. FOLD_WAIT_MAX_MS caps it so a fold never feels stuck.
+  // later than the window (its detail is 2, so the OS counted it as one double-
+  // click) sets the window to that gap plus FOLD_WAIT_MARGIN_MS, for the rest of
+  // the page's life. FOLD_WAIT_MAX_MS caps it.
   const FOLD_WAIT_MARGIN_MS = 100;
   const FOLD_WAIT_MAX_MS = 2000;
   let foldWaitMs = FOLD_WAIT_MS;
@@ -130,7 +120,7 @@
 
   // One capture-phase click listener on the thread, installed once. It runs
   // before any button inside the thread sees the click.
-  // 1. It times each double-click, so the fold wait can learn (above).
+  // 1. It times each double-click, so the window above can learn.
   // 2. A fold from the text moves what is under her cursor. If the OS still
   //    counts her next click as part of the same double-click (detail 2 or
   //    more) and a fold fired since its first click, that click was meant for
@@ -146,6 +136,16 @@
   function clickTime(e) {
     return typeof e.timeStamp === "number" && e.timeStamp > 0 ? e.timeStamp : clock();
   }
+  function pointerMoved(down, e) {
+    if (!down || !e) return false;
+    return Math.abs((e.clientX || 0) - down.x) > 4 || Math.abs((e.clientY || 0) - down.y) > 4;
+  }
+  // The fold and its click can share one clock tick. Remember a time that is
+  // not earlier than that click, so the guard still drops the click after it.
+  function markFold(e) {
+    const at = e ? clickTime(e) : clock();
+    lastFoldAt = Math.max(clock(), at, lastSingleClickAt);
+  }
 
   function guardClicks(container) {
     if (!container || container.consultClickGuard || typeof container.addEventListener !== "function") return;
@@ -154,8 +154,10 @@
       if (!e) return;
       const at = clickTime(e);
       if (!(e.detail > 1)) { lastSingleClickAt = at; return; }
-      // Only a fold that fired after this double-click's first click counts.
-      if (!(lastFoldAt > lastSingleClickAt)) return;
+      // A fold on that first click counts, including when both land on the same
+      // clock tick. A later double-click, whose first click is newer than the
+      // fold, is left alone.
+      if (!(Number.isFinite(lastSingleClickAt) && lastFoldAt >= lastSingleClickAt)) return;
       // Learn only from a gap the OS could call one double-click. A missed
       // first click (it landed outside the thread) leaves a stale gap: ignored.
       const gap = at - lastSingleClickAt;
@@ -179,33 +181,30 @@
     else if (r.bottom > c.bottom) container.scrollTop += r.bottom - c.bottom;
   }
 
-  // One fold rule for a live chain and a page-load summary line. A click in the
-  // open text folds after FOLD_WAIT_MS. The 2nd and 3rd click of a double- or
-  // triple-click never fold, and neither does a click that ends a selection. A
-  // press of the mouse button (the start of a drag or of a second click) and a
-  // new turn landing (root.cancelFold) both cancel a waiting fold. A click
-  // outside the text calls onLine (null when the line has its own handler).
+  // One fold rule for a live chain and a page-load summary line. A stationary
+  // click in the open text folds at once. The page used to wait, and then throw
+  // the click away if the browser had selected the words under it, so a tap on
+  // the text did not fold. A drag (the pointer moved) does not fold, so the
+  // text can be copied. The 2nd and 3rd click of a double- or triple-click do
+  // not fold. A click outside the text calls onLine (null when the line has
+  // its own handler).
   function foldFromBody(root, line, detail, doc, onLine) {
-    let pending = null;
+    let down = null;
     guardClicks(conversation(doc));
-    root.cancelFold = function () {
-      if (pending) { clearTimeout(pending); pending = null; }
-    };
-    root.addEventListener("mousedown", root.cancelFold);
+    root.cancelFold = function () {};
+    root.addEventListener("mousedown", function (e) {
+      down = e ? { x: e.clientX || 0, y: e.clientY || 0 } : null;
+      root.consultPointer = down;
+    });
     root.addEventListener("click", function (e) {
       if (e && e.detail > 1) return;
-      if (selectionInside(root)) { root.cancelFold(); return; }
+      if (pointerMoved(down, e)) return;
       const inBody = detail.style.display !== "none" && e && e.target &&
         typeof detail.contains === "function" && detail.contains(e.target);
-      root.cancelFold();
       if (!inBody) { if (onLine) onLine(); return; }
-      pending = setTimeout(function () {
-        pending = null;
-        if (selectionInside(root)) return;
-        detail.style.display = "none";
-        lastFoldAt = clock();
-        keepLineInView(conversation(doc), line);
-      }, foldWaitMs);
+      detail.style.display = "none";
+      markFold(e);
+      keepLineInView(conversation(doc), line);
     });
   }
 
@@ -256,7 +255,8 @@
         keepLineInView(conversation(doc), preview);
       });
     }
-    // A new turn changes what she is reading, so a fold her last click asked for is dropped.
+    // A new turn does not reopen a chain she already folded. cancelFold used to
+    // drop a delayed fold; the fold is immediate now, so this is a no-op.
     if (!isNew && chain.cancelFold) chain.cancelFold();
     // Each new turn moves the chain to the bottom of the thread, where the chat scrolls,
     // so a consult that advances is seen advancing.
@@ -500,9 +500,12 @@
     let loaded = false;
     line.addEventListener("click", async function (e) {
       // The 2nd click of a double-click is not a new open or fold, as on a live chain's line.
+      // A drag selects the line's words and does not open or fold it.
       if (e && e.detail > 1) return;
+      if (pointerMoved(div.consultPointer, e)) return;
       if (detail.style.display !== "none") {
         detail.style.display = "none";
+        markFold(e);
         keepLineInView(conversation(doc), line);
         return;
       }

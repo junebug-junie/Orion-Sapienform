@@ -107,6 +107,29 @@ def test_self_repeat_retries_then_skips_and_exhausts():
     req_again.assert_not_awaited()
 
 
+def test_partner_echo_retries_then_skips():
+    """A word-for-word copy of the partner is not Orion's line. Retry once, then drop it."""
+    w = _worker()
+    copied = (
+        "The mesh hum is fine, Orion. You don't have to watch the walkway "
+        "to keep it steady; that's just how the world works."
+    )
+    perc = _perception_in_convo()
+    perc.active_conversation["messages"] = [
+        {"author_id": "p9", "author": "Sofia", "text": copied},
+    ]
+    req = AsyncMock(return_value=copied)
+    with patch.object(w, "_request_utterance", new=req), \
+         patch("app.worker.aitown_client.send_input") as si, \
+         patch.object(w, "_fetch_participant_continuity", return_value=None):
+        result = asyncio.run(w._speak_once(perc))
+    assert result is None
+    assert req.await_count == 2
+    si.assert_not_called()
+    nudge = req.await_args.args[0]
+    assert "do not copy them" in nudge
+
+
 def test_worker_does_not_send_finish_sending_message_directly():
     """The 'void' regression, corrected: the worker must NOT send `finishSendingMessage`
     itself. `messages:writeMessage` already enqueues it server-side with a numeric

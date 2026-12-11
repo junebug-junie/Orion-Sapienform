@@ -31,6 +31,7 @@ from orion.embodiment.salience import SalienceState, evaluate_salience
 from orion.embodiment.speech import (
     build_speech_prompt,
     is_injectable,
+    is_partner_echo,
     is_self_repeat,
     should_speak,
 )
@@ -1178,13 +1179,14 @@ class EmbodimentWorker:
                 logger.info("embodiment_speech_empty_reply_skipped convo=%s", convo_id)
                 return None
 
-            if is_self_repeat(reply, perception, own):
+            if is_self_repeat(reply, perception, own) or is_partner_echo(reply, perception, own):
                 # Live 2026-09-15: Orion reposted the same line three times with Juniper.
+                # Live 2026-12-10: Orion posted Sofia's line back to her word for word.
                 # One retry with an explicit no-repeat nudge; then skip inject.
                 retry_prompt = (
                     prompt
-                    + "\n\nYou already said that earlier in this chat. "
-                    "Do not repeat it. Answer their latest line with something new, "
+                    + "\n\nThat repeats a line already in this chat, or it copies their latest line. "
+                    "Do not repeat it and do not copy them. Answer their latest line with something new, "
                     "or acknowledge and close if they are leaving."
                 )
                 try:
@@ -1197,7 +1199,11 @@ class EmbodimentWorker:
                 except Exception:
                     logger.exception("embodiment_speech_self_repeat_retry_failed convo=%s", convo_id)
                     reply = ""
-                if not is_injectable(reply) or is_self_repeat(reply, perception, own):
+                if (
+                    not is_injectable(reply)
+                    or is_self_repeat(reply, perception, own)
+                    or is_partner_echo(reply, perception, own)
+                ):
                     logger.info("embodiment_speech_self_repeat_skipped convo=%s", convo_id)
                     self._speech_exhausted_partner_lines.add(exhausted_key)
                     return None

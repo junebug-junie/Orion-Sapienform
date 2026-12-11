@@ -27,7 +27,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from orion.postgres.checkpoint_setup import PINNED_CHECKPOINT_LATEST, version_sql  # noqa: E402
 from orion.postgres.role_ready import (  # noqa: E402
+    CHECKPOINT_SCHEMA,
+    ledger_verdict,
     password_verdict,
     role_present_verdict,
     role_sql_files,
@@ -72,6 +75,22 @@ def role_exists(conn, role: str) -> bool:
         cur.close()
 
 
+def ledger_state(conn, schema: str) -> tuple[bool, int | None]:
+    """(table exists, max(v)). schema is public or gpu_pool, checked by version_sql."""
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"{schema}.checkpoint_migrations",))
+        present = bool(cur.fetchone()[0])
+        if not present:
+            return False, None
+        cur.execute(version_sql(schema))
+        row = cur.fetchone()
+        version = None if row[0] is None else int(row[0])
+        return True, version
+    finally:
+        cur.close()
+
+
 def run(service: str, repo: Path, *, connect=None) -> int:
     reg = yaml.safe_load((repo / "config" / "integration" / "postgres_table_writers.yaml").read_text(
         encoding="utf-8")) or {}
@@ -88,6 +107,9 @@ def run(service: str, repo: Path, *, connect=None) -> int:
         conn = (connect or open_connection)()
         try:
             present = role_exists(conn, role)
+            ledger = None
+            if present and service in CHECKPOINT_SCHEMA:
+                ledger = ledger_state(conn, CHECKPOINT_SCHEMA[service])
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 -- unknown is a refusal, never a pass
@@ -96,7 +118,16 @@ def run(service: str, repo: Path, *, connect=None) -> int:
         return verdict.code
     verdict = role_present_verdict(service, role, files, present)
     print(verdict.line, file=sys.stderr if verdict.code else sys.stdout)
-    return verdict.code
+    if verdict.code:
+        return verdict.code
+    if ledger is not None:
+        led = ledger_verdict(service, present=ledger[0], version=ledger[1], latest=PINNED_CHECKPOINT_LATEST)
+        if led is not None and led.code:
+            print(led.line, file=sys.stderr)
+            return led.code
+        if led is not None:
+            print(led.line)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

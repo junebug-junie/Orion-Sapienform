@@ -98,6 +98,37 @@ def role_present_verdict(service: str, role: str, role_files: list[Path], presen
     )
 
 
+# Services whose boot trusts checkpoint_migrations max(v) against PINNED_CHECKPOINT_LATEST.
+CHECKPOINT_SCHEMA = {
+    "orion-durable-runs": "public",
+    "orion-gpu-pool": "gpu_pool",
+}
+
+
+def ledger_verdict(service: str, *, present: bool, version: int | None, latest: int) -> Verdict | None:
+    """Refuse `up` when the live ledger is not the pin this checkout will boot with.
+
+    None when this service has no checkpoint ledger. The comparison is the same
+    decide() boot uses, so a bump refuses before compose instead of after the
+    old container is gone.
+    """
+    schema = CHECKPOINT_SCHEMA.get(service)
+    if schema is None:
+        return None
+    from orion.postgres.checkpoint_setup import decide
+
+    decision = decide(present, version, latest)
+    tag = f"role gate [{service}]"
+    if decision == "skip":
+        return Verdict(0, f"{tag}: {schema}.checkpoint_migrations is {version}, pin is {latest}")
+    return Verdict(
+        1,
+        f"{tag}: checkpoint ledger {schema} is {decision} "
+        f"(version {version}, this checkout's pin is {latest}). "
+        f"Apply LangGraph's checkpoint migrations as postgres, then deploy. {_stay_up(service)}",
+    )
+
+
 def unknown_verdict(service: str, reason: str) -> Verdict:
     return Verdict(
         2,

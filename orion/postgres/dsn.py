@@ -21,6 +21,20 @@ def require_nonempty(value: str, env_key: str, role: str) -> str:
     return text
 
 
+def require_role(got: str | None, role: str) -> None:
+    """Refuse a connection that did not log in as this service's role.
+
+    A superuser URL in the service DSN would otherwise boot and keep working.
+    The error names the role it saw and the role it wanted. It does not repeat the URL.
+    """
+    name = "" if got is None else str(got)
+    if name != role:
+        raise RuntimeError(
+            f"logged in as {name or 'unknown'}. This service must log in as {role}. "
+            "A superuser URL in the service DSN is refused."
+        )
+
+
 def with_application_name(dsn: str, application_name: str) -> str:
     """Put the service directory name on the connection.
 

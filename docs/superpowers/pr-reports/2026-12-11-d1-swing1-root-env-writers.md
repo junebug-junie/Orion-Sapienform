@@ -137,6 +137,9 @@ Not deployed. No image build. Live pg_hba and live serial sequences were read on
 - Finding: CI's GPU pool scratch database has no `gpu_pool` schema, and boot now refuses to create one. The personality lifespan test starts the prune poller, which rejects a passwordless URL. `orion_scope.grammar_acts` exists in `scripts/sql` and was missing from the sky-trail view list.
   - Fix: the scratch tests create the schema, then call the boot check. The personality lifespan test turns pruning off. `grammar_acts` is in `SCOPED_VIEWS`.
   - Evidence: `services/orion-gpu-pool/tests/test_store_postgres.py`, `services/orion-gpu-pool/tests/test_schema_self_heal_postgres.py`, `services/orion-durable-runs/tests/test_personality_loop.py`, `orion/sky_trail/relations.py`. The view-list comparison matched locally. The Postgres scratch tests were not run here. CI runs them.
+- Finding: a library bump recreated durable-runs and the GPU pool, and only then did boot compare the checkpoint ledger. A superuser URL in the service DSN still booted.
+  - Fix: the role gate compares the live ledger to `PINNED_CHECKPOINT_LATEST` before compose. Each of the six checks `current_user` at boot and refuses a different login. The finding-bet session name must log in as `orion_prediction`.
+  - Evidence: `tests/test_d1_role_ready.py`, `orion/postgres/dsn.py` `require_role`. A live `pg_stat_activity` count after deploy is still UNVERIFIED.
 
 ## Restart required
 

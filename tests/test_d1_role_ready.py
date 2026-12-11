@@ -10,7 +10,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
+from orion.postgres.dsn import require_role  # noqa: E402
 from orion.postgres.role_ready import (  # noqa: E402
+    ledger_verdict,
     password_verdict,
     role_present_verdict,
     role_sql_files,
@@ -75,3 +77,27 @@ def test_a_missing_role_refuses_and_a_present_role_passes(tmp_path: Path) -> Non
     assert unknown.code == 2
     assert "UNKNOWN" in unknown.line
     assert "could not connect" in unknown.line
+
+
+def test_a_checkpoint_ledger_off_the_pin_refuses_before_compose() -> None:
+    match = ledger_verdict("orion-gpu-pool", present=True, version=9, latest=9)
+    assert match is not None and match.code == 0
+    ahead = ledger_verdict("orion-durable-runs", present=True, version=10, latest=9)
+    assert ahead is not None and ahead.code == 1
+    assert "ahead" in ahead.line
+    assert "stays up" in ahead.line
+    behind = ledger_verdict("orion-gpu-pool", present=True, version=8, latest=9)
+    assert behind is not None and behind.code == 1 and "behind" in behind.line
+    assert ledger_verdict("orion-prediction", present=True, version=1, latest=9) is None
+
+
+def test_a_superuser_login_is_refused() -> None:
+    require_role("orion_gpu_pool", "orion_gpu_pool")
+    try:
+        require_role("postgres", "orion_gpu_pool")
+    except RuntimeError as exc:
+        assert "postgres" in str(exc)
+        assert "orion_gpu_pool" in str(exc)
+        assert "postgresql://" not in str(exc)
+    else:
+        raise AssertionError("superuser login was accepted")

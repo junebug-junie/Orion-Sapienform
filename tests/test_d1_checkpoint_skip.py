@@ -8,12 +8,26 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from orion.postgres.checkpoint_setup import decide, refusal, schema_is_present, version_sql  # noqa: E402
+from orion.postgres.checkpoint_setup import (  # noqa: E402
+    PINNED_CHECKPOINT_LATEST,
+    decide,
+    refusal,
+    schema_is_present,
+    version_sql,
+)
 from orion.postgres.dsn import require_nonempty, with_application_name  # noqa: E402
 
 
 def test_a_current_checkpoint_set_is_skipped() -> None:
     assert decide(True, 9, 9) == "skip"
+
+
+def test_the_pinned_index_matches_the_library_when_it_is_installed() -> None:
+    try:
+        from langgraph.checkpoint.postgres.base import MIGRATIONS
+    except ImportError:
+        return
+    assert PINNED_CHECKPOINT_LATEST == len(MIGRATIONS) - 1
 
 
 def test_a_ledger_ahead_of_the_library_is_refused() -> None:

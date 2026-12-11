@@ -95,6 +95,7 @@ async def lifespan(app: FastAPI):
         cooling_role=_settings.ac_role,
     )
     await asyncio.to_thread(_store.check_schema)
+    await asyncio.to_thread(_store.require_login_role, "orion_hardware_watch")
     _bus = OrionBusAsync(url=_settings.orion_bus_url, enabled=_settings.orion_bus_enabled)
     await _bus.connect()
     notify = NotifyClient(_settings.notify_base_url, api_token=_settings.notify_api_token or None)

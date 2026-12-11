@@ -311,6 +311,7 @@ async def lifespan(app: FastAPI):
         "orion-prediction",
     ))
     await asyncio.to_thread(_store.check_schema)
+    await asyncio.to_thread(_store.require_login_role, "orion_prediction")
     _bus = OrionBusAsync(url=_settings.orion_bus_url, enabled=_settings.orion_bus_enabled)
     await _bus.connect()
     engine = Engine(registry, _store, backtest_windows=_settings.backtest_windows,

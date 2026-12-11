@@ -304,6 +304,11 @@ async def lifespan(app: FastAPI):
     _pool = AsyncConnectionPool(conninfo=dsn, min_size=2, max_size=10, open=False,
                                 kwargs=pool_kwargs())
     await _pool.open()
+    from orion.postgres.dsn import require_role
+
+    async with _pool.connection() as conn:
+        row = await (await conn.execute("SELECT current_user")).fetchone()
+        require_role(row["current_user"], "orion_gpu_pool")
     saver = AsyncPostgresSaver(_pool)
     # No CREATE on gpu_pool. setup() fails on CREATE TABLE IF NOT EXISTS even when
     # the tables exist. Skip it when checkpoint_migrations is already current.

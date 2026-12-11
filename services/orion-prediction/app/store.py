@@ -126,6 +126,13 @@ class PostgresStore:
     def close(self) -> None:
         self.pool.close()
 
+    def require_login_role(self, role: str) -> None:
+        from orion.postgres.dsn import require_role
+
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT current_user").fetchone()
+            require_role(row["current_user"], role)
+
     def _all(self, sql: str, args: Sequence = ()) -> list[dict]:
         with self.pool.connection() as conn:
             cur = conn.execute(sql, args)

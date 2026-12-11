@@ -1150,6 +1150,9 @@ async def lifespan(app: FastAPI):
     from orion.postgres.dsn import require_nonempty
 
     require_nonempty(settings.POSTGRES_URI, "VISION_WINDOW_PG_DSN", "orion_vision_window")
+    from app.presence import assert_service_login
+
+    await asyncio.to_thread(assert_service_login, settings.POSTGRES_URI, "orion_vision_window")
     await service.start()
     try:
         heartbeat_chassis = build_heartbeat_chassis()

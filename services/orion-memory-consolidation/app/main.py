@@ -59,6 +59,10 @@ async def lifespan(app: FastAPI):
         "orion-memory-consolidation",
     )
     pg_pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=4)
+    from orion.postgres.dsn import require_role
+
+    async with pg_pool.acquire() as conn:
+        require_role(await conn.fetchval("SELECT current_user"), "orion_memory_consolidation")
 
     grammar_dsn = (settings.MEMORY_CONSOLIDATION_GRAMMAR_DSN or "").strip()
     if grammar_dsn and grammar_dsn != dsn:

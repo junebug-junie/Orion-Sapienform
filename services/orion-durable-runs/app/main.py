@@ -250,6 +250,11 @@ async def _open_checkpointer():
         kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
     )
     await _checkpointer_cm.open()
+    from orion.postgres.dsn import require_role
+
+    async with _checkpointer_cm.connection() as conn:
+        row = await (await conn.execute("SELECT current_user")).fetchone()
+        require_role(row["current_user"], "orion_durable_runs")
     saver = AsyncPostgresSaver(_checkpointer_cm)
     # The role has no CREATE. setup() runs CREATE TABLE IF NOT EXISTS first, which
     # fails even when the tables exist. Skip it when checkpoint_migrations is current.

@@ -36,7 +36,7 @@ async def test_lifespan_starts_and_stops_heartbeat_chassis() -> None:
     fake_chassis = AsyncMock(spec=HeartbeatOnly)
     with patch.object(window_main, "service") as mock_service, patch(
         "app.main.build_heartbeat_chassis", return_value=fake_chassis
-    ):
+    ), patch("app.presence.assert_service_login"):
         mock_service.start = AsyncMock()
         mock_service.stop = AsyncMock()
 
@@ -58,7 +58,7 @@ async def test_lifespan_survives_heartbeat_start_failure() -> None:
     fake_chassis.start_background.side_effect = RuntimeError("bus unreachable")
     with patch.object(window_main, "service") as mock_service, patch(
         "app.main.build_heartbeat_chassis", return_value=fake_chassis
-    ):
+    ), patch("app.presence.assert_service_login"):
         mock_service.start = AsyncMock()
         mock_service.stop = AsyncMock()
 

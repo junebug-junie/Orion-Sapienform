@@ -530,6 +530,16 @@ ON CONFLICT (transition_id) DO NOTHING
 """
 
 
+def assert_service_login(postgres_uri: str, role: str) -> None:
+    """Open one connection and refuse a login that is not this service's role."""
+    from sqlalchemy import text
+
+    from orion.postgres.dsn import require_role
+
+    with _engine_for(postgres_uri).connect() as conn:
+        require_role(conn.execute(text("SELECT current_user")).scalar(), role)
+
+
 def write_transitions_to_postgres(rows: list[dict[str, Any]], *, postgres_uri: str) -> int:
     """Blocking append. Callers MUST run this off the event loop. Never raises:
     a failed write is logged and the rows are lost (the state machine and the

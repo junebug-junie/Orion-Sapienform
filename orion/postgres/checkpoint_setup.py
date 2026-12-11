@@ -15,6 +15,12 @@ from __future__ import annotations
 
 ALLOWED_SCHEMAS = ("public", "gpu_pool")
 
+# langgraph-checkpoint-postgres 3.1.2. Last index of MIGRATIONS (len - 1).
+# The deploy preflight compares the live ledger to this number before compose,
+# so a library bump refuses `up` and leaves the running container up.
+# tests/test_d1_checkpoint_skip.py checks it against the library when that library is installed.
+PINNED_CHECKPOINT_LATEST = 9
+
 
 def schema_is_present(row) -> bool:
     """True when to_regnamespace found the schema.

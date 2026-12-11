@@ -101,6 +101,11 @@ WHERE usename IS NOT NULL AND datname = current_database()
 GROUP BY 1, 2
 """
 
+# application_name values that are not a service directory but must still log in as a role.
+_EXTRA_LOGIN = {
+    "orion-prediction-finding-bet": "orion_prediction",
+}
+
 
 # --- what the registry says ----------------------------------------------------------------
 
@@ -282,7 +287,10 @@ def diff(reg: dict[str, Any], live_tables: Iterable[str], live_roles: Iterable[s
         if not app:
             continue
         d.app_sessions.append(f"{app} as {user}: {n}")
-        want = (services.get(app) or {}).get("current_role")
+        # The finding-bet session logs in as orion_prediction and then SET LOCAL ROLE
+        # orion_readonly. usename stays orion_prediction. The name is not a service
+        # directory, so it still has to be checked or a superuser bet session is invisible.
+        want = (services.get(app) or {}).get("current_role") or _EXTRA_LOGIN.get(app)
         if want and user != want:
             d.wrong_login.append(f"{app}: {n} session(s) log in as {user}, the registry's current_role is {want}")
     d.sessions = dict(sorted((sessions or {}).items()))

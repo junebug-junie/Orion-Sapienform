@@ -237,6 +237,13 @@ def test_a_service_that_names_itself_must_log_in_as_its_current_role() -> None:
                                                                 ("postgres", "orion-hub", 15)])
     assert not d.failed and d.wrong_login == []
     assert "orion-pilot as orion_pilot: 1" in drift.render(d, _reg())
+    bet = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES,
+                     app_sessions=[("postgres", "orion-prediction-finding-bet", 1)])
+    assert bet.failed
+    assert any("orion-prediction-finding-bet" in line and "orion_prediction" in line for line in bet.wrong_login)
+    ok = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES,
+                    app_sessions=[("orion_prediction", "orion-prediction-finding-bet", 1)])
+    assert ok.wrong_login == []
 
 
 def test_a_known_role_must_read_its_listed_tables() -> None:

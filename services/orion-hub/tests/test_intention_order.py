@@ -491,7 +491,7 @@ def test_notes_only_does_not_credit_a_commit_made_before_the_run(monkeypatch):
     assert step.produced == 0 and step.artifact is None
     # The note names the refused commit, its clock and the window, so the row can be checked
     # without the run tables (issue #4171) and re-judged later (issue #4800).
-    assert step.note == ("commit outside this step's window: bbb2222 clocked 2026-12-08T15:00:00Z; "
+    assert step.note == ("outside: bbb2222 clocked 2026-12-08T15:00:00Z; "
                          "window 2026-12-08T16:00:00Z to 2026-12-08T16:30:00Z")
     assert step.note in (res.detail or "")
 
@@ -617,7 +617,7 @@ def test_a_refused_commit_stays_refused_when_the_next_step_falls_back_to_the_las
     res, step_b = _deliver_step(store, _next_day_run(head_before=None, head_before_ok=False), "bbb2222", "corr-b")
     assert res.step_produced is False and step_b.correlation_id == "corr-b"
     assert step_b.produced == 0 and step_b.artifact is None
-    assert step_b.note.startswith("commit outside this step's window: bbb2222 clocked 2026-12-08T15:00:00Z")
+    assert step_b.note.startswith("outside: bbb2222 clocked 2026-12-08T15:00:00Z")
     assert store.last_artifact(PID) == "aaa1111"
 
 

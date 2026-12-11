@@ -1003,7 +1003,9 @@ def _epoch_to_dt(value: Any) -> Optional[datetime]:
 
 # --- run-window credit (#4714) -----------------------------------------------------------------
 
-OUT_OF_WINDOW_NOTE = "commit outside this step's window"
+# Short on purpose. The carry prompt cuts the ledger line at 180 characters (issue #5000),
+# so the sha and the clock have to sit in front of the window.
+OUT_OF_WINDOW_NOTE = "outside"
 
 
 def _iso_z(at: datetime) -> str:
@@ -1064,7 +1066,7 @@ def step_close_from_commit(before_head: Optional[str], after_head: Optional[str]
     - a credited commit's note is its subject, quoted and labeled ``commit: "..."`` so another
       author's words never read as Orion's own account (the label stops being only a hash);
     - a commit clocked outside the step's run window is not this step's work — produced 0,
-      note ``commit outside this step's window: <sha> clocked <when>; window <start> to <end>``
+      note ``outside: <sha> clocked <when>; window <start> to <end>``
       (#4714; the Done-when test pins exactly this);
     - an unread commit or window still credits the head change but says so in the note.
     """
@@ -1128,7 +1130,7 @@ CENSUS_KINDS = (
     "commit outside the window",
     "before head unread",
     "no lasting trace",
-    "empty (closed before the commit was read)",
+    "empty note",
 )
 _STEPS_SQL = (
     "SELECT row_to_json(t) FROM (SELECT step_id, project_id, produced, note, closed_at "
@@ -1140,8 +1142,8 @@ def step_note_kind(note: Optional[str]) -> str:
     """Which close rule wrote this note. ``other`` means a note this code does not write."""
     text = (note or "").strip()
     if not text:
-        return "empty (closed before the commit was read)"
-    if text.startswith(OUT_OF_WINDOW_NOTE):
+        return "empty note"
+    if text.startswith(OUT_OF_WINDOW_NOTE + ":"):
         return "commit outside the window"
     if text == _UNTRUSTED_NOTE:
         return STEP_NOTE_UNREAD

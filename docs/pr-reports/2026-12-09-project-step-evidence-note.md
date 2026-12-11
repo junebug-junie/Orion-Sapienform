@@ -82,6 +82,9 @@ None. No runtime or dependency change.
 - Finding: Orion's second review of PR #4971. The census named a count and a time, and a missing kind was silence.
   - Fix: a kind with no row prints as 0. The newest row of a kind names its step id and project id. An empty commit id prints `commit id unread`. A missing close time prints `close time missing`.
   - Evidence: `test_project_steps_counts_notes_by_kind`.
+- Finding: Orion's third review of PR #4971. The empty kind claimed a commit was unread, and the refused note spent its first words before the sha.
+  - Fix: a blank note is `empty note`. The refused note is `outside: <sha> clocked <when>; window <start> to <end>`, so the sha and the clock lead and the window stays last.
+  - Evidence: `orion/dig/tests/test_project.py` 52 passed; `services/orion-hub/tests/test_intention_order.py` 38 passed.
 
 ## Restart required
 

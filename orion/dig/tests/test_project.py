@@ -763,7 +763,7 @@ def test_step_close_from_commit_subject_and_window() -> None:
     assert (produced, artifact) == (0, None)
     # The row keeps its own evidence: produced 0 has no artifact column for the refused commit,
     # and the run window is in tables Orion's read role cannot read (Orion r2 on PR #4776, q2, q5).
-    assert note == ("commit outside this step's window: bbb222 clocked 2026-12-08T15:00:00Z; "
+    assert note == ("outside: bbb222 clocked 2026-12-08T15:00:00Z; "
                     "window 2026-12-08T16:00:00Z to 2026-12-08T16:30:00Z")
     assert note.startswith(pr.OUT_OF_WINDOW_NOTE)
 
@@ -847,12 +847,13 @@ def test_project_steps_readme_names_every_census_kind() -> None:
         "commit outside the window",
         "before head unread",
         "no lasting trace",
-        "empty (closed before the commit was read)",
+        "empty note",
         "other",
     ):
         assert kind in row, kind
     assert "not its own kind" in row
     assert "still prints, as 0" in row
+    assert "blank note" in row
 
 
 def test_project_steps_counts_notes_by_kind() -> None:

@@ -29,7 +29,7 @@ After the SQL is applied, an unqualified read as `orion_readonly` hits `orion_sc
 - It does not change the live database. UNVERIFIED until the apply command below is run.
 - It does not drop held-back answer rows. The original issue text said to drop `holdback:control` answers. The 2026-12-11 decision keeps those rows and blanks the arm fields.
 - It does not hide `test_before` on other actors. A Prime act can still say `holdback:treated`. A promise ref and a `visual_dispatch` ref stay.
-- It does not change `expect_basis`. On an answer row that sentence still contains the words treated and control, as the shared grading rule, not as this row's arm.
+- It does not change `expect_basis`. On an answer row that sentence still contains the words treated and control, as the shared grading rule, not as this row's arm. Read 2026-12-11, 39 replica rows that are not plans: after the view's projection, `test_before` and `outcome_note` have no arm word. The same sentence is on all 19 answer rows. The other text columns and `cost_json` have no arm word.
 - It does not change the daily census count. `rhythm_clock_measure.tick_count` still includes plan closes. A recount through the view is smaller by those closes. The difference is a count, not a run id.
 - It does not stop a later re-run of the 2026-12-06 rhythm grant, or the 2026-11-16 organ-roundup grant, from opening the raw table again. Re-run this file after either of those. The live check that would catch a reopened table is issue #4996, and it waits until this file has been applied.
 - It does not point the chronicle at the view. The chronicle reads `public.grammar_acts` as postgres. A null `test_before` on the view would look like "not control" and a held-back row would enter the now.

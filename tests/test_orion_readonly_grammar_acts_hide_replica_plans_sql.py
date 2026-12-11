@@ -163,8 +163,22 @@ def _model_columns() -> list[str]:
 
 
 def test_the_view_lists_every_column_the_act_model_has():
-    """A column added on grammar_acts and not listed here is invisible to the read role, with no error."""
+    """A column added on grammar_acts and not listed here is invisible to the read role, with no error.
+
+    The list follows the model, not the live table. surprise_kind is last on the live table
+    because it was added later. Readers name columns, so that order difference is not a reshuffle
+    of a positional read.
+    """
     assert _view_columns() == _model_columns()
+    assert "Readers name columns" in SQL
+    assert "SELECT * through this view is not the same order" in SQL
+
+
+def test_the_header_records_the_basis_sentence_and_the_row_arm_check():
+    """expect_basis on an answer row names both arms as the grading rule. The view leaves it."""
+    assert "ANSWER_BASIS" in SQL
+    assert "It does not say which arm that row drew" in SQL
+    assert "this returns 0" in SQL
 
 
 def test_holdback_prefix_matches_the_answer_writer():

@@ -21,9 +21,30 @@
 -- (config/rhythm/clocks.yaml, orion-mind.curiosity_replica_tick). The measure pass itself still reads
 -- public.grammar_acts as the postgres writer. This view lists every column grammar_acts has today so
 -- that audit can see the rest of the row. A column added later is not here until this file lists it.
--- Column order follows GrammarActSQL, not the live catalog. surprise_kind was added later
--- (services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql) and is last on the table.
--- Readers name columns. A SELECT * by position would not match the raw table.
+--
+-- Column order follows GrammarActSQL, not the live table. surprise_kind was added later, so on
+-- public.grammar_acts it is the last column (ordinal 34, read 2026-12-11). In this list it sits
+-- where the model puts it. Readers name columns. Nothing that reads as orion_readonly takes a
+-- grammar_acts column by position. SELECT * through this view is not the same order as SELECT *
+-- on the raw table.
+--
+-- Who is shadowed. Only orion_readonly has search_path orion_scope, public. The postgres role has
+-- no search_path setting, so an unqualified grammar_acts is public.grammar_acts. The self-monitor
+-- collect and gate, the output-used and act-cost reads, the promise view, and the grammar evals
+-- connect with POSTGRES_URI as the postgres user. They do not SET ROLE orion_readonly. Dig organs
+-- do read through this view, on purpose.
+--
+-- Arm words that remain. On the 39 replica rows that are not plans (read 2026-12-11), this view's
+-- test_before and outcome_note projections leave no arm word. expect_basis on the 19 answer rows
+-- is one fixed sentence, the shared grading rule in orion/curiosity/replica/answers.py
+-- (ANSWER_BASIS). It names both arms. It does not say which arm that row drew. This view leaves
+-- it. object_ref, signal_id, goal_ref, workspace_ref, surprise_kind, verb, and cost_json had no
+-- arm word on those 39 rows.
+-- After apply, as orion_readonly, this returns 0:
+--   SELECT count(*) FROM grammar_acts
+--    WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer')
+--      AND (coalesce(test_before, '') ~* '\ytreated\y|\ycontrol\y|\yholdback\y|\yreplica_order\y|arm[[:space:]]*[=:]'
+--        OR coalesce(outcome_note, '') ~* '\ytreated\y|\ycontrol\y|\yholdback\y|\yreplica_order\y|arm[[:space:]]*[=:]');
 --
 -- The chronicle (services/orion-durable-runs/app/temporal_self_sources.py, replica_thought) also reads
 -- the raw table. The postgres role's search_path is "$user", public, so an unqualified grammar_acts is

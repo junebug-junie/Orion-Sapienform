@@ -1,0 +1,155 @@
+## Why this exists
+
+The daily clock census was skipping 18 of 46 clocks. Their source was the word UNVERIFIED, so the measure pass wrote skip_reason unverified_source and said nothing about those loops. On 2026-12-09 that was 28 measured and 18 skipped.
+
+## The broader arc
+
+This is Layer A1 of the mind-rhythm design: one registry of Orion's clocks, then a daily measure of how often each one actually fires. The design is `docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md`, opened as PR #4204. The registry and the daily census shipped in PR #4484. This patch finishes the source list that census reads.
+
+## What came before
+
+PR #4204 wrote the six-band census and named loops whose table was not recorded. PR #4484 put every census loop in `config/rhythm/clocks.yaml` and stored one measure row per clock per day; clocks with no confirmed table were left as UNVERIFIED. PR #4528 granted Orion's read-only role SELECT on the tables that were already confirmed, and collapsed ticks in the measure pass. PR #4859 turned the census experience on and, in review, asked why 18 clocks were still skipped. This patch answers that question.
+
+## Related tickets
+
+The census skips a clock whose table or time column is the word UNVERIFIED, and 18 clocks were still marked that way. issue #4874.
+
+Orion could see the measure number but not the source rows behind it, so the read-only role was granted SELECT on the confirmed source tables. issue #4504.
+
+Each experience-event clock must name the column that groups rows from one tick. issue #4501.
+
+The census writes one experience into the now only when its own flag is on. issue #4564.
+
+The mind-rhythm design asked for one clock registry before any higher layer. PR #4204.
+
+## What this changes
+
+After the next census on a build that contains this registry, six more clocks can be measured: the field-digester receipt poll, the office publish, a situation change, the morning world pulse, the day close, and a reminiscence run. The other twelve stay skipped, and each note now says what was checked and why there is no row to time. Orion can SELECT those six tables only after the grant file is applied by hand. That apply was not run.
+
+## What this does not do
+
+It does not measure a loop that writes no timestamped row. It does not change the measure pass, invent a period, or add a new skip type. It does not rebuild orion-durable-runs, so the running census is unchanged until that rebuild. It does not run the read grant. It does not prove the next census on the live service. That path is UNVERIFIED.
+
+## Summary
+
+Fixes #4874.
+
+- Six clocks now name the table and time column their loop writes.
+- Twelve clocks stay unmeasured. Each note says what was checked. The source stays the existing UNVERIFIED mark, which is how the loader and the measure pass already skip a clock.
+- The read grant file lists the six new tables. It was not applied.
+- The world-pulse clock now points at ACTIONS_WORLD_PULSE_HOUR_LOCAL (06:00 Denver). The old label named a different job, daily_pulse_v1, which does not write this table. The period stays one day.
+- A test pins the six sources and the twelve checked skips.
+
+## Outcome moved
+
+A census that loads this registry no longer skips a clock for a vague UNVERIFIED. The six loops that write a timestamped row can be measured. The twelve that do not still skip, and the note names the real fact. The live census on 2026-12-09 is not re-run here.
+
+## Current architecture
+
+`config/rhythm/clocks.yaml` lists 46 clocks. The daily pass in orion-durable-runs measures a clock only when both source.table and source.time_column are not the word UNVERIFIED. On 2026-12-09 that skipped 18 clocks. The loader already requires the word UNVERIFIED in the note when the source is that sentinel. There is no other skip field.
+
+## Architecture touched
+
+- `config/rhythm/clocks.yaml` — sources and notes only.
+- `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql` — six more GRANT SELECT lines, plus the undo and verify lists. Not applied.
+- `orion/rhythm/tests/test_registry.py` — pins the eighteen outcomes.
+
+No bus channel. No schema change. The measure loop is unchanged.
+
+## Files changed
+
+- `config/rhythm/clocks.yaml`: six real sources, twelve notes that name the check, and the world-pulse configured_from label.
+- `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql`: GRANT SELECT for durable_admission_runs, office_env_sample, substrate_durable_run_state, substrate_field_state, temporal_self_day, and world_pulse_run. None of those tables has an arm column. temporal_self_event stays revoked.
+- `orion/rhythm/tests/test_registry.py`: the six wired clocks and the twelve remaining skips.
+- `docs/superpowers/pr-reports/2026-12-11-rhythm-clock-sources-pr.md`: this report.
+
+## Schema / bus / API changes
+
+- Added: nothing.
+- Removed: nothing.
+- Renamed: nothing.
+- Behavior changed: the next census that loads this file will measure six clocks it used to skip. Twelve still skip as unverified_source, with a note that says why.
+- Compatibility notes: the grant file is idempotent and is not a migration. Applying it later is safe to re-run. Until it is applied, orion_readonly cannot SELECT the six new tables. The measure pass reads as the postgres writer, so it does not need this grant.
+
+## Env/config changes
+
+- Added keys: none.
+- Removed keys: none.
+- Renamed keys: none. `orion-actions.daily_pulse` configured_from changed from the label `const:daily_pulse_v1` to `const:ACTIONS_WORLD_PULSE_HOUR_LOCAL`. configured_sec stays 86400. That label is not a period key.
+- `.env_example` updated: no.
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed. No example key changed.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+POSTGRES_URI=postgresql://localhost/conjourney \
+  /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
+  orion/rhythm/tests/test_registry.py \
+  orion/rhythm/tests/test_acceptance_a1.py \
+  tests/test_check_rhythm_registry.py \
+  services/orion-durable-runs/tests/test_rhythm_measure_loop.py \
+  -q --tb=line -p no:cacheprovider --import-mode=importlib
+59 passed in 6.04s
+
+/mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_rhythm_registry.py
+check_rhythm_registry: OK (157 period keys, 46 source kinds, 19 kinds on clocks, 159 exemptions)
+```
+
+The worktree has no `services/orion-durable-runs/.env`. One measure-loop test imports the service settings at import time, so the run set POSTGRES_URI to a local placeholder. It does not connect.
+
+## Evals run
+
+```text
+orion/rhythm/tests/test_acceptance_a1.py is the Layer A1 acceptance check. It passed inside the pytest run above.
+No separate eval script covers this registry. None was added. The change is which table a clock names, and the registry tests lock that.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run. This patch does not change a service image, a port, or the measure loop. The running census keeps the old registry until orion-durable-runs is rebuilt from main after merge. That rebuild was not run.
+```
+
+## Review findings fixed
+
+- Finding: the day-close note said the row is written at 07:00 UTC. The chronicle sets closed_at to Denver local midnight, which is 07:00 UTC in winter and 06:00 UTC in summer.
+  - Fix: the note now says Denver local midnight, and both UTC hours.
+  - Evidence: `orion/temporal_self/day.py` `day_window` is the half-open Denver day, and `orion/temporal_self/arcs.py` sets `closed_at=day_end`. Registry tests re-run: 59 passed.
+- Finding: the world-pulse note did not say that a dry run writes no row, and it did not say created_at is the insert time.
+  - Fix: the note now says a dry run writes no row, the example sets ACTIONS_WORLD_PULSE_RUN_DRY_RUN=false, and created_at is the insert time.
+  - Evidence: `emit_sql_runtime` returns before publish when `run.dry_run` is true. `services/orion-actions/.env_example` sets ACTIONS_WORLD_PULSE_RUN_DRY_RUN=false. The review found no other material issue. The measure loop, the 19 experience-event clocks, and the required note words were left as they were.
+
+## Restart required
+
+After merge, from the clean primary checkout synced with origin/main. Do not run this from the worktree.
+
+```bash
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
+```
+
+The read grant is separate, and it was not applied. The census does not need it. Orion's read-only checks of the six new tables do.
+
+```bash
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: the grant file is not applied, so orion_readonly still cannot SELECT the six new tables. temporal_self_day includes day_json. The grant is the same whole-table SELECT the earlier source grant uses.
+- Mitigation: the measure pass uses the postgres writer, so the next census can measure without this grant. Apply the file when Orion should read those rows. The undo comment matches the grant list.
+
+- Severity: low
+- Concern: the live census is unchanged until orion-durable-runs is rebuilt. This path is UNVERIFIED.
+- Mitigation: the registry tests load the real clocks file and build the measure SQL for every measurable clock. Rebuild after merge, then one census window should show unverified_source only for the twelve clocks whose notes name the skip.
+
+- Severity: low
+- Concern: a world-pulse retry the same morning, or a reminiscence run id ending in -a2, writes a second row and a short gap.
+- Mitigation: the notes say so. The period was not changed. The measure pass was not given a new per-day collapse.
+
+No issue was opened or closed in this branch except the fix for issue #4874, which this pull request names.
+
+## PR link
+
+Opened as a draft from this branch. The link is the pull request this report is filed on.

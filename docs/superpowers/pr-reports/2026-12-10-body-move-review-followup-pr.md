@@ -2,7 +2,7 @@
 
 ## Why this exists
 
-Orion's review of the chat move landed after PR #4960 had already merged. Two answers were still wrong in the running code. A stop click did not hide the turn until the turn function returned, so a move posted during that gap could still go out. And when the Hub connection failed, the command raised before it wrote a result file, so Orion had no record of having asked.
+Orion's review of the chat move was answered with the wrong stop story, and PR #4960 merged before the rest of the fixes were pushed. The merged code already marks the turn stopped before it tells the governor. Nothing tested a move posted after that mark, and the refusal did not say so. When the Hub connection failed, the command raised before it wrote a result file, so Orion had no record of having asked.
 
 ## The broader arc
 
@@ -22,7 +22,7 @@ The body car arc: Orion moves its car body, one small move at a time, only in a 
 
 ## What this changes
 
-After a stop click, a later move from that turn is refused. A move that already got past the check is not pulled back. When Orion asks, `body/moves.jsonl` records the ask before the Hub call and again with the outcome, including a lost connection, and it does not store why.
+A move posted after stop is still refused, and the refusal now says the turn was stopped and that a move already sent is not recalled. When Orion asks, `body/moves.jsonl` records the ask before the Hub call and again with the outcome, including a lost connection, and it does not store why.
 
 ## What this does not do
 
@@ -34,7 +34,7 @@ After a stop click, a later move from that turn is refused. A move that already 
 
 ## Summary
 
-- Stop marks the live turn before the governor is told. A post after that mark is `not_live`, with the detail that a move already sent is not recalled.
+- The stop mark stays before the governor is told (already on main). A post after that mark is `not_live`, and the detail now says a move already sent is not recalled. Two tests lock the order and the refusal.
 - `body/moves.jsonl` is written before the Hub post and again with the outcome. A lost connection or a Hub 5xx is `unknown` with `sent` null. The why is not in the file.
 - A skill result for another verb, or an action id that does not start with `orion-`, counts as unknown. A verb refusal with no action id is still that verb's answer and does not use up one of the three moves.
 - The move id stays a plain UUID from PR #4961.
@@ -108,8 +108,8 @@ No image build. The Hub route is not on the running Hub until a rebuild from the
 
 ## Review findings fixed
 
-- Finding: stop did not hide the live turn before the governor cancel, and the earlier reply cited the wrong test.
-  - Fix: the mark was already called first on main; this adds `test_cancel_marks_the_live_turn_stopped_before_the_governor_is_told` and `test_a_move_posted_after_stop_is_refused_not_live`.
+- Finding: the reply on PR #4960 said the live entry drops when the turn function returns, and cited the wrong test.
+  - Fix: the mark was already first on main. This adds `test_cancel_marks_the_live_turn_stopped_before_the_governor_is_told` and `test_a_move_posted_after_stop_is_refused_not_live`, and the refusal names the stop.
   - Evidence: both tests passed in the 43.
 - Finding: a lost connection left no dig file.
   - Fix: `body/moves.jsonl` records `asked` before the post and `unknown` when the call fails.

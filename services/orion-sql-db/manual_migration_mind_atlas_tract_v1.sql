@@ -10,7 +10,10 @@
 -- cannot become a concept member. Old rows read as empty / zero.
 --
 -- bus_tract: one row per closed segment. Key (correlation_id, segment_started_at).
--- A quiet gap starts a new segment, so the same correlation id can have many rows.
+-- One mirror writes this table (container orion-athena-bus-mirror). The key has
+-- no node. A second mirror would skip its rows as duplicates. The writer logs
+-- those skips as "bus tract duplicate skips". A quiet gap starts a new segment,
+-- so the same correlation id can have many rows.
 -- steps is the capped list; step_count is the real count. calls, gpu, and
 -- enriched_at stay null until Patch 2. Rows whose segment_started_at is older
 -- than 180 days are deleted by the writer (Juniper, 2026-12-11).

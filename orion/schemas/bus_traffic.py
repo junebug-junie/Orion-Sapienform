@@ -52,7 +52,12 @@ class BusTractStepV1(BaseModel):
 
 
 class BusTractV1(BaseModel):
-    """One closed segment of a correlation id. A quiet gap starts a new segment."""
+    """One closed segment of a correlation id. A quiet gap starts a new segment.
+
+    organ_count is every organ that took a step, including an organ the 200-step
+    cap then left out of steps. Channel changes on the first organ, before the
+    hop, do not add an organ.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -66,6 +71,8 @@ class BusTractV1(BaseModel):
     # same-organ channel changes before the first hop were kept only as the
     # first step and the latest step.
     step_count: int = Field(ge=2)
+    # Distinct organs that took a step. Includes an organ the 200 cap left out
+    # of steps. Same-organ channel changes before the first hop do not add one.
     organ_count: int = Field(ge=2)
     # True when steps is not the whole path.
     truncated: bool = False

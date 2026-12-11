@@ -12,7 +12,7 @@ PR #3282 stored one row per 5-minute bucket of bus traffic, which is the table t
 
 ## Related tickets
 
-Issue #4988 is the live check after deploy. The design this follows is PR #4942. I searched the issue list for "mind atlas" and did not find an older ticket for this storage.
+Issue #4988 is the live check after deploy. Issue #5014 is the path key, which has no node until a second mirror exists. The design this follows is PR #4942. I searched the issue list for "mind atlas" and did not find an older ticket for this storage.
 
 ## What this changes
 
@@ -135,8 +135,14 @@ Not run. This patch is not deployed. The migration is not applied on the live da
   - Fix: `step_count` includes those dropped steps, and `truncated` is true.
   - Evidence: `test_same_organ_steps_between_first_and_latest_are_counted`. 34 tract tests passed.
 - Finding: a container stop never ran the shutdown drain. The mirror is process 1 and had no stop handler, so open paths died with the process and left no log.
-  - Fix: SIGTERM and SIGINT cancel the mirror task, which publishes open paths. Compose allows 30 seconds for that stop.
-  - Evidence: `test_stop_signal_cancels_the_mirror_task`. A real container stop is still UNVERIFIED. Issue #4988 asks for a `closed_by=shutdown` row after one.
+  - Fix: SIGTERM and SIGINT cancel the mirror task, which publishes open paths. Compose allows 30 seconds for that stop. A stop logs `bus tract shutdown published N segments`.
+  - Evidence: `test_stop_signal_cancels_the_mirror_task`. A real container stop is still UNVERIFIED. Issue #4988 asks for the log line, a `closed_by=shutdown` row, and an exit inside 30 seconds.
+- Finding: `organ_count` includes an organ the 200-step cap then left out of the stored list. The reply had described it as the organs in the stored steps.
+  - Fix: the model docstring and the README state the real rule.
+  - Evidence: `test_cap_keeps_the_first_steps_and_the_last` already expects `organ_count == 6` with four organs stored.
+- Finding: one prune delete ran in the same transaction as the inserts. A large backlog could roll the new rows back and then dead-letter every later batch.
+  - Fix: the delete runs after the insert commits, and it deletes at most 2000 old rows per batch.
+  - Evidence: `test_prune_failure_keeps_the_inserted_rows` and `test_prune_deletes_the_oldest_row_up_to_the_limit`.
 
 ## Restart required
 
@@ -160,7 +166,7 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < services/ori
 - Concern: the path channel is a new exemption from the experience seam. A reviewer has to read it.
 - Mitigation: `check_integration_seam.py` prints the exemption. No organ reads the channel.
 
-- Issues opened: issue #4988 (live check after deploy). Issues closed: none.
+- Issues opened: issue #4988 (live check after deploy), issue #5014 (path key has no node). Issues closed: none.
 
 ## PR link
 

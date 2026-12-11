@@ -297,7 +297,9 @@ docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "SELECT bucket
 
 Beside the rollup, the mirror keeps a thought path for each correlation id that
 hops from one organ to another. A step is a change of organ or channel. The same
-pair again only refreshes the idle clock. A path closes after 120 quiet seconds,
+pair again only refreshes the idle clock. `organ_count` counts every organ that
+took a step, including an organ the 200-step cap then left out of the stored
+list. Channel changes on the first organ, before the hop, do not add an organ. A path closes after 120 quiet seconds,
 or when the process stops. Docker stop cancels the process, and it publishes
 the paths that were still open (`closed_by=shutdown`) before it exits. Compose
 gives that stop 30 seconds. Closed paths are published once a minute, up to 500

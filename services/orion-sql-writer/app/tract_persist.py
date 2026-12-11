@@ -1,11 +1,15 @@
 """Fan one thought-path batch out to one `bus_tract` row per segment."""
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy.exc import IntegrityError
 
 from app.db import get_session, remove_session
 from app.models.bus_tract import BusTractSQL, prune_old_tracts
 from orion.schemas.bus_traffic import BusTractBatchV1
+
+logger = logging.getLogger("sql-writer.tract")
 
 
 def write_tract_batch(payload: dict) -> int:
@@ -13,11 +17,13 @@ def write_tract_batch(payload: dict) -> int:
 
     Returns how many new rows were inserted. One bad segment does not roll
     back the others. A failure of the whole batch rolls back and raises, so
-    the caller can dead-letter it.
+    the caller can dead-letter it. The prune runs after that commit, in its
+    own transaction, so a slow delete cannot roll the new rows back.
     """
     batch = BusTractBatchV1.model_validate(payload)
     sess = get_session()
     written = 0
+    skipped = 0
     try:
         for tract in batch.tracts:
             row = BusTractSQL(
@@ -37,8 +43,8 @@ def write_tract_batch(payload: dict) -> int:
                 written += 1
             except IntegrityError:
                 # The savepoint rollback already dropped the row from the session.
+                skipped += 1
                 continue
-        prune_old_tracts(sess)
         sess.commit()
     except Exception:
         sess.rollback()
@@ -46,4 +52,26 @@ def write_tract_batch(payload: dict) -> int:
     finally:
         sess.close()
         remove_session()
+    if skipped:
+        logger.warning("bus tract duplicate skips %s", skipped)
+    _prune_after_commit()
     return written
+
+
+def _prune_after_commit() -> None:
+    try:
+        sess = get_session()
+    except Exception:
+        logger.exception("bus tract prune failed")
+        return
+    try:
+        pruned = prune_old_tracts(sess)
+        sess.commit()
+        if pruned:
+            logger.info("bus tract pruned %s", pruned)
+    except Exception:
+        sess.rollback()
+        logger.exception("bus tract prune failed")
+    finally:
+        sess.close()
+        remove_session()

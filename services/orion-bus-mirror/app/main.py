@@ -498,11 +498,17 @@ async def _drain_tracts(
             logger.warning("bus tract drop count failed err={}", exc)
     elif dropped:
         logger.warning("bus tract shutdown dropped {} segments", dropped)
+    published_segments = 0
     while pending:
+        before = len(pending)
         published = await _publish_one_tract_batch(bus, pending, rollup)
         if not published:
             logger.warning("bus tract shutdown left {} segments unpublished", len(pending))
             break
+        published_segments += before - len(pending)
+    # The open 5-minute bucket is not published on stop, so self_published for
+    # these batches dies with that bucket. This line is the record that the drain ran.
+    logger.info("bus tract shutdown published {} segments", published_segments)
 
 
 def build_heartbeat_chassis() -> HeartbeatOnly:

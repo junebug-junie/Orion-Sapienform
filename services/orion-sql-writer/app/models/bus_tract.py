@@ -16,6 +16,10 @@ from app.db import Base
 from app.models.bus_traffic_rollup import _JSONSafe
 from orion.schemas.bus_traffic import BUS_TRACT_RETENTION_DAYS
 
+# One batch may delete at most this many old rows. A multi-day backlog then
+# takes many batches, and one delete cannot roll the new rows back.
+PRUNE_ROW_LIMIT = 2000
+
 
 class BusTractSQL(Base):
     __tablename__ = "bus_tract"
@@ -33,17 +37,29 @@ class BusTractSQL(Base):
     enriched_at = Column(DateTime(timezone=True), nullable=True)
 
 
-def prune_old_tracts(session, *, now: datetime | None = None, keep_days: int = BUS_TRACT_RETENTION_DAYS) -> int:
-    """Delete segments that started more than `keep_days` before `now`.
+def prune_old_tracts(
+    session,
+    *,
+    now: datetime | None = None,
+    keep_days: int = BUS_TRACT_RETENTION_DAYS,
+    limit: int = PRUNE_ROW_LIMIT,
+) -> int:
+    """Delete up to `limit` segments that started more than `keep_days` before `now`.
 
     The cut is wall-clock, not "the newest row minus 180 days", so a quiet
-    week does not keep ancient rows alive.
+    week does not keep ancient rows alive. The cap keeps one batch from
+    deleting a multi-day backlog in a single statement.
     """
-    if keep_days < 1:
+    if keep_days < 1 or limit < 1:
         return 0
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=keep_days)
-    return (
+    stale = (
         session.query(BusTractSQL)
         .filter(BusTractSQL.segment_started_at < cutoff)
-        .delete(synchronize_session=False)
+        .order_by(BusTractSQL.segment_started_at.asc())
+        .limit(limit)
+        .all()
     )
+    for row in stale:
+        session.delete(row)
+    return len(stale)

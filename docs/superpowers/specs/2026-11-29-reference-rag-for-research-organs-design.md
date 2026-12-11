@@ -167,6 +167,6 @@ The vector-writer README change already on this branch stays. It removes a Qdran
 
 ## Recommended next patch
 
-Build the module, the three tables, the grant file, and the dig command against a fixture directory of a few text files. Wire the brief, the curiosity dig list, and the abilities catalog in that same patch so a chat turn and a curiosity run can see the command.
+The shelf command is on main. A retained read now writes one markdown file into the shelf directory, one file per content hash. Hub mounts that directory at `/var/lib/orion/reference-library` and leaves the rest of `/mnt/orion-fcc` read-only. The harness still reads `/mnt/orion-fcc/reference-library`. A failed write does not fail the read. Journals and chat are not inputs.
 
-The harness example ships the flag on, pointed at `/mnt/orion-fcc/reference-library`. An empty directory lists zero documents. Juniper adds the files.
+PageIndex is not this patch. It still needs its own design.

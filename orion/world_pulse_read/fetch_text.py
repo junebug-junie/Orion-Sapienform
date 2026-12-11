@@ -22,6 +22,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal
 
+from orion.reference_library.route import file_retained_fetch
 from orion.schemas.reading import SourceFetchEvidenceV1
 
 from .documents import SNAPSHOT_TOOL
@@ -82,6 +83,7 @@ async def retain_fetch_texts(
             logger.warning("reading_fetch_text_not_retained url=%s err=%s", item.url, type(exc).__name__)
             out.append(item.model_copy(update={"content_text": None}))
             continue
+        file_retained_fetch(text, item.url, sha)
         out.append(item.model_copy(update={"content_text": None, "content_sha256": sha}))
     return out
 

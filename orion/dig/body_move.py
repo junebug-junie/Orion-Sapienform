@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -40,6 +41,13 @@ WHY_MAX_CHARS = 280
 TRACE_REL = "body/moves.jsonl"
 CHOOSER = "orion"
 TRACE_NOTE = "recorded in body/moves.jsonl as your ask (chooser orion)"
+# Must equal orion/embodiment/body_traverse.ACTION_ID_PREFIX (test_body_move_cmd pins it).
+ACTION_ID_PREFIX = "orion-"
+# Copied fields are upstream words, not Orion's why. Keep only short code-shaped text (issue #4948).
+COPIED_MAX_CHARS = 160
+_CODE = re.compile(r"^[a-z0-9_:.-]{1,40}$")
+NO_OUTCOME = "no outcome line (the turn ended during the wait)"
+MOVES_DEFAULT_N, MOVES_MAX_N = 10, 50
 
 USAGE = ('usage: body move forward|back|spin_left|spin_right low|medium <200-1000 ms> --why "<your reason>"\n'
          "  one move of your car body; only in a chat turn with Juniper, only in a session she armed at the car\n"
@@ -105,7 +113,8 @@ def append_trace(home: Optional[Path], record: dict[str, Any]) -> bool:
 
 def _trace(home: Optional[Path], *, asked_at: str, turn_id_value: str, words: dict[str, Any],
            outcome: str, reason: str = "", sent: Optional[bool] = None,
-           action_id: Optional[str] = None, move_corr: Optional[str] = None) -> bool:
+           action_id: Optional[str] = None, move_corr: Optional[str] = None,
+           why_code: Optional[str] = None) -> bool:
     return append_trace(home, {
         "asked_at": asked_at,
         "turn_id": turn_id_value,
@@ -114,10 +123,16 @@ def _trace(home: Optional[Path], *, asked_at: str, turn_id_value: str, words: di
         "effort": words["effort"],
         "duration_ms": words["duration_ms"],
         "outcome": outcome,
-        "reason": reason,
+        "reason": reason[:COPIED_MAX_CHARS],
+        # The Hub's refusal code (caller, not_live, stopped, not_her_chat, one_move_at_a_time, cap).
+        "why_code": why_code if isinstance(why_code, str) and _CODE.match(why_code) else None,
         "sent": sent,
-        "action_id": action_id,
+        "action_id": action_id if isinstance(action_id, str) and action_id.startswith(ACTION_ID_PREFIX)
+        and len(action_id) <= 80 else None,
         "move_corr": move_corr,
+        # A receipt, not a verdict: no camera judged this move. Stays null until the witness is
+        # calibrated (issue #4945) and its verdict is joined here by action_id.
+        "witness": None,
     })
 
 
@@ -189,7 +204,8 @@ def move(args: list[str], *, post: Optional[Post] = None, environ: Optional[dict
                       reason=str(answer.get("reason") or ""),
                       sent=answer.get("sent") if isinstance(answer.get("sent"), bool) else None,
                       action_id=action_id if isinstance(action_id, str) else None,
-                      move_corr=move_corr if isinstance(move_corr, str) else None) or recorded
+                      move_corr=move_corr if isinstance(move_corr, str) else None,
+                      why_code=answer.get("why_code")) or recorded
     return render(answer, words, traced=recorded), answer
 
 
@@ -219,4 +235,59 @@ def render(answer: dict, words: dict, *, traced: bool = False) -> list[str]:
     return lines
 
 
-__all__ = ["BodyMoveError", "TRACE_NOTE", "USAGE", "append_trace", "hub_url", "move", "parse", "render"]
+def read_asks(home: Optional[Path]) -> tuple[list[dict[str, Any]], int]:
+    """One entry per ask in body/moves.jsonl, oldest first, and the count of unreadable lines.
+
+    An ask is its lines with the same (turn_id, asked_at): the "asked" line and its outcome line. An ask
+    with no outcome line (a turn killed during the wait) keeps outcome NO_OUTCOME. Counting entries,
+    not lines, so a finished ask counts once.
+    """
+    if home is None or not trace_path(home).is_file():
+        return [], 0
+    asks: dict[tuple[str, str], dict[str, Any]] = {}
+    bad = 0
+    for line in trace_path(home).read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if not isinstance(row, dict) or not row.get("asked_at"):
+            bad += 1
+            continue
+        key = (str(row.get("turn_id") or ""), str(row["asked_at"]))
+        ask = asks.setdefault(key, {**row, "outcome": NO_OUTCOME})
+        if row.get("outcome") != "asked":
+            ask.update(row)
+    return list(asks.values()), bad
+
+
+def parse_moves_n(args: list[str]) -> int:
+    if not args:
+        return MOVES_DEFAULT_N
+    if len(args) == 1 and args[0].isdigit() and 1 <= int(args[0]) <= MOVES_MAX_N:
+        return int(args[0])
+    raise BodyMoveError(f"usage: body moves [<n>]   (last <n> asks, 1-{MOVES_MAX_N}, default {MOVES_DEFAULT_N})")
+
+
+def render_asks(asks: list[dict[str, Any]], bad: int, n: int, *, today: Optional[str] = None) -> list[str]:
+    today = today or datetime.now(timezone.utc).date().isoformat()
+    todays = [a for a in asks if str(a.get("asked_at", "")).startswith(today)]
+    lines = [f"your asks to move the car (body/moves.jsonl): {len(asks)} in all, {len(todays)} today (UTC {today}), "
+             f"{sum(1 for a in todays if a.get('sent') is True)} of today's sent; one ask = its asked line + its outcome line"]
+    for a in asks[-n:]:
+        why = a.get("why_code") or a.get("reason") or ""
+        lines.append(f"  {a.get('asked_at')}  turn {a.get('turn_id') or '-'}  {a.get('motion')} {a.get('effort')} "
+                     f"{a.get('duration_ms')} ms -> {a.get('outcome')}" + (f" ({why})" if why else "")
+                     + f"  sent={a.get('sent')}" + (f"  {a['action_id']}" if a.get("action_id") else ""))
+    if not asks:
+        lines.append("  no asks yet")
+    lines.append("completed = the motor command ran; witness is null on every ask until the camera is calibrated "
+                 "(issue #4945). body car shows what the Pi stored, by action id.")
+    if bad:
+        lines.append(f"{bad} unreadable line(s) skipped")
+    return lines
+
+
+__all__ = ["ACTION_ID_PREFIX", "BodyMoveError", "NO_OUTCOME", "TRACE_NOTE", "USAGE", "append_trace", "hub_url",
+           "move", "parse", "parse_moves_n", "read_asks", "render", "render_asks"]

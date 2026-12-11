@@ -11,8 +11,8 @@ Order:
    it; see live_turns.py for its limits.
 3. One move at a time per turn, and at most MAX_MOVES_PER_TURN sent per turn.
 4. The Hub sends the Cortex request for `skills.body.traverse.v1` with `utterance_origin="juniper"`
-   (the verb's chat gate: this ask is inside her turn, not a claim that she chose the motion) and
-   `move_chooser="orion"`, and the four words in `skill_args`. The verb's own checks (origin, words,
+   (the verb's chat gate: this ask is inside her turn, not a claim that she chose the motion) and the
+   four words in `skill_args`. The verb's own checks (origin, words,
    armed session, effort), the Pi's lease and its admission all still apply. The Pi stores the move
    as source=orion, who=orion.
 5. The answer is the verb's result (status, reason, summary, action_id).
@@ -48,6 +48,8 @@ MOVE_VERB = "skills.body.traverse.v1"
 # The verb waits at most duration (1 s) + 5 s for the outcome + 4 s for the witness, after a Hub read
 # (5 s). cortex-exec's step timeout for the verb is 20 s.
 RPC_TIMEOUT_SEC = 30.0
+# Must equal orion/embodiment/body_traverse.ACTION_ID_PREFIX; test_body_move_routes pins the two.
+ACTION_ID_PREFIX = "orion-"
 
 
 class BodyMoveRequest(BaseModel):
@@ -87,9 +89,8 @@ def build_move_request(req: BodyMoveRequest, *, move_corr: str) -> Any:
             "skill_args": {"motion": req.motion, "effort": req.effort, "duration_ms": req.duration_ms,
                            "why": req.why},
             # Gate mark only (D6): the verb accepts a chat turn with Juniper and nothing else.
-            # Not authorship. The Pi writes source=orion, who=orion. move_chooser names who chose.
+            # Not authorship. The Pi writes source=orion, who=orion on the stored row: that names who chose.
             "utterance_origin": "juniper",
-            "move_chooser": "orion",
             "body_move_turn_id": req.turn_id,
         },
     )
@@ -102,7 +103,9 @@ def _refuse(req: BodyMoveRequest, turn: Optional[live_turns.LiveTurn], reason: s
     logger.info("body_move_refused turn=%s reason=%s why_code=%s listed=%s origin=%s browser_outside_docker=%s",
                 req.turn_id, reason, why_code, turn is not None, (turn.origin or "none") if turn else "-",
                 turn.browser_turn_outside_docker if turn else "-")
-    return _answer("refused", reason, detail)
+    # why_code in the body too, so the ask file can tell a stopped turn, a non-chat turn, the cap and a
+    # non-Docker caller apart (Orion's review of PR #4967, q2).
+    return _answer("refused", reason, detail, why_code=why_code)
 
 
 @router.post("/move")
@@ -116,7 +119,7 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         if live_turns.is_stopped(req.turn_id):
             # Stop hid the entry. A move that already passed this check is still in flight.
             return _refuse(req, None, "origin_not_allowed",
-                           "this turn was stopped; a move already sent is not recalled", "not_live")
+                           "this turn was stopped; a move already sent is not recalled", "stopped")
         return _refuse(req, None, "origin_not_allowed",
                        f"turn {req.turn_id} is not a chat turn running on this Hub now", "not_live")
     if not turn.browser_turn_outside_docker:
@@ -160,7 +163,7 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         metadata = metadata if isinstance(metadata, dict) else {}
         skill = metadata.get("skill_result")
         if not isinstance(skill, dict) or skill.get("skill_name", MOVE_VERB) != MOVE_VERB \
-                or not str(skill.get("action_id") or "orion-").startswith("orion-"):
+                or not str(skill.get("action_id") or ACTION_ID_PREFIX).startswith(ACTION_ID_PREFIX):
             return _answer("outcome_unknown", "no_skill_result",
                            "Cortex answered without the verb's result; whether the car moved is unknown",
                            sent=True, move_corr=move_corr)
@@ -174,4 +177,4 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         live_turns.finish_move(turn, sent=sent)
 
 
-__all__ = ["BodyMoveRequest", "MOVE_VERB", "build_move_request", "router"]
+__all__ = ["ACTION_ID_PREFIX", "BodyMoveRequest", "MOVE_VERB", "build_move_request", "router"]

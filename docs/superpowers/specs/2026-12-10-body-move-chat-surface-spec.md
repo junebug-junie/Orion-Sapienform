@@ -38,15 +38,19 @@ pass the move's four words to the verb `skills.body.traverse.v1` (issue #4932). 
 5. One move at a time per turn. At most 3 moves SENT per turn (refusals before sending do not count).
 6. The Hub sends a `CortexChatRequest` for the verb with `metadata.skill_args` = the four words (where the
    adapter reads them) and `metadata.utterance_origin = "juniper"`. That mark is the verb's chat gate
-   (only a chat with Juniper may ask). It is not a claim that she chose the motion. The same request
-   sets `metadata.move_chooser = "orion"`. No dispatch flag. This is the same path the container
+   (only a chat with Juniper may ask). It is not a claim that she chose the motion. No dispatch flag. This is the same path the container
    bring-up route uses to send a skill with arguments.
 7. The verb runs its own checks unchanged: origin gate, the four words, an armed session from the Hub's body
    state, effort. Then the Pi's lease and admission (RC activity in the last 300 s, rate) decide.
 8. The command prints the verb's answer: status, reason, a wait time, the action id.
 9. Before the Hub call, and again when the answer (or the loss of it) is known, the command appends one
    line to `$ORION_DIG_HOME/body/moves.jsonl`. The line says `chooser` orion. It does not carry why
-   (issue #4948). A lost connection still leaves the first line. The dig result file is not written
+   (issue #4948). It carries the Hub's refusal code `why_code` (caller, not_live, stopped, not_her_chat,
+   one_move_at_a_time, cap) and `witness` null: the line is a receipt, not a verdict, until the camera
+   witness is calibrated (issue #4945). Copied upstream words are capped at 160 characters, and an
+   `action_id` that does not start with the verb's `ACTION_ID_PREFIX` is dropped. `dig body moves [<n>]`
+   reads the file: one entry per ask (its asked line plus its outcome line, joined on turn id and
+   asked_at), so a finished ask counts once and an ask with no outcome line reads "no outcome line". A lost connection still leaves the first line. The dig result file is not written
    on that path.
 
 ## Who chose the move
@@ -74,14 +78,19 @@ What does record that this command asked:
   `chooser` is orion. No why. The first line is still there when the result file is not written
   (lost connection, Hub 5xx).
 
-`move_chooser=orion` on the Cortex request is the same word on the way out. The Pi does not store it.
+The Cortex request carries no chooser field: a `move_chooser` field was removed because nothing read it
+(Orion's review of PR #4967, question 4). The second copy of "Orion chose" is the Pi's own row,
+`embodied_action.source='orion'`, which joins to the ask file on `action_id`. Juniper's
+`attended_session.sh --label` attaches only to the next RC drive or nudge (spec 6.4), never to a
+`source='orion'` move, so no label joins to Orion's moves today (issue #4970).
 
 ## Stop does not recall a move
 
 A stop click, or a dropped websocket, calls `cancel_in_flight_turn`. That marks the live turn
 stopped, then tells the governor to kill the Bash. Whether that kill lands during the command's
 40 s wait is not verified on the running system. A move posted after the mark is refused
-`not_live` ("this turn was stopped; a move already sent is not recalled").
+with `why_code` stopped ("this turn was stopped; a move already sent is not recalled"). A turn the Hub
+never had, or one long finished, is `not_live`.
 
 Stop does not recall a move that already passed the live-turn check. The Hub does not send a
 cancel to the Pi. The car may still move. The entry object stays until `execute_unified_turn`

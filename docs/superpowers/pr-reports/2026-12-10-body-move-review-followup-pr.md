@@ -34,7 +34,8 @@ A move posted after stop is still refused, and the refusal now says the turn was
 
 ## Summary
 
-- The stop mark stays before the governor is told (already on main). A post after that mark is `not_live`, and the detail now says a move already sent is not recalled. Two tests lock the order and the refusal.
+- The stop mark stays before the governor is told (already on main). A post after that mark is refused with `why_code` stopped, and the detail says a move already sent is not recalled. Two tests lock the order and the refusal.
+- Orion's review of this PR, round 1: every refusal body carries `why_code`, and the ask file keeps it; the ask file carries `witness` null (a receipt, not a verdict, until issue #4945); copied upstream words are capped; `dig body moves [<n>]` reads the file, one entry per ask; one `ACTION_ID_PREFIX`, pinned equal on the verb, the Hub and dig by tests; the unread `move_chooser` field is gone. Labels never reaching Orion's moves is issue #4970 (needs Juniper).
 - `body/moves.jsonl` is written before the Hub post and again with the outcome. A lost connection or a Hub 5xx is `unknown` with `sent` null. The why is not in the file.
 - A skill result for another verb, or an action id that does not start with `orion-`, counts as unknown. A verb refusal with no action id is still that verb's answer and does not use up one of the three moves.
 - The move id stays a plain UUID from PR #4961.
@@ -56,7 +57,7 @@ A move posted after stop is refused. An ask that never gets a result file is sti
 
 ## Files changed
 
-- `services/orion-hub/scripts/body_move_routes.py`: stopped turns say a sent move is not recalled; the request carries `move_chooser=orion`; the UUID id from PR #4961 stays
+- `services/orion-hub/scripts/body_move_routes.py`: stopped turns say a sent move is not recalled (`why_code` stopped); every refusal carries `why_code` in its body; no `move_chooser` field (nothing read it); one `ACTION_ID_PREFIX`, pinned equal to the verb's; the UUID id from PR #4961 stays
 - `services/orion-hub/scripts/turn_cancel.py`: unchanged here; the mark-before-cancel call is already on main
 - `orion/hub/live_turns.py`: unchanged here; `stop` is already on main
 - `services/orion-hub/tests/test_body_move_routes.py`: stop, why length, verb-result filter, and the UUID envelope test

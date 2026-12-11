@@ -77,6 +77,9 @@ OUTCOME_UNKNOWN = "outcome_unknown"
 # authorship. The Pi's source=orion names the channel. The dig ask file says chooser=orion.
 CHAT_ORIGIN = "juniper"
 CHAT_TRIGGER_SOURCE = "cortex-orch"
+# Every action id this verb builds starts with this. The Hub route (body_move_routes.ACTION_ID_PREFIX) checks it
+# to tell the verb's own answer from anything else; a test pins the two equal (Orion's review of PR #4967, q3).
+ACTION_ID_PREFIX = "orion-"
 
 JsonGet = Callable[[str, float], dict[str, Any]]
 
@@ -404,7 +407,7 @@ async def traverse(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, 
     if bus is None or source is None:
         return _result(status=REFUSED, reason="bus_unavailable", args=clean, session=facts["session"],
                        detail="the verb has no bus to send the request on")
-    action_id = f"orion-{new_id()}"
+    action_id = f"{ACTION_ID_PREFIX}{new_id()}"
     request = PhysicalBodyActionRequestV1(
         action_id=action_id, correlation_id=str(correlation_id), motion=clean["motion"],
         effort=clean["effort"], duration_ms=clean["duration_ms"], why=clean["why"],

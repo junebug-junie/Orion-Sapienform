@@ -52,8 +52,8 @@ path of a file with the full result; read only what you need from that file.
   body [<date>|<organ>|<part>]  your body: machines, services, stores, ... -> organs. None =
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
-  body car [<n>]         car drives and body changes.
-  body move <dir> <effort> <ms> --why "..."  ONE car move, in a chat turn with Juniper (bare: usage).
+  body car|moves [<n>]   car drives, body changes | your move asks.
+  body move <dir> <effort> <ms> --why "..."  ONE car move, in a chat turn with Juniper.
   capacities [gaps]      VSM jobs your parts do: by rule, by Juniper's confirmation, claimed.
   capacity claim <part> <job> because <reason>   claim a job for a live part (a lasting write);
                          cite one of its flows by full id or a repo file. `capacity help`: rule.
@@ -678,6 +678,19 @@ def cmd_body_move(args: list[str], out: Out, post=None) -> str:
         raise DigError(f"body move: {exc}") from exc
     path = out.write("body-move", answer)
     return capped(lines, tail=f"full result: {path}")
+
+
+def cmd_body_moves(args: list[str], out: Out) -> str:
+    """`body moves [<n>]`: Orion's own asks to move the car, one entry per ask (orion/dig/body_move.py)."""
+    from orion.dig import body_move as bm
+
+    try:
+        n = bm.parse_moves_n(args)
+    except bm.BodyMoveError as exc:
+        raise DigError(f"body moves: {exc}") from exc
+    asks, bad = bm.read_asks(home())
+    path = out.write("body-moves", {"asks": asks, "unreadable_lines": bad})
+    return capped(bm.render_asks(asks, bad, n), tail=f"full result: {path}")
 
 
 def cmd_body_part(atlas, part, out: Out) -> str:
@@ -2663,6 +2676,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_body_car(a[1:], out)
         elif ns.command == "body" and a[:1] == ["move"]:
             text = cmd_body_move(a[1:], out)
+        elif ns.command == "body" and a[:1] == ["moves"]:
+            text = cmd_body_moves(a[1:], out)
         elif ns.command == "body" and len(a) <= 1:
             text = cmd_body(a[0] if a else None, out)
         elif ns.command == "capacities" and (not a or a == ["gaps"]):

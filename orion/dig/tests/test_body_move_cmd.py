@@ -105,7 +105,7 @@ def test_an_unknown_outcome_is_in_the_trace_and_the_why_is_not(tmp_path):
         bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
     assert bm.TRACE_NOTE in str(raised.value)
     text = (tmp_path / "body" / "moves.jsonl").read_text(encoding="utf-8")
-    assert "doorway" not in text and "why" not in text
+    assert "doorway" not in text and '"why"' not in text
     asked, done = (json.loads(line) for line in text.splitlines())
     assert asked["outcome"] == "asked" and asked["chooser"] == "orion" and asked["sent"] is None
     assert asked["motion"] == "forward" and asked["turn_id"] == "turn-7"
@@ -136,3 +136,50 @@ def test_cli_bad_words_exit_1_with_usage(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
     assert dig.main(["body", "move", "forward"]) == 1
     assert "usage: body move" in capsys.readouterr().err
+
+
+def test_the_trace_keeps_the_hubs_why_code_and_a_null_witness(tmp_path):
+    post = Recorder({"status": "refused", "reason": "origin_not_allowed", "why_code": "stopped", "sent": False,
+                     "detail": "this turn was stopped; a move already sent is not recalled"})
+    bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
+    asked, done = (json.loads(x) for x in (tmp_path / "body" / "moves.jsonl").read_text().splitlines())
+    assert done["why_code"] == "stopped" and done["reason"] == "origin_not_allowed"
+    assert asked["witness"] is None and done["witness"] is None  # a receipt, not a verdict (issue #4945)
+
+
+def test_the_trace_drops_copied_text_that_is_not_code_shaped(tmp_path):
+    post = Recorder({"status": "completed", "reason": "r" * 500, "why_code": "not a code", "sent": True,
+                     "action_id": "someone-else-1"})
+    bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
+    done = json.loads((tmp_path / "body" / "moves.jsonl").read_text().splitlines()[-1])
+    assert len(done["reason"]) == bm.COPIED_MAX_CHARS and done["why_code"] is None and done["action_id"] is None
+
+
+def test_the_dig_prefix_matches_the_verbs():
+    from orion.embodiment import body_traverse as bt
+    assert bm.ACTION_ID_PREFIX == bt.ACTION_ID_PREFIX
+
+
+def test_body_moves_counts_an_ask_once_and_shows_a_lone_asked_line(tmp_path):
+    bm.move(ARGS, post=Recorder({"status": "completed", "reason": "applied", "sent": True, "action_id": "orion-9"}),
+            environ=ENV, home=tmp_path)
+    # A turn killed during the wait leaves only its asked line.
+    bm.append_trace(tmp_path, {"asked_at": "2026-12-11T01:00:00+00:00", "turn_id": "turn-8", "chooser": "orion",
+                               "motion": "back", "effort": "low", "duration_ms": 300, "outcome": "asked"})
+    (tmp_path / "body" / "moves.jsonl").open("a").write("not json\n")
+    asks, bad = bm.read_asks(tmp_path)
+    assert len(asks) == 2 and bad == 1
+    done = next(a for a in asks if a["turn_id"] == "turn-7")
+    assert done["outcome"] == "completed" and done["sent"] is True and done["action_id"] == "orion-9"
+    lone = next(a for a in asks if a["turn_id"] == "turn-8")
+    assert lone["outcome"] == bm.NO_OUTCOME
+    text = "\n".join(bm.render_asks(asks, bad, 10))
+    assert "2 in all" in text and bm.NO_OUTCOME in text and "1 unreadable" in text and "#4945" in text
+
+
+def test_cli_routes_body_moves(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    assert dig.main(["body", "moves"]) == 0
+    out = capsys.readouterr().out
+    assert "0 in all" in out and "no asks yet" in out and "full result:" in out
+    assert dig.main(["body", "moves", "999"]) == 1

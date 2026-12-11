@@ -89,8 +89,8 @@ def test_live_juniper_turn_sends_the_verb_with_the_words_where_the_adapter_reads
     assert req.verb == "skills.body.traverse.v1" and corr == body["move_corr"] and timeout == mod.RPC_TIMEOUT_SEC
     assert req.metadata["skill_args"] == WORDS          # verb_adapters._skill_args reads metadata.skill_args
     assert req.metadata["utterance_origin"] == "juniper"
-    # Gate mark, not authorship. The chooser is a separate field.
-    assert req.metadata["move_chooser"] == "orion"
+    # Gate mark, not authorship. No unread chooser field: the Pi's row (source=orion) names who chose.
+    assert "move_chooser" not in req.metadata
     assert req.metadata["body_move_turn_id"] == "turn-1"
     # No dispatch flag: the verb's origin gate would refuse it.
     assert not (req.options or {}).get("policy_dispatch_only") and not (req.options or {}).get("source")
@@ -254,7 +254,21 @@ def test_a_move_posted_after_stop_is_refused_not_live(client, caplog):
     with live_turns.opened("turn-1", browser_turn_outside_docker=True):
         assert live_turns.stop("turn-1") is True
         body = _post(tc)
-    assert body["status"] == "refused" and body["reason"] == "origin_not_allowed"
+    assert body["status"] == "refused" and body["reason"] == "origin_not_allowed" and body["why_code"] == "stopped"
     assert "stopped" in body["detail"] and "not recalled" in body["detail"]
-    assert "why_code=not_live" in caplog.text
+    assert "why_code=stopped" in caplog.text
     assert holder["cortex"].calls == []
+
+
+def test_every_refusal_names_its_why_code_in_the_body(client):
+    # The ask file copies why_code, so a gone turn and a background turn read apart (Orion's review of PR #4967, q2).
+    tc, holder = client
+    assert _post(tc, "turn-gone")["why_code"] == "not_live"
+    with live_turns.opened("turn-bg", browser_turn_outside_docker=False):
+        assert _post(tc, "turn-bg")["why_code"] == "not_her_chat"
+    assert holder["cortex"].calls == []
+
+
+def test_the_route_and_the_verb_share_one_action_id_prefix():
+    # If the verb's prefix moved alone, every answered move would read outcome_unknown (no_skill_result).
+    assert mod.ACTION_ID_PREFIX == bt.ACTION_ID_PREFIX

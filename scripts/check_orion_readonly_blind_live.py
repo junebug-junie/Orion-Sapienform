@@ -63,9 +63,13 @@ READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_na
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
                 "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
 # Plain text, so the JSON arm sweep does not cover it. position() is not a regex.
+# length(error) > 300 cannot fire while the view applies left(..., 300). It fires if that left()
+# is removed and a long body comes back. The quoted forms catch a Python repr the JSON needles miss.
+# This is not a proof that no body remains.
 FALLBACK_TEXT_SQL = (
     "SELECT count(*) FROM public.bus_fallback_log_meta "
     "WHERE position('{\"' in error) > 0 OR position('\"prompt\"' in error) > 0 "
+    "OR position('prompt=''' in error) > 0 OR position('reasoning_trace=''' in error) > 0 "
     "OR length(error) > 300"
 )
 TIME_COLS = ("created_at", "occurred_at", "generated_at", "updated_at", "ingested_at", "completed_at", "started_at",

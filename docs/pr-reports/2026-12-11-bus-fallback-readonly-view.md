@@ -117,9 +117,9 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the cut is a list of markers seen on 11 December. A future error that pastes a body without those markers would show the body in the view. The blind gate does not sweep text columns.
+- Concern: the cut is a list of markers seen on 11 December. A future error that pastes a body without those markers, and without the spellings the gate looks for, would show the body if it stays under 300 characters. Nothing alerts when the watcher's last evaluation goes stale.
 - Mitigation: the header records the census and the re-run command. The test fails if the cut or its flag changes. `payload` is not a column of the view, and the base table grant is revoked.
-- Issues opened: none. Issue #4954 stays open until the four privilege values are pasted on it. This pull request does not close it.
+- Issues opened: issue #5015 (nothing alerts when the watcher stops updating). Issue #4954 stays open until the four privilege values are pasted on it. This pull request does not close it.
 - PR #4969 also edits the blind-gate file. If that merges first, this branch needs the extra grant-file line kept.
 
 ## PR link

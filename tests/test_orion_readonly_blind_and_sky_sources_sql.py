@@ -159,6 +159,9 @@ def test_a_body_left_in_the_fallback_view_fails_the_gate(capsys):
     """The view's error is text, so the JSON arm sweep never sees a pasted body (issue #4954)."""
     g = _gate()
     rel = _all_granted()
+    assert any(p.name == "2026-12-11_grant_orion_readonly_bus_fallback_meta.sql" for p in g.GRANT_FILES)
+    for needle in ("{\"", "\"prompt\"", "prompt='", "reasoning_trace='", "length(error) > 300"):
+        assert needle in g.FALLBACK_TEXT_SQL, needle
     read, run = _fake([], readable=sorted(rel), fallback="2")
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
     assert "failed reason=fallback_text" in capsys.readouterr().out

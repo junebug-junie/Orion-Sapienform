@@ -1,0 +1,126 @@
+## Why this exists
+
+Orion can see that a bus message was refused, but not the message itself. The refused messages sit in `bus_fallback_log`. That table also holds the raw body, and for some rows the body is a prompt. Orion's read role is denied the table today (issue #4954).
+
+## The broader arc
+
+No design spec by this name. Searched `docs/superpowers/specs/` for a readonly-grant or bus-fallback spec and found none. The arc is the set of hand-applied grants that let Orion read its own records, kept narrow after a grant on 9 December let Orion read dream-experiment arms (issue #4914).
+
+## What came before
+
+PR #4944 merged the energy re-base warning. Orion could not read the refused rows, so the proof was pasted into that report as text. This view is how Orion reads the next refusal itself.
+
+PR #4899 recorded a read-only grant, then narrowed it after that grant included the dream arms. This file was checked the same way before it grants anything: the body stays out.
+
+PR #4897 let Orion's read role read its own finding bets. Same shape: a hand-applied file, not a migration.
+
+## Related tickets
+
+Orion cannot read refused bus messages, so it cannot check its own gaps after a deploy. This is that view. Issue #4954.
+
+A grant that was too wide let Orion read dream-experiment arms for about four hours. This file does not grant that table, and it cuts the refusal text where a body was pasted. It does not close that ticket. Issue #4914.
+
+## What this changes
+
+After the file is applied, Orion can list refused messages by kind, time, and a shortened reason, and can read the one row that says whether the refusal alert has been sent. Orion still cannot read the message body.
+
+## What this does not do
+
+It does not change the running database. The view was created in a transaction and rolled back. Juniper applies the file by hand after it is on main. It does not restart a service. It does not let Orion read `payload`.
+
+## Summary
+
+- Add `public.bus_fallback_log_meta` with kind, a cut error, time, and correlation id.
+- The cut drops everything from `input_value=`, `[SQL:`, `[parameters:`, `LINE n:`, or `DETAIL:` onward. Those markers were followed by message bodies on the live table.
+- Revoke Orion's read role on `bus_fallback_log`, including each column, so `payload` stays denied.
+- Grant that role the view, and the alert bookkeeping table `bus_fallback_alert_state` (counts, times, and the word sent, failed, or error). The word error means the notify call raised. It is not the message body.
+
+## Outcome moved
+
+Orion can check a refused write without being handed the body that was refused.
+
+## Current architecture
+
+`bus_fallback_log` is where sql-writer keeps an event it could not store. `payload` is the raw event. `error` is the reason, and on 941 of 3390 rows that reason text also pasted the body. `bus_fallback_alert_state` is one row of alert bookkeeping. Orion's read role can open neither table. The blind gate fails if that role can read a relation no grant file names.
+
+## Architecture touched
+
+No service code. One hand-applied SQL file and its shape test. No bus channel, no schema registry, no env key.
+
+## Files changed
+
+- `scripts/sql/2026-12-11_grant_orion_readonly_bus_fallback_meta.sql`: the view, the revoke, and the two grants.
+- `tests/test_orion_readonly_bus_fallback_meta_grant_sql.py`: pins the statements, the cut, the model columns, and that the blind gate can see the grants.
+- `docs/pr-reports/2026-12-11-bus-fallback-readonly-view.md`: this report.
+
+## Schema / bus / API changes
+
+- Added: view `public.bus_fallback_log_meta` (kind, error, created_at_ts, correlation_id). Not created until the file is applied.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: after apply, `orion_readonly` can SELECT the view and `bus_fallback_alert_state`, and cannot SELECT `bus_fallback_log`.
+- Compatibility notes: hand-applied. Not on the post-pull migration allowlist. Apply only after this file is on main, or the blind gate reports an unnamed grant.
+
+## Env/config changes
+
+- Added keys: none.
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: no.
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+pytest tests/test_orion_readonly_bus_fallback_meta_grant_sql.py -q
+6 passed
+
+pytest tests/test_orion_readonly_blind_and_sky_sources_sql.py -q
+13 passed
+
+Live Postgres 15.19, one transaction, then ROLLBACK (the view did not remain):
+3390 rows through the view; 0 still contained input_value=, [SQL:, [parameters:], prompt, or reasoning_trace;
+8 still said extra_forbidden; 2207 still said Unknown kind; longest remaining error 285 characters.
+```
+
+## Evals run
+
+```text
+No eval harness for a hand-applied grant file. The shape test is the gate.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image change. No container was restarted. The view statement was executed only inside a rolled-back transaction.
+```
+
+## Review findings fixed
+
+- Finding: none material. The review confirmed the view grants only kind, the cut error, time, and correlation id, and that the base table stays revoked.
+  - Fix: none required. The header now also names the third status word, error, which means the notify call raised.
+  - Evidence: review of the uncommitted diff. Live rolled-back read: 3390 rows, 0 pasted bodies left, longest remaining error 285 characters.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+Apply after this file is on main, from the primary checkout:
+
+```bash
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-11_grant_orion_readonly_bus_fallback_meta.sql
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the cut is a list of markers seen on 11 December. A future error that pastes a body without those markers would show the body in the view. The blind gate does not sweep text columns.
+- Mitigation: the header records the census and the re-run command. The test fails if the cut or its flag changes. `payload` is not a column of the view, and the base table grant is revoked.
+- Issues opened: none. Issues closed: none yet. `Fixes #4954` closes issue #4954 when this merges.
+
+## PR link
+
+Filled when the draft is opened.

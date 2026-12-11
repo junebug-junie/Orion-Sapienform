@@ -123,6 +123,9 @@ No Docker build. The map and the control plane are host user services. They were
 - Finding: on that 502 the command printed only the error string. The successors that had already died, and their resume lines, stayed in the JSON. The line for a follow-up that never finished starting had no test.
   - Fix: `handoff stop` prints the stopped list, the resume lines, and the failed list, and says the note stays off while a successor is still up. A follow-up with no session id prints that there is nothing to resume.
   - Evidence: `test_a_partial_stop_prints_what_stopped_and_what_is_still_up`, `test_cli_handoff_stop_posts_execute`.
+- Finding: CI failed `test_overlapping_resume_claim_starts_claude_once`. A 0.2 s pause let the first resume finish before the second process started, so both started Claude. This is the tmux wrapper test, not the handoff change.
+  - Fix: the test holds the winner until the other process has lost the lock, then lets it continue.
+  - Evidence: `test_overlapping_resume_claim_starts_claude_once`.
 
 ## Restart required
 

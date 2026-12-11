@@ -113,14 +113,21 @@ def test_the_real_answer_note_writer_passes_treated_and_drops_control():
 REPLICA_STANCES_ALL = ("support", "challenge", "refuse")
 
 
-def test_the_reply_note_format_in_replica_loop_is_the_one_the_strip_knows():
-    """Pins services/orion-mind/app/replica_loop.py: if this format string changes, this test fails and the strip
-    (and the drift guard above) must be checked against the new wording."""
+def test_a_new_reply_note_does_not_name_the_arm_and_old_notes_still_strip():
+    """Issue #4882. A new reply note has no arm word. A control reply with test_before holdback:control is not a
+    replica_thought even when the note is clean. Old notes that still say (treated) or (control) keep the strip."""
     src = (REPO / "services/orion-mind/app/replica_loop.py").read_text()
-    assert "f\"{record.stance} ({record.arm}{', delivered' if record.delivered else ''})\"" in src
+    assert 'f"{record.stance} ({record.arm}' not in src
+    assert "(treated" not in src.split("async def _conclude")[1].split("async def _deliver_plan_stances")[0]
+    assert "(control" not in src.split("async def _conclude")[1].split("async def _deliver_plan_stances")[0]
     assert "f\"answered Prime's {target.kind} {target.target_id}: {what}\"" in src
     for arm in ("treated", "control"):
         for delivered in ("", ", delivered"):
             raw = f"answered Prime's focus f1: challenge ({arm}{delivered})"
             e = S.replica_thought(_row(outcome_note=raw))
             assert (e is None) if arm == "control" else (e.label == "answered Prime's focus f1: challenge")
+    clean = "answered Prime's focus f1: challenge, delivered"
+    assert S.replica_thought(_row(outcome_note=clean, test_before="holdback:control")) is None
+    shown = S.replica_thought(_row(outcome_note=clean, test_before="holdback:treated"))
+    assert shown is not None and shown.label == clean
+    assert "treated" not in shown.label and "control" not in shown.label and "holdback" not in shown.label

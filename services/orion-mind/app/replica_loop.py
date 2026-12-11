@@ -755,10 +755,19 @@ class ReplicaRuntime(MindLoopRuntime):
             target = self._current_reply
             record = await self._deliver(target, answer.stance, answer.reason, source="reply", now=self.clock(),
                                          thought_id=thought_id)
-            what = (f"{record.stance} ({record.arm}{', delivered' if record.delivered else ''})" if record is not None
-                    else "no answer made (see notes)")
-            logger.info("curiosity_replica_reply prime_act=%s kind=%s %s route=%s", target.prime_act_id, target.kind,
-                        what, reply.route)
+            # The arm is known only after delivery. The thought act opened with test_before NULL
+            # (reply_act, before the model answered). ActV1 is not frozen: this is the same object
+            # the runtime closes. close_act fills a NULL test_before and does not replace one set at open.
+            # The note must not name the arm, the word holdback, or replica_order (issue #4882).
+            if record is not None:
+                act.test_before = f"holdback:{record.arm}"
+                what = f"{record.stance}, delivered" if record.delivered else record.stance
+            else:
+                what = "no answer made (see notes)"
+            logger.info("curiosity_replica_reply prime_act=%s kind=%s stance=%s arm=%s delivered=%s route=%s",
+                        target.prime_act_id, target.kind, record.stance if record is not None else "-",
+                        record.arm if record is not None else "-", record.delivered if record is not None else False,
+                        reply.route)
             return True, f"answered Prime's {target.kind} {target.target_id}: {what}"
         pending = self._current
         assert pending is not None

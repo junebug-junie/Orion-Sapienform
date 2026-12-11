@@ -1109,8 +1109,10 @@ def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
 
 REPLICA_ACTORS = ("curiosity.replica", "curiosity.replica.answer")
 REPLICA_STANCES = ("support", "challenge", "refuse")
-# services/orion-mind/app/replica_loop.py writes a reply thought's close note as "... : <stance> (<arm>[, delivered])".
-# The arm is part of the holdback experiment and never reaches the now.
+# Reply notes written before issue #4882 name the arm: "... : <stance> (<arm>[, delivered])".
+# New notes do not. The strip stays so an old row still loses the arm. test_before holdback:control
+# drops a held-back reply even when the note is clean. A note that still names an arm after the strip
+# is dropped: losing one thought is cheap; one leaked arm unblinds the test.
 _REPLY_ARM = re.compile(r" \((?:treated|control)(?:, delivered)?\)")
 _REPLY_CONTROL = re.compile(r" \(control(?:, delivered)?\)")
 # Drift guard: if the replica's note wording changes and an arm marker survives the strip, the note is dropped,
@@ -1137,7 +1139,7 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         return None
     obj_ref = str(row.get("object_ref") or "")
     if obj_ref.startswith("curiosity_replica_plan:") or str(row.get("test_before") or "") == "holdback:control":
-        return None  # blind experiments: a plan names the replica arm (#3183); a held-back answer must not reach Prime
+        return None  # a plan names the replica arm (#3183); a held-back answer or reply must not reach Prime
     raw = str(row.get("outcome_note") or "")
     if _REPLY_CONTROL.search(raw):
         return None  # a reply thought about a held-back answer: its existence and stance would name the control arm

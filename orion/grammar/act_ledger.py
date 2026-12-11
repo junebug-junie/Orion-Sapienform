@@ -831,6 +831,10 @@ def close_act(
                 outcome_value = :value, outcome_source = :source, outcome_note = :note,
                 error = :error, surprise_nats = :nats, surprise_kind = :surprise_kind, outcome_row_id = :row_id,
                 closed_at = :closed_at, close_event_id = :close_event_id,
+                -- A reply thought learns its holdback arm only at close (issue #4882). Fill a NULL.
+                -- An answer act already set test_before at open: do not overwrite it.
+                -- Re-opening cannot fill it: the open's ON CONFLICT copies test_before only while opened_at IS NULL.
+                test_before = COALESCE(test_before, :close_test_before),
                 cost_json = COALESCE(CAST(:cost_json AS jsonb), cost_json),
                 updated_at = :now
              WHERE act_id = :act_id AND closed_at IS NULL
@@ -846,6 +850,7 @@ def close_act(
             "row_id": outcome_row_id,
             "closed_at": observed_at,
             "close_event_id": close_event_id,
+            "close_test_before": act.test_before,
             "cost_json": json.dumps(cost.model_dump(mode="json")) if cost is not None else None,
             "now": _utc_now(),
             "act_id": act.act_id,

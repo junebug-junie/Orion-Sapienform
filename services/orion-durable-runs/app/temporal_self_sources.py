@@ -489,7 +489,7 @@ WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
     # closed_at. Two blind experiments shape what is read (code review of the branch):
     #   * plans (curiosity_replica_plan:*) are never read: the replica plans only replica_order runs, so a plan in the
     #     now would tell Orion which runs drew that arm of the three-arm curiosity test (issue #3183);
-    #   * a held-back answer (test_before 'holdback:control') is never read: it must not reach Prime.
+    #   * a held-back answer or reply (test_before 'holdback:control') is never read: it must not reach Prime.
     # Answer horizons are 24 h, so opened_at (the indexed column) is widened by two days.
     SourceQuery("replica_thought", """
 SELECT act_id, actor, verb, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note,

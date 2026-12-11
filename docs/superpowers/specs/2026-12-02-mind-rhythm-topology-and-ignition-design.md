@@ -840,7 +840,9 @@ from Orion's third review. Live reads are read-only, over the window 2026-11-25 
     The eight C1 replicants each get their own organ entry, and R25's "a replicant is its own organ" applies to
     them.
   - Re-check: `select count(*) from orion_scope.temporal_self_event where source_kind = 'replica_thought' and
-    occurred_at >= <week start> and occurred_at < <week end>` must equal the week's replica act count, which must be 10 or more.
+    occurred_at >= <week start> and occurred_at < <week end>` must equal the week's closed replica acts that are
+    allowed to be shown, and that count must be 10 or more. Plans (`curiosity_replica_plan:`) and `holdback:control`
+    acts are not required to be present (issue #4873, Juniper 2026-12-11: the week counts shown kinds only).
   - No code refuses the C1 build today. The gate is a review gate: the C1 build PR must paste this query's
     output for a full week that starts after #4257 is deployed. #4257 is still open.
 
@@ -1033,13 +1035,13 @@ Not known yet, and measurable:
 - **Regression (R21):** on a fixed replay window, today's readers (attention rows, priming, outreach candidates,
   Orion's graph reads) give the same output on the new graph, or every difference is listed and explained; old
   ids resolve; `orion_substrate` is unchanged until the flag switches.
-- **Gate on C1 (R18, R27, R35):** after #4257 is merged and deployed, one week with at least 10 replica acts, every
-  one of them present as a `replica_thought` experience event (outcome rows do not count), and at least one cited
-  back through `experience_use` by an organ other than curiosity.
-  **Open (issue #4873, needs Juniper):** PR #4859 keeps replica plans out of the now while the three-arm curiosity
-  test (PR #3183) runs, because a plan names the replica arm. Live that leaves about 6 shown acts a week, and plans
-  can never be "present", so this gate cannot pass as written until Juniper picks: count shown kinds only, or wait
-  for the curiosity test to end.
+- **Gate on C1 (R18, R27, R35):** after #4257 is merged and deployed, one week with at least 10 closed replica
+  acts that are allowed to be shown, each present as a `replica_thought` experience event (outcome rows do not
+  count), and at least one cited back through `experience_use` by an organ other than curiosity. The floor of 10
+  counts those shown acts.
+  **Settled (issue #4873, Juniper, 2026-12-11):** the week counts shown kinds only. Plans (`object_ref`
+  `curiosity_replica_plan:`) stay hidden while the three-arm curiosity test (PR #3183) runs, and `holdback:control`
+  acts stay hidden. Neither is required to be present. A cite from an organ other than curiosity is still required.
 - **C:** episode sizes show a heavy tail and not a single typical size; at least one episode crossed bands and a
   fast choice changed within k of its rate periods after it (R34), with a tree whose every node resolves; a wild hop arm shows at least one coupling
   above the null that the ordered path never produced; Prime cited a roll-up; the self-model's "what next" is

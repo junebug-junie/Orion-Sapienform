@@ -149,6 +149,24 @@ def test_second_close_and_replay_do_not_double_count(session):
     assert _posterior(session, "act:make", "thought.painting", "artifact_produced")[1] == 1
 
 
+def test_late_open_keeps_an_arm_the_close_already_stored(session):
+    """Issue #4882. A reply close can land before its open. The open still carries a null arm.
+    That open must not wipe the arm the close stored."""
+    act = build_act(actor="curiosity.replica", verb="infer", key="reply-1", signal_id="artifact_produced",
+                    horizon_sec=3600.0, basis="reply", test_before="holdback:control",
+                    object_ref="curiosity_replica_reply:r1")
+    apply_grammar_trace_batch(session, [act_closed_event(
+        act, produced=True, source_service="orion-mind", source_component="replica",
+        note="answered Prime's focus f1: challenge")])
+    assert _row(session, act.act_id)["test_before"] == "holdback:control"
+    opened = act.model_copy(update={"test_before": None})
+    apply_grammar_trace_batch(session, [act_opened_event(
+        opened, source_service="orion-mind", source_component="replica")])
+    row = _row(session, act.act_id)
+    assert row["opened_at"] is not None
+    assert row["test_before"] == "holdback:control"
+
+
 def test_close_before_open_is_kept_and_open_does_not_rewrite_prediction(session):
     act = _make_act()
     closed = act_closed_event(act, produced=False, source_service="orion-thought", source_component="t")

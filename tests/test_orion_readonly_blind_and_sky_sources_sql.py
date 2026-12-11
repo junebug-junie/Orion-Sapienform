@@ -121,10 +121,16 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
     assert g.granted_relations(sql) == ["public.c", "orion_scope.f", "public.g"]
 
 
-def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), view_strip=()):
+def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
+          view_strip=()):
     def read(q: str) -> list[str]:
-        if "pg_get_viewdef" in q:
+        # The turn-record strip check and the bus-fallback view check both call pg_get_viewdef.
+        if "strip_arm_keys" in q:
             return list(view_strip)
+        if "pg_get_viewdef" in q:
+            return [viewdef]
+        if "bus_fallback_log_meta" in q:
+            return [fallback]
         if "has_column_privilege('orion_readonly', format" in q:
             return list(arm_cols)
         if "'json'::regtype" in q:
@@ -155,6 +161,21 @@ def test_gate_skips_only_where_no_sql_db_should_run(capsys):
     assert capsys.readouterr().out.strip() == "skipped reason=no_sql_db_on_this_host"
 
 
+def test_a_body_left_in_the_fallback_view_fails_the_gate(capsys):
+    """The view's error is text, so the JSON arm sweep never sees a pasted body (issue #4954)."""
+    g = _gate()
+    rel = _all_granted()
+    assert any(p.name == "2026-12-11_grant_orion_readonly_bus_fallback_meta.sql" for p in g.GRANT_FILES)
+    for needle in ("{\"", "\"prompt\"", "prompt='", "reasoning_trace='", "\"arm\"",
+                    "created_at_ts IS NULL", "length(error) > 300", "in kind", "in correlation_id"):
+        assert needle in g.FALLBACK_TEXT_SQL, needle
+    assert "kind,error,created_at_ts,correlation_id" in g.FALLBACK_VIEW_SQL
+    assert "pg_get_viewdef" in g.FALLBACK_VIEW_SQL and "payload" in g.FALLBACK_VIEW_SQL
+    read, run = _fake([], readable=sorted(rel), fallback="2")
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    assert "failed reason=fallback_text" in capsys.readouterr().out
+
+
 def test_gate_fails_on_each_kind_of_problem(capsys):
     g = _gate()
     rel = _all_granted()
@@ -165,6 +186,7 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         "grant_missing": _fake([], readable=sorted(rel - {"public.orion_metacog"})),
         "unnamed_grant": _fake([], readable=sorted(rel | {"public.secret_table"})),
         "unswept": _fake([], readable=sorted(rel), sweep=(False, [])),
+        "fallback_view": _fake([], readable=sorted(rel), viewdef="no-left"),
     }
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind

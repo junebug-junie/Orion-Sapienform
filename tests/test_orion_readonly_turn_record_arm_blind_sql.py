@@ -177,7 +177,7 @@ def test_a_red_run_does_not_hand_out_the_turn_record_revoke(capsys):
     out = capsys.readouterr().out
     for line in out.splitlines():
         if "docker exec" in line:
-            assert "2026-12-11" not in line
+            assert "2026-12-11_blind_turn_record_arm_keys.sql" not in line
     assert "Issue #4958" in out
 
 

@@ -188,10 +188,11 @@ def _oracle(ref: str, label: str, hop: str, period: tuple[date, date]) -> bool:
     if ref in FIELD_NOTES:
         return label in ("now", "lived_record", "reflection")
     if ref in REVIEW_BRIEFS:
+        # Live resolve() for an rb: ref does not apply LIVED_RECORDS_FROM. A lived_record cite is in the
+        # period when the brief's Denver day is inside it (orion/body_atlas/reminiscence.py, kind "rb").
         day = REVIEW_BRIEFS[ref]
         return label in ("now", "lived_record", "reflection") and (
-            label != "lived_record" or (period[1] >= ORACLE_RECORDS_FROM
-                                        and (not then or period[0] <= day <= period[1])))
+            label != "lived_record" or (not then or period[0] <= day <= period[1]))
     kind, _, rid = ref.partition(":")
     if (kind, rid) in LIVED:
         day = LIVED[(kind, rid)]

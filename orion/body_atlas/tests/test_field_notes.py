@@ -258,11 +258,12 @@ def test_notes_began_at_is_the_pollers_no_backfill_cutoff():
 BRIEF = "rb:7:1919c71bcf"
 
 
-def _check_rb(note, because="#7", brief_ids=frozenset({BRIEF})):
+def _check_rb(note, because="#7", brief_ids=frozenset({BRIEF}), briefs_unread=False):
     atlas = _atlas()
     return fn.check(pr_number=7, merge_sha="abc", merged_at="2026-11-04T01:00:00Z", title="t", flags=fn.FlagsV1(),
                     bmap=fn.body_map(FILES, atlas, {}), files=FILES, read=[], note=note, because=because,
-                    atlas=atlas, records=[], denylist=DENY, rewrite=False, dig="t", brief_ids=brief_ids)
+                    atlas=atlas, records=[], denylist=DENY, rewrite=False, dig="t", brief_ids=brief_ids,
+                    briefs_unread=briefs_unread)
 
 
 def test_a_reflection_keeps_the_brief_it_cites_inline():
@@ -274,6 +275,11 @@ def test_a_reflection_keeps_the_brief_it_cites_inline():
 def test_a_because_brief_goes_to_the_reflection_only():
     rec = _check_rb(GOOD, because=f"#7 {BRIEF}")
     assert [(c.label, c.refs) for c in rec.claims] == [("pr_text", ["#7"]), ("reflection", [BRIEF])]
+
+
+def test_a_missing_brief_ledger_says_unread():
+    with pytest.raises(fn.FieldNoteError, match="review briefs UNREAD"):
+        _check_rb(GOOD, because=f"#7 {BRIEF}", brief_ids=frozenset(), briefs_unread=True)
 
 
 def test_a_brief_not_of_this_pr_is_refused():

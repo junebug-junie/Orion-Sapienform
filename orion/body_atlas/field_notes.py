@@ -448,10 +448,12 @@ def _named_organs(text: str, atlas: BodyAtlasV1 | None) -> set[str]:
 def check(*, pr_number: int, merge_sha: str, merged_at: str, title: str, flags: FlagsV1,
           bmap: list[BodyMapEntryV1], files: list[str], read: list[DocReadV1], note: str, because: str,
           atlas: BodyAtlasV1 | None, records: list[PrFieldNoteV1], denylist: set[str] | None,
-          rewrite: bool, dig: str, brief_ids: frozenset[str] | set[str] = frozenset()) -> PrFieldNoteV1:
+          rewrite: bool, dig: str, brief_ids: frozenset[str] | set[str] = frozenset(),
+          briefs_unread: bool = False) -> PrFieldNoteV1:
     """Deterministic floor for a note. ``denylist`` None means the personal-terms list could not be
     read: the write is refused (fail closed), never saved unchecked. ``brief_ids``: the live review-brief ids of
-    THIS PR; a [reflection] may cite one (``rb:<pr>:<hex>``), and the claim keeps it (issue #4636)."""
+    THIS PR; a [reflection] may cite one (``rb:<pr>:<hex>``), and the claim keeps it (issue #4636).
+    ``briefs_unread``: the ledger file is missing, so a bad brief cite says UNREAD, not that no brief exists."""
     from orion.privacy.personal_terms import line_hits
 
     if code_record_only(flags):
@@ -478,6 +480,9 @@ def check(*, pr_number: int, merge_sha: str, merged_at: str, title: str, flags: 
     bad = [r for r in bad if not _ref_ok(r, pr_number, files, brief_ids)]
     if bad:
         bad_rb = [r for r in bad if _rb(r) is not None]
+        if bad_rb and briefs_unread:
+            raise FieldNoteError("review briefs UNREAD (the ledger file is missing); a cite of one cannot be "
+                                 "checked. Not saved.")
         if bad_rb:
             raise FieldNoteError(f"no live review brief of #{pr_number} named {', '.join(bad_rb[:3])} "
                                  f"(dig review-brief {pr_number} lists them)")

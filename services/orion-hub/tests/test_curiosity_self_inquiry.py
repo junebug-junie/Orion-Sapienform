@@ -430,6 +430,8 @@ def test_the_grant_query_treats_a_missing_table_as_missing_not_as_an_error() -> 
     # CASE, not OR: SQL does not guarantee OR short-circuits, and
     # has_table_privilege raises on a relation that does not exist.
     assert SELF_INQUIRY_GRANTS_SQL.index("CASE WHEN to_regclass") < SELF_INQUIRY_GRANTS_SQL.index("has_table_privilege")
+    # The arm-blind view is checked first. A missing view falls through to the public table.
+    assert SELF_INQUIRY_GRANTS_SQL.index("orion_scope.") < SELF_INQUIRY_GRANTS_SQL.index("public.")
 
 
 def test_no_pool_yet_reads_as_stores_not_ready_for_the_self_line() -> None:

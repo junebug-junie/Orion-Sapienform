@@ -1,0 +1,92 @@
+"""Shape pins for scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql (issue #4958)."""
+from __future__ import annotations
+
+import importlib.util
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SQL = (ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql").read_text()
+BODY = "\n".join(line for line in SQL.splitlines() if not line.lstrip().startswith("--"))
+
+COCKPIT_COLS = (
+    "correlation_id", "seq", "ts", "stage", "visor_line", "status", "summary", "raw", "producer", "created_at",
+)
+HARNESS_COLS = (
+    "correlation_id", "created_at", "updated_at", "run_artifact", "verdict_molecule", "outcome_molecule",
+    "closure", "workflow",
+)
+STRIPPED = {
+    "cockpit_turn_sighting": ("summary", "raw"),
+    "harness_turn_trace": ("run_artifact", "verdict_molecule", "outcome_molecule", "closure"),
+}
+
+
+def _view(name: str) -> str:
+    m = re.search(rf"CREATE OR REPLACE VIEW orion_scope\.{name} AS\s+SELECT (.+?)\s+FROM public\.{name};", BODY, re.S)
+    assert m, name
+    return m.group(1)
+
+
+def _cols(select: str) -> list[str]:
+    out = []
+    for part in select.split(","):
+        part = part.strip()
+        out.append(part.split()[-1])
+    return out
+
+
+def _gate():
+    spec = importlib.util.spec_from_file_location("gate", ROOT / "scripts/check_orion_readonly_blind_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_one_transaction_revokes_the_tables_and_grants_the_views():
+    assert BODY.strip().startswith("BEGIN;") and BODY.strip().endswith("COMMIT;")
+    for name in ("cockpit_turn_sighting", "harness_turn_trace"):
+        assert f"REVOKE ALL ON public.{name} FROM orion_readonly;" in BODY
+        assert f"GRANT SELECT ON orion_scope.{name} TO orion_readonly;" in BODY
+        assert not re.search(rf"GRANT\s+SELECT\s+ON\s+public\.{name}\b", BODY)
+
+
+def test_every_json_column_is_stripped_and_the_column_list_matches_the_table():
+    assert _cols(_view("cockpit_turn_sighting")) == list(COCKPIT_COLS)
+    assert _cols(_view("harness_turn_trace")) == list(HARNESS_COLS)
+    for name, cols in STRIPPED.items():
+        select = _view(name)
+        for col in cols:
+            assert f"orion_scope.strip_arm_keys({col}) AS {col}" in select
+    cockpit = (ROOT / "services/orion-sql-writer/app/models/cockpit_turn_sighting.py").read_text()
+    harness = (ROOT / "services/orion-sql-writer/app/models/harness_turn_trace.py").read_text()
+    for col in COCKPIT_COLS:
+        assert f"{col} = Column(" in cockpit
+    for col in HARNESS_COLS:
+        assert f"{col} = Column(" in harness
+
+
+def test_later_revoke_wins_over_the_older_grants():
+    spec = importlib.util.spec_from_file_location(
+        "grant_files", ROOT / "tests/test_orion_readonly_attention_self_model_grant_sql.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    readable = mod.readable_by_grant_files()
+    assert "public.cockpit_turn_sighting" not in readable
+    assert "public.harness_turn_trace" not in readable
+    assert "orion_scope.cockpit_turn_sighting" in readable
+    assert "orion_scope.harness_turn_trace" in readable
+
+
+def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_base_table_as_heavy():
+    g = _gate()
+    for col in (
+        "orion_scope.cockpit_turn_sighting.raw",
+        "orion_scope.harness_turn_trace.run_artifact",
+        "public.orion_day_letter.material",
+        "public.orion_turn_step.step",
+    ):
+        assert col in g.TRANSCRIPT_COLUMNS
+    sql = g.section_sql(("orion_scope.cockpit_turn_sighting", "raw", "created_at", "view"))
+    assert g.KEY_RE_STRUCTURAL in sql
+    assert "pg_rewrite" in g.JSON_COLS_SQL and "pg_total_relation_size(base.oid)" in g.JSON_COLS_SQL

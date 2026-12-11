@@ -71,7 +71,15 @@ SELECT format('%I.%I', n.nspname, k.relname), quote_ident(a.attname),
                   ORDER BY array_position(ARRAY[{", ".join(f"'{t}'" for t in TIME_COLS)}], t.attname::text)
                   LIMIT 1), ''),
        CASE WHEN k.relkind IN ('r', 'm', 'p') THEN 'table' ELSE 'view' END,
-       CASE WHEN pg_total_relation_size(k.oid) > 1073741824 THEN 'heavy' ELSE '' END
+       CASE WHEN pg_total_relation_size(k.oid) > 1073741824
+              OR coalesce((SELECT max(pg_total_relation_size(base.oid))
+                             FROM pg_rewrite rw
+                             JOIN pg_depend dep ON dep.objid = rw.oid
+                              AND dep.refclassid = 'pg_class'::regclass
+                             JOIN pg_class base ON base.oid = dep.refobjid
+                              AND base.relkind = 'r' AND base.oid <> k.oid
+                            WHERE rw.ev_class = k.oid), 0) > 1073741824
+            THEN 'heavy' ELSE '' END
   FROM pg_attribute a
   JOIN pg_class k ON k.oid = a.attrelid
   JOIN pg_namespace n ON n.oid = k.relnamespace
@@ -93,8 +101,17 @@ ALLOWED_KEYS = {
 # Orion's own turn records (prompts, tool output, reasoning steps). An escaped "arm" in them is text Orion already
 # read, such as quoted source code; only a structural key (no backslash before its quote) counts here.
 TRANSCRIPT_COLUMNS = frozenset({
-    "public.cockpit_turn_sighting.raw", "public.cognition_traces.steps", "public.grammar_events.event_json",
+    # The public names stay so a re-opened table grant still uses the structural rule. The view names are what
+    # the sweep sees after scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql (issue #4958).
+    "public.cockpit_turn_sighting.raw", "public.cockpit_turn_sighting.summary",
+    "orion_scope.cockpit_turn_sighting.raw", "orion_scope.cockpit_turn_sighting.summary",
+    "public.cognition_traces.steps", "public.grammar_events.event_json",
     "public.harness_turn_trace.outcome_molecule", "public.harness_turn_trace.run_artifact",
+    "public.harness_turn_trace.verdict_molecule", "public.harness_turn_trace.closure",
+    "orion_scope.harness_turn_trace.run_artifact", "orion_scope.harness_turn_trace.verdict_molecule",
+    "orion_scope.harness_turn_trace.outcome_molecule", "orion_scope.harness_turn_trace.closure",
+    # Quoted "arm" inside Orion's own letter and turn step (0 structural keys on 2026-12-11). A real key still fails.
+    "public.orion_day_letter.material", "public.orion_turn_step.step",
 })
 # Extension views PUBLIC can read; no grant file is expected to name them.
 PUBLIC_BY_EXTENSION = frozenset({"public.pg_stat_statements", "public.pg_stat_statements_info"})

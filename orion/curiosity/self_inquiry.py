@@ -196,9 +196,15 @@ SELF_INQUIRY_PG_TABLE_NAMES: tuple[str, ...] = tuple(t for t, _ in SELF_INQUIRY_
 # existence test is evaluated first (SQL gives no such guarantee for `OR`),
 # so a table that is not there is reported missing by name instead of
 # aborting the whole check.
+# A same-name view in orion_scope is the read (search_path is orion_scope, public). harness_turn_trace is that
+# view after scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql: the public table is revoked so the arm key
+# stays hidden, and this check must accept the view or every self-inquiry run blocks. CASE, not AND: a privilege
+# check on a relation that is not there raises.
 SELF_INQUIRY_GRANTS_SQL = (
     "SELECT t AS table_name FROM unnest($2::text[]) AS t "
-    "WHERE CASE WHEN to_regclass('public.' || t) IS NULL THEN true "
+    "WHERE CASE WHEN to_regclass('orion_scope.' || t) IS NOT NULL THEN "
+    "NOT has_table_privilege($1, 'orion_scope.' || t, 'SELECT') "
+    "WHEN to_regclass('public.' || t) IS NULL THEN true "
     "ELSE NOT has_table_privilege($1, 'public.' || t, 'SELECT') END"
 )
 

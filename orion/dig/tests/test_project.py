@@ -831,6 +831,29 @@ def test_every_note_the_closer_writes_has_a_census_kind() -> None:
     assert pr.step_note_kind("hand-written words") == pr.STEP_NOTE_OTHER
 
 
+def test_project_steps_readme_names_every_census_kind() -> None:
+    """Orion's review of PR #4971: the README must name every kind the census can print.
+
+    ``window unchecked`` is a suffix, not a kind of its own.
+    """
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    row = next(line for line in readme.splitlines() if line.startswith("| `project steps`"))
+    for kind in (
+        "subject quoted",
+        "subject quoted, window unchecked",
+        "no subject line",
+        "no subject line, window unchecked",
+        "commit unread",
+        "commit outside the window",
+        "before head unread",
+        "no lasting trace",
+        "empty (closed before the commit was read)",
+        "other",
+    ):
+        assert kind in row, kind
+    assert "not its own kind" in row
+
+
 def test_project_steps_counts_notes_by_kind() -> None:
     rows = [
         {"produced": 1, "note": None, "closed_at": "2026-12-08T04:31:20+00:00"},

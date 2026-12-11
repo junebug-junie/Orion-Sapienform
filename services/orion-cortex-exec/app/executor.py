@@ -1925,7 +1925,7 @@ def town_speech_surface(ctx: Any) -> bool:
     """True when this turn is Orion speaking inside AI Town.
 
     Those turns must not load the house situation brief or the general memory
-    digest. The brief is the cabinet, the walkway camera, Ogden weather, and
+    digest. The brief is the cabinet, the walkway camera, local weather, and
     Juniper's affect. Live 2026-12-10, after the scene writer was unblocked:
     26 of 37 town openers narrated the walkway camera, because chat_quick put
     that brief in the prompt and the speech line asks for one concrete thing

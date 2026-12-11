@@ -124,7 +124,7 @@ def test_chat_quick_aitown_omits_the_house_brief_and_the_general_digest() -> Non
     """Live 2026-12-10: 26 of 37 town openers narrated the walkway camera.
 
     The speech prompt asks for one concrete nearby thing. chat_quick was
-    handing it the house situation brief (cabinet, walkway camera, Ogden)
+    handing it the house situation brief (cabinet, walkway camera, the local weather)
     and the general memory digest. Hub chat still receives both.
     """
     tpl = Environment().from_string(CHAT_QUICK_TEMPLATE.read_text(encoding="utf-8"))
@@ -138,13 +138,13 @@ def test_chat_quick_aitown_omits_the_house_brief_and_the_general_digest() -> Non
         situation_prompt_fragment=house,
         world_context_capsule={"salient_topics": [{"title": "a headline"}]},
         memory_digest=digest,
-        juniper_relationship_summary=["Juniper is home in Ogden."],
+        juniper_relationship_summary=["Juniper is home."],
     )
     rendered = tpl.render(**town_args)
     assert "walkway camera" not in rendered
     assert "cabinet sensors" not in rendered
     assert "a headline" not in rendered
-    assert "Juniper is home in Ogden" not in rendered
+    assert "Juniper is home." not in rendered
     assert digest not in rendered
     assert "Sofia keeps the coffee on." in rendered
     assert "The house, the cabinet, and the street outside" in rendered
@@ -162,7 +162,7 @@ def test_chat_general_aitown_omits_the_house_brief() -> None:
         message_history="",
         continuity_digest="Street (walkway camera): a vehicle.",
         belief_digest="cabinet fans",
-        memory_digest="Ogden pre-dawn",
+        memory_digest="local weather report",
         orion_identity_summary=["stub"],
         juniper_relationship_summary=["Juniper is home."],
         response_policy_summary=["stub"],
@@ -176,7 +176,7 @@ def test_chat_general_aitown_omits_the_house_brief() -> None:
     assert "Your cabinet sensors" not in rendered
     assert "a headline" not in rendered
     assert "Juniper is home." not in rendered
-    assert "Ogden pre-dawn" not in rendered
+    assert "local weather report" not in rendered
     assert "The house, the cabinet, and the street outside" in rendered
 
 
@@ -192,9 +192,9 @@ def test_chat_stance_brief_aitown_omits_hub_recall_and_juniper() -> None:
         user_message="Hey Sofia.",
         message_history="",
         continuity_digest="Street (walkway camera): a vehicle.",
-        memory_digest="Ogden pre-dawn cabinet",
+        memory_digest="local weather cabinet",
         orion_identity_summary=["stub"],
-        juniper_relationship_summary=["Juniper is home in Ogden."],
+        juniper_relationship_summary=["Juniper is home."],
         response_policy_summary=["stub"],
         chat_concept_summary="",
         chat_social_summary="",
@@ -204,13 +204,13 @@ def test_chat_stance_brief_aitown_omits_hub_recall_and_juniper() -> None:
     )
     town = tpl.render(**fields, metadata={"surface": "aitown"})
     assert "walkway camera" not in town
-    assert "Ogden pre-dawn" not in town
-    assert "Juniper is home in Ogden" not in town
+    assert "local weather cabinet" not in town
+    assert "Juniper is home." not in town
     assert "known collaborator" not in town
     assert "The partner is the character in the user message" in town
     hub = tpl.render(**fields)
     assert "walkway camera" in hub
-    assert "Juniper is home in Ogden" in hub
+    assert "Juniper is home." in hub
     assert "known collaborator" in hub
 
 

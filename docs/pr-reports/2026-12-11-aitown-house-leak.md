@@ -4,7 +4,7 @@ Orion's town lines keep repeating the walkway camera. Since the scene writer sta
 
 ## The broader arc
 
-The living-world arc in `docs/superpowers/specs/2026-10-14-aitown-living-world-design.md` is trying to make town speech stay in the town. The spatial-grounding note in `docs/superpowers/specs/2026-07-30-aitown-spatial-grounding-design.md` is the part that puts nearby town places into the speech line. This change keeps the house (cabinet, walkway camera, Ogden weather, Juniper) out of that line.
+The living-world arc in `docs/superpowers/specs/2026-10-14-aitown-living-world-design.md` is trying to make town speech stay in the town. The spatial-grounding note in `docs/superpowers/specs/2026-07-30-aitown-spatial-grounding-design.md` is the part that puts nearby town places into the speech line. This change keeps the house (cabinet, walkway camera, local weather, Juniper) out of that line.
 
 ## What came before
 
@@ -16,7 +16,7 @@ This pull request does not close a ticket. Issue #4990 is the live check after d
 
 ## What this changes
 
-A town line is built from the conversation, the nearby town places, and the note about that person when one exists. It is not built from the cabinet, the walkway camera, the weather in Ogden, or the general chat memory. A reply that copies the other person's line is tried once, then dropped. That drop has its own log line, separate from a repeat of Orion's own line. Each attempt also logs whether the note about that person came back, and not the note itself. Chat with Juniper still gets the house brief.
+A town line is built from the conversation, the nearby town places, and the note about that person when one exists. It is not built from the cabinet, the walkway camera, the local weather, or the general chat memory. A reply that copies the other person's line is tried once, then dropped. That drop has its own log line, separate from a repeat of Orion's own line. Each attempt also logs whether the note about that person came back, and not the note itself. Chat with Juniper still gets the house brief.
 
 ## What this does not do
 

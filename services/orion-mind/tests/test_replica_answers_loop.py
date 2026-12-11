@@ -9,7 +9,9 @@ from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
-from app.replica_loop import FOCUS_REFUSED_SQL, PENDING_FOCUS_SQL, REPLY_RETRY_SEC, ReplicaRuntime
+from app.replica_loop import (
+    FOCUS_REFUSED_SQL, PENDING_FOCUS_SQL, REPLY_RETRY_SEC, ReplicaRuntime, reply_close_note,
+)
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity.replica.answers import question_act_id
 from orion.mindloop.turns import JuniperTurns
@@ -211,6 +213,9 @@ def test_a_reply_thought_records_the_arm_on_the_close_and_not_in_the_note():
         assert "treated" not in note and "control" not in note
         tail = ", delivered" if arm == "treated" else ""
         assert note.endswith(f"answered Prime's signal sig1: refuse{tail}")
+    poisoned = reply_close_note("focus", "f1 (treated)", stance="challenge", delivered=True)
+    assert "(treated" not in poisoned and "holdback" not in poisoned and "control" not in poisoned
+    assert poisoned == "answered Prime's focus: challenge, delivered"
 
 
 def test_a_held_back_refusal_is_recorded_but_never_applied_or_shown_to_prime():

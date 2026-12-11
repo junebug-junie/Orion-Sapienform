@@ -57,6 +57,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -136,6 +137,22 @@ from orion.schemas.curiosity_replica import (
 from orion.schemas.grammar import ActV1
 
 logger = logging.getLogger("orion-mind.curiosity_replica")
+
+# The holdback arm must not reach the reply note. A target id or a stance that itself
+# matches is dropped, down to a fixed sentence, so the writer refuses the note rather
+# than trusting a later reader to strip it (issue #4882).
+_ARM_IN_NOTE = re.compile(r"\((?:treated|control)\b|\bholdback\b|\breplica_order\b", re.IGNORECASE)
+
+
+def reply_close_note(kind: str, target_id: str, *, stance: str | None, delivered: bool) -> str:
+    """The reply thought's close note. It names the stance and whether it was delivered, never the arm."""
+    what = f"{stance}, delivered" if stance and delivered else (stance or "no answer made (see notes)")
+    note = f"answered Prime's {kind} {target_id}: {what}"
+    if _ARM_IN_NOTE.search(note):
+        note = f"answered Prime's {kind}: {what}"
+    if _ARM_IN_NOTE.search(note):
+        note = "answered Prime"
+    return note
 
 PRODUCER = "orion-mind.curiosity_replica"
 CURIOSITY_FAMILY = "durable.curiosity_investigate"
@@ -758,17 +775,18 @@ class ReplicaRuntime(MindLoopRuntime):
             # The arm is known only after delivery. The thought act opened with test_before NULL
             # (reply_act, before the model answered). ActV1 is not frozen: this is the same object
             # the runtime closes. close_act fills a NULL test_before and does not replace one set at open.
-            # The note must not name the arm, the word holdback, or replica_order (issue #4882).
+            # The note and this log line do not name the arm (issue #4882).
             if record is not None:
                 act.test_before = f"holdback:{record.arm}"
-                what = f"{record.stance}, delivered" if record.delivered else record.stance
-            else:
-                what = "no answer made (see notes)"
-            logger.info("curiosity_replica_reply prime_act=%s kind=%s stance=%s arm=%s delivered=%s route=%s",
+            note = reply_close_note(
+                target.kind, target.target_id,
+                stance=record.stance if record is not None else None,
+                delivered=bool(record.delivered) if record is not None else False,
+            )
+            logger.info("curiosity_replica_reply prime_act=%s kind=%s stance=%s delivered=%s route=%s",
                         target.prime_act_id, target.kind, record.stance if record is not None else "-",
-                        record.arm if record is not None else "-", record.delivered if record is not None else False,
-                        reply.route)
-            return True, f"answered Prime's {target.kind} {target.target_id}: {what}"
+                        record.delivered if record is not None else False, reply.route)
+            return True, note
         pending = self._current
         assert pending is not None
         req = pending.request

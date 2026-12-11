@@ -314,6 +314,8 @@ def test_close_fills_a_null_test_before_and_does_not_replace_one_set_at_open():
     assert result.closed is True and result.reason == "closed"
     sql, params = conn.updates[-1]
     assert "test_before = COALESCE(test_before, :close_test_before)" in sql
+    from orion.grammar import act_ledger
+    assert "COALESCE(grammar_acts.test_before, EXCLUDED.test_before)" in str(act_ledger._INSERT_OPEN_SQL)
     assert params["close_test_before"] == "holdback:control"
 
     bare = act.model_copy(update={"act_id": "act_reply_bare", "test_before": None})

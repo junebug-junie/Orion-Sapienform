@@ -118,9 +118,10 @@ def test_a_new_reply_note_does_not_name_the_arm_and_old_notes_still_strip():
     replica_thought even when the note is clean. Old notes that still say (treated) or (control) keep the strip."""
     src = (REPO / "services/orion-mind/app/replica_loop.py").read_text()
     assert 'f"{record.stance} ({record.arm}' not in src
-    assert "(treated" not in src.split("async def _conclude")[1].split("async def _deliver_plan_stances")[0]
-    assert "(control" not in src.split("async def _conclude")[1].split("async def _deliver_plan_stances")[0]
-    assert "f\"answered Prime's {target.kind} {target.target_id}: {what}\"" in src
+    conclude = src.split("async def _conclude")[1].split("async def _deliver_plan_stances")[0]
+    assert "(treated" not in conclude and "(control" not in conclude
+    assert "reply_close_note(" in conclude
+    assert 'f"answered Prime\'s {kind} {target_id}: {what}"' in src
     for arm in ("treated", "control"):
         for delivered in ("", ", delivered"):
             raw = f"answered Prime's focus f1: challenge ({arm}{delivered})"

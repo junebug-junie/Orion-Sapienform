@@ -87,10 +87,14 @@ The replica opens a reply thought before the model answers, so the arm does not 
   services/orion-mind/tests/test_replica_loop.py \
   tests/test_act_ledger_contract.py \
   -q --tb=short -p no:cacheprovider
-60 passed, then the two replica loop files again: 47 passed.
+60 passed after the note guard and the late-open pin.
+services/orion-sql-writer/tests/test_act_ledger_integration.py::test_late_open_keeps_an_arm_the_close_already_stored
+1 passed on the same disposable Postgres.
 
 services/orion-durable-runs/tests/test_temporal_self_chronicle_postgres.py
-not run: ORION_ADMISSION_TEST_DSN is unset. The new control-reply row is in that test.
+passed on a disposable Postgres (postgres:16, database scratch, dropped with the container): 1 passed.
+Rows in: plan, held-back answer, treated answer, old treated reply, clean control reply, other actor (6).
+Rows out: the treated reply and the treated answer. The plan, the held-back answer, the clean control reply, and the other actor were absent.
 ```
 
 ## Evals run
@@ -113,7 +117,12 @@ UNVERIFIED on the running system.
 - Finding: rule R27 still said every replica act must be an experience, which fights the shown-acts default.
   - Fix: R27 now counts shown acts only, and still requires a cite from an organ other than curiosity.
   - Evidence: the R27 paragraph in the rhythm spec.
-- Finding: none material in the code. The close-before-open race below was left as a risk. The open is published first on one ordered lane.
+- Finding: a late open could wipe an arm the close had already stored, because the conflict update copied the open's empty test_before.
+  - Fix: the conflict update is `COALESCE(grammar_acts.test_before, EXCLUDED.test_before)`.
+  - Evidence: `test_late_open_keeps_an_arm_the_close_already_stored` passed on a scratch Postgres (1 passed).
+- Finding: the reply log line printed the arm, and the note pin only sliced one function body.
+  - Fix: the reply log line no longer prints the arm. `reply_close_note` drops a target id or a stance that still matches an arm marker.
+  - Evidence: `test_a_reply_thought_records_the_arm_on_the_close_and_not_in_the_note`.
 
 ## Restart required
 
@@ -130,8 +139,8 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 ## Risks / concerns
 
 - Severity: low
-- Concern: if a close were stored before its open, the open's conflict update would copy the open's empty `test_before` onto the row and wipe the arm. A control reply with a clean note would then be shown.
-- Mitigation: the mind publishes the open first, then the close, on one ordered lane. Not changed in this patch. Losing that order is the failure.
+- Concern: open and close of one act share `trace_id` `act:<act_id>`, and sql-writer runs that trace on one shard with one worker. A late open can still happen if the close is stored first.
+- Mitigation: the open's conflict update now keeps a test_before the close already stored. Scratch Postgres test passed.
 
 - Severity: low
 - Concern: old reply rows still rely on the sentence strip until they age out.

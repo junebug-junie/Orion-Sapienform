@@ -43,6 +43,9 @@ def test_spec_uses_design_headings_and_the_locked_gap() -> None:
     assert "lease is still `live`" in text
     assert "issue #4966" in text
     assert "audio_origin=car" in text
+    assert "does not register the car socket" in text
+    assert "her current browser thread" in text
+    assert "#4768" in text
     assert "drive_window" in text
     assert "inspect_look" in text
     assert "speaker_fitted" in text

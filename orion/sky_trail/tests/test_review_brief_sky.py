@@ -61,7 +61,6 @@ def test_the_letter_cite_opens_the_same_brief():
     db = FakeDb([
         ("body_change_review_event", rows({
             "brief_id": BRIEF, "pr_number": 4781, "impact": None,
-            "refused_impact": "the grasp changed",
             "refusal_reason": "every impact sentence carries a label",
             "body_map": [], "write_body_map": [{"organ_id": "organ:aaaaaaaaaa"}],
             "flags": {},
@@ -74,12 +73,11 @@ def test_the_letter_cite_opens_the_same_brief():
     assert "dig field-note 4781" in dossier.plain
 
 
-def test_the_experience_names_a_refused_impact_and_its_reason():
+def test_the_experience_names_a_dropped_impact_and_its_reason():
     db = FakeDb([
         ("WHERE event_id = :id", rows(_event())),
         ("body_change_review_event", rows({
             "brief_id": BRIEF, "pr_number": 4781, "impact": None,
-            "refused_impact": "the grasp changed",
             "refusal_reason": "every impact sentence carries a label",
         })),
     ])

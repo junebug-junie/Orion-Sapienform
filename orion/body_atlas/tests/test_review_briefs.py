@@ -215,6 +215,12 @@ def test_an_old_ledger_row_without_refused_words_still_loads(tmp_path):
     assert skipped == 0 and records[0].refused_impact is None
 
 
+def test_the_letter_floor_matches_the_ledger_floor():
+    from orion.orion_day.gather import REVIEW_LETTER_NOT_BEFORE
+
+    assert REVIEW_LETTER_NOT_BEFORE == rb.REVIEWS_BEGAN_AT
+
+
 def test_only_the_packet_prints_read_refused_words():
     """Refused words are never an impact. Letter, sky and temporal readers must read ``impact``."""
     import subprocess

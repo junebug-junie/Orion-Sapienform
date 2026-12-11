@@ -58,7 +58,6 @@ import logging
 from datetime import date, datetime, timezone
 from typing import Any, Awaitable, Callable
 
-from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
 from orion.cognition.chat_history_compactor.digest import stable_chat_compactor_journal_entry_id
 from orion.cognition.compactor.index import build_compactor_index
 from orion.cognition.github_compactor.digest import stable_github_compactor_journal_entry_id
@@ -610,6 +609,9 @@ async def gather_dream_day(conn: Any, letter_date: date) -> DreamDayNightV1:
     return DreamDayNightV1(day=letter_date, status="no_row")
 
 
+# Same instant as the review ledger's floor. The letter does not import that module.
+# The body-atlas test keeps the two strings equal.
+REVIEW_LETTER_NOT_BEFORE = "2026-12-06T00:00:00+00:00"
 REVIEWS_LIMIT = 12
 # One Denver day has been about 100 written briefs. Fetch the day, then keep 12.
 # The 12 are the latest round of each pull request first, then earlier rounds.
@@ -619,7 +621,6 @@ REVIEWS_FETCH = 200
 BODY_CHANGE_REVIEWS_SQL = """
 SELECT brief_id, pr_number, written_at, round_index, m.organ_map,
   NULLIF(btrim(payload_json->>'impact'), '') AS impact,
-  NULLIF(btrim(payload_json->>'refused_impact'), '') AS refused_impact,
   NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason,
   payload_json->'flags' AS flags,
   (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)
@@ -673,7 +674,6 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
     if written is None or written < start or written >= end or written < floor:
         return None
     impact = " ".join(str(row["impact"] or "").split()) or None
-    refused = bool(" ".join(str(row.get("refused_impact") or "").split()))
     reason = " ".join(str(row.get("refusal_reason") or "").split()) or None
     organs = _str_list(row["organ_ids"])
     atlas_gap = _bool(row["atlas_gap"]) is True
@@ -690,7 +690,7 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
         round_index = 0
     return BodyChangeReviewLetterV1(
         brief_id=brief_id, pr_number=pr_number, written_at=written, impact=impact,
-        code_record=impact is None, impact_refused=impact is None and refused,
+        code_record=impact is None, impact_refused=impact is None and reason is not None,
         refusal_reason=reason if impact is None else None,
         organ_ids=organs, organ_map=organ_map, round_index=round_index,
         flags=_flag_names(row["flags"]),
@@ -699,7 +699,7 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
 
 async def gather_body_change_reviews(conn: Any, start: datetime, end: datetime) -> tuple[list[BodyChangeReviewLetterV1], bool]:
     """Body-touching briefs written in [start, end), on or after the review cutoff. At most 12; the 13th says more existed."""
-    floor = datetime.fromisoformat(REVIEWS_BEGAN_AT)
+    floor = datetime.fromisoformat(REVIEW_LETTER_NOT_BEFORE)
     rows = await conn.fetch(BODY_CHANGE_REVIEWS_SQL, start, end, floor, REVIEWS_FETCH)
     items = [item for row in rows if (item := _review_item(row, start, end, floor)) is not None]
     ordered = _latest_round_first(items)

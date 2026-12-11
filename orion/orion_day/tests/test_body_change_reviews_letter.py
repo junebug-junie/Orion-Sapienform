@@ -107,9 +107,9 @@ def test_a_higher_round_leads_and_the_line_says_where_the_organs_came_from():
     assert "Organs (from changed files): organ:aaaaaaaaaa" in lines[1]
 
 
-def test_a_refused_impact_is_named_on_the_code_record_line():
+def test_a_dropped_impact_is_named_on_the_code_record_line():
     conn = fx.FakeConn(reviews=[
-        _row(CODE, 4813, organ_ids=["organ:aaaaaaaaaa"], refused_impact="the grasp changed",
+        _row(CODE, 4813, organ_ids=["organ:aaaaaaaaaa"],
              refusal_reason="every impact sentence carries a label"),
     ])
     material = _gather(conn)
@@ -144,6 +144,7 @@ def test_a_day_that_holds_only_a_review_is_not_empty():
 def test_the_review_sql_uses_the_prompt_map_then_the_write_map():
     sql = " ".join(BODY_CHANGE_REVIEWS_SQL.split())
     assert "body_map" in sql and "write_body_map" in sql and "atlas_gap" in sql
-    assert "refused_impact" in sql and "refusal_reason" in sql and "organ_map" in sql
+    assert "refusal_reason" in sql and "organ_map" in sql
+    assert "refused" + "_impact" not in sql
     assert "payload_json" not in sql.split("SELECT", 1)[1].split("FROM", 1)[0] or "payload_json->>" in sql
     assert "SELECT *" not in sql

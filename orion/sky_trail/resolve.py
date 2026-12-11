@@ -453,7 +453,6 @@ def _resolve_arc(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
 REVIEW_BRIEF_SQL = f"""
 SELECT brief_id, pr_number, status, round_index,
   NULLIF(btrim(payload_json->>'impact'), '') AS impact,
-  NULLIF(btrim(payload_json->>'refused_impact'), '') AS refused_impact,
   NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason,
   payload_json->'flags' AS flags,
   payload_json->'body_map' AS body_map,
@@ -509,14 +508,11 @@ def _resolve_review_brief(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
         return _not_found(ref, ctx, "review brief")
     row = rows[0]
     impact = " ".join(str(row.get("impact") or "").split())
-    refused = " ".join(str(row.get("refused_impact") or "").split())
     reason = " ".join(str(row.get("refusal_reason") or "").split())
     if impact:
         words = impact
-    elif refused:
-        words = "code record, impact refused"
-        if reason:
-            words = f"{words}: {reason}"
+    elif reason:
+        words = f"code record, impact refused: {reason}"
     else:
         words = "code record"
     body_map = _json_list(row.get("body_map"))

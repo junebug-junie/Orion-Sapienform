@@ -155,6 +155,9 @@ Not during the 08:30 Denver letter.
 - Finding (Orion's third review): a letter organ name did not say it came from the changed files. Live, every prompt map is empty, so every named organ is write-time.
   - Fix: a write-time organ is `Organs (from changed files)`. A prompt-time organ is `Organs (from the map I was shown)`. The sky dossier uses the same words.
   - Evidence: `test_a_higher_round_leads_and_the_line_says_where_the_organs_came_from` and `test_review_brief_opens_the_mirror_and_points_at_the_field_note_command`.
+- Finding: CI failed because the letter imported the review-brief ledger module, and because the letter and the sky named the dropped-words column. That column's text is only for the field-note packet.
+  - Fix: the letter keeps its own copy of the cutoff instant. The line and the sky say `impact refused` from `refusal_reason`, and they do not read the dropped words.
+  - Evidence: `tests/test_organ_names_partition.py` and `test_only_the_packet_prints_read_refused_words` pass.
 - Finding: a missing `ledger_exists` key was treated as the ledger being present, so a bad cite could say no brief exists.
   - Fix: a missing key says the briefs are unread.
   - Evidence: `test_a_missing_ledger_exists_key_counts_as_unread`.

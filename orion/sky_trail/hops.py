@@ -551,7 +551,6 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         mirror = soft_query(
             db,
             "SELECT brief_id, pr_number, NULLIF(btrim(payload_json->>'impact'), '') AS impact, "
-            "NULLIF(btrim(payload_json->>'refused_impact'), '') AS refused_impact, "
             "NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason "
             f"FROM {rel('body_change_review_event')} WHERE brief_id = :b LIMIT 1",
             {"b": brief_id}, gaps)
@@ -563,13 +562,11 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
             if impact:
                 out.plain[0] = f"PR #{pr}: {impact}. {organ_phrase}. Flags: {flag_words}."
         elif mirror and code:
-            refused = " ".join(str(mirror[0].get("refused_impact") or "").split())
             reason = " ".join(str(mirror[0].get("refusal_reason") or "").split())
-            if refused:
-                words = "code record, impact refused"
-                if reason:
-                    words = f"{words}: {reason}"
-                out.plain[0] = f"PR #{pr}: {words}. {organ_phrase}. Flags: {flag_words}."
+            if reason:
+                out.plain[0] = (
+                    f"PR #{pr}: code record, impact refused: {reason}. {organ_phrase}. Flags: {flag_words}."
+                )
     else:
         out.gaps.append("no review brief id on this experience")
     trail, cgaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)

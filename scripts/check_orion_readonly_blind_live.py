@@ -15,9 +15,9 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
 4. Every relation the GRANT_FILES name is readable (forward): the two 2026-12-02 files, the 2026-12-09 graph tables,
-   the 2026-12-11 bus-fallback view, and the 2026-12-11 turn-record views. The copy-paste fix line omits the
-   turn-record file: it revokes the public tables, and running it before Hub is deployed blocks self-inquiry
-   (issue #4958).
+   the 2026-12-11 bus-fallback view, the Layer 2 hourly table, and the 2026-12-11 turn-record views. The copy-paste
+   fix line omits the turn-record file: it revokes the public tables, and running it before Hub is deployed blocks
+   self-inquiry (issue #4958). The Layer 2 grant stays in the line.
 5. Every relation orion_readonly can read is named by some grant (reverse, #4280): a grant nobody wrote down is
    residue, and the next re-create of that table silently cuts Orion off.
 
@@ -44,11 +44,13 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql",
                # Forward: after this file is on main, a missing apply fails the gate (issue #4954).
                ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_bus_fallback_meta.sql",
+               # Forward: a missing apply of the Layer 2 hourly table fails the gate (issue #4995).
+               ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql",
                ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
-# The bus-fallback grant stays in the line. It does not revoke those tables.
+# The bus-fallback grant and the Layer 2 grant stay in the line. They do not revoke those tables.
 _COPY_PASTE_FILES = tuple(p for p in GRANT_FILES if p.name != "2026-12-11_blind_turn_record_arm_keys.sql")
 APPLY = " ; ".join(f"docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
                    f"< {p.relative_to(ROOT)}" for p in _COPY_PASTE_FILES)

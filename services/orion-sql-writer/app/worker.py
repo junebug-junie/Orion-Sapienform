@@ -1888,6 +1888,21 @@ def set_vision_events_stream_id_ready(ready: bool) -> None:
     _VISION_EVENTS_STREAM_ID_READY = bool(ready)
 
 
+def _replace_degraded_structure(sess, data: dict) -> bool:
+    """One clean row may replace a degraded Layer 2 hour. Any failure leaves the stored row."""
+    try:
+        from app.models.whole_body_structure import replace_degraded_structure_row
+
+        replaced = replace_degraded_structure_row(sess, data)
+    except Exception:
+        sess.rollback()
+        logger.warning("whole_body_structure_replace_failed", exc_info=True)
+        return False
+    if replaced:
+        logger.info("whole_body_structure_degraded_replaced structure_id=%s", data.get("structure_id"))
+    return replaced
+
+
 def _write_row(sql_model_cls, data: dict) -> bool:
     sess = get_session()
     try:
@@ -2125,11 +2140,17 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                 return True
             except IntegrityError as e:
                 sess.rollback()
-                if hasattr(e.orig, 'pgcode') and e.orig.pgcode == '23505':
-                    logger.info(f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (append-only idempotent write).")
-                    return False
-                if "unique constraint" in str(e).lower() or "duplicate key" in str(e).lower():
-                    logger.info(f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (append-only idempotent write).")
+                duplicate = (
+                    (hasattr(e.orig, "pgcode") and e.orig.pgcode == "23505")
+                    or "unique constraint" in str(e).lower()
+                    or "duplicate key" in str(e).lower()
+                )
+                if duplicate:
+                    if sql_model_cls is WholeBodyStructureSQL and _replace_degraded_structure(sess, filtered_data):
+                        return True
+                    logger.info(
+                        f"Duplicate entry for {sql_model_cls.__tablename__}, skipping (append-only idempotent write)."
+                    )
                     return False
                 raise
 

@@ -193,6 +193,18 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         assert f"failed reason={kind}" in capsys.readouterr().out, kind
 
 
+def test_the_layer2_grant_is_checked_forward():
+    """An unapplied read grant on the hourly table fails the live gate instead of staying quiet."""
+    g = _gate()
+    path = ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql"
+    assert path in g.GRANT_FILES
+    granted = g.granted_relations(path.read_text())
+    assert granted == ["public.whole_body_structure_hourly"]
+    rel = _all_granted()
+    read, run = _fake([], readable=sorted(rel - {"public.whole_body_structure_hourly"}))
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+
+
 def test_the_graph_table_grant_is_checked_forward():
     """Orion's review of PR #4859, round 2, question 6: losing one of the three graph tables fails the live gate."""
     g = _gate()

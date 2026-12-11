@@ -154,6 +154,11 @@ def test_an_ask_that_could_not_start_is_started_by_the_next_tick_even_after_a_re
 @pytest.mark.parametrize("mode", BOTH)
 def test_a_failed_asked_round_is_retried_at_the_next_round_up_not_every_tick(mode, monkeypatch):
     async def scenario(w):
+        # run() leaves at least 90s in the hour. A 30s step at :59:30 used to open the next
+        # bucket, and the strike wait (from the bucket start) was already over, so this
+        # asserted 2 submits (PR #4972, actions run 48796950371).
+        left = 3600 - (w.clock.now.minute * 60 + w.clock.now.second)
+        assert left >= 90, w.clock.now.isoformat()
         tid = (await send_pr(w, pr=21))["thread"]["thread_id"]
         w.durable.replies = [RuntimeError("model fell over")]
         result = await w.loop.claim_pr_review(pr_number=21, requested_by="chat:test")

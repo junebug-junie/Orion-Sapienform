@@ -4,7 +4,7 @@ import asyncio
 from typing import Any
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orion.field_coherence import check_field_coherence
@@ -34,7 +34,10 @@ from orion.substrate.causal_geometry_producer import (
     run_causal_geometry_production_cycle,
 )
 from orion.substrate.whole_body_structure_producer import (
+    BACKLOG_RETRY_HOURS,
     STRUCTURE_TIMEOUT_SECONDS,
+    list_stored_structure_hours,
+    next_backlog_hour,
     run_structure_cycle,
 )
 
@@ -80,6 +83,10 @@ class FieldDigesterWorker:
         self._stop = asyncio.Event()
         self._causal_geometry_last_cycle: dict[str, Any] | None = None
         self._structure_last_cycle: dict[str, Any] | None = None
+        # Hours this process deferred, and when. A stuck hour is not loaded again
+        # until BACKLOG_RETRY_HOURS have passed. This dies with the process, so a
+        # restart tries the hour again at once.
+        self._structure_backlog_skip: dict[datetime, datetime] = {}
 
     async def start(self) -> None:
         asyncio.create_task(self._poll_loop(), name="field-digester-poll")
@@ -300,6 +307,88 @@ class FieldDigesterWorker:
             except asyncio.CancelledError:
                 break
             await self._structure_hour()
+            if self._stop.is_set():
+                break
+            await self._structure_backlog()
+
+    async def _structure_backlog(self) -> None:
+        """One missed or degraded hour from the last 48 h. Does not replace the live hour's heartbeat."""
+        if not self._settings.causal_geometry_structure_enabled:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self._structure_backlog_tick),
+                timeout=float(STRUCTURE_TIMEOUT_SECONDS),
+            )
+        except asyncio.TimeoutError:
+            logger.warning("whole_body_structure_backlog_timeout timeout_sec=%s", STRUCTURE_TIMEOUT_SECONDS)
+        except Exception:
+            logger.exception("whole_body_structure_backlog_failed")
+
+    def _structure_backlog_tick(self) -> None:
+        if not self._settings.causal_geometry_structure_enabled:
+            return
+        now = datetime.now(timezone.utc)
+        try:
+            stored = list_stored_structure_hours(self._settings.postgres_uri, now=now)
+        except Exception as exc:
+            logger.warning("whole_body_structure_backlog_list_failed: %s", exc)
+            return
+        target = next_backlog_hour(
+            stored.hours,
+            now=now,
+            skip=self._structure_backlog_blocked(now),
+            first_window_end=stored.first_window_end,
+        )
+        if target is None:
+            return
+        result = run_structure_cycle(
+            now=target + timedelta(minutes=2),
+            require_closed=True,
+            publish_degraded=False,
+            postgres_uri=self._settings.postgres_uri,
+            bus_url=self._settings.orion_bus_url,
+            bus_enabled=self._settings.orion_bus_enabled,
+            service_name=self._settings.service_name,
+            service_version=self._settings.service_version,
+            node_name=self._settings.node_name,
+        )
+        if result.get("published"):
+            self._structure_backlog_forget(target)
+            logger.info(
+                "whole_body_structure_backlog_published structure_id=%s elapsed_seconds=%s",
+                result.get("structure_id"),
+                result.get("elapsed_seconds"),
+            )
+            return
+        self._structure_backlog_remember(target, now)
+        logger.info(
+            "whole_body_structure_backlog_deferred window_end=%s stage=%s",
+            target.isoformat(),
+            result.get("stage"),
+        )
+
+    def _structure_backlog_blocked(self, now: datetime) -> set[datetime]:
+        """Hours deferred recently enough that this cycle should not load them again."""
+        raw = getattr(self, "_structure_backlog_skip", None)
+        if not isinstance(raw, dict):
+            raw = {}
+        cutoff = now - timedelta(hours=BACKLOG_RETRY_HOURS)
+        # Compare the timestamps directly. A test freezes `datetime` with a
+        # subclass, so isinstance against that name would miss a real datetime.
+        return {hour for hour, when in raw.items() if when > cutoff}
+
+    def _structure_backlog_remember(self, target: datetime, now: datetime) -> None:
+        raw = getattr(self, "_structure_backlog_skip", None)
+        if not isinstance(raw, dict):
+            raw = {}
+        raw[target] = now
+        self._structure_backlog_skip = raw
+
+    def _structure_backlog_forget(self, target: datetime) -> None:
+        raw = getattr(self, "_structure_backlog_skip", None)
+        if isinstance(raw, dict):
+            raw.pop(target, None)
 
     async def _structure_hour(self) -> None:
         """One hour's row: retry while the window is not closed, the load failed or the publish failed."""

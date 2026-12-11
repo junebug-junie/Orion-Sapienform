@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -196,3 +196,79 @@ WHOLE_BODY_STRUCTURE_SQL_COLUMNS: tuple[str, ...] = (
     "source_row_counts",
     "notes",
 )
+
+# A quarter of the 24 h window (288 five-minute buckets). A normal hour misses fewer than
+# this: the bus mirror leaves some buckets partial. More than this, or a row published
+# before its last bucket was stored, is a degraded hour (issue #4886).
+STRUCTURE_BUCKETS_MISSING_DEGRADED = 72
+_NEVER_STORED_NOTE = "never stored"
+_BUS_BUCKETS_MISSING = "meta:window_bus_buckets_missing"
+_BODY_BUCKETS_MISSING = "meta:window_body_buckets_missing"
+# Set to 1 when this row was published degraded. The note text can change; this key cannot.
+STRUCTURE_PUBLISHED_DEGRADED_KEY = "meta:window_published_degraded"
+
+
+def _missing_buckets(counts: Mapping[str, Any] | None, key: str) -> int:
+    if not isinstance(counts, Mapping):
+        return 0
+    raw = counts.get(key)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 0
+    return int(raw)
+
+
+def structure_row_degraded(source_row_counts: Mapping[str, Any] | None, notes: Any) -> bool:
+    """True when this hour was published on a hole the producer itself flagged.
+
+    The flag is the stamped key, a bus or body hole count over 72, or the
+    "never stored" note. Rows stored before the stamp existed still match on
+    the note and the hole count.
+    """
+    if _missing_buckets(source_row_counts, STRUCTURE_PUBLISHED_DEGRADED_KEY) > 0:
+        return True
+    if _missing_buckets(source_row_counts, _BUS_BUCKETS_MISSING) > STRUCTURE_BUCKETS_MISSING_DEGRADED:
+        return True
+    if _missing_buckets(source_row_counts, _BODY_BUCKETS_MISSING) > STRUCTURE_BUCKETS_MISSING_DEGRADED:
+        return True
+    if isinstance(notes, str):
+        return _NEVER_STORED_NOTE in notes
+    if isinstance(notes, (list, tuple)):
+        return any(_NEVER_STORED_NOTE in str(note) for note in notes)
+    return False
+
+
+def structure_missing_total(source_row_counts: Mapping[str, Any] | None) -> int | None:
+    """Bus holes plus body holes. None when either count was not stored as a number."""
+    if not isinstance(source_row_counts, Mapping):
+        return None
+    total = 0
+    for key in (_BUS_BUCKETS_MISSING, _BODY_BUCKETS_MISSING):
+        raw = source_row_counts.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None
+        total += int(raw)
+    return total
+
+
+def structure_row_should_replace(
+    stored_counts: Mapping[str, Any] | None,
+    stored_notes: Any,
+    incoming_counts: Mapping[str, Any] | None,
+    incoming_notes: Any,
+) -> bool:
+    """True when the incoming hour should overwrite the stored one.
+
+    A still-degraded incoming row never overwrites. A degraded stored hour is
+    replaced by a clean one, even when the hole count is unchanged (the note
+    cleared). A clean stored hour is replaced only by a clean row that is
+    missing strictly fewer buckets.
+    """
+    if structure_row_degraded(incoming_counts, incoming_notes):
+        return False
+    if structure_row_degraded(stored_counts, stored_notes):
+        return True
+    stored_missing = structure_missing_total(stored_counts)
+    incoming_missing = structure_missing_total(incoming_counts)
+    if stored_missing is None or incoming_missing is None:
+        return False
+    return incoming_missing < stored_missing

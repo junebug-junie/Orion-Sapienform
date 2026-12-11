@@ -79,6 +79,141 @@ def test_too_little_history_is_insufficient_with_a_reason():
     assert row.notes
 
 
+# 06:02 on 11 Dec. The live cycle owns 06:00. The backlog is the 48 hours before that.
+_NOW = datetime(2026, 12, 11, 6, 2, tzinfo=timezone.utc)
+_BACKLOG_START = datetime(2026, 12, 9, 6, tzinfo=timezone.utc)
+
+
+def _stored(end: datetime, *, missing: int = 6, note: str = "") -> prod.StoredStructureHour:
+    return prod.StoredStructureHour(
+        window_end=end,
+        source_row_counts={
+            "meta:window_bus_buckets_missing": missing,
+            "meta:window_body_buckets_missing": 0,
+        },
+        notes=(note,) if note else (),
+    )
+
+
+def _filled(*, gap: datetime | None = None, degraded: dict[datetime, str] | None = None):
+    degraded = degraded or {}
+    rows = []
+    for i in range(48):
+        hour = _BACKLOG_START + timedelta(hours=i)
+        if hour == gap:
+            continue
+        note = degraded.get(hour, "")
+        rows.append(_stored(hour, missing=37 if note else 6, note=note))
+    return rows
+
+
+def test_degraded_is_the_never_stored_note_or_more_than_a_quarter_of_the_buckets():
+    from orion.schemas.causal_geometry import (
+        STRUCTURE_BUCKETS_MISSING_DEGRADED,
+        STRUCTURE_PUBLISHED_DEGRADED_KEY,
+        structure_row_degraded,
+        structure_row_should_replace,
+    )
+    from orion.substrate.whole_body_structure_live import WINDOW_BUCKETS
+
+    assert WINDOW_BUCKETS // 4 == STRUCTURE_BUCKETS_MISSING_DEGRADED
+    assert not structure_row_degraded({"meta:window_bus_buckets_missing": 6}, [])
+    assert not structure_row_degraded({"meta:window_bus_buckets_missing": 72}, [])
+    assert structure_row_degraded({"meta:window_bus_buckets_missing": 73}, [])
+    assert structure_row_degraded(
+        {"meta:window_bus_buckets_missing": 37},
+        ["window's last bucket was never stored (bus or body)"],
+    )
+    # The stamp flags a row even when the note is gone and the hole count is under 72.
+    assert structure_row_degraded({STRUCTURE_PUBLISHED_DEGRADED_KEY: 1, "meta:window_bus_buckets_missing": 6}, [])
+    clean = {"meta:window_bus_buckets_missing": 50, "meta:window_body_buckets_missing": 0}
+    worse = {"meta:window_bus_buckets_missing": 60, "meta:window_body_buckets_missing": 0}
+    noted = {"meta:window_bus_buckets_missing": 37, "meta:window_body_buckets_missing": 0}
+    note = ["window's last bucket was never stored"]
+    assert structure_row_should_replace(worse, [], clean, [])
+    assert not structure_row_should_replace(clean, [], worse, [])
+    assert not structure_row_should_replace(clean, [], clean, [])
+    assert structure_row_should_replace(noted, note, clean, [])
+    # Fewer holes do not win while the new row is still degraded.
+    assert not structure_row_should_replace(worse, [], {**clean, STRUCTURE_PUBLISHED_DEGRADED_KEY: 1}, [])
+
+
+def test_backlog_picks_the_oldest_gap_before_a_degraded_hour():
+    gap = datetime(2026, 12, 10, 3, tzinfo=timezone.utc)
+    degraded = datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
+    stored = _filled(gap=gap, degraded={degraded: "window's last bucket was never stored"})
+    assert prod.next_backlog_hour(stored, now=_NOW) == gap
+
+
+def test_backlog_picks_the_oldest_degraded_hour_when_nothing_is_missing():
+    older = datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
+    newer = datetime(2026, 12, 10, 18, tzinfo=timezone.utc)
+    note = "window's last bucket was never stored"
+    stored = _filled(degraded={older: note, newer: note})
+    assert prod.next_backlog_hour(stored, now=_NOW) == older
+    assert prod.next_backlog_hour(stored, now=_NOW, skip={older}) == newer
+
+
+def test_hours_before_the_first_stored_row_are_not_gaps():
+    first = datetime(2026, 12, 9, 19, tzinfo=timezone.utc)
+    hole = datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
+    stored = []
+    hour = first
+    while hour < datetime(2026, 12, 11, 6, tzinfo=timezone.utc):
+        if hour != hole:
+            stored.append(_stored(hour))
+        hour += timedelta(hours=1)
+    assert prod.next_backlog_hour(stored, now=_NOW, first_window_end=first) == hole
+    assert prod.next_backlog_hour([], now=_NOW, first_window_end=None) is None
+
+
+def test_backlog_ignores_the_current_hour_and_anything_older_than_48_hours():
+    current = datetime(2026, 12, 11, 6, tzinfo=timezone.utc)
+    too_old = datetime(2026, 12, 9, 5, tzinfo=timezone.utc)
+    stored = _filled()
+    stored.append(_stored(too_old, missing=80))
+    assert prod.next_backlog_hour(stored, now=_NOW) is None
+    assert current not in {row.window_end for row in stored}
+
+
+def test_stored_rows_floor_to_the_hour():
+    parsed = prod.stored_hours_from_rows([
+        (datetime(2026, 12, 10, 1, 0, 1), {"meta:window_bus_buckets_missing": 37}, "never stored"),
+    ])
+    assert parsed[0].window_end == datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
+    from orion.schemas.causal_geometry import structure_row_degraded
+    assert structure_row_degraded(parsed[0].source_row_counts, parsed[0].notes)
+
+
+def test_backlog_does_not_publish_a_hour_that_is_still_degraded(monkeypatch):
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(prod, "load", lambda *a, **k: (np.zeros((1, 1)), ["body:a"], {}, np.array([0]), {}))
+    monkeypatch.setattr(prod, "window_closed", lambda *a, **k: True)
+    row = WholeBodyStructureV1(
+        structure_id=f"wbs:{END.isoformat()}",
+        generated_at=END,
+        window_start=END - timedelta(hours=24),
+        window_end=END,
+        span_start=END - timedelta(days=7),
+        source_row_counts={"meta:window_bus_buckets_missing": 80, "meta:window_body_buckets_missing": 0},
+    )
+    monkeypatch.setattr(prod, "build_structure", lambda *a, **k: row)
+    published = MagicMock()
+    monkeypatch.setattr(prod, "publish_structure", published)
+    result = prod.run_structure_cycle(
+        postgres_uri="postgresql://unused",
+        bus_url="redis://unused",
+        bus_enabled=False,
+        publish_degraded=False,
+        now=END + timedelta(minutes=2),
+    )
+    published.assert_not_called()
+    assert result["stage"] == "still_degraded"
+    assert result["published"] is False
+    assert result["structure_id"] == row.structure_id
+
+
 def test_empty_load_is_insufficient_not_an_exception():
     row = prod.build_structure(np.zeros((0, 0)), [], {}, np.arange(0), window_end=END, source_row_counts={})
     assert row.insufficient_data and row.notes == ["loader returned no channels"]
@@ -134,6 +269,8 @@ def test_hour_with_its_last_bus_bucket_missing_is_not_published(monkeypatch):
                                    require_closed=False)
     assert out["published"]
     assert any("never stored" in n for n in published[0]["structure"].notes)
+    from orion.schemas.causal_geometry import STRUCTURE_PUBLISHED_DEGRADED_KEY
+    assert published[0]["structure"].source_row_counts[STRUCTURE_PUBLISHED_DEGRADED_KEY] == 1
 
 
 def test_closed_hour_is_published_without_a_note(monkeypatch):
@@ -142,6 +279,8 @@ def test_closed_hour_is_published_without_a_note(monkeypatch):
     published = _patch_load(monkeypatch, raw, names, group, idx)
     prod.run_structure_cycle(postgres_uri="x", bus_url="y", now=END + timedelta(minutes=2))
     assert not any("never stored" in n for n in published[0]["structure"].notes)
+    from orion.schemas.causal_geometry import STRUCTURE_PUBLISHED_DEGRADED_KEY
+    assert STRUCTURE_PUBLISHED_DEGRADED_KEY not in published[0]["structure"].source_row_counts
 
 
 def test_hour_with_its_last_body_bucket_missing_is_not_closed():

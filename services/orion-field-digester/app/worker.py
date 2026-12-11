@@ -369,24 +369,18 @@ class FieldDigesterWorker:
         )
 
     def _structure_backlog_blocked(self, now: datetime) -> set[datetime]:
-        """Hours deferred recently enough that this cycle should not load them again.
-
-        A set is accepted so a caller that still holds the old shape keeps working
-        for one tick. The next defer stores a dict.
-        """
-        raw = getattr(self, "_structure_backlog_skip", None) or {}
-        if isinstance(raw, dict):
-            cutoff = now - timedelta(hours=BACKLOG_RETRY_HOURS)
-            # Compare the timestamps directly. A test freezes `datetime` with a
-            # subclass, so isinstance against that name would miss a real datetime.
-            return {hour for hour, when in raw.items() if when > cutoff}
-        return set(raw)
+        """Hours deferred recently enough that this cycle should not load them again."""
+        raw = getattr(self, "_structure_backlog_skip", None)
+        if not isinstance(raw, dict):
+            raw = {}
+        cutoff = now - timedelta(hours=BACKLOG_RETRY_HOURS)
+        # Compare the timestamps directly. A test freezes `datetime` with a
+        # subclass, so isinstance against that name would miss a real datetime.
+        return {hour for hour, when in raw.items() if when > cutoff}
 
     def _structure_backlog_remember(self, target: datetime, now: datetime) -> None:
         raw = getattr(self, "_structure_backlog_skip", None)
-        if isinstance(raw, set):
-            raw = {hour: now for hour in raw}
-        elif not isinstance(raw, dict):
+        if not isinstance(raw, dict):
             raw = {}
         raw[target] = now
         self._structure_backlog_skip = raw
@@ -395,8 +389,6 @@ class FieldDigesterWorker:
         raw = getattr(self, "_structure_backlog_skip", None)
         if isinstance(raw, dict):
             raw.pop(target, None)
-        elif isinstance(raw, set):
-            raw.discard(target)
 
     async def _structure_hour(self) -> None:
         """One hour's row: retry while the window is not closed, the load failed or the publish failed."""

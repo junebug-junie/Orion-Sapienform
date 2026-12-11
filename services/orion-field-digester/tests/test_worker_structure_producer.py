@@ -156,7 +156,7 @@ def _freeze_now(monkeypatch, moment: datetime) -> None:
 
 def test_backlog_scores_the_oldest_missed_hour_two_minutes_past_its_end(monkeypatch) -> None:
     worker = _make_worker(monkeypatch)
-    worker._structure_backlog_skip = set()
+    worker._structure_backlog_skip = {}
     worker._structure_last_cycle = {"ok": True, "stage": "completed", "structure_id": "wbs:live"}
     moment = datetime(2026, 12, 11, 6, 2, tzinfo=timezone.utc)
     _freeze_now(monkeypatch, moment)
@@ -186,7 +186,7 @@ def test_a_hour_that_is_not_ready_does_not_block_the_next_degraded_hour(monkeypa
     from orion.substrate.whole_body_structure_producer import StoredStructureHour, StructureHistory
 
     worker = _make_worker(monkeypatch)
-    worker._structure_backlog_skip = set()
+    worker._structure_backlog_skip = {}
     moment = datetime(2026, 12, 11, 6, 2, tzinfo=timezone.utc)
     _freeze_now(monkeypatch, moment)
     older = datetime(2026, 12, 10, 1, tzinfo=timezone.utc)

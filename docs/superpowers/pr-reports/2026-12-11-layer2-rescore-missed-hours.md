@@ -117,6 +117,9 @@ Not run. The live containers are still on the old image. Restart only after this
 - Finding: Orion's review. A clean row just under 72 missing buckets could never improve.
   - Fix: replace a clean row when the new row is clean and missing fewer buckets. A still-degraded row never overwrites.
   - Evidence: `test_a_clean_hour_is_replaced_when_the_new_row_has_fewer_holes` and `test_degraded_is_the_never_stored_note_or_more_than_a_quarter_of_the_buckets`
+- Finding: Orion's review. The skip memory still accepted a set, which production never stores. The tests were the only caller of that shape.
+  - Fix: the tests store a dict of hour to time. The set branches are gone.
+  - Evidence: `test_a_hour_that_is_not_ready_does_not_block_the_next_degraded_hour` and `test_a_stuck_hour_is_tried_again_after_the_cooldown`
 - Finding: Orion's review. The replace had no lock, and the Postgres 23505 path had no test. The "never stored" sentence was the only flag.
   - Fix: take `pg_advisory_xact_lock` on Postgres before the update. Stamp `meta:window_published_degraded`. Keep the note check so rows already stored still match.
   - Evidence: `test_replace_locks_the_row_on_postgres`, `test_postgres_unique_violation_reaches_the_replace`, and the never-stored publish test asserts the stamp.

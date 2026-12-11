@@ -79,7 +79,8 @@ What does record that this command asked:
 ## Stop does not recall a move
 
 A stop click, or a dropped websocket, calls `cancel_in_flight_turn`. That marks the live turn
-stopped, then tells the governor to kill the Bash. A move posted after the mark is refused
+stopped, then tells the governor to kill the Bash. Whether that kill lands during the command's
+40 s wait is not verified on the running system. A move posted after the mark is refused
 `not_live` ("this turn was stopped; a move already sent is not recalled").
 
 Stop does not recall a move that already passed the live-turn check. The Hub does not send a

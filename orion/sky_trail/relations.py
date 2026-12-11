@@ -23,7 +23,7 @@ SCOPED_VIEWS = frozenset({
     "thought_decision",  # issue #4318 narrow citations view
     "cockpit_turn_sighting",  # issue #4958 arm key stripped
     "harness_turn_trace",
-    "grammar_acts",  # scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql
+    "grammar_acts",  # issue #4858 replica plans and the holdback arm hidden
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _VIEW_RE = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+orion_scope\.(\w+)", re.IGNORECASE)

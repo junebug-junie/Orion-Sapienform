@@ -120,6 +120,9 @@ No Docker build. The map and the control plane are host user services. They were
 - Finding: a partial stop named the failure only in a short error string, and the kills that had already worked were not recorded. The stop also copied pane text into the reply, which would land in the predecessor's transcript.
   - Fix: a partial stop returns `stopped` and `failed` and logs `successor_stop_partial`. It does not log `successor_stopped`, so the star stays. The reply has no pane text. When the follow-up has a session id, the reply includes `claude --resume`.
   - Evidence: `test_a_partial_stop_leaves_the_marker_and_the_star` and `test_stopping_a_live_successor_kills_it_and_the_nudge_returns`.
+- Finding: on that 502 the command printed only the error string. The successors that had already died, and their resume lines, stayed in the JSON. The line for a follow-up that never finished starting had no test.
+  - Fix: `handoff stop` prints the stopped list, the resume lines, and the failed list, and says the note stays off while a successor is still up. A follow-up with no session id prints that there is nothing to resume.
+  - Evidence: `test_a_partial_stop_prints_what_stopped_and_what_is_still_up`, `test_cli_handoff_stop_posts_execute`.
 
 ## Restart required
 

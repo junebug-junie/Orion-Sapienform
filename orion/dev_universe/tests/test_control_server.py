@@ -643,9 +643,48 @@ def test_cli_handoff_stop_posts_execute(tmp_path, monkeypatch, capsys):
     quiet.call = lambda method, path, body=None: quiet.calls.append((method, path, body)) or {
         "session_id": A, "stopped": [{"tmux": "cc-stuck", "spawn_id": "sp-1"}], "nudge": False}
     assert cli_mod.run(["handoff", "stop"], env={"CLAUDE_CODE_SESSION_ID": A}, client=quiet) == 0
-    assert "stays off" in capsys.readouterr().out
+    quiet_out = capsys.readouterr().out
+    assert "stays off" in quiet_out
+    assert "No session id yet for cc-stuck" in quiet_out and "nothing to resume" in quiet_out
+    assert "pane" not in quiet_out
     assert cli_mod.run(["--actor", "juniper", "--session", A, "handoff", "stop"], env={}, client=fc) == 0
     assert fc.calls[1][2]["actor"] == "juniper" and fc.calls[1][2]["session_id"] == A
+
+
+def test_a_partial_stop_prints_what_stopped_and_what_is_still_up(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ORION_DEV_UNIVERSE_STATE", str(tmp_path))
+    (tmp_path / "control.token").write_text("tok\n")
+    body = {
+        "error": "could not stop every successor: cc-live (RuntimeError: busy)",
+        "stopped": [
+            {"tmux": "cc-dead", "spawn_id": "sp-1", "session_id": B,
+             "resume": f"cd /tmp/wt && claude --resume {B}"},
+            {"tmux": "cc-unstarted", "spawn_id": "sp-0"},
+        ],
+        "failed": [{"tmux": "cc-live", "spawn_id": "sp-2", "error": "RuntimeError: busy"}],
+    }
+
+    def refuse(payload, code):
+        def urlopen(req, timeout=60):
+            assert req.method == "POST" and req.full_url.endswith("/handoffs/stop")
+            assert req.get_header("X-du-token") == "tok"
+            raise cli_mod.urllib.error.HTTPError(
+                req.full_url, code, "no", hdrs=None, fp=io.BytesIO(json.dumps(payload).encode()))
+        return urlopen
+
+    monkeypatch.setattr(cli_mod.urllib.request, "urlopen", refuse(body, 502))
+    assert cli_mod.run(["handoff", "stop"], env={"CLAUDE_CODE_SESSION_ID": A}) == 1
+    err = capsys.readouterr().err
+    assert "cc-dead" in err and f"claude --resume {B}" in err
+    assert "No session id yet for cc-unstarted" in err and "nothing to resume" in err
+    assert "cc-live" in err and "RuntimeError: busy" in err
+    assert "still up" in err and "pane" not in err
+    # A refusal with no stopped or failed list stays a one-line error.
+    monkeypatch.setattr(cli_mod.urllib.request, "urlopen",
+                        refuse({"error": "session x has no live successor to stop"}, 409))
+    assert cli_mod.run(["handoff", "stop"], env={"CLAUDE_CODE_SESSION_ID": A}) == 1
+    plain = capsys.readouterr().err
+    assert "no live successor" in plain and "Could not stop" not in plain
 
 
 def test_cli_handoff_new_writes_a_private_prefilled_page(tmp_path, monkeypatch, capsys):

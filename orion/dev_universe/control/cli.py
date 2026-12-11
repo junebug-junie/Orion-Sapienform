@@ -46,7 +46,9 @@ DEFAULT_URL = "http://127.0.0.1:8791"
 
 
 class CliError(Exception):
-    pass
+    def __init__(self, message: str, body: dict | None = None):
+        super().__init__(message)
+        self.body = body if isinstance(body, dict) else {}
 
 
 class ControlDown(Exception):
@@ -86,11 +88,15 @@ class Client:
         except urllib.error.HTTPError as exc:
             if exc.code == 503:
                 raise ControlDown(f"{method} {path}: 503") from None
+            payload: dict | None = None
             try:
-                why = json.loads(exc.read() or b"{}").get("error")
-            except ValueError:
-                why = None
-            raise CliError(f"{method} {path} refused ({exc.code}): {why or exc.reason}") from None
+                parsed = json.loads(exc.read() or b"{}")
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except (ValueError, OSError):
+                payload = None
+            why = payload.get("error") if payload else None
+            raise CliError(f"{method} {path} refused ({exc.code}): {why or exc.reason}", body=payload) from None
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, TimeoutError):
                 raise CliError(f"{method} {path}: no answer from the control plane within 60 s. "
@@ -180,6 +186,30 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _stop_report(r: dict, *, partial: bool) -> str:
+    """What handoff stop prints. A partial stop names what died and what is still up."""
+    stopped = [s for s in (r.get("stopped") or []) if isinstance(s, dict)]
+    failed = [s for s in (r.get("failed") or []) if isinstance(s, dict)]
+    names = ", ".join(str(s.get("tmux") or "?") for s in stopped) or ("(none)" if partial else "(already gone)")
+    if partial:
+        note = "The handoff note stays off: a successor is still up."
+    elif r.get("nudge"):
+        note = "The handoff note will show again in this session."
+    else:
+        note = "The handoff note stays off: the marker could not be removed."
+    resumes = [str(s["resume"]) for s in stopped if s.get("resume")]
+    extra = ("\nTo open that session again:\n" + "\n".join(resumes)) if resumes else ""
+    unnamed = [str(s.get("tmux") or "?") for s in stopped if not s.get("session_id")]
+    if unnamed:
+        extra += ("\nNo session id yet for " + ", ".join(unnamed)
+                  + ". It never finished starting, so there is nothing to resume.")
+    if not partial:
+        return f"stopped successor tmux {names}. {note}{extra}"
+    bits = [f"{s.get('tmux') or '?'} ({s.get('error') or 'still up'})" for s in failed]
+    return (f"stopped successor tmux {names}. Could not stop: {', '.join(bits) or '(none named)'}. "
+            f"{note}{extra}")
+
+
 def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, client: Client | None = None,
         out=None) -> int:
     out = out or sys.stdout
@@ -197,18 +227,16 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             if not sid:
                 raise CliError("handoff stop needs the predecessor session id (--session)")
             client = client or Client(args.url, _token(state, token_name))
-            r = _post(client, "/handoffs/stop", actor, "execute", session_id=sid)
-            stopped = r.get("stopped") or []
-            names = ", ".join(str(s.get("tmux") or "?") for s in stopped) or "(already gone)"
-            note = ("The handoff note will show again in this session." if r.get("nudge")
-                    else "The handoff note stays off: the marker could not be removed.")
-            resumes = [str(s.get("resume")) for s in stopped if s.get("resume")]
-            extra = ("\nTo open that session again:\n" + "\n".join(resumes)) if resumes else ""
-            unnamed = [str(s.get("tmux")) for s in stopped if not s.get("session_id")]
-            if unnamed:
-                extra += ("\nNo session id yet for " + ", ".join(unnamed)
-                          + ". It never finished starting, so there is nothing to resume.")
-            print(f"stopped successor tmux {names}. {note}{extra}", file=out)
+            try:
+                r = _post(client, "/handoffs/stop", actor, "execute", session_id=sid)
+            except CliError as exc:
+                # A 502 keeps stopped and failed on the body. Print them. The log line is not what
+                # the person who ran the command sees.
+                if exc.body.get("stopped") or exc.body.get("failed"):
+                    print("universe: " + _stop_report(exc.body, partial=True), file=sys.stderr)
+                    return 1
+                raise
+            print(_stop_report(r, partial=False), file=out)
             return 0
         if args.cmd == "handoff":
             page = Path(args.path).expanduser().resolve()

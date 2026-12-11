@@ -16,6 +16,8 @@ The live memory-card link table has no rows, while thousands of cards exist. Eit
 
 Recall does not follow that feeling-to-situation link when it looks at neighboring cards. That choice waits. issue #4992.
 
+A feeling link that still cannot be written is named on the approve response. It is not stored. issue #5018.
+
 ## What this changes
 
 After this patch, approving a draft keeps the link from a feeling's card to its situation card when the feeling has no id, or when the id is a web address. Two feelings about the same people keep their own links, including when one trust word has a stray space, or only one of them has an id.
@@ -138,7 +140,7 @@ The running Hub still has the old projector until that image is rebuilt. This pu
 ## Risks / concerns
 
 - Severity: low
-- Concern: the live link table is still 0. This patch does not write a row. Two feelings with no ids, the same holder, the same target, and the same trust word still produce no link, because the graph cannot tell them apart. Recall does not walk this link. That is issue #4992.
+- Concern: the live link table is still 0. This patch does not write a row. Two feelings with no ids, the same holder, the same target, and the same trust word still produce no link, because the graph cannot tell them apart. Recall does not walk this link. That is issue #4992. A dropped link is named on the approve response and is not stored. That is issue #5018.
 - Mitigation: the table stays. issue #4898 stays open until a real approve writes a row. People and things that are not cards still do not become links.
 
 ## PR link

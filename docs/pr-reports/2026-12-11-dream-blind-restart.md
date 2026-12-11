@@ -20,6 +20,7 @@ The dream hypothesis experiment. A sleep pairs memories and also builds comparis
 - Orion's 9 December notes that compare the dream arm to the control are still readable. Whether they stay is issue #5001. This patch does not delete them. A second register row, from 19 November, is on that same issue.
 - A same-kind pair, or a pair with no time, can only be the comparison arm, and the prompt prints the ref kind. That is issue #5012. This patch does not change how pairs are built.
 - `GET /api/dream/cycles/{id}` and `POST /dreams/cycle/run` still return the arm. That is issue #5013. This patch does not change those routes.
+- The offer trusts `RESTARTED_AT`. Nothing records which prompt built a dream-day. That is issue #5017. This patch does not add a version stamp.
 
 ## What this changes
 
@@ -151,6 +152,9 @@ Hub serves the offer gate. Durable-runs serves the prompt. A dream cycle stored 
 - Severity: medium
 - Concern: two HTTP handlers still return the arm, with no auth check in the handler.
 - Mitigation: issue #5013. Orion could not open Hub from their container. Reachability by Orion's tools is unverified.
+- Severity: medium
+- Concern: the offer trusts the clock. A dream-day on the old prompt after 09:21 UTC would sit inside the window until someone moves the clock.
+- Mitigation: issue #5017. Rebuild after merge, from the clean primary checkout. Do not deploy this branch.
 
 ## PR link
 

@@ -673,7 +673,7 @@ def cmd_body_move(args: list[str], out: Out, post=None) -> str:
     from orion.dig import body_move as bm
 
     try:
-        lines, answer = bm.move(args, post=post)
+        lines, answer = bm.move(args, post=post, home=home())
     except bm.BodyMoveError as exc:
         raise DigError(f"body move: {exc}") from exc
     path = out.write("body-move", answer)

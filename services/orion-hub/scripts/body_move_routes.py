@@ -10,9 +10,11 @@ Order:
    Docker's pools at the turn's ingress): refused `origin_not_allowed`. That flag is not proof she typed
    it; see live_turns.py for its limits.
 3. One move at a time per turn, and at most MAX_MOVES_PER_TURN sent per turn.
-4. The Hub sends the Cortex request for `skills.body.traverse.v1` with `utterance_origin="juniper"` and
-   the four words in `skill_args`, the same way the container bring-up route sends its skill. The verb's
-   own checks (origin, words, armed session, effort), the Pi's lease and its admission all still apply.
+4. The Hub sends the Cortex request for `skills.body.traverse.v1` with `utterance_origin="juniper"`
+   (the verb's chat gate: this ask is inside her turn, not a claim that she chose the motion) and
+   `move_chooser="orion"`, and the four words in `skill_args`. The verb's own checks (origin, words,
+   armed session, effort), the Pi's lease and its admission all still apply. The Pi stores the move
+   as source=orion, who=orion.
 5. The answer is the verb's result (status, reason, summary, action_id).
 
 This route answers ONLY callers on a Docker network: Orion's turn runs in the harness governor there.
@@ -84,8 +86,10 @@ def build_move_request(req: BodyMoveRequest, *, move_corr: str) -> Any:
         metadata={
             "skill_args": {"motion": req.motion, "effort": req.effort, "duration_ms": req.duration_ms,
                            "why": req.why},
-            # Step 2 checked it: a live turn Juniper typed in a Hub browser.
+            # Gate mark only (D6): the verb accepts a chat turn with Juniper and nothing else.
+            # Not authorship. The Pi writes source=orion, who=orion. move_chooser names who chose.
             "utterance_origin": "juniper",
+            "move_chooser": "orion",
             "body_move_turn_id": req.turn_id,
         },
     )
@@ -109,6 +113,10 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         return _refuse(req, None, "origin_not_allowed", "this route answers only Orion's turn sandbox", "caller")
     turn = live_turns.lookup(req.turn_id)
     if turn is None:
+        if live_turns.is_stopped(req.turn_id):
+            # Stop hid the entry. A move that already passed this check is still in flight.
+            return _refuse(req, None, "origin_not_allowed",
+                           "this turn was stopped; a move already sent is not recalled", "not_live")
         return _refuse(req, None, "origin_not_allowed",
                        f"turn {req.turn_id} is not a chat turn running on this Hub now", "not_live")
     if not turn.browser_turn_outside_docker:

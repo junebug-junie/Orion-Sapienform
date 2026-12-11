@@ -4,11 +4,15 @@ Issue #4932; spec docs/superpowers/specs/2026-12-10-body-move-chat-surface-spec.
 
 Run it in a chat turn with Juniper, only while she has armed a session at the car (`body car` shows
 it). The command sends the turn's id (`ORION_TURN_CORRELATION_ID`) and the four words to the Hub
-(`POST /api/body/move`). The Hub checks that the id is a turn running now that Juniper typed in a Hub
-browser, then asks Cortex for `skills.body.traverse.v1`. The verb, the Pi's lease and its admission
-decide; this command only prints their answer. It never retries: a second move is a new choice.
+(`POST /api/body/move`). The Hub checks that the id is a turn running now from her Hub chat, then
+asks Cortex for `skills.body.traverse.v1`. The verb, the Pi's lease and its admission decide; this
+command only prints their answer. It never retries: a second move is a new choice.
 
 "completed" means the Uno ran the motor command, not that the wheels moved.
+
+Every ask appends to ``$ORION_DIG_HOME/body/moves.jsonl`` before the Hub call, and again with the
+outcome, including when the call is lost and no result file is written. The line says chooser
+orion. It does not carry why (issue #4948).
 """
 from __future__ import annotations
 
@@ -16,6 +20,8 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from orion.dig.look import turn_id
@@ -30,6 +36,10 @@ MOTIONS = ("forward", "back", "spin_left", "spin_right")
 EFFORTS = ("low", "medium")
 MIN_MS, MAX_MS = 200, 1000
 WHY_MAX_CHARS = 280
+# Orion's own notebook of asks. Not a Hub log, and not the Pi's row (issue #4956).
+TRACE_REL = "body/moves.jsonl"
+CHOOSER = "orion"
+TRACE_NOTE = "recorded in body/moves.jsonl as your ask (chooser orion)"
 
 USAGE = ('usage: body move forward|back|spin_left|spin_right low|medium <200-1000 ms> --why "<your reason>"\n'
          "  one move of your car body; only in a chat turn with Juniper, only in a session she armed at the car\n"
@@ -73,6 +83,44 @@ def parse(args: list[str]) -> dict[str, Any]:
     return {"motion": motion, "effort": effort, "duration_ms": duration_ms, "why": why}
 
 
+def trace_path(home: Path) -> Path:
+    return Path(home) / TRACE_REL
+
+
+def append_trace(home: Optional[Path], record: dict[str, Any]) -> bool:
+    """Append one ask line. A disk error never hides the Hub's answer. why is not a field."""
+    if home is None:
+        return False
+    record.pop("why", None)
+    try:
+        path = trace_path(home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+            fh.flush()
+        return True
+    except OSError:
+        return False
+
+
+def _trace(home: Optional[Path], *, asked_at: str, turn_id_value: str, words: dict[str, Any],
+           outcome: str, reason: str = "", sent: Optional[bool] = None,
+           action_id: Optional[str] = None, move_corr: Optional[str] = None) -> bool:
+    return append_trace(home, {
+        "asked_at": asked_at,
+        "turn_id": turn_id_value,
+        "chooser": CHOOSER,
+        "motion": words["motion"],
+        "effort": words["effort"],
+        "duration_ms": words["duration_ms"],
+        "outcome": outcome,
+        "reason": reason,
+        "sent": sent,
+        "action_id": action_id,
+        "move_corr": move_corr,
+    })
+
+
 def _post_json(url: str, payload: dict, timeout: float) -> Any:
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json"}, method="POST")
@@ -80,33 +128,72 @@ def _post_json(url: str, payload: dict, timeout: float) -> Any:
         return json.loads(resp.read())
 
 
-def move(args: list[str], *, post: Optional[Post] = None, environ: Optional[dict] = None) -> tuple[list[str], dict]:
-    """Ask once. Returns (lines to print, the full answer). Raises BodyMoveError when it could not ask."""
+def _with_trace(message: str, recorded: bool) -> str:
+    return f"{message}\n{TRACE_NOTE}" if recorded else message
+
+
+def move(args: list[str], *, post: Optional[Post] = None, environ: Optional[dict] = None,
+         home: Optional[Path] = None) -> tuple[list[str], dict]:
+    """Ask once. Returns (lines to print, the full answer). Raises BodyMoveError when it could not ask.
+
+    When ``home`` is set, the ask is appended to ``body/moves.jsonl`` before the Hub call, and again
+    with the outcome. A lost connection still leaves the first line: the result file is not written
+    on this raise, and issue #4956 stores no row.
+    """
     words = parse(args)
     tid = turn_id(environ)
+    asked_at = datetime.now(timezone.utc).isoformat()
     if not tid:
-        raise BodyMoveError("only inside a chat turn (no ORION_TURN_CORRELATION_ID here); nothing was sent")
+        recorded = _trace(home, asked_at=asked_at, turn_id_value="", words=words, outcome="not_sent",
+                          reason="no_turn", sent=False)
+        raise BodyMoveError(_with_trace(
+            "only inside a chat turn (no ORION_TURN_CORRELATION_ID here); nothing was sent", recorded))
+    # Written before the post. A kill during the wait still leaves this line.
+    recorded = _trace(home, asked_at=asked_at, turn_id_value=tid, words=words, outcome="asked")
     payload = {"turn_id": tid, **words}
     url = hub_url(environ) + MOVE_PATH
     try:
         answer = (post or _post_json)(url, payload, HTTP_TIMEOUT_SEC)
     except urllib.error.HTTPError as exc:
         if 400 <= exc.code < 500:
-            raise BodyMoveError(f"the Hub refused the request (HTTP {exc.code}); nothing was sent") from exc
-        raise BodyMoveError(f"the Hub failed (HTTP {exc.code}): whether the car moved is unknown; "
-                            "body car lists only moves the Pi answered, so ask Juniper what the car did") from exc
+            recorded = _trace(home, asked_at=asked_at, turn_id_value=tid, words=words, outcome="refused",
+                              reason=f"http_{exc.code}", sent=False) or recorded
+            raise BodyMoveError(_with_trace(
+                f"the Hub refused the request (HTTP {exc.code}); nothing was sent", recorded)) from exc
+        recorded = _trace(home, asked_at=asked_at, turn_id_value=tid, words=words, outcome="unknown",
+                          reason=f"http_{exc.code}", sent=None) or recorded
+        raise BodyMoveError(_with_trace(
+            f"the Hub failed (HTTP {exc.code}): whether the car moved is unknown; "
+            "body car lists only moves the Pi answered, so ask Juniper what the car did", recorded)) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         # The Hub may have sent the request before the connection broke.
-        raise BodyMoveError(f"could not hear the Hub ({type(exc).__name__}): whether the car moved is unknown; "
-                            "body car lists only moves the Pi answered, so ask Juniper what the car did") from exc
+        recorded = _trace(home, asked_at=asked_at, turn_id_value=tid, words=words, outcome="unknown",
+                          reason=type(exc).__name__, sent=None) or recorded
+        raise BodyMoveError(_with_trace(
+            f"could not hear the Hub ({type(exc).__name__}): whether the car moved is unknown; "
+            "body car lists only moves the Pi answered, so ask Juniper what the car did", recorded)) from exc
     except ValueError as exc:
-        raise BodyMoveError("the Hub answered with something unreadable: whether the car moved is unknown") from exc
+        recorded = _trace(home, asked_at=asked_at, turn_id_value=tid, words=words, outcome="unknown",
+                          reason="unreadable", sent=None) or recorded
+        raise BodyMoveError(_with_trace(
+            "the Hub answered with something unreadable: whether the car moved is unknown", recorded)) from exc
     if not isinstance(answer, dict):
-        raise BodyMoveError("the Hub answered with something unreadable: whether the car moved is unknown")
-    return render(answer, words), answer
+        recorded = _trace(home, asked_at=asked_at, turn_id_value=tid, words=words, outcome="unknown",
+                          reason="unreadable", sent=None) or recorded
+        raise BodyMoveError(_with_trace(
+            "the Hub answered with something unreadable: whether the car moved is unknown", recorded))
+    action_id = answer.get("action_id")
+    move_corr = answer.get("move_corr")
+    recorded = _trace(home, asked_at=asked_at, turn_id_value=tid, words=words,
+                      outcome=str(answer.get("status") or "unknown"),
+                      reason=str(answer.get("reason") or ""),
+                      sent=answer.get("sent") if isinstance(answer.get("sent"), bool) else None,
+                      action_id=action_id if isinstance(action_id, str) else None,
+                      move_corr=move_corr if isinstance(move_corr, str) else None) or recorded
+    return render(answer, words, traced=recorded), answer
 
 
-def render(answer: dict, words: dict) -> list[str]:
+def render(answer: dict, words: dict, *, traced: bool = False) -> list[str]:
     status = str(answer.get("status") or "unknown")
     reason = str(answer.get("reason") or "")
     summary = str(answer.get("summary") or "").strip()
@@ -127,7 +214,9 @@ def render(answer: dict, words: dict) -> list[str]:
             lines.append("completed = the motor command ran; no camera verdict, so it does not prove the wheels moved")
     if answer.get("action_id"):
         lines.append(f"action {answer['action_id']} (body car lists it once the Pi's record lands)")
+    if traced:
+        lines.append(TRACE_NOTE)
     return lines
 
 
-__all__ = ["BodyMoveError", "USAGE", "hub_url", "move", "parse", "render"]
+__all__ = ["BodyMoveError", "TRACE_NOTE", "USAGE", "append_trace", "hub_url", "move", "parse", "render"]

@@ -119,3 +119,14 @@ def test_a_turn_that_raises_is_removed(monkeypatch):
         asyncio.run(to.execute_unified_turn(correlation_id="corr-x", utterance_origin="juniper",
                                             payload={"surface_context": {"surface": "hub_desktop"}}))
     assert live_turns.lookup("corr-x") is None
+
+
+def test_stop_hides_the_turn_and_does_not_clear_a_move_already_claimed():
+    with live_turns.opened("c1", browser_turn_outside_docker=True) as turn:
+        assert live_turns.claim_move(turn) is None
+        assert live_turns.stop("c1") is True
+        assert live_turns.lookup("c1") is None and live_turns.is_stopped("c1") is True
+        # The holder still finishes. Stop does not recall the move.
+        live_turns.finish_move(turn, sent=True)
+        assert turn.moves_sent == 1 and turn.move_in_flight is False
+    assert live_turns.is_stopped("c1") is False

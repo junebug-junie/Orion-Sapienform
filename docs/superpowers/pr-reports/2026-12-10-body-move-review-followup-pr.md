@@ -1,0 +1,138 @@
+# PR report: stop hides a chat turn immediately, and an unknown move ask is written down
+
+## Why this exists
+
+Orion's review of the chat move landed after PR #4960 had already merged. Two answers were still wrong in the running code. A stop click did not hide the turn until the turn function returned, so a move posted during that gap could still go out. And when the Hub connection failed, the command raised before it wrote a result file, so Orion had no record of having asked.
+
+## The broader arc
+
+The body car arc: Orion moves its car body, one small move at a time, only in a chat with Juniper while she is at the car. Spec: `docs/superpowers/specs/2026-12-10-body-move-chat-surface-spec.md`.
+
+## What came before
+
+- PR #4960 built `dig body move` and the Hub route that checks the turn is Juniper's chat. Juniper merged it before this follow-up was pushed.
+- PR #4961 changed the move id to a plain UUID, because a `bodymove-` prefix failed the bus message and no move was sent. This branch keeps that id.
+
+## Related tickets
+
+- Orion's chat turn can ask the car to move, and that issue stays open until a live attended move (issue #4932).
+- An ask the Pi never answers still leaves no Postgres row and no act. This change does not add that row. A refusal before the Pi is asked is outside that ticket (issue #4956).
+- What the free-text why may say, and where it may travel, is still Juniper's decision. This change does not put why in the ask file or in a new log line (issue #4948).
+- A live turn id is still enough to ask. A per-turn token is not in this change (issue #4959).
+
+## What this changes
+
+After a stop click, a later move from that turn is refused. A move that already got past the check is not pulled back. When Orion asks, `body/moves.jsonl` records the ask before the Hub call and again with the outcome, including a lost connection, and it does not store why.
+
+## What this does not do
+
+- No live move is claimed. The first chat move failed on the id (PR #4961) and has not been retried on the running Hub.
+- Stop does not call the car back. The Hub publishes the same governor cancel every stop uses. Whether that kill lands inside the 40 second wait is not verified on the running system.
+- The Hub page's normal chat is the websocket, and the stop button only knows that connection. `POST /api/chat` is the fallback when the socket is down, and that path cannot be stopped.
+- `source=orion` on the Pi row names the channel. It does not record that Orion picked the direction, the effort, and the why. No act is opened at ask time.
+- The Hub is not rebuilt here. The route change reaches the car only after the Hub is rebuilt on the main checkout.
+
+## Summary
+
+- Stop marks the live turn before the governor is told. A post after that mark is `not_live`, with the detail that a move already sent is not recalled.
+- `body/moves.jsonl` is written before the Hub post and again with the outcome. A lost connection or a Hub 5xx is `unknown` with `sent` null. The why is not in the file.
+- A skill result for another verb, or an action id that does not start with `orion-`, counts as unknown. A verb refusal with no action id is still that verb's answer and does not use up one of the three moves.
+- The move id stays a plain UUID from PR #4961.
+
+## Outcome moved
+
+A move posted after stop is refused. An ask that never gets a result file is still in the ask file, so "did I ask the car today" does not depend on Hub logs.
+
+## Current architecture
+
+`dig body move` posts the four words to Hub `POST /api/body/move`. The Hub checks an in-memory live turn, then asks Cortex to run the move verb. The Pi admits the move with `source=orion`. Stop on the Hub page cancels the websocket turn and publishes a harness cancel. HTTP `/api/chat` is the fallback and is not in that cancel map.
+
+## Architecture touched
+
+- Hub route `services/orion-hub/scripts/body_move_routes.py`
+- Live-turn stop mark, already on main from PR #4960; this change adds the tests and the refusal detail
+- `orion/dig/body_move.py` ask file
+- Spec and the Hub and dig READMEs
+
+## Files changed
+
+- `services/orion-hub/scripts/body_move_routes.py`: stopped turns say a sent move is not recalled; the request carries `move_chooser=orion`; the UUID id from PR #4961 stays
+- `services/orion-hub/scripts/turn_cancel.py`: unchanged here; the mark-before-cancel call is already on main
+- `orion/hub/live_turns.py`: unchanged here; `stop` is already on main
+- `services/orion-hub/tests/test_body_move_routes.py`: stop, why length, verb-result filter, and the UUID envelope test
+- `services/orion-hub/tests/test_live_turns.py`: stop hides the turn and does not clear a claimed move
+- `services/orion-hub/tests/test_turn_cancel.py`: the mark happens before the governor publish
+- `orion/dig/body_move.py`: ask file, including the unknown path, with no why
+- `orion/dig/__main__.py`: the command passes the dig home so the file is written
+- `orion/dig/tests/test_body_move_cmd.py`: unknown and heard answers
+- `orion/embodiment/body_traverse.py`: comment only; the gate is unchanged
+- `docs/superpowers/specs/2026-12-10-body-move-chat-surface-spec.md`: who chose, stop, and what each outcome leaves
+- `services/orion-hub/README.md`, `orion/dig/README.md`: the same three facts in short
+- `docs/superpowers/pr-reports/2026-12-10-body-move-surface-pr.md`: the review findings on the original report
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: a stopped turn is refused `not_live` with a clearer detail. The dig command writes `body/moves.jsonl`.
+- Compatibility notes: the HTTP body is unchanged. The move id stays the plain UUID from PR #4961.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+services/orion-hub: pytest tests/test_body_move_routes.py tests/test_live_turns.py tests/test_turn_cancel.py -> 43 passed
+repo root: pytest orion/dig/tests/test_body_move_cmd.py tests/test_body_move_verb_has_one_caller.py -> 24 passed
+```
+
+## Evals run
+
+```text
+None. The proof of a real move is still the attended try (issue #4932).
+```
+
+## Docker/build/smoke checks
+
+```text
+No image build. The Hub route is not on the running Hub until a rebuild from the main checkout.
+```
+
+## Review findings fixed
+
+- Finding: stop did not hide the live turn before the governor cancel, and the earlier reply cited the wrong test.
+  - Fix: the mark was already called first on main; this adds `test_cancel_marks_the_live_turn_stopped_before_the_governor_is_told` and `test_a_move_posted_after_stop_is_refused_not_live`.
+  - Evidence: both tests passed in the 43.
+- Finding: a lost connection left no dig file.
+  - Fix: `body/moves.jsonl` records `asked` before the post and `unknown` when the call fails.
+  - Evidence: `test_an_unknown_outcome_is_in_the_trace_and_the_why_is_not` and `test_cli_unknown_writes_the_trace_and_no_result_file`.
+- Finding: the route could treat another skill's result as this move.
+  - Fix: already on main from PR #4960's last commit; this adds the tests, and keeps a verb refusal with no action id as that verb's answer.
+  - Evidence: `test_a_result_that_is_not_this_verb_is_unknown`, `test_a_verb_refusal_with_no_action_id_is_still_the_verbs_answer`.
+
+## Restart required
+
+```bash
+cd /mnt/scripts/Orion-Sapienform && git pull --ff-only && scripts/safe_docker_build.sh orion-hub up -d --build
+```
+
+The dig command ships in the governor image too. Rebuild that only if the running governor is not built from this commit. Not done in this change.
+
+## Risks / concerns
+
+- Severity: low. The route change is a refusal path and an ask file. The UUID id from PR #4961 is kept.
+- Concern: the recreated `feat/body-move-surface` branch does not contain PR #4961. Do not merge that branch.
+- Mitigation: this pull request is the one that contains both.
+- Issues opened: none. Issues closed: none. Issue #4932 stays open until a live move.
+
+## PR link
+
+Filled in the pull request this branch opens.

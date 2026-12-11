@@ -1,6 +1,7 @@
 """`dig body move` (issue #4932): argument checks, the turn id, what it posts, what it prints."""
 from __future__ import annotations
 
+import json
 import urllib.error
 
 import pytest
@@ -96,6 +97,39 @@ def test_cli_routes_body_move(monkeypatch, tmp_path, capsys):
     assert dig.main(["body", "move", *ARGS]) == 0
     out = capsys.readouterr().out
     assert "refused (no_session)" in out and "full result:" in out
+
+
+def test_an_unknown_outcome_is_in_the_trace_and_the_why_is_not(tmp_path):
+    post = Recorder(error=urllib.error.URLError("reset"))
+    with pytest.raises(bm.BodyMoveError, match="whether the car moved is unknown") as raised:
+        bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
+    assert bm.TRACE_NOTE in str(raised.value)
+    text = (tmp_path / "body" / "moves.jsonl").read_text(encoding="utf-8")
+    assert "doorway" not in text and "why" not in text
+    asked, done = (json.loads(line) for line in text.splitlines())
+    assert asked["outcome"] == "asked" and asked["chooser"] == "orion" and asked["sent"] is None
+    assert asked["motion"] == "forward" and asked["turn_id"] == "turn-7"
+    assert done["outcome"] == "unknown" and done["reason"] == "URLError" and done["sent"] is None
+
+
+def test_a_heard_answer_records_the_outcome_as_orions_ask(tmp_path):
+    post = Recorder({"status": "refused", "reason": "no_session", "sent": False, "summary": "no session"})
+    lines, _ = bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
+    assert bm.TRACE_NOTE in lines
+    rows = [json.loads(line) for line in (tmp_path / "body" / "moves.jsonl").read_text().splitlines()]
+    assert [row["outcome"] for row in rows] == ["asked", "refused"]
+    assert rows[1]["chooser"] == "orion" and rows[1]["sent"] is False and rows[1]["reason"] == "no_session"
+
+
+def test_cli_unknown_writes_the_trace_and_no_result_file(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "turn-7")
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setattr(bm, "_post_json", Recorder(error=urllib.error.URLError("reset")))
+    assert dig.main(["body", "move", *ARGS]) == 1
+    err = capsys.readouterr().err
+    assert "unknown" in err and "moves.jsonl" in err
+    assert (tmp_path / "body" / "moves.jsonl").is_file()
+    assert list(tmp_path.glob("dig/**/body-move-*.json")) == []
 
 
 def test_cli_bad_words_exit_1_with_usage(monkeypatch, tmp_path, capsys):

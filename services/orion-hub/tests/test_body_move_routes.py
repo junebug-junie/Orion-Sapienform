@@ -89,6 +89,8 @@ def test_live_juniper_turn_sends_the_verb_with_the_words_where_the_adapter_reads
     assert req.verb == "skills.body.traverse.v1" and corr == body["move_corr"] and timeout == mod.RPC_TIMEOUT_SEC
     assert req.metadata["skill_args"] == WORDS          # verb_adapters._skill_args reads metadata.skill_args
     assert req.metadata["utterance_origin"] == "juniper"
+    # Gate mark, not authorship. The chooser is a separate field.
+    assert req.metadata["move_chooser"] == "orion"
     assert req.metadata["body_move_turn_id"] == "turn-1"
     # No dispatch flag: the verb's origin gate would refuse it.
     assert not (req.options or {}).get("policy_dispatch_only") and not (req.options or {}).get("source")
@@ -215,3 +217,44 @@ def test_the_move_id_fits_the_bus_envelope(client):
     assert corr == body["move_corr"]
     BaseEnvelope(kind="cortex.gateway.chat.request", source=ServiceRef(name="orion-hub"), correlation_id=corr,
                  payload=holder["cortex"].calls[0][0].model_dump())
+
+
+def test_why_over_280_characters_is_rejected(client):
+    tc, holder = client
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        resp = tc.post("/api/body/move", json={"turn_id": "turn-1", **{**WORDS, "why": "x" * 281}})
+    assert resp.status_code == 422 and holder["cortex"].calls == []
+
+
+@pytest.mark.parametrize("skill", [
+    {"status": "completed", "action_id": "rc-1", "sent": True},
+    {"status": "completed", "skill_name": "skills.other.v1", "action_id": "orion-1", "sent": True},
+])
+def test_a_result_that_is_not_this_verb_is_unknown(client, skill):
+    tc, holder = client
+    holder["cortex"] = FakeCortex(skill)
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 1
+    assert (body["status"], body["reason"], body["sent"]) == ("outcome_unknown", "no_skill_result", True)
+
+
+def test_a_verb_refusal_with_no_action_id_is_still_the_verbs_answer(client):
+    tc, holder = client
+    holder["cortex"].skill_result = {"status": "refused", "reason": "no_session", "sent": False}
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 0
+    assert body["reason"] == "no_session" and body["sent"] is False
+
+
+def test_a_move_posted_after_stop_is_refused_not_live(client, caplog):
+    tc, holder = client
+    caplog.set_level("INFO")
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        assert live_turns.stop("turn-1") is True
+        body = _post(tc)
+    assert body["status"] == "refused" and body["reason"] == "origin_not_allowed"
+    assert "stopped" in body["detail"] and "not recalled" in body["detail"]
+    assert "why_code=not_live" in caplog.text
+    assert holder["cortex"].calls == []

@@ -73,7 +73,8 @@ OUTCOME_UNKNOWN = "outcome_unknown"
 # non-unified path (an eval script, a coding session) gets the same mark. The guards that do not depend on
 # it are on the Pi: a lease Juniper armed at the car and RC activity in the last 300 s. The one surface that
 # passes the four words (issue #4932), Hub POST /api/body/move (services/orion-hub/scripts/body_move_routes.py),
-# sets the mark only for a turn running now that Juniper typed in a Hub browser (orion/hub/live_turns.py).
+# sets the mark only after the live-turn check. The mark means the ask is inside her chat. It is not
+# authorship. The Pi's source=orion names the channel. The dig ask file says chooser=orion.
 CHAT_ORIGIN = "juniper"
 CHAT_TRIGGER_SOURCE = "cortex-orch"
 

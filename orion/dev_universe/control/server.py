@@ -27,6 +27,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import threading
@@ -257,21 +258,6 @@ def kill_tmux_server(tmux: str, *, run=resume_mod._run) -> None:
         run(["tmux", "-L", tmux, "kill-server"])
 
 
-def capture_pane_tail(tmux: str, *, run=resume_mod._run) -> str | None:
-    """The last lines of a cc-* pane, so a stop can show what it killed. None when the pane
-    cannot be read. A missing pane is not a reason to skip the stop."""
-    if not live_mod.TMUX_NAME_RE.match(tmux or ""):
-        return None
-    try:
-        cap = run(["tmux", "-L", tmux, "capture-pane", "-p", "-t", tmux])
-    except Exception:
-        return None
-    if getattr(cap, "returncode", 1) != 0:
-        return None
-    text = "\n".join((getattr(cap, "stdout", None) or "").rstrip().split("\n")[-20:]).strip()
-    return text or None
-
-
 def _write_private(path: Path, text: str) -> None:
     """Replace a file's text through a temp file and a rename; mode 600."""
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
@@ -291,9 +277,9 @@ def _write_private(path: Path, text: str) -> None:
 # ----- the control plane state and actions ----------------------------------------------
 
 class Refused(Exception):
-    def __init__(self, status: int, reason: str):
+    def __init__(self, status: int, reason: str, detail: dict | None = None):
         super().__init__(reason)
-        self.status, self.reason = status, reason
+        self.status, self.reason, self.detail = status, reason, detail or None
 
 
 class Control:
@@ -305,9 +291,7 @@ class Control:
                  tmux_exists: Callable[[str], bool] = live_mod.tmux_exists, clock: Callable[[], float] = time.time,
                  main_checkout: str = MAIN_CHECKOUT,
                  settle: Callable[[str], tuple[bool, str | None]] = settle_check,
-                 kill_tmux: Callable[[str], None] = kill_tmux_server,
-                 capture: Callable[[str], str | None] = capture_pane_tail,
-                 projects_root: Path | str | None = None):
+                 kill_tmux: Callable[[str], None] = kill_tmux_server, projects_root: Path | str | None = None):
         self.state = default_state_dir(state)
         self.log = EventLog(self.state)
         # One cached fold of log.jsonl, advanced from its last offset (control/fold.py).
@@ -319,7 +303,7 @@ class Control:
         self.launch, self.type_text, self.live_source = launch, type_text, live
         self.snapshot_source = snapshot or self._read_snapshot
         self.tmux_exists, self.clock, self.main_checkout = tmux_exists, clock, main_checkout
-        self.settle, self.kill_tmux, self.capture = settle, kill_tmux, capture
+        self.settle, self.kill_tmux = settle, kill_tmux
         self.lock = threading.Lock()
         self.flag_cursor = 0
         self.recent_edits: list[dict] = []
@@ -726,6 +710,17 @@ class Control:
                 current = False
         return current
 
+    def _stop_row(self, h: dict, tmux: str, bound: dict[str, str]) -> dict:
+        """What a stop records about one follow-up. No pane text: that screen can hold a trust
+        prompt or a limit menu, and the command's output lands in the predecessor's transcript."""
+        spawn = h.get("spawn_id")
+        succ = bound.get(spawn) if isinstance(spawn, str) else None
+        folder = h.get("worktree")
+        resume = None
+        if isinstance(succ, str) and succ and isinstance(folder, str) and folder.strip():
+            resume = f"cd {shlex.quote(folder)} && claude --resume {shlex.quote(succ)}"
+        return {"tmux": tmux, "spawn_id": spawn, "session_id": succ, "resume": resume}
+
     def stop_successor(self, session_id: Any, *, actor: str, cls: str, command_id: str) -> dict:
         """Stop every live successor tmux of this session and turn its handoff note back on.
 
@@ -749,31 +744,29 @@ class Control:
         mark = self.state / "budget" / f"{sid}.handed_off"
         if not live and not mark.exists() and not (had_handoff and self._refusal_current(sid)):
             raise Refused(409, f"session {sid} has no live successor to stop")
+        bound = self.spawn_bindings()
         stopped, failed = [], []
         for h, tmux in live:
-            pane = None
-            try:
-                pane = self.capture(tmux)
-            except Exception:
-                pane = None
+            row = self._stop_row(h, tmux, bound)
             try:
                 self.kill_tmux(tmux)
             except Exception as exc:
-                failed.append({"tmux": tmux, "spawn_id": h.get("spawn_id"), "pane": pane,
-                               "error": f"{type(exc).__name__}: {exc}"[:300]})
+                failed.append({**row, "error": f"{type(exc).__name__}: {exc}"[:300]})
                 continue
             if self.tmux_exists(tmux):
-                failed.append({"tmux": tmux, "spawn_id": h.get("spawn_id"), "pane": pane,
-                               "error": "tmux still exists after kill"})
+                failed.append({**row, "error": "tmux still exists after kill"})
                 continue
-            stopped.append({"tmux": tmux, "spawn_id": h.get("spawn_id"), "pane": pane})
+            stopped.append(row)
         if failed:
+            # Not successor_stopped: that event clears the star, and a successor is still up.
+            self._append("successor_stop_partial", actor, cls, command_id, session_id=sid, from_session=sid,
+                         stopped=stopped, failed=failed)
             names = ", ".join(f"{row['tmux']} ({row['error']})" for row in failed)
-            raise Refused(502, f"could not stop every successor: {names}"[:300])
+            raise Refused(502, f"could not stop every successor: {names}"[:300],
+                          detail={"stopped": stopped, "failed": failed})
         nudge = self._clear_handed_off(sid)
         self._append("successor_stopped", actor, cls, command_id, session_id=sid, from_session=sid,
-                     stopped=[{"tmux": s["tmux"], "spawn_id": s["spawn_id"]} for s in stopped],
-                     nudge=nudge, already_gone=not stopped)
+                     stopped=stopped, nudge=nudge, already_gone=not stopped)
         return {"session_id": sid, "stopped": stopped, "nudge": nudge, "already_gone": not stopped}
 
     def _folder_of(self, worktree: Any) -> str:
@@ -956,7 +949,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
             try:
                 result, status = await asyncio.to_thread(fn, body, actor, cls, cid), 200
             except Refused as exc:
-                result, status = {"error": exc.reason}, exc.status
+                result, status = {"error": exc.reason, **(exc.detail or {})}, exc.status
             # Only a success is remembered. Every 4xx is refused before any side effect, and a
             # 5xx is transient, so a retry of either runs again (a missing folder made later, say).
             if 200 <= status < 300:

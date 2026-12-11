@@ -117,6 +117,9 @@ No Docker build. The map and the control plane are host user services. They were
 - Finding: no test tied the server's refusal fields to the snapshot.
   - Fix: the hand-killed test builds the snapshot from the same log the server wrote and checks the reason matches.
   - Evidence: `test_a_hand_killed_successor_still_clears_the_star_and_the_note`.
+- Finding: a partial stop named the failure only in a short error string, and the kills that had already worked were not recorded. The stop also copied pane text into the reply, which would land in the predecessor's transcript.
+  - Fix: a partial stop returns `stopped` and `failed` and logs `successor_stop_partial`. It does not log `successor_stopped`, so the star stays. The reply has no pane text. When the follow-up has a session id, the reply includes `claude --resume`.
+  - Evidence: `test_a_partial_stop_leaves_the_marker_and_the_star` and `test_stopping_a_live_successor_kills_it_and_the_nudge_returns`.
 
 ## Restart required
 

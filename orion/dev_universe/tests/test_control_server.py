@@ -624,7 +624,8 @@ def test_cli_handoff_stop_posts_execute(tmp_path, monkeypatch, capsys):
     class StopClient(FakeClient):
         def call(self, method, path, body=None):
             self.calls.append((method, path, body))
-            return {"session_id": A, "stopped": [{"tmux": "cc-stuck", "spawn_id": "sp-1"}], "nudge": True}
+            return {"session_id": A, "stopped": [{"tmux": "cc-stuck", "spawn_id": "sp-1", "session_id": B,
+                                                  "resume": f"cd /tmp/wt && claude --resume {B}"}], "nudge": True}
 
     assert cli_mod.run(["handoff", "stop"], env={}, client=StopClient()) == 1
     assert "session id" in capsys.readouterr().err
@@ -637,6 +638,7 @@ def test_cli_handoff_stop_posts_execute(tmp_path, monkeypatch, capsys):
     assert fc.calls[0][2]["actor"] == f"session:{A}"
     out = capsys.readouterr().out
     assert "cc-stuck" in out and "handoff note will show again" in out
+    assert f"claude --resume {B}" in out and "pane" not in out
     quiet = StopClient()
     quiet.call = lambda method, path, body=None: quiet.calls.append((method, path, body)) or {
         "session_id": A, "stopped": [{"tmux": "cc-stuck", "spawn_id": "sp-1"}], "nudge": False}
@@ -1296,7 +1298,6 @@ def test_stopping_a_live_successor_kills_it_and_the_nudge_returns(tmp_path):
 
     control = _control(tmp_path, fakes)
     control.kill_tmux = kill
-    control.capture = lambda tmux: "do you trust this folder?"
     page = _page(tmp_path, "- new: x")
 
     async def fn(c):
@@ -1315,13 +1316,16 @@ def test_stopping_a_live_successor_kills_it_and_the_nudge_returns(tmp_path):
                                                      session_id=A), headers=full)
         assert r.status == 403
         assert got["tmux"] in fakes.tmux  # the refusals above did not kill it
+        control.log.append("session_bound", actor="hook", authority_class="observe", session_id=B,
+                           spawn_id=got["spawn_id"])
         r = await c.post("/handoffs/stop", json=_cmd(actor=f"session:{A}", cls="execute", cid="cmd-stop-a",
                                                      session_id=A), headers=full)
         assert r.status == 200
         body = await r.json()
         assert body["nudge"] is True and body["already_gone"] is False
-        assert body["stopped"] == [{"tmux": got["tmux"], "spawn_id": got["spawn_id"],
-                                    "pane": "do you trust this folder?"}]
+        row = body["stopped"][0]
+        assert row["tmux"] == got["tmux"] and row["spawn_id"] == got["spawn_id"] and row["session_id"] == B
+        assert row["resume"] and f"claude --resume {B}" in row["resume"] and "pane" not in row
         assert got["tmux"] not in fakes.tmux
         return got
 
@@ -1376,7 +1380,6 @@ def test_a_hand_killed_successor_still_clears_the_star_and_the_note(tmp_path):
     fakes = Fakes(tmp_path)
     control = _control(tmp_path, fakes)
     control.kill_tmux = lambda name: fakes.tmux.discard(name)
-    control.capture = lambda tmux: None
     control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
                            command_id="cmd-gone-0001")
     try:
@@ -1411,7 +1414,6 @@ def test_a_partial_stop_leaves_the_marker_and_the_star(tmp_path):
         fakes.tmux.discard(name)
 
     control.kill_tmux = kill
-    control.capture = lambda tmux: None
     control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
                            command_id="cmd-part-0001")
     EventLog(tmp_path).append("handoff", actor=f"session:{A}", authority_class="coordinate",
@@ -1423,16 +1425,18 @@ def test_a_partial_stop_leaves_the_marker_and_the_star(tmp_path):
         raise AssertionError("a failed kill was treated as a full stop")
     except S.Refused as exc:
         assert exc.status == 502 and "cc-test-other" in exc.reason
+        assert exc.detail["failed"][0]["tmux"] == "cc-test-other"
+        assert exc.detail["stopped"] and "pane" not in exc.detail["stopped"][0]
+    kinds = [e["kind"] for e in EventLog(tmp_path).all()]
+    assert kinds.count("successor_stopped") == 0 and kinds.count("successor_stop_partial") == 1
     assert (tmp_path / "budget" / f"{A}.handed_off").is_file()
     assert "cc-test-other" in fakes.tmux
-    assert [e["kind"] for e in EventLog(tmp_path).all()].count("successor_stopped") == 0
 
 
 def test_the_nudge_flag_is_false_when_the_marker_cannot_be_removed(tmp_path, monkeypatch):
     fakes = Fakes(tmp_path)
     control = _control(tmp_path, fakes)
     control.kill_tmux = lambda name: fakes.tmux.discard(name)
-    control.capture = lambda tmux: None
     control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
                            command_id="cmd-mark-0001")
     real = Path.unlink

@@ -202,8 +202,12 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             names = ", ".join(str(s.get("tmux") or "?") for s in stopped) or "(already gone)"
             note = ("The handoff note will show again in this session." if r.get("nudge")
                     else "The handoff note stays off: the marker could not be removed.")
-            panes = [f"{s.get('tmux')}:\n{s.get('pane')}" for s in stopped if s.get("pane")]
-            extra = ("\nLast pane lines before the stop:\n" + "\n".join(panes)) if panes else ""
+            resumes = [str(s.get("resume")) for s in stopped if s.get("resume")]
+            extra = ("\nTo open that session again:\n" + "\n".join(resumes)) if resumes else ""
+            unnamed = [str(s.get("tmux")) for s in stopped if not s.get("session_id")]
+            if unnamed:
+                extra += ("\nNo session id yet for " + ", ".join(unnamed)
+                          + ". It never finished starting, so there is nothing to resume.")
             print(f"stopped successor tmux {names}. {note}{extra}", file=out)
             return 0
         if args.cmd == "handoff":

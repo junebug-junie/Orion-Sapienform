@@ -1,0 +1,126 @@
+## Why this exists
+
+Approving a memory draft is supposed to link a feeling to the situation it belongs to. That link was dropped when the feeling had no id, or when the id was a web address. The live link table is still empty, because no approved draft has been stored and no operator has added a link by hand.
+
+## The broader arc
+
+This belongs to the memory graph annotator. An operator approves a draft, and the projector writes memory cards plus the links between them. The design is `docs/superpowers/specs/2026-05-02-memory-graph-annotator-hub-design.md`. Searched `docs/superpowers/specs/` and issue #4898. No separate epic ticket.
+
+## What came before
+
+The projector landed with the memory-graph library. GitHub has no pull request number on that commit. Later Hub work built the suggest and approve screens on that library: PR #515 added the draft preview, PR #551 added a suggest fallback, PR #577 added suggest escalation, and PR #741 added consolidation drafts. Orion asked why the link table was empty while reviewing PR #4859. That question is issue #4898.
+
+## Related tickets
+
+The live memory-card link table has no rows, while thousands of cards exist. Either a real writer fills it, or the table is retired. This patch keeps the table and stops approve from dropping a link the draft already contains. issue #4898.
+
+## What this changes
+
+After this patch, approving a draft keeps the link from a feeling's card to its situation card when the feeling has no id, or when the id is a web address. Two feelings about the same people keep their own links, including when one trust word has a stray space, or only one of them has an id.
+
+## What this does not do
+
+It does not invent links between people or things that are not cards. It does not fill the live table with old rows. It does not retire the table. The live count is still 0. That count moves only when someone approves a draft that contains a feeling, or an operator adds a link. This run did not do either.
+
+## Summary
+
+- The projector now matches a node by the same address the graph stored, not by forcing every id back into `urn:uuid`.
+- A feeling with no id is found from its holder, its target, and the trust word as stored, spaces included.
+- A node already claimed by another feeling's id is not reused.
+- Tests cover a missing id, a web address, a padded trust word, and a missing id next to a feeling that already has an id.
+
+## Outcome moved
+
+Approve no longer drops the situation link for those drafts. The failure mode was two cards and no edge.
+
+## Current architecture
+
+Approve turns a draft into a small graph, then into memory cards. In the current mode, each situation and each feeling becomes a card. People and things become names on the situation card, not their own cards. The only card-to-card link the projector adds for a feeling is `co_occurs_with`, from the feeling card to the situation card. That lookup compared a rebuilt `urn:uuid` string to the draft id, so a missing id or a web address produced no link.
+
+## Architecture touched
+
+`orion/memory_graph/project.py` only. No service, bus channel, schema, or Docker wiring.
+
+## Files changed
+
+- `orion/memory_graph/project.py`: find the feeling node when the id is missing or is a web address, without taking another feeling's node.
+- `tests/test_memory_graph_project.py`: regression tests for the dropped link and the two review cases.
+- `docs/superpowers/pr-reports/2026-12-11-memory-card-edge-drop-pr.md`: this report.
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: approve keeps a feeling-to-situation link that the old lookup dropped.
+- Compatibility notes: drafts that already used `urn:uuid` still produce the same link. No payload change.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not run, no env key changed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+PYTHONPATH=/mnt/scripts/Orion-Sapienform-memory-card-edge-producer \
+  /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
+  tests/test_memory_graph_project.py tests/test_memory_graph_approve.py \
+  tests/test_memory_graph_json_to_rdf.py -q --tb=short
+13 passed
+
+PYTHONPATH=/mnt/scripts/Orion-Sapienform-memory-card-edge-producer \
+  /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
+  tests/test_memory_graph_project.py -q --tb=line
+8 passed
+```
+
+## Evals run
+
+```text
+No eval harness for the memory-graph projector. The gate is the unit tests above.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image or compose change. Not run.
+Live read (no writes), 2026-12-11:
+  memory_card_edges = 0
+  memory_cards = 2241
+  memory_card_history op edge_add = 0
+  memory_card_history op edge_remove = 0
+  memory_graph_suggest_drafts = 0
+  memory_cards with subschema memory_graph = 0
+```
+
+## Review findings fixed
+
+- Finding: a trust word with a leading or trailing space could put `co_occurs_with` on the other feeling's card, or drop every link in the group.
+  - Fix: compare the trust word to the graph literal as stored, spaces included. Do not fall back to every node that shares the holder and target.
+  - Evidence: `test_padded_polarity_links_its_own_belief_card` passed.
+- Finding: a feeling with no id lost its link when another feeling with an id had the same holder, target, and trust word.
+  - Fix: skip nodes already claimed by a draft id, then match the remaining node by the trust word.
+  - Evidence: `test_missing_id_keeps_edge_beside_an_identified_disposition` passed.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+The running Hub still has the old projector until that image is rebuilt. This pull request does not deploy.
+
+## Risks / concerns
+
+- Severity: low
+- Concern: the live link table is still 0. This patch does not write a row. Two feelings with no ids, the same holder, the same target, and the same trust word still produce no link, because the graph cannot tell them apart.
+- Mitigation: the table stays. The next approve of a draft that contains a feeling writes the link. People and things that are not cards still do not become links.
+
+## PR link
+
+Link is added in the next commit once the pull request exists.

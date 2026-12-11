@@ -18,7 +18,8 @@ from orion.memory_graph.dto import (
     SuggestDraftV1,
 )
 
-from .json_to_rdf import ORIONMEM, SCHEMA
+from .draft_sanitize import is_blank_ref, is_resolvable_entity_ref
+from .json_to_rdf import ORIONMEM, SCHEMA, entity_uri
 
 
 def _repo_root() -> Path:
@@ -72,33 +73,91 @@ def _entity_label_by_id(draft: SuggestDraftV1, entity_id: str | None) -> str:
     return ""
 
 
-def _ref_from_uri(uri: URIRef, *, entity_base: str) -> Optional[str]:
-    s = str(uri)
-    base = entity_base.rstrip("/") + "/"
-    if not s.startswith(base):
+def _node_uri_for_ref(ref: Optional[str], *, entity_base: str) -> Optional[str]:
+    """IRI ``draft_to_graph`` stores for this ref. None when it cannot be a node."""
+    if is_blank_ref(ref) or not is_resolvable_entity_ref(ref, entity_base=entity_base):
         return None
-    tail = s[len(base) :]
-    if not tail:
+    try:
+        return str(entity_uri(str(ref).strip(), entity_base=entity_base))
+    except ValueError:
         return None
-    return f"urn:uuid:{tail}"
 
 
 def _situation_for_uri(uri: URIRef, draft: SuggestDraftV1, *, entity_base: str) -> Optional[SituationDraft]:
-    ref = _ref_from_uri(uri, entity_base=entity_base)
-    if not ref:
-        return None
+    key = str(uri)
     for sit in draft.situations:
-        if sit.id == ref:
+        if _node_uri_for_ref(sit.id, entity_base=entity_base) == key:
             return sit
     return None
 
 
-def _disposition_for_uri(uri: URIRef, draft: SuggestDraftV1, *, entity_base: str) -> Optional[DispositionDraft]:
-    ref = _ref_from_uri(uri, entity_base=entity_base)
-    if not ref:
+def _disposition_ids_in_draft(draft: SuggestDraftV1, *, entity_base: str) -> set[str]:
+    claimed: set[str] = set()
+    for other in draft.dispositions:
+        uri = _node_uri_for_ref(other.id, entity_base=entity_base)
+        if uri:
+            claimed.add(uri)
+    return claimed
+
+
+def _disposition_node(
+    g: Graph,
+    disp: DispositionDraft,
+    draft: SuggestDraftV1,
+    *,
+    entity_base: str,
+) -> Optional[URIRef]:
+    """The disposition node for this draft row.
+
+    Compare the id as the IRI the graph stores. A missing id still has holder
+    and target links. Polarity is compared as stored, spaces included. A node
+    already claimed by another row's id is not reused.
+    """
+    want = _node_uri_for_ref(disp.id, entity_base=entity_base)
+    if want is not None:
+        node = URIRef(want)
+        if (node, RDF.type, ORIONMEM.AffectiveDisposition) in g:
+            return node
+    holder = _node_uri_for_ref(disp.holder_id, entity_base=entity_base)
+    target = _node_uri_for_ref(disp.target_id, entity_base=entity_base)
+    if holder is None or target is None:
         return None
+    holder_u = URIRef(holder)
+    target_u = URIRef(target)
+    claimed = _disposition_ids_in_draft(draft, entity_base=entity_base)
+    candidates: List[URIRef] = []
+    for dnode in g.subjects(ORIONMEM.dispositionTarget, target_u):
+        if not isinstance(dnode, URIRef):
+            continue
+        if str(dnode) in claimed:
+            continue
+        if (holder_u, ORIONMEM.dispositionToward, dnode) not in g:
+            continue
+        if (dnode, RDF.type, ORIONMEM.AffectiveDisposition) not in g:
+            continue
+        candidates.append(dnode)
+    polarity = str(disp.trustPolarity or "")
+    same_polarity = [
+        dnode
+        for dnode in candidates
+        if (_literal_one(g, dnode, ORIONMEM.trustPolarity) or "") == polarity
+    ]
+    if len(same_polarity) == 1:
+        return same_polarity[0]
+    return None
+
+
+def _disposition_for_uri(
+    uri: URIRef,
+    g: Graph,
+    draft: SuggestDraftV1,
+    *,
+    entity_base: str,
+) -> Optional[DispositionDraft]:
+    key = str(uri)
     for disp in draft.dispositions:
-        if disp.id == ref:
+        node = _disposition_node(g, disp, draft, entity_base=entity_base)
+        if node is not None and str(node) == key:
             return disp
     return None
 
@@ -445,7 +504,7 @@ def _project_situation_centric(
             continue
 
         if ORIONMEM.AffectiveDisposition in list(g.objects(uri, RDF.type)):
-            disp = _disposition_for_uri(uri, draft, entity_base=entity_base)
+            disp = _disposition_for_uri(uri, g, draft, entity_base=entity_base)
             if disp is None:
                 tp = _literal_one(g, uri, ORIONMEM.trustPolarity)
                 desc = _literal_one(g, uri, SCHEMA.description)
@@ -502,12 +561,7 @@ def _project_situation_centric(
         sit_idx = _situation_index_for_disposition(disp, draft)
         if sit_idx is None or sit_idx not in situation_uri_by_draft_index:
             continue
-        disp_uri: Optional[URIRef] = None
-        if disp.id:
-            for n in disposition_nodes:
-                if _ref_from_uri(n, entity_base=entity_base) == disp.id:
-                    disp_uri = n
-                    break
+        disp_uri = _disposition_node(g, disp, draft, entity_base=entity_base)
         if disp_uri is None:
             continue
         di = node_index.get(str(disp_uri))

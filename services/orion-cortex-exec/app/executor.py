@@ -1921,6 +1921,64 @@ _CALLER_GATEWAY_OPTION_KEYS = (
 )
 
 
+def town_speech_surface(ctx: Any) -> bool:
+    """True when this turn is Orion speaking inside AI Town.
+
+    Those turns must not load the house situation brief or the general memory
+    digest. The brief is the cabinet, the walkway camera, local weather, and
+    Juniper's affect. Live 2026-12-10, after the scene writer was unblocked:
+    26 of 37 town openers narrated the walkway camera, because chat_quick put
+    that brief in the prompt and the speech line asks for one concrete thing
+    nearby. Town speech sends no session_id, so the skipped build would have
+    written the fallback key "global". Hub chat carries its own session id.
+    """
+    if not isinstance(ctx, dict):
+        return False
+    metadata = ctx.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    return str(metadata.get("surface") or "") == "aitown"
+
+
+_TOWN_CHAT_VERBS = frozenset({"chat_general", "chat_quick", "chat_kids_story"})
+
+
+def town_chat_turn(ctx: Any, verb_name: str | None = None) -> bool:
+    """Town speech on a chat verb. Forecast and add-event are not this.
+
+    A missing verb still counts. The prompt tests build a town context
+    before the router has stamped ``ctx['verb']``.
+    """
+    if not town_speech_surface(ctx):
+        return False
+    if verb_name is None:
+        verb = str(ctx.get("verb") or "") if isinstance(ctx, dict) else ""
+    else:
+        verb = str(verb_name or "")
+    verb = verb.strip().lower()
+    if not verb:
+        return True
+    return verb in _TOWN_CHAT_VERBS
+
+
+def memory_digest_for_prompt(ctx: Any) -> str:
+    """Digest text that may be appended to this turn's prompt.
+
+    Town speech keeps the partner continuity field and the scene in
+    user_message. The general digest is Hub recall, including prior camera
+    monologues, and appending it put the loop back into the prompt after the
+    template stopped printing it.
+
+    Only the chat verbs. ``town_forecast`` and ``town_add_event`` set the
+    same surface, say they do not use recall, and never load a digest.
+    """
+    if town_chat_turn(ctx):
+        return ""
+    if not isinstance(ctx, dict):
+        return ""
+    return str(ctx.get("memory_digest") or "").strip()
+
+
 def _append_memory_digest(prompt: str, memory_digest: str) -> str:
     digest = (memory_digest or "").strip()
     if not digest:
@@ -3488,21 +3546,31 @@ async def call_step_services(
 
         # IMPORTANT: render prompts per-service so MetacogContextService mutations take effect
         if step.verb_name in {"chat_general", "chat_quick", "chat_kids_story"}:
-            try:
-                if not isinstance(ctx.get("presence_context"), dict):
-                    md = ctx.get("metadata") if isinstance(ctx.get("metadata"), dict) else {}
-                    if isinstance(md.get("presence_context"), dict):
-                        ctx["presence_context"] = md.get("presence_context")
-                situation_brief, situation_fragment = await build_situation_for_ctx(ctx, settings)
-                if situation_brief:
-                    ctx["situation_brief"] = situation_brief
-                    ctx["presence_context"] = situation_brief.get("presence")
-                    ctx["temporal_phase"] = (situation_brief.get("conversation_phase") or {}).get("phase_change")
-                    ctx["situation_affordances"] = situation_brief.get("affordances") or []
-                if situation_fragment:
-                    ctx["situation_prompt_fragment"] = situation_fragment
-            except Exception as situation_exc:
-                logger.warning("situation_context_build_failed corr_id=%s error=%s", correlation_id, situation_exc)
+            # Town speech is a different world. Skip the house brief so this
+            # turn does not narrate the walkway camera. The same skip also
+            # leaves the fallback session key "global" unstamped. See
+            # town_speech_surface.
+            if town_speech_surface(ctx):
+                ctx.pop("situation_brief", None)
+                ctx.pop("situation_prompt_fragment", None)
+                ctx.pop("world_context_capsule", None)
+                ctx["world_context_capsule_loaded"] = False
+            else:
+                try:
+                    if not isinstance(ctx.get("presence_context"), dict):
+                        md = ctx.get("metadata") if isinstance(ctx.get("metadata"), dict) else {}
+                        if isinstance(md.get("presence_context"), dict):
+                            ctx["presence_context"] = md.get("presence_context")
+                    situation_brief, situation_fragment = await build_situation_for_ctx(ctx, settings)
+                    if situation_brief:
+                        ctx["situation_brief"] = situation_brief
+                        ctx["presence_context"] = situation_brief.get("presence")
+                        ctx["temporal_phase"] = (situation_brief.get("conversation_phase") or {}).get("phase_change")
+                        ctx["situation_affordances"] = situation_brief.get("affordances") or []
+                    if situation_fragment:
+                        ctx["situation_prompt_fragment"] = situation_fragment
+                except Exception as situation_exc:
+                    logger.warning("situation_context_build_failed corr_id=%s error=%s", correlation_id, situation_exc)
             world_capsule = None
             capsule_diag = {
                 "capsule_age_hours": None,
@@ -3510,7 +3578,9 @@ async def call_step_services(
                 "stance_world_context_items_used": 0,
                 "politics_context_suppressed": True,
             }
-            if settings.world_pulse_stance_enabled:
+            if town_speech_surface(ctx):
+                capsule_diag["capsule_filtered_reason"] = "aitown_surface"
+            elif settings.world_pulse_stance_enabled:
                 md = ctx.get("metadata") if isinstance(ctx.get("metadata"), dict) else {}
                 candidate = md.get("world_context_capsule") if isinstance(md.get("world_context_capsule"), dict) else None
                 if candidate is None:
@@ -4491,7 +4561,7 @@ async def call_step_services(
 
             if service == "LLMGatewayService":
                 req_model = ctx.get("model") or ctx.get("llm_model") or None
-                memory_digest = (ctx.get("memory_digest") or "").strip()
+                memory_digest = memory_digest_for_prompt(ctx)
                 prompt = _append_memory_digest(prompt, memory_digest)
                 _enforce_daily_metacog_prompt_budget(
                     prompt=prompt,

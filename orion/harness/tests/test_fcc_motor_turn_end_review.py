@@ -140,3 +140,41 @@ def test_a_stall_after_the_push_keeps_the_earlier_answer_and_writes_a_cut_line(m
     assert final["type"] == "error" and final["llm_response"] == ANSWER
     row = json.loads((tmp_path / h.DECISIONS_FILE).read_text().splitlines()[-1])
     assert row["correlation_id"] == "corr-cut" and row["answer_rule"] == "cut" and row["kept_earlier"] is True
+
+
+def test_a_review_still_writing_past_the_ceiling_keeps_the_earlier_answer(monkeypatch, tmp_path):
+    # Lines keep arriving (the live failure). A zero ceiling cuts before the rewrite is read.
+    monkeypatch.setattr(h, "REVIEW_CEILING_SEC", 0.0)
+    monkeypatch.setattr(h, "REVIEW_CEILING_GRACE_SEC", 0.0)
+    revised = "REPLACE_ANSWER\n" + ANSWER + " This rewrite must not land."
+    lines = [_assistant(ANSWER), _feedback(PUSH), _assistant(revised), _result(revised)]
+    final = _final(asyncio.run(_frames(monkeypatch, lines)))
+    assert final["type"] == "error"
+    assert final["error_code"] == h.REVIEW_CEILING_ERROR_CODE
+    assert final["llm_response"] == ANSWER
+    row = json.loads((tmp_path / h.DECISIONS_FILE).read_text().splitlines()[-1])
+    assert row["answer_rule"] == "ceiling" and row["kept_earlier"] is True
+
+
+def test_a_quiet_review_is_cut_at_the_ceiling_not_the_stall_timer(monkeypatch):
+    # The stall timer is 420s. A quiet review must not wait for it.
+    monkeypatch.setattr(h, "REVIEW_CEILING_SEC", 0.05)
+    monkeypatch.setattr(h, "REVIEW_CEILING_GRACE_SEC", 0.0)
+    lines = [_assistant(ANSWER), _feedback(PUSH)]
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> _FakeProc:
+        return _FakeProc(lines, block_after_stdout=True)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(motor, "_preflight_fcc_server", lambda *a, **k: None)
+    monkeypatch.setattr(motor, "load_fcc_env", _fake_fcc_env)
+    monkeypatch.setattr(motor, "_maybe_render_mcp_config", lambda **k: None)
+
+    async def run():
+        return [f async for f in motor.run_fcc_turn(
+            prompt="hello", fcc_model_label="MODEL_HAIKU", correlation_id="corr-ceil", workspace="/tmp",
+            fcc_server_url="http://127.0.0.1:8082", auth_token="tok", claude_bin="claude", timeout_sec=2.0)]
+
+    final = _final(asyncio.run(run()))
+    assert final["error_code"] == h.REVIEW_CEILING_ERROR_CODE
+    assert final["llm_response"] == ANSWER

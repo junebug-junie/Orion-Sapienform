@@ -8,7 +8,9 @@ Fake pool, durable-runs and outreach; no network."""
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from scripts.intention_order import DELIVERED_SQL, IntentionDesk, build_carry_request
 from scripts.orion_day_order import DurableUnavailable
@@ -487,7 +489,11 @@ def test_notes_only_does_not_credit_a_commit_made_before_the_run(monkeypatch):
     assert res.stored and res.step_produced is False
     step = store.steps[-1]
     assert step.produced == 0 and step.artifact is None
-    assert step.note == "commit outside this step's window"
+    # The note names the refused commit, its clock and the window, so the row can be checked
+    # without the run tables (issue #4171) and re-judged later (issue #4800).
+    assert step.note == ("outside: bbb2222 clocked 2026-12-08T15:00:00Z; "
+                         "window 2026-12-08T16:00:00Z to 2026-12-08T16:30:00Z")
+    assert step.note in (res.detail or "")
 
 
 def test_notes_only_unread_commit_still_closes_with_an_honest_note(monkeypatch):
@@ -521,6 +527,124 @@ def test_run_window_reads_the_run_record():
         2026, 12, 8, 16, 0, tzinfo=timezone.utc)
     # A run with no timestamps has no window: never assume a commit is inside it.
     assert d._run_window({"status": "completed"}) == (None, None)
+
+
+def test_run_window_replays_a_captured_live_run_record():
+    """Orion r2 on PR #4776, q3: the window reader against a real ``GET /runs/{id}`` answer.
+
+    The fixture is durable-runs' answer for run intention-621417804fac9c41, captured 2026-12-09.
+    That run is behind the only live step row then (step_6bd466ca3bbf4c0e). Each event's
+    ``detail`` is emptied and keys the reader does not use are dropped; nothing else is changed.
+    """
+    from orion.dig.project import credit_commit_in_window
+    from orion.schemas.resource_admission import ResourceEventV1
+
+    run = json.loads((Path(__file__).parent / "fixtures" / "durable_run_status_project_step.json").read_text())
+    assert run["status"] == "completed" and len(run["history"]) == 12
+    # The stored lines still fit the model the store writes them through (extra="forbid"):
+    # a renamed field fails here, not as a silent "window unchecked" on every step.
+    for event in run["history"]:
+        ResourceEventV1.model_validate(event)
+    start, end = desk(run=_carry())._run_window(run)
+    assert start == datetime(2026, 12, 8, 3, 43, 54, 189385, tzinfo=timezone.utc)
+    assert end == datetime(2026, 12, 8, 4, 30, 19, 656201, tzinfo=timezone.utc)  # its run.completed line
+    # That step's real commit (93b4195f, committer clock read from the folder's loose object)
+    # sits inside the window: the live row would have been credited under this rule.
+    real_commit = datetime(2026, 12, 8, 4, 27, 48, tzinfo=timezone.utc)
+    assert credit_commit_in_window(real_commit, window_start=start, window_end=end) == "credit"
+
+
+def test_run_window_reads_lines_built_the_way_the_run_store_builds_them():
+    """The run store writes each history line as ``ResourceEventV1(...).model_dump(mode="json")``
+    (orion/durable_runs/registry_store.py ``_event``). Built the same way here, so a renamed
+    ``event`` or ``generated_at`` breaks this test."""
+    from orion.schemas.resource_admission import ResourceEventV1
+
+    def stored(event: str, at: datetime) -> dict:
+        return ResourceEventV1.model_validate({
+            "schema_version": "durable.resource.event.v1", "entry_id": f"e:{event}", "event": event,
+            "run_id": "r1", "thread_id": "r1", "correlation_id": CORR,
+            "generated_at": at.isoformat(), "detail": {"session_id": None},
+        }).model_dump(mode="json")
+
+    created = datetime(2026, 12, 8, 16, 0, tzinfo=timezone.utc)
+    done = created + timedelta(minutes=30)
+    run = {"created_at": created.isoformat(),
+           "history": [stored("run.accepted", created), stored("run.started", created + timedelta(minutes=1)),
+                       stored("run.completed", done), stored("run.listener_wait", done + timedelta(hours=1))]}
+    assert desk(run=_carry())._run_window(run) == (created, done)
+
+
+def _deliver_step(store, run, head, correlation_id=CORR):
+    d = desk(run=run)
+    d._project_store = store
+    d._head_reader = lambda path: head
+    req = IntentionDeliverV1(concern_id=CID, run_id=intention_run_id(CID), correlation_id=correlation_id,
+                             route="notes_only")
+    return asyncio.run(d.deliver(req)), store.steps[-1]
+
+
+def _next_day_run(**carry) -> dict:
+    run = _carry(**carry)
+    run.update({"created_at": "2026-12-09T16:00:00+00:00",
+                "history": [{"event": "run.completed", "generated_at": "2026-12-09T16:30:00+00:00"}]})
+    return run
+
+
+_COMMITS = {
+    "bbb2222": {"subject": "another turn's work", "committer_at": datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)},
+    "ccc3333": {"subject": "step B's own work", "committer_at": datetime(2026, 12, 9, 16, 10, tzinfo=timezone.utc)},
+}
+
+
+def _chain_with_a_refused_commit(monkeypatch):
+    """An earlier credited step (aaa1111), then step A refuses bbb2222 as outside its window."""
+    store = _project_store()
+    store.record_step(PID, "corr-earlier", 1, "aaa1111", None, workdir=FOLDER)
+    _patch_desk_global(monkeypatch, "read_commit_info", lambda workdir, sha: _COMMITS.get(sha))
+    _res, step_a = _deliver_step(store, _carry_windowed(), "bbb2222")
+    assert step_a.produced == 0 and step_a.artifact is None
+    # The refused step has no artifact, so the carry chain still points at the older head.
+    assert store.last_artifact(PID) == "aaa1111"
+    return store
+
+
+def test_a_refused_commit_stays_refused_when_the_next_step_falls_back_to_the_last_artifact(monkeypatch):
+    """Orion r2 on PR #4776, q5. Step B's own before-head capture failed, so its before head is
+    the older artifact and HEAD (the refused commit) looks new. The window check still refuses
+    it: the commit is clocked a day before B's run."""
+    store = _chain_with_a_refused_commit(monkeypatch)
+    res, step_b = _deliver_step(store, _next_day_run(head_before=None, head_before_ok=False), "bbb2222", "corr-b")
+    assert res.step_produced is False and step_b.correlation_id == "corr-b"
+    assert step_b.produced == 0 and step_b.artifact is None
+    assert step_b.note.startswith("outside: bbb2222 clocked 2026-12-08T15:00:00Z")
+    assert store.last_artifact(PID) == "aaa1111"
+
+
+def test_a_step_after_a_refused_commit_is_credited_with_its_own_commit_only(monkeypatch):
+    """Same chain, but step B commits. Its row names its own commit and subject; the refused
+    commit under it is named by no credited row."""
+    store = _chain_with_a_refused_commit(monkeypatch)
+    res, step_b = _deliver_step(store, _next_day_run(head_before=None, head_before_ok=False), "ccc3333", "corr-b")
+    assert res.step_produced is True
+    assert step_b.produced == 1 and step_b.artifact == "ccc3333"
+    assert step_b.note == 'commit: "step B\'s own work"'
+    assert [s.artifact for s in store.steps if s.produced == 1] == ["aaa1111", "ccc3333"]
+
+
+def test_a_refused_commit_inside_the_next_runs_start_slack_is_credited_through_the_fallback(monkeypatch):
+    """KNOWN WRONG, pinned so it is visible (issue #4840). The refused commit is clocked 10 minutes
+    before step B's run was created, inside the 15 minute start slack. B's before-head capture
+    failed and B committed nothing, yet B is credited with it. When issue #4840 is fixed this
+    flips to produced == 0."""
+    store = _chain_with_a_refused_commit(monkeypatch)
+    _patch_desk_global(monkeypatch, "read_commit_info", lambda workdir, sha: {
+        "subject": "another turn's work", "committer_at": datetime(2026, 12, 9, 15, 50, tzinfo=timezone.utc)})
+    _res, step_b = _deliver_step(store, _next_day_run(head_before=None, head_before_ok=False), "bbb2222", "corr-b")
+    assert step_b.produced == 1 and step_b.artifact == "bbb2222"
+    # With a good capture the same commit is not credited: before == after, no lasting trace.
+    _res, step_c = _deliver_step(store, _next_day_run(head_before="bbb2222"), "bbb2222", "corr-c")
+    assert step_c.produced == 0 and step_c.note == "no lasting trace"
 
 
 def test_run_window_ends_at_the_first_terminal_event_not_a_later_line():

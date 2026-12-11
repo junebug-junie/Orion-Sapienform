@@ -27,6 +27,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import threading
@@ -276,9 +277,9 @@ def _write_private(path: Path, text: str) -> None:
 # ----- the control plane state and actions ----------------------------------------------
 
 class Refused(Exception):
-    def __init__(self, status: int, reason: str):
+    def __init__(self, status: int, reason: str, detail: dict | None = None):
         super().__init__(reason)
-        self.status, self.reason = status, reason
+        self.status, self.reason, self.detail = status, reason, detail or None
 
 
 class Control:
@@ -595,9 +596,11 @@ class Control:
                 prev = self._handoff_result(h).get("tmux")
                 if prev and self.tmux_exists(prev):
                     raise self._refuse_handoff(actor, cls, command_id, from_session, meta, folder,
-                                               f"this session already handed off to tmux {prev}, which still "
-                                               f"runs; continue there. To see whether it is stuck or working: tmux -L {prev} "
-                                               f"capture-pane -p -t {prev}. Only if stuck: tmux -L {prev} kill-server")
+                                               f"this session already handed off to tmux {prev}. Continue there if "
+                                               f"that tmux is still up. To see whether it is stuck or working: tmux -L {prev} "
+                                               f"capture-pane -p -t {prev}. To clear it and turn the handoff note back on: "
+                                               f"scripts/universe handoff stop --session {from_session}. "
+                                               f"To kill it yourself: tmux -L {prev} kill-server")
         taken = set(tangents)
         plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
         for t in page["tangents"]:
@@ -683,6 +686,88 @@ class Control:
         return {"spawn_id": h.get("spawn_id"), "tmux": tmux, "lineage": h.get("lineage"),
                 "parked": list(h.get("parked") or []), "seconded": list(h.get("seconded") or []),
                 "page_path": h.get("page_path")}
+
+    def _clear_handed_off(self, sid: str) -> bool:
+        """Remove the marker that silences the handoff note. True only when it is gone."""
+        mark = self.state / "budget" / f"{sid}.handed_off"
+        try:
+            mark.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"handed-off marker for {sid} not removed: {exc}", flush=True)
+        return not mark.exists()
+
+    def _refusal_current(self, sid: str) -> bool:
+        """True when the latest handoff event for this session is still a refusal.
+        A later handoff or successor_stopped clears it. Same rule as snapshot.latest_refusals."""
+        current = False
+        for e in self.log.all():
+            if e.get("from_session") != sid:
+                continue
+            kind = e.get("kind")
+            if kind == "handoff_refused":
+                current = True
+            elif kind in ("handoff", "successor_stopped"):
+                current = False
+        return current
+
+    def _stop_row(self, h: dict, tmux: str, bound: dict[str, str]) -> dict:
+        """What a stop records about one follow-up. No pane text: that screen can hold a trust
+        prompt or a limit menu, and the command's output lands in the predecessor's transcript."""
+        spawn = h.get("spawn_id")
+        succ = bound.get(spawn) if isinstance(spawn, str) else None
+        folder = h.get("worktree")
+        resume = None
+        if isinstance(succ, str) and succ and isinstance(folder, str) and folder.strip():
+            resume = f"cd {shlex.quote(folder)} && claude --resume {shlex.quote(succ)}"
+        return {"tmux": tmux, "spawn_id": spawn, "session_id": succ, "resume": resume}
+
+    def stop_successor(self, session_id: Any, *, actor: str, cls: str, command_id: str) -> dict:
+        """Stop every live successor tmux of this session and turn its handoff note back on.
+
+        A stuck successor (a trust prompt, a limit menu) keeps its tmux, so every later
+        handoff is refused. Killing it, or finding it already gone, and removing
+        budget/<session>.handed_off lets the budget hook nudge again. A kill that leaves
+        a tmux up does not clear the marker or the star. nudge is true only when the
+        marker is actually gone. execute only: the route refuses Prime."""
+        sid = self.own_session(actor, session_id)
+        if not sid:
+            raise Refused(400, "handoff stop needs the predecessor session id")
+        live: list[tuple[dict, str]] = []
+        had_handoff = False
+        for h in self.handoffs():
+            if h.get("from_session") != sid:
+                continue
+            had_handoff = True
+            prev = self._handoff_result(h).get("tmux")
+            if isinstance(prev, str) and prev and self.tmux_exists(prev):
+                live.append((h, prev))
+        mark = self.state / "budget" / f"{sid}.handed_off"
+        if not live and not mark.exists() and not (had_handoff and self._refusal_current(sid)):
+            raise Refused(409, f"session {sid} has no live successor to stop")
+        bound = self.spawn_bindings()
+        stopped, failed = [], []
+        for h, tmux in live:
+            row = self._stop_row(h, tmux, bound)
+            try:
+                self.kill_tmux(tmux)
+            except Exception as exc:
+                failed.append({**row, "error": f"{type(exc).__name__}: {exc}"[:300]})
+                continue
+            if self.tmux_exists(tmux):
+                failed.append({**row, "error": "tmux still exists after kill"})
+                continue
+            stopped.append(row)
+        if failed:
+            # Not successor_stopped: that event clears the star, and a successor is still up.
+            self._append("successor_stop_partial", actor, cls, command_id, session_id=sid, from_session=sid,
+                         stopped=stopped, failed=failed)
+            names = ", ".join(f"{row['tmux']} ({row['error']})" for row in failed)
+            raise Refused(502, f"could not stop every successor: {names}"[:300],
+                          detail={"stopped": stopped, "failed": failed})
+        nudge = self._clear_handed_off(sid)
+        self._append("successor_stopped", actor, cls, command_id, session_id=sid, from_session=sid,
+                     stopped=stopped, nudge=nudge, already_gone=not stopped)
+        return {"session_id": sid, "stopped": stopped, "nudge": nudge, "already_gone": not stopped}
 
     def _folder_of(self, worktree: Any) -> str:
         if not isinstance(worktree, str) or not worktree.strip():
@@ -864,7 +949,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
             try:
                 result, status = await asyncio.to_thread(fn, body, actor, cls, cid), 200
             except Refused as exc:
-                result, status = {"error": exc.reason}, exc.status
+                result, status = {"error": exc.reason, **(exc.detail or {})}, exc.status
             # Only a success is remembered. Every 4xx is refused before any side effect, and a
             # 5xx is transient, so a retry of either runs again (a missing folder made later, say).
             if 200 <= status < 300:
@@ -898,6 +983,10 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
     async def post_handoffs(request):
         return await command(request, "coordinate", lambda b, a, c, i: control.submit_handoff(
             b.get("page_path"), actor=a, cls=c, command_id=i))
+
+    async def post_handoff_stop(request):
+        return await command(request, "execute", lambda b, a, c, i: control.stop_successor(
+            b.get("session_id"), actor=a, cls=c, command_id=i))
 
     async def get_tangents(request):
         state = await asyncio.to_thread(control.tangents)
@@ -1013,7 +1102,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         web.get("/health", health),
         web.get("/sessions", get_sessions), web.post("/sessions", post_sessions),
         web.post("/sessions/{sid}/message", post_message), web.post("/sessions/{sid}/handoff", post_ask_handoff),
-        web.post("/handoffs", post_handoffs),
+        web.post("/handoffs", post_handoffs), web.post("/handoffs/stop", post_handoff_stop),
         web.get("/tangents", get_tangents), web.post("/tangents/{tid}/resolve", post_resolve),
         web.post("/events", post_events), web.get("/events", get_events), web.get("/digest", get_digest),
         web.get("/prime", get_prime), web.post("/prime/start", post_prime_start),

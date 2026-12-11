@@ -93,6 +93,20 @@ def test_twelve_slots_name_twelve_pull_requests_before_a_second_round():
     assert "rb:4901:bbbbbbbbbb" in ids
 
 
+def test_a_higher_round_leads_and_the_line_says_where_the_organs_came_from():
+    rows = [
+        _row("rb:4900:aaaaaaaaaa", 4900, impact="later write", organ_ids=["organ:aaaaaaaaaa"],
+             written_at=WHEN, round_index=1, organ_map="write"),
+        _row("rb:4900:bbbbbbbbbb", 4900, impact="higher round", organ_ids=["organ:bbbbbbbbbb"],
+             written_at=WHEN - timedelta(hours=1), round_index=2, organ_map="prompt"),
+    ]
+    material = _gather(fx.FakeConn(reviews=rows))
+    lines = [ln for ln in render_day_input(material).digest_md.splitlines() if ln.startswith("- [rb:")]
+    assert lines[0].startswith("- [rb:4900:bbbbbbbbbb]")
+    assert "Organs (from the map I was shown): organ:bbbbbbbbbb" in lines[0]
+    assert "Organs (from changed files): organ:aaaaaaaaaa" in lines[1]
+
+
 def test_a_refused_impact_is_named_on_the_code_record_line():
     conn = fx.FakeConn(reviews=[
         _row(CODE, 4813, organ_ids=["organ:aaaaaaaaaa"], refused_impact="the grasp changed",
@@ -130,6 +144,6 @@ def test_a_day_that_holds_only_a_review_is_not_empty():
 def test_the_review_sql_uses_the_prompt_map_then_the_write_map():
     sql = " ".join(BODY_CHANGE_REVIEWS_SQL.split())
     assert "body_map" in sql and "write_body_map" in sql and "atlas_gap" in sql
-    assert "refused_impact" in sql and "refusal_reason" in sql
+    assert "refused_impact" in sql and "refusal_reason" in sql and "organ_map" in sql
     assert "payload_json" not in sql.split("SELECT", 1)[1].split("FROM", 1)[0] or "payload_json->>" in sql
     assert "SELECT *" not in sql

@@ -617,7 +617,7 @@ REVIEWS_FETCH = 200
 # One map: the prompt-time body_map when it has entries, else the write-time map (the chronicle's rule).
 # A tooling-only code record (no impact, no organ, no atlas gap) is not a body change and is left out.
 BODY_CHANGE_REVIEWS_SQL = """
-SELECT brief_id, pr_number, written_at,
+SELECT brief_id, pr_number, written_at, round_index, m.organ_map,
   NULLIF(btrim(payload_json->>'impact'), '') AS impact,
   NULLIF(btrim(payload_json->>'refused_impact'), '') AS refused_impact,
   NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason,
@@ -631,7 +631,13 @@ CROSS JOIN LATERAL (SELECT CASE
     THEN payload_json->'body_map'
   WHEN jsonb_typeof(payload_json->'write_body_map') = 'array' AND jsonb_array_length(payload_json->'write_body_map') > 0
     THEN payload_json->'write_body_map'
-  ELSE '[]'::jsonb END AS entries) m
+  ELSE '[]'::jsonb END AS entries,
+  CASE
+  WHEN jsonb_typeof(payload_json->'body_map') = 'array' AND jsonb_array_length(payload_json->'body_map') > 0
+    THEN 'prompt'
+  WHEN jsonb_typeof(payload_json->'write_body_map') = 'array' AND jsonb_array_length(payload_json->'write_body_map') > 0
+    THEN 'write'
+  END AS organ_map) m
 WHERE status = 'written' AND brief_id IS NOT NULL
   AND written_at >= $1 AND written_at < $2 AND written_at >= $3
   AND (
@@ -677,11 +683,17 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
         pr_number = int(row["pr_number"])
     except (TypeError, ValueError):
         return None
+    organ_map = row.get("organ_map") if row.get("organ_map") in ("prompt", "write") else None
+    try:
+        round_index = int(row.get("round_index") or 0)
+    except (TypeError, ValueError):
+        round_index = 0
     return BodyChangeReviewLetterV1(
         brief_id=brief_id, pr_number=pr_number, written_at=written, impact=impact,
         code_record=impact is None, impact_refused=impact is None and refused,
         refusal_reason=reason if impact is None else None,
-        organ_ids=organs, flags=_flag_names(row["flags"]),
+        organ_ids=organs, organ_map=organ_map, round_index=round_index,
+        flags=_flag_names(row["flags"]),
     )
 
 
@@ -697,13 +709,15 @@ async def gather_body_change_reviews(conn: Any, start: datetime, end: datetime) 
 def _latest_round_first(items: list[BodyChangeReviewLetterV1]) -> list[BodyChangeReviewLetterV1]:
     """The latest round of each pull request, newest first, then earlier rounds.
 
-    A day with 90 briefs and a cap of 12 should name 12 pull requests before it repeats one.
-    Earlier rounds still fill slots that are left.
+    Latest is a higher round number, then a later write time, then a greater brief id.
+    That is the same order the now uses. A day with 90 briefs and a cap of 12 should
+    name 12 pull requests before it repeats one. Earlier rounds still fill slots that are left.
     """
     newest: dict[int, BodyChangeReviewLetterV1] = {}
     for item in items:
         held = newest.get(item.pr_number)
-        if held is None or (item.written_at, item.brief_id) > (held.written_at, held.brief_id):
+        rank = (item.round_index, item.written_at, item.brief_id)
+        if held is None or rank > (held.round_index, held.written_at, held.brief_id):
             newest[item.pr_number] = item
     first = list(newest.values())
     first.sort(key=lambda r: r.brief_id)

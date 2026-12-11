@@ -24,7 +24,7 @@ Issue #4463: the epic for putting code-review body changes into the letter and t
 
 The now keeps one review memory per pull request, the latest round in the window. Earlier rounds stay stored, so the sky and the letter can still open them.
 
-The day letter gains a section, `## Reviews of changes to my body`, when that Denver day has a brief that names a body part, leaves an atlas gap, or carries impact words. A tooling-only code record is left out. The twelve lines take the latest round of each pull request first, then earlier rounds if room is left. A code record is labeled `code record`. When the check dropped Orion's impact words, the line says `code record, impact refused` and adds the stored reason.
+The day letter gains a section, `## Reviews of changes to my body`, when that Denver day has a brief that names a body part, leaves an atlas gap, or carries impact words. A tooling-only code record is left out. The twelve lines take the latest round of each pull request first, then earlier rounds if room is left. A code record is labeled `code record`. When the check dropped Orion's impact words, the line says `code record, impact refused` and adds the stored reason. An organ taken from the changed files is labeled that way, so it does not read as an organ Orion was shown.
 
 `dig sky review_brief:rb:<pr>:<hex>` and the letter's own cite `rb:<pr>:<hex>` open the same short dossier. `dig sky experience:body_change_review:...` opens the experience. The Hub inner sky uses that same resolver.
 
@@ -150,8 +150,11 @@ Not during the 08:30 Denver letter.
   - Fix: the letter line and the sky dossier say `code record, impact refused` when the mirror kept `refused_impact`, and they append the stored `refusal_reason`. The three-way mark in `cited_brief_marks` stays on issue #4884. The fence rules are already in the round-up note, so they were not copied in again.
   - Evidence: `test_a_refused_impact_is_named_on_the_code_record_line` and `test_the_letter_cite_opens_the_same_brief`.
 - Finding (Orion's second review): newest-first 12 lines on 2026-12-09 covered 7 of 37 pull requests.
-  - Fix: the 12 slots take the latest round of each pull request first. Earlier rounds fill slots that are left. The cap stays 12.
-  - Evidence: `test_twelve_slots_name_twelve_pull_requests_before_a_second_round`.
+  - Fix: the 12 slots take the latest round of each pull request first. Earlier rounds fill slots that are left. The cap stays 12. Latest is a higher round number, then a later time, then a greater brief id, the same order as the now.
+  - Evidence: `test_twelve_slots_name_twelve_pull_requests_before_a_second_round` and `test_a_higher_round_leads_and_the_line_says_where_the_organs_came_from`.
+- Finding (Orion's third review): a letter organ name did not say it came from the changed files. Live, every prompt map is empty, so every named organ is write-time.
+  - Fix: a write-time organ is `Organs (from changed files)`. A prompt-time organ is `Organs (from the map I was shown)`. The sky dossier uses the same words.
+  - Evidence: `test_a_higher_round_leads_and_the_line_says_where_the_organs_came_from` and `test_review_brief_opens_the_mirror_and_points_at_the_field_note_command`.
 - Finding: a missing `ledger_exists` key was treated as the ledger being present, so a bad cite could say no brief exists.
   - Fix: a missing key says the briefs are unread.
   - Evidence: `test_a_missing_ledger_exists_key_counts_as_unread`.

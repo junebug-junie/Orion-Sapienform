@@ -51,7 +51,7 @@ def test_review_brief_opens_the_mirror_and_points_at_the_field_note_command():
     ])
     dossier = _go(f"review_brief:{BRIEF}", db)
     assert "code record" in dossier.plain and "noticed" not in dossier.plain
-    assert "organ:aaaaaaaaaa" in dossier.plain and "atlas_gap" in dossier.plain
+    assert "Organs (from changed files): organ:aaaaaaaaaa" in dossier.plain and "atlas_gap" in dossier.plain
     assert "dig field-note 4781" in dossier.plain and "dig review-brief" in dossier.plain
     assert any("no experience row" in gap for gap in dossier.gaps)
     assert dossier.plain.strip() and (dossier.trail or dossier.gaps)

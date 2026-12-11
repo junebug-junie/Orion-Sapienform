@@ -505,6 +505,15 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
 _REVIEW_BRIEF_ID = re.compile(r"^rb:\d+:[0-9a-f]{10}$")
 
 
+def _organ_phrase(organs: list[str], organ_map: str | None) -> str:
+    names = ", ".join(organs) if organs else "none named"
+    if organs and organ_map == "write":
+        return f"Organs (from changed files): {names}"
+    if organs and organ_map == "prompt":
+        return f"Organs (from the map I was shown): {names}"
+    return f"Organs: {names}"
+
+
 def _review_names(raw: Any) -> list[str]:
     if isinstance(raw, Mapping):
         return [str(k) for k, v in raw.items() if v]
@@ -525,11 +534,12 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     pr = payload.get("pr_number")
     organs = _review_names(payload.get("organ_ids"))
     flags = _review_names(payload.get("flags"))
+    organ_map = payload.get("organ_map") if payload.get("organ_map") in ("prompt", "write") else None
     code = str(ev.get("verdict") or "") == "code_record" or not payload.get("has_impact")
     words = "code record" if code else "impact recorded"
-    organ_words = ", ".join(organs) if organs else "none named"
+    organ_phrase = _organ_phrase(organs, organ_map)
     flag_words = ", ".join(flags) if flags else "none"
-    out.plain.append(f"PR #{pr}: {words}. Organs: {organ_words}. Flags: {flag_words}.")
+    out.plain.append(f"PR #{pr}: {words}. {organ_phrase}. Flags: {flag_words}.")
     if brief_id:
         out.plain.append(f"dig review-brief {brief_id}.")
     if pr is not None:
@@ -551,7 +561,7 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         elif mirror and not code:
             impact = " ".join(str(mirror[0].get("impact") or "").split())
             if impact:
-                out.plain[0] = f"PR #{pr}: {impact}. Organs: {organ_words}. Flags: {flag_words}."
+                out.plain[0] = f"PR #{pr}: {impact}. {organ_phrase}. Flags: {flag_words}."
         elif mirror and code:
             refused = " ".join(str(mirror[0].get("refused_impact") or "").split())
             reason = " ".join(str(mirror[0].get("refusal_reason") or "").split())
@@ -559,7 +569,7 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
                 words = "code record, impact refused"
                 if reason:
                     words = f"{words}: {reason}"
-                out.plain[0] = f"PR #{pr}: {words}. Organs: {organ_words}. Flags: {flag_words}."
+                out.plain[0] = f"PR #{pr}: {words}. {organ_phrase}. Flags: {flag_words}."
     else:
         out.gaps.append("no review brief id on this experience")
     trail, cgaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)

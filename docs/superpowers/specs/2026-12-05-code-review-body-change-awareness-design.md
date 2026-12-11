@@ -484,8 +484,11 @@ In `orion/orion_day/gather.py` + `budget.py` / `day_input.py`:
   impact; otherwise they stay out of the letter body section (still in dig).
 - Cite `rb:…` / experience ids. Hard budget in Patch 4 (default target: 12
   briefs / ~2k chars). The 12 slots take the latest round of each pull
-  request first, then earlier rounds. A refused impact is `code record,
-  impact refused`, plus the stored reason when one was kept.
+  request first, then earlier rounds. Latest is a higher round number, then
+  a later write time, then a greater brief id. A refused impact is
+  `code record, impact refused`, plus the stored reason when one was kept.
+  Organ ids from the write-time map are labeled from changed files. Organ
+  ids from the prompt-time map are labeled from the map Orion was shown.
 
 ### 6. Inner sky / dig
 

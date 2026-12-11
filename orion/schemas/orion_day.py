@@ -345,6 +345,11 @@ class BodyChangeReviewLetterV1(_Model):
     # Why the check dropped the impact, when it did. Empty when Orion wrote no impact.
     refusal_reason: str | None = None
     organ_ids: list[str] = Field(default_factory=list)
+    # Which map the organ ids came from. ``prompt`` is the map Orion was shown.
+    # ``write`` is the map built from the changed files after the answer.
+    organ_map: Literal["prompt", "write"] | None = None
+    # Used only to pick the latest round. The letter line does not print it.
+    round_index: int = 0
     flags: list[str] = Field(default_factory=list)
 
 

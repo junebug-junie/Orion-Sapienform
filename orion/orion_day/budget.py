@@ -86,7 +86,13 @@ def review_lines(material: OrionDayMaterialV1) -> list[str]:
         if len(words) > REVIEW_LINE_CHARS:
             words = words[: REVIEW_LINE_CHARS - 1].rstrip() + "…"
         organs = ", ".join(r.organ_ids) if r.organ_ids else "none named"
-        lines.append(f"- [{r.brief_id}] PR #{r.pr_number}: {words}. Organs: {organs}.")
+        if r.organ_ids and r.organ_map == "write":
+            organ_label = "Organs (from changed files)"
+        elif r.organ_ids and r.organ_map == "prompt":
+            organ_label = "Organs (from the map I was shown)"
+        else:
+            organ_label = "Organs"
+        lines.append(f"- [{r.brief_id}] PR #{r.pr_number}: {words}. {organ_label}: {organs}.")
     return lines
 
 

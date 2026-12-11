@@ -473,6 +473,16 @@ def _json_list(raw: Any) -> list:
     return list(raw) if isinstance(raw, list) else []
 
 
+def _organ_phrase(organs: list[str], organ_map: str | None) -> str:
+    """Name where the organ ids came from. A write-time id was not on the map Orion was shown."""
+    names = ", ".join(organs) if organs else "none named"
+    if organs and organ_map == "write":
+        return f"Organs (from changed files): {names}"
+    if organs and organ_map == "prompt":
+        return f"Organs (from the map I was shown): {names}"
+    return f"Organs: {names}"
+
+
 def _flag_names(raw: Any) -> list[str]:
     if isinstance(raw, str):
         try:
@@ -517,11 +527,12 @@ def _resolve_review_brief(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
             organ = str(entry.get("organ_id") or "").strip()
             if organ:
                 organs.append(organ)
+    organ_map = "prompt" if body_map else ("write" if write_map else None)
     flags = _flag_names(row.get("flags"))
     pr = row.get("pr_number")
     plain = " ".join((
         f"PR #{pr}: {words}.",
-        f"Organs: {', '.join(organs) if organs else 'none named'}.",
+        f"{_organ_phrase(organs, organ_map)}.",
         f"Flags: {', '.join(flags) if flags else 'none'}.",
         f"dig review-brief {brief_id}.",
         f"dig field-note {pr}.",

@@ -82,7 +82,9 @@ def parts_from_graph(adj: Graph) -> tuple[list[Part], float | None]:
     concepts, clouds, q = partition_two_levels(adj)
     if not concepts:
         return [], q
-    strength = {node: sum(adj[node].values()) for node in adj}
+    # Each link is stored on both ends. Half of that is the link's own weight,
+    # so a 10-token call has mass 10, not 20. Shares stay the same.
+    strength = {node: sum(adj[node].values()) / 2.0 for node in adj}
     total = sum(strength.values()) or 1.0
     by_concept: dict[int, dict[str, float]] = defaultdict(dict)
     mass: dict[int, float] = defaultdict(float)

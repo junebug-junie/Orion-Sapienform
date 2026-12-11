@@ -1070,7 +1070,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/main.py
     - name: public.bus_tract
-      privileges: [INSERT, SELECT, DELETE]
+      privileges: [INSERT, SELECT, UPDATE, DELETE]
       ref: services/orion-sql-writer/app/models/bus_tract.py
     - name: public.mind_atlas_contact
       privileges: [INSERT, SELECT, DELETE]

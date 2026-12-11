@@ -149,7 +149,10 @@ def attribute_holder(
     if not found:
         return "unattributed", "unmatched", None
     organ, channel = found
-    return "organ", normalize_node(organ), channel or None
+    organ = normalize_node(organ)
+    if not organ or is_door(organ):
+        return "unattributed", "unmatched", None
+    return "organ", organ, channel or None
 
 
 def call_tokens(row: dict) -> float:

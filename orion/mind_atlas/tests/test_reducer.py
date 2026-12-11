@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from orion.mind_atlas.concepts import match_family, parts_from_graph
+from orion.mind_atlas.concepts import graph_from_contacts, match_family, parts_from_graph, token_weight
 from orion.mind_atlas.contacts import contacts_from_calls, contacts_from_gpu, contacts_from_rollups
 from orion.mind_atlas.cycle import run_mind_atlas_cycle
 from orion.mind_atlas.enrich import enrich_tracts, first_publishers
+from orion.mind_atlas.load import previous_for_match
 from orion.mind_atlas.measures import link_turnover, node_roles, summarize_series
 from orion.mind_atlas.normalize import is_door, normalize_node
 from orion.mind_atlas.reduce import build_window
@@ -55,6 +56,60 @@ def test_doors_are_not_nodes_and_service_names_collapse():
     hops = [c for c in contacts if c.rail == "bus_hop"]
     assert len(hops) == 1
     assert hops[0].src == "hub" and hops[0].dst == "mind" and hops[0].count == 5
+    assert is_door("http:openai/ai-town")
+    prefixed, _ = contacts_from_rollups([_bucket(T0, [_hop("http:openai/ai-town", "hub")])])
+    assert prefixed == []
+
+
+def test_a_door_shaped_caller_does_not_become_a_node():
+    contacts, mass, _channels = contacts_from_calls(
+        [_call(T0, "http:openai/ai-town", 10, "cid")],
+        {"cid": ("orion-llm-gateway", "orion:llm:request")},
+    )
+    assert contacts == []
+    assert mass.http_door_tokens == 10
+    assert mass.service_tokens == 0
+    assert mass.unmatched_share == 1
+    attributed, _mass, _channels = contacts_from_calls(
+        [_call(T0, "http:openai/ai-town", 10, "cid")],
+        {"cid": ("orion-hub", "orion:mind:run")},
+    )
+    assert attributed[0].src == "hub"
+    assert "http:openai/ai-town" not in {c.src for c in attributed}
+
+
+def test_concept_mass_counts_each_token_once():
+    contacts, _mass, _channels = contacts_from_calls([_call(T0, "hub", 10, "c", model="local")], {})
+    parts, _q = parts_from_graph(graph_from_contacts(contacts, token_weight))
+    level0 = [part for part in parts if part.level == 0]
+    assert sum(part.mass for part in level0) == 10
+
+
+def test_a_partial_window_is_not_the_next_parent():
+    concepts, edges = previous_for_match(True, [{"concept_id": "old"}], {("a", "b")})
+    assert concepts == [] and edges is None
+    kept, kept_edges = previous_for_match(False, [{"concept_id": "old"}], {("a", "b")})
+    assert kept_edges == {("a", "b")} and kept[0]["concept_id"] == "old"
+
+
+def test_replay_does_not_pair_across_a_partial_or_missing_hour():
+    start = datetime(2026, 12, 11, 0, 0, tzinfo=timezone.utc)
+
+    def hour(n, hops, partial=False):
+        at = start + timedelta(hours=n)
+        return [
+            _bucket(at, hops, partial=partial),
+            _bucket(at + timedelta(minutes=5), hops),
+        ]
+
+    pair = [_hop("a", "b", 4), _hop("c", "d", 4)]
+    other = [_hop("e", "f", 4), _hop("g", "h", 4)]
+    partial = replay_rollups(hour(0, pair) + hour(1, pair, partial=True) + hour(2, other))
+    missing = replay_rollups(hour(0, pair) + hour(2, other))
+    for report in (partial, missing):
+        events = report["grains"]["1h"]["variants"]["hops"]["events"]
+        assert events["born"] == 0
+        assert events["died"] == 0
 
 
 def test_partial_buckets_are_skipped_and_flagged():
@@ -209,6 +264,7 @@ def test_enrichment_keeps_calls_and_gpu_and_skips_a_stamped_path():
         {
             "correlation_id": "cid",
             "segment_started_at": T0,
+            "ended_at": T0 + timedelta(seconds=5),
             "enriched_at": None,
             "steps": [{"organ": "durable-runs", "channel": "orion:reading:turn:request", "offset_ms": 0}],
         },
@@ -216,8 +272,8 @@ def test_enrichment_keeps_calls_and_gpu_and_skips_a_stamped_path():
     ]
     updates = enrich_tracts(
         tracts,
-        [{"call_id": "c1", "correlation_id": "cid", "model": "claude", "prompt_tokens": 3, "completion_tokens": 4, "holder": "http:anthropic"}],
-        [{"event": "released", "turn_correlation_id": "cid", "held_ms": 2000, "holder": "hub", "role": "chat", "lease_id": "L"}],
+        [{"call_id": "c1", "correlation_id": "cid", "recorded_at": T0, "model": "claude", "prompt_tokens": 3, "completion_tokens": 4, "holder": "http:anthropic"}],
+        [{"event": "released", "turn_correlation_id": "cid", "generated_at": T0, "held_ms": 2000, "holder": "hub", "role": "chat", "lease_id": "L"}],
     )
     assert len(updates) == 1
     assert updates[0]["calls"][0]["completion_tokens"] == 4
@@ -246,6 +302,13 @@ def test_enrichment_keeps_work_inside_the_path():
     )
     assert [call["call_id"] for call in updates[0]["calls"]] == ["in"]
     assert updates[0]["gpu"] == []
+    untimed = enrich_tracts(
+        tracts,
+        [{"call_id": "notime", "correlation_id": "cid", "model": "claude", "prompt_tokens": 1, "completion_tokens": 1, "holder": "hub"}],
+        [{"event": "released", "turn_correlation_id": "cid", "held_ms": 1000, "holder": "hub", "role": "chat"}],
+    )
+    assert untimed[0]["calls"] == []
+    assert untimed[0]["gpu"] == []
 
 
 def test_blank_correlation_share_is_per_kind():

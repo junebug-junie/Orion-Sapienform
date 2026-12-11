@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
 from orion.mind_atlas.concepts import class_counts, graph_from_contacts, match_family, parts_from_graph
-from orion.mind_atlas.contacts import Contact, contacts_from_calls, floor_time
+from orion.mind_atlas.contacts import GRAIN_SECONDS, Contact, contacts_from_calls, floor_time
 from orion.mind_atlas.enrich import first_publishers
 from orion.mind_atlas.normalize import is_door, normalize_node
 from orion.mind_atlas.measures import edge_set, link_turnover, summarize_series
@@ -25,24 +25,19 @@ def replay_rollups(rows: list[dict]) -> dict:
     """`rows` are 5-minute rollup dicts: bucket_start, hops, publishes, partial.
 
     Partial buckets are skipped. They are an undercount, not a quiet mind.
+    A window that lost one is not paired with the windows beside it.
     """
-    clean = []
-    skipped = 0
-    for row in rows:
-        if row.get("partial"):
-            skipped += 1
-            continue
-        clean.append(row)
-    clean.sort(key=lambda row: _time(row["bucket_start"]))
+    ordered = sorted(rows, key=lambda row: _time(row["bucket_start"]))
+    skipped = sum(1 for row in ordered if row.get("partial"))
     grains = {}
     formation = False
     for grain in GRAINS:
-        grains[grain] = _grain_report(clean, grain)
+        grains[grain] = _grain_report(ordered, grain)
         if grain == DECISION_GRAIN and grains[grain]["formation_above_noise"]:
             formation = True
     return {
         "skipped_partial_buckets": skipped,
-        "rollup_buckets": len(clean),
+        "rollup_buckets": len(ordered) - skipped,
         "decision_grain": DECISION_GRAIN,
         "formation_above_noise": formation,
         "grains": grains,
@@ -57,41 +52,54 @@ def replay_rollups(rows: list[dict]) -> dict:
 
 def _grain_report(rows: list[dict], grain: str) -> dict:
     grouped: dict[datetime, list[dict]] = defaultdict(list)
+    partial_keys: set[datetime] = set()
     for row in rows:
-        grouped[floor_time(_time(row["bucket_start"]), grain)].append(row)
-    windows = [grouped[key] for key in sorted(grouped)]
-    variants = {name: _variant(windows, name) for name in VARIANTS}
+        key = floor_time(_time(row["bucket_start"]), grain)
+        if row.get("partial"):
+            partial_keys.add(key)
+            continue
+        grouped[key].append(row)
+    keys = sorted(set(grouped) | partial_keys)
+    variants = {name: _variant(keys, grouped, partial_keys, name, grain) for name in VARIANTS}
     above = any(
         variants[name]["split_merge"]["above"] or variants[name]["born_died"]["above"]
         for name in VARIANTS
     )
-    return {"windows": len(windows), "variants": variants, "formation_above_noise": above}
+    return {"windows": len(grouped), "variants": variants, "formation_above_noise": above}
 
 
-def _variant(windows: list[list[dict]], name: str) -> dict:
-    graphs = [_variant_graph(buckets, name) for buckets in windows]
+def _variant(keys: list[datetime], grouped: dict, partial_keys: set, name: str, grain: str) -> dict:
     events: Counter = Counter()
     noise: Counter = Counter()
     qs: list[float] = []
     turnovers: list[float] = []
     prev_parts = None
     prev_edges: set | None = None
+    prev_key: datetime | None = None
     noise_pairs = 0
-    for buckets, adj in zip(windows, graphs):
+    grain_sec = GRAIN_SECONDS[grain]
+    for key in keys:
+        if key in partial_keys:
+            prev_parts = None
+            prev_edges = None
+            prev_key = key
+            continue
+        buckets = grouped[key]
+        adj = _variant_graph(buckets, name)
         parts, q = parts_from_graph(adj)
-        if q is not None:
-            qs.append(q)
-        if prev_parts is not None:
+        gap = prev_key is not None and (key - prev_key).total_seconds() > grain_sec
+        if prev_parts is not None and not gap:
             family = match_family(prev_parts, parts, grain="x", window_start_iso="t")
             events.update(family.events)
             current_edges = _edges(adj)
             turned = link_turnover(prev_edges or set(), current_edges)
             if turned is not None:
                 turnovers.append(turned)
-            prev_edges = current_edges
-        else:
-            prev_edges = _edges(adj)
+        if q is not None:
+            qs.append(q)
         prev_parts = _as_previous(parts)
+        prev_edges = _edges(adj)
+        prev_key = key
         half = _half_noise(buckets, name)
         if half is not None:
             noise.update(half)

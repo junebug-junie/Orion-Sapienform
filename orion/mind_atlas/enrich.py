@@ -84,15 +84,16 @@ def enrich_tracts(tracts: list[dict], calls: list[dict], gpu_events: list[dict])
 
 
 def _inside(value, start, end) -> bool:
-    """True when a stamp falls inside the path, or when one of the times is missing.
+    """True only when the stamp falls inside the path.
 
-    A reused correlation id opens a new path. Work from the other path stays there.
+    A missing clock is not inside. A second path with the same id must not
+    inherit work we cannot place.
     """
     stamp = _time(value)
     opened = _time(start)
     closed = _time(end)
     if stamp is None or opened is None or closed is None:
-        return True
+        return False
     return opened <= stamp <= closed
 
 

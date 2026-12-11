@@ -17,4 +17,11 @@ def normalize_node(name: str | None) -> str:
 
 
 def is_door(name: str | None) -> bool:
-    return normalize_node(name) in DOOR_NODES
+    """A door, or a path under a door (`http:openai/ai-town`).
+
+    The suffix is which program called. It is still the door, not an organ.
+    """
+    text = normalize_node(name)
+    if text in DOOR_NODES:
+        return True
+    return any(text.startswith(f"{door}/") for door in DOOR_NODES)

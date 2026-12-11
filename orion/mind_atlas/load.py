@@ -79,6 +79,17 @@ def load_span(uri: str, start: datetime, end: datetime) -> dict:
         conn.close()
 
 
+def previous_for_match(partial: bool | None, concepts: list, edges):
+    """A partial window is an undercount. It is not the next window's parent.
+
+    None for the edges means turnover is unknown. An empty edge set means the
+    window was stored and had no hops.
+    """
+    if partial:
+        return [], None
+    return concepts, edges
+
+
 def load_previous(uri: str, grain: str, window_start: datetime) -> tuple[list[dict], set[tuple[str, str]] | None]:
     """Concepts and hop edges for the previous window.
 
@@ -93,6 +104,16 @@ def load_previous(uri: str, grain: str, window_start: datetime) -> tuple[list[di
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         cur.execute("SET statement_timeout = 15000")
         try:
+            cur.execute(
+                """
+                SELECT partial FROM mind_atlas_window
+                WHERE grain = %s AND window_start = %s
+                """,
+                (grain, window_start),
+            )
+            window = cur.fetchone()
+            if window and window["partial"]:
+                return [], None
             cur.execute(
                 """
                 SELECT concept_id, level, members, mass, event
@@ -115,7 +136,7 @@ def load_previous(uri: str, grain: str, window_start: datetime) -> tuple[list[di
                 conn.rollback()
                 return [], None
             raise
-        return concepts, edges
+        return previous_for_match(False, concepts, edges)
     finally:
         conn.close()
 

@@ -32,7 +32,7 @@ It does not draw the Inner Sky card. It does not put a shift in Orion's now. It 
 
 ## Outcome moved
 
-The noise-floor gate can be read. At 6 hours, split+merge is 30 against a floor of 22, and born+died is 124 against a floor of 7 (hops only). The family tree is kept for the later picture. The running system has no new rows until the migration is applied and the two services are rebuilt from main.
+The noise-floor gate can be read. At 6 hours, split+merge is 19 against a floor of 17, and born+died is 67 against a floor of 4 (hops only). The family tree is kept for the later picture. The running system has no new rows until the migration is applied and the two services are rebuilt from main.
 
 ## Current architecture
 
@@ -86,7 +86,7 @@ PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
   orion/body_atlas/tests/test_organs.py \
   services/orion-sql-writer/tests/test_mind_atlas_sql_shape.py \
   -q --tb=line -p no:cacheprovider
-23 passed, 1 warning in 2.81s
+27 passed, 1 warning in 3.24s
 
 PYTHONPATH=. python scripts/check_integration_seam.py          # OK, reviewer note on the new exemption
 PYTHONPATH=. python scripts/check_cortex_routing.py            # ok
@@ -101,21 +101,22 @@ PYTHONPATH=. python scripts/check_service_env_compose_parity.py orion-sql-writer
 
 ```text
 evals/mind_atlas_replay/run_replay.py /tmp/mind-atlas-replay.json
-wrote /tmp/mind-atlas-replay.json at 2026-12-11T19:38Z
-buckets 8042, skipped partial 157
-6h formation_above_noise True (116 windows)
-  hops:                         split+merge 30 vs floor 22; born+died 124 vs floor 7
-  hops_plus_scaled_publishes:   split+merge 30 vs floor 22; born+died 137 vs floor 8
-  hops_plus_raw_publishes:      split+merge 30 vs floor 22; born+died 146 vs floor 8
-1h formation_above_noise True only because born+died is 490 vs floor 241.
-  split+merge at 1h is 202 vs floor 235, which does not beat the floor.
-6h contact Q: n=116, min 0.35, p50 0.50, max 0.59, rest_share 0, pinned false, flat false, drop false.
+wrote /tmp/mind-atlas-replay.json at 2026-12-11T19:51Z
+buckets 8045, skipped partial 157
+A window that lost a partial bucket is not paired with its neighbors.
+6h formation_above_noise True (116 windows, 88 complete enough to score)
+  hops:                         split+merge 19 vs floor 17; born+died 67 vs floor 4
+  hops_plus_scaled_publishes:   split+merge 19 vs floor 17; born+died 67 vs floor 5
+  hops_plus_raw_publishes:      split+merge 19 vs floor 17; born+died 67 vs floor 4
+1h formation_above_noise True only because born+died is 422 vs floor 212.
+  split+merge at 1h is 178 vs floor 213, which does not beat the floor.
+6h contact Q: n=88, min 0.35, p50 0.50, max 0.59, rest_share 0, pinned false, flat false, drop false.
   Rest for Q is "no regions" (Q < 0.05). The series never reads that. It is not pinned, so it stays.
-6h link turnover: n=115, p50 0.28, rest_share 1.0, drop false.
-Rail share on the tract overlap only (2026-12-11 16:54Z to 19:35Z, not a full day):
-  888 calls, 14,052,081 tokens.
-  contact tokens equal the call table. unattributed_share 0.
-  http door share 0.806, service share 0.194, door nodes [].
+6h link turnover: n=72, p50 0.31, rest_share 1.0, drop false.
+Rail share on the tract overlap only (not a full day):
+  968 calls, 17,556,925 tokens.
+  contact tokens plus the unattributed share equal the call table. unattributed_share 0.030.
+  http door share 0.829, service share 0.171, door nodes [].
 Blank correlation id on temporal_self_event, last 30 days: 42,346 of 85,638 rows (0.494), 27 kinds entirely blank.
 ```
 
@@ -138,9 +139,21 @@ Not run. The migration is not applied. The services were not rebuilt or restarte
 - Finding: a blank model-call holder was counted as a service.
   - Fix: service tokens require a holder that is not a door.
   - Evidence: `test_blank_holder_is_not_a_service`.
-- Finding: the code-review subagent was still reading the diff when this report was written.
-  - Fix: update this section before the draft pull request is opened.
-  - Evidence: pending.
+- Finding: a holder like `http:openai/ai-town` was stored as an organ, and a door-shaped first publisher was put back on the map.
+  - Fix: a name is a door when it is a door or starts with a door and a slash. If the organ the call would attach to is still a door, the tokens stay unattributed.
+  - Evidence: `test_a_door_shaped_caller_does_not_become_a_node`. The rerun lists door nodes as empty.
+- Finding: concept mass counted each token twice, once at each end of the link.
+  - Fix: mass uses half the stored strength, so a 10-token call has mass 10. Shares are unchanged.
+  - Evidence: `test_concept_mass_counts_each_token_once`.
+- Finding: a call with no clock was copied onto every path that reused its id.
+  - Fix: if the call time or either end of the path is missing, the call is not attached.
+  - Evidence: `test_enrichment_keeps_work_inside_the_path`.
+- Finding: a partial hour became the next hour's parent, including across a missing bucket in the replay.
+  - Fix: a partial stored window is not a parent. The replay does not pair across a partial window or a gap.
+  - Evidence: `test_a_partial_window_is_not_the_next_parent`, `test_replay_does_not_pair_across_a_partial_or_missing_hour`.
+- Finding: the writer list for `bus_tract` had no UPDATE, but enrichment updates that row.
+  - Fix: the list now includes UPDATE.
+  - Evidence: `scripts/check_postgres_table_writers.py` ok.
 
 ## Restart required
 
@@ -165,4 +178,4 @@ The wrapper refuses the `up` while that migration is unapplied.
 
 ## PR link
 
-Not opened. Waiting on the code review, then on Juniper before a draft pull request.
+Not opened. The code review findings are fixed. The draft waits on Juniper.

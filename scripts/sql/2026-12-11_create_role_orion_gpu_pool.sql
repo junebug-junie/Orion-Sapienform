@@ -59,7 +59,7 @@ GRANT USAGE ON SCHEMA gpu_pool TO orion_gpu_pool;
 GRANT USAGE ON SCHEMA public TO orion_gpu_pool;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON gpu_pool.checkpoint_blobs TO orion_gpu_pool;
-GRANT SELECT, INSERT ON gpu_pool.checkpoint_migrations TO orion_gpu_pool;
+GRANT SELECT ON gpu_pool.checkpoint_migrations TO orion_gpu_pool;
 GRANT SELECT, INSERT, UPDATE, DELETE ON gpu_pool.checkpoint_writes TO orion_gpu_pool;
 GRANT SELECT, INSERT, UPDATE, DELETE ON gpu_pool.checkpoints TO orion_gpu_pool;
 GRANT SELECT, DELETE ON public.checkpoint_blobs TO orion_gpu_pool;

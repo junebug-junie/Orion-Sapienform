@@ -1,0 +1,106 @@
+"""Decide whether a deploy may bring a service up on its limited Postgres role.
+
+scripts/safe_docker_build.sh runs this before compose. A refusal leaves the
+running container up, because compose has not started.
+
+The migration gate cannot do this job. It only reads services/orion-sql-db/*.sql,
+and CREATE ROLE is not a table, column, index, or sequence it can see. A
+REQUIRED-BY header on scripts/sql/*_create_role_*.sql would not hold ``up``.
+The role file also needs a password, so post-pull auto-apply must not run it.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from orion.postgres.dsn import require_nonempty
+
+
+@dataclass(frozen=True)
+class Verdict:
+    code: int
+    line: str
+
+
+def role_sql_files(repo: Path, role: str) -> list[Path]:
+    folder = repo / "scripts" / "sql"
+    if not folder.is_dir() or not role:
+        return []
+    return sorted(folder.glob(f"*_create_role_{role}.sql"))
+
+
+def env_value(text: str | None, key: str) -> str | None:
+    if not text:
+        return None
+    prefix = f"{key}="
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        if not line.startswith(prefix):
+            continue
+        value = line[len(prefix):].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        return value
+    return None
+
+
+def dedicated_dsn_key(entry: dict) -> str | None:
+    for key in entry.get("dsn_env_keys") or []:
+        if key != "POSTGRES_URI":
+            return str(key)
+    return None
+
+
+def _stay_up(service: str) -> str:
+    return (
+        f"Compose has not run, so a running {service} container stays up. "
+        "Override for one command: ORION_ALLOW_ROLE_NOT_READY=1."
+    )
+
+
+def password_verdict(service: str, entry: dict | None, role_files: list[Path],
+                     env_text: str | None) -> Verdict | None:
+    """Skip, refuse, or None when the password is present and pg_roles still has to be read.
+
+    The line never contains the URL or the password.
+    """
+    tag = f"role gate [{service}]"
+    if not entry or not role_files:
+        return Verdict(0, f"{tag}: no hand-applied role file; nothing to check")
+    role = str(entry.get("current_role") or "")
+    key = dedicated_dsn_key(entry)
+    if not key:
+        return Verdict(1, f"{tag}: no DSN key besides POSTGRES_URI. {_stay_up(service)}")
+    try:
+        require_nonempty(env_value(env_text, key) or "", key, role or entry.get("role") or "role")
+    except ValueError as exc:
+        names = ", ".join(f"scripts/sql/{path.name}" for path in role_files)
+        return Verdict(
+            1,
+            f"{tag}: {exc}. Write the password into services/{service}/.env, apply {names}, "
+            f"then deploy. {_stay_up(service)}",
+        )
+    return None
+
+
+def role_present_verdict(service: str, role: str, role_files: list[Path], present: bool) -> Verdict:
+    tag = f"role gate [{service}]"
+    if present:
+        return Verdict(0, f"{tag}: {role} is in pg_roles and the DSN has a password")
+    names = ", ".join(f"scripts/sql/{path.name}" for path in role_files)
+    return Verdict(
+        1,
+        f"{tag}: {role} is not in pg_roles. Apply {names} (the header has the command). {_stay_up(service)}",
+    )
+
+
+def unknown_verdict(service: str, reason: str) -> Verdict:
+    return Verdict(
+        2,
+        f"role gate [{service}]: UNKNOWN -- cannot read pg_roles ({reason}). "
+        f"No answer is not ready. {_stay_up(service)}",
+    )

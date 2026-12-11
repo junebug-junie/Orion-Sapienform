@@ -120,3 +120,27 @@ def test_compose_stops_copying_the_root_superuser_url() -> None:
 def test_the_ceiling_stays_23() -> None:
     doc = yaml.safe_load(HOST_REACH.read_text(encoding="utf-8"))
     assert doc["superuser_dsn_ceiling"]["count"] == 23
+
+
+def test_the_checkpoint_ledger_is_select_only() -> None:
+    reg = _reg()
+    for service, table in (
+        ("orion-durable-runs", "public.checkpoint_migrations"),
+        ("orion-gpu-pool", "gpu_pool.checkpoint_migrations"),
+    ):
+        role = reg["services"][service]["role"]
+        code = _code(_sql_path(role).read_text(encoding="utf-8"))
+        assert f"GRANT SELECT ON {table} TO {role};" in code
+        assert f"GRANT SELECT, INSERT ON {table}" not in code
+        entry = next(t for t in reg["services"][service]["tables"] if t["name"] == table)
+        assert entry["privileges"] == ["SELECT"]
+        assert entry["select_only"]["why"]
+
+
+def test_app_sql_names_only_tables_the_role_can_use() -> None:
+    from orion.postgres.sql_grant_scan import missing_app_grants
+
+    reg = _reg()
+    for service in SERVICES:
+        missing = missing_app_grants(REPO, reg, service)
+        assert missing == [], missing

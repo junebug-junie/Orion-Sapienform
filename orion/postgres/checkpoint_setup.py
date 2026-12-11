@@ -6,8 +6,10 @@ notices the table exists, so a role with no CREATE fails even when every
 object is already there (issue #4795, proven for exo-exploration).
 
 Call refuse_unless_current() and do not call setup() when it returns.
-If the migration table is missing or behind the library, boot raises. The
-role cannot create or alter the objects. An operator applies them as postgres.
+If the migration table is missing, behind the library, or ahead of it, boot
+raises. Ahead means the ledger names a migration this image does not have.
+The role cannot create or alter the objects, and it cannot INSERT the ledger
+row. An operator applies migrations as postgres.
 """
 from __future__ import annotations
 
@@ -28,11 +30,17 @@ def schema_is_present(row) -> bool:
 
 
 def decide(table_present: bool, version: int | None, latest: int) -> str:
-    """skip, missing, or behind. latest is the last MIGRATIONS index (len - 1)."""
+    """skip, missing, behind, or ahead. latest is the last MIGRATIONS index (len - 1).
+
+    Ahead is a refusal. An image whose library is behind the ledger, or a row
+    inserted above the real version, must not boot as if the set were current.
+    """
     if not table_present:
         return "missing"
     if version is None or version < latest:
         return "behind"
+    if version > latest:
+        return "ahead"
     return "skip"
 
 

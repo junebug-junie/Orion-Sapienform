@@ -25,9 +25,11 @@ Safe sandbox and mesh least privilege, Swing D, item D1. The design is `docs/sup
 
 ## What this changes
 
-After the role SQL is applied and the six services are redeployed, each one logs in as its own role. The compose file no longer copies the root superuser URL. An empty URL stops boot. Durable-runs and the GPU pool no longer run LangGraph's `setup()`, which would try to create tables the role cannot create.
+After the role SQL is applied and the six services are redeployed, each one logs in as its own role. The compose file no longer copies the root superuser URL. An empty URL, or a URL with no password, stops boot. Durable-runs and the GPU pool no longer run LangGraph's `setup()`, which would try to create tables the role cannot create.
 
-Nothing of that is on the running system yet. The database and `pg_hba` were read and not changed. UNVERIFIED for login, grants, and a new row.
+A merge does not recreate those six while the role is missing or the password is empty. `scripts/safe_docker_build.sh` checks `pg_roles` and the service `.env` before compose. The running container stays up. A REQUIRED-BY header on the role SQL would not do this: the migration gate only reads `services/orion-sql-db/*.sql`, and CREATE ROLE is not an object it can see.
+
+Nothing of the role swap is on the running system yet. The database and `pg_hba` were read and not changed. UNVERIFIED for login, grants, and a new row.
 
 ## What this does not do
 
@@ -42,7 +44,9 @@ Nothing of that is on the running system yet. The database and `pg_hba` were rea
 
 - Six roles, generated from the registry: `orion_durable_runs`, `orion_gpu_pool`, `orion_hardware_watch`, `orion_memory_consolidation`, `orion_prediction`, `orion_vision_window`.
 - Each compose file sets `POSTGRES_URI` from its own `*_PG_DSN`. The example URL has an empty password.
-- Durable-runs and the GPU pool skip checkpoint setup when `checkpoint_migrations` is already at the library's latest version. The GPU pool skips `CREATE SCHEMA` when `gpu_pool` exists, and skips shed DDL when the table and indexes exist.
+- Durable-runs and the GPU pool skip checkpoint setup only when `checkpoint_migrations` matches the library's latest version. A ledger ahead of the image refuses boot. Those two roles get SELECT on that ledger, not INSERT.
+- The six role files grant the reads the app SQL actually names, including the chronicle tables durable-runs selects and the GPU pool's shed ledger.
+- `scripts/safe_docker_build.sh` refuses `up` for a service with a hand-applied role file until the role exists and the DSN has a password. Compose has not run, so the old container stays up.
 - The ceiling stays 23.
 
 ## Outcome moved
@@ -68,13 +72,16 @@ These six left `POSTGRES_URI` empty in `.env_example`. Compose interpolated `${P
 - `scripts/sql/2026-12-11_create_role_orion_*.sql`: the six role files. Not applied.
 - `docs/superpowers/handoffs/2026-12-11-d1-swing1-pg-hba-proposal.md`: the `pg_hba` change to show Juniper. Not applied.
 - `scripts/check_postgres_live_drift.py`: SELECT on reads is an expected grant.
+- `scripts/check_service_role_ready.py` and `scripts/safe_docker_build.sh`: refuse `up` before compose when the role is missing or the DSN has no password.
+- `orion/postgres/sql_grant_scan.py`: app SQL in the six services must name only granted tables.
+- `orion/postgres/checkpoint_setup.py`: a ledger ahead of the image refuses boot.
 
 ## Schema / bus / API changes
 
 - Added: nothing on the bus. Six roles exist only as SQL files.
 - Removed: nothing.
 - Renamed: nothing.
-- Behavior changed: boot of durable-runs and the GPU pool refuses when checkpoint migrations are missing or behind, instead of creating them.
+- Behavior changed: boot of durable-runs and the GPU pool refuses when checkpoint migrations are missing, behind, or ahead of the image, instead of creating them. A deploy of a service with a role file refuses before compose when that role is absent or the DSN has no password.
 - Compatibility notes: tables stay owned by `postgres`. Grants are DML only. Shared tables are granted to this role. The other writer stays on the superuser until its own swing.
 
 ## Env/config changes
@@ -89,11 +96,9 @@ These six left `POSTGRES_URI` empty in `.env_example`. Compose interpolated `${P
 ## Tests run
 
 ```text
-/mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest tests/test_d1_swing1_role_sql.py tests/test_d1_checkpoint_skip.py tests/test_check_postgres_live_drift.py tests/test_check_postgres_table_writers.py tests/test_d1_exo_role_sql.py -q
-72 passed
-vision-window tests/test_heartbeat_chassis.py: 3 passed
-python3 scripts/check_postgres_table_writers.py  -> ok
-python3 scripts/check_host_reach.py              -> ok (23 superuser DSN files)
+python3 -m pytest tests/test_d1_swing1_role_sql.py tests/test_d1_checkpoint_skip.py tests/test_d1_role_ready.py tests/test_check_postgres_live_drift.py tests/test_check_postgres_table_writers.py tests/test_d1_exo_role_sql.py -q
+77 passed, 2 skipped
+python3 scripts/check_postgres_table_writers.py  -> ok (378 tables with a writer)
 ```
 
 ## Evals run
@@ -120,6 +125,15 @@ Not deployed. No image build. Live pg_hba and live serial sequences were read on
 - Finding: INSERT into a serial column needs USAGE on the sequence. Live `pg_depend` (2026-12-11) shows five sequences on tables these roles INSERT into.
   - Fix: those five are in the role SQL. SELECT-only tables with sequences were not granted sequence rights.
   - Evidence: `orion/postgres/role_sql.py` `SERIAL_BY_TABLE`, and the sequence lines in the prediction and durable-runs SQL.
+- Finding: nothing stopped a merge from recreating the six before the role SQL was applied. A REQUIRED-BY header on those files would not hold `up`.
+  - Fix: `scripts/check_service_role_ready.py` runs from `scripts/safe_docker_build.sh` before compose. A missing role or an empty password refuses. The running container stays up.
+  - Evidence: `tests/test_d1_role_ready.py`. The shell calls the script only when the file is present and the command is `up`.
+- Finding: `public.gpu_pool_orion_shed` was unattributed while the GPU pool inserts it, and the hand-written reads lists missed SQL in the six apps.
+  - Fix: the shed table is `orion-gpu-pool`'s, with INSERT, UPDATE, and SELECT. Durable-runs still has SELECT. The other missed reads were added from the app SQL. `orion/postgres/sql_grant_scan.py` fails the swing test if app SQL names a registry table the role cannot use.
+  - Evidence: `tests/test_d1_swing1_role_sql.py` `test_app_sql_names_only_tables_the_role_can_use`.
+- Finding: `decide(True, 10, 9)` skipped, so a ledger ahead of the image looked current, and the role could INSERT that integer.
+  - Fix: ahead refuses. The two ledger grants are SELECT only (`select_only` on the registry entry, so rule 9 does not demand a write).
+  - Evidence: `tests/test_d1_checkpoint_skip.py` `test_a_ledger_ahead_of_the_library_is_refused`. A superuser can still insert the integer. The service role cannot.
 
 ## Restart required
 
@@ -138,7 +152,7 @@ scripts/safe_docker_build.sh orion-vision-window up -d --build
 
 ## Risks / concerns
 
-- Severity: high until the SQL is applied. A deploy of this code with the empty new URL fails those six at boot. Running containers are unchanged until recreate.
+- Severity: high until the SQL is applied and the passwords are written. A deploy is now refused before compose, so the old containers stay up. A boot with the empty URL still fails if someone overrides the role gate.
 - Severity: medium. `local all all trust` remains for every user who is not `postgres`. The three replication trust lines remain. The proposal names them and does not close them.
 - Severity: low. `MEMORY_CONSOLIDATION_GRAMMAR_DSN` can still be a second URL. The example is empty. The live value was not read.
 - Issues opened: none. issue #4833 already tracks the `pg_hba` change.

@@ -61,6 +61,7 @@ GRANT SELECT ON public.chat_history_log TO orion_memory_consolidation;
 GRANT SELECT, INSERT, UPDATE ON public.episode_memory TO orion_memory_consolidation;
 GRANT SELECT, INSERT ON public.episode_memory_event TO orion_memory_consolidation;
 GRANT SELECT, INSERT ON public.episode_memory_evidence TO orion_memory_consolidation;
+GRANT SELECT ON public.episode_memory_referent TO orion_memory_consolidation;
 GRANT SELECT, INSERT, UPDATE ON public.memory_consolidation_windows TO orion_memory_consolidation;
 GRANT SELECT, INSERT, UPDATE ON public.memory_episode_shadow TO orion_memory_consolidation;
 GRANT SELECT, INSERT, UPDATE ON public.memory_graph_suggest_drafts TO orion_memory_consolidation;
@@ -73,7 +74,7 @@ GRANT SELECT, INSERT ON public.substrate_graph_journal TO orion_memory_consolida
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_history_log, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.memory_consolidation_windows, public.memory_episode_shadow, public.memory_graph_suggest_drafts, public.memory_tension_shadow, public.orion_ask, public.referent_alias, public.referent_projection, public.substrate_graph_journal FROM orion_memory_consolidation;
+--   REVOKE ALL ON public.chat_history_log, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.episode_memory_referent, public.memory_consolidation_windows, public.memory_episode_shadow, public.memory_graph_suggest_drafts, public.memory_tension_shadow, public.orion_ask, public.referent_alias, public.referent_projection, public.substrate_graph_journal FROM orion_memory_consolidation;
 --   REVOKE USAGE ON SCHEMA public FROM orion_memory_consolidation;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_memory_consolidation;
 --   DROP ROLE orion_memory_consolidation;

@@ -14,7 +14,13 @@ from orion.postgres.dsn import require_nonempty, with_application_name  # noqa: 
 
 def test_a_current_checkpoint_set_is_skipped() -> None:
     assert decide(True, 9, 9) == "skip"
-    assert decide(True, 10, 9) == "skip"
+
+
+def test_a_ledger_ahead_of_the_library_is_refused() -> None:
+    assert decide(True, 10, 9) == "ahead"
+    text = refusal("ahead", "public", 10, 9)
+    assert "ahead" in text
+    assert "library wants 9" in text
 
 
 def test_a_missing_or_behind_checkpoint_set_is_refused() -> None:

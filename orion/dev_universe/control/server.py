@@ -597,7 +597,8 @@ class Control:
                     raise self._refuse_handoff(actor, cls, command_id, from_session, meta, folder,
                                                f"this session already handed off to tmux {prev}, which still "
                                                f"runs; continue there. To see whether it is stuck or working: tmux -L {prev} "
-                                               f"capture-pane -p -t {prev}. Only if stuck: tmux -L {prev} kill-server")
+                                               f"capture-pane -p -t {prev}. Only if stuck: tmux -L {prev} kill-server, "
+                                               f"or scripts/universe handoff stop --session {from_session}")
         taken = set(tangents)
         plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
         for t in page["tangents"]:
@@ -683,6 +684,40 @@ class Control:
         return {"spawn_id": h.get("spawn_id"), "tmux": tmux, "lineage": h.get("lineage"),
                 "parked": list(h.get("parked") or []), "seconded": list(h.get("seconded") or []),
                 "page_path": h.get("page_path")}
+
+    def stop_successor(self, session_id: Any, *, actor: str, cls: str, command_id: str) -> dict:
+        """Stop every live successor tmux of this session and turn its handoff note back on.
+
+        A stuck successor (a trust prompt, a limit menu) keeps its tmux, so every later
+        handoff is refused. Killing it and removing budget/<session>.handed_off lets the
+        budget hook nudge again. execute only: the route refuses Prime."""
+        sid = self.own_session(actor, session_id)
+        if not sid:
+            raise Refused(400, "handoff stop needs the predecessor session id")
+        live: list[tuple[dict, str]] = []
+        for h in self.handoffs():
+            if h.get("from_session") != sid:
+                continue
+            prev = self._handoff_result(h).get("tmux")
+            if isinstance(prev, str) and prev and self.tmux_exists(prev):
+                live.append((h, prev))
+        if not live:
+            raise Refused(409, f"session {sid} has no live successor to stop")
+        stopped = []
+        for h, tmux in live:
+            try:
+                self.kill_tmux(tmux)
+            except Exception as exc:
+                raise Refused(502, f"could not stop tmux {tmux}: {type(exc).__name__}: {exc}"[:300]) from None
+            stopped.append({"tmux": tmux, "spawn_id": h.get("spawn_id")})
+        mark = self.state / "budget" / f"{sid}.handed_off"
+        try:
+            mark.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"handed-off marker for {sid} not removed: {exc}", flush=True)
+        self._append("successor_stopped", actor, cls, command_id, session_id=sid, from_session=sid,
+                     stopped=stopped, nudge=True)
+        return {"session_id": sid, "stopped": stopped, "nudge": True}
 
     def _folder_of(self, worktree: Any) -> str:
         if not isinstance(worktree, str) or not worktree.strip():
@@ -899,6 +934,10 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         return await command(request, "coordinate", lambda b, a, c, i: control.submit_handoff(
             b.get("page_path"), actor=a, cls=c, command_id=i))
 
+    async def post_handoff_stop(request):
+        return await command(request, "execute", lambda b, a, c, i: control.stop_successor(
+            b.get("session_id"), actor=a, cls=c, command_id=i))
+
     async def get_tangents(request):
         state = await asyncio.to_thread(control.tangents)
         status = request.query.get("status")
@@ -1013,7 +1052,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         web.get("/health", health),
         web.get("/sessions", get_sessions), web.post("/sessions", post_sessions),
         web.post("/sessions/{sid}/message", post_message), web.post("/sessions/{sid}/handoff", post_ask_handoff),
-        web.post("/handoffs", post_handoffs),
+        web.post("/handoffs", post_handoffs), web.post("/handoffs/stop", post_handoff_stop),
         web.get("/tangents", get_tangents), web.post("/tangents/{tid}/resolve", post_resolve),
         web.post("/events", post_events), web.get("/events", get_events), web.get("/digest", get_digest),
         web.get("/prime", get_prime), web.post("/prime/start", post_prime_start),

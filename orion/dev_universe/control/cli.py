@@ -4,6 +4,7 @@
 
     handoff new                           write a prefilled handoff page and print its path
     handoff submit <path>                 check the page, log it, start the successor
+    handoff stop                          kill this session's stuck successor and turn the note back on
     tangent resolve <id> --built <PR> | --filed <issue> | --killed "<reason>"
     blocked "<reason>"                    tell Prime this session is blocked
     scope "<new scope>"                   tell Prime this session changed scope
@@ -156,6 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
     h = sub.add_parser("handoff").add_subparsers(dest="sub", required=True)
     h.add_parser("new")
+    h.add_parser("stop")
     hs = h.add_parser("submit")
     hs.add_argument("path")
     t = sub.add_parser("tangent").add_subparsers(dest="sub", required=True)
@@ -190,6 +192,14 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             if not sid:
                 raise CliError("handoff new needs your session id (--session)")
             print(handoff_new(state, sid, os.getcwd()), file=out)
+            return 0
+        if args.cmd == "handoff" and args.sub == "stop":
+            if not sid:
+                raise CliError("handoff stop needs the predecessor session id (--session)")
+            client = client or Client(args.url, _token(state, token_name))
+            r = _post(client, "/handoffs/stop", actor, "execute", session_id=sid)
+            names = ", ".join(str(s.get("tmux") or "?") for s in (r.get("stopped") or []))
+            print(f"stopped successor tmux {names}. The handoff note will show again in this session.", file=out)
             return 0
         if args.cmd == "handoff":
             page = Path(args.path).expanduser().resolve()

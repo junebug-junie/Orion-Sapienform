@@ -443,6 +443,26 @@ def test_cited_brief_marks_tell_a_doubt_from_a_code_record():
     assert marks == [
         f"{doubt.brief_id}: an earlier doubt before the merge (unverifiable), not a settled fact",
         f"{plain.brief_id}: a review before the merge, no doubt flag",
-        f"{record.brief_id}: a code record (no impact words kept)",
+        f"{record.brief_id}: no impact line written",
         "rb:9:0000000000: cited review brief is not in the ledger now",
+    ]
+
+
+def test_cited_marks_name_a_refused_claim_a_blank_fence_and_no_fence():
+    """Issue #4884: three blank-impact briefs are not the same mark."""
+    refused = _brief(
+        turn_id="turn-refused",
+        fence=_fence(impact="[pr_diff services/missing.py] not in the file list"),
+    )
+    blank = _brief(turn_id="turn-blank", fence=_fence(impact="NONE"))
+    missing = _brief(turn_id="turn-missing", fence=None)
+    assert refused.refusal_reason and refused.had_fence is True and not refused.impact
+    assert blank.had_fence is True and not blank.impact and not blank.refusal_reason
+    assert missing.had_fence is False and not missing.impact
+    marks = rb.cited_brief_marks(
+        [refused.brief_id, blank.brief_id, missing.brief_id], [refused, blank, missing])
+    assert marks == [
+        f"{refused.brief_id}: a refused claim (reason: {refused.refusal_reason})",
+        f"{blank.brief_id}: no impact line written",
+        f"{missing.brief_id}: no review fence",
     ]

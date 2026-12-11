@@ -39,3 +39,26 @@ def test_a_failed_live_atlas_is_logged_and_marked_unavailable(tmp_path, caplog, 
     entries = map_changed_paths(["services/something-new/app/main.py"], root=tmp_path)
     assert entries.atlas_unavailable is True
     assert entries[0].atlas_gap is True and entries[0].organ_id is None
+
+
+def test_a_successful_atlas_read_is_reused(tmp_path, monkeypatch):
+    import orion.dig.body_map as bm
+
+    calls = {"n": 0}
+
+    class _Atlas:
+        parts: list = []
+        organs: list = []
+
+    sentinel = _Atlas()
+
+    def once():
+        calls["n"] += 1
+        return sentinel
+
+    monkeypatch.setattr(bm, "_atlas_cache", None)
+    monkeypatch.setattr(bm, "_try_atlas", once)
+    first = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
+    second = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
+    assert calls["n"] == 1
+    assert first.atlas_unavailable is False and second.atlas_unavailable is False

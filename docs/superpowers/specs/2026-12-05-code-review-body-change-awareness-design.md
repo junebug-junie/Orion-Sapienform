@@ -483,10 +483,13 @@ In `orion/orion_day/gather.py` + `budget.py` / `day_input.py`:
   non-null `impact`. Docs/design code records appear only if Orion wrote
   impact; otherwise they stay out of the letter body section (still in dig).
 - Cite `rb:…` / experience ids. Hard budget in Patch 4 (default target: 12
-  briefs / ~2k chars). The 12 slots take the latest round of each pull
+  briefs / ~2k chars). When more than 12 pass, the section says how many
+  passed and how many pull requests that was (`12 of N across M pull requests`).
+  The 12 slots take the latest round of each pull
   request first, then earlier rounds. Latest is a higher round number, then
-  a later write time, then a greater brief id. A refused impact is
-  `code record, impact refused`, plus the stored reason when one was kept.
+  a later write time, then a greater brief id. A blank impact is one of three
+  marks: `a refused claim (reason: …)` when a reason was stored, `no impact
+  line written` when a fence was present, `no review fence` when it was not.
   Organ ids from the write-time map are labeled from changed files. Organ
   ids from the prompt-time map are labeled from the map Orion was shown.
 
@@ -494,8 +497,8 @@ In `orion/orion_day/gather.py` + `budget.py` / `day_input.py`:
 
 - New ref shapes: `review_brief:<brief_id>`, and
   `experience:body_change_review:…` once temporal rows exist.
-- Dossier `plain`: PR number, organs from body_map, impact or “code record”
-  (or “code record, impact refused” plus the stored reason), flags, pointer
+- Dossier `plain`: PR number, organs from body_map, impact or one of the three
+  blank-impact marks (refused claim, no impact line, no review fence), flags, pointer
   to field note if merged note exists, dig command to reopen.
 - Pocket / Ask Orion works like any other sky ref. No model writes the
   dossier.

@@ -60,6 +60,22 @@ def test_body_map_preview_gets_the_pr_route(monkeypatch):
     assert data["organ_ids"] == ["organ:aabbccddee"]
 
 
+def test_body_map_preview_waits_longer_than_the_shared_client(monkeypatch):
+    """Issue #4832: the preview measured 52s. The shared client still waits 15s. This call waits 90s."""
+    seen = {}
+
+    def fake(*args, **kwargs):
+        seen["timeout"] = kwargs.get("timeout")
+        kwargs["transport"] = httpx.MockTransport(lambda r: httpx.Response(200, json={"organ_ids": []}))
+        return _REAL_CLIENT(*args, **kwargs)
+
+    monkeypatch.setattr(odo.httpx, "AsyncClient", fake)
+    client = odo.DurableRunsClient("http://durable")
+    asyncio.run(client.body_map_preview(12))
+    assert client.timeout_sec == 15.0
+    assert seen["timeout"] == odo.BODY_MAP_PREVIEW_TIMEOUT_SEC == 90.0
+
+
 def test_body_map_preview_http_error_is_unavailable(monkeypatch):
     with pytest.raises(odo.DurableUnavailable):
         asyncio.run(_client(monkeypatch, lambda r: httpx.Response(503)).body_map_preview(12))

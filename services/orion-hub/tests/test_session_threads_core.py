@@ -195,12 +195,24 @@ def test_empty_text_is_never_a_success(empty):
 # --- the PR comment and the failure line ---------------------------------------------------------------
 
 
-def test_a_no_questions_comment_says_the_review_is_done_and_asks_for_no_reply():
-    body = core.pr_no_questions_comment_body(thread_id="abc")
+def test_a_no_questions_comment_names_this_read_and_the_head_and_asks_for_no_reply():
+    body = core.pr_no_questions_comment_body(thread_id="abc", head_sha="94c8bd915c")
     assert body.startswith("### Orion has no new questions (session-thread round-up)")
-    assert "NO QUESTIONS" in body and "This review is done." in body
+    assert "NO QUESTIONS" in body and "on this read" in body
+    assert "This review is done" not in body
+    assert "Reviewed head `94c8bd915c`" in body
     assert "session thread `abc`" in body
     assert "reply --thread" not in body
+    assert "Reviewed head" not in core.pr_no_questions_comment_body(thread_id="abc")
+
+
+def test_a_second_no_questions_comment_is_skipped_once_one_landed():
+    posted = {"speaker": "orion", "turn_id": "a", "meta": {"no_questions": True},
+              "pr_comment_url": "https://github.com/o/r/pull/1#issuecomment-1"}
+    again = {"speaker": "orion", "turn_id": "b", "meta": {"no_questions": True}, "pr_comment_url": None}
+    assert core.no_questions_already_posted([posted, again], except_turn_id="b") is True
+    missed = {"speaker": "orion", "turn_id": "a", "meta": {"no_questions": True}, "pr_comment_url": None}
+    assert core.no_questions_already_posted([missed], except_turn_id="b") is False
 
 
 def test_the_pr_comment_is_headed_names_the_thread_and_pings_nobody():

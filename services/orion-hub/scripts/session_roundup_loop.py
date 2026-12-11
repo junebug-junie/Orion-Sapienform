@@ -2599,7 +2599,13 @@ class SessionRoundupLoop:
                 or answer.unparsed or answer.closing or turn.get("pr_comment_url")):
             return False
         if answer.no_questions:
-            body = core.pr_no_questions_comment_body(thread_id=thread["thread_id"])
+            prior = await thread_turns(pool, [thread["thread_id"]])
+            if core.no_questions_already_posted(prior, except_turn_id=turn.get("turn_id")):
+                logger.info("session_thread_pr_comment_skipped thread=%s pr=%s why=no_questions_already_posted",
+                            thread["thread_id"], thread["pr_number"])
+                return False
+            body = core.pr_no_questions_comment_body(
+                thread_id=thread["thread_id"], head_sha=(turn.get("meta") or {}).get("head_sha"))
         else:
             questions = core.comment_questions(answer.text)
             if not questions:
@@ -2611,7 +2617,9 @@ class SessionRoundupLoop:
             if not url:
                 return False
             await set_pr_comment_url(pool, turn["turn_id"], url)
-            logger.info("session_thread_pr_comment thread=%s pr=%s url=%s", thread["thread_id"], thread["pr_number"], url)
+            logger.info("session_thread_pr_comment thread=%s pr=%s kind=%s url=%s",
+                        thread["thread_id"], thread["pr_number"],
+                        "no_questions" if answer.no_questions else "questions", url)
             return True
         except Exception as exc:  # noqa: BLE001 -- the turn is stored; a comment is extra
             logger.warning("session_thread_pr_comment_error thread=%s err=%s", thread["thread_id"], exc)

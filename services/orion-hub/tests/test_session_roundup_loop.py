@@ -636,6 +636,27 @@ def test_each_thread_gets_its_own_section_and_its_own_pr_comment(mode, monkeypat
 
 
 @pytest.mark.parametrize("mode", BOTH)
+def test_a_second_no_questions_answer_does_not_post_again_and_a_note_posts_nothing(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=31))["thread"]["thread_id"]
+        note = (await w.loop.intake(session_id="sess-N", title="note", body="a note with no PR"))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS"), (note, "NO QUESTIONS"))]
+        tick = await w.loop.tick()
+        assert tick["no_questions"] == 2 and tick["pr_comments"] == 1
+        assert [p[0] for p in w.commenter.posts] == [31]
+        assert "on this read" in w.commenter.posts[0][1]
+        await w.loop.intake(session_id="sess-A", title="more", body="I pushed again.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS"))]
+        again = await w.loop.tick()
+        assert again["no_questions"] == 1 and again["pr_comments"] == 0
+        assert len(w.commenter.posts) == 1
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
 def test_pr_comments_can_be_switched_off_and_a_failed_comment_keeps_the_turn(mode, monkeypatch):
     async def scenario(w):
         a = (await send_pr(w, pr=21))["thread"]["thread_id"]

@@ -16,7 +16,7 @@ No related ticket found. Searched issues for a no-questions pull-request comment
 
 ## What this changes
 
-After this is on the running Hub, a parsed "NO QUESTIONS" answer is posted on the open pull request. The comment is headed "Orion has no new questions" and says the review is done. It does not ask for a reply. The private body-change note stays off the comment. One such comment was posted by hand on PR #4981 before this code shipped. That hand post is not this code running live.
+After this is on the running Hub, a parsed "NO QUESTIONS" answer is posted on the open pull request. The comment is headed "Orion has no new questions" and says Orion has no new questions on this read. It names the head commit when Hub recorded one. A later no-questions answer does not post a second copy once that comment is up. It does not ask for a reply. The private body-change note stays off the comment. One such comment was posted by hand on PR #4981 before this code shipped. That hand post is not this code running live, and its words still say the review is done.
 
 ## What this does not do
 
@@ -24,8 +24,8 @@ It does not post a closing note. After Orion has used all three question rounds,
 
 ## Summary
 
-- Hub posts a parsed "NO QUESTIONS" answer on the pull request.
-- The comment says the review is done and does not ask for a reply.
+- Hub posts a parsed "NO QUESTIONS" answer on the pull request, once.
+- The comment says this read only, names the head when one was recorded, and does not ask for a reply.
 - A body-change fence still stays out of that comment.
 - A closing note and an unparsed reply are still not posted.
 - The session-threads design and the Hub readme say this.

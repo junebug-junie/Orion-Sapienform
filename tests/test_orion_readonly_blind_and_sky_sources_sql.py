@@ -121,8 +121,10 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
     assert g.granted_relations(sql) == ["public.c", "orion_scope.f", "public.g"]
 
 
-def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"])):
+def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), view_strip=()):
     def read(q: str) -> list[str]:
+        if "pg_get_viewdef" in q:
+            return list(view_strip)
         if "has_column_privilege('orion_readonly', format" in q:
             return list(arm_cols)
         if "'json'::regtype" in q:

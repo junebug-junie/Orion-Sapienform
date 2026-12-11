@@ -86,9 +86,22 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
     for col in (
         "orion_scope.cockpit_turn_sighting.raw",
         "orion_scope.harness_turn_trace.run_artifact",
+        "orion_scope.harness_turn_trace.outcome_molecule",
+        "public.harness_turn_trace.outcome_molecule",
     ):
         assert col in g.TRANSCRIPT_COLUMNS
-    assert "public.orion_day_letter.material" not in g.TRANSCRIPT_COLUMNS
+    for col in (
+        "public.cockpit_turn_sighting.summary",
+        "orion_scope.cockpit_turn_sighting.summary",
+        "public.harness_turn_trace.verdict_molecule",
+        "orion_scope.harness_turn_trace.verdict_molecule",
+        "public.harness_turn_trace.closure",
+        "orion_scope.harness_turn_trace.closure",
+        "public.orion_day_letter.material",
+    ):
+        assert col not in g.TRANSCRIPT_COLUMNS
+    summary = g.section_sql(("public.cockpit_turn_sighting", "summary", "created_at", "table"))
+    assert g.KEY_RE_STRUCTURAL not in summary
     sql = g.section_sql(("orion_scope.cockpit_turn_sighting", "raw", "created_at", "view", "heavy"))
     assert g.KEY_RE_STRUCTURAL in sql
     assert "TABLESAMPLE" not in sql and "LIMIT 300" in sql
@@ -96,6 +109,8 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
     assert "TABLESAMPLE SYSTEM (1)" in table
     assert "pg_rewrite" in g.JSON_COLS_SQL and "pg_total_relation_size(base.oid)" in g.JSON_COLS_SQL
     assert any(p.name == "2026-12-11_blind_turn_record_arm_keys.sql" for p in g.GRANT_FILES)
+    assert "2026-12-11_blind_turn_record_arm_keys.sql" not in g.APPLY
+    assert "docker exec" not in g.APPLY_NOTE and "4958" in g.APPLY_NOTE
 
 
 def test_a_regranted_public_table_fails_the_gate_without_a_content_sample():
@@ -105,6 +120,8 @@ def test_a_regranted_public_table_fails_the_gate_without_a_content_sample():
     readable = sorted(granted | {"public.cockpit_turn_sighting"})
 
     def read(q: str) -> list[str]:
+        if "pg_get_viewdef" in q:
+            return []
         if "has_column_privilege('orion_readonly', format" in q or "'json'::regtype" in q:
             return []
         if "pg_default_acl" in q:
@@ -113,6 +130,49 @@ def test_a_regranted_public_table_fails_the_gate_without_a_content_sample():
 
     found = g.problems(read, lambda _s, full=False: (True, ["#rows|0"]), named=granted | views)
     assert any(kind == "table_reopened" and "public.cockpit_turn_sighting" in text for kind, text in found)
+    assert not any(kind == "view_unstripped" for kind, _ in found)
+
+
+def test_a_live_view_that_skips_strip_fails_and_does_not_lead_while_arm_keys_remain():
+    g = _gate()
+    granted = {r for f in g.GRANT_FILES for r in g.granted_relations(f.read_text())}
+
+    def read(q: str) -> list[str]:
+        if "pg_get_viewdef" in q:
+            return ["orion_scope.harness_turn_trace.run_artifact"]
+        if "'json'::regtype" in q:
+            return ["public.harness_turn_trace|run_artifact|created_at|table"]
+        if "has_column_privilege('orion_readonly', format" in q:
+            return []
+        if "pg_default_acl" in q:
+            return ["0"]
+        return sorted(granted)
+
+    found = g.problems(read, lambda _s, full=False: (True, ["#rows|1", "arm|2"]), named=granted)
+    kinds = [kind for kind, _ in found]
+    assert "view_unstripped" in kinds
+    assert kinds.index("arm_key") < kinds.index("view_unstripped")
+
+
+def test_a_red_run_does_not_hand_out_the_turn_record_revoke(capsys):
+    g = _gate()
+    granted = {r for f in g.GRANT_FILES for r in g.granted_relations(f.read_text())}
+
+    def read(q: str) -> list[str]:
+        if "pg_get_viewdef" in q or "'json'::regtype" in q:
+            return []
+        if "has_column_privilege('orion_readonly', format" in q:
+            return ["public.dream_hypothesis.arm"]
+        if "pg_default_acl" in q:
+            return ["0"]
+        return sorted(granted)
+
+    assert g.main([], read, lambda _s, full=False: (True, ["#rows|0"]), named=granted) == 1
+    out = capsys.readouterr().out
+    for line in out.splitlines():
+        if "docker exec" in line:
+            assert "2026-12-11" not in line
+    assert "Issue #4958" in out
 
 
 def test_a_reopened_public_table_fails_the_self_inquiry_check_and_a_view_alone_passes():

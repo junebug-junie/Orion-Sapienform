@@ -15,9 +15,11 @@
 -- Then the table grant goes away, so `public.cockpit_turn_sighting` and `public.harness_turn_trace` are refused.
 -- The view runs as its owner, so it needs no grant on the table. Other roles (postgres) still read the raw tables.
 --
--- WHAT THIS DOES NOT COVER. strip_arm_keys does not open JSON stored as a string. The gate treats these view
--- columns as turn transcripts, so a quoted "arm" in text Orion already wrote does not fail the sweep. A real
--- key still does. The day letter and the turn step are unchanged: a quoted arm there still fails the sweep.
+-- WHAT THIS DOES NOT COVER. strip_arm_keys does not open JSON stored as a string. The gate already treated
+-- raw, run_artifact, and outcome_molecule as turn transcripts, so an escaped arm-shaped key in those columns
+-- does not fail the sweep. That hole is older than this file. summary, verdict_molecule, and closure are not
+-- transcripts: an escaped key there still fails. A real key still fails on every column. The day letter and
+-- the turn step are unchanged: a quoted arm there still fails the sweep.
 -- The recall_telemetry sweep timeout is issue #4356. A heavy view cannot use TABLESAMPLE, so its second sample
 -- is the first 300 rows the view returns, plus the newest 300. That sample can miss a rare key.
 --

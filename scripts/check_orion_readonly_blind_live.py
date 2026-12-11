@@ -14,7 +14,9 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
    "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
-4. Every relation the GRANT_FILES name is readable (forward): the two 2026-12-02 files and the 2026-12-09 graph tables.
+4. Every relation the GRANT_FILES name is readable (forward): the two 2026-12-02 files, the 2026-12-09 graph tables,
+   and the 2026-12-11 turn-record views. The copy-paste fix line omits that last file: it revokes the public
+   tables, and running it before Hub is deployed blocks self-inquiry (issue #4958).
 5. Every relation orion_readonly can read is named by some grant (reverse, #4280): a grant nobody wrote down is
    residue, and the next re-create of that table silently cuts Orion off.
 
@@ -40,8 +42,14 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql",
                ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql",
                ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql")
+# Copy-paste apply. The 2026-12-11 file is checked forward (GRANT_FILES) but left out of this line:
+# it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
+# self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
+_COPY_PASTE_FILES = tuple(p for p in GRANT_FILES if p.name != "2026-12-11_blind_turn_record_arm_keys.sql")
 APPLY = " ; ".join(f"docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
-                   f"< {p.relative_to(ROOT)}" for p in GRANT_FILES)
+                   f"< {p.relative_to(ROOT)}" for p in _COPY_PASTE_FILES)
+APPLY_NOTE = ("The turn-record arm hide is not in the line above. Issue #4958: deploy Hub first, then "
+              "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql. That file revokes the public tables.")
 PSQL = ["docker", "exec", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
 
 ARM_COLUMNS_SQL = r"""
@@ -104,19 +112,35 @@ ALLOWED_KEYS = {
 TRANSCRIPT_COLUMNS = frozenset({
     # The public names stay so a re-opened table grant still uses the structural rule. The view names are what
     # the sweep sees after scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql (issue #4958).
-    "public.cockpit_turn_sighting.raw", "public.cockpit_turn_sighting.summary",
-    "orion_scope.cockpit_turn_sighting.raw", "orion_scope.cockpit_turn_sighting.summary",
+    # Only columns that were already transcripts. summary, verdict_molecule, and closure stay on the full
+    # sweep: an escaped arm-shaped key there still fails. The day letter and the turn step stay off too.
+    "public.cockpit_turn_sighting.raw",
+    "orion_scope.cockpit_turn_sighting.raw",
     "public.cognition_traces.steps", "public.grammar_events.event_json",
     "public.harness_turn_trace.outcome_molecule", "public.harness_turn_trace.run_artifact",
-    "public.harness_turn_trace.verdict_molecule", "public.harness_turn_trace.closure",
-    "orion_scope.harness_turn_trace.run_artifact", "orion_scope.harness_turn_trace.verdict_molecule",
-    "orion_scope.harness_turn_trace.outcome_molecule", "orion_scope.harness_turn_trace.closure",
+    "orion_scope.harness_turn_trace.run_artifact",
+    "orion_scope.harness_turn_trace.outcome_molecule",
 })
 # Extension views PUBLIC can read; no grant file is expected to name them.
 PUBLIC_BY_EXTENSION = frozenset({"public.pg_stat_statements", "public.pg_stat_statements_info"})
 # These tables stay closed. The stripped view is the read. A re-grant fails here even when the
 # content sample misses the key (issue #4958, Orion's review of PR #4969).
 CLOSED_TABLES = ("public.cockpit_turn_sighting", "public.harness_turn_trace")
+# Jsonb columns of the two turn-record views. A live view whose definition does not pass one of these
+# through orion_scope.strip_arm_keys fails. Missing views return no rows, so this does not lead the
+# gate before the SQL file is applied (the arm_key streak stays).
+VIEW_STRIP_SQL = r"""
+SELECT n.nspname || '.' || c.relname || '.' || a.attname
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+ WHERE n.nspname = 'orion_scope'
+   AND c.relkind = 'v'
+   AND c.relname IN ('cockpit_turn_sighting', 'harness_turn_trace')
+   AND a.atttypid IN ('json'::regtype, 'jsonb'::regtype)
+   AND pg_get_viewdef(c.oid, true) !~ ('strip_arm_keys[[:space:]]*\([[:space:]]*' || a.attname || '[[:space:]]*\)')
+ ORDER BY 1
+"""
 _GRANT_RE = re.compile(r"GRANT\s+SELECT\s+ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$")
@@ -241,6 +265,8 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     readable = set(read(READABLE_SQL))
     out += [("table_reopened", f"orion_readonly can read {t}; the stripped view is the read")
             for t in CLOSED_TABLES if t in readable]
+    # After arm_key on purpose. While the public tables still hold keys, that kind stays first.
+    out += [("view_unstripped", f"the live view does not strip {c}") for c in read(VIEW_STRIP_SQL)]
     for f in GRANT_FILES:
         out += [("grant_missing", f"orion_readonly cannot read {r} ({f.name})")
                 for r in granted_relations(f.read_text()) if r not in readable]
@@ -288,6 +314,7 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
     for _, text in found:
         print(f"FAIL {text}")
     print(f"fix: {APPLY}")
+    print(APPLY_NOTE)
     return 1
 
 

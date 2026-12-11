@@ -33,7 +33,9 @@ It does not apply the SQL. Applying it before Hub is deployed blocks every self-
 - A view in `orion_scope` strips every arm-shaped key from the JSON columns of `cockpit_turn_sighting` and `harness_turn_trace`, then the public table grant is revoked.
 - Hub's self-inquiry check accepts that view, and still accepts the public table until the view exists.
 - The blind-gate sweep treats the views as turn transcripts, and treats a view as heavy when the table under it is over 1 GB, so the cockpit view is not fully scanned.
-- The day letter and the turn step are not moved onto the transcript list. A quoted `arm` there still fails the sweep.
+- The day letter and the turn step are not moved onto the transcript list. A quoted `arm` there still fails the sweep. `summary`, `verdict_molecule`, and `closure` are not on that list either. An escaped arm-shaped key in those three still fails the sweep.
+- The gate's copy-paste fix line does not include the turn-record SQL file. That file revokes the public tables. Issue #4958 owns the apply, and it waits until Hub is deployed.
+- A live view that drops `strip_arm_keys` on a JSON column fails the gate. Views that are not created yet do not fail it, so the current arm-key failure stays first.
 
 ## Outcome moved
 
@@ -82,7 +84,7 @@ The failure mode is the read-only login reading an experiment arm out of a turn 
   tests/test_orion_readonly_blind_and_sky_sources_sql.py \
   tests/test_orion_readonly_attention_self_model_grant_sql.py \
   services/orion-hub/tests/test_curiosity_self_inquiry.py::test_the_grant_query_treats_a_missing_table_as_missing_not_as_an_error
-27 passed
+32 passed
 ```
 
 ## Evals run
@@ -102,6 +104,15 @@ No image change. The SQL file is applied by hand after Hub is deployed. Not appl
 - Finding: applying the revoke before Hub's grant check accepts the view would block every self-inquiry run.
   - Fix: the check accepts the view when it exists, and the SQL header says to apply only after that Hub is up.
   - Evidence: `SELF_INQUIRY_GRANTS_SQL` checks `orion_scope` first, then `public`. The new test asserts that order. No `orion_scope` view of those self-inquiry names exists yet, so today's Hub path is unchanged until deploy.
+- Finding: a red run printed a copy-paste line that included the production revoke.
+  - Fix: that file stays in the forward grant check and is left out of the copy-paste line. The note names issue #4958 and says to deploy Hub first.
+  - Evidence: `test_a_red_run_does_not_hand_out_the_turn_record_revoke` refuses a `docker exec` line that names the 2026-12-11 file.
+- Finding: `summary`, `verdict_molecule`, and `closure` had been added to the transcript list, so an escaped key there would pass.
+  - Fix: those six names (public and view) are off the list. `raw`, `run_artifact`, and `outcome_molecule` stay, because they were already transcripts.
+  - Evidence: the transcript test asserts the six are absent. Live on 2026-12-11, `verdict_molecule` and `closure` have no arm-shaped text, and `summary` has none in the last 7 days (34,872 rows).
+- Finding: a hand-redefined view could drop `strip_arm_keys` and the sample could miss it.
+  - Fix: the gate reads `pg_get_viewdef` for both views and fails when a JSON column is not passed through `strip_arm_keys`. Missing views return no rows, so this does not become the first failure before apply.
+  - Evidence: `test_a_live_view_that_skips_strip_fails_and_does_not_lead_while_arm_keys_remain`. The all-clear unit test still passes because its fake returns no rows for that query.
 
 ## Restart required
 
@@ -125,10 +136,14 @@ The second command is the production privilege change. Do not run it before the 
 - Concern: the blind gate can stay red after apply because four `recall_telemetry` columns still time out (issue #4356), and a quoted `arm` in the day letter and the turn step still fails the sweep.
 - Mitigation: those are different failures. This change removes the structural keys in the two turn tables. The heavy view sample is the newest 300 rows plus the first 300, because a view cannot use TABLESAMPLE.
 
+- Severity: medium
+- Concern: `strip_arm_keys` does not open JSON stored as a string, and the sweep ignores an escaped arm-shaped key in a transcript column. `raw`, `run_artifact`, and `outcome_molecule` were already transcripts, so this view does not close that hole. After apply the gate can be green while the read-only login still sees those escaped keys.
+- Mitigation: counted on 2026-12-11, values not printed. Harness `run_artifact`: 8 rows with an escaped key shape out of 14,670 (2 of those strings open as JSON, 6 do not). Cockpit `raw`, last 7 days: 119 rows with an escaped key shape out of 34,872. None of those cockpit strings open as JSON. They are quoted text. Issue #5005. Not fixed here.
+
 - Severity: high
 - Concern: re-running the older grant files re-opens the public tables.
 - Mitigation: the new SQL file names those two lines and says not to re-run them. `readable_by_grant_files` treats the later revoke as the winner.
 
 ## PR link
 
-Filled in when the pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4969

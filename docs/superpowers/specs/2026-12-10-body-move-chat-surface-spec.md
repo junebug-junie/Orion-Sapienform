@@ -40,7 +40,7 @@ pass the move's four words to the verb `skills.body.traverse.v1` (issue #4932). 
    adapter reads them) and `metadata.utterance_origin = "juniper"`. No dispatch flag. This is the same path
    the container bring-up route uses to send a skill with arguments.
 7. The verb runs its own checks unchanged: origin gate, the four words, an armed session from the Hub's body
-   state, effort. Then the Pi's lease and admission (RC activity in the last 300 s, rate) decide.
+   state, effort. Then the Pi's lease and admission (RC activity in the last 600 s, rate) decide.
 8. The command prints the verb's answer: status, reason, a wait time, the action id.
 
 ## Data touched and privacy
@@ -74,12 +74,12 @@ This gate is a guard against moves nobody asked for, not a security boundary. Or
 in one container (the harness governor), so one turn can read another's environment; turn ids appear in the
 Hub's logs; and issue #4359 (any turn can publish on any bus channel, including
 `orion:physical_body:action_request`) is open. The barrier that does not depend on any of this is on the
-Pi: a session Juniper armed at the car and RC activity in the last 300 s.
+Pi: a session Juniper armed at the car and RC activity in the last 600 s.
 
 
 - A turn id is not a secret. A process that learns the id of her running turn could ask during that turn
   (for example a concurrent background turn, if some Hub read API shows running turn ids). A per-turn token
-  given only to that turn's Bash would close this; it needs a harness change: issue #4959. It still needs the session Juniper armed at the car and RC activity in the last 300 s. Those
+  given only to that turn's Bash would close this; it needs a harness change: issue #4959. It still needs the session Juniper armed at the car and RC activity in the last 600 s. Those
   guards are on the Pi and do not depend on the Hub.
 - A loop inside one turn: stopped at 3 moves sent.
 - A lost connection after the request left: the command prints "unknown", never "refused". `body car`

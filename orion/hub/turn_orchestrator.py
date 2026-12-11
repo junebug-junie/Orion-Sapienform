@@ -2341,10 +2341,26 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     turn that read the promise view and ends by a raise or a cancel anywhere before its ledger line (the
     browser left, Hub shut down, a request that fails validation) logs ``outcome=skipped
     reason=interrupted``, so no viewed turn ends silent (Orion's PR #3598 third-round question 1)."""
+    from orion.hub import live_turns
+    from orion.regulation.juniper_turns import is_browser_surface_turn
+
     state: dict[str, Any] = {"viewed": False, "logged": False, "corr": None}
     token = _PROMISE_TURN.set(state)
+    # Listed while it runs, so POST /api/body/move can ask "is this id a live turn Juniper typed?" (issue #4932).
+    # surface_context is written by the client, so it is not enough alone: Orion's sandbox (harness governor,
+    # a Docker network) can post /api/chat with one. The ingress decides caller_outside_docker from the
+    # caller's address (scripts/docker_caller_guard.py); any caller that does not pass it is not Juniper's.
+    caller_outside_docker = bool(kwargs.pop("caller_outside_docker", False))
+    payload = kwargs.get("payload")
+    surface = (payload or {}).get("surface_context") if isinstance(payload, Mapping) else None
+    # The retro game panel's chat box is a game sitting, not a chat about the car (Orion's review, PR #4960).
+    retro = isinstance(surface, Mapping) and surface.get("surface") == "retro"
+    browser_turn_outside_docker = (caller_outside_docker and kwargs.get("utterance_origin") == "juniper"
+                                   and is_browser_surface_turn(payload) and not retro)
     try:
-        return await _execute_unified_turn_body(**kwargs)
+        with live_turns.opened(kwargs.get("correlation_id"), browser_turn_outside_docker=browser_turn_outside_docker,
+                               origin=kwargs.get("utterance_origin")):
+            return await _execute_unified_turn_body(**kwargs)
     except BaseException:
         if state["viewed"] and not state["logged"]:
             logger.info("promise_ledger corr=%s outcome=skipped reason=interrupted", state["corr"])
@@ -2482,6 +2498,7 @@ async def run_unified_turn(
     harness_step_relay: Any | None = None,
     client_meta: dict[str, Any] | None = None,
     utterance_origin: str | None = "juniper",
+    caller_outside_docker: bool = False,
 ) -> list[dict[str, Any]]:
     """Execute unified turn and emit WS frames.
 
@@ -2615,6 +2632,7 @@ async def run_unified_turn(
             utterance_origin="juniper" if utterance_origin == "juniper" else None,
             client_meta=client_meta,
             draft_preview=draft_first,
+            caller_outside_docker=caller_outside_docker,
         )
     except Exception as exc:  # noqa: BLE001 -- re-raised below, after the drain flush
         # Held until the step drain has flushed, so a draft still queued is

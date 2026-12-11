@@ -85,7 +85,9 @@ organs:
     # finding_bet (swing A, PR #4603): one settled bet a curiosity run stated on a measurement it did not write,
     # graded by orion-prediction at its deadline (prediction_turn_self_bet, faculty curiosity.finding). Magnitude
     # surprise_nats = outcome_surprisal(stated_p, hit): a stated chance's own -ln q, which does not drift with age.
-    temporal_sources: [curiosity_run, finding_bet]
+    # replica_thought (issue #4257): one closed act of the curiosity replica (a plan, a reply thought, or its answer
+    # to Prime). No magnitude: its act surprisal falls with the family posterior's age, like reading_turn.
+    temporal_sources: [curiosity_run, finding_bet, replica_thought]
     salience_magnitude:
       curiosity_run: curiosity_moved_formed
       finding_bet: surprise_nats
@@ -336,8 +338,8 @@ organs:
       embodied_body_event: body_event_magnitude
     families: [embodiment.active]
     reads_now: null
-    exempt_read: "Phase 4 emits only. The Cortex-side reader orion/embodiment/physical_now.py ships in Phase 6, when Cortex first opens a physical goal. The Pi never reads the now: its control loop must never wait on Temporal Self (architecture v2 §16)"
-    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored"]
+    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. This exemption covers the Pi and the verb only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
+    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

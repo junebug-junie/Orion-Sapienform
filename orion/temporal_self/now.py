@@ -199,6 +199,13 @@ def _action_outcome_magnitude(p: Mapping[str, Any]) -> Optional[float]:
         return 2.0
     if p.get("motion_observed") is not None and p.get("witness_reason") == "witnessed":
         return 1.0
+    # Phase 6 (D4): Orion's own admitted move is an experience even unwitnessed, so it has a magnitude and never
+    # sorts NULLS LAST in NOW_CANDIDATES_SQL. It ranks BELOW a camera-witnessed drive (Orion's review of PR #4941,
+    # question 3): until the witness is calibrated the only evidence is the command path reporting on itself, and
+    # status unknown means the runtime never saw the output applied. HAND-SET like the rest of this rule;
+    # UNVERIFIED against outcomes (0 Orion moves stored on 2026-12-10).
+    if p.get("source") == "orion" and status in ("completed", "unknown"):
+        return 0.5
     return None
 
 
@@ -239,7 +246,8 @@ MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     "effect_z": lambda r: (lambda z: abs(z) if z is not None else None)(_num((r.get("payload") or {}).get("effect_z"))),
     # body car (Phase 4 spec section 4.3): ranks body rows only against each other (salience is per kind).
     # HAND-SET, UNVERIFIED, inert under 20 past events; revisit at Phase 6 (see _action_outcome_magnitude).
-    # embodied_action: safety stop or takeover 3, failure / timeout / gate refusal of an Orion action 2, witnessed 1.
+    # embodied_action: safety stop or takeover 3, failure / timeout / gate refusal of an Orion action 2, witnessed 1,
+    # Orion's own unwitnessed move 0.5.
     "action_outcome_magnitude": lambda r: _action_outcome_magnitude(r.get("payload") or {}),
     # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost / link_restored 1.
     "body_event_magnitude": lambda r: _body_event_magnitude(r.get("payload") or {}),

@@ -124,7 +124,11 @@ def witness_pair(
     ("uncalibrated"); the peak numbers are still returned for labeling."""
 
     dx, dy, strength = phase_correlation(prepare(before), prepare(after))
-    shift = float(np.hypot(dx, dy))
+    # Round first, then judge: the verdict is made on the same numbers that are stored. The calibration
+    # script (scripts/body_witness_calibrate.py) re-reads the stored scores, so a pair judged on the raw
+    # float could read one way here and the other way there when it sits within 0.000001 of the threshold.
+    strength = round(strength, 6)
+    shift = round(float(np.hypot(dx, dy)), 3)
     if strength_threshold is None:
         moved: Optional[bool] = None
         reason: WitnessVerdictReason = "uncalibrated"
@@ -141,8 +145,8 @@ def witness_pair(
     return MotionWitness(
         peak_dx=dx,
         peak_dy=dy,
-        peak_shift_px=round(shift, 3),
-        peak_strength=round(strength, 6),
+        peak_shift_px=shift,
+        peak_strength=strength,
         moved=moved,
         reason=reason,
         threshold=strength_threshold,

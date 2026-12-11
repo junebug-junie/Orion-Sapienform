@@ -50,6 +50,13 @@ async def cancel_in_flight_turn(
     corr = str(correlation_id or "").strip()
     if not corr:
         return
+    # Before the governor is told. A move posted after this is not_live. A move that already
+    # passed the live-turn check is not recalled: this only hides the entry from lookup.
+    # HTTP /api/chat never calls this (stop is keyed by the websocket connection). That
+    # turn stays listed until execute_unified_turn returns.
+    from orion.hub import live_turns
+
+    live_turns.stop(corr)
     await publish_harness_run_cancel(bus, correlation_id=corr, reason=reason)
 
 

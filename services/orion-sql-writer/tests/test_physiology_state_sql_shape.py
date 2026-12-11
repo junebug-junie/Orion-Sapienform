@@ -154,3 +154,39 @@ def test_patch_b2_prices_and_strain_are_accepted_and_the_prices_persist(monkeypa
     assert by["claude"]["price"]["bind_state"] == "no_reading"
     again = [PhysiologyConstraintReadingV1.model_validate(c) for c in row.constraints]
     assert strain_dial(again) == priced.strain
+
+
+def test_energy_rebase_warning_round_trips_from_price_state_to_the_row(monkeypatch) -> None:
+    """Orion's review of PR #4944: the boundary that failed live (issue #4892) is the bus payload ->
+    sql-writer parse -> row, not the carry. Real price_state on two ticks (the re-base tick and the next),
+    each state serialised as on the bus, parsed as sql-writer parses it, written: both rows carry the
+    same energy_price_rebased:<from>-><to>@<time> string, one copy per row."""
+    from datetime import timedelta
+
+    from orion.physiology.body import BodyInputs, EnergyHour, EnergyInput, EnergyPrice, HeatInput, HostWattsInput, \
+        JuniperInput, LaneInput
+    from orion.physiology.budget import BudgetConfig, price_state
+    from orion.schemas.physiology import parse_physiology_state
+
+    session = _session(monkeypatch)
+    start = datetime(2026, 10, 1, 6, 0, tzinfo=timezone.utc)
+    energy = EnergyInput(True, month_start=start, hours=[EnergyHour(start + timedelta(hours=i), 2.0)
+                                                        for i in range(26 * 24)],
+                         prices=[EnergyPrice(start, 0.1213)])
+    body = BodyInputs(heat=HeatInput(False), energy=energy, lanes=LaneInput(False), juniper=JuniperInput(False),
+                      host_watts=HostWattsInput(False, {}))
+    cfg = BudgetConfig(heat_config=None, heat_config_error="unset", energy_activity_allowance_usd=30.0)
+    reading = PhysiologyConstraintReadingV1(constraint="energy", unit="usd", level=round(26 * 24 * 2.0 * 0.1213, 4),
+                                            budget=100.0, budget_kind="envelope")
+    carry = {"energy": {"price": 1.0, "bind": True, "at": (T0 - timedelta(minutes=2)).isoformat()}}
+    expected = f"energy_price_rebased:envelope->activity@{T0.isoformat()}"
+    for now in (T0, T0 + timedelta(minutes=2)):
+        st = PhysiologyStateV1(tick_id=f"physiology:{now.isoformat()}", generated_at=now, constraints=[reading])
+        priced, carry = price_state(st, body, carry, now, cfg)
+        on_bus = json.loads(priced.model_dump_json())
+        assert expected in parse_physiology_state(on_bus).warnings
+        assert asyncio.run(worker._write(PhysiologyStateSQL, PhysiologyStateV1, on_bus, kind=PHYSIOLOGY_STATE_KIND))
+    rows = session.query(PhysiologyStateSQL).order_by(PhysiologyStateSQL.generated_at).all()
+    assert len(rows) == 2
+    for row in rows:
+        assert row.warnings.count(expected) == 1

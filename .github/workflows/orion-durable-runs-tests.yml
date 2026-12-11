@@ -284,15 +284,28 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            services/orion-durable-runs/tests/requirements-acceptance.txt
+            requirements-dev.txt
       - name: Install deps (services/orion-durable-runs/requirements.txt)
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-durable-runs/requirements.txt
           python -m pip install -r requirements-dev.txt
           python -m pip install -r services/orion-durable-runs/tests/requirements-acceptance.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-durable-runs/requirements.txt
+            services/orion-durable-runs/tests/requirements-acceptance.txt
+            requirements-dev.txt
       - name: Pytest services/orion-durable-runs/tests
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -435,13 +448,24 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-llm-gateway/requirements.txt
+            requirements-dev.txt
       - name: Install Gateway and test dependencies
         run: |
           python -m pip install -r services/orion-llm-gateway/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-llm-gateway/requirements.txt
+            requirements-dev.txt
       - name: Gateway transport regressions
         env:
           PYTHONPATH: ${{ github.workspace }}

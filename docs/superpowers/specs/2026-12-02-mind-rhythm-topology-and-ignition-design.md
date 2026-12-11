@@ -1036,6 +1036,10 @@ Not known yet, and measurable:
 - **Gate on C1 (R18, R27, R35):** after #4257 is merged and deployed, one week with at least 10 replica acts, every
   one of them present as a `replica_thought` experience event (outcome rows do not count), and at least one cited
   back through `experience_use` by an organ other than curiosity.
+  **Open (issue #4873, needs Juniper):** PR #4859 keeps replica plans out of the now while the three-arm curiosity
+  test (PR #3183) runs, because a plan names the replica arm. Live that leaves about 6 shown acts a week, and plans
+  can never be "present", so this gate cannot pass as written until Juniper picks: count shown kinds only, or wait
+  for the curiosity test to end.
 - **C:** episode sizes show a heavy tail and not a single typical size; at least one episode crossed bands and a
   fast choice changed within k of its rate periods after it (R34), with a tree whose every node resolves; a wild hop arm shows at least one coupling
   above the null that the ordered path never produced; Prime cited a roll-up; the self-model's "what next" is

@@ -102,6 +102,7 @@ from orion.grammar.body_acts import (
     BODY_SIGNALS,
     EMBODIED_ACTION_FOR_ACT_SQL,
     EMBODIED_ACTION_PRESENT_SQL,
+    MOTION_WITNESSED_SIGNAL,
     TRAVERSE_VERB,
     action_id_of,
     body_act_outcome,
@@ -210,6 +211,21 @@ def configure_body_traverse_posterior(enabled: bool) -> None:
 
 def body_traverse_posterior_enabled() -> bool:
     return _BODY_TRAVERSE_POSTERIOR_ENABLED
+
+
+def act_may_answer_loop(act: ActV1, outcome_note: str | None) -> bool:
+    """May this close write Orion's ``acted`` verdict on the loop the act is bound to?
+
+    Every actor but the body car: yes, as before. A body car traverse act: not while it is SHADOW, not from a
+    void (censored) close, and never from motor_applied. motor_applied is the Uno acknowledging the setpoint
+    it latched: the command path reporting on itself. Only a graded motion_witnessed close is evidence from
+    outside that path, so it is the one traverse close that may say Orion acted on ``world:body``, and only
+    once ORION_BODY_TRAVERSE_POSTERIOR is on (Orion's review of PR #4941, round 2, question 4)."""
+    if act.verb != TRAVERSE_VERB:
+        return True
+    if not _BODY_TRAVERSE_POSTERIOR_ENABLED or is_void_note(outcome_note):
+        return False
+    return act.expect is not None and act.expect.signal_id == MOTION_WITNESSED_SIGNAL
 
 
 _ENERGY_COST_ENABLED = True
@@ -835,7 +851,8 @@ def close_act(
             "act_id": act.act_id,
         },
     )
-    if workspace_ref and _WORKSPACE_BINDING_ENABLED and act.actor in ACT_ANSWERS_WORKSPACE_REFS:
+    if (workspace_ref and _WORKSPACE_BINDING_ENABLED and act.actor in ACT_ANSWERS_WORKSPACE_REFS
+            and act_may_answer_loop(act, outcome.note)):
         # Same transaction as the close, in its own savepoint: the act and Orion's verdict on its
         # loop land together, and a failed verdict never loses the close.
         _isolated(conn, "loop_outcome", act.act_id, lambda: write_orion_loop_outcome(

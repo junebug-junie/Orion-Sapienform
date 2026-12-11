@@ -207,14 +207,19 @@ def test_out_of_range_refused_not_clamped(rig):
     assert any(r.startswith("nak m 99 x") for r in replies)
 
 
-def test_orion_motion_blank_store_and_no_lease(rig):
+def test_orion_motion_needs_the_live_session_lease(rig):
+    """Phase 6: the session lease replaced the blank-store dedupe rule. A blank store holds no lease, so the
+    gate refuses Orion motion whatever the network does (tests/test_session_lease.py has the lifecycle)."""
     clock, tr, pub, rt = rig
     pub.up = False
     boot(clock, rt)
     r = req(source="orion", action_id="o-1", i_am_present=False)
-    assert rt.request_motion(r).reason == "dedupe_store_blank_network_down"
-    rt.store.mark_dedupe_synced()
-    assert rt.request_motion(req(source="orion", action_id="o-2")).reason == "no_orion_lease"
+    assert rt.request_motion(r).reason == "no_orion_lease"
+    r = req(source="orion", action_id="o-2", orion_lease_id="session:juniper:dead")
+    assert rt.request_motion(r).reason == "lease_unknown"
+    armed = rt.arm_session(who="juniper", minutes=15, moves=10, i_am_present=True)
+    r = req(source="orion", action_id="o-3", orion_lease_id=armed["lease_id"])
+    assert rt.request_motion(r).reason == "lease_unknown", "armed but no RC proof yet: not live"
     assert not [l for l in tr.raw_written if l.startswith("m ")]
 
 

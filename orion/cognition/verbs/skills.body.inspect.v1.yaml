@@ -3,7 +3,8 @@ label: Skills — Body Inspect (car body state)
 description: >
   Read-only look at Orion's car body (the Hermes car): status (live, stale, unreachable or
   never_published), ages by the Hub clock and by the Pi clock, control mode and owner, every leaf
-  with its availability, the last 3 drive outcomes, and with look=true the latest uploaded body
+  with its availability, the session Juniper armed at the car (live, moves left, or why it ended),
+  the last 3 drive outcomes, and with look=true the latest uploaded body
   frame, usually from the last drive (sha256 + Hub image URL). look=true is not a fresh look: a
   fresh look needs a bus path (issue #4768). Calls Hub GET /api/physical-body/state, the same honest
   projection the Hub Body chip shows. The one-line summary is built from those fields by a fixed
@@ -39,6 +40,7 @@ output_schema:
     control_mode: {type: [string, "null"]}
     command_owner: {type: [string, "null"]}
     active_action_id: {type: [string, "null"]}
+    session: {type: [object, "null"]}
     leaves: {type: object}
     outcomes:
       type: array

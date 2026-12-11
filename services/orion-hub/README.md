@@ -332,6 +332,10 @@ The panel calls:
 - `GET /api/notify/recipients/{recipient_group}/preferences`
 - `PUT /api/notify/recipients/{recipient_group}/preferences`
 
+### 3.9 Body move from a chat turn (`scripts/body_move_routes.py`, issue #4932)
+
+`POST /api/body/move` takes `{turn_id, motion, effort, duration_ms, why}`. Orion's `dig body move` command calls it from inside a chat turn. The Hub looks `turn_id` up in its own list of running turns (`orion/hub/live_turns.py`, written only by `execute_unified_turn`). It sends the Cortex verb `skills.body.traverse.v1` only when the turn is running now and is `browser_turn_outside_docker`: origin juniper, a browser `surface_context` that is not the retro game panel, and a caller outside Docker's address pools at the chat ingress. That flag is not proof she typed it (a host process can post `/api/chat` too). One move at a time per turn; at most 3 sent per turn. The route itself answers only callers on a Docker network (Orion's turn runs in the harness governor). Every other case answers `refused` with a reason, sends nothing, and logs `body_move_refused` with the turn's origin. This is a guard against moves nobody asked for, not a security boundary (Orion's turns run as root in one container; issue #4359). The Pi's lease and admission are the barrier. Log lines `body_move_ask` and `body_move_done` join the turn id to the move's own id (`move_corr`); no log line carries why. Spec: `docs/superpowers/specs/2026-12-10-body-move-chat-surface-spec.md`.
+
 ### 4.0 Consults — Orion asks Claude before Juniper (`scripts/consult_loop.py`)
 
 Plumbing questions (why something works the way it does, something that looks wrong, a fix Orion
@@ -354,11 +358,12 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   want in Orion's body economy (`durable.consult_orion_turn`, act `ask`, 30-minute window): its
   bid binds, so a busy, expensive agent lane can hold a turn for up to half an hour.
 - **In Hub chat**, live turns of one consult fold into a single line (who spoke last, how many
-  turns, the first sentence). A click on that line opens the chain; another click on it folds it.
-  Clicks in the open text, double-clicks and drags select text and never fold it. Each new turn
+  turns, the first sentence). That line stays pinned to the top of the thread. A click on it, or a
+  click in the open text, folds the chain. A double-click or a drag selects text and does not fold it. Each new turn
   moves the line to the bottom of the thread, and replaces that consult's page-load summary line. A brief waiting for her answer stays open. On page load, every brief
   still waiting comes back in full, and every other consult touched in the last 48 h is one
-  collapsed line with its status (failures say why); a click opens the status and the turns.
+  collapsed line with its status (failures say why); a click opens the status and the turns. That line pins
+  and folds the same way: a click on it, or in its open text, folds it.
   None of it enters Orion's context.
 - **Claude's turns** go to `orion-room-companion` on the room channels (room id `consult:<id>`).
   Claude reads a read-only `git archive` export of the deployed code (Read/Grep/Glob, no `.git`;

@@ -5,19 +5,28 @@ docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md s
 ``orion-body-runtime`` opens and closes, key = action_id, censored mid-goal loss, power loss never writes a false 0).
 
 Only Orion-initiated actions (source ``orion``, Phase 6) open a traverse act. Attended and RC drives are Juniper's
-acts: they are embodied_action experience rows and never touch Orion's posteriors. So in Phase 4 this path is built
-and tested with simulated Orion-source actions and stays dark live.
+acts: they are embodied_action experience rows and never touch Orion's posteriors. Phase 6
+(docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode-spec.md section 6.3): the Pi builds both acts for a
+move that passed admission and the gate and puts them in the first outcome row; orion-sql-writer opens them in the
+transaction that stores that row (services/orion-sql-writer/app/physical_body_persist.py). A refused request has no
+act.
 
 Grades (orion-sql-writer's horizon resolver, orion/grammar/act_ledger.py resolve_due_acts):
 
 * ``motor_applied``: 1 when the row is ``completed`` and the Uno's applied speeds equal the requested ones; 0 on a
-  gate refusal or other reject, a failure (no ack, NAK) or a timeout (acked, never applied). Censored, not graded
-  (a ``void:`` note): ``stopped_by_safety``, ``interrupted_manual_takeover``, ``unknown``, a link loss or power
-  loss (``failed`` with a link / reboot / session / runtime reason), or no terminal row by the horizon.
+  gate refusal or other reject, a failure (no ack, NAK) or a timeout (acked, never applied).
   motor_applied is the command path echoing itself. It is NOT evidence of motion and is never named as such.
 * ``motion_witnessed``: graded only from ``motion_observed`` with ``witness_reason = 'witnessed'`` (a witness
   independent of the motor path, Phase 3 camera pair). Anything else is censored. Until the witness is live it never
   grades.
+* Censored for BOTH acts, not graded (a ``void:`` note): ``stopped_by_safety``, ``interrupted_manual_takeover``,
+  ``unknown``, a link loss or power loss (``failed`` with a link / reboot / session / runtime reason), an
+  ``admission:`` refusal, or no terminal row by the horizon. These are cuts from outside the act. Phase 6 made the
+  takeover a real path: when Juniper's RC takes over, the camera pair shows the car moving under her sticks, and
+  before Phase 6 the witness act would have graded that 1 for Orion. A link loss with a "no motion" pair would
+  have graded the witness act 0 (a false 0 on power loss). Now neither act grades on a cut.
+  An ``admission:`` refusal never has an act (the Pi attaches none and sql-writer opens none); the rule is a
+  backstop so a refusal can never read as a failed traverse.
 
 Pure functions plus one SQL constant; the ledger owns the transaction.
 """
@@ -29,22 +38,23 @@ from typing import Any, Mapping, Optional
 
 from sqlalchemy import text
 
-from orion.grammar.acts import build_act
+from orion.grammar.body_act_build import (  # noqa: F401  (re-exported: the pure build half)
+    BODY_SIGNALS,
+    MOTION_WITNESSED_SIGNAL,
+    MOTOR_APPLIED_SIGNAL,
+    OBJECT_REF_PREFIX,
+    TRAVERSE_ACTOR,
+    TRAVERSE_BASIS,
+    TRAVERSE_HORIZON_SEC,
+    TRAVERSE_VERB,
+    action_id_of,
+    build_traverse_act,
+    build_traverse_acts,
+    traverse_object_ref,
+)
 from orion.grammar.promise_acts import VOID_NOTE_PREFIX
-from orion.schemas.grammar import ActOutcomeV1, ActV1
-
-TRAVERSE_ACTOR = "orion-body-runtime"
-TRAVERSE_VERB = "traverse"
-MOTOR_APPLIED_SIGNAL = "motor_applied"
-MOTION_WITNESSED_SIGNAL = "motion_witnessed"
-BODY_SIGNALS = frozenset({MOTOR_APPLIED_SIGNAL, MOTION_WITNESSED_SIGNAL})
-OBJECT_REF_PREFIX = "embodied_action:"
-# PROVISIONAL. No measured basis exists yet: the SHADOW rule (spec section 4.4) keeps act:traverse learning off until
-# the median open -> resolver-close over >= 20 Orion-issued drives is measured (house JUNIPER_REPLY_BASIS pattern).
-# 120 s covers a <= 1 s TTL, the Uno ack and the outbox's first republish (60 s) with room.
-TRAVERSE_HORIZON_SEC = 120.0
-TRAVERSE_BASIS = ("provisional: 1 s TTL + Uno ack + one 60 s outbox republish; no measured horizon yet "
-                  "(SHADOW until >= 20 Orion-issued drives, spec 2026-12-08 section 4.4)")
+from orion.schemas.grammar import ActOutcomeV1
+from orion.schemas.physical_body import ADMISSION_REASON_PREFIX
 
 TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed", "timeout", "stopped_by_safety",
                                "interrupted_manual_takeover", "unknown"})
@@ -65,29 +75,6 @@ EMBODIED_ACTION_FOR_ACT_SQL = text(
     """
 )
 EMBODIED_ACTION_PRESENT_SQL = text("SELECT to_regclass('embodied_action') IS NOT NULL")
-
-
-def traverse_object_ref(action_id: str) -> str:
-    return f"{OBJECT_REF_PREFIX}{action_id}"
-
-
-def action_id_of(object_ref: Optional[str]) -> Optional[str]:
-    ref = str(object_ref or "")
-    return ref[len(OBJECT_REF_PREFIX):] or None if ref.startswith(OBJECT_REF_PREFIX) else None
-
-
-def build_traverse_act(action_id: str, *, signal_id: str = MOTOR_APPLIED_SIGNAL,
-                       horizon_sec: float = TRAVERSE_HORIZON_SEC, basis: str = TRAVERSE_BASIS,
-                       goal_ref: Optional[str] = None) -> ActV1:
-    """One traverse act for one Orion-source action. key = action_id (parent section 11.2 lock)."""
-    if signal_id not in BODY_SIGNALS:
-        raise ValueError(f"a traverse act is graded by {sorted(BODY_SIGNALS)}, not {signal_id!r}")
-    # key = action_id for the motor act (the lock). The witness act of the same action needs its own act_id.
-    key = action_id if signal_id == MOTOR_APPLIED_SIGNAL else f"{action_id}:{signal_id}"
-    return build_act(actor=TRAVERSE_ACTOR, verb=TRAVERSE_VERB, key=key,
-                     signal_id=signal_id,  # type: ignore[arg-type]
-                     horizon_sec=horizon_sec, basis=basis, object_ref=traverse_object_ref(action_id),
-                     goal_ref=goal_ref)
 
 
 def _aware(t: Any) -> Optional[datetime]:
@@ -131,6 +118,14 @@ def body_act_outcome(signal_id: str, row: Optional[Mapping[str, Any]], *, horizo
     at = _aware(row.get("ended_at")) or _aware(row.get("stored_at")) or now
     at = min(at, now)
     reason = str(row.get("reason") or "")
+    # Cuts from outside the act censor BOTH acts, before any witness verdict is read: a pair taken while RC drove
+    # the car, or after the link died, says nothing about Orion's move.
+    if status in CENSORED_STATUSES:
+        return _void(f"body_{status}", reason or status, at)
+    if status == "failed" and reason.startswith(CENSORED_FAILED_REASONS):
+        return _void("body_link_lost", reason, at)
+    if status == "rejected" and reason.startswith(ADMISSION_REASON_PREFIX):
+        return _void("body_not_admitted", reason, at)
     if signal_id == MOTION_WITNESSED_SIGNAL:
         if row.get("motion_observed") is not None and str(row.get("witness_reason") or "") == "witnessed":
             seen = bool(row["motion_observed"])
@@ -139,10 +134,6 @@ def body_act_outcome(signal_id: str, row: Optional[Mapping[str, Any]], *, horizo
         if not past:
             return None  # a late pair may still land before the horizon
         return _void("body_unwitnessed", f"witness_reason={row.get('witness_reason') or 'none'}", horizon_at)
-    if status in CENSORED_STATUSES:
-        return _void(f"body_{status}", reason or status, at)
-    if status == "failed" and reason.startswith(CENSORED_FAILED_REASONS):
-        return _void("body_link_lost", reason, at)
     if status == "completed":
         ok = applied_matches_request(row)
         return ActOutcomeV1(value=1.0 if ok else 0.0, observed_at=at, source="resolver",
@@ -157,5 +148,5 @@ __all__ = [
     "EMBODIED_ACTION_PRESENT_SQL", "MOTION_WITNESSED_SIGNAL", "MOTOR_APPLIED_SIGNAL", "NO_ROW_NOTE",
     "OBJECT_REF_PREFIX", "TERMINAL_STATUSES", "TRAVERSE_ACTOR", "TRAVERSE_BASIS", "TRAVERSE_HORIZON_SEC",
     "TRAVERSE_VERB", "action_id_of", "applied_matches_request", "body_act_outcome", "build_traverse_act",
-    "traverse_object_ref",
+    "build_traverse_acts", "traverse_object_ref",
 ]

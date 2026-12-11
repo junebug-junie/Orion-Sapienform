@@ -85,7 +85,7 @@ def test_camera_age_is_retinas_own_not_plus_poll_age():
     """Issue #4790: Retina said 0.01 s at a poll 1.99 s ago -> observed (was stale at 2.0)."""
     leaf = senses.camera_leaf({"ring_last_frame_age_s": 0.01, "poll_age_s": 1.99}, True, now=NOW)
     assert leaf.availability == "observed"
-    assert leaf.value == {"ring_last_frame_age_s": 0.01, "poll_age_s": 1.99}
+    assert leaf.value == {"ring_last_frame_age_s": 0.01, "poll_age_s": 1.99, "witness_calibrated": False}
     assert leaf.observed_at == NOW - timedelta(seconds=2.0)
 
 
@@ -128,3 +128,27 @@ def test_camera_off_by_policy_is_expected_offline_and_ageless():
 def test_camera_leaf_never_reads_config_as_observed():
     # Enabled with no health is not "observed": config alone proves nothing.
     assert senses.camera_leaf(None, True, now=NOW).availability != "observed"
+
+
+# ------------------------------------------------------------------ Phase 6: witness_calibrated (seam 6)
+@pytest.mark.parametrize("threshold,calibrated", [(0.35, True), (1, True), (0.0, True), (None, False),
+                                                  ("0.35", False), (True, False), (float("nan"), False)])
+def test_witness_calibrated_only_from_a_real_threshold(threshold, calibrated):
+    """True only when Retina's health reports a number in witness_threshold. The Cortex verb and the
+    runtime both refuse effort=medium on anything else."""
+    health = {"ring_last_frame_age_s": 0.2, "witness_threshold": threshold}
+    assert senses.witness_calibrated(health) is calibrated
+    for age in (0.2, 5.0, 45.0):  # observed, stale, unreachable-by-frame-age: all built from a fresh answer
+        leaf = senses.camera_leaf(dict(health, ring_last_frame_age_s=age), True, now=NOW)
+        assert leaf.value["witness_calibrated"] is calibrated
+
+
+def test_no_fresh_retina_answer_never_reads_calibrated():
+    assert senses.witness_calibrated(None) is False
+    assert senses.witness_calibrated({"ring_last_frame_age_s": 0.2}) is False, "key absent (older Retina)"
+    calibrated = {"ring_last_frame_age_s": 0.2, "witness_threshold": 0.35}
+    for leaf in (senses.camera_leaf(None, True, now=NOW),
+                 senses.camera_leaf(calibrated, False, now=NOW),                       # camera off by policy
+                 senses.camera_leaf(dict(calibrated, poll_age_s=60.0), True, now=NOW),  # Retina stopped answering
+                 senses.camera_leaf({"witness_threshold": 0.35}, True, now=NOW)):      # ring empty
+        assert "witness_calibrated" not in (leaf.value or {}), "absent reads uncalibrated"

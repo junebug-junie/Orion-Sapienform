@@ -3109,8 +3109,59 @@ def _plan_request_from_step_ctx(
             trigger_source=ctx.get("trigger_source"),
             extra=extra,
         ),
-        context={"metadata": ctx_metadata},
+        context={"metadata": ctx_metadata, "turn_origin": _turn_origin_for_step(ctx)},
     )
+
+
+# Set by ctx_with_tool_input, read by _turn_origin_for_step. Never read from model output.
+TURN_ORIGIN_PIN_KEY = "_turn_origin_before_tool_input"
+
+
+def ctx_with_tool_input(ctx: Dict[str, Any], tool_input: Dict[str, Any]) -> Dict[str, Any]:
+    """The step ctx for a tool the planner chose: ctx with the tool's input spread on top, as before.
+
+    The tool input is MODEL OUTPUT. Spread on top it can overwrite ctx["metadata"], ctx["options"] and
+    ctx["trigger_source"], the very keys the turn origin is read from, so a planner in a machine-started
+    run could write utterance_origin="juniper" for itself. The origin is therefore taken from ctx BEFORE
+    the merge and pinned under a key that is written after it."""
+    origin = _turn_origin_for_step(ctx)
+    merged = {**ctx, **tool_input}
+    merged[TURN_ORIGIN_PIN_KEY] = origin
+    return merged
+
+
+def _turn_origin_for_step(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    pinned = ctx.get(TURN_ORIGIN_PIN_KEY)
+    if isinstance(pinned, dict):
+        return dict(pinned)
+    return _turn_origin_from_ctx(ctx)
+
+
+def _turn_origin_from_ctx(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Who started this turn, for a skill verb that must know (body car Phase 6 spec 6.2 step 1:
+    skills.body.traverse.v1 runs only from a chat turn with Juniper).
+
+    Facts the callers already set, copied as they are, never inferred here:
+    - utterance_origin: the Hub writes "juniper" only for a message Juniper typed
+      (services/orion-hub/scripts/cortex_request_builder.py); curiosity writes "orion"; every other
+      caller writes nothing. It reaches ctx["metadata"] through cortex-orch's _build_context.
+    - policy_dispatch_only / options.source: set by orion-actions, workflows, durable runs and the
+      capability bridge for machine dispatch.
+    - capability_bridge / workflow_subverb: metadata marks of a nested bridge or workflow call.
+    Before this block a skill adapter could not see any of them: only skill_args survived the rebuild.
+    """
+    md = ctx.get("metadata") if isinstance(ctx.get("metadata"), dict) else {}
+    opts = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+    origin = md.get("utterance_origin")
+    source = opts.get("source")
+    return {
+        "utterance_origin": origin if isinstance(origin, str) else None,
+        "policy_dispatch_only": bool(opts.get("policy_dispatch_only") or ctx.get("policy_dispatch_only")),
+        "options_source": source if isinstance(source, str) else None,
+        "capability_bridge": bool(md.get("capability_bridge")),
+        "workflow_subverb": bool(md.get("workflow_subverb")),
+        "trigger_source": ctx.get("trigger_source") if isinstance(ctx.get("trigger_source"), str) else None,
+    }
 
 
 def _local_skill_payload_failure_reason(skill_payload: Dict[str, Any]) -> str | None:

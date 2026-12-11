@@ -21,7 +21,9 @@ from typing import Optional
 from app.serial_protocol import BootBanner, HelloReply, Telemetry
 from orion.body_atlas.physical_body_declared import declared_parts_by_role
 from orion.embodiment.physical_body_control import ControlInputs, resolve_control_owner
-from orion.schemas.physical_body import CHANGE_KIND_PRIORITY, PhysicalBodyLeafV1, PhysicalBodyStateV1
+from orion.schemas.physical_body import (
+    CHANGE_KIND_PRIORITY, PhysicalBodyLeafV1, PhysicalBodyOrionSessionV1, PhysicalBodyStateV1,
+)
 
 SOURCE = "orion-body-runtime"
 # Uno telemetry runs ~14-21 Hz. Older than this and we no longer know what it does.
@@ -71,6 +73,10 @@ class BodyTracker:
     # before each snapshot. None = not wired (leaf left out of the state).
     camera: Optional[PhysicalBodyLeafV1] = None
     audio: Optional[PhysicalBodyLeafV1] = None
+    # Phase 6: the current (or last) Orion session lease, set by the runtime. None = never armed since start.
+    orion_session: Optional[PhysicalBodyOrionSessionV1] = None
+    # Phase 6: an RC demonstration is being recorded (an armed session saw mode=rc). Shown as RC_TEACH.
+    rc_teach: bool = False
 
     # --- facts in -------------------------------------------------------
     def on_link(self, open_: bool, wall: float, error: Optional[str] = None) -> None:
@@ -132,6 +138,7 @@ class BodyTracker:
                 e_stop_latched=(t.mode == "estop" and latch_fitted),
                 firmware_fault=fault,
                 rc_active=(t.mode == "rc"),
+                rc_teach=(t.mode == "rc" and self.rc_teach),
                 hub_lease_live=bool(a and a.source == "attended_operator"),
                 orion_command_live=bool(a and a.source == "orion"),
                 hub_lease_id=(f"attended:{a.who}:{a.correlation_id}" if a and a.source == "attended_operator" else None),
@@ -249,6 +256,7 @@ class BodyTracker:
             camera=self.camera, audio=self.audio,
             active_action_id=self.active.action_id if self.active else None,
             provenance=prov,
+            orion_session=self.orion_session,
         )
 
 
@@ -271,6 +279,8 @@ def _latch_fitted() -> bool:
 def signature(s: PhysicalBodyStateV1) -> tuple:
     """What counts as a meaningful change (publish now, not on the heartbeat)."""
     uno_v = s.uno.value or {}
+    sess = s.orion_session
+    cam_v = (s.camera.value if s.camera is not None and isinstance(s.camera.value, dict) else None) or {}
     return (
         s.control_mode, s.command_owner, s.active_action_id,
         s.pi.availability, s.uno.availability, s.serial.availability, s.motor_driver.availability,
@@ -278,6 +288,10 @@ def signature(s: PhysicalBodyStateV1) -> tuple:
         (s.serial.value or {}).get("ready"),
         s.camera.availability if s.camera else None,
         s.audio.availability if s.audio else None,
+        # Phase 6: the Cortex verb reads these from the published state before it asks for a move, so a
+        # change goes out at once, not on the next heartbeat.
+        (sess.lease_id, sess.status, sess.moves_used, sess.ended_reason) if sess else None,
+        cam_v.get("witness_calibrated"),
     )
 
 

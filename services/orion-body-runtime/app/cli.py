@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""orion-body-runtime CLI: run (daemon), status, nudge (attended), listen (debug)."""
+"""orion-body-runtime CLI: run (daemon), status, nudge (attended), session (arm / end / label an
+Orion session at the car), listen (debug)."""
 
 from __future__ import annotations
 
@@ -146,9 +147,10 @@ def cmd_listen(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     """Long-lived daemon: owns the port, publishes body state, serves the control socket."""
-    from app.bus import AckListener, BusPublisher
+    from app.bus import AckListener, BusPublisher, RequestListener
     from app.retina_link import RetinaLink
     from app.runtime import Runtime, log
+    from app.session import SessionConfig
     from app.store import BodyStore
     from app.transport import SerialTransport
 
@@ -167,8 +169,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         retina=RetinaLink(os.environ.get("ORION_BODY_RETINA_URL", "http://orion-body-retina:8000"),
                           camera_enabled=camera_enabled()),
         proc_asound_root=os.environ.get("ORION_BODY_PROC_ASOUND", "/proc/asound"),
+        # Phase 6: session caps and the arm kill switch (ORION_BODY_ORION_COMMAND_ENABLED=0 refuses arm).
+        session_config=SessionConfig.from_env(log=log),
     )
     rt.ack_listener = AckListener(bus_url, rt.on_stored_ack, log=log)
+    # Phase 6: Orion's move requests. The listener thread only queues; the control loop decides.
+    rt.request_listener = RequestListener(bus_url, rt.enqueue_action_request, log=log)
     rt.open_control_socket(os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET))
     # PID 1 in a container ignores SIGTERM unless a handler exists; without
     # this, docker stop waits 10 s and SIGKILLs (seen live 2026-12-08).
@@ -190,7 +196,7 @@ def cmd_nudge(args: argparse.Namespace) -> int:
     require_decided_port(args.port)
     correlation_id = args.correlation_id or str(uuid.uuid4())
     action_id = f"attended-{uuid.uuid4().hex}"
-    who = os.environ.get("ORION_BODY_OPERATOR") or os.environ.get("USER") or os.environ.get("LOGNAME") or "unknown"
+    who = operator_name()
     record = {
         "kind": "body_drive_nudge",
         "who": who,
@@ -231,6 +237,87 @@ def cmd_nudge(args: argparse.Namespace) -> int:
     print(f"drive_log={log_path} action_id={action_id} correlation_id={correlation_id}", file=sys.stderr)
     print(buf.decode().strip())
     return 0 if res.get("status") == "completed" else 1
+
+
+def operator_name() -> str:
+    """Who is at the car. Self-declared, never verified (issue #4511)."""
+    return os.environ.get("ORION_BODY_OPERATOR") or os.environ.get("USER") or os.environ.get("LOGNAME") or "unknown"
+
+
+def control_call(req: dict, timeout: float = 5.0) -> dict:
+    """One request to the running daemon over the control socket. Raises OSError when it is not reachable,
+    ValueError when the reply is not JSON."""
+    sock_path = os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET)
+    buf = b""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        s.connect(sock_path)
+        s.sendall((json.dumps(req) + "\n").encode())
+        while b"\n" not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    res = json.loads(buf)
+    if not isinstance(res, dict):
+        raise ValueError("daemon reply was not an object")
+    return res
+
+
+def cmd_session(args: argparse.Namespace) -> int:
+    """Arm, end or label an Orion session at the car (Phase 6 spec 6.1, 6.4).
+
+    Arm: the daemon mints a lease in pending_rc_proof. This command then waits for the RC proof (move the
+    sticks once, let go) and exits 0 when the lease is live, 1 when it ended (rc_proof_missing after 60 s)."""
+    from orion.schemas.physical_body import valid_human_label
+
+    who = operator_name()
+    if args.end and args.label is not None:
+        print("refusing: pass --end or --label, not both", file=sys.stderr)
+        return 2
+    if args.end:
+        req = {"op": "end", "who": who}
+    elif args.label is not None:
+        if not valid_human_label(args.label):
+            print("refusing label: use moved, not_moved, wheels_up or confounder:<word>", file=sys.stderr)
+            return 2
+        req = {"op": "label", "label": args.label, "who": who}
+    else:
+        if not args.i_am_present:
+            print("refusing arm: pass --i-am-present (Juniper at the car, RC transmitter in hand)", file=sys.stderr)
+            return 2
+        req = {"op": "arm", "who": who, "i_am_present": True, "minutes": args.minutes, "moves": args.moves}
+    try:
+        res = control_call(req)
+    except (OSError, ValueError) as exc:
+        print(f"daemon not reachable: {exc}", file=sys.stderr)
+        return 3
+    print(json.dumps(res, sort_keys=True))
+    if res.get("status") != "ok":
+        return 1
+    if req["op"] != "arm" or args.no_wait:
+        return 0
+    lease_id = res.get("lease_id")
+    window = float(res.get("rc_proof_window_s") or 60.0)
+    print(f"armed {lease_id}. Move the RC sticks once, then let go ({window:.0f} s).", file=sys.stderr)
+    deadline = time.monotonic() + window + 5.0
+    while time.monotonic() < deadline:
+        time.sleep(args.poll_s)
+        try:
+            sess = (control_call({"op": "status"}).get("state") or {}).get("orion_session") or {}
+        except (OSError, ValueError) as exc:
+            print(f"daemon not reachable: {exc}", file=sys.stderr)
+            return 3
+        if sess.get("lease_id") != lease_id:
+            continue
+        if sess.get("status") == "live":
+            print(f"session live until {sess.get('expires_at')}: {sess.get('moves_max')} moves", file=sys.stderr)
+            return 0
+        if sess.get("status") == "ended":
+            print(f"session ended: {sess.get('ended_reason')}", file=sys.stderr)
+            return 1
+    print("session did not go live (no answer from the daemon in time)", file=sys.stderr)
+    return 1
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -288,6 +375,17 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional id written to the local drive log and the outcome event.",
     )
 
+    p_sess = sub.add_parser("session", help="Arm, end or label an Orion session at the car (Phase 6).")
+    p_sess.add_argument("--i-am-present", action="store_true",
+                        help="Required to arm. Juniper is at the car with the RC transmitter.")
+    p_sess.add_argument("--minutes", type=int, default=15, help="Session length (max ORION_BODY_SESSION_MAX_MIN).")
+    p_sess.add_argument("--moves", type=int, default=10, help="Orion move budget (max ORION_BODY_SESSION_MAX_MOVES).")
+    p_sess.add_argument("--end", action="store_true", help="End the session now.")
+    p_sess.add_argument("--label", default=None,
+                        help="Label the next RC drive or nudge: moved | not_moved | wheels_up | confounder:<word>.")
+    p_sess.add_argument("--no-wait", action="store_true", help="Arm and return; do not wait for the RC proof.")
+    p_sess.add_argument("--poll-s", type=float, default=0.5, help=argparse.SUPPRESS)
+
     args = ap.parse_args(argv)
     if args.cmd == "listen":
         return cmd_listen(args)
@@ -297,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status(args)
     if args.cmd == "nudge":
         return cmd_nudge(args)
+    if args.cmd == "session":
+        return cmd_session(args)
     return 2
 
 

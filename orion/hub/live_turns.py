@@ -1,0 +1,136 @@
+"""The Hub's list of chat turns running right now (issue #4932: Orion's chat turn asks the car for a move).
+
+A unified turn runs inside this Hub process (`execute_unified_turn`). While it runs, its correlation id is
+here with one fact the Hub decided itself at the start: `browser_turn_outside_docker`. That is all of:
+`utterance_origin == "juniper"`, a browser `surface_context` (`is_browser_surface_turn`) that is not the
+retro game panel, and a caller outside Docker's address pools at the turn's ingress (the websocket or
+/api/chat; scripts/docker_caller_guard.py). It is NOT proof that Juniper typed it: any process on the host
+itself (loopback) can post /api/chat with a surface_context it wrote. What it does stop is a turn started
+from a container, such as Orion's sandbox in the harness governor.
+
+`POST /api/body/move` reads this list. The turn's own Bash sends only the id. Only the Hub's turn code
+writes here. Limits: a turn id is not a secret (it is in the Hub's logs), and Orion's turns all run as root
+in one container, so this list is a guard against moves nobody asked for, not a security boundary. The
+barrier is on the Pi: a session Juniper armed at the car and RC activity in the last 300 s.
+
+In memory, one uvicorn process. A Hub restart empties it, and the turns it held die with it, so a
+stale entry cannot outlive its turn. An entry older than MAX_TURN_AGE_S is treated as gone anyway.
+"""
+from __future__ import annotations
+
+import contextlib
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Iterator, Optional
+
+# The longest a chat turn runs in practice is the harness's own ceiling (well under 30 min). Past this an
+# entry is a leak, never a live turn.
+MAX_TURN_AGE_S = 1800.0
+# Moves one turn may SEND (refusals before sending do not count). A loop in one turn stops here.
+MAX_MOVES_PER_TURN = 3
+
+
+@dataclass
+class LiveTurn:
+    correlation_id: str
+    browser_turn_outside_docker: bool
+    started_mono: float
+    origin: str = ""          # utterance_origin as the turn started ("" when none): for refusal logs
+    moves_sent: int = 0
+    move_in_flight: bool = False
+    # Set by stop() when Juniper hits stop or the websocket drops. lookup then returns None.
+    # The object stays until opened() exits, so a move that already holds it is not recalled.
+    stopped: bool = False
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+
+
+_TURNS: dict[str, LiveTurn] = {}
+_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, origin: Optional[str] = None,
+           mono: Callable[[], float] = time.monotonic) -> Iterator[Optional[LiveTurn]]:
+    """Hold the turn on the list while the body runs. No id: nothing is listed."""
+    cid = str(correlation_id or "").strip()
+    if not cid:
+        yield None
+        return
+    turn = LiveTurn(correlation_id=cid, browser_turn_outside_docker=bool(browser_turn_outside_docker),
+                    started_mono=mono(), origin=str(origin or ""))
+    with _GUARD:
+        _TURNS[cid] = turn
+    try:
+        yield turn
+    finally:
+        with _GUARD:
+            # A second turn with the same id (a retry) may have replaced this entry: drop only our own.
+            if _TURNS.get(cid) is turn:
+                del _TURNS[cid]
+
+
+def lookup(correlation_id: Optional[str], *, mono: Callable[[], float] = time.monotonic) -> Optional[LiveTurn]:
+    cid = str(correlation_id or "").strip()
+    if not cid:
+        return None
+    with _GUARD:
+        turn = _TURNS.get(cid)
+        if turn is None:
+            return None
+        if mono() - turn.started_mono > MAX_TURN_AGE_S:
+            del _TURNS[cid]
+            return None
+        # Stopped, but still unwinding: a later ask is not live. The holder of this object is unaffected.
+        if turn.stopped:
+            return None
+        return turn
+
+
+def stop(correlation_id: Optional[str]) -> bool:
+    """Mark the turn stopped. A later lookup is not live. Does not touch a move already claimed."""
+    cid = str(correlation_id or "").strip()
+    if not cid:
+        return False
+    with _GUARD:
+        turn = _TURNS.get(cid)
+        if turn is None or turn.stopped:
+            return False
+        turn.stopped = True
+        return True
+
+
+def is_stopped(correlation_id: Optional[str]) -> bool:
+    cid = str(correlation_id or "").strip()
+    if not cid:
+        return False
+    with _GUARD:
+        turn = _TURNS.get(cid)
+        return turn is not None and turn.stopped
+
+
+def claim_move(turn: LiveTurn) -> Optional[str]:
+    """None and the turn is marked busy, or the reason no move may start now."""
+    with turn._lock:
+        if turn.move_in_flight:
+            return "one_move_at_a_time"
+        if turn.moves_sent >= MAX_MOVES_PER_TURN:
+            return "move_limit"
+        turn.move_in_flight = True
+        return None
+
+
+def finish_move(turn: LiveTurn, *, sent: bool) -> None:
+    with turn._lock:
+        turn.move_in_flight = False
+        if sent:
+            turn.moves_sent += 1
+
+
+def _reset_for_tests() -> None:
+    with _GUARD:
+        _TURNS.clear()
+
+
+__all__ = ["LiveTurn", "MAX_MOVES_PER_TURN", "MAX_TURN_AGE_S", "claim_move", "finish_move",
+           "is_stopped", "lookup", "opened", "stop"]

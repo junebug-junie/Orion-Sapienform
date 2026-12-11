@@ -59,6 +59,24 @@ def _words(v: Any) -> str:
     return str(v).replace("_", " ")
 
 
+def session_words(session: Any, body_status: Any) -> str:
+    """The Orion session lease in plain words (Phase 6 spec 6.1), same rule as the Hub body chip:
+    an ended session says why; a session on a body state that is not live is not shown as live."""
+    if not isinstance(session, dict) or not session.get("status"):
+        return ""
+    if session["status"] == "ended":
+        return f"session ended ({session.get('ended_reason') or 'unknown'})"
+    if body_status != "live":
+        return "session unknown (body state not live)"
+    if session["status"] == "pending_rc_proof":
+        return "session waiting for RC proof"
+    if session["status"] == "live":
+        used, most = _num(session.get("moves_used")), _num(session.get("moves_max"))
+        left = max(0, int(most - used)) if used is not None and most is not None else None
+        return "session live" if left is None else f"session live, {left} move{'' if left == 1 else 's'} left"
+    return f"session {_words(session['status'])}"
+
+
 def summary_line(result: dict[str, Any]) -> str:
     """Deterministic plain summary, e.g.
     "body unreachable, last seen 85 s ago; e_stop not fitted; battery not fitted"."""
@@ -75,6 +93,9 @@ def summary_line(result: dict[str, Any]) -> str:
     mode, owner = result.get("control_mode"), result.get("command_owner")
     if mode or owner:
         parts.append(f"mode {mode or '?'} owner {owner or '?'}")
+    session = session_words(result.get("session"), status)
+    if session:
+        parts.append(session)
     leaves = result.get("leaves") or {}
     for name in LEAVES:
         leaf = leaves.get(name)
@@ -139,6 +160,7 @@ def build_result(
             "control_mode": None,
             "command_owner": None,
             "active_action_id": None,
+            "session": None,
             "leaves": {},
             "outcomes": [],
             "frame": None,
@@ -156,6 +178,8 @@ def build_result(
         "control_mode": state.get("control_mode") if state else None,
         "command_owner": state.get("command_owner") if state else None,
         "active_action_id": state.get("active_action_id") if state else None,
+        # Phase 6: the session lease Juniper arms at the car. skills.body.traverse.v1 needs it live.
+        "session": state.get("orion_session") if state and isinstance(state.get("orion_session"), dict) else None,
         "leaves": leaves,
         "outcomes": list(projection.get("outcomes") or [])[:MAX_OUTCOMES],
         "frame": _frame(hub, frame_meta, frame_error) if look else None,

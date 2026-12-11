@@ -8,9 +8,18 @@ Sources:
 - attended_operator: a human at Hermes with --i-am-present (the attended
   lab path; wiring doc section 5). Shown on the bus as HUB_MANUAL with an
   "attended:" lease id until the Hub lease ships.
-- orion: Cortex-issued motion. No Cortex lease exists before Phase 6, so this
-  source is always refused today with reason no_orion_lease. The blank-store
-  rule is checked first so it is tested now and cannot be forgotten later.
+- orion: Cortex-issued motion (Phase 6). It needs the live session lease the
+  Pi minted when Juniper armed a session at the car. A request with no lease id
+  is refused no_orion_lease; a lease id the Pi does not hold live is refused
+  lease_unknown. The runtime's admission steps (app/runtime.py admit_orion:
+  request age, lease, RC freshness, gap, effort) run before this gate and
+  answer with the "admission:" prefix; the two lease checks here are the
+  backstop for any caller that skips them.
+
+  The lease replaced the Phase 2 blank-store rule (dedupe_store_blank_network_down
+  / dedupe_authority_unavailable): the lease lives in the Pi store, so a blank
+  store holds none and every Orion request is refused until a new arm (Phase 6
+  spec 6.1 "Why this also settles dedupe"). The action_id check is unchanged.
 """
 
 from __future__ import annotations
@@ -37,6 +46,8 @@ class MotionRequest:
     who: str = "unknown"
     i_am_present: bool = False
     orion_lease_id: Optional[str] = None
+    # Orion's reason in its own words, copied onto every outcome row of the action. Never read by the gate.
+    why: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -47,9 +58,9 @@ class GateView:
     uno_mode: Optional[str]   # stop | rc | pi | estop
     uno_fault: int
     busy: bool                # a command is already in flight
-    network_up: bool
-    dedupe_known: bool
     prior_status: Optional[str]  # store status for this action_id, if any
+    # The request's orion_lease_id is the live session lease this runtime holds (Phase 6).
+    orion_lease_live: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,16 +79,10 @@ def admit(req: MotionRequest, view: GateView) -> Admission:
     if view.prior_status is not None:
         return Admission(False, f"duplicate_action_id:{view.prior_status}")
     if req.source == "orion":
-        # Locked dedupe rule (architecture v2 section 10.2): blank local store
-        # and no network -> refuse. With network up the authority is
-        # PostgreSQL (Phase 4); not wired yet, so a blank store is refused too.
-        if not view.dedupe_known:
-            return Admission(
-                False,
-                "dedupe_store_blank_network_down" if not view.network_up else "dedupe_authority_unavailable",
-            )
         if not req.orion_lease_id:
             return Admission(False, "no_orion_lease")
+        if not view.orion_lease_live:
+            return Admission(False, "lease_unknown")
     if not view.link_ready:
         if view.proto == 1:
             return Admission(False, "firmware_proto_1_reflash_required")

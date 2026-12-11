@@ -2,7 +2,13 @@ name: pull-request-brief
 
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+    types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+# One pull request, one live run. A newer event (a label, an edit, a push) cancels the older run,
+# so the last event decides the required status, not whichever run finished last.
+concurrency:
+  group: pull-request-brief-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

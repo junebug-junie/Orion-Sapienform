@@ -137,6 +137,8 @@ def test_space_only_polarity_twins_do_not_cross_link(caplog) -> None:
     assert _belief_edges(pack) == {}
     unresolved = [r for r in caplog.records if "memory_graph_disposition_unresolved" in r.message]
     assert len(unresolved) == 2
+    assert len(pack.unresolved) == 2
+    assert {item["trust_polarity"] for item in pack.unresolved} == {"ambivalent"}
 
 
 def test_missing_id_keeps_edge_beside_an_identified_disposition() -> None:

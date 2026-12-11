@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
@@ -363,6 +363,9 @@ class ProjectionPack:
     """Edges as (from_idx, to_idx, edge_type, metadata)."""
 
     edge_indices: List[Tuple[int, int, EDGE_TYPES, Dict[str, Any]]]
+    """Feeling links the projector could not attach. Each item names the holder, the target, and the polarity."""
+
+    unresolved: List[Dict[str, str]] = field(default_factory=list)
 
 
 def _collect_rdf_edges(
@@ -560,6 +563,7 @@ def _project_situation_centric(
             continue
 
     edge_indices = _collect_rdf_edges(g, node_index, mapping)
+    unresolved: List[Dict[str, str]] = []
 
     for disp in draft.dispositions:
         sit_idx = _situation_index_for_disposition(disp, draft)
@@ -567,11 +571,19 @@ def _project_situation_centric(
             continue
         disp_uri = _disposition_node(g, disp, draft, entity_base=entity_base)
         if disp_uri is None:
+            polarity = str(disp.trustPolarity or "").strip()
+            unresolved.append(
+                {
+                    "holder_id": str(disp.holder_id or ""),
+                    "target_id": str(disp.target_id or ""),
+                    "trust_polarity": polarity,
+                }
+            )
             logger.info(
                 "memory_graph_disposition_unresolved holder=%s target=%s polarity=%s",
                 disp.holder_id,
                 disp.target_id,
-                str(disp.trustPolarity or "").strip(),
+                polarity,
             )
             continue
         di = node_index.get(str(disp_uri))
@@ -580,7 +592,7 @@ def _project_situation_centric(
             continue
         edge_indices.append((di, si, "co_occurs_with", {"source": "memory_graph_disposition"}))
 
-    return ProjectionPack(creates=creates, edge_indices=edge_indices)
+    return ProjectionPack(creates=creates, edge_indices=edge_indices, unresolved=unresolved)
 
 
 def _project_entity_per_card(
@@ -738,5 +750,6 @@ def project_graph_to_cards(
         pack = ProjectionPack(
             creates=apply_card_projection_defaults(pack.creates, card_defaults),
             edge_indices=pack.edge_indices,
+            unresolved=list(pack.unresolved),
         )
     return pack

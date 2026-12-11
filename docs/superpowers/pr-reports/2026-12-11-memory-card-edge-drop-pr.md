@@ -43,14 +43,19 @@ Approve turns a draft into a small graph, then into memory cards. In the current
 
 ## Architecture touched
 
-`orion/memory_graph/project.py` only. No service, bus channel, schema, or Docker wiring.
+`orion/memory_graph/project.py`, `orion/memory_graph/approve.py`, and the Hub approve route and its page script. No bus channel, schema, or Docker wiring.
 
 ## Files changed
 
-- `orion/memory_graph/project.py`: find the feeling node when the id is missing or is a web address, without taking another feeling's node. Log when the node cannot be chosen.
+- `orion/memory_graph/project.py`: find the feeling node when the id is missing or is a web address, without taking another feeling's node. Log when the node cannot be chosen, and return those rows on the projection.
+- `orion/memory_graph/approve.py`: build the graph and the cards from the same entity base in the mapping. Return the unresolved feelings on the approve result and on the preview.
 - `orion/memory_graph/draft_sanitize.py`: strip spaces around the trust word before the graph is built.
-- `tests/test_memory_graph_project.py`: regression tests for the dropped link, the review cases, and the unresolved log.
+- `services/orion-hub/scripts/memory_graph_routes.py`: the approve response includes `unresolved`.
+- `services/orion-hub/static/js/memory.js`: the approve status line says how many feeling links were not written.
+- `tests/test_memory_graph_project.py`: regression tests for the dropped link, the review cases, and the unresolved list.
+- `tests/test_memory_graph_approve.py`: a custom entity base still writes the feeling link.
 - `tests/test_memory_graph_draft_sanitize.py`: a padded trust word is stored without the spaces.
+- `services/orion-hub/tests/test_memory_graph_bridge_ui.py`: the page script mentions the unresolved list.
 - `docs/superpowers/pr-reports/2026-12-11-memory-card-edge-drop-pr.md`: this report.
 
 ## Schema / bus / API changes
@@ -82,8 +87,10 @@ PYTHONPATH=/mnt/scripts/Orion-Sapienform-memory-card-edge-producer \
 PYTHONPATH=/mnt/scripts/Orion-Sapienform-memory-card-edge-producer \
   /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
   tests/test_memory_graph_project.py tests/test_memory_graph_draft_sanitize.py \
-  tests/test_memory_graph_approve.py -q --tb=short
-17 passed
+  tests/test_memory_graph_approve.py \
+  services/orion-hub/tests/test_memory_graph_consolidation_draft_approve.py \
+  services/orion-hub/tests/test_memory_graph_bridge_ui.py -q --tb=line
+29 passed
 ```
 
 ## Evals run
@@ -98,7 +105,7 @@ No eval harness for the memory-graph projector. The gate is the unit tests above
 No image or compose change. Not run.
 Live read (no writes), 2026-12-11:
   memory_card_edges = 0
-  memory_cards = 2241
+  memory_cards = 2247
   memory_card_history op edge_add = 0
   memory_card_history op edge_remove = 0
   memory_graph_suggest_drafts = 0
@@ -114,8 +121,11 @@ Live read (no writes), 2026-12-11:
   - Fix: skip nodes already claimed by a draft id, then match the remaining node by the trust word.
   - Evidence: `test_missing_id_keeps_edge_beside_an_identified_disposition` passed.
 - Finding: two feelings that cannot be told apart dropped their links with no log line.
-  - Fix: log `memory_graph_disposition_unresolved` once per feeling that had a situation and no chosen node.
-  - Evidence: `test_space_only_polarity_twins_do_not_cross_link` expects two log lines.
+  - Fix: log `memory_graph_disposition_unresolved` once per feeling that had a situation and no chosen node. The same rows are returned as `unresolved` on the approve response, and the Hub status line counts them.
+  - Evidence: `test_space_only_polarity_twins_do_not_cross_link` expects two log lines and two unresolved rows.
+- Finding: the graph was built with the function's default entity base, while the projector read `entity_iri_base` from the mapping. A changed mapping base would miss every node and drop every feeling link.
+  - Fix: approve and preview pass that mapping, and its base, into both calls.
+  - Evidence: `test_approve_keeps_feeling_link_when_mapping_base_is_not_the_default` and `test_preview_keeps_feeling_link_when_mapping_base_is_not_the_default` passed.
 
 ## Restart required
 

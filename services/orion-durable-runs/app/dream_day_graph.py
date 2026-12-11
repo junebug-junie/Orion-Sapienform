@@ -49,6 +49,7 @@ grades 0 with the note "no lasting trace".
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from dataclasses import dataclass
@@ -196,6 +197,21 @@ def _local(at: datetime) -> str:
     return at.astimezone(ZONE).strftime("%H:%M")
 
 
+def prompt_pair_order(cycle_id: str, pairs: list[dict]) -> list[dict]:
+    """Order the pairs the dream-day prompt shows.
+
+    Stored ``pair_answers`` are the dream pairs, then the control pair (``d_pairs + c_pairs`` in
+    services/orion-dream/app/cycle.py), so the last pair is the control arm (issue #4929). The prompt
+    order is a hash of the cycle id and the two refs. It does not read the arm, and it does not keep
+    stored position. The same cycle always shows the same order.
+    """
+    def key(pair: dict) -> str:
+        raw = f"{cycle_id}\n{pair.get('ref_a') or ''}\n{pair.get('ref_b') or ''}"
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    return sorted(pairs, key=key)
+
+
 def material_lines(m: DreamDayMaterialV1) -> list[str]:
     """What code laid out, every line with its ref. A part that could not be read says so."""
     lines = [f"YOUR SLEEPS THAT DAY ({len(m.dreams)} dream_cycle rows):"]
@@ -207,7 +223,9 @@ def material_lines(m: DreamDayMaterialV1) -> list[str]:
     for c in m.dreams:
         lines.append(f"- [dream_cycle:{c.cycle_id}] {_local(c.started_at)} {c.trigger or 'sleep'} {c.status}: "
                      f"{c.hypothesis_count or 0} link(s), {c.no_link_count or 0} pair(s) declined")
-        for p in c.pair_answers[:PROMPT_PAIRS_PER_CYCLE]:
+        # Order first, then cut. Cutting the stored list first would keep the dream pairs and drop the
+        # control pair whenever a sleep has more than PROMPT_PAIRS_PER_CYCLE pairs.
+        for p in prompt_pair_order(c.cycle_id, list(c.pair_answers))[:PROMPT_PAIRS_PER_CYCLE]:
             lines.append(f"  pair {p.get('ref_a')} x {p.get('ref_b')}: {p.get('outcome')} "
                          f"({_cut(p.get('answer'), 120)})")
         for h in c.hypotheses:

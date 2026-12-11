@@ -1,0 +1,132 @@
+## Why this exists
+
+Each night Orion reads the day's sleeps, and the prompt listed each sleep's pairs in the order they were stored. The comparison pair is stored last, so "the last pair is the comparison" was right most of the time. Orion has seen that order since 18 November. Juniper chose a fresh blind: fix that order, then start the experiment over.
+
+## The broader arc
+
+The dream hypothesis experiment. A sleep pairs memories and also builds comparison pairs, and the score asks whether Orion keeps the real pairs more often than the comparison ones. The arm stays hidden. The design that states this is `docs/superpowers/specs/2026-09-28-orion-introspect-slice2-dreams-design.md` (sleep-cycle hypotheses are returned from both arms, and the arm is never exposed). The restarts that keep the blind closed are the arc this patch continues.
+
+## What came before
+
+- PR #3687 hid experiment arms from Orion's read-only database role.
+- PR #4238 closed the blind again after a default privilege reopened it, and restarted the experiment at 2026-12-02 10:53:01 UTC. That restart did not fix the prompt order, so the window was still not blind.
+- PR #4899 recorded the revoke of the 9 December grant that let the read-only role see `dream_cycle` for about four hours, and pinned a test so that grant cannot return.
+
+## Related tickets
+
+- The dream test was shown the answer key, and Juniper picked a fresh start after the order leak is fixed; issue #4914. This patch is that choice.
+- The dream-day prompt lists pairs in stored order, and the comparison pair is last in 32 of 37 sleeps; issue #4929. This patch changes the prompt order and tests it. The note that still says how many pairs were dream and how many were comparison is left open there.
+- Orion's read-only role could read every hypothesis's arm, which is why the experiment restarted on 2 December; issue #4085. Closed by PR #4238. Named here because this patch moves that restart forward.
+
+## What this changes
+
+- The nightly dream-day prompt orders a sleep's pairs by a hash of the sleep id and the two memory refs. The arm is not an input, and stored position is not kept. The same sleep always prints the same order.
+- The prompt does not print the arm label.
+- Hypotheses made before 2026-12-11 07:48 UTC are not offered to Orion and are not scored. Older rows stay in the table. Priors formed from them are counted apart, as before.
+
+## What this does not do
+
+- It does not delete old sleeps or old hypotheses.
+- It does not change the order rows are stored in. Storage stays dream pairs, then the comparison pair.
+- It does not remove the sleep note that says the counts (`pairs dream=3 control=1`). That sentence does not say which pair is which. issue #4929 still owns the decision about labels written in plain sentences.
+- It is not verified on the running system. The prompt and the offer gate change when orion-durable-runs and orion-hub are running this code.
+
+## Summary
+
+- `prompt_pair_order` hashes the cycle id and the two refs, then the prompt shows that order, and only then cuts to six pairs.
+- `RESTARTED_AT` moves from 2026-12-02 10:53:01 UTC to 2026-12-11 07:48:00 UTC, the moment Juniper chose a fresh blind (issue #4914, option c).
+- A comment on the sleep writer says stored order names the arm and must not be printed.
+
+## Outcome moved
+
+The dream-day prompt no longer tells Orion which pair was the comparison by putting it last. The scorecard and the offer gate ignore hypotheses made during the leaked window.
+
+## Current architecture
+
+A sleep writes dream pairs, then comparison pairs, into `dream_cycle.cycle_json.pair_answers`. The dream-day prompt printed that list in stored order, up to six pairs, with the two refs and the outcome, and without the arm label. Curiosity offers hypotheses made after `RESTARTED_AT`, with the arm hidden and the list sorted by id. The scorecard scores only those.
+
+## Architecture touched
+
+- `services/orion-durable-runs` builds the dream-day prompt.
+- `orion/dream/hypotheses.py` is the offer gate and the scorecard. Hub imports it.
+- `services/orion-dream` only gained a comment. Its stored order is unchanged.
+
+## Files changed
+
+- `services/orion-durable-runs/app/dream_day_graph.py`: prompt pair order.
+- `services/orion-durable-runs/tests/test_dream_day.py`: order does not follow the arm or the stored position, and the prompt does not print the arm label.
+- `orion/dream/hypotheses.py`: the fresh-blind clock.
+- `tests/test_dream_hypotheses.py`: the offer-gate test names the new restart.
+- `services/orion-dream/app/cycle.py`: comment that stored order must not be printed.
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: the dream-day prompt's pair order, and which hypotheses are offered and scored.
+- Compatibility notes: old rows stay. A hypothesis created before 2026-12-11 07:48 UTC is no longer offered. One already offered stays offered, and the scorecard does not count it.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+PYTHONPATH=<worktree>/services/orion-durable-runs:<worktree> \
+  .venv/bin/python -m pytest services/orion-durable-runs/tests/test_dream_day.py -q
+48 passed
+
+PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_dream_hypotheses.py -q
+20 passed
+```
+
+## Evals run
+
+```text
+No eval harness covers prompt pair order. The gate tests above are the check.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run. No image or compose change. The column check the live blind gate uses
+(has_column_privilege on dream_cycle and dream_hypothesis arm, ref_a, ref_b, cycle_json)
+returned no rows: Orion's read-only role cannot read those columns.
+```
+
+## Review findings fixed
+
+- Finding: cutting the stored list to six pairs before reordering would keep the dream pairs and drop the comparison pair when a sleep has more than six.
+  - Fix: order the full list, then cut.
+  - Evidence: the comment in `material_lines`, and the order test uses a four-pair sleep whose printed order is the hash order.
+
+## Restart required
+
+After this merges to main, from the clean primary checkout:
+
+```bash
+scripts/safe_docker_build.sh orion-durable-runs up -d --build orion-durable-runs
+scripts/safe_docker_build.sh orion-hub up -d --build orion-hub
+```
+
+Hub serves the offer gate. Durable-runs serves the prompt. A dream cycle stored before both are running this code was still shown in stored order. If that happens, move `RESTARTED_AT` past that cycle before the next offer.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the fresh window is not real until both services are running this code. The clock in the file is the decision time, 2026-12-11 07:48 UTC, not a deploy time.
+- Mitigation: no new dream hypothesis has been written since 2026-12-06. Deploy before the next sleep, or move the clock if a sleep lands first.
+- Severity: low
+- Concern: the sleep note still says the pair counts (`pairs dream=N control=N`). It does not say which pair is which.
+- Mitigation: left on issue #4929. Not part of the order fix.
+
+## PR link
+
+(filled when the pull request is open)

@@ -137,7 +137,7 @@ def render(rep: Mapping[str, Any]) -> str:
     lines.extend(use_rate_summary(
         used=rep["used_by_other"], experiences=rep["experiences"], closed=list(rep["closed_organs"]),
         registered=rep["registered_organs"], organs=rep["organs"],
-        read_at=datetime.now(timezone.utc)))
+        read_at=datetime.fromisoformat(rep["window_end"].replace("Z", "+00:00"))))
     as_of = datetime.fromisoformat(rep["window_end"].replace("Z", "+00:00")).date()
     foot = integration_rate_footnote(as_of=as_of)
     if foot:

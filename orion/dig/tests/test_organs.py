@@ -221,9 +221,9 @@ def test_footer_is_the_coverage_reports_number_and_the_digest_counts():
     text = "\n".join(r.lines)
     assert (f"experience use rate: {rep['used_by_other']} / {rep['experiences']} = 12.50% (cited by another organ "
             "within 24 h). Cited at least once: 1 of 4 (dream).") in text
-    assert ("flood, each wrote at least 1 in 10 of this window's registered rows: "
-            "reverie 0/5, dream 1/2, prime 0/1 (together 1/8 = 12.50%). The rest: 0/0.") in text
-    assert "withheld" not in text and "Read at" not in text
+    assert ("this window has 8 registered rows, under 10, so the cut of "
+            "1 in 10 of this window's registered rows is not applied.") in text
+    assert "flood," not in text and "withheld" not in text and "Read at" not in text
     assert ("notifications (the retired Daily Digest's counts): 10 requests; by severity info 6, critical 4; "
             "by status no_email 6, sent 4") in text
     assert '  critical x4: "node_availability:circe"' in text

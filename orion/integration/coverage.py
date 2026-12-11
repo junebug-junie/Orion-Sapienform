@@ -95,8 +95,9 @@ def use_rate_summary(*, used: int, experiences: int, closed: list[str], register
     line was withheld and prints both totals. That withhold is insurance for a caller that passes
     two different totals. Both live callers pass one ``use_rate`` result, whose organ rows already
     sum to the headline, so the withheld line does not fire on them and it is not a cross-check of
-    the letter against the report. When no organ is that large, line 2 says so. A window with no
-    experiences has line 1 only.
+    the letter against the report.     When no organ is that large, line 2 says so. A window with fewer than 10 registered
+    rows does not call every writer a flood: one row is already 1 in 10 of a total that small,
+    and a letter day is far above that. A window with no experiences has line 1 only.
 
     ``read_at`` is the clock of this read. The rate is the rows and cites stored by then. A cite
     or a row written later is absent, so a stored letter is that read, not a later settled count.
@@ -129,6 +130,12 @@ def use_rate_summary(*, used: int, experiences: int, closed: list[str], register
         lines.append(
             f"flood line withheld: organ rows {flood_used + rest_used}/{flood_n + rest_n}, "
             f"headline {used}/{experiences}."
+        )
+        return lines
+    if experiences < FLOOD_DENOMINATOR:
+        lines.append(
+            f"this window has {experiences} registered rows, under {FLOOD_DENOMINATOR}, "
+            f"so the cut of {phrase} is not applied."
         )
         return lines
     if not flood:

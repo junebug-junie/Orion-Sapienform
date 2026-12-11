@@ -80,7 +80,7 @@ def test_the_letter_renders_the_shared_summary_lines():
     assert len(_LETTER_TAIL) == 2
     assert ROUNDUP_LINES[-2:] == _LETTER_TAIL
     assert "Cited at least once: 1 of 16 (dream)." in _LETTER_TAIL[0]
-    assert "1 in 10 of this window's registered rows" in _LETTER_TAIL[1]
+    assert "the cut of 1 in 10 of this window's registered rows is not applied" in _LETTER_TAIL[1]
     organs.check_lines(_LETTER_TAIL)
     view = di.render_day_input(_material())
     for line in _LETTER_TAIL:

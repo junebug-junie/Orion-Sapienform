@@ -20,6 +20,8 @@ Widening who reads the now, and retiring the old act-use table, is still open. T
 
 The parent epic is one now, hunger, projects, and choice. issue #3434.
 
+The next stored letter, after Hub is rebuilt, is the live check that this sentence arrived. issue #5037.
+
 ## What this changes
 
 The day letter's organ section and the coverage report end on two lines. The first is still the headline rate. It says "cited at least once" for the set the field `closed_organs` already counts, and it names the clock of the read. The second names every organ that wrote at least 1 in 10 of this window's registered rows, with that group's rate, then the rate for the other rows. The two groups have to add up to the headline. When they do not, the second line says the flood line was withheld and prints both totals. A row with no used count, or two used counts that disagree, is refused instead of printed as zero.
@@ -78,7 +80,7 @@ No service contract, bus channel, or schema. Printed text only, in the roundup t
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/pytest tests/test_integration_rate_summary.py tests/test_report_integration_coverage.py orion/dig/tests/test_organs.py orion/orion_day/tests/test_organ_roundup_letter.py -q
-57 passed
+58 passed
 ```
 
 ## Evals run
@@ -138,18 +140,27 @@ The 24-hour shape frozen in `tests/test_integration_rate_summary.py` is the cove
 - Finding: the print says "Cited at least once" while the spec, the JSON, and eval E4 still say closed organs.
   - Fix: the summary docstring and the report docstring record the alias. The field name stays `closed_organs`. The next done-when count is that field, which is the same set the sentence lists.
   - Evidence: `use_rate_summary` docstring. E4 compares `closed_organs`, `experience_use_rate`, and `experiences`, not the sentence.
+- Finding: the coverage report stamped `datetime.now` at render time, while the read clock is `window_end`.
+  - Fix: the report stamps `window_end`.
+  - Evidence: `tests/test_report_integration_coverage.py` expects `Read at 2026-11-15T12:00:00+00:00`, the fixture window's end.
+- Finding: a window under 10 rows names every writer as flood, because one row is already 1 in 10 of a total that small.
+  - Fix: under 10 registered rows, the line says the cut is not applied. Letter days in the last 35 days were all far above that.
+  - Evidence: `test_a_window_under_ten_rows_does_not_call_every_writer_a_flood`.
+- Finding: nothing on the merge path proves the new lines reach a stored letter. E4 compares counts only.
+  - Fix: not in this pull request. The check is after the Hub rebuild.
+  - Evidence: issue #5037.
 
 ## Restart required
 
 ```text
-No restart from this branch. After merge, rebuild Hub from the primary main checkout so the next day letter uses the new ending.
+No restart from this branch. After merge, Juniper rebuilds Hub from the clean primary main checkout. The next stored letter is the check in issue #5037: the flood line (or the under-10 line), the two groups adding up to the headline, and a Read at clock just after that Denver day closed.
 ```
 
 ## Risks / concerns
 
 - Severity: low
 - Concern: the next letter will not show the new ending until Hub is rebuilt. Tonight's stored letter keeps the old sentence.
-- Mitigation: the sentence is covered by unit tests. Nothing in the rate itself moved. No new issue. The findings from Orion's first review are fixed on this branch.
+- Mitigation: the sentence is covered by unit tests. Nothing in the rate itself moved. The live letter check is issue #5037. It waits on the Hub rebuild after merge.
 
 ## PR link
 

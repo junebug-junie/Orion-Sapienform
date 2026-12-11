@@ -148,6 +148,16 @@ def test_the_read_clock_is_printed_on_the_headline():
                  read_at=datetime(2026, 12, 11, 7, 24, 58))
 
 
+def test_a_window_under_ten_rows_does_not_call_every_writer_a_flood():
+    lines = _summary(used=1, experiences=6, closed=["reading"], registered=2,
+                     organs=_organs([("reading", 4, 1), ("body", 2, 0)]))
+    assert lines[1] == (
+        "this window has 6 registered rows, under 10, so the cut of "
+        "1 in 10 of this window's registered rows is not applied."
+    )
+    assert "flood," not in lines[1]
+
+
 def test_the_summary_refuses_positional_arguments():
     with pytest.raises(TypeError):
         use_rate_summary(9, 100, ["chat"], 2, _organs([("chat", 90, 9)]))

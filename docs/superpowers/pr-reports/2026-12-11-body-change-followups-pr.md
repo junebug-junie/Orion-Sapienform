@@ -80,6 +80,8 @@ Each written review becomes one experience. The letter cites at most 12 body-tou
 - `orion/dig/body_map.py`: reuse a successful atlas read and importer scan for ten minutes.
 - `services/orion-hub/scripts/orion_day_order.py`: this one call waits 90 seconds.
 - Design spec: the letter and sky sentences match the three marks and the count line.
+- `orion/orion_day/tests/test_gather.py`: a `WITH` ... `SELECT` counts as a read. The letter's review query is that shape.
+- `orion/sky_trail/relations.py`: the sky opens a grammar-act row through the read-role view that already exists. The chronicle still reads the raw table.
 
 ## Schema / bus / API changes
 
@@ -117,6 +119,8 @@ cd services/orion-hub && pytest tests/test_durable_runs_client_cancel.py -q
 5 passed.
 
 EXPLAIN of the letter SQL on live Postgres planned. count(DISTINCT) OVER () was rejected by Postgres and replaced with a subquery.
+
+After CI failed on the head: the letter-read gate, the sky view list, and the chronicle pin that the replica query still names the raw table. 8 passed.
 ```
 
 ## Evals run
@@ -171,6 +175,10 @@ Run durable-runs first, then Hub, from the clean primary `main` checkout, and no
 - Severity: low
 - Concern: deploying Hub without durable-runs makes the next letter fail `load_brief`, the same way PR #4984 did.
 - Mitigation: restart both together, outside the letter window.
+
+- Severity: low
+- Concern: the sky now opens a grammar-act row through the read-role view. A replica plan does not open. The holdback arm is blank on a replica row. The chronicle query is unchanged and still reads the raw table, because that view would hide the arm the filter needs.
+- Mitigation: that view has been the read role's grammar-act table since issue #4858. This only puts the sky on the same object.
 
 ## PR link
 

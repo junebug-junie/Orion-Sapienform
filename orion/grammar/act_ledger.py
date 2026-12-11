@@ -436,7 +436,9 @@ _INSERT_OPEN_SQL = text(
         -- predicted is NOT overwritten: the close already graded against the
         -- belief current at close time and recorded that as predicted.
         parent_act_id = EXCLUDED.parent_act_id,
-        test_before = EXCLUDED.test_before,
+        -- A reply close can store the arm before the open arrives (issue #4882).
+        -- The open still carries null. Keep the stored arm; take the open's only when the row has none.
+        test_before = COALESCE(grammar_acts.test_before, EXCLUDED.test_before),
         session_id = COALESCE(grammar_acts.session_id, EXCLUDED.session_id),
         workspace_ref = COALESCE(grammar_acts.workspace_ref, EXCLUDED.workspace_ref),
         correlation_id = COALESCE(grammar_acts.correlation_id, EXCLUDED.correlation_id),
@@ -831,6 +833,9 @@ def close_act(
                 outcome_value = :value, outcome_source = :source, outcome_note = :note,
                 error = :error, surprise_nats = :nats, surprise_kind = :surprise_kind, outcome_row_id = :row_id,
                 closed_at = :closed_at, close_event_id = :close_event_id,
+                -- A reply thought learns its holdback arm only at close (issue #4882). Fill a NULL.
+                -- An answer act already set test_before at open: do not overwrite it.
+                test_before = COALESCE(test_before, :close_test_before),
                 cost_json = COALESCE(CAST(:cost_json AS jsonb), cost_json),
                 updated_at = :now
              WHERE act_id = :act_id AND closed_at IS NULL
@@ -846,6 +851,7 @@ def close_act(
             "row_id": outcome_row_id,
             "closed_at": observed_at,
             "close_event_id": close_event_id,
+            "close_test_before": act.test_before,
             "cost_json": json.dumps(cost.model_dump(mode="json")) if cost is not None else None,
             "now": _utc_now(),
             "act_id": act.act_id,

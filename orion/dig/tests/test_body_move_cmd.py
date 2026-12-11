@@ -153,6 +153,25 @@ def test_the_trace_drops_copied_text_that_is_not_code_shaped(tmp_path):
     bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
     done = json.loads((tmp_path / "body" / "moves.jsonl").read_text().splitlines()[-1])
     assert len(done["reason"]) == bm.COPIED_MAX_CHARS and done["why_code"] is None and done["action_id"] is None
+    assert done["outcome"] == "outcome_unknown" and done["action_id_dropped"] is True
+
+
+def test_a_refusal_with_no_why_code_key_is_marked_absent(tmp_path):
+    # Between an FCC pull and a Hub rebuild, the old Hub refusal has no why_code key.
+    post = Recorder({"status": "refused", "reason": "origin_not_allowed", "sent": False})
+    bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
+    done = json.loads((tmp_path / "body" / "moves.jsonl").read_text().splitlines()[-1])
+    assert done["outcome"] == "refused" and done["why_code"] == "absent" and done["action_id"] is None
+
+
+def test_a_completed_answer_with_no_action_id_is_not_stored_as_finished(tmp_path):
+    post = Recorder({"status": "completed", "reason": "applied", "sent": True})
+    bm.move(ARGS, post=post, environ=ENV, home=tmp_path)
+    done = json.loads((tmp_path / "body" / "moves.jsonl").read_text().splitlines()[-1])
+    assert done["outcome"] == "outcome_unknown" and done["action_id"] is None and done["action_id_dropped"] is True
+    assert done["why_code"] is None  # a success body omits why_code; that is not an old Hub
+    text = "\n".join(bm.render_asks(*bm.read_asks(tmp_path), 10))
+    assert "id dropped" in text and "outcome_unknown" in text
 
 
 def test_the_dig_prefix_matches_the_verbs():

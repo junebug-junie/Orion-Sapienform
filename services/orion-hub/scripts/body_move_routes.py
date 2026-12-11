@@ -21,8 +21,9 @@ This route answers ONLY callers on a Docker network: Orion's turn runs in the ha
 
 This is a guard against moves nobody asked for, not a security boundary: Orion's turns all run as root in
 one container, turn ids appear in the Hub's logs, and issue #4359 (any turn can publish on any bus channel,
-including the move request channel) is open. The barrier is on the Pi: a session Juniper armed at the car
-and RC activity in the last 300 s.
+including the move request channel) is open. The barrier is on the Pi: a session Juniper armed at the car and RC activity within
+ORION_BODY_RC_FRESH_S (the Pi default is 600 s). This route does not time that window. The 60 s
+lease-arm proof is a different window.
 
 Orion's reason (why) goes to Cortex and nowhere else from here: no log line carries it.
 """
@@ -182,8 +183,24 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
                            f"the Cortex call failed ({type(exc).__name__}); the car may or may not have moved",
                            sent=True, move_corr=move_corr)
         skill, found_in = skill_result_from(getattr(resp, "cortex_result", None))
-        if not isinstance(skill, dict) or skill.get("skill_name", MOVE_VERB) != MOVE_VERB \
-                or not str(skill.get("action_id") or ACTION_ID_PREFIX).startswith(ACTION_ID_PREFIX):
+        if not isinstance(skill, dict) or skill.get("skill_name", MOVE_VERB) != MOVE_VERB:
+            logger.warning("body_move_unknown turn=%s move_corr=%s reason=no_skill_result found_in=%s",
+                           req.turn_id, move_corr, found_in)
+            return _answer("outcome_unknown", "no_skill_result",
+                           "Cortex answered without the verb's result; whether the car moved is unknown",
+                           sent=True, move_corr=move_corr)
+        action_id = skill.get("action_id")
+        id_ok = isinstance(action_id, str) and action_id.startswith(ACTION_ID_PREFIX)
+        # A refusal before send has no action id. That is still the verb's answer, and it does not
+        # spend a move. Anything else with no id that starts with orion- cannot join to the Pi row,
+        # so it is not returned as a finished ask (Orion's review of PR #4967, round 2).
+        if skill.get("status") != "refused" and not id_ok:
+            logger.warning("body_move_unknown turn=%s move_corr=%s reason=action_id_missing found_in=%s",
+                           req.turn_id, move_corr, found_in)
+            return _answer("outcome_unknown", "action_id_missing",
+                           "the verb's answer had no action id starting with orion-; it is not recorded as finished",
+                           sent=True, move_corr=move_corr)
+        if isinstance(action_id, str) and action_id and not id_ok:
             logger.warning("body_move_unknown turn=%s move_corr=%s reason=no_skill_result found_in=%s",
                            req.turn_id, move_corr, found_in)
             return _answer("outcome_unknown", "no_skill_result",

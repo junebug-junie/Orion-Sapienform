@@ -119,7 +119,8 @@ def test_move_cap_per_turn_counts_only_sent_moves(client):
         holder["cortex"].skill_result = {"status": "refused", "reason": "no_session", "sent": False}
         for _ in range(5):
             assert _post(tc)["reason"] == "no_session"
-        holder["cortex"].skill_result = {"status": "completed", "reason": "ok", "sent": True}
+        holder["cortex"].skill_result = {"status": "completed", "reason": "ok", "sent": True,
+                                          "action_id": "orion-cap"}
         for _ in range(live_turns.MAX_MOVES_PER_TURN):
             assert _post(tc)["status"] == "completed"
         body = _post(tc)
@@ -228,7 +229,6 @@ def test_why_over_280_characters_is_rejected(client):
 
 
 @pytest.mark.parametrize("skill", [
-    {"status": "completed", "action_id": "rc-1", "sent": True},
     {"status": "completed", "skill_name": "skills.other.v1", "action_id": "orion-1", "sent": True},
 ])
 def test_a_result_that_is_not_this_verb_is_unknown(client, skill):
@@ -238,6 +238,21 @@ def test_a_result_that_is_not_this_verb_is_unknown(client, skill):
         body = _post(tc)
         assert turn.moves_sent == 1
     assert (body["status"], body["reason"], body["sent"]) == ("outcome_unknown", "no_skill_result", True)
+
+
+@pytest.mark.parametrize("skill", [
+    {"status": "completed", "action_id": "rc-1", "sent": True},
+    {"status": "completed", "sent": True},
+    {"status": "outcome_unknown", "sent": True},
+])
+def test_a_non_refusal_without_a_prefix_action_id_is_not_finished(client, skill):
+    """A completed or unknown answer with no orion- id must not leave the Hub as a joinable finish."""
+    tc, holder = client
+    holder["cortex"] = FakeCortex(skill)
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 1
+    assert (body["status"], body["reason"], body["action_id"]) == ("outcome_unknown", "action_id_missing", None)
 
 
 def test_a_verb_refusal_with_no_action_id_is_still_the_verbs_answer(client):

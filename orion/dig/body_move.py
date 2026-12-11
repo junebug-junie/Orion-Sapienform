@@ -114,8 +114,8 @@ def append_trace(home: Optional[Path], record: dict[str, Any]) -> bool:
 def _trace(home: Optional[Path], *, asked_at: str, turn_id_value: str, words: dict[str, Any],
            outcome: str, reason: str = "", sent: Optional[bool] = None,
            action_id: Optional[str] = None, move_corr: Optional[str] = None,
-           why_code: Optional[str] = None) -> bool:
-    return append_trace(home, {
+           why_code: Optional[str] = None, action_id_dropped: bool = False) -> bool:
+    record = {
         "asked_at": asked_at,
         "turn_id": turn_id_value,
         "chooser": CHOOSER,
@@ -123,8 +123,11 @@ def _trace(home: Optional[Path], *, asked_at: str, turn_id_value: str, words: di
         "effort": words["effort"],
         "duration_ms": words["duration_ms"],
         "outcome": outcome,
+        # The verb's reason, cut to 160 characters. Not a code: unknown-path reasons are prose.
+        # The free-text why is a different field and is not copied here (issue #4948).
         "reason": reason[:COPIED_MAX_CHARS],
-        # The Hub's refusal code (caller, not_live, stopped, not_her_chat, one_move_at_a_time, cap).
+        # Hub refusal code (caller, not_live, stopped, not_her_chat, one_move_at_a_time,
+        # move_limit, bus_unavailable), or "absent" when a refusal body omitted the key.
         "why_code": why_code if isinstance(why_code, str) and _CODE.match(why_code) else None,
         "sent": sent,
         "action_id": action_id if isinstance(action_id, str) and action_id.startswith(ACTION_ID_PREFIX)
@@ -133,7 +136,10 @@ def _trace(home: Optional[Path], *, asked_at: str, turn_id_value: str, words: di
         # A receipt, not a verdict: no camera judged this move. Stays null until the witness is
         # calibrated (issue #4945) and its verdict is joined here by action_id.
         "witness": None,
-    })
+    }
+    if action_id_dropped:
+        record["action_id_dropped"] = True
+    return append_trace(home, record)
 
 
 def _post_json(url: str, payload: dict, timeout: float) -> Any:
@@ -199,13 +205,25 @@ def move(args: list[str], *, post: Optional[Post] = None, environ: Optional[dict
             "the Hub answered with something unreadable: whether the car moved is unknown", recorded))
     action_id = answer.get("action_id")
     move_corr = answer.get("move_corr")
+    raw_status = str(answer.get("status") or "unknown")
+    raw_id = action_id if isinstance(action_id, str) else None
+    kept = bool(raw_id and raw_id.startswith(ACTION_ID_PREFIX) and len(raw_id) <= 80)
+    # A refusal before send has no id. A timeout has none either. A finished status, or a bad id
+    # on any non-refusal, must not be stored as a joinable completed ask.
+    finished_without_id = raw_status not in ("refused", "outcome_unknown", "unknown") and not kept
+    bad_id = raw_id is not None and not kept and raw_status != "refused"
+    if "why_code" not in answer and raw_status == "refused":
+        code: Optional[str] = "absent"
+    else:
+        code = answer.get("why_code") if isinstance(answer.get("why_code"), str) else None
     recorded = _trace(home, asked_at=asked_at, turn_id_value=tid, words=words,
-                      outcome=str(answer.get("status") or "unknown"),
+                      outcome="outcome_unknown" if finished_without_id else raw_status,
                       reason=str(answer.get("reason") or ""),
                       sent=answer.get("sent") if isinstance(answer.get("sent"), bool) else None,
-                      action_id=action_id if isinstance(action_id, str) else None,
+                      action_id=raw_id,
                       move_corr=move_corr if isinstance(move_corr, str) else None,
-                      why_code=answer.get("why_code")) or recorded
+                      why_code=code,
+                      action_id_dropped=finished_without_id or bad_id) or recorded
     return render(answer, words, traced=recorded), answer
 
 
@@ -279,7 +297,8 @@ def render_asks(asks: list[dict[str, Any]], bad: int, n: int, *, today: Optional
         why = a.get("why_code") or a.get("reason") or ""
         lines.append(f"  {a.get('asked_at')}  turn {a.get('turn_id') or '-'}  {a.get('motion')} {a.get('effort')} "
                      f"{a.get('duration_ms')} ms -> {a.get('outcome')}" + (f" ({why})" if why else "")
-                     + f"  sent={a.get('sent')}" + (f"  {a['action_id']}" if a.get("action_id") else ""))
+                     + f"  sent={a.get('sent')}" + (f"  {a['action_id']}" if a.get("action_id") else "")
+                     + ("  id dropped" if a.get("action_id_dropped") else ""))
     if not asks:
         lines.append("  no asks yet")
     lines.append("completed = the motor command ran; witness is null on every ask until the camera is calibrated "

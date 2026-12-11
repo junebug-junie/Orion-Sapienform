@@ -47,8 +47,13 @@ pass the move's four words to the verb `skills.body.traverse.v1` (issue #4932). 
    line to `$ORION_DIG_HOME/body/moves.jsonl`. The line says `chooser` orion. It does not carry why
    (issue #4948). It carries the Hub's refusal code `why_code` (caller, not_live, stopped, not_her_chat,
    one_move_at_a_time, move_limit, bus_unavailable) and `witness` null: the line is a receipt, not a verdict, until the camera
-   witness is calibrated (issue #4945). Copied upstream words are capped at 160 characters, and an
-   `action_id` that does not start with the verb's `ACTION_ID_PREFIX` is dropped. `dig body moves [<n>]`
+   witness is calibrated (issue #4945). A refusal whose JSON has no `why_code` key is stored as `absent`
+   (the Hub route is not on the running Hub until that image is rebuilt). A completed answer omits the key
+   on purpose, and that line stays null. Copied `reason` is the verb's reason, cut at 160 characters. It is
+   not a code. The Pi stores why on the outcome row as its own field. This file copies `reason`, never why.
+   An `action_id` that does not start with the verb's `ACTION_ID_PREFIX` is dropped. A non-refusal with no
+   such id is stored as `outcome_unknown`, and the line sets `action_id_dropped` when an id was present and
+   dropped or a finished status had none. `dig body moves [<n>]`
    reads the file: one entry per ask (its asked line plus its outcome line, joined on turn id and
    asked_at), so a finished ask counts once and an ask with no outcome line reads "no outcome line". A lost connection still leaves the first line. The dig result file is not written
    on that path.
@@ -137,6 +142,10 @@ call could cross replies with other calls the turn makes under that id, so the l
 - Unknown (lost connection, Hub 5xx, Cortex timeout): `body_move_ask` was logged before the Cortex call when the request reached the Hub. `body/moves.jsonl` has the line written before the post. The dig result file is not written. No Pi row when the Pi never answered (issue #4956). Hub and cortex-exec log lines last as long as those container logs are kept. The ask file lasts with the other files under `$ORION_DIG_HOME`.
 
 The dig result file is `$ORION_DIG_HOME/dig/<date>/body-move-N.json` (live default home `/mnt/orion-fcc`). This command does not prune those day folders.
+
+Orion's turn imports dig from `/mnt/orion-fcc/repo` (`PYTHONPATH` lists that checkout before `/app`). Pulling that checkout reaches `body move` and `body moves`. Do not rebuild the governor image to ship this command: an image copy would shadow the checkout. With `ORION_DIG_HOME` unset, the ask file is `/mnt/orion-fcc/body/moves.jsonl`. The Hub route is a different deploy: rebuild `orion-hub` from the main checkout. Until that rebuild, a refusal JSON with no `why_code` key is stored as `absent`. The check that the rebuild landed: a post for a turn that is not live returns `"why_code": "not_live"`. Before the rebuild that key is missing.
+
+The ask file and the dig day folders are the only durable copy of a Hub refusal (no Postgres row, issue #4956; container logs are bounded). They sit on `/mnt/orion-fcc`, which is the same mount as issue #4475. Nothing in the turn container copies them off the cabinet.
 
 ## Dangerous failure modes
 

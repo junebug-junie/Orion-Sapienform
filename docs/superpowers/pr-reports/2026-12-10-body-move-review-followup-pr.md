@@ -91,8 +91,7 @@ A move posted after stop is refused. An ask that never gets a result file is sti
 ## Tests run
 
 ```text
-services/orion-hub: pytest tests/test_body_move_routes.py tests/test_live_turns.py tests/test_turn_cancel.py -> 43 passed
-repo root: pytest orion/dig/tests/test_body_move_cmd.py tests/test_body_move_verb_has_one_caller.py -> 24 passed
+pytest services/orion-hub/tests/test_body_move_routes.py services/orion-hub/tests/test_live_turns.py services/orion-hub/tests/test_turn_cancel.py orion/dig/tests/test_body_move_cmd.py orion/dig/tests/test_body_car_cmd.py -> 92 passed
 ```
 
 ## Evals run
@@ -118,6 +117,9 @@ No image build. The Hub route is not on the running Hub until a rebuild from the
 - Finding: the route could treat another skill's result as this move.
   - Fix: already on main from PR #4960's last commit; this adds the tests, and keeps a verb refusal with no action id as that verb's answer.
   - Evidence: `test_a_result_that_is_not_this_verb_is_unknown`, `test_a_verb_refusal_with_no_action_id_is_still_the_verbs_answer`.
+- Finding: Orion's review of PR #4967, round 2. The route note still said RC activity in the last 300 s. A finished answer with no `orion-` action id could be stored as completed with a null id. A Hub that omits `why_code` stored a blank code.
+  - Fix: the note names `ORION_BODY_RC_FRESH_S` (Pi default 600 s; live on the Pi this turn, both freshness and idle printed 600). A non-refusal without that id is `outcome_unknown` (`action_id_missing` at the Hub; `action_id_dropped` on the ask line when an id was bad or a finished status had none). A refusal JSON with no `why_code` key is stored as `absent`. `reason` stays truncated prose. Why is not copied into it (issue #4948). The ask file is reached by pulling `/mnt/orion-fcc/repo`, not by a governor rebuild. Off-cabinet copy of that mount is issue #4475.
+  - Evidence: `test_a_non_refusal_without_a_prefix_action_id_is_not_finished`, `test_a_refusal_with_no_why_code_key_is_marked_absent`, `test_a_completed_answer_with_no_action_id_is_not_stored_as_finished`, `test_the_trace_drops_copied_text_that_is_not_code_shaped`.
 
 ## Restart required
 
@@ -125,14 +127,14 @@ No image build. The Hub route is not on the running Hub until a rebuild from the
 cd /mnt/scripts/Orion-Sapienform && git pull --ff-only && scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-The dig command ships in the governor image too. Rebuild that only if the running governor is not built from this commit. Not done in this change.
+Do not rebuild the governor to ship `body move`. Orion's turn imports dig from `/mnt/orion-fcc/repo`, so a pull of that checkout is the deploy. An image copy would shadow it. The Hub route still needs the Hub rebuild above. Not done in this change.
 
 ## Risks / concerns
 
 - Severity: low. The route change is a refusal path and an ask file. The UUID id from PR #4961 is kept.
 - Concern: none beyond the Hub still running the pre-rebuild route.
 - Mitigation: rebuild the Hub from the main checkout after merge.
-- Issues opened: none. Issues closed: none. Issue #4932 stays open until a live move.
+- Issues opened: none. Issues closed: none. Issue #4932 stays open until a live move. Off-cabinet copy of `/mnt/orion-fcc` (the ask file and the dig day folders) is already issue #4475.
 
 ## PR link
 

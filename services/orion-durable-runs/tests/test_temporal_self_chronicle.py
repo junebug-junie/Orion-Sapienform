@@ -496,6 +496,17 @@ def test_late_deferrals_count_in_the_body_thermal_refusals():
     assert first_a["body"]["thermal_refusals"] == 1
 
 
+def test_replica_thought_reads_the_raw_table_not_the_readonly_view():
+    """The read-role view nulls holdback: on replica rows (issue #4858). This query treats a null
+    test_before as not control, so it must keep reading public.grammar_acts, not orion_scope.grammar_acts."""
+    from app.temporal_self_sources import QUERIES
+
+    query = next(item for item in QUERIES if item.kind == "replica_thought")
+    assert "FROM grammar_acts" in query.sql
+    assert "orion_scope" not in query.sql
+    assert "coalesce(test_before, '') <> 'holdback:control'" in query.sql
+
+
 def test_a_replica_note_the_drift_guard_drops_is_logged_once(caplog):
     """Orion's review of PR #4859, round 2, question 3: the guard's drops are countable from the log, one line per
     act, and the note text is never logged."""

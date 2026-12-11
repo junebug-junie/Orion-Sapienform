@@ -31,7 +31,8 @@ After the SQL is applied, an unqualified read as `orion_readonly` hits `orion_sc
 - It does not hide `test_before` on other actors. A Prime act can still say `holdback:treated`. A promise ref and a `visual_dispatch` ref stay.
 - It does not change `expect_basis`. On an answer row that sentence still contains the words treated and control, as the shared grading rule, not as this row's arm.
 - It does not change the daily census count. `rhythm_clock_measure.tick_count` still includes plan closes. A recount through the view is smaller by those closes. The difference is a count, not a run id.
-- It does not stop a later re-run of the 2026-12-06 rhythm grant, or the 2026-11-16 organ-roundup grant, from opening the raw table again. Re-run this file after either of those.
+- It does not stop a later re-run of the 2026-12-06 rhythm grant, or the 2026-11-16 organ-roundup grant, from opening the raw table again. Re-run this file after either of those. The live check that would catch a reopened table is issue #4996, and it waits until this file has been applied.
+- It does not point the chronicle at the view. The chronicle reads `public.grammar_acts` as postgres. A null `test_before` on the view would look like "not control" and a held-back row would enter the now.
 - Draft PR #4978, if it merges, stops new reply notes from naming the arm and stores the arm in `test_before`. This view still blanks that `test_before` on replica rows. Old notes still lose the suffix. No shared files with that pull request, or with draft PR #4969.
 
 ## Summary
@@ -59,6 +60,8 @@ No service, bus channel, schema registry, or env key. One hand-applied SQL file,
 - `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql`: one comment. The GRANT line stays.
 - `scripts/sql/2026-11-16_grant_orion_readonly_organ_roundup.sql`: one comment. The GRANT line stays. Re-running that file also reopens the table.
 - `tests/test_orion_readonly_grammar_acts_hide_replica_plans_sql.py`: plans absent, suffix stripped, non-replica `test_before` kept, revoke and grant pinned, grant-file order leaves the table unreadable and the view readable.
+- `services/orion-durable-runs/app/temporal_self_sources.py`: the chronicle comment says this query stays on the raw table.
+- `services/orion-durable-runs/tests/test_temporal_self_chronicle.py`: the replica_thought query is unqualified `grammar_acts`, still drops `holdback:control`, and does not name `orion_scope`.
 
 ## Schema / bus / API changes
 
@@ -85,6 +88,12 @@ No service, bus channel, schema registry, or env key. One hand-applied SQL file,
   orion/rhythm/tests/test_registry.py::test_readonly_grant_covers_measurable_sources \
   -q --tb=short -p no:cacheprovider
 8 passed in 0.39s
+
+The same view-shape file again after the review reply, 7 passed in 0.19s.
+
+From services/orion-durable-runs:
+pytest tests/test_temporal_self_chronicle.py::test_replica_thought_reads_the_raw_table_not_the_readonly_view
+1 passed in 0.42s
 
 git diff --check
 clean
@@ -136,7 +145,7 @@ GRANT SELECT ON public.grammar_acts TO orion_readonly;
 - Severity: medium. Concern: re-running `scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql` or `scripts/sql/2026-11-16_grant_orion_readonly_organ_roundup.sql` grants the raw table again. Mitigation: both files now say to re-run this file after either of those.
 - Severity: low. Concern: the census tick count still includes plan closes, and `expect_basis` on answer rows still names both arms as the grading rule. Mitigation: neither is a per-row arm. Left as written.
 - Severity: low. Concern: graphify community overlap was checked before open. This branch had no pull request yet, so it was not in the overlap list. The listed overlaps are other open pull requests (mind atlas, body move, project step), not this grant. Draft PR #4969 and draft PR #4978 touch other read-role and replica files, not this SQL file.
-- Issues opened: none. Issues closed by this text: Fixes #4858, which will close on merge even though the live check is still owed.
+- Issues opened: issue #4996 (after apply, the blind check should prove the raw table is closed) and issue #4997 (the blind check does not read text values). Issues closed by this text: Fixes #4858, which will close on merge even though the live check is still owed.
 
 ## PR link
 

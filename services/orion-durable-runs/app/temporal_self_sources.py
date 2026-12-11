@@ -490,6 +490,10 @@ WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
     #   * plans (curiosity_replica_plan:*) are never read: the replica plans only replica_order runs, so a plan in the
     #     now would tell Orion which runs drew that arm of the three-arm curiosity test (issue #3183);
     #   * a held-back answer (test_before 'holdback:control') is never read: it must not reach Prime.
+    # This query reads the raw table. The postgres role's search_path is "$user", public, so grammar_acts
+    # is public.grammar_acts. The read-role view (orion_scope.grammar_acts, issue #4858) nulls holdback:
+    # on replica rows. coalesce(null, '') would pass the control filter and a held-back row would enter
+    # the now. Do not point this query at that view.
     # Answer horizons are 24 h, so opened_at (the indexed column) is widened by two days.
     SourceQuery("replica_thought", """
 SELECT act_id, actor, verb, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note,

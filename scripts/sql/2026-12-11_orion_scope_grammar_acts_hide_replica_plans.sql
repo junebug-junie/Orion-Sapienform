@@ -22,6 +22,12 @@
 -- public.grammar_acts as the postgres writer. This view lists every column grammar_acts has today so
 -- that audit can see the rest of the row. A column added later is not here until this file lists it.
 --
+-- The chronicle (services/orion-durable-runs/app/temporal_self_sources.py, replica_thought) also reads
+-- the raw table. The postgres role's search_path is "$user", public, so an unqualified grammar_acts is
+-- public.grammar_acts, not this view. That query drops a row whose test_before is holdback:control.
+-- This view turns that value into null, and coalesce(null, '') is not holdback:control, so a held-back
+-- row would pass. Do not point the chronicle at this view.
+--
 -- The other grants in scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql stay. Re-running
 -- that file, or scripts/sql/2026-11-16_grant_orion_readonly_organ_roundup.sql, grants the raw table
 -- again. Re-run this file after either of those.

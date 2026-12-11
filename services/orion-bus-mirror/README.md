@@ -298,7 +298,9 @@ docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "SELECT bucket
 Beside the rollup, the mirror keeps a thought path for each correlation id that
 hops from one organ to another. A step is a change of organ or channel. The same
 pair again only refreshes the idle clock. A path closes after 120 quiet seconds,
-or when the process stops. Closed paths are published once a minute, up to 500
+or when the process stops. Docker stop cancels the process, and it publishes
+the paths that were still open (`closed_by=shutdown`) before it exits. Compose
+gives that stop 30 seconds. Closed paths are published once a minute, up to 500
 per message, on `orion:bus:tract` (kind `bus.tract.batch.v1`). `orion-sql-writer`
 stores one row per path in `bus_tract` and deletes rows older than 180 days.
 

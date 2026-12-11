@@ -55,6 +55,19 @@ def test_same_organ_channel_change_before_the_hop_is_kept() -> None:
     assert segment.step_count == 3
 
 
+def test_same_organ_steps_between_first_and_latest_are_counted() -> None:
+    rec = _rec()
+    _see(rec, "c1", "hub", "orion:a", 0.0)
+    _see(rec, "c1", "hub", "orion:b", 1.0)
+    _see(rec, "c1", "hub", "orion:c", 2.0)
+    _see(rec, "c1", "mind", "orion:d", 3.0)
+    [segment] = rec.sweep(200.0)
+    assert [s.channel for s in segment.steps] == ["orion:a", "orion:c", "orion:d"]
+    assert segment.step_count == 4
+    assert segment.truncated is True
+    assert segment.organ_count == 2
+
+
 def test_repeat_of_the_same_pair_does_not_add_a_step() -> None:
     rec = _rec()
     _see(rec, "c1", "hub", "orion:a", 0.0)

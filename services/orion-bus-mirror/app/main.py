@@ -1,4 +1,5 @@
 import asyncio
+import signal
 import time
 import uuid
 from collections import deque
@@ -522,7 +523,35 @@ def build_heartbeat_chassis() -> HeartbeatOnly:
     )
 
 
+def install_mirror_stop(task: asyncio.Task, loop: asyncio.AbstractEventLoop | None = None) -> None:
+    """Cancel `task` on SIGTERM or SIGINT so the shutdown drain can publish.
+
+    The mirror is PID 1 in its container. With no handler, docker stop's
+    SIGTERM is ignored and the grace timer ends in SIGKILL. The `finally`
+    in `mirror_bus` then never runs, and open paths die with the process.
+    """
+    if loop is None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+    def _request_stop() -> None:
+        logger.warning("bus mirror stop requested")
+        if not task.done():
+            task.cancel()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _request_stop)
+        except NotImplementedError:
+            signal.signal(sig, lambda *_: _request_stop())
+
+
 async def mirror_bus() -> None:
+    task = asyncio.current_task()
+    if task is not None:
+        install_mirror_stop(task)
     bus = OrionBusAsync(settings.ORION_BUS_URL)
     await bus.connect()
 

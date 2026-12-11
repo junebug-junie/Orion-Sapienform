@@ -40,6 +40,9 @@ services:
       MIRROR_TRACT_MAX_PENDING: ${MIRROR_TRACT_MAX_PENDING:-2000}
     volumes:
       - "${MIRROR_DATA_DIR:-./data}:/data"
+    # Docker stop sends SIGTERM. The process cancels and publishes open paths
+    # before it exits. 30s covers that drain (a few bus publishes).
+    stop_grace_period: 30s
     restart: unless-stopped
     networks:
       - app-net

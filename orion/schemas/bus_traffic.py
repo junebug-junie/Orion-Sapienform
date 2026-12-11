@@ -61,9 +61,13 @@ class BusTractV1(BaseModel):
     ended_at: datetime
     closed_by: Literal["idle", "shutdown"]
     steps: list[BusTractStepV1] = Field(min_length=2, max_length=200)
-    # Real step count. Higher than len(steps) when the cap kept the first 199 and the last.
+    # Real (organ, channel) changes, including ones left out of steps.
+    # Higher than len(steps) when the 200 cap dropped the middle, or when
+    # same-organ channel changes before the first hop were kept only as the
+    # first step and the latest step.
     step_count: int = Field(ge=2)
     organ_count: int = Field(ge=2)
+    # True when steps is not the whole path.
     truncated: bool = False
 
     @field_validator("segment_started_at", "ended_at")

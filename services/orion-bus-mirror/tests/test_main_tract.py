@@ -1,6 +1,7 @@
 """Thought-path wiring: the tract channel is not traffic, and a failed publish comes back."""
 from __future__ import annotations
 
+import signal
 import time
 from collections import deque
 from pathlib import Path
@@ -13,6 +14,7 @@ from app.main import (
     _drain_tracts,
     _publish_one_tract_batch,
     _tract_envelope,
+    install_mirror_stop,
     note_mirrored_traffic,
     note_tract_step,
 )
@@ -128,6 +130,22 @@ async def test_shutdown_drain_publishes_a_live_path() -> None:
     tracts = bus.publish.await_args.args[1].payload["tracts"]
     assert tracts[0]["closed_by"] == "shutdown"
     assert len(tracts[0]["steps"]) <= TRACT_BATCH_LIMIT
+
+
+def test_stop_signal_cancels_the_mirror_task() -> None:
+    loop = MagicMock()
+    task = MagicMock()
+    task.done.return_value = False
+    install_mirror_stop(task, loop)
+    sigs = [call.args[0] for call in loop.add_signal_handler.call_args_list]
+    assert signal.SIGTERM in sigs
+    assert signal.SIGINT in sigs
+    handler = loop.add_signal_handler.call_args_list[0].args[1]
+    handler()
+    task.cancel.assert_called_once()
+    task.done.return_value = True
+    handler()
+    task.cancel.assert_called_once()
 
 
 def test_tract_envelope_id_is_the_batch_id() -> None:

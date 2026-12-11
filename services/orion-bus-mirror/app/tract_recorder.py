@@ -12,6 +12,8 @@ steps stay, and the last slot is the newest step. `step_count` is the real count
 Before the first cross-organ hop the recorder keeps only the first step and the
 latest step. Same-organ channel changes in between are not stored. That is the
 memory bound in the design: full step lists exist only for ids that already hopped.
+When any of those steps were dropped, `step_count` still counts them and
+`truncated` is true, so the row does not read as a complete path.
 """
 from __future__ import annotations
 
@@ -51,6 +53,8 @@ class _Open:
     started_at: float = 0.0
     steps: list[_Step] = field(default_factory=list)
     step_count: int = 0
+    # (organ, channel) changes seen before the first hop, including the first.
+    pre_hop_steps: int = 1
     organs: set[str] = field(default_factory=set)
     truncated: bool = False
 
@@ -114,6 +118,7 @@ class TractRecorder:
         if not current.promoted:
             if step.organ == current.first.organ:
                 current.latest = step
+                current.pre_hop_steps += 1
                 return
             self._promote(current, step)
             return
@@ -134,9 +139,15 @@ class TractRecorder:
         current.steps = []
         current.step_count = 0
         current.organs = set()
+        kept = 1
         self._append(current, current.first)
         if current.latest.key != current.first.key:
             self._append(current, current.latest)
+            kept = 2
+        left_out = current.pre_hop_steps - kept
+        if left_out > 0:
+            current.step_count += left_out
+            current.truncated = True
         if hop.key != current.latest.key:
             self._append(current, hop)
         current.latest = hop

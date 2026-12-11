@@ -131,6 +131,12 @@ Not run. This patch is not deployed. The migration is not applied on the live da
 - Finding: the rollup comment and the README said the 5-minute count matches the raw log. Path messages stay in that log and stay out of `message_count`.
   - Fix: both texts now say the path channel is stored, left out of the count, and counted in `self_published`. The day-after check compares hop ids.
   - Evidence: comment in `services/orion-bus-mirror/app/main.py` and the traffic-rollup section of that service's README.
+- Finding: same-organ channel changes before the first hop were dropped, and the row still said the path was complete.
+  - Fix: `step_count` includes those dropped steps, and `truncated` is true.
+  - Evidence: `test_same_organ_steps_between_first_and_latest_are_counted`. 34 tract tests passed.
+- Finding: a container stop never ran the shutdown drain. The mirror is process 1 and had no stop handler, so open paths died with the process and left no log.
+  - Fix: SIGTERM and SIGINT cancel the mirror task, which publishes open paths. Compose allows 30 seconds for that stop.
+  - Evidence: `test_stop_signal_cancels_the_mirror_task`. A real container stop is still UNVERIFIED. Issue #4988 asks for a `closed_by=shutdown` row after one.
 
 ## Restart required
 

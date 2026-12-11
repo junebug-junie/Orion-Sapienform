@@ -11,9 +11,11 @@ day, no model call. The organ registry (``config/integration/organs.yaml``) name
 * who cited it, and closed (another organ used one of its experiences) or write-only;
 * breaks: 0 of a kind where the 14 days before had a median of at least 1 a day.
 
-Then the day's experience use rate and closed organs -- the same SQL (``orion/integration/coverage.py``) and the
-same arithmetic (``orion.temporal_self.now.use_rate``) as ``scripts/report_integration_coverage.py`` -- and the
-notification counts that used to be the "Orion Daily Digest" email (retired with this roundup).
+Then the day's experience use rate. The last lines name every organ that wrote at least 1 in 10 of
+the rows, and the rate for the other rows, so one blended percent is not the whole story. Same SQL
+(``orion/integration/coverage.py``) and the same arithmetic (``orion.temporal_self.now.use_rate``) as
+``scripts/report_integration_coverage.py``. Then the notification counts that used to be the
+"Orion Daily Digest" email (retired with this roundup).
 
 The rule: every line is a count, a quote or a ref (``check_lines``; the renderer runs it on its own output, so a
 summary line cannot ship). A quote is the row's own label (``now_label``: the label the now shows) or the
@@ -40,6 +42,7 @@ from orion.integration.coverage import (
     RATE_KINDS_SQL,
     RATE_USES_SQL,
     integration_rate_footnote,
+    use_rate_summary,
 )
 from orion.schemas.temporal_self import split_citing_ref
 from orion.temporal_self.now import OrganRegistry, now_label, use_rate
@@ -409,10 +412,8 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
                 L.append(f"  break: 0 {k} today; usual {usual[k]:g} a day (median of the {HISTORY_DAYS} days before)")
     if quiet:
         L.append(f"quiet organs (0 experiences, 0 acts, 0 reads, 0 cites): {len(quiet)} ({', '.join(quiet)})")
-    rate_txt = "n/a" if rate.rate is None else f"{rate.rate:.2%}"
-    L.append(f"experience use rate: {rate.used_by_other} / {rate.experiences} = {rate_txt} (cited by another organ "
-             f"within 24 h); closed organs: {len(rate.closed_organs)} of {rate.registered_organs}"
-             + (f" ({', '.join(rate.closed_organs)})" if rate.closed_organs else ""))
+    L.extend(use_rate_summary(rate.used_by_other, rate.experiences, list(rate.closed_organs),
+                              rate.registered_organs, rate.organs))
     note = integration_rate_footnote(as_of=day)
     if note:
         L.append(f"  {note}")

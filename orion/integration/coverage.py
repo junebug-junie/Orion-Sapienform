@@ -1,7 +1,7 @@
 """The integration metric's reads, shared by orion-durable-runs ``GET /temporal-self/integration`` and
 ``scripts/report_integration_coverage.py`` (and the daily roundup, integration patch 4), so the number
-has one definition. SQL strings only (psycopg ``%(name)s`` params, bounds ``lo``/``hi``); the arithmetic is
-``orion.temporal_self.now.use_rate``.
+has one definition. SQL strings (psycopg ``%(name)s`` params, bounds ``lo``/``hi``); the arithmetic is
+``orion.temporal_self.now.use_rate``. ``use_rate_summary`` is the shared last lines of the report and the roundup.
 
 Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, "The integration metric".
 """
@@ -23,6 +23,68 @@ def integration_rate_footnote(*, as_of: date) -> str | None:
         return None
     return (f"headline rate is model-named cites only since {INTEGRATION_HEADLINE_MODEL_ONLY_SINCE} (PR #4456); "
             "via-arc / via-seed lines carry code-expanded cites")
+
+
+# Display cut only. An organ that wrote at least this share of the window is named in the summary,
+# so a few high-volume writers cannot be the only story the last line tells. Not a new sensor:
+# both groups are a partition of the same use_rate counts (experiences and used_by_other).
+FLOOD_SHARE = 0.10
+
+
+def _organ_counts(organs) -> list[tuple[str, int, int]]:
+    """(name, experiences, used by another organ), one row per organ the caller already counted."""
+    rows: list[tuple[str, int, int]] = []
+    for organ in organs:
+        if isinstance(organ, dict):
+            used = organ.get("used_by_other", organ.get("cites_received", 0))
+            rows.append((str(organ["organ"]), int(organ["experiences"]), int(used)))
+        else:
+            rows.append((str(organ.organ), int(organ.experiences), int(organ.used_by_other)))
+    return rows
+
+
+def _pct(used: int, experiences: int) -> str:
+    if experiences <= 0:
+        return "n/a"
+    return f"{used / experiences:.2%}"
+
+
+def use_rate_summary(used: int, experiences: int, closed: list[str], registered: int, organs) -> list[str]:
+    """The summary lines shared by the daily roundup and the coverage report.
+
+    Line 1 is the headline rate, then how many organs were cited at least once. Line 2 names
+    every organ that wrote at least 1 in 10 of the rows, that group's rate, and the rate for
+    the other rows. The two groups add up to the headline counts. When no organ is that large,
+    line 2 says so. A window with no experiences has line 1 only.
+    """
+    names = ", ".join(closed) or "none"
+    lines = [
+        f"experience use rate: {used} / {experiences} = {_pct(used, experiences)} "
+        f"(cited by another organ within 24 h). "
+        f"Cited at least once: {len(closed)} of {registered} ({names})."
+    ]
+    if experiences <= 0:
+        return lines
+    rows = sorted(_organ_counts(organs), key=lambda row: (-row[1], row[0]))
+    # Integer compare: n * 10 >= total means n is at least 1 in 10 of the rows.
+    flood = [row for row in rows if row[1] * 10 >= experiences]
+    rest = [row for row in rows if row[1] * 10 < experiences]
+    if not flood:
+        lines.append("no organ wrote 1 in 10 of the rows.")
+        return lines
+    parts = ", ".join(f"{name} {u}/{n}" for name, n, u in flood)
+    flood_used = sum(u for _, _, u in flood)
+    flood_n = sum(n for _, n, _ in flood)
+    rest_used = sum(u for _, _, u in rest)
+    rest_n = sum(n for _, n, _ in rest)
+    rest_txt = f"{rest_used}/{rest_n}" if rest_n <= 0 else f"{rest_used}/{rest_n} = {_pct(rest_used, rest_n)}"
+    lines.append(
+        "flood, each wrote at least 1 in 10 of the rows: "
+        f"{parts} (together {flood_used}/{flood_n} = {_pct(flood_used, flood_n)}). "
+        f"The rest: {rest_txt}."
+    )
+    return lines
+
 
 # Code-expanded cites (seed #4090, arc #4097) are not a reader's model-named use (#4186): the metric, the
 # cites-made count and the reads split leave them out and show them on their own via lines. Prime hunger uses

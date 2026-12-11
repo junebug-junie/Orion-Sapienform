@@ -257,6 +257,21 @@ def kill_tmux_server(tmux: str, *, run=resume_mod._run) -> None:
         run(["tmux", "-L", tmux, "kill-server"])
 
 
+def capture_pane_tail(tmux: str, *, run=resume_mod._run) -> str | None:
+    """The last lines of a cc-* pane, so a stop can show what it killed. None when the pane
+    cannot be read. A missing pane is not a reason to skip the stop."""
+    if not live_mod.TMUX_NAME_RE.match(tmux or ""):
+        return None
+    try:
+        cap = run(["tmux", "-L", tmux, "capture-pane", "-p", "-t", tmux])
+    except Exception:
+        return None
+    if getattr(cap, "returncode", 1) != 0:
+        return None
+    text = "\n".join((getattr(cap, "stdout", None) or "").rstrip().split("\n")[-20:]).strip()
+    return text or None
+
+
 def _write_private(path: Path, text: str) -> None:
     """Replace a file's text through a temp file and a rename; mode 600."""
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
@@ -290,7 +305,9 @@ class Control:
                  tmux_exists: Callable[[str], bool] = live_mod.tmux_exists, clock: Callable[[], float] = time.time,
                  main_checkout: str = MAIN_CHECKOUT,
                  settle: Callable[[str], tuple[bool, str | None]] = settle_check,
-                 kill_tmux: Callable[[str], None] = kill_tmux_server, projects_root: Path | str | None = None):
+                 kill_tmux: Callable[[str], None] = kill_tmux_server,
+                 capture: Callable[[str], str | None] = capture_pane_tail,
+                 projects_root: Path | str | None = None):
         self.state = default_state_dir(state)
         self.log = EventLog(self.state)
         # One cached fold of log.jsonl, advanced from its last offset (control/fold.py).
@@ -302,7 +319,7 @@ class Control:
         self.launch, self.type_text, self.live_source = launch, type_text, live
         self.snapshot_source = snapshot or self._read_snapshot
         self.tmux_exists, self.clock, self.main_checkout = tmux_exists, clock, main_checkout
-        self.settle, self.kill_tmux = settle, kill_tmux
+        self.settle, self.kill_tmux, self.capture = settle, kill_tmux, capture
         self.lock = threading.Lock()
         self.flag_cursor = 0
         self.recent_edits: list[dict] = []
@@ -595,10 +612,11 @@ class Control:
                 prev = self._handoff_result(h).get("tmux")
                 if prev and self.tmux_exists(prev):
                     raise self._refuse_handoff(actor, cls, command_id, from_session, meta, folder,
-                                               f"this session already handed off to tmux {prev}, which still "
-                                               f"runs; continue there. To see whether it is stuck or working: tmux -L {prev} "
-                                               f"capture-pane -p -t {prev}. Only if stuck: tmux -L {prev} kill-server, "
-                                               f"or scripts/universe handoff stop --session {from_session}")
+                                               f"this session already handed off to tmux {prev}. Continue there if "
+                                               f"that tmux is still up. To see whether it is stuck or working: tmux -L {prev} "
+                                               f"capture-pane -p -t {prev}. To clear it and turn the handoff note back on: "
+                                               f"scripts/universe handoff stop --session {from_session}. "
+                                               f"To kill it yourself: tmux -L {prev} kill-server")
         taken = set(tangents)
         plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
         for t in page["tangents"]:
@@ -685,39 +703,78 @@ class Control:
                 "parked": list(h.get("parked") or []), "seconded": list(h.get("seconded") or []),
                 "page_path": h.get("page_path")}
 
-    def stop_successor(self, session_id: Any, *, actor: str, cls: str, command_id: str) -> dict:
-        """Stop every live successor tmux of this session and turn its handoff note back on.
-
-        A stuck successor (a trust prompt, a limit menu) keeps its tmux, so every later
-        handoff is refused. Killing it and removing budget/<session>.handed_off lets the
-        budget hook nudge again. execute only: the route refuses Prime."""
-        sid = self.own_session(actor, session_id)
-        if not sid:
-            raise Refused(400, "handoff stop needs the predecessor session id")
-        live: list[tuple[dict, str]] = []
-        for h in self.handoffs():
-            if h.get("from_session") != sid:
-                continue
-            prev = self._handoff_result(h).get("tmux")
-            if isinstance(prev, str) and prev and self.tmux_exists(prev):
-                live.append((h, prev))
-        if not live:
-            raise Refused(409, f"session {sid} has no live successor to stop")
-        stopped = []
-        for h, tmux in live:
-            try:
-                self.kill_tmux(tmux)
-            except Exception as exc:
-                raise Refused(502, f"could not stop tmux {tmux}: {type(exc).__name__}: {exc}"[:300]) from None
-            stopped.append({"tmux": tmux, "spawn_id": h.get("spawn_id")})
+    def _clear_handed_off(self, sid: str) -> bool:
+        """Remove the marker that silences the handoff note. True only when it is gone."""
         mark = self.state / "budget" / f"{sid}.handed_off"
         try:
             mark.unlink(missing_ok=True)
         except OSError as exc:
             print(f"handed-off marker for {sid} not removed: {exc}", flush=True)
+        return not mark.exists()
+
+    def _refusal_current(self, sid: str) -> bool:
+        """True when the latest handoff event for this session is still a refusal.
+        A later handoff or successor_stopped clears it. Same rule as snapshot.latest_refusals."""
+        current = False
+        for e in self.log.all():
+            if e.get("from_session") != sid:
+                continue
+            kind = e.get("kind")
+            if kind == "handoff_refused":
+                current = True
+            elif kind in ("handoff", "successor_stopped"):
+                current = False
+        return current
+
+    def stop_successor(self, session_id: Any, *, actor: str, cls: str, command_id: str) -> dict:
+        """Stop every live successor tmux of this session and turn its handoff note back on.
+
+        A stuck successor (a trust prompt, a limit menu) keeps its tmux, so every later
+        handoff is refused. Killing it, or finding it already gone, and removing
+        budget/<session>.handed_off lets the budget hook nudge again. A kill that leaves
+        a tmux up does not clear the marker or the star. nudge is true only when the
+        marker is actually gone. execute only: the route refuses Prime."""
+        sid = self.own_session(actor, session_id)
+        if not sid:
+            raise Refused(400, "handoff stop needs the predecessor session id")
+        live: list[tuple[dict, str]] = []
+        had_handoff = False
+        for h in self.handoffs():
+            if h.get("from_session") != sid:
+                continue
+            had_handoff = True
+            prev = self._handoff_result(h).get("tmux")
+            if isinstance(prev, str) and prev and self.tmux_exists(prev):
+                live.append((h, prev))
+        mark = self.state / "budget" / f"{sid}.handed_off"
+        if not live and not mark.exists() and not (had_handoff and self._refusal_current(sid)):
+            raise Refused(409, f"session {sid} has no live successor to stop")
+        stopped, failed = [], []
+        for h, tmux in live:
+            pane = None
+            try:
+                pane = self.capture(tmux)
+            except Exception:
+                pane = None
+            try:
+                self.kill_tmux(tmux)
+            except Exception as exc:
+                failed.append({"tmux": tmux, "spawn_id": h.get("spawn_id"), "pane": pane,
+                               "error": f"{type(exc).__name__}: {exc}"[:300]})
+                continue
+            if self.tmux_exists(tmux):
+                failed.append({"tmux": tmux, "spawn_id": h.get("spawn_id"), "pane": pane,
+                               "error": "tmux still exists after kill"})
+                continue
+            stopped.append({"tmux": tmux, "spawn_id": h.get("spawn_id"), "pane": pane})
+        if failed:
+            names = ", ".join(f"{row['tmux']} ({row['error']})" for row in failed)
+            raise Refused(502, f"could not stop every successor: {names}"[:300])
+        nudge = self._clear_handed_off(sid)
         self._append("successor_stopped", actor, cls, command_id, session_id=sid, from_session=sid,
-                     stopped=stopped, nudge=True)
-        return {"session_id": sid, "stopped": stopped, "nudge": True}
+                     stopped=[{"tmux": s["tmux"], "spawn_id": s["spawn_id"]} for s in stopped],
+                     nudge=nudge, already_gone=not stopped)
+        return {"session_id": sid, "stopped": stopped, "nudge": nudge, "already_gone": not stopped}
 
     def _folder_of(self, worktree: Any) -> str:
         if not isinstance(worktree, str) or not worktree.strip():

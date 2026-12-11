@@ -86,7 +86,8 @@ PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest -q \
   orion/dev_universe/tests/test_snapshot.py \
   orion/dev_universe/tests/test_control_server.py \
   orion/dev_universe/tests/test_serve.py
-116 passed in 6.01s
+91 passed in 5.63s on test_control_server.py and test_snapshot.py after Orion's review.
+116 passed in 6.01s on the first run, including test_serve.py.
 
 node --check orion/dev_universe/static/universe.js
 node --test orion/dev_universe/static/universe-core.test.js
@@ -107,9 +108,15 @@ No Docker build. The map and the control plane are host user services. They were
 
 ## Review findings fixed
 
-- Finding: no separate review pass before this commit.
-  - Fix: none. Orion reviews the draft.
-  - Evidence: the tests listed above.
+- Finding: a follow-up killed by hand left the refusal on the star, and `handoff stop` returned 409, so the command on the star could not clear it. The refusal text also said the tmux "still runs" with no new check.
+  - Fix: the refusal text no longer claims the tmux is still up. `handoff stop` clears the star and the note when the follow-up is already gone.
+  - Evidence: `test_a_hand_killed_successor_still_clears_the_star_and_the_note`.
+- Finding: the first failed kill aborted the stop, left earlier tmux dead, and did not say so. The reply still promised the note was back when the marker unlink failed.
+  - Fix: every live follow-up is attempted. If any remain, the marker and the star stay, and the stop returns 502. `nudge` is true only when the marker is gone, and the command prints that.
+  - Evidence: `test_a_partial_stop_leaves_the_marker_and_the_star`, `test_the_nudge_flag_is_false_when_the_marker_cannot_be_removed`.
+- Finding: no test tied the server's refusal fields to the snapshot.
+  - Fix: the hand-killed test builds the snapshot from the same log the server wrote and checks the reason matches.
+  - Evidence: `test_a_hand_killed_successor_still_clears_the_star_and_the_note`.
 
 ## Restart required
 
@@ -129,6 +136,6 @@ Until that runs, the live map and control plane keep the old code. `--check` cha
 
 ## PR link
 
-Filled in after the draft pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4983
 
 Fixes #4923

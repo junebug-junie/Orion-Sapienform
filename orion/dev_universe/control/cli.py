@@ -198,8 +198,13 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
                 raise CliError("handoff stop needs the predecessor session id (--session)")
             client = client or Client(args.url, _token(state, token_name))
             r = _post(client, "/handoffs/stop", actor, "execute", session_id=sid)
-            names = ", ".join(str(s.get("tmux") or "?") for s in (r.get("stopped") or []))
-            print(f"stopped successor tmux {names}. The handoff note will show again in this session.", file=out)
+            stopped = r.get("stopped") or []
+            names = ", ".join(str(s.get("tmux") or "?") for s in stopped) or "(already gone)"
+            note = ("The handoff note will show again in this session." if r.get("nudge")
+                    else "The handoff note stays off: the marker could not be removed.")
+            panes = [f"{s.get('tmux')}:\n{s.get('pane')}" for s in stopped if s.get("pane")]
+            extra = ("\nLast pane lines before the stop:\n" + "\n".join(panes)) if panes else ""
+            print(f"stopped successor tmux {names}. {note}{extra}", file=out)
             return 0
         if args.cmd == "handoff":
             page = Path(args.path).expanduser().resolve()

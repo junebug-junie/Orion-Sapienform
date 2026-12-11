@@ -637,6 +637,11 @@ def test_cli_handoff_stop_posts_execute(tmp_path, monkeypatch, capsys):
     assert fc.calls[0][2]["actor"] == f"session:{A}"
     out = capsys.readouterr().out
     assert "cc-stuck" in out and "handoff note will show again" in out
+    quiet = StopClient()
+    quiet.call = lambda method, path, body=None: quiet.calls.append((method, path, body)) or {
+        "session_id": A, "stopped": [{"tmux": "cc-stuck", "spawn_id": "sp-1"}], "nudge": False}
+    assert cli_mod.run(["handoff", "stop"], env={"CLAUDE_CODE_SESSION_ID": A}, client=quiet) == 0
+    assert "stays off" in capsys.readouterr().out
     assert cli_mod.run(["--actor", "juniper", "--session", A, "handoff", "stop"], env={}, client=fc) == 0
     assert fc.calls[1][2]["actor"] == "juniper" and fc.calls[1][2]["session_id"] == A
 
@@ -1291,6 +1296,7 @@ def test_stopping_a_live_successor_kills_it_and_the_nudge_returns(tmp_path):
 
     control = _control(tmp_path, fakes)
     control.kill_tmux = kill
+    control.capture = lambda tmux: "do you trust this folder?"
     page = _page(tmp_path, "- new: x")
 
     async def fn(c):
@@ -1313,7 +1319,9 @@ def test_stopping_a_live_successor_kills_it_and_the_nudge_returns(tmp_path):
                                                      session_id=A), headers=full)
         assert r.status == 200
         body = await r.json()
-        assert body["nudge"] is True and body["stopped"] == [{"tmux": got["tmux"], "spawn_id": got["spawn_id"]}]
+        assert body["nudge"] is True and body["already_gone"] is False
+        assert body["stopped"] == [{"tmux": got["tmux"], "spawn_id": got["spawn_id"],
+                                    "pane": "do you trust this folder?"}]
         assert got["tmux"] not in fakes.tmux
         return got
 
@@ -1358,3 +1366,82 @@ def test_stopping_a_live_successor_kills_it_and_the_nudge_returns(tmp_path):
                                     cls="coordinate", command_id="cmd-stop-next")
     assert second["tmux"] != got["tmux"] and second["tmux"] in fakes.tmux
     assert (tmp_path / "budget" / f"{A}.handed_off").is_file()
+
+
+def test_a_hand_killed_successor_still_clears_the_star_and_the_note(tmp_path):
+    """Killing the tmux by hand used to leave the refusal on the star and make handoff stop
+    return 409, so the command printed on the star could not clear the star."""
+    from orion.dev_universe.snapshot import latest_refusals, read_coordination
+
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    control.kill_tmux = lambda name: fakes.tmux.discard(name)
+    control.capture = lambda tmux: None
+    control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                           command_id="cmd-gone-0001")
+    try:
+        control.submit_handoff(str(_page(tmp_path, "- new: y", num=2)), actor=f"session:{A}", cls="coordinate",
+                               command_id="cmd-gone-0002")
+        raise AssertionError("accepted")
+    except S.Refused as exc:
+        reason = exc.reason
+    assert "which still runs" not in reason
+    fakes.tmux.clear()  # killed by hand: the server was not asked
+    events, _ = read_coordination(tmp_path)
+    assert latest_refusals(events)[A] == reason
+    got = control.stop_successor(A, actor="juniper", cls="execute", command_id="cmd-gone-0003")
+    assert got["already_gone"] is True and got["stopped"] == [] and got["nudge"] is True
+    assert not (tmp_path / "budget" / f"{A}.handed_off").exists()
+    events, _ = read_coordination(tmp_path)
+    assert A not in latest_refusals(events)
+    try:
+        control.stop_successor(A, actor="juniper", cls="execute", command_id="cmd-gone-0004")
+        raise AssertionError("a second stop had work left")
+    except S.Refused as exc:
+        assert exc.status == 409
+
+
+def test_a_partial_stop_leaves_the_marker_and_the_star(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+
+    def kill(name):
+        if name == "cc-test-other":
+            raise RuntimeError("busy")
+        fakes.tmux.discard(name)
+
+    control.kill_tmux = kill
+    control.capture = lambda tmux: None
+    control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                           command_id="cmd-part-0001")
+    EventLog(tmp_path).append("handoff", actor=f"session:{A}", authority_class="coordinate",
+                              command_id="cmd-part-0009", session_id=A, from_session=A, lineage="lin-1",
+                              spawn_id="sp-other", tmux="cc-test-other")
+    fakes.tmux.add("cc-test-other")
+    try:
+        control.stop_successor(A, actor="juniper", cls="execute", command_id="cmd-part-0002")
+        raise AssertionError("a failed kill was treated as a full stop")
+    except S.Refused as exc:
+        assert exc.status == 502 and "cc-test-other" in exc.reason
+    assert (tmp_path / "budget" / f"{A}.handed_off").is_file()
+    assert "cc-test-other" in fakes.tmux
+    assert [e["kind"] for e in EventLog(tmp_path).all()].count("successor_stopped") == 0
+
+
+def test_the_nudge_flag_is_false_when_the_marker_cannot_be_removed(tmp_path, monkeypatch):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    control.kill_tmux = lambda name: fakes.tmux.discard(name)
+    control.capture = lambda tmux: None
+    control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                           command_id="cmd-mark-0001")
+    real = Path.unlink
+
+    def boom(self, *args, **kwargs):
+        if self.name.endswith(".handed_off"):
+            raise OSError("busy")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", boom)
+    got = control.stop_successor(A, actor="juniper", cls="execute", command_id="cmd-mark-0002")
+    assert got["nudge"] is False and (tmp_path / "budget" / f"{A}.handed_off").is_file()

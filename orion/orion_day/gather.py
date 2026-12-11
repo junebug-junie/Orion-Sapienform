@@ -617,6 +617,7 @@ REVIEWS_FETCH = REVIEWS_LIMIT + 1
 BODY_CHANGE_REVIEWS_SQL = """
 SELECT brief_id, pr_number, written_at,
   NULLIF(btrim(payload_json->>'impact'), '') AS impact,
+  NULLIF(btrim(payload_json->>'refused_impact'), '') AS refused_impact,
   payload_json->'flags' AS flags,
   (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)
      FROM jsonb_array_elements(m.entries) e) AS organ_ids,
@@ -663,6 +664,7 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
     if written is None or written < start or written >= end or written < floor:
         return None
     impact = " ".join(str(row["impact"] or "").split()) or None
+    refused = bool(" ".join(str(row.get("refused_impact") or "").split()))
     organs = _str_list(row["organ_ids"])
     atlas_gap = _bool(row["atlas_gap"]) is True
     if not impact and not organs and not atlas_gap:
@@ -673,7 +675,8 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
         return None
     return BodyChangeReviewLetterV1(
         brief_id=brief_id, pr_number=pr_number, written_at=written, impact=impact,
-        code_record=impact is None, organ_ids=organs, flags=_flag_names(row["flags"]),
+        code_record=impact is None, impact_refused=impact is None and refused,
+        organ_ids=organs, flags=_flag_names(row["flags"]),
     )
 
 

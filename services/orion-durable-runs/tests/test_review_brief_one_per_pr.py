@@ -54,6 +54,14 @@ def test_the_latest_round_of_each_pr_is_kept_and_other_kinds_pass_through():
     assert "r1" not in ids and "r2-later" not in ids
 
 
+def test_the_same_round_and_the_same_time_keep_the_greater_event_id():
+    rows = [
+        _review("b-id", 4810, 2, T0),
+        _review("a-id", 4810, 2, T0),
+    ]
+    assert _ids(rows) == ["b-id"]
+
+
 def test_a_later_time_wins_when_the_round_index_ties_and_payload_json_counts():
     rows = [
         _review("early", 9, "2", T0, payload_json=True),

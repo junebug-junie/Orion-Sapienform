@@ -26,7 +26,7 @@ The now keeps one review memory per pull request, the latest round in the window
 
 The day letter gains a section, `## Reviews of changes to my body`, when that Denver day has a brief that names a body part, leaves an atlas gap, or carries impact words. A tooling-only code record is left out. A code record is labeled `code record`.
 
-`dig sky review_brief:rb:<pr>:<hex>` and `dig sky experience:body_change_review:...` open a short dossier. The same resolver is what the Hub inner sky uses.
+`dig sky review_brief:rb:<pr>:<hex>` and the letter's own cite `rb:<pr>:<hex>` open the same short dossier. `dig sky experience:body_change_review:...` opens the experience. The Hub inner sky uses that same resolver.
 
 A missing review-brief ledger now makes a field-note cite say the briefs are unread, instead of claiming no brief exists. The reminiscence eval's oracle follows the live rule for an `rb:` cite.
 
@@ -141,6 +141,15 @@ Not during the 08:30 Denver letter.
 - Finding: the sky relation scan read a comment and a function call as table names.
   - Fix: the brief query selects the two body-map columns, and the comment no longer says FROM.
   - Evidence: `orion/sky_trail/tests/test_coverage_and_relations.py` passes.
+- Finding (Orion's first review of this pull request): a letter cite `[rb:…]` was not a sky ref, so the inner sky could not open it.
+  - Fix: `rb:<pr>:<hex>` resolves to the same dossier as `review_brief:rb:<pr>:<hex>`.
+  - Evidence: `test_the_letter_cite_opens_the_same_brief`.
+- Finding: a refused impact and a review that wrote no impact both read as `code record`.
+  - Fix: the letter line and the sky dossier say `code record, impact refused` when the mirror kept `refused_impact`. The three-way mark in `cited_brief_marks` stays on issue #4884.
+  - Evidence: `test_a_refused_impact_is_named_on_the_code_record_line`.
+- Finding: a missing `ledger_exists` key was treated as the ledger being present, so a bad cite could say no brief exists.
+  - Fix: a missing key says the briefs are unread.
+  - Evidence: `test_a_missing_ledger_exists_key_counts_as_unread`.
 
 ## Restart required
 
@@ -154,12 +163,12 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 ## Risks / concerns
 
 - Severity: high for the seat goal, low for the letter and the sky.
-- Concern: issue #4876's check is that lived-episode frames stay within 15% of a world with no review memories. A read-only replay on 2026-12-11 (72 hours of live rows, reader prime) did not clear that at 24 hours. One-hour window: episode frames 7 to 6 (14%, and the base is only 7 frames). Twenty-four-hour window: episode frames 43 to 25 (42%). Collapsing rounds does help against today's all-rounds behavior (24-hour episode frames 28 to 25, about 11%). It does not get under 15% of a world with no reviews. One latest brief still sits in memory's second seat, and a lower count makes that brief win ties more often.
-- Mitigation: issue #4876 stays open. This pull request does not say it fixes it. Option B (a separate organ) was not built. That remains Juniper's call if she wants the 24-hour bar.
+- Concern: issue #4876's check is that lived-episode frames stay within 15% of a world with no review memories. A read-only replay at 2026-12-11 10:00 UTC (72 hourly frames, 11948 stored rows, 98 reviews, reader prime) did not clear that at 24 hours. One-hour window, no reviews versus one-per-pull-request: episode frames 8 to 7 (12.5%, base 8). Twenty-four-hour window: episode frames 66 to 45 (32%). Against today's all-rounds behavior the 24-hour loss is 48 to 45 (6%). Collapsing also seats the remaining brief more often (24-hour brief frames 19 to 22), because a lower count wins the fair-ranking tie. In that same 24-hour replay the review was memory's second item in 16 of 72 frames after the collapse, and in 18 of 72 before it.
+- Mitigation: issue #4876 stays open. This pull request does not say it fixes it. Option B (a separate organ) was not built. That remains Juniper's call if she wants the 24-hour bar. The real now query for the 24-hour frame ending 10:00 UTC, including the supersedes ranking, seated `body_change_review:rb:4976:bf2892a056` next to a consolidation row. That query is not what the running durable-runs process uses until deploy.
 - Concern: not deployed. The letter, the sky, and the new now query are UNVERIFIED on the running system.
 - Mitigation: the restart commands above. After deploy, `dig sky review_brief:<id>` on a live brief, and the next morning's letter, are the live checks.
-- Issues opened: none. Issues left open: issue #4876, issue #4463.
+- Issues opened: issue #5007 (the letter says more reviews existed, not how many or how many pull requests). Issues left open: issue #4876, issue #4463, issue #4877, issue #4884.
 
 ## PR link
 
-Filled in after the pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4984

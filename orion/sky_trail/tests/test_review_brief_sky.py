@@ -57,6 +57,21 @@ def test_review_brief_opens_the_mirror_and_points_at_the_field_note_command():
     assert dossier.plain.strip() and (dossier.trail or dossier.gaps)
 
 
+def test_the_letter_cite_opens_the_same_brief():
+    db = FakeDb([
+        ("body_change_review_event", rows({
+            "brief_id": BRIEF, "pr_number": 4781, "impact": None,
+            "refused_impact": "the grasp changed",
+            "body_map": [], "write_body_map": [{"organ_id": "organ:aaaaaaaaaa"}],
+            "flags": {},
+        })),
+    ])
+    dossier = _go(f"rb:{BRIEF.split(':', 1)[1]}", db)
+    assert dossier.ref.startswith("rb:")
+    assert "code record, impact refused" in dossier.plain and "noticed" not in dossier.plain
+    assert "dig field-note 4781" in dossier.plain
+
+
 def test_a_bad_review_brief_id_is_unknown_and_a_missing_row_is_a_dossier():
     with pytest.raises(SkyRefUnknown):
         _go("review_brief:not-a-brief", FakeDb([]))

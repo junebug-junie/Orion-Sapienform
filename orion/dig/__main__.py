@@ -1440,6 +1440,17 @@ def _field_note_action(number: int, flags, pr: dict, mine, review_records=()) ->
             f'because "#{number} <changed files you cite>"']
 
 
+def _briefs_unread(earlier) -> bool:
+    """True when the review-brief ledger was not confirmed present.
+
+    A missing ``ledger_exists`` key is unread. Treating a missing key as present made a bad
+    ``rb:`` cite say no brief exists, which is the false claim this flag exists to avoid.
+    """
+    if not isinstance(earlier, dict) or "ledger_exists" not in earlier:
+        return True
+    return not bool(earlier.get("ledger_exists"))
+
+
 def cmd_field_note_write(number: int, note: str, because: str, *, rewrite: bool, out: Out) -> str:
     """A lasting append to the field-notes ledger, after code checks the note."""
     from orion.body_atlas import field_notes as fn
@@ -1456,7 +1467,7 @@ def cmd_field_note_write(number: int, note: str, because: str, *, rewrite: bool,
                            flags=pk["flags"], bmap=pk["body_map"], files=pk["files"], read=pk["read"], note=note,
                            because=because, atlas=pk["atlas"], records=fn.load(path)[0], denylist=_denylist(),
                            rewrite=rewrite, dig=out.dig, brief_ids=pk["brief_ids"],
-                           briefs_unread=not pk["earlier_review"].get("ledger_exists", True))
+                           briefs_unread=_briefs_unread(pk.get("earlier_review")))
         except fn.FieldNoteError as exc:
             raise DigError(str(exc)) from exc
         fn.append(path, rec)

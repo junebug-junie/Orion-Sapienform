@@ -339,6 +339,9 @@ class BodyChangeReviewLetterV1(_Model):
     written_at: datetime
     impact: str | None = None
     code_record: bool = False
+    # The fence had impact words and the check dropped them. The line says so. A plain code record
+    # (Orion wrote no impact) stays "code record".
+    impact_refused: bool = False
     organ_ids: list[str] = Field(default_factory=list)
     flags: list[str] = Field(default_factory=list)
 

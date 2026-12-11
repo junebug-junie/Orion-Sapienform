@@ -69,10 +69,18 @@ REVIEW_LINE_CHARS = 200
 
 
 def review_lines(material: OrionDayMaterialV1) -> list[str]:
-    """One line per body-touching brief. A code record says ``code record``, never that a body change was noticed."""
+    """One line per body-touching brief. A code record says ``code record``.
+
+    When the check dropped Orion's impact words, the line says ``code record, impact refused``.
+    """
     lines = []
     for r in material.body_change_reviews:
-        words = "code record" if r.code_record else " ".join((r.impact or "").split())
+        if r.code_record and r.impact_refused:
+            words = "code record, impact refused"
+        elif r.code_record:
+            words = "code record"
+        else:
+            words = " ".join((r.impact or "").split())
         if len(words) > REVIEW_LINE_CHARS:
             words = words[: REVIEW_LINE_CHARS - 1].rstrip() + "…"
         organs = ", ".join(r.organ_ids) if r.organ_ids else "none named"
@@ -92,6 +100,11 @@ def review_section_lines(material: OrionDayMaterialV1) -> list[str]:
             break
         out.append(line)
         spent += 1 + len(line)
+    status = material.sources.get("reviews")
+    if status is not None and status.truncated:
+        note = "- more body-touching reviews were written this day than fit here"
+        if spent + 1 + len(note) <= REVIEW_SECTION_CHARS:
+            out.append(note)
     return out
 
 

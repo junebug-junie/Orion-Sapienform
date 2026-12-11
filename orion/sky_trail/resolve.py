@@ -453,6 +453,7 @@ def _resolve_arc(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
 REVIEW_BRIEF_SQL = f"""
 SELECT brief_id, pr_number, status, round_index,
   NULLIF(btrim(payload_json->>'impact'), '') AS impact,
+  NULLIF(btrim(payload_json->>'refused_impact'), '') AS refused_impact,
   payload_json->'flags' AS flags,
   payload_json->'body_map' AS body_map,
   payload_json->'write_body_map' AS write_body_map
@@ -486,16 +487,19 @@ def _resolve_review_brief(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     """One review brief from the SQL mirror. Plain is a template. No model writes it.
 
     ``dig field-note <pr>`` is a pointer. This does not claim the note exists.
+    ``rb:<pr>:<hex>`` is the letter's cite of the same brief.
     """
+    brief_id = ref.id if ref.kind == "review_brief" else f"rb:{ref.id}"
     try:
-        rows = ctx.db.query(REVIEW_BRIEF_SQL, {"b": ref.id})
+        rows = ctx.db.query(REVIEW_BRIEF_SQL, {"b": brief_id})
     except NoGrant as exc:
         return _no_grant(ref, ctx, exc.table)
     if not rows:
         return _not_found(ref, ctx, "review brief")
     row = rows[0]
     impact = " ".join(str(row.get("impact") or "").split())
-    words = impact or "code record"
+    refused = " ".join(str(row.get("refused_impact") or "").split())
+    words = impact or ("code record, impact refused" if refused else "code record")
     body_map = _json_list(row.get("body_map"))
     write_map = _json_list(row.get("write_body_map"))
     organs = []
@@ -510,10 +514,10 @@ def _resolve_review_brief(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
         f"PR #{pr}: {words}.",
         f"Organs: {', '.join(organs) if organs else 'none named'}.",
         f"Flags: {', '.join(flags) if flags else 'none'}.",
-        f"dig review-brief {ref.id}.",
+        f"dig review-brief {brief_id}.",
         f"dig field-note {pr}.",
     ))
-    event_id = f"body_change_review:{ref.id}"
+    event_id = f"body_change_review:{brief_id}"
     read_gaps: list[str] = []
     found = soft_query(ctx.db, f"SELECT event_id FROM {rel('temporal_self_event')} WHERE event_id = :e",
                        {"e": event_id}, read_gaps)
@@ -524,10 +528,10 @@ def _resolve_review_brief(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                               source="temporal_self_event.event_id"))
     elif not read_gaps:
         gaps.append("no experience row for this brief yet")
-    return _dossier(ref, ctx, title=f"Review brief {ref.id}"[:160], plain=plain,
+    return _dossier(ref, ctx, title=f"Review brief {brief_id}"[:160], plain=plain,
                     status=SkyStatusV1(severity="normal", rule="code record" if not impact else "impact"),
                     facts=[SkyFactV1(name="pull request", value=pr, source="body_change_review_event.pr_number"),
-                           SkyFactV1(name="brief", value=ref.id, source="body_change_review_event.brief_id")],
+                           SkyFactV1(name="brief", value=brief_id, source="body_change_review_event.brief_id")],
                     trail=trail, gaps=gaps)
 
 
@@ -540,6 +544,8 @@ RESOLVERS: dict[str, Callable[[SkyRef, _Ctx], SkyDossierV1]] = {
     "link": _resolve_link,
     "arc": _resolve_arc,
     "review_brief": _resolve_review_brief,
+    # The letter cites [rb:<pr>:<hex>]. Same dossier as review_brief:rb:<pr>:<hex>.
+    "rb": _resolve_review_brief,
 }
 
 

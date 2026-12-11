@@ -78,6 +78,18 @@ def test_the_thirteenth_brief_marks_the_read_truncated():
     assert len(material.body_change_reviews) == 12
     assert material.sources["reviews"].truncated is True
     assert material.body_change_reviews[0].brief_id == "rb:4800:0000000000"
+    assert "more body-touching reviews were written this day than fit here" in render_day_input(material).digest_md
+
+
+def test_a_refused_impact_is_named_on_the_code_record_line():
+    conn = fx.FakeConn(reviews=[
+        _row(CODE, 4813, organ_ids=["organ:aaaaaaaaaa"], refused_impact="the grasp changed"),
+    ])
+    material = _gather(conn)
+    assert material.body_change_reviews[0].impact_refused is True
+    section = render_day_input(material).digest_md
+    assert "code record, impact refused" in section
+    assert "noticed" not in section.split("## Reviews of changes to my body", 1)[1]
 
 
 def test_a_brief_from_before_the_cutoff_is_not_a_letter_line():
@@ -103,5 +115,6 @@ def test_a_day_that_holds_only_a_review_is_not_empty():
 def test_the_review_sql_uses_the_prompt_map_then_the_write_map():
     sql = " ".join(BODY_CHANGE_REVIEWS_SQL.split())
     assert "body_map" in sql and "write_body_map" in sql and "atlas_gap" in sql
+    assert "refused_impact" in sql
     assert "payload_json" not in sql.split("SELECT", 1)[1].split("FROM", 1)[0] or "payload_json->>" in sql
     assert "SELECT *" not in sql

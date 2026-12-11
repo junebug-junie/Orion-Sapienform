@@ -71,13 +71,17 @@ Hub's consult renderer only. No bus channel, schema, or service API.
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest services/orion-hub/tests/test_consult_js.py -q
-40 passed in 19.63s
+42 passed in 11.93s
 ```
 
 ## Evals run
 
 ```text
-No eval harness for this click path. The gate is the node fake-DOM test above.
+/home/athena/.venvs/rmp-portal/bin/python services/orion-hub/evals/consult_fold_browser.py
+PASS both scenarios: click folds at once, 40 px drag stays open, second click of a double-click is dropped.
+INFO stationary click delta {dx: 0, dy: 0} in headless Chromium.
+Exit 0.
+The project venv has no playwright, so the earlier pytest run skipped this file.
 ```
 
 ## Docker/build/smoke checks
@@ -97,6 +101,9 @@ No image change. Hub serves this file from the checkout. Not verified on the run
 - Finding: nothing pinned the 4 pixel edge.
   - Fix: a 4 pixel shift still folds, and 5 does not.
   - Evidence: `test_a_four_pixel_shift_still_folds_and_five_does_not` passed.
+- Finding: Orion round 1. The browser eval still required the old wait, and the learned wait had no consumer. A keyboard click could be dropped as a drag. A late fold handler could stamp the fold in the future.
+  - Fix: the eval matches an immediate fold. The learned wait and `cancelFold` are gone. The fold is stamped with the click's own time. The pointer is cleared when the click is handled.
+  - Evidence: 42 node tests passed. The browser eval exited 0 on both scenarios.
 
 ## Restart required
 

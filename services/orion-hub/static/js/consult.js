@@ -101,34 +101,18 @@
     if (container) container.scrollTop = container.scrollHeight;
   }
 
-  // The fold itself does not wait. This window is how late a second click can
-  // arrive and still teach the page a slower double-click setting. The guard
-  // below drops that second click whenever a fold already fired, so it cannot
-  // press whatever moved under the cursor. A page cannot read the OS
-  // double-click time. 500 ms is the Windows and macOS default and is longer
-  // than GNOME's 400 ms.
-  const FOLD_WAIT_MS = 500;
-  // The page learns a slower OS setting. A double-click whose 2nd click came
-  // later than the window (its detail is 2, so the OS counted it as one double-
-  // click) sets the window to that gap plus FOLD_WAIT_MARGIN_MS, for the rest of
-  // the page's life. FOLD_WAIT_MAX_MS caps it.
-  const FOLD_WAIT_MARGIN_MS = 100;
-  const FOLD_WAIT_MAX_MS = 2000;
-  let foldWaitMs = FOLD_WAIT_MS;
   let lastSingleClickAt = -Infinity;
   let lastFoldAt = -Infinity;
 
   // One capture-phase click listener on the thread, installed once. It runs
-  // before any button inside the thread sees the click.
-  // 1. It times each double-click, so the window above can learn.
-  // 2. A fold from the text moves what is under her cursor. If the OS still
-  //    counts her next click as part of the same double-click (detail 2 or
-  //    more) and a fold fired since its first click, that click was meant for
-  //    the text that is gone. It is dropped, so it cannot press a Copy or
-  //    Expand button, or open another consult, that moved under the cursor.
-  // One monotonic clock for clicks and folds: a click's own timeStamp (when
-  // she clicked, not when a busy page ran the handler) and performance.now()
-  // share it. Date.now() is the fallback outside a browser.
+  // before any button inside the thread sees the click. A fold moves what is
+  // under her cursor. If the OS still counts her next click as part of the same
+  // double-click (detail 2 or more) and a fold fired on or after its first
+  // click, that click was meant for the text that is gone. It is dropped, so it
+  // cannot press a button that moved under the cursor.
+  // A click's own timeStamp is the clock for this. performance.now() is only
+  // the fallback when a click has no timeStamp. Date.now() is the fallback
+  // outside a browser.
   function clock() {
     const perf = global.performance;
     return perf && typeof perf.now === "function" ? perf.now() : Date.now();
@@ -136,15 +120,18 @@
   function clickTime(e) {
     return typeof e.timeStamp === "number" && e.timeStamp > 0 ? e.timeStamp : clock();
   }
+  // 4px is the Windows default drag box (SM_CXDRAG). A headless click moves 0.
+  // Her own trackpad has not been measured. A real drag that selects words
+  // moves much further than this.
   function pointerMoved(down, e) {
     if (!down || !e) return false;
     return Math.abs((e.clientX || 0) - down.x) > 4 || Math.abs((e.clientY || 0) - down.y) > 4;
   }
-  // The fold and its click can share one clock tick. Remember a time that is
-  // not earlier than that click, so the guard still drops the click after it.
+  // Stamp the fold with the click's own time, not a later clock read. A busy
+  // page can run the handler late. Using that later time would drop the second
+  // click of a double-click that started after the fold.
   function markFold(e) {
-    const at = e ? clickTime(e) : clock();
-    lastFoldAt = Math.max(clock(), at, lastSingleClickAt);
+    lastFoldAt = e ? clickTime(e) : clock();
   }
 
   function guardClicks(container) {
@@ -158,12 +145,6 @@
       // clock tick. A later double-click, whose first click is newer than the
       // fold, is left alone.
       if (!(Number.isFinite(lastSingleClickAt) && lastFoldAt >= lastSingleClickAt)) return;
-      // Learn only from a gap the OS could call one double-click. A missed
-      // first click (it landed outside the thread) leaves a stale gap: ignored.
-      const gap = at - lastSingleClickAt;
-      if (e.detail === 2 && gap > foldWaitMs && gap <= FOLD_WAIT_MAX_MS) {
-        foldWaitMs = Math.min(FOLD_WAIT_MAX_MS, gap + FOLD_WAIT_MARGIN_MS);
-      }
       if (typeof e.stopPropagation === "function") e.stopPropagation();
       if (typeof e.preventDefault === "function") e.preventDefault();
     }, true);
@@ -191,17 +172,19 @@
   function foldFromBody(root, line, detail, doc, onLine) {
     let down = null;
     guardClicks(conversation(doc));
-    root.cancelFold = function () {};
     root.addEventListener("mousedown", function (e) {
       down = e ? { x: e.clientX || 0, y: e.clientY || 0 } : null;
       root.consultPointer = down;
     });
     root.addEventListener("click", function (e) {
+      const start = down;
+      down = null;
+      root.consultPointer = null;
       if (e && e.detail > 1) return;
-      if (pointerMoved(down, e)) return;
+      if (pointerMoved(start, e)) return;
       const inBody = detail.style.display !== "none" && e && e.target &&
         typeof detail.contains === "function" && detail.contains(e.target);
-      if (!inBody) { if (onLine) onLine(); return; }
+      if (!inBody) { if (onLine) onLine(e); return; }
       detail.style.display = "none";
       markFold(e);
       keepLineInView(conversation(doc), line);
@@ -223,7 +206,6 @@
     shownSummaries.add(consultId);
     container.children && Array.prototype.slice.call(container.children).forEach(function (n) {
       if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) {
-        if (n.cancelFold) n.cancelFold();
         n.remove();
       }
     });
@@ -249,15 +231,13 @@
       chain.appendChild(detail);
       // A click on the top line opens or folds at once. A click in the open
       // text folds too (foldFromBody), so she can close it where she is reading.
-      foldFromBody(chain, preview, detail, doc, function () {
+      foldFromBody(chain, preview, detail, doc, function (e) {
         if (detail.style.display === "none") { detail.style.display = ""; return; }
         detail.style.display = "none";
+        markFold(e);
         keepLineInView(conversation(doc), preview);
       });
     }
-    // A new turn does not reopen a chain she already folded. cancelFold used to
-    // drop a delayed fold; the fold is immediate now, so this is a no-op.
-    if (!isNew && chain.cancelFold) chain.cancelFold();
     // Each new turn moves the chain to the bottom of the thread, where the chat scrolls,
     // so a consult that advances is seen advancing.
     container.appendChild(chain);
@@ -363,7 +343,6 @@
     // A consult shown as a summary line at page load whose brief arrives live: the brief replaces it.
     container.children && Array.prototype.slice.call(container.children).forEach(function (n) {
       if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) {
-        if (n.cancelFold) n.cancelFold();
         n.remove();
       }
     });
@@ -500,9 +479,13 @@
     let loaded = false;
     line.addEventListener("click", async function (e) {
       // The 2nd click of a double-click is not a new open or fold, as on a live chain's line.
-      // A drag selects the line's words and does not open or fold it.
+      // A drag selects the line's words and does not open or fold it. The pointer
+      // is cleared here so a later Enter or Space (clientX 0, no new press) is
+      // not compared with the last mouse press and dropped as a drag.
+      const start = div.consultPointer;
+      div.consultPointer = null;
       if (e && e.detail > 1) return;
-      if (pointerMoved(div.consultPointer, e)) return;
+      if (pointerMoved(start, e)) return;
       if (detail.style.display !== "none") {
         detail.style.display = "none";
         markFold(e);
@@ -564,8 +547,7 @@
   }
 
   global.OrionConsult = { onFrame: onFrame, renderTurn: renderTurn, renderBrief: renderBrief, renderSummary: renderSummary,
-    statusText: statusText, refText: refText, loadRecentConsults: loadRecentConsults,
-    foldWaitMs: function () { return foldWaitMs; } };
+    statusText: statusText, refText: refText, loadRecentConsults: loadRecentConsults };
   if (global.document && global.document.addEventListener) {
     global.document.addEventListener("DOMContentLoaded", function () { loadRecentConsults(); });
   }

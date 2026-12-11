@@ -545,8 +545,10 @@ def test_a_four_pixel_shift_still_folds_and_five_does_not():
     assert got == ["none", ""]
 
 
-def test_two_clicks_further_apart_than_the_fold_wait_fold_once_and_do_not_reopen():
-    # A tap folds at once. If the OS still counts the next press as click 2, it must not reopen.
+def test_a_second_press_does_not_reopen_and_a_later_click_on_the_line_does():
+    # A tap folds at once. The second press of that double-click does not reopen it.
+    # A later single click on the folded line does. The old script clicked the hidden
+    # text, which a browser cannot do, and that click fell through and reopened it.
     got = _node("""
       globalThis.document = doc;
       globalThis.getSelection = () => null;
@@ -554,25 +556,17 @@ def test_two_clicks_further_apart_than_the_fold_wait_fold_once_and_do_not_reopen
       const chain = conv.children[0];
       const preview = chain.children[0];
       const detail = chain.children[1];
-      chain.handlers.click({detail: 1, target: preview});
+      chain.handlers.click({detail: 1, target: preview, clientX: 2, clientY: 2});
       const body = all(detail).find(n => n.textContent === "Consult open. Hello.");
-      chain.handlers.mousedown({detail: 1, target: body});
-      chain.handlers.click({detail: 1, target: body});
-      await new Promise(r => setTimeout(r, 450));
-      chain.handlers.mousedown({detail: 2, target: body});
-      chain.handlers.click({detail: 2, target: body});
-      await new Promise(r => setTimeout(r, 600));
-      const at450 = detail.style.display;
-      chain.handlers.mousedown({detail: 1, target: body});
-      chain.handlers.click({detail: 1, target: body});
-      await new Promise(r => setTimeout(r, 550));
-      const firstFolded = detail.style.display;
-      chain.handlers.mousedown({detail: 2, target: preview});
-      chain.handlers.click({detail: 2, target: preview});
-      await new Promise(r => setTimeout(r, 600));
-      return [at450, firstFolded, detail.style.display];
+      chain.handlers.mousedown({target: body, clientX: 2, clientY: 2});
+      chain.handlers.click({detail: 1, target: body, clientX: 2, clientY: 2});
+      const folded = detail.style.display;
+      chain.handlers.click({detail: 2, target: body, clientX: 2, clientY: 2});
+      const afterSecond = detail.style.display;
+      chain.handlers.click({detail: 1, target: preview, clientX: 2, clientY: 2});
+      return [folded, afterSecond, detail.style.display];
     """)
-    assert got == ["none", "", ""]
+    assert got == ["none", "none", ""]
 
 
 def test_a_fold_from_mid_text_brings_the_folded_line_back_into_the_thread_view():
@@ -691,37 +685,27 @@ GUARD = """
 """
 
 
-def test_a_slow_second_click_after_a_fold_is_dropped_and_the_wait_learns_from_it():
-    # Orion review 3, Q2 + Q3: her OS double-click time is 700 ms here, longer than the 500 ms window.
-    # Click 1 folds at once; click 2 (detail 2) lands on whatever moved under the cursor. The thread
-    # drops it, so it cannot press a button or reopen a consult. The window learns 700 + 100 ms. The
-    # next click still folds at once; its own late second click is dropped too.
+def test_a_second_click_after_a_fold_is_dropped():
+    # Click 1 folds at once. Click 2 (detail 2) lands on whatever moved under the cursor.
+    # The thread drops it, so it cannot press a button or reopen a consult. Nothing is learned:
+    # the fold does not wait, so there is no wait to lengthen.
     got = _node(GUARD + """
-      fire(chain, {detail: 1, target: preview});
-      const start = api.foldWaitMs();
-      chain.handlers.mousedown({detail: 1, target: body});
-      fire(chain, {detail: 1, target: body});
-      await new Promise(r => setTimeout(r, 700));
+      fire(chain, {detail: 1, target: preview, clientX: 1, clientY: 1});
+      chain.handlers.mousedown({target: body, clientX: 1, clientY: 1});
+      fire(chain, {detail: 1, target: body, clientX: 1, clientY: 1});
       const folded = detail.style.display;
-      chain.handlers.mousedown({detail: 2, target: preview});
-      const dropped = fire(chain, {detail: 2, target: preview});
+      const dropped = fire(chain, {detail: 2, target: preview, clientX: 1, clientY: 1});
       const afterDropped = detail.style.display;
-      const learned = api.foldWaitMs();
-      fire(chain, {detail: 1, target: preview});
-      chain.handlers.mousedown({detail: 1, target: body});
-      fire(chain, {detail: 1, target: body});
-      await new Promise(r => setTimeout(r, 700));
-      chain.handlers.mousedown({detail: 2, target: body});
-      const secondDropped = fire(chain, {detail: 2, target: body});
-      await new Promise(r => setTimeout(r, 1000));
-      return [start, folded, dropped, afterDropped, learned, secondDropped, detail.style.display];
+      fire(chain, {detail: 1, target: preview, clientX: 1, clientY: 1});
+      chain.handlers.mousedown({target: body, clientX: 1, clientY: 1});
+      fire(chain, {detail: 1, target: body, clientX: 1, clientY: 1});
+      const secondDropped = fire(chain, {detail: 2, target: body, clientX: 1, clientY: 1});
+      return [folded, dropped, afterDropped, secondDropped, detail.style.display];
     """)
-    start, folded, dropped, after_dropped, learned, second_dropped, final = got
-    assert start == 500
+    folded, dropped, after_dropped, second_dropped, final = got
     assert folded == "none"
     assert dropped is True
     assert after_dropped == "none"
-    assert 790 <= learned <= 900
     assert second_dropped is True
     assert final == "none"
 
@@ -742,6 +726,41 @@ def test_a_second_click_is_dropped_when_the_fold_shares_the_first_clicks_clock_t
     assert got == ["none", True, "none"]
 
 
+def test_a_late_fold_handler_does_not_drop_the_next_double_click():
+    # The fold is stamped with the click's own time. A handler that runs 200 ms late
+    # must not stamp the fold in the future, or the next double-click's second press
+    # would be dropped even though that gesture started after the fold.
+    got = _node(GUARD + """
+      let now = 1000;
+      globalThis.performance = { now() { return now; } };
+      fire(chain, {detail: 1, target: preview, timeStamp: 900, clientX: 1, clientY: 1});
+      now = 1200;
+      chain.handlers.mousedown({target: body, clientX: 1, clientY: 1});
+      fire(chain, {detail: 1, target: body, timeStamp: 1000, clientX: 1, clientY: 1});
+      const folded = detail.style.display;
+      fire(chain, {detail: 1, target: preview, timeStamp: 1100, clientX: 1, clientY: 1});
+      const dropped = fire(chain, {detail: 2, target: preview, timeStamp: 1250, clientX: 1, clientY: 1});
+      return [folded, dropped, detail.style.display];
+    """)
+    assert got == ["none", False, ""]
+
+
+def test_a_keyboard_press_after_a_mouse_click_still_toggles_the_summary_line():
+    # Enter or Space fires a click at clientX 0 with no new mouse press. That must not
+    # be compared with the last mouse press and dropped as a drag.
+    got = _node("""
+      await api.loadRecentConsults(fetchFn, doc);
+      const row = conv.children.find(c => c.dataset.consultId === "c8");
+      const [line, detail] = row.children;
+      row.handlers.mousedown({clientX: 80, clientY: 40, target: line});
+      await line.handlers.click({detail: 1, target: line, clientX: 80, clientY: 40});
+      const opened = detail.style.display;
+      await line.handlers.click({detail: 1, target: line, clientX: 0, clientY: 0});
+      return [opened, detail.style.display];
+    """)
+    assert got == ["", "none"]
+
+
 def test_the_guard_drops_only_the_rest_of_a_double_click_that_a_fold_beat():
     # A double-click with no fold since its first click passes (a double-click on a word elsewhere).
     # A fresh single click after a fold passes (she can click a button right after a fold).
@@ -752,23 +771,20 @@ def test_the_guard_drops_only_the_rest_of_a_double_click_that_a_fold_beat():
       await new Promise(r => setTimeout(r, 600));
       const folded = detail.style.display;
       const fresh = fire(chain, {detail: 1, target: preview});
-      return [quick1, quick2, folded, fresh, detail.style.display, api.foldWaitMs()];
+      return [quick1, quick2, folded, fresh, detail.style.display];
     """)
-    assert got == [False, False, "none", False, "", 500]
+    assert got == [False, False, "none", False, ""]
 
 
-def test_a_double_click_whose_first_click_the_thread_never_saw_neither_learns_nor_is_dropped():
-    # Code review: its first click landed outside the thread, so no fold fired after it. The wait
-    # must not jump to the 2000 ms cap, and the click must reach its target.
+def test_a_double_click_whose_first_click_the_thread_never_saw_is_not_dropped():
+    # Its first click landed outside the thread, so no fold fired after it. That click reaches
+    # its target. A later second press, after a fold, is dropped.
     got = _node(GUARD + """
-      const dropped = fire(chain, {detail: 2, target: preview});
-      fire(chain, {detail: 1, target: preview});
-      fire(chain, {detail: 1, target: body});
-      await new Promise(r => setTimeout(r, 600));
-      await new Promise(r => setTimeout(r, 3000));
-      const stale = fire(chain, {detail: 2, target: preview});
-      return [dropped, stale, api.foldWaitMs()];
+      const dropped = fire(chain, {detail: 2, target: preview, timeStamp: 1000});
+      fire(chain, {detail: 1, target: preview, timeStamp: 2000, clientX: 1, clientY: 1});
+      chain.handlers.mousedown({target: body, clientX: 1, clientY: 1});
+      fire(chain, {detail: 1, target: body, timeStamp: 3000, clientX: 1, clientY: 1});
+      const stale = fire(chain, {detail: 2, target: preview, timeStamp: 6600});
+      return [dropped, stale, detail.style.display];
     """)
-    # A detail-2 click 3.6 s after its recorded first click is a stale gap: dropped (a fold fired
-    # since), but never learned from.
-    assert got == [False, True, 500]
+    assert got == [False, True, "none"]

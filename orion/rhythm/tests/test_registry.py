@@ -221,6 +221,54 @@ def test_unverified_sources_say_so(repo_root: Path):
             assert "UNVERIFIED" in clock.notes
 
 
+# The 18 clocks issue #4874 found with a vague UNVERIFIED source.
+# Six now name a table the loop writes. Twelve stay unmeasured, and the
+# note says what was checked.
+_WIRED_AFTER_4874 = {
+    "orion-field-digester.receipt_poll": ("substrate_field_state", "generated_at"),
+    "orion-office-env.publish": ("office_env_sample", "ts"),
+    "orion-durable-runs.situation": ("substrate_durable_run_state", "generated_at"),
+    "orion-actions.daily_pulse": ("world_pulse_run", "created_at"),
+    "orion-durable-runs.day_close": ("temporal_self_day", "closed_at"),
+    "orion-durable-runs.reminiscence": ("durable_admission_runs", "created_at"),
+}
+_STILL_UNMEASURED_AFTER_4874 = {
+    "orion-heartbeat.organ_emission",
+    "orion-equilibrium-service.publish",
+    "orion-heartbeat.tick",
+    "orion-equilibrium-service.metacog_tick",
+    "orion-mind.prime_tick",
+    "orion-thought.reverie",
+    "orion-substrate-runtime.substrate_dynamics",
+    "orion-field-digester.plasticity_half_life",
+    "orion-durable-runs.personality_half_life",
+    "orion-thought.thread_lapse",
+    "orion-substrate-runtime.concept_activation_half_life",
+    "orion-mind.appetite_window",
+}
+
+
+def test_previously_unverified_clocks_name_a_real_source_or_a_checked_skip(repo_root: Path):
+    reg = load_clock_registry(repo_root)
+    for clock_id, (table, column) in _WIRED_AFTER_4874.items():
+        clock = reg.clocks[clock_id]
+        assert clock.source.table == table
+        assert clock.source.time_column == column
+        assert "UNVERIFIED" not in clock.notes
+    situation = reg.clocks["orion-durable-runs.situation"]
+    assert situation.source.filter_sql == "workflow = 'situation.update'"
+    reminiscence = reg.clocks["orion-durable-runs.reminiscence"]
+    assert reminiscence.source.filter_sql == "run_id LIKE 'reminiscence-%'"
+    daily = reg.clocks["orion-actions.daily_pulse"]
+    assert daily.configured_from == "const:ACTIONS_WORLD_PULSE_HOUR_LOCAL"
+    assert daily.configured_sec == 86400
+    for clock_id in _STILL_UNMEASURED_AFTER_4874:
+        clock = reg.clocks[clock_id]
+        assert clock.source.table == "UNVERIFIED"
+        assert clock.source.time_column == "UNVERIFIED"
+        assert "UNVERIFIED" in clock.notes
+
+
 def test_exemptions_are_reasons_and_not_also_clocks(repo_root: Path):
     reg = load_clock_registry(repo_root)
     assert "ILO_POLL_INTERVAL_SEC" in reg.exemptions
@@ -351,8 +399,18 @@ def test_readonly_grant_covers_measurable_sources(repo_root: Path):
     # (scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql).
     # This test checks the grant text, not the live privilege after that later file.
     tables.discard("temporal_self_event")
+    # request holds whole prompts. The column grant is the 2026-12-09 file (issue #4914).
+    tables.discard("durable_admission_runs")
     for table in sorted(tables):
         assert f"GRANT SELECT ON public.{table} TO orion_readonly;" in grant
+    assert "GRANT SELECT ON public.durable_admission_runs TO orion_readonly;" not in grant
+    admission = (
+        repo_root / "scripts/sql/2026-12-09_grant_orion_readonly_roundup_and_admission.sql"
+    ).read_text()
+    assert (
+        "GRANT SELECT (run_id, created_at, control, terminal, updated_at) "
+        "ON public.durable_admission_runs TO orion_readonly;"
+    ) in admission
     assert "GRANT SELECT ON public.temporal_self_event" not in grant
     assert "orion_scope.temporal_self_event" in grant
     migration = (

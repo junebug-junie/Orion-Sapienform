@@ -17,6 +17,7 @@ from .executor import (
     prepare_brain_reply_context,
     prepare_chat_quick_reply_context,
     run_recall_step,
+    town_chat_turn,
 )
 from .grounding_capsule import assemble_stance_grounding
 from .pcr_chat_memory import CONTINUITY_PROFILE, run_pcr_phase0_and_1, run_pcr_phase3
@@ -1119,12 +1120,15 @@ class PlanRunner:
         inline_recall = has_inline_recall(plan.steps)
         should_recall = bool(recall_policy["run_recall"])
         recall_reason = str(recall_policy["reason"])
+        # Town chat throws the digest away. Do not pay for the recall that builds it.
+        town_chat = town_chat_turn(ctx, plan.verb_name)
         use_pcr_pre_recall = (
             settings.chat_pcr_enabled
             and str(plan.verb_name or "").strip().lower()
             in ("chat_general", "chat_quick", "stance_react")
             and should_recall
             and not inline_recall
+            and not town_chat
         )
 
         if use_pcr_pre_recall:
@@ -1175,7 +1179,7 @@ class PlanRunner:
                 recall_debug.setdefault("profile_source", "pcr")
                 recall_debug.setdefault("profile_override_source", recall_policy.get("profile_override_source"))
                 recall_debug.setdefault("recall_gating_reason", recall_policy.get("recall_gating_reason"))
-        elif should_recall and not inline_recall:
+        elif should_recall and not inline_recall and not town_chat:
             logger.info(
                 "Recall resolved profile=%s source=%s gating=%s recall_gating_reason=%s",
                 selected_profile,

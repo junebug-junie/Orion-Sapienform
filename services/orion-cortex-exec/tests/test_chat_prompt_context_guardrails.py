@@ -10,19 +10,29 @@ encouraging verbatim repetition when recall is on. Router recall gating used
 
 from __future__ import annotations
 
+import asyncio
 import re
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 from jinja2 import Environment
 
-from app.executor import _format_message_history_for_chat_prompt
+from app.executor import (
+    _format_message_history_for_chat_prompt,
+    call_step_services,
+    memory_digest_for_prompt,
+    town_speech_surface,
+)
 from app.recall_utils import delivery_safe_recall_decision, plan_ctx_latest_user_text
+from orion.core.bus.bus_schemas import ChatResponsePayload, ServiceRef
 from orion.schemas.cortex.schemas import ExecutionStep
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CHAT_QUICK_TEMPLATE = REPO_ROOT / "orion" / "cognition" / "prompts" / "chat_quick.j2"
 CHAT_GENERAL_TEMPLATE = REPO_ROOT / "orion" / "cognition" / "prompts" / "chat_general.j2"
+CHAT_STANCE_TEMPLATE = REPO_ROOT / "orion" / "cognition" / "prompts" / "chat_stance_brief.j2"
 
 # Keep in sync with LIGHTWEIGHT IDENTITY CONTEXT in chat_quick.j2 (non-optional lines only).
 _CHAT_QUICK_REQUIRED_PLACEHOLDERS = (
@@ -108,6 +118,175 @@ def test_chat_quick_non_aitown_keeps_compact_style_target() -> None:
     assert "- Compact\n" in rendered
     assert "but stay compact" in rendered
     assert "Do not shrink a substantive ask into a one-line nod" not in rendered
+
+
+def test_chat_quick_aitown_omits_the_house_brief_and_the_general_digest() -> None:
+    """Live 2026-12-10: 26 of 37 town openers narrated the walkway camera.
+
+    The speech prompt asks for one concrete nearby thing. chat_quick was
+    handing it the house situation brief (cabinet, walkway camera, the local weather)
+    and the general memory digest. Hub chat still receives both.
+    """
+    tpl = Environment().from_string(CHAT_QUICK_TEMPLATE.read_text(encoding="utf-8"))
+    house = {
+        "compact_text": "Street (walkway camera): a vehicle passed. Your cabinet sensors: temp=36.",
+    }
+    digest = "Orion: the walkway camera just caught a vehicle."
+    town_args = dict(_CHAT_QUICK_BASE_RENDER_ARGS)
+    town_args.update(
+        metadata={"surface": "aitown", "aitown_participant_continuity": "Sofia keeps the coffee on."},
+        situation_prompt_fragment=house,
+        world_context_capsule={"salient_topics": [{"title": "a headline"}]},
+        memory_digest=digest,
+        juniper_relationship_summary=["Juniper is home."],
+    )
+    rendered = tpl.render(**town_args)
+    assert "walkway camera" not in rendered
+    assert "cabinet sensors" not in rendered
+    assert "a headline" not in rendered
+    assert "Juniper is home." not in rendered
+    assert digest not in rendered
+    assert "Sofia keeps the coffee on." in rendered
+    assert "The house, the cabinet, and the street outside" in rendered
+    hub_args = dict(_CHAT_QUICK_BASE_RENDER_ARGS)
+    hub_args.update(metadata={}, situation_prompt_fragment=house, memory_digest=digest)
+    hub = tpl.render(**hub_args)
+    assert "walkway camera" in hub
+    assert digest in hub
+
+
+def test_chat_general_aitown_omits_the_house_brief() -> None:
+    tpl = Environment().from_string(CHAT_GENERAL_TEMPLATE.read_text(encoding="utf-8"))
+    rendered = tpl.render(
+        user_message="hey",
+        message_history="",
+        continuity_digest="Street (walkway camera): a vehicle.",
+        belief_digest="cabinet fans",
+        memory_digest="local weather report",
+        orion_identity_summary=["stub"],
+        juniper_relationship_summary=["Juniper is home."],
+        response_policy_summary=["stub"],
+        chat_stance_brief={"task_mode": "direct_response"},
+        situation_prompt_fragment={"compact_text": "Your cabinet sensors: temp=36."},
+        world_context_capsule={"salient_topics": [{"title": "a headline"}]},
+        metadata={"surface": "aitown"},
+    )
+    assert "walkway camera" not in rendered
+    assert "cabinet fans" not in rendered
+    assert "Your cabinet sensors" not in rendered
+    assert "a headline" not in rendered
+    assert "Juniper is home." not in rendered
+    assert "local weather report" not in rendered
+    assert "The house, the cabinet, and the street outside" in rendered
+
+
+def test_chat_stance_brief_aitown_omits_hub_recall_and_juniper() -> None:
+    """Grounded town speech synthesizes stance before the speech line.
+
+    chat_general.j2 hides the house fields, but the stance pass runs first
+    and was still given the digest and the Juniper summary. That brief is
+    then printed whole into the speech prompt.
+    """
+    tpl = Environment().from_string(CHAT_STANCE_TEMPLATE.read_text(encoding="utf-8"))
+    fields = dict(
+        user_message="Hey Sofia.",
+        message_history="",
+        continuity_digest="Street (walkway camera): a vehicle.",
+        memory_digest="local weather cabinet",
+        orion_identity_summary=["stub"],
+        juniper_relationship_summary=["Juniper is home."],
+        response_policy_summary=["stub"],
+        chat_concept_summary="",
+        chat_social_summary="",
+        chat_social_bridge_summary="",
+        chat_reflective_summary="",
+        chat_reasoning_summary="",
+    )
+    town = tpl.render(**fields, metadata={"surface": "aitown"})
+    assert "walkway camera" not in town
+    assert "local weather cabinet" not in town
+    assert "Juniper is home." not in town
+    assert "known collaborator" not in town
+    assert "The partner is the character in the user message" in town
+    hub = tpl.render(**fields)
+    assert "walkway camera" in hub
+    assert "Juniper is home." in hub
+    assert "known collaborator" in hub
+
+
+def _run_quick_step(ctx: dict):
+    step = ExecutionStep(
+        step_name="llm_chat_quick",
+        verb_name="chat_quick",
+        services=["LLMGatewayService"],
+        order=1,
+        prompt_template="Speak.",
+    )
+    situation = AsyncMock(return_value=({"presence": {}}, {"compact_text": "built-house"}))
+    fetch = MagicMock(return_value=None)
+    cache = MagicMock()
+    cache.get.return_value = None
+    chat = AsyncMock(return_value=ChatResponsePayload(content="ok"))
+    with patch("app.executor.build_situation_for_ctx", situation), \
+         patch("app.executor.fetch_latest_world_context_capsule", fetch), \
+         patch("app.executor.get_world_context_capsule_cache", return_value=cache), \
+         patch("app.executor.LLMGatewayClient.chat", new=chat):
+        result = asyncio.run(call_step_services(
+            bus=MagicMock(),
+            source=ServiceRef(name="test"),
+            step=step,
+            ctx=ctx,
+            correlation_id=str(uuid4()),
+        ))
+    text = "\n".join(str(m.content) for m in chat.await_args.kwargs["req"].messages)
+    return result, situation, fetch, cache, text
+
+
+def test_town_turn_does_not_build_the_house_situation() -> None:
+    ctx = {
+        "user_message": "hello",
+        "metadata": {"surface": "aitown"},
+        "memory_digest": "Street (walkway camera): a vehicle.",
+        "situation_prompt_fragment": {"compact_text": "Your cabinet sensors: temp=36."},
+    }
+    result, situation, fetch, cache, text = _run_quick_step(ctx)
+    assert result.status == "success"
+    situation.assert_not_awaited()
+    fetch.assert_not_called()
+    cache.get.assert_not_called()
+    assert ctx["capsule_filtered_reason"] == "aitown_surface"
+    assert "situation_prompt_fragment" not in ctx
+    assert "walkway" not in text
+    assert "cabinet" not in text
+    assert "RELEVANT MEMORY" not in text
+
+
+def test_hub_turn_still_builds_the_house_situation() -> None:
+    ctx = {
+        "user_message": "hello",
+        "metadata": {},
+        "memory_digest": "Street (walkway camera): a vehicle.",
+    }
+    result, situation, _fetch, _cache, text = _run_quick_step(ctx)
+    assert result.status == "success"
+    situation.assert_awaited()
+    assert "RELEVANT MEMORY" in text
+    assert "walkway camera" in text
+
+
+def test_town_speech_does_not_append_the_general_memory_digest() -> None:
+    town = {"metadata": {"surface": "aitown"}, "verb": "chat_quick", "memory_digest": "walkway camera vehicle"}
+    hub = {"metadata": {}, "memory_digest": "walkway camera vehicle"}
+    forecast = {
+        "metadata": {"surface": "aitown"},
+        "verb": "town_forecast",
+        "memory_digest": "walkway camera vehicle",
+    }
+    assert town_speech_surface(town) is True
+    assert town_speech_surface(hub) is False
+    assert memory_digest_for_prompt(town) == ""
+    assert memory_digest_for_prompt(hub) == "walkway camera vehicle"
+    assert memory_digest_for_prompt(forecast) == "walkway camera vehicle"
 
 
 def test_chat_quick_frames_non_aitown_surface_as_outside_the_game() -> None:

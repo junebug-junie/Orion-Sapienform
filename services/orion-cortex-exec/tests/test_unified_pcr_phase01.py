@@ -153,6 +153,119 @@ async def test_stance_react_runs_pcr_phase01_before_stance_step(monkeypatch) -> 
     assert ctx.get("continuity_digest") == "recent thread continuity"
 
 
+def _chat_quick_request() -> PlanExecutionRequest:
+    plan = ExecutionPlan(
+        verb_name="chat_quick",
+        label="chat_quick",
+        description="",
+        category="x",
+        priority="normal",
+        interruptible=True,
+        can_interrupt_others=False,
+        timeout_ms=1000,
+        max_recursion_depth=1,
+        metadata={"mode": "brain"},
+        steps=[
+            ExecutionStep(
+                verb_name="chat_quick",
+                step_name="llm_chat_quick",
+                description="",
+                order=0,
+                services=["LLMGatewayService"],
+                requires_memory=True,
+            )
+        ],
+    )
+    return PlanExecutionRequest(
+        plan=plan,
+        args=PlanExecutionArgs(
+            request_id="r-quick",
+            extra={"mode": "brain", "recall": {"enabled": True}},
+        ),
+        context={"mode": "brain", "user_message": "hey"},
+    )
+
+
+def _quick_step_result() -> StepExecutionResult:
+    return StepExecutionResult(
+        status="success",
+        verb_name="chat_quick",
+        step_name="llm_chat_quick",
+        order=0,
+        result={"LLMGatewayService": {"content": "Hi."}},
+        latency_ms=1,
+        node="n",
+        logs=[],
+        error=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_town_chat_quick_does_not_run_pcr(monkeypatch) -> None:
+    """The town prompt throws the digest away, so the recall that builds it does not run."""
+    runner = PlanRunner()
+    calls: list[str] = []
+
+    async def _fake_phase01(_bus, *, ctx, **_kwargs):
+        calls.append("phase01")
+        return None, None, {}
+
+    async def _fake_recall(*_args, **_kwargs):
+        calls.append("recall")
+        step = _quick_step_result()
+        return step, {}, ""
+
+    async def _fake_call_step(*_args, **_kwargs):
+        calls.append("step")
+        return _quick_step_result()
+
+    monkeypatch.setattr("app.router.run_pcr_phase0_and_1", _fake_phase01)
+    monkeypatch.setattr("app.router.run_recall_step", _fake_recall)
+    monkeypatch.setattr("app.router.call_step_services", _fake_call_step)
+    monkeypatch.setattr("app.router.prepare_chat_quick_reply_context", lambda ctx: None)
+
+    ctx = {"mode": "brain", "user_message": "hey", "metadata": {"surface": "aitown"}}
+    result = await runner.run_plan(
+        bus=object(),
+        source=ServiceRef(name="x", version="0", node="n"),
+        req=_chat_quick_request(),
+        correlation_id="corr-town-quick",
+        ctx=ctx,
+    )
+    assert result.status == "success"
+    assert "phase01" not in calls
+    assert "recall" not in calls
+    assert "step" in calls
+
+
+@pytest.mark.asyncio
+async def test_hub_chat_quick_still_runs_pcr(monkeypatch) -> None:
+    runner = PlanRunner()
+    calls: list[str] = []
+
+    async def _fake_phase01(_bus, *, ctx, **_kwargs):
+        calls.append("phase01")
+        return None, None, {}
+
+    async def _fake_call_step(*_args, **_kwargs):
+        calls.append("step")
+        return _quick_step_result()
+
+    monkeypatch.setattr("app.router.run_pcr_phase0_and_1", _fake_phase01)
+    monkeypatch.setattr("app.router.call_step_services", _fake_call_step)
+    monkeypatch.setattr("app.router.prepare_chat_quick_reply_context", lambda ctx: None)
+
+    result = await runner.run_plan(
+        bus=object(),
+        source=ServiceRef(name="x", version="0", node="n"),
+        req=_chat_quick_request(),
+        correlation_id="corr-hub-quick",
+        ctx={"mode": "brain", "user_message": "hey", "metadata": {}},
+    )
+    assert result.status == "success"
+    assert calls[0] == "phase01"
+
+
 @pytest.mark.asyncio
 async def test_assemble_stance_grounding_skips_duplicate_phase01_when_router_ran(monkeypatch) -> None:
     """Grounding assembly runs phase3 only when router already completed phase 0+1."""

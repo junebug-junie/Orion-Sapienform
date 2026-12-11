@@ -129,6 +129,8 @@ CLOSED_TABLES = ("public.cockpit_turn_sighting", "public.harness_turn_trace")
 # Jsonb columns of the two turn-record views. A live view whose definition does not pass one of these
 # through orion_scope.strip_arm_keys fails. Missing views return no rows, so this does not lead the
 # gate before the SQL file is applied (the arm_key streak stays).
+# Postgres prints the argument as relation.column (strip_arm_keys(personality_evidence.meta) on the
+# views that already exist), so the column name may follow a qualifier.
 VIEW_STRIP_SQL = r"""
 SELECT n.nspname || '.' || c.relname || '.' || a.attname
   FROM pg_class c
@@ -138,7 +140,9 @@ SELECT n.nspname || '.' || c.relname || '.' || a.attname
    AND c.relkind = 'v'
    AND c.relname IN ('cockpit_turn_sighting', 'harness_turn_trace')
    AND a.atttypid IN ('json'::regtype, 'jsonb'::regtype)
-   AND pg_get_viewdef(c.oid, true) !~ ('strip_arm_keys[[:space:]]*\([[:space:]]*' || a.attname || '[[:space:]]*\)')
+   AND pg_get_viewdef(c.oid, true) !~ (
+         'strip_arm_keys[[:space:]]*\([[:space:]]*([A-Za-z_][A-Za-z0-9_]*\.)*'
+         || a.attname || '[[:space:]]*\)')
  ORDER BY 1
 """
 _GRANT_RE = re.compile(r"GRANT\s+SELECT\s+ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)

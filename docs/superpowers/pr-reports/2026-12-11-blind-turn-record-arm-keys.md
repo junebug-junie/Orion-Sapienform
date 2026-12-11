@@ -112,7 +112,7 @@ No image change. The SQL file is applied by hand after Hub is deployed. Not appl
   - Evidence: the transcript test asserts the six are absent. Live on 2026-12-11, `verdict_molecule` and `closure` have no arm-shaped text, and `summary` has none in the last 7 days (34,872 rows).
 - Finding: a hand-redefined view could drop `strip_arm_keys` and the sample could miss it.
   - Fix: the gate reads `pg_get_viewdef` for both views and fails when a JSON column is not passed through `strip_arm_keys`. Missing views return no rows, so this does not become the first failure before apply.
-  - Evidence: `test_a_live_view_that_skips_strip_fails_and_does_not_lead_while_arm_keys_remain`. The all-clear unit test still passes because its fake returns no rows for that query.
+  - Evidence: `test_a_live_view_that_skips_strip_fails_and_does_not_lead_while_arm_keys_remain`. The all-clear unit test still passes because its fake returns no rows for that query. Postgres prints `strip_arm_keys(relation.column)`, so the check allows that qualifier. Checked against the two live views that already strip (`personality_evidence`, `attention_loop_outcome`): both match.
 
 ## Restart required
 

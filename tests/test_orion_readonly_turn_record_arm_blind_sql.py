@@ -111,6 +111,12 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
     assert any(p.name == "2026-12-11_blind_turn_record_arm_keys.sql" for p in g.GRANT_FILES)
     assert "2026-12-11_blind_turn_record_arm_keys.sql" not in g.APPLY
     assert "docker exec" not in g.APPLY_NOTE and "4958" in g.APPLY_NOTE
+    # Live pg_get_viewdef prints strip_arm_keys(relation.column), not strip_arm_keys(column).
+    assert r"([A-Za-z_][A-Za-z0-9_]*\.)*" in g.VIEW_STRIP_SQL
+    qualified = re.compile(r"strip_arm_keys\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*meta\s*\)")
+    assert qualified.search("strip_arm_keys(personality_evidence.meta)")
+    assert qualified.search("orion_scope.strip_arm_keys(meta)")
+    assert not qualified.search("strip_arm_keys(other)")
 
 
 def test_a_regranted_public_table_fails_the_gate_without_a_content_sample():

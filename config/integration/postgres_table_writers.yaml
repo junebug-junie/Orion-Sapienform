@@ -27,7 +27,9 @@
 #                         A TEMPLATE fact, not a login fact: false does not mean the service logs in as a limited
 #                         role. Only current_role says that, and only the live drift check / issue #4890 prove it.
 #                         Live counterexamples 2026-12-09: orion-hardware-watch and orion-prediction (superuser_dsn
-#                         false, dsn_from_root_env true) have backends named for them logging in as postgres.
+#                         false, dsn_from_root_env true) had backends logging in as postgres. Swing 1 (2026-12-11)
+#                         stops those six compose files from copying the root URL. The containers keep the
+#                         superuser until the role SQL is applied and the service is redeployed.
 #     dsn_from_root_env   its compose file takes POSTGRES_URI from the root .env (superuser today, NOT counted by
 #                         the ceiling, which only reads service .env_example files).
 #     tables[]            tables this service is the PRIMARY writer of. One primary per table.
@@ -233,9 +235,35 @@ services:
   orion-durable-runs:
     writer: true
     role: orion_durable_runs
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_durable_runs
+    dsn_env_keys: [DURABLE_RUNS_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
+    # SELECT only, from app SQL (2026-12-11). Not writes.
+    reads:
+    - public.act_downstream_use
+    - public.chat_history_log
+    - public.curiosity_offer_decisions
+    - public.curiosity_run_outcomes
+    - public.dream_cycle
+    - public.dream_hypothesis
+    - public.endogenous_outreach_decisions
+    - public.energy_cost_accrued
+    - public.gpu_pool_events
+    - public.gpu_pool_leases
+    - public.gpu_pool_state_history
+    - public.grammar_acts
+    - public.memory_episode_shadow
+    - public.orion_ask
+    - public.orion_biometrics_cluster
+    - public.orion_disposition_naming
+    - public.orion_energy_hourly
+    - public.physiology_state
+    - public.retro_sitting
+    - public.substrate_durable_run_state
+    - public.vision_office_session
+    - public.want_ledger
+    - public.world_pulse_read_seed
     tables:
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]
@@ -448,9 +476,10 @@ services:
   orion-gpu-pool:
     writer: true
     role: orion_gpu_pool
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_gpu_pool
+    dsn_env_keys: [GPU_POOL_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
     tables:
     - name: gpu_pool.checkpoint_blobs
       privileges: [INSERT, UPDATE, DELETE, SELECT]
@@ -511,9 +540,11 @@ services:
   orion-hardware-watch:
     writer: true
     role: orion_hardware_watch
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_hardware_watch
+    dsn_env_keys: [HARDWARE_WATCH_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
+    reads: [public.home_cooling_sample, public.orion_biometrics_summary]
     tables:
     - name: public.hardware_watch_incident
       privileges: [INSERT, UPDATE, SELECT]
@@ -913,9 +944,11 @@ services:
   orion-memory-consolidation:
     writer: true
     role: orion_memory_consolidation
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_memory_consolidation
+    dsn_env_keys: [MEMORY_CONSOLIDATION_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
+    reads: [public.chat_history_log, public.referent_alias]
     tables:
     - name: public.memory_consolidation_windows
       privileges: [INSERT, UPDATE, SELECT]
@@ -956,9 +989,29 @@ services:
   orion-prediction:
     writer: true
     role: orion_prediction
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_prediction
+    dsn_env_keys: [PREDICTION_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
+    # Finding bets also SET LOCAL ROLE orion_readonly (NOINHERIT membership in the role SQL).
+    reads:
+    - public.chat_message
+    - public.closet_env_sample
+    - public.curiosity_finding_bet
+    - public.curiosity_finding_register
+    - public.energy_bill_actual
+    - public.energy_usage_interval
+    - public.gpu_pool_leases
+    - public.grammar_acts
+    - public.harness_turn_trace
+    - public.home_cooling_sample
+    - public.hub_attention_minute
+    - public.juniper_affective_state_log
+    - public.office_env_sample
+    - public.orion_biometrics_cluster
+    - public.orion_biometrics_summary
+    - public.substrate_system_one_appraisal
+    - public.thought_decision
     tables:
     - name: public.prediction_act_chain_forecast
       privileges: [INSERT, UPDATE, SELECT]
@@ -1779,9 +1832,10 @@ services:
   orion-vision-window:
     writer: true
     role: orion_vision_window
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_vision_window
+    dsn_env_keys: [VISION_WINDOW_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
     tables:
     - name: public.vision_presence_transition
       privileges: [INSERT, SELECT]

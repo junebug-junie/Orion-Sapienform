@@ -1,0 +1,60 @@
+"""Skip LangGraph's checkpoint setup when the migrations are already applied.
+
+LangGraph's AsyncPostgresSaver.setup() always runs CREATE TABLE IF NOT EXISTS
+on checkpoint_migrations first. Postgres checks CREATE on the schema before it
+notices the table exists, so a role with no CREATE fails even when every
+object is already there (issue #4795, proven for exo-exploration).
+
+Call refuse_unless_current() and do not call setup() when it returns.
+If the migration table is missing or behind the library, boot raises. The
+role cannot create or alter the objects. An operator applies them as postgres.
+"""
+from __future__ import annotations
+
+ALLOWED_SCHEMAS = ("public", "gpu_pool")
+
+
+def decide(table_present: bool, version: int | None, latest: int) -> str:
+    """skip, missing, or behind. latest is the last MIGRATIONS index (len - 1)."""
+    if not table_present:
+        return "missing"
+    if version is None or version < latest:
+        return "behind"
+    return "skip"
+
+
+def version_sql(schema: str) -> str:
+    if schema not in ALLOWED_SCHEMAS:
+        raise ValueError(f"checkpoint schema {schema!r} is not public or gpu_pool")
+    return f"SELECT max(v) AS v FROM {schema}.checkpoint_migrations"
+
+
+def refusal(decision: str, schema: str, version: int | None, latest: int) -> str:
+    return (
+        f"checkpoint setup refused ({decision}): {schema}.checkpoint_migrations "
+        f"version {version}, library wants {latest}. This role has no CREATE. "
+        f"Apply LangGraph's checkpoint migrations as postgres, then restart."
+    )
+
+
+async def refuse_unless_current(pool, schema: str) -> None:
+    """Raise when setup() would have to run DDL. Return when the latest migration is recorded.
+
+    pool is a psycopg AsyncConnectionPool. This does not call saver.setup().
+    """
+    from langgraph.checkpoint.postgres.base import MIGRATIONS
+
+    latest = len(MIGRATIONS) - 1
+    async with pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT to_regclass(%s) IS NOT NULL AS present",
+            (f"{schema}.checkpoint_migrations",),
+        )).fetchone()
+        present = bool(row["present"])
+        version = None
+        if present:
+            got = await (await conn.execute(version_sql(schema))).fetchone()
+            version = None if got["v"] is None else int(got["v"])
+    decision = decide(present, version, latest)
+    if decision != "skip":
+        raise RuntimeError(refusal(decision, schema, version, latest))

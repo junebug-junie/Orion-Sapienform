@@ -304,7 +304,12 @@ async def lifespan(app: FastAPI):
     await heartbeat.start_background()
     _chassis.append(heartbeat)
     registry = load_registry(_settings.series_path)
-    _store = PostgresStore(_settings.postgres_uri)
+    from orion.postgres.dsn import require_nonempty, with_application_name
+
+    _store = PostgresStore(with_application_name(
+        require_nonempty(_settings.postgres_uri, "PREDICTION_PG_DSN", "orion_prediction"),
+        "orion-prediction",
+    ))
     await asyncio.to_thread(_store.check_schema)
     _bus = OrionBusAsync(url=_settings.orion_bus_url, enabled=_settings.orion_bus_enabled)
     await _bus.connect()

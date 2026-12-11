@@ -1147,6 +1147,9 @@ def build_heartbeat_chassis() -> HeartbeatOnly:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global heartbeat_chassis
+    from orion.postgres.dsn import require_nonempty
+
+    require_nonempty(settings.POSTGRES_URI, "VISION_WINDOW_PG_DSN", "orion_vision_window")
     await service.start()
     try:
         heartbeat_chassis = build_heartbeat_chassis()

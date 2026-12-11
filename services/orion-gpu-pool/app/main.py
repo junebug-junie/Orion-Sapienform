@@ -293,13 +293,22 @@ async def lifespan(app: FastAPI):
     _chassis.append(heartbeat)
 
     # One pool for the checkpointer and the projection (see feedback: the saver needs a pool).
-    await ensure_checkpoint_schema(_settings.postgres_uri)
-    _pool = AsyncConnectionPool(conninfo=_settings.postgres_uri, min_size=2, max_size=10, open=False,
+    from orion.postgres.checkpoint_setup import refuse_unless_current
+    from orion.postgres.dsn import require_nonempty, with_application_name
+
+    dsn = with_application_name(
+        require_nonempty(_settings.postgres_uri, "GPU_POOL_PG_DSN", "orion_gpu_pool"),
+        "orion-gpu-pool",
+    )
+    await ensure_checkpoint_schema(dsn)
+    _pool = AsyncConnectionPool(conninfo=dsn, min_size=2, max_size=10, open=False,
                                 kwargs=pool_kwargs())
     await _pool.open()
     saver = AsyncPostgresSaver(_pool)
-    await saver.setup()
-    _store = PostgresStore(_pool, conninfo=_settings.postgres_uri)
+    # No CREATE on gpu_pool. setup() fails on CREATE TABLE IF NOT EXISTS even when
+    # the tables exist. Skip it when checkpoint_migrations is already current.
+    await refuse_unless_current(_pool, "gpu_pool")
+    _store = PostgresStore(_pool, conninfo=dsn)
     logger.info("gpu_pool_waiting_for_leader_lock")
     await _store.leader()
     logger.info("gpu_pool_leader_acquired")

@@ -102,13 +102,20 @@ def pool_kwargs() -> dict[str, Any]:
 
 
 async def ensure_checkpoint_schema(conninfo: str) -> None:
-    """Before the saver's setup(): a schema missing from search_path is skipped, so setup would
-    silently create the tables in public again."""
+    """The checkpoint schema must already exist. CREATE SCHEMA IF NOT EXISTS still needs
+    CREATE on the database, which this role does not have, even when gpu_pool is there.
+    A missing schema refuses boot. The operator creates it as postgres."""
     import psycopg
 
     async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
-        await conn.execute("SET lock_timeout = '10s'")
-        await conn.execute(f"CREATE SCHEMA IF NOT EXISTS {CHECKPOINT_SCHEMA}")
+        row = await (await conn.execute(
+            "SELECT to_regnamespace(%s) IS NOT NULL AS present", (CHECKPOINT_SCHEMA,)
+        )).fetchone()
+        if not row["present"]:
+            raise RuntimeError(
+                "schema gpu_pool is missing. This role has no CREATE. "
+                "Create the schema as postgres before boot."
+            )
 
 
 class Store(Protocol):
@@ -218,8 +225,9 @@ class PostgresStore:
 
     async def adopt_public_checkpoints(self) -> int:
         """Move lease threads written before CHECKPOINT_SCHEMA existed out of public's shared
-        tables (idempotent; a no-op once done). Runs after saver.setup(), before any lease is
-        resumed, so a lease granted by the previous process keeps its history."""
+        tables (idempotent; a no-op once done). Runs after the checkpoint schema is confirmed
+        current, before any lease is resumed, so a lease granted by the previous process keeps
+        its history."""
         moved = 0
         async with self.pool.connection() as conn:
             for table in CHECKPOINT_TABLES:

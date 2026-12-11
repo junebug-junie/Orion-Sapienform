@@ -205,6 +205,14 @@ def test_shared_writer_privileges_count_for_the_shared_role() -> None:
     assert ("public.later_rows", "UPDATE") in want and ("public.later_rows", "INSERT") in want
 
 
+def test_a_reads_list_is_select_on_that_role() -> None:
+    reg = _reg()
+    reg["services"]["orion-pilot"]["reads"] = ["public.other_rows"]
+    want = drift.expected_grants(reg)["orion_pilot"]
+    assert ("public.other_rows", "SELECT") in want
+    assert ("public.other_rows", "INSERT") not in want
+
+
 def test_sessions_are_a_note_unless_required() -> None:
     sessions = {"postgres": 117, "orion_readonly": 1}
     d = drift.diff(_reg(), LIVE_TABLES, LIVE_ROLES, sessions=sessions)

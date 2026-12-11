@@ -466,7 +466,10 @@ def _engine_for(postgres_uri: str) -> Any:
         if engine is None:
             from sqlalchemy import create_engine
 
-            engine = create_engine(postgres_uri, pool_pre_ping=True, pool_size=2, max_overflow=2)
+            engine = create_engine(
+                postgres_uri, pool_pre_ping=True, pool_size=2, max_overflow=2,
+                connect_args={"application_name": "orion-vision-window"},
+            )
             _ENGINES[postgres_uri] = engine
         return engine
 

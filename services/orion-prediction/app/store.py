@@ -838,7 +838,7 @@ class PostgresStore:
         query = wrapped(sql)
         try:
             conn = psycopg.connect(self._conninfo, autocommit=True, row_factory=dict_row, connect_timeout=10,
-                                   application_name="orion-prediction-finding-bet")
+                                   application_name="orion-prediction")
         except Exception as exc:  # noqa: BLE001
             raise ReadUnavailable(f"connect: {type(exc).__name__}: {exc}"[:200]) from exc
         try:

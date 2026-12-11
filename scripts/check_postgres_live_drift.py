@@ -173,7 +173,10 @@ def must_read(reg: dict[str, Any]) -> dict[str, list[str]]:
 
 
 def expected_grants(reg: dict[str, Any]) -> dict[str, set[tuple[str, str]]]:
-    """writer role -> {(table, privilege)} the registry says it holds (primary and shared writes)."""
+    """writer role -> {(table, privilege)} the registry says it holds.
+
+    Primary writes, shared writes, and SELECT on the service's reads list.
+    """
     services = reg.get("services") or {}
     role_of = {svc: str((e or {}).get("role")) for svc, e in services.items()
                if (e or {}).get("writer") is True and (e or {}).get("role")}
@@ -189,6 +192,9 @@ def expected_grants(reg: dict[str, Any]) -> dict[str, set[tuple[str, str]]]:
                 other = str(sw.get("service", ""))
                 if other in role_of:
                     out[role_of[other]].update((name, str(p).upper()) for p in sw.get("privileges") or [])
+        if svc in role_of:
+            for name in (entry or {}).get("reads") or []:
+                out[role_of[svc]].add((str(name).lower(), "SELECT"))
     return out
 
 

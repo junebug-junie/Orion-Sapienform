@@ -213,9 +213,21 @@ async def _submit_episode_distill(env: BaseEnvelope) -> None:
     logger.info("memory_episode_distill_submitted run=%s status=%s", request.run_id, receipt.get("status"))
 
 
+def _checkpoint_dsn() -> str:
+    """The service role's DSN. Empty fails. application_name is the directory name."""
+    from orion.postgres.dsn import require_nonempty, with_application_name
+
+    return with_application_name(
+        require_nonempty(_settings.postgres_uri, "DURABLE_RUNS_PG_DSN", "orion_durable_runs"),
+        "orion-durable-runs",
+    )
+
+
 async def _open_checkpointer():
-    """LangGraph's Postgres saver on a CONNECTION POOL, tables created on
-    first boot.
+    """LangGraph's Postgres saver on a CONNECTION POOL.
+
+    The checkpoint tables already exist. This role has no CREATE, so setup()
+    is not called. Boot raises when checkpoint_migrations is missing or behind.
 
     Live incident 2026-09-06 20:52Z: `from_conn_string` gives the saver ONE
     psycopg async connection. A node that awaits for an hour (the harness
@@ -231,7 +243,7 @@ async def _open_checkpointer():
     from psycopg_pool import AsyncConnectionPool
 
     _checkpointer_cm = AsyncConnectionPool(
-        conninfo=_settings.postgres_uri,
+        conninfo=_checkpoint_dsn(),
         min_size=1,
         max_size=_settings.checkpoint_pool_max,
         open=False,
@@ -239,7 +251,10 @@ async def _open_checkpointer():
     )
     await _checkpointer_cm.open()
     saver = AsyncPostgresSaver(_checkpointer_cm)
-    await saver.setup()
+    # The role has no CREATE. setup() runs CREATE TABLE IF NOT EXISTS first, which
+    # fails even when the tables exist. Skip it when checkpoint_migrations is current.
+    from orion.postgres.checkpoint_setup import refuse_unless_current
+    await refuse_unless_current(_checkpointer_cm, "public")
     return saver
 
 
@@ -256,7 +271,7 @@ async def _open_claim_lock_pool():
     from psycopg_pool import AsyncConnectionPool
 
     _claim_lock_pool = AsyncConnectionPool(
-        conninfo=_settings.postgres_uri,
+        conninfo=_checkpoint_dsn(),
         min_size=1,
         max_size=_settings.claim_lock_pool_max,
         open=False,
@@ -772,7 +787,7 @@ async def lifespan(app: FastAPI):
         if _settings.checkpoint_prune_mode != "off":
             from app.checkpoint_prune import PrunePoller
 
-            checkpoint_prune = PrunePoller(dsn=_settings.postgres_uri, mode=_settings.checkpoint_prune_mode,
+            checkpoint_prune = PrunePoller(dsn=_checkpoint_dsn(), mode=_settings.checkpoint_prune_mode,
                                            interval_sec=_settings.checkpoint_prune_interval_sec)
             _checkpoint_prune_task = asyncio.create_task(checkpoint_prune.run_forever(_stop))
         if _settings.situation_graph_enabled and _settings.orion_bus_enabled:
@@ -801,7 +816,7 @@ async def lifespan(app: FastAPI):
             else:
                 from app.cooling_act import CoolingAct, CoolingActStore
 
-                cooling_act = CoolingAct(settings=_settings, store=CoolingActStore.from_uri(_settings.postgres_uri),
+                cooling_act = CoolingAct(settings=_settings, store=CoolingActStore.from_uri(_checkpoint_dsn()),
                                          market_getter=lambda: market, bus_getter=lambda: rpc_bus)
                 _cooling_act_task = asyncio.create_task(cooling_act.run(_stop))
         if _settings.orion_core_pages_enabled:

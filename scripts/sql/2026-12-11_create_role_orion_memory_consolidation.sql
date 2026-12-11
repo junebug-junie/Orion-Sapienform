@@ -1,0 +1,79 @@
+-- D1 swing 1: orion-memory-consolidation logs in as orion_memory_consolidation.
+-- Spec: docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md
+--
+-- The service's compose file used to copy the root superuser URL into POSTGRES_URI.
+-- This role gets the privileges in config/integration/postgres_table_writers.yaml
+-- (its tables, shared tables it writes, and SELECT on reads). No CREATE on any schema.
+-- tests/test_d1_swing1_role_sql.py keeps this file equal to the registry.
+--
+-- Idempotent: creates the role, or resets its password if it exists. GRANT repeats are no-ops.
+-- Hand-applied. CREATE ROLE is not a post-pull migration. Not applied yet: wait for Juniper.
+-- The psql variable pw is a SCRAM-SHA-256 verifier from scripts/pg_scram_verifier.py, never
+-- the plain password. Apply from the primary checkout root. The password is read from the
+-- gitignored services/orion-memory-consolidation/.env and piped on stdin, never on a command line:
+--   { printf '\\set pw %s\n' "$(sed -nE 's|^MEMORY_CONSOLIDATION_PG_DSN=postgresql://orion_memory_consolidation:([^@]+)@.*|\1|p' services/orion-memory-consolidation/.env | python3 scripts/pg_scram_verifier.py)"; cat scripts/sql/2026-12-11_create_role_orion_memory_consolidation.sql; } | docker exec -u postgres -i orion-athena-sql-db psql -d conjourney -v ON_ERROR_STOP=1
+--
+-- Hex password only, at least 24 characters:
+--   python3 -c 'import secrets; print(secrets.token_hex(24))'
+-- Write it into MEMORY_CONSOLIDATION_PG_DSN in that .env first. Do not commit it. Do not print it.
+--
+-- Lost password: no data is lost. Write a new DSN into the .env, re-run the command
+-- (the ALTER ROLE path), then redeploy.
+--
+-- A failed CREATE/ALTER ROLE re-raises with the SQLSTATE only.
+
+\set ON_ERROR_STOP on
+\if :{?pw}
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'refused: pass the SCRAM verifier with \set pw (see the header)'; END $$;
+\endif
+
+BEGIN;
+
+-- "IS NOT NULL" so psql prints t, not the verifier.
+SELECT set_config('orion_d1.pw', :'pw', true) IS NOT NULL AS pw_received;
+
+DO $$
+DECLARE
+  pw text := current_setting('orion_d1.pw');
+BEGIN
+  IF pw IS NULL OR pw !~ '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$' THEN
+    RAISE EXCEPTION 'refused: pw is not a SCRAM-SHA-256 verifier (pipe the password through scripts/pg_scram_verifier.py)';
+  END IF;
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_memory_consolidation') THEN
+      EXECUTE format('ALTER ROLE orion_memory_consolidation WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
+    ELSE
+      EXECUTE format('CREATE ROLE orion_memory_consolidation WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD %L', pw);
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    RAISE EXCEPTION 'create/alter role orion_memory_consolidation failed (SQLSTATE %)', SQLSTATE;
+  END;
+END
+$$;
+
+SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
+
+GRANT CONNECT ON DATABASE conjourney TO orion_memory_consolidation;
+GRANT USAGE ON SCHEMA public TO orion_memory_consolidation;
+
+GRANT SELECT ON public.chat_history_log TO orion_memory_consolidation;
+GRANT SELECT, INSERT, UPDATE ON public.episode_memory TO orion_memory_consolidation;
+GRANT SELECT, INSERT ON public.episode_memory_event TO orion_memory_consolidation;
+GRANT SELECT, INSERT ON public.episode_memory_evidence TO orion_memory_consolidation;
+GRANT SELECT, INSERT, UPDATE ON public.memory_consolidation_windows TO orion_memory_consolidation;
+GRANT SELECT, INSERT, UPDATE ON public.memory_episode_shadow TO orion_memory_consolidation;
+GRANT SELECT, INSERT, UPDATE ON public.memory_graph_suggest_drafts TO orion_memory_consolidation;
+GRANT SELECT, INSERT ON public.memory_tension_shadow TO orion_memory_consolidation;
+GRANT SELECT, INSERT, UPDATE ON public.orion_ask TO orion_memory_consolidation;
+GRANT SELECT ON public.referent_alias TO orion_memory_consolidation;
+GRANT SELECT, INSERT, TRUNCATE ON public.referent_projection TO orion_memory_consolidation;
+GRANT SELECT, INSERT ON public.substrate_graph_journal TO orion_memory_consolidation;
+
+COMMIT;
+
+-- Undo (after the service is back on another DSN):
+--   REVOKE ALL ON public.chat_history_log, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.memory_consolidation_windows, public.memory_episode_shadow, public.memory_graph_suggest_drafts, public.memory_tension_shadow, public.orion_ask, public.referent_alias, public.referent_projection, public.substrate_graph_journal FROM orion_memory_consolidation;
+--   REVOKE USAGE ON SCHEMA public FROM orion_memory_consolidation;
+--   REVOKE CONNECT ON DATABASE conjourney FROM orion_memory_consolidation;
+--   DROP ROLE orion_memory_consolidation;

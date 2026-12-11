@@ -85,7 +85,15 @@ async def lifespan(app: FastAPI):
         heartbeat_interval_sec=_settings.heartbeat_interval_sec))
     await heartbeat.start_background()
     _chassis.append(heartbeat)
-    _store = PostgresStore(_settings.postgres_uri, cooling_role=_settings.ac_role)
+    from orion.postgres.dsn import require_nonempty, with_application_name
+
+    _store = PostgresStore(
+        with_application_name(
+            require_nonempty(_settings.postgres_uri, "HARDWARE_WATCH_PG_DSN", "orion_hardware_watch"),
+            "orion-hardware-watch",
+        ),
+        cooling_role=_settings.ac_role,
+    )
     await asyncio.to_thread(_store.check_schema)
     _bus = OrionBusAsync(url=_settings.orion_bus_url, enabled=_settings.orion_bus_enabled)
     await _bus.connect()

@@ -26,6 +26,8 @@ After this patch, approving a draft keeps the link from a feeling's card to its 
 
 It does not invent links between people or things that are not cards. It does not fill the live table with old rows. It does not retire the table. The live count is still 0. That count moves only when someone approves a draft that contains a feeling, or an operator adds a link. This run did not do either.
 
+A scratch Postgres on this machine, database `scratch`, stored one link. The feeling id was removed from the Joey fixture first. The stored row is `co_occurs_with`, edge `c31918fa-cb4a-4e9b-afd4-1998259f93ea`, from "Uncertain whether to trust this breed after Joey incident." to "Joey angered Juniper; cats and breed trust uncertain", metadata `{"source": "memory_graph_disposition"}`. That database was removed after the read. The live table was not written.
+
 ## Summary
 
 - The projector now matches a node by the same address the graph stored, not by forcing every id back into `urn:uuid`.
@@ -128,6 +130,9 @@ Live read (no writes), 2026-12-11:
 - Finding: the graph was built with the function's default entity base, while the projector read `entity_iri_base` from the mapping. A changed mapping base would miss every node and drop every feeling link.
   - Fix: approve and preview pass that mapping, and its base, into both calls.
   - Evidence: `test_approve_keeps_feeling_link_when_mapping_base_is_not_the_default` and `test_preview_keeps_feeling_link_when_mapping_base_is_not_the_default` passed.
+- Finding: the projector-to-store seam had no stored row. The unit test mocks the insert.
+  - Fix: approve the Joey fixture, with the feeling id removed, into a scratch Postgres. Leave the live database alone.
+  - Evidence: one `co_occurs_with` row, edge `c31918fa-cb4a-4e9b-afd4-1998259f93ea`. The scratch database was removed after the read.
 
 ## Restart required
 

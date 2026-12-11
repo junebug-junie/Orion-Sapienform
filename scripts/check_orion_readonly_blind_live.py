@@ -70,7 +70,25 @@ FALLBACK_TEXT_SQL = (
     "SELECT count(*) FROM public.bus_fallback_log_meta "
     "WHERE position('{\"' in error) > 0 OR position('\"prompt\"' in error) > 0 "
     "OR position('prompt=''' in error) > 0 OR position('reasoning_trace=''' in error) > 0 "
-    "OR length(error) > 300"
+    "OR position('\"arm\"' in error) > 0 OR position('\"arm\"' in kind) > 0 "
+    "OR position('{\"' in kind) > 0 OR position('\"prompt\"' in kind) > 0 "
+    "OR position('prompt=''' in kind) > 0 OR position('reasoning_trace=''' in kind) > 0 "
+    "OR position('\"arm\"' in correlation_id) > 0 OR position('{\"' in correlation_id) > 0 "
+    "OR position('\"prompt\"' in correlation_id) > 0 OR position('prompt=''' in correlation_id) > 0 "
+    "OR position('reasoning_trace=''' in correlation_id) > 0 "
+    "OR length(error) > 300 OR created_at_ts IS NULL"
+)
+# The live definition, not the file. A hand-edit that drops left() or adds a column fails here.
+FALLBACK_VIEW_SQL = (
+    "SELECT CASE "
+    "WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) "
+    "FROM information_schema.columns WHERE table_schema = 'public' "
+    "AND table_name = 'bus_fallback_log_meta') "
+    "IS DISTINCT FROM 'kind,error,created_at_ts,correlation_id' THEN 'columns' "
+    "WHEN position('left' in pg_get_viewdef('public.bus_fallback_log_meta'::regclass, true)) = 0 THEN 'no-left' "
+    "WHEN position('input_value=' in pg_get_viewdef('public.bus_fallback_log_meta'::regclass, true)) = 0 THEN 'no-cut' "
+    "WHEN position('payload' in pg_get_viewdef('public.bus_fallback_log_meta'::regclass, true)) > 0 THEN 'payload' "
+    "ELSE 'ok' END"
 )
 TIME_COLS = ("created_at", "occurred_at", "generated_at", "updated_at", "ingested_at", "completed_at", "started_at",
              "decided_at")
@@ -234,15 +252,22 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     named = named_anywhere() if named is None else named
     out += [("unnamed_grant", f"orion_readonly can read {r}, but no grant file names it")
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
-    # The fallback view's error is plain text, so the JSON arm sweep never sees it. Once the view
-    # is readable, a pasted body (a JSON object or a "prompt" key) or a value over the 300-character
-    # bound fails here. Before the view exists, grant_missing already fired and this query is not run.
+    # The fallback view's text is plain, so the JSON arm sweep never sees it. kind is a bare
+    # string any publisher sets, and correlation_id is stored as text. Once the view is readable,
+    # a body marker in error, kind, or correlation_id, a null created_at_ts, a value over the
+    # 300-character bound, or a live definition that is not the pinned view fails here. Before
+    # the view exists, grant_missing already fired and these queries are not run.
     if "public.bus_fallback_log_meta" in readable:
         leaked = read(FALLBACK_TEXT_SQL)
         if leaked != ["0"]:
             out.append(("fallback_text",
-                        "bus_fallback_log_meta.error still holds a body marker or is over 300 characters "
+                        "bus_fallback_log_meta holds a body marker, a null time, or an error over 300 characters "
                         f"(count={leaked[0] if leaked else 'none'})"))
+        defined = read(FALLBACK_VIEW_SQL)
+        if defined != ["ok"]:
+            out.append(("fallback_view",
+                        "the live bus_fallback_log_meta definition is not the pinned view "
+                        f"({defined[0] if defined else 'none'})"))
     # A column the sweep could not finish is not a pass (two same failures in a row reach session start).
     out += [("unswept", f"the content sweep could not finish {u}") for u in unswept]
     return out

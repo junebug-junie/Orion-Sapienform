@@ -54,9 +54,13 @@
 -- Apply only after this file is on main. Before that, a live grant is an unnamed relation and the
 -- blind gate fails. After this file is on main, the same gate fails until the grant is applied
 -- (GRANT_FILES in scripts/check_orion_readonly_blind_live.py), and once the view is readable it
--- also fails if error contains {" , "prompt", prompt=', or reasoning_trace=', or is longer than
--- 300 characters. The length check cannot fire while this view applies left(..., 300). It fires
--- if that bound is removed. The sweep looks for those spellings. It is not a proof that no body remains.
+-- also fails if error, kind, or correlation_id contains {" , "prompt", "arm", prompt=', or
+-- reasoning_trace=', if error is longer than 300 characters, or if created_at_ts is null.
+-- The length check cannot fire while this view applies left(..., 300). It fires if that bound
+-- is removed. The same gate compares the live view to this file: those four columns, in that
+-- order, left() present, the input_value= cut present, and the word payload absent. The sweep
+-- looks for those spellings. It is not a proof that no body remains. There is no closed list
+-- of kinds. kind is a bare string the publisher sets.
 -- Idempotent. Issue #4954 stays open until the verify lines below are pasted on that issue.
 -- A merge does not apply this file and must not be treated as the close.
 --
@@ -75,6 +79,9 @@
 --          has_table_privilege('orion_readonly', 'public.bus_fallback_alert_state', 'SELECT');
 -- As orion_readonly: SELECT kind, count(*) FROM bus_fallback_log_meta GROUP BY 1 returns rows,
 -- and SELECT payload FROM bus_fallback_log is denied.
+-- Also paste the live definition. The blind gate compares it to this file: columns
+-- kind, error, created_at_ts, correlation_id, the left() bound, the cut, and no payload.
+--   SELECT pg_get_viewdef('public.bus_fallback_log_meta'::regclass, true);
 --
 -- Undo:
 --   REVOKE SELECT ON public.bus_fallback_log_meta FROM orion_readonly;

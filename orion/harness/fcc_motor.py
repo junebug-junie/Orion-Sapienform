@@ -2076,9 +2076,12 @@ async def _drive_fcc_turn(
     # Turn-end review (orion/fcc/turn_end_review_hook.py): the answer written before the hook's push.
     # The CLI's result holds only the last assistant message, so without this the push's reply
     # ("KEEP_ANSWER", a review summary) would replace Orion's answer to Juniper.
-    from orion.fcc.turn_end_review_hook import is_review_feedback, keep_answer
+    from orion.fcc import turn_end_review_hook as turn_end_review
 
     pre_block_answer: Optional[str] = None
+    # Set when the review push is seen. The next loop cuts the turn if the review
+    # is still running at this clock. The hook sentence alone does not stop it.
+    review_deadline: Optional[float] = None
     ceiling_chars = max_context_chars(lane_n_ctx)
     pressure_chars = context_pressure_threshold_chars(lane_n_ctx)
     compact_at_chars = autocompact_trigger_chars(lane_n_ctx)
@@ -2110,12 +2113,46 @@ async def _drive_fcc_turn(
         killable = await io.start()
         _register_process(correlation_id, killable)
 
+        async def _cut_review_at_ceiling() -> Dict[str, object]:
+            # Same reply as a Stop during the review: the answer from before the push,
+            # not a findings reconstruction. See REVIEW_CEILING_ERROR_CODE.
+            io.kill()
+            logger.info(
+                "turn_end_review_ceiling corr=%s ceiling_sec=%s grace_sec=%s",
+                correlation_id,
+                turn_end_review.REVIEW_CEILING_SEC,
+                turn_end_review.REVIEW_CEILING_GRACE_SEC,
+            )
+            return {
+                "type": "error",
+                "error": (
+                    f"turn-end review ran past {turn_end_review.REVIEW_CEILING_SEC:.0f}s "
+                    f"plus {turn_end_review.REVIEW_CEILING_GRACE_SEC:.0f}s grace; "
+                    "the answer from before the review is kept"
+                ),
+                "error_code": turn_end_review.REVIEW_CEILING_ERROR_CODE,
+                "steps_seen": steps_seen,
+                "llm_response": (
+                    await _resolve_cut_answer(correlation_id, accumulated, pre_block_answer, False)
+                ) or None,
+                "metadata": {"fcc_served_model": served_model, "fcc_result_seen": False},
+            }
+
         while True:
+            if review_deadline is not None and not saw_result and time.monotonic() >= review_deadline:
+                yield await _cut_review_at_ceiling()
+                return
             remaining = deadline - time.monotonic()
             read_wait = max(0.0, min(stall_timeout_sec, remaining))
+            if review_deadline is not None and not saw_result:
+                read_wait = min(read_wait, max(0.0, review_deadline - time.monotonic()))
             try:
                 line_bytes = await asyncio.wait_for(io.readline(), timeout=read_wait)
             except asyncio.TimeoutError:
+                now = time.monotonic()
+                if review_deadline is not None and not saw_result and now + 0.05 >= review_deadline:
+                    yield await _cut_review_at_ceiling()
+                    return
                 io.kill()
                 stalled = stall_timeout_sec < remaining
                 if stalled:
@@ -2272,9 +2309,19 @@ async def _drive_fcc_turn(
                 }
                 return
 
-            if ptype == "user" and is_review_feedback(parsed):
+            if ptype == "user" and turn_end_review.is_review_feedback(parsed):
                 pre_block_answer = accumulated
-                logger.info("turn_end_review_push_seen corr=%s answer_chars=%s", correlation_id, len(accumulated))
+                if review_deadline is None:
+                    review_deadline = (
+                        time.monotonic()
+                        + turn_end_review.REVIEW_CEILING_SEC
+                        + turn_end_review.REVIEW_CEILING_GRACE_SEC
+                    )
+                logger.info(
+                    "turn_end_review_push_seen corr=%s answer_chars=%s ceiling_sec=%s grace_sec=%s",
+                    correlation_id, len(accumulated),
+                    turn_end_review.REVIEW_CEILING_SEC, turn_end_review.REVIEW_CEILING_GRACE_SEC,
+                )
             output_cap.observe(parsed)
             text, sid, _dur = extract_final_from_stream_event(parsed, accumulated=accumulated)
             if pre_block_answer is not None and ptype == "assistant" and parsed.get("parent_tool_use_id"):
@@ -2373,7 +2420,9 @@ async def _drive_fcc_turn(
     }
 
     if pre_block_answer is not None:
-        resolved = keep_answer(accumulated, pre_block_answer, completed=(exit_code == 0 or saw_result))
+        resolved = turn_end_review.keep_answer(
+            accumulated, pre_block_answer, completed=(exit_code == 0 or saw_result)
+        )
         logger.info(
             "turn_end_review_answer corr=%s kept_earlier=%s earlier_chars=%s after_push_chars=%s",
             correlation_id, resolved == pre_block_answer and accumulated != pre_block_answer,

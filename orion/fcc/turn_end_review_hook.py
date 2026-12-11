@@ -59,6 +59,14 @@ REVIEWED_KINDS = frozenset({"chat"})
 KEV_LAYOUT = "state"  # picked by the replay gate (docs/reports/2026-12-09-turn-end-review-kev-replay.md)
 MIN_BUDGET_LEFT_FRAC = 0.2
 REVIEW_CEILING_SEC = 120.0
+# The hook text asks the model to finish inside REVIEW_CEILING_SEC. The motor
+# cuts a review that is still running this long after that. Live reviews that
+# called the helper ran 155 s, 425 s and 1034 s (issue #4968). A review that
+# finishes inside the ceiling plus this grace is left alone.
+REVIEW_CEILING_GRACE_SEC = 15.0
+# Not a cut-short code (orion/harness/cut_short.py). A cut-short draft is built
+# from tool findings and would replace the answer from before the review.
+REVIEW_CEILING_ERROR_CODE = "fcc_turn_end_review_ceiling"
 STALE_GRACE_SEC = 120.0
 HOOK_TIMEOUT_SEC = 15
 # Every push starts with this, so the motor can tell our block from any other Stop hook's in the stream.
@@ -516,8 +524,8 @@ def is_review_feedback(event: dict) -> bool:
 def keep_answer(final_text: str | None, pre_block_answer: str | None, *, completed: bool) -> str | None:
     """The reply Juniper should get after a push.
 
-    No push seen: the final text as is. A cut turn (timeout, stall, cancel) after a push: the answer
-    from before the push, since the review did not finish. A finished turn: the earlier answer when the
+    No push seen: the final text as is. A cut turn (timeout, stall, cancel, or the review
+    ceiling) after a push: the answer from before the push, since the review did not finish. A finished turn: the earlier answer when the
     text after the push is empty or exactly KEEP_ANSWER, else the new full answer.
     """
     if pre_block_answer is None or not pre_block_answer.strip():

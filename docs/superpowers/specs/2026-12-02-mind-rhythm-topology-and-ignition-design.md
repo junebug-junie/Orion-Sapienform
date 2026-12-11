@@ -668,9 +668,11 @@ from Orion's second review. Live numbers are read-only reads of 2026-12-02, abou
   edges a day, measured over its 3-day retention), not experience. `topic_foundry_edges` (about 3.79M free-text
   pairs) is out of the backfill. It can come in only through its own eval, never as part of A2.
 - **R27. The replica gate needs a minimum count (Q6; corrected in rev 2.3, R35).** A week with no replica acts would pass R18 by default.
-  The gate counts only a week with at least 10 `curiosity.replica` or `curiosity.replica.answer` acts. Live
-  weekly counts: 18, 29, 24 in the last three full weeks, 12 so far this week. Every one of those acts must be an
-  experience event, and at least one must be cited through `experience_use`. The week starts only after #4257
+  The gate counts only a week with at least 10 closed replica acts that are allowed to be shown. Live
+  weekly counts of all replica acts: 18, 29, 24 in the last three full weeks, 12 so far this week. Plans
+  (`curiosity_replica_plan:`) and `holdback:control` acts are not required to be present (issue #4873, Juniper
+  2026-12-11: the week counts shown kinds only). Each shown act must be an experience event, and at least one
+  must be cited through `experience_use` by an organ other than curiosity. The week starts only after #4257
   is merged and deployed. #4257 is open today.
 - **R28. Muted is readable (Q7).** The R15 table is `replicant_delivery`: delivery id, event ref, replicant,
   mode (`tick` or `phase`), wild arm, outcome (`reacted`, `declined`, `bar_closed`, `shed`), shed reason, time.

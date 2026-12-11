@@ -114,6 +114,9 @@ TRANSCRIPT_COLUMNS = frozenset({
 })
 # Extension views PUBLIC can read; no grant file is expected to name them.
 PUBLIC_BY_EXTENSION = frozenset({"public.pg_stat_statements", "public.pg_stat_statements_info"})
+# These tables stay closed. The stripped view is the read. A re-grant fails here even when the
+# content sample misses the key (issue #4958, Orion's review of PR #4969).
+CLOSED_TABLES = ("public.cockpit_turn_sighting", "public.harness_turn_trace")
 _GRANT_RE = re.compile(r"GRANT\s+SELECT\s+ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$")
@@ -236,6 +239,8 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
     readable = set(read(READABLE_SQL))
+    out += [("table_reopened", f"orion_readonly can read {t}; the stripped view is the read")
+            for t in CLOSED_TABLES if t in readable]
     for f in GRANT_FILES:
         out += [("grant_missing", f"orion_readonly cannot read {r} ({f.name})")
                 for r in granted_relations(f.read_text()) if r not in readable]

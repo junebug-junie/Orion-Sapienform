@@ -98,6 +98,23 @@ def test_the_sweep_treats_the_views_as_transcripts_and_a_heavy_view_does_not_tab
     assert any(p.name == "2026-12-11_blind_turn_record_arm_keys.sql" for p in g.GRANT_FILES)
 
 
+def test_a_regranted_public_table_fails_the_gate_without_a_content_sample():
+    g = _gate()
+    views = {"orion_scope.cockpit_turn_sighting", "orion_scope.harness_turn_trace"}
+    granted = {r for f in g.GRANT_FILES for r in g.granted_relations(f.read_text())}
+    readable = sorted(granted | {"public.cockpit_turn_sighting"})
+
+    def read(q: str) -> list[str]:
+        if "has_column_privilege('orion_readonly', format" in q or "'json'::regtype" in q:
+            return []
+        if "pg_default_acl" in q:
+            return ["0"]
+        return readable
+
+    found = g.problems(read, lambda _s, full=False: (True, ["#rows|0"]), named=granted | views)
+    assert any(kind == "table_reopened" and "public.cockpit_turn_sighting" in text for kind, text in found)
+
+
 def test_a_reopened_public_table_fails_the_self_inquiry_check_and_a_view_alone_passes():
     from orion.curiosity.self_inquiry import SELF_INQUIRY_GRANTS_SQL
 

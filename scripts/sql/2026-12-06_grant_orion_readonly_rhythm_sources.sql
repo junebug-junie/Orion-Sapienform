@@ -16,6 +16,7 @@ BEGIN;
 SET LOCAL lock_timeout = '10s';
 
 GRANT SELECT ON public.endogenous_outreach_decisions TO orion_readonly;
+-- grammar_acts: scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql (issue #4858) revokes this. Re-running this line reopens the table.
 GRANT SELECT ON public.grammar_acts TO orion_readonly;
 GRANT SELECT ON public.gpu_pool_events TO orion_readonly;
 GRANT SELECT ON public.memory_crystallizations TO orion_readonly;

@@ -494,6 +494,10 @@ WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
     #     the restart window, where a held-back reply cannot be told from a treated one. An old treated sentence
     #     (null stamp and ' (treated)' or ' (treated, delivered)') is still read. A failure, a preemption, and
     #     "no answer made" drew no arm, so an empty stamp still reads.
+    # This query reads the raw table. The postgres role's search_path is "$user", public, so grammar_acts
+    # is public.grammar_acts. The read-role view (orion_scope.grammar_acts, issue #4858) nulls holdback:
+    # on replica rows. coalesce(null, '') would pass the control filter and a held-back row would enter
+    # the now. Do not point this query at that view.
     # Answer horizons are 24 h, so opened_at (the indexed column) is widened by two days.
     SourceQuery("replica_thought", """
 SELECT act_id, actor, verb, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note,

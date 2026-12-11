@@ -346,6 +346,10 @@ def test_readonly_grant_covers_measurable_sources(repo_root: Path):
     tables = {c.source.table for c in reg.clocks.values() if c.source.table != "UNVERIFIED"}
     tables.add("gpu_pool_events")
     # public.temporal_self_event stays revoked. Orion audits the arm-free view.
+    # grammar_acts is the other shape: this file still has the public GRANT, because
+    # re-running it must stay visible, and a later file revokes it
+    # (scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql).
+    # This test checks the grant text, not the live privilege after that later file.
     tables.discard("temporal_self_event")
     for table in sorted(tables):
         assert f"GRANT SELECT ON public.{table} TO orion_readonly;" in grant

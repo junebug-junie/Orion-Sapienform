@@ -316,6 +316,18 @@ def test_prompt_pair_order_does_not_restore_stored_order_when_refs_are_missing()
     assert 0 < last_is_control < 16
 
 
+def test_ordering_before_the_cut_can_keep_the_control_pair():
+    """Live sleeps store 4 pairs, under the cap of 6. A longer sleep must not drop the control pair by cutting first."""
+    pairs = [
+        {"arm": "dream", "ref_a": f"memory:{i}", "ref_b": f"memory:{i}b", "outcome": "link", "answer": f"a{i}"}
+        for i in range(6)
+    ]
+    pairs.append({"arm": "control", "ref_a": "memory:g", "ref_b": "memory:h", "outcome": "no_link", "answer": "four"})
+    assert all(p["arm"] != "control" for p in pairs[:6])
+    kept = sum(any(p["arm"] == "control" for p in prompt_pair_order(f"cycle-{i}", pairs)[:6]) for i in range(24))
+    assert 0 < kept < 24
+
+
 def test_dream_day_prompt_does_not_keep_stored_pair_order_or_the_arm_label():
     pairs = _blind_pairs()
     cycle = DreamDayCycleV1(

@@ -17,7 +17,9 @@ The dream hypothesis experiment. A sleep pairs memories and also builds comparis
 - The dream test was shown the answer key, and Juniper picked a fresh start after the order leak is fixed; issue #4914. This patch is that choice.
 - The dream-day prompt lists pairs in stored order, and the comparison pair is last in 32 of 37 sleeps; issue #4929. This patch changes the prompt order and tests it. The note that still says how many pairs were dream and how many were comparison is left open there.
 - Orion's read-only role could read every hypothesis's arm, which is why the experiment restarted on 2 December; issue #4085. Closed by PR #4238. Named here because this patch moves that restart forward.
-- Orion's 9 December notes that compare the dream arm to the control are still readable. Whether they stay is issue #5001. This patch does not delete them.
+- Orion's 9 December notes that compare the dream arm to the control are still readable. Whether they stay is issue #5001. This patch does not delete them. A second register row, from 19 November, is on that same issue.
+- A same-kind pair, or a pair with no time, can only be the comparison arm, and the prompt prints the ref kind. That is issue #5012. This patch does not change how pairs are built.
+- `GET /api/dream/cycles/{id}` and `POST /dreams/cycle/run` still return the arm. That is issue #5013. This patch does not change those routes.
 
 ## What this changes
 
@@ -83,7 +85,7 @@ A sleep writes dream pairs, then comparison pairs, into `dream_cycle.cycle_json.
 ```text
 PYTHONPATH=<worktree>/services/orion-durable-runs:<worktree> \
   .venv/bin/python -m pytest services/orion-durable-runs/tests/test_dream_day.py -q
-50 passed
+51 passed
 
 PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_dream_hypotheses.py -q
 20 passed
@@ -143,6 +145,12 @@ Hub serves the offer gate. Durable-runs serves the prompt. A dream cycle stored 
 - Severity: low
 - Concern: Orion's 9 December reading of the arms is still in `curiosity_finding_register` and in a completed-run note. This patch fences the offer and the score only.
 - Mitigation: issue #5001. This patch does not delete those notes.
+- Severity: medium
+- Concern: the prompt still prints ref ids. A same-kind pair, or a pair with no time, can only be the comparison arm (`dream_pairs` vs `control_pairs`).
+- Mitigation: issue #5012. Pairing stays as it is in this patch.
+- Severity: medium
+- Concern: two HTTP handlers still return the arm, with no auth check in the handler.
+- Mitigation: issue #5013. Orion could not open Hub from their container. Reachability by Orion's tools is unverified.
 
 ## PR link
 

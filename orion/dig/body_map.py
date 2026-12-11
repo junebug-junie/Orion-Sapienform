@@ -91,6 +91,9 @@ def _cached_importers(root: Path, shared: set[str]) -> dict:
 
     key = (str(root), tuple(sorted(shared)))
     now = time.monotonic()
+    expired = [k for k, (ts, _found) in _importer_cache.items() if now - ts >= _ATLAS_TTL_SEC]
+    for k in expired:
+        _importer_cache.pop(k, None)
     hit = _importer_cache.get(key)
     if hit is not None and now - hit[0] < _ATLAS_TTL_SEC:
         return hit[1]

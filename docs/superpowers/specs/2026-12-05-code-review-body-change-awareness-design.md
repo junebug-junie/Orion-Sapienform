@@ -484,7 +484,8 @@ In `orion/orion_day/gather.py` + `budget.py` / `day_input.py`:
   impact; otherwise they stay out of the letter body section (still in dig).
 - Cite `rb:…` / experience ids. Hard budget in Patch 4 (default target: 12
   briefs / ~2k chars). When more than 12 pass, the section says how many
-  passed and how many pull requests that was (`12 of N across M pull requests`).
+  passed and how many pull requests that was (`12 of N briefs across M pull requests`).
+  N counts briefs, including earlier rounds of a pull request whose latest round is already seated.
   The 12 slots take the latest round of each pull
   request first, then earlier rounds. Latest is a higher round number, then
   a later write time, then a greater brief id. A blank impact is one of three

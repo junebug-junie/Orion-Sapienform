@@ -40,7 +40,7 @@ An impact line of NONE is stored the same as a fence that omits the impact key. 
 
 A field note that cites a review, the packet Orion sees while writing that note, the dig review-brief list, the experience label, the day letter, and the sky now say which kind of blank review it was: a refused claim and its reason, no impact line written, or no review fence.
 
-When a Denver day has more body-touching reviews than fit, the letter says how many lines fit, how many passed, and how many pull requests that was. Short lines can show 12. A long impact line seats fewer than 12, and the cut line uses that smaller count.
+When a Denver day has more body-touching reviews than fit, the letter says how many lines fit, how many briefs passed, and how many pull requests that was. The word briefs is there because the count includes earlier rounds, not only the latest one. Short lines can show 12. A long impact line seats fewer than 12, and the cut line uses that smaller count.
 
 The preview call waits 90 seconds, and a successful atlas read is kept for ten minutes so the next pull request in the same round-up does not pay that read again.
 
@@ -156,7 +156,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
-Run both from the clean primary `main` checkout, together, and not while a letter run is in progress. Prime orders the letter once yesterday's day is closed. The last four finishes were 07:24, 07:34, 07:53, and 08:11 UTC. The schema comment still says an 08:30 window. That comment is the cushion, not a second clock.
+Run durable-runs first, then Hub, from the clean primary `main` checkout, and not while a letter run is in progress. The reader has to be up before Hub sends the new brief. Prime orders the letter once yesterday's day is closed. The last four finishes were 07:24, 07:34, 07:53, and 08:11 UTC. The schema comment still says an 08:30 window. That comment is the cushion, not a second clock.
 
 ## Risks / concerns
 

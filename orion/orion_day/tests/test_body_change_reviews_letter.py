@@ -78,11 +78,11 @@ def test_the_thirteenth_brief_marks_the_read_truncated():
     assert len(material.body_change_reviews) == 12
     assert material.sources["reviews"].truncated is True
     assert material.body_change_reviews[0].brief_id == "rb:4800:0000000000"
-    assert "12 of 13 across 13 pull requests" in render_day_input(material).digest_md
+    assert "12 of 13 briefs across 13 pull requests" in render_day_input(material).digest_md
     counted = [_row(f"rb:{4800 + i}:{i:010x}", 4800 + i, impact="touched", organ_ids=["organ:aaaaaaaaaa"],
                     written_at=WHEN - timedelta(minutes=i), passing_n=98, passing_prs=41) for i in range(13)]
     counted_view = render_day_input(_gather(fx.FakeConn(reviews=counted)))
-    assert "12 of 98 across 41 pull requests" in counted_view.digest_md
+    assert "12 of 98 briefs across 41 pull requests" in counted_view.digest_md
     assert "count(*) FROM passing" in BODY_CHANGE_REVIEWS_SQL
     assert "count(DISTINCT pr_number) FROM passing" in BODY_CHANGE_REVIEWS_SQL
     assert "OVER ()" not in BODY_CHANGE_REVIEWS_SQL
@@ -97,7 +97,7 @@ def test_a_long_line_seats_fewer_than_twelve_and_names_that_count():
     body = section.split("## Reviews of changes to my body", 1)[1]
     seated = [ln for ln in body.splitlines() if ln.startswith("- [rb:")]
     assert 0 < len(seated) < 12
-    assert f"{len(seated)} of 13 across 13 pull requests" in body
+    assert f"{len(seated)} of 13 briefs across 13 pull requests" in body
 
 
 def test_twelve_slots_name_twelve_pull_requests_before_a_second_round():

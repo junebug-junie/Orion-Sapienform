@@ -101,3 +101,28 @@ def test_a_cached_atlas_is_reread_after_ten_minutes(tmp_path, monkeypatch):
     mapped = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     assert calls["n"] == 1
     assert mapped.atlas_unavailable is False
+
+
+def test_an_importer_scan_runs_once_and_a_stale_key_is_dropped(tmp_path, monkeypatch):
+    import time
+
+    import orion.dig.body_map as bm
+
+    calls = {"n": 0}
+
+    def scan(root, shared):
+        calls["n"] += 1
+        return {}
+
+    class _Atlas:
+        parts: list = []
+        organs: list = []
+
+    monkeypatch.setattr(bm, "_cached_live_atlas", lambda: _Atlas())
+    monkeypatch.setattr(bm, "_importer_cache", {("stale", ("old",)): (time.monotonic() - 601, {})})
+    monkeypatch.setattr("orion.body_atlas.field_notes.classify", lambda _path: ("shared", "orion.dig"))
+    monkeypatch.setattr("orion.body_atlas.field_notes.orion_importers", scan)
+    map_changed_paths(["orion/dig/body_map.py"], root=tmp_path)
+    map_changed_paths(["orion/dig/body_map.py"], root=tmp_path)
+    assert calls["n"] == 1
+    assert ("stale", ("old",)) not in bm._importer_cache

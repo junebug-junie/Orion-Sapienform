@@ -120,7 +120,8 @@ def review_section_lines(material: OrionDayMaterialV1) -> list[str]:
         prs = material.body_change_review_prs
         if passing > seated:
             noun = "pull request" if prs == 1 else "pull requests"
-            note = f"- {seated} of {passing} across {prs} {noun}"
+            briefs = "brief" if passing == 1 else "briefs"
+            note = f"- {seated} of {passing} {briefs} across {prs} {noun}"
         else:
             note = "- more body-touching reviews were written this day than fit here"
         if spent + 1 + len(note) <= REVIEW_SECTION_CHARS:

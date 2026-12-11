@@ -134,6 +134,9 @@ Not deployed. No image build. Live pg_hba and live serial sequences were read on
 - Finding: `decide(True, 10, 9)` skipped, so a ledger ahead of the image looked current, and the role could INSERT that integer.
   - Fix: ahead refuses. The two ledger grants are SELECT only (`select_only` on the registry entry, so rule 9 does not demand a write).
   - Evidence: `tests/test_d1_checkpoint_skip.py` `test_a_ledger_ahead_of_the_library_is_refused`. A superuser can still insert the integer. The service role cannot.
+- Finding: CI's GPU pool scratch database has no `gpu_pool` schema, and boot now refuses to create one. The personality lifespan test starts the prune poller, which rejects a passwordless URL. `orion_scope.grammar_acts` exists in `scripts/sql` and was missing from the sky-trail view list.
+  - Fix: the scratch tests create the schema, then call the boot check. The personality lifespan test turns pruning off. `grammar_acts` is in `SCOPED_VIEWS`.
+  - Evidence: `services/orion-gpu-pool/tests/test_store_postgres.py`, `services/orion-gpu-pool/tests/test_schema_self_heal_postgres.py`, `services/orion-durable-runs/tests/test_personality_loop.py`, `orion/sky_trail/relations.py`. The view-list comparison matched locally. The Postgres scratch tests were not run here. CI runs them.
 
 ## Restart required
 

@@ -105,7 +105,14 @@ cd /mnt/scripts/Orion-Sapienform && git pull --ff-only && scripts/safe_docker_bu
 - Severity: low
 - Concern: a real wrapped reply has still not arrived since the 9 December deploy, so the unwrap path is still unverified on the live Hub.
 - Mitigation: the existing unwrap tests still pass. After the Hub restart, a normal reply should have no `reply_normalized` key. A wrapped reply should still log `session_roundup_reply_normalized`.
+- Severity: low
+- Concern: 70 Orion turns already stored still carry the false mark. Counted 2026-12-11: since midnight 9 December, 612 turns, 70 marks, all `refused:heading_before_block`, none of them unparsed. The next prompt does not read the key.
+- Mitigation: left in place. Clearing them is a live database write. issue #4989, waiting on Juniper.
+
+## Orion's first review
+
+Answered on the pull request. The mark is bookkeeping and a log line. The remaining refused shape is the case the parser already leaves unparsed, not a reply it then posts. The session-data path is a different, older signal. The 70 old rows stay until Juniper says otherwise (issue #4989).
 
 ## PR link
 
-Filled after the draft pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4976

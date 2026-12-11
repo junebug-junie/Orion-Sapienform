@@ -69,5 +69,15 @@ class Settings(BaseSettings):
     # stores it in bus_traffic_rollup_5m. Independent of MIRROR_GRAPH_ENABLED.
     MIRROR_TRAFFIC_ROLLUP_ENABLED: bool = Field(default=True)
 
+    # Thought paths (mind atlas Patch 1, PR #4942). A segment is kept after one
+    # cross-organ hop, closed after this many quiet seconds, and published as a
+    # batch on orion:bus:tract. The batch size (500) is fixed in code.
+    MIRROR_TRACT_ENABLED: bool = Field(default=True)
+    MIRROR_TRACT_IDLE_SEC: float = Field(default=120.0, gt=0)
+    MIRROR_TRACT_SWEEP_SEC: float = Field(default=10.0, gt=0)
+    MIRROR_TRACT_MAX_STEPS: int = Field(default=200, ge=2)
+    MIRROR_TRACT_BATCH_SEC: float = Field(default=60.0, gt=0)
+    MIRROR_TRACT_MAX_PENDING: int = Field(default=2000, ge=1)
+
 
 settings = Settings()

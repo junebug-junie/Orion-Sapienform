@@ -245,9 +245,10 @@ in cognition reads it yet.
 
 What happens:
 
-1. Every message the mirror receives is counted after its SQLite commit, so the rollup
-   counts what the raw log holds. Undecodable messages count too, and also count as
-   `decode_failures`.
+1. Every message the mirror receives is counted after its SQLite commit, except
+   messages on `orion:bus:tract`. Those stay in the raw log and stay out of
+   `message_count`. The mirror counts them in `self_published` instead.
+   Undecodable messages count too, and also count as `decode_failures`.
 2. The channel name is normalized against `orion/bus/channels.yaml` (dynamic reply
    channels collapse onto their wildcard entry). Uncataloged channels keep their literal
    name; past 2000 distinct names in one bucket the rest count under `__overflow__`.
@@ -291,6 +292,30 @@ Check it live:
 ```bash
 docker exec orion-athena-sql-db psql -U postgres -d conjourney -c "SELECT bucket_start, message_count, decode_failures, partial, jsonb_array_length(hops) FROM bus_traffic_rollup_5m ORDER BY bucket_start DESC LIMIT 5"
 ```
+
+### Thought paths
+
+Beside the rollup, the mirror keeps a thought path for each correlation id that
+hops from one organ to another. A step is a change of organ or channel. The same
+pair again only refreshes the idle clock. `organ_count` counts every organ that
+took a step, including an organ the 200-step cap then left out of the stored
+list. Channel changes on the first organ, before the hop, do not add an organ. A path closes after 120 quiet seconds,
+or when the process stops. Docker stop cancels the process, and it publishes
+the paths that were still open (`closed_by=shutdown`) before it exits. Compose
+gives that stop 30 seconds. Closed paths are published once a minute, up to 500
+per message, on `orion:bus:tract` (kind `bus.tract.batch.v1`). `orion-sql-writer`
+stores one row per path in `bus_tract` and deletes rows older than 180 days.
+
+The mirror's own `orion:bus:tract` messages stay in the 24-hour raw log. They
+stay out of traffic counts, hops, and paths, and they count in `self_published`.
+The day-after check compares distinct correlation ids that hopped, not the raw
+message total. A full publish queue drops the oldest path and adds that to the
+rollup's `tracts_dropped`. A failed publish puts the batch back and tries again.
+
+Config: `MIRROR_TRACT_ENABLED` (default `true`), `MIRROR_TRACT_IDLE_SEC` (120),
+`MIRROR_TRACT_SWEEP_SEC` (10), `MIRROR_TRACT_MAX_STEPS` (200),
+`MIRROR_TRACT_BATCH_SEC` (60), `MIRROR_TRACT_MAX_PENDING` (2000). Table:
+`services/orion-sql-db/manual_migration_mind_atlas_tract_v1.sql`.
 
 ---
 

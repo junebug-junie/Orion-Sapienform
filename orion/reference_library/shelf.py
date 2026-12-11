@@ -17,6 +17,7 @@ SOURCE_CLASSES = frozenset({"book", "paper", "article", "technical_doc", "note"}
 TEXT_SUFFIXES = frozenset({".txt", ".md"})
 _AUTHOR = re.compile(r"^Author:\s*(.+?)\s*$", re.I)
 _CLASS = re.compile(r"^Class:\s*(book|paper|article|technical_doc|note)\s*$", re.I)
+_FORM = re.compile(r"^Form:\s*(source_text|tool_digest)\s*$", re.I)
 _HEADING = re.compile(r"^#\s+(.+?)\s*$")
 _REFUSED_AUTHORS = frozenset({"orion", "orion sapienform"})
 
@@ -144,6 +145,8 @@ def _header_and_body(text: str, fallback_title: str) -> tuple[str, str, str, str
                 continue
             if m := _CLASS.match(line):
                 source_class = m.group(1).lower()
+                continue
+            if _FORM.match(line):
                 continue
         body_lines.append(line)
     if author.lower() in _REFUSED_AUTHORS:

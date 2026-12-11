@@ -167,6 +167,6 @@ The vector-writer README change already on this branch stays. It removes a Qdran
 
 ## Recommended next patch
 
-The shelf command is on main. A retained read now writes one markdown file into the shelf directory, one file per content hash. Hub mounts that directory at `/var/lib/orion/reference-library` and leaves the rest of `/mnt/orion-fcc` read-only. The harness still reads `/mnt/orion-fcc/reference-library`. A failed write does not fail the read. Journals and chat are not inputs.
+The shelf command is on main. A retained read now writes one markdown file into the shelf directory, one file per content hash. The heading is the reading's title when the seed has one. A `Form:` line says `tool_digest` for a web fetch and `source_text` for a page Hub read itself. A path inside the repo, a worktree, a session directory, or the shelf is refused. The shelf root is refused when it sits in those trees. Hub mounts that directory at `/var/lib/orion/reference-library` and leaves the rest of `/mnt/orion-fcc` read-only. The harness still reads `/mnt/orion-fcc/reference-library`. A failed write does not fail the read. Journals and chat are not inputs. Search counts the files in the directory. A matching table row stays unverified until a writer role exists (issue #4732).
 
 PageIndex is not this patch. It still needs its own design.

@@ -11,7 +11,14 @@ import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from orion.reference_library.shelf import ShelfError, _REFUSED_AUTHORS, library_gate
+from orion.reference_library.shelf import (
+    ShelfError,
+    _REFUSED_AUTHORS,
+    _is_inside,
+    assert_library_root,
+    library_gate,
+    shelf_forbidden,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,19 +43,27 @@ def title_from_url(url: str) -> str:
     return leaf[:120]
 
 
-def shelf_markdown(*, text: str, url: str, title: str | None = None, author: str = "unspecified") -> str:
-    """Markdown ingest will accept. Author Orion is refused."""
+def shelf_markdown(
+    *, text: str, url: str, title: str | None = None, author: str = "unspecified", form: str = "tool_digest",
+) -> str:
+    """Markdown ingest will accept. Author Orion is refused.
+
+    ``form`` says what the body is. ``tool_digest`` is the fetch tool's
+    summary. ``source_text`` is the page Hub read itself.
+    """
     cleaned = author.strip() or "unspecified"
     if cleaned.lower() in _REFUSED_AUTHORS:
         raise ShelfError(f"refusing author {cleaned!r}")
     heading = " ".join((title or title_from_url(url)).split())
     if not heading:
         heading = "Fetched page"
+    label = form.strip() if form.strip() in {"source_text", "tool_digest"} else "tool_digest"
     body = text.strip()
     return (
         f"# {heading}\n"
         f"Author: {cleaned}\n"
         f"Class: {source_class_for_url(url)}\n"
+        f"Form: {label}\n"
         f"\n"
         f"Source: {url}\n"
         f"\n"
@@ -57,20 +72,23 @@ def shelf_markdown(*, text: str, url: str, title: str | None = None, author: str
 
 
 def write_retained_fetch(
-    root: Path, *, text: str, url: str, sha256: str, title: str | None = None, author: str = "unspecified",
+    root: Path, *, text: str, url: str, sha256: str, title: str | None = None,
+    author: str = "unspecified", form: str = "tool_digest",
 ) -> str:
     """``written``, ``already_there``, ``empty``, or ``root_missing``.
 
     Raises ``OSError`` when the directory is there but the write fails.
+    Raises ``ShelfError`` when the directory sits inside the repo or a session folder.
     """
     if not text or not text.strip():
         return "empty"
     if not sha256 or not root.is_dir():
         return "root_missing"
+    assert_library_root(root, shelf_forbidden(_running_repo(), Path.home()))
     dest = root / f"{sha256}.md"
     if dest.is_file():
         return "already_there"
-    payload = shelf_markdown(text=text, url=url, title=title, author=author)
+    payload = shelf_markdown(text=text, url=url, title=title, author=author, form=form)
     tmp = root / f".{sha256}.md.tmp"
     tmp.write_text(payload, encoding="utf-8")
     os.replace(tmp, dest)
@@ -83,19 +101,69 @@ def file_retained_fetch(
     environ: dict[str, str] | None = None,
     root: Path | None = None,
     title: str | None = None,
+    form: str = "tool_digest",
 ) -> str:
-    """File one retained fetch when the shelf is on. Never raises."""
+    """File one retained fetch when the shelf is on. Never raises.
+
+    A ``file:`` URL or absolute path inside the repo, a worktree, a session
+    directory, or the shelf itself returns ``refused_source``. A shelf root
+    inside those trees returns ``refused_root``.
+    """
     env = os.environ if environ is None else environ
     ok, reason = library_gate(env)
     if not ok:
         return reason or "skipped"
     directory = root if root is not None else Path(env["REFERENCE_LIBRARY_ROOT"])
+    if not source_is_outside(url, directory):
+        logger.warning("shelf_route_refused_source url=%s", url)
+        return "refused_source"
     try:
-        status = write_retained_fetch(directory, text=text, url=url, sha256=sha256, title=title)
-    except (OSError, ShelfError) as exc:
+        status = write_retained_fetch(
+            directory, text=text, url=url, sha256=sha256, title=title, form=form,
+        )
+    except ShelfError as exc:
+        logger.warning("shelf_route_refused_root url=%s err=%s", url, exc)
+        return "refused_root"
+    except OSError as exc:
         logger.warning("shelf_route_not_written url=%s err=%s", url, type(exc).__name__)
         return "not_written"
     return status
+
+
+def source_is_outside(url: str, shelf_root: Path | None = None) -> bool:
+    """Web URLs are outside text. A path inside the repo or the shelf is not."""
+    path = _source_path(url)
+    if path is None:
+        return True
+    blocked = shelf_forbidden(_running_repo(), Path.home())
+    if shelf_root is not None:
+        blocked.append(shelf_root)
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        resolved = path
+    for root in blocked:
+        if _is_inside(resolved, root):
+            return False
+    return True
+
+
+def _source_path(url: str) -> Path | None:
+    raw = (url or "").strip()
+    if raw.startswith("/"):
+        return Path(raw)
+    parts = urlsplit(raw)
+    if parts.scheme.lower() == "file":
+        return Path(unquote(parts.path))
+    return None
+
+
+def _running_repo() -> Path:
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "orion").is_dir() and (parent / "services").is_dir():
+            return parent
+    return Path("/mnt/scripts/Orion-Sapienform")
 
 
 def _match_directory_owner(root: Path, dest: Path) -> None:

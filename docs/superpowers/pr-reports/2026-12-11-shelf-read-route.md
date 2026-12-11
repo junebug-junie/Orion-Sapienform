@@ -31,10 +31,10 @@ It does not copy journals or chat. It does not read PDFs. It does not build a Pa
 ## Summary
 
 - `file_retained_fetch` writes `{sha256}.md` when the shelf flag is on.
-- `retain_fetch_texts` calls it after the snapshot is stored.
-- A document Hub already held is filed from the read pipeline.
+- The read pipeline files the seed's title and a `Form:` line before retain drops the page.
+- A repo path, a worktree path, or a shelf root inside those trees is refused.
 - Hub mounts the host shelf directory at `/var/lib/orion/reference-library`. `/mnt/orion-fcc` stays read-only in Hub.
-- Author Orion is still refused. The file's author is `unspecified`.
+- Author Orion is still refused. The file's author is `unspecified`. The fetch does not carry an author.
 
 ## Outcome moved
 
@@ -52,8 +52,8 @@ Hub read pipeline, the shelf writer, Hub compose, Hub env example. No bus channe
 
 - `orion/reference_library/route.py`: the file writer
 - `orion/reference_library/tests/test_route.py`: hash, class, flag, failure, retain
-- `orion/world_pulse_read/fetch_text.py`: file after a successful retain
-- `services/orion-hub/scripts/world_pulse_read_pipeline.py`: file a document Hub already held
+- `orion/world_pulse_read/fetch_text.py`: retain stores the snapshot and does not write the shelf
+- `services/orion-hub/scripts/world_pulse_read_pipeline.py`: file the seed title, the form, and refuse a repo path
 - `services/orion-hub/docker-compose.yml`: writable shelf mount
 - `services/orion-hub/.env_example`: flag, root, host path
 - `services/orion-harness-governor/tests/test_governor_docker_wall.py`: the mount is not the FCC tree
@@ -83,9 +83,9 @@ PYTHONPATH=/mnt/scripts/Orion-Sapienform-shelf-read-route \
   /mnt/scripts/Orion-Sapienform/.venv/bin/pytest \
   orion/reference_library/tests/test_route.py \
   services/orion-harness-governor/tests/test_governor_docker_wall.py::test_hub_shelf_mount_is_not_the_fcc_tree \
-  services/orion-harness-governor/tests/test_governor_docker_wall.py::test_only_the_governor_mounts_the_sandbox_writable \
+  services/orion-hub/tests/test_world_pulse_read_assertion_links.py \
   -q
-10 passed
+39 passed
 ```
 
 ## Evals run
@@ -102,9 +102,9 @@ No image build. Hub must be recreated from main after merge before a live read w
 
 ## Review findings fixed
 
-- Finding: none yet. This is the write Orion said was missing.
-- Fix: none
-- Evidence: `test_retain_writes_the_shelf_file` passed.
+- Finding: a document path inside the repo was filed, the seed title was dropped, and the writer did not check the shelf root.
+- Fix: refuse those paths, pass `seed.title`, label `Form:`, and run the same root check search uses.
+- Evidence: `test_repo_file_is_refused`, `test_seed_title_is_the_heading`, `test_root_inside_the_repo_is_refused`, `test_retain_stores_the_snapshot_and_does_not_file`.
 
 ## Restart required
 

@@ -90,6 +90,10 @@ PYTHONPATH=<worktree>/services/orion-durable-runs:<worktree> \
 
 PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_dream_hypotheses.py -q
 20 passed
+
+PYTHONPATH=<worktree> .venv/bin/python -m pytest services/orion-hub/tests/test_dream_routes.py::test_scorecard_reuses_scoring_and_refuses_unavailable_graph -q
+1 passed
+The scorecard fixture is born one hour after RESTARTED_AT. A fixed 2026-12-03 birth fell behind the new clock and the contract check failed.
 ```
 
 ## Evals run

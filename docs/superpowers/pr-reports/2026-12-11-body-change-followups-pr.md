@@ -18,11 +18,11 @@ PR #4984 seated one review memory per pull request and added the letter section 
 
 ## Related tickets
 
-A blank impact was one sentence for a refused claim, a fence with no impact line, and an answer with no fence. Issue #4884.
+A blank impact was one sentence for a refused claim, a fence with no impact line, and an answer with no fence. Issue #4884. Fixes #4884.
 
-The letter said more reviews existed than fit, and did not say how many. Issue #5007.
+The letter said more reviews existed than fit, and did not say how many. Issue #5007. Fixes #5007.
 
-Hub's body-map preview times out at 15 seconds, and the endpoint takes about 52, so Orion is never shown which organs a pull request touches. Issue #4832.
+Hub's body-map preview times out at 15 seconds, and the endpoint takes about 52, so Orion is never shown which organs a pull request touches. Issue #4832. This raises that one call to 90 seconds and reuses a successful atlas read for ten minutes. The issue stays open until a round-up log shows `organs=<n>` and a new written row has a non-empty prompt map.
 
 The seat rule is already option D, and the missed 15% bar is accepted. A separate review organ will not be built. Issue #4876, closed as not planned.
 
@@ -125,9 +125,9 @@ Not run. The change is not deployed. Hub and durable-runs must restart together 
 
 ## Review findings fixed
 
-- Finding: `count(DISTINCT pr_number) OVER ()` is not implemented in this Postgres.
-  - Fix: count the filtered set with a subquery, and pin that the SQL has no window `OVER ()`.
-  - Evidence: `EXPLAIN` of the letter query planned on the live database. The letter tests passed.
+- Finding: `count(DISTINCT pr_number) OVER ()` is not implemented in this Postgres. A review pass named that form and said the letter section would be marked missing.
+  - Fix: count the filtered set with a subquery, `(SELECT count(DISTINCT pr_number) FROM passing)`. The committed query has no window `OVER ()`.
+  - Evidence: `EXPLAIN` of the letter query planned on the live database. The letter tests assert `OVER ()` is absent and passed.
 
 ## Restart required
 

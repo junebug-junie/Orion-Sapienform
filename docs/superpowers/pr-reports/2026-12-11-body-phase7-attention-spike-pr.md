@@ -95,9 +95,12 @@ No Docker. No service is rebuilt.
 
 ## Review findings fixed
 
-- Finding: none yet. This is a design for review.
-  - Fix: none
-  - Evidence: none
+- Finding: a 60 second stamp on `held_since` misses a log whose median gap is 94.2 seconds.
+  - Fix: the body actor stamps the newest held row when `generated_at` is inside twice the measured median gap. The 60 second rule stays only as how long the worker keeps a hold through a missed reading.
+  - Evidence: the spike's bind section. Median remeasured this turn: 94.2 seconds over 445 gaps on 2026-12-10.
+- Finding: appending the hold onto `frame.open_loops` hands a fake 0.0 loop to coalition, stance, the self-model, retrieval, and the salience lookup.
+  - Fix: the hold lives only on the three new fields. No salience is invented. The posterior flag stays off.
+  - Evidence: the spike names those readers and acceptance checks 1 and 4.
 
 ## Restart required
 

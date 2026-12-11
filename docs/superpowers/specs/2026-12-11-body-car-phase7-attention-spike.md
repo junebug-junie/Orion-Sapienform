@@ -65,23 +65,34 @@ Also:
 
 The worker reads the newest `PhysicalBodyStateV1` on `orion:physical_body:state`. It does not read `embodied_body_event`. That table's `session_opened` is the Uno serial session. Its `session_ended` is the lease end (`detail.lease_id`). Heartbeats are not stored, and `detail` does not carry `orion_session.status`. A count of those kinds cannot say whether the lease is live.
 
-The worker sets the hold after `broadcast_projection_from_frame`, so the contest cannot clear it. It also appends one open loop with that id onto the stored `frame.open_loops`, after the winner is already chosen, so a later salience read can find it. That append does not select the loop. Rules:
+The worker sets the hold after `broadcast_projection_from_frame`, so the contest cannot clear it. It does not append a loop onto `frame.open_loops`. `OpenLoopV1` requires a description and defaults salience, combined salience, novelty, askability, and top-down bias to 0.0. These readers walk that list:
+
+- `coalition_ids_from_association` in `orion/thought/coalition.py` puts every loop id into the turn's coalition.
+- `orion/thought/stance_react.py` publishes those ids into the stance pass.
+- `orion/substrate/attention_self_model.py` counts the loops and takes the max top-down bias.
+- `orion/memory/retrieval_intent.py` treats any loop as retrieval intent `open_loop`.
+- `orion/memory/crystallization/active_packet.py` copies the list into a memory packet.
+- `_LOOP_SALIENCE_SQL` in `orion/grammar/act_ledger.py` and `load_loop_salience` in `orion/autonomy/world_settlement_store.py` read `salience` off the list.
+
+A bare append would hand all of them a fake 0.0 loop. The hold lives only on the three new fields.
+
+Rules:
 
 1. State `observed_at` inside 12 seconds and status `live`: set the hold.
 2. State fresh and status not `live` (`pending_rc_proof`, `ended`, or missing): clear the hold. A stored `session_ended` row is not the clear. The next fresh state is.
-3. Read failed, or the state is older than 12 seconds: keep the hold only while `held_since` is inside 60 seconds. Past that, clear it. There is no tick counter. Substrate-runtime restarting does not keep a count, and it does not need one. The next state message sets the hold again if the lease is still live.
+3. Read failed, or the state is older than 12 seconds: keep the hold only while `held_since` is inside 60 seconds. Past that, clear it. There is no tick counter. Substrate-runtime restarting does not keep a count, and it does not need one. The next state message sets the hold again if the lease is still live. This 60 seconds is how long the worker keeps a hold through a missed reading. It is not the stamp window.
 
 Bind, in `bind_act_to_workspace`:
 
-- Actor `orion-body-runtime`: read `held_open_loop_id` from the newest broadcast row that has one. Do not use the 90 second window and do not use `dwell_ticks`. Those belong to the contest winner. The live log is written much slower than 90 seconds (issue #3817), and it has been stopped since 2026-12-10 14:20Z (issue #5004). A 90 second gate would make the hold unstampable even after the log moves. Stamp when the row's `held_since` is inside 60 seconds of the act's open. Do not look at `selected_open_loop_id`.
+- Actor `orion-body-runtime`: read `held_open_loop_id` from the newest broadcast row that has one. Do not use the 90 second window and do not use `dwell_ticks`. Those belong to the contest winner. Do not stamp from `held_since`. That timestamp is the state's `observed_at` when the row was written, so it ages with the row. Stamp when the row's `generated_at` is inside twice the measured median gap of the act's open. The floor of that window is the configured broadcast interval (30 seconds today). On 2026-12-10 the median gap was 94.2 seconds over 445 gaps, while the container's interval was 30 seconds. The 30 seconds is the sleep after the tick, not the gap between rows. The tick takes a full graph snapshot first (`store.snapshot()` inside `_attention_broadcast_tick`), then the loop sleeps. That is why a 30 second setting produced a 94 second median (issue #3456). A 60 second stamp window would miss most of those rows. Do not hardcode 60, 90, or 188. Measure the gap after the log is moving, and set the window from that measurement. Do not look at `selected_open_loop_id`.
 - Actor `hub.chat_reply`: unchanged. It still uses the 90 second window and stamps only when the selected winner is `world:chat`.
 - Do not let a chat reply stamp the hold. Do not let a traverse act stamp `world:chat`.
 
 `bind_workspace_winner` stays the rule for the selected slot. The hold is a separate branch, used only by the actor whose map entry is `world:body`.
 
-Do not turn on `ORION_BODY_TRAVERSE_POSTERIOR`. A stamp can exist. An `acted` verdict on `world:body` still cannot, until a real witness grades the close. `write_orion_loop_outcome` looks up salience in `frame.open_loops`. The appended loop is what that lookup finds later. Until the posterior flag is on, that lookup is not used for a traverse close. A chat reply's `acted` verdict stays on the chat loop.
+Do not turn on `ORION_BODY_TRAVERSE_POSTERIOR`. A stamp can exist. An `acted` verdict on `world:body` still cannot, until a real witness grades the close. There is no salience on the hold, and this spike does not invent one. `write_orion_loop_outcome` looks salience up in `frame.open_loops`. That lookup is a later concern, for the patch that turns the posterior on. Until then it is not used for a traverse close. A chat reply's `acted` verdict stays on the chat loop.
 
-The hold cannot be seen on a broadcast row until the log is writing again (issue #5004). The flag stays off until then, and until one live session is seen to set the hold and clear it.
+The hold cannot be seen on a broadcast row until the log is writing again (issue #5004). The flag stays off until the log is moving, the measured median gap is one this window covers, and one live session is seen to set the hold and clear it.
 
 ### Metric gate (the "session is live" bit)
 
@@ -100,6 +111,7 @@ The code patch, after this design is accepted:
 - `orion/schemas/attention_candidate.py` (the id constant)
 - `orion/schemas/registry.py` if the projection snapshot test pins the fields
 - `services/orion-substrate-runtime/app/worker.py` (read the newest body state, set the hold after the frame)
+- `services/orion-body-runtime/app/body_state.py` (one line: the battery leaf reason still says "issue #4448 allowance"; cite the 2026-12-11 decision)
 - `orion/grammar/act_ledger.py` (`_BROADCAST_AT_SQL` returns the hold keys; the body actor reads them; the chat actor does not)
 - `orion/bus/channels.yaml` (add the consumer)
 - the substrate-runtime settings flag and `.env_example`
@@ -125,16 +137,16 @@ This design change already edits:
 
 ## Acceptance checks
 
-1. Fresh state, status `live`: the hold's loop id is `open_loop_id` of that lease, `held_since` is the state's `observed_at`, and the selected winner is unchanged. The same id is on `frame.open_loops` and is not the selected loop.
+1. Fresh state, status `live`: the hold's loop id is `open_loop_id` of that lease, `held_since` is the state's `observed_at`, and the selected winner is unchanged. The id is not added to `frame.open_loops`.
 2. Fresh state, status `pending_rc_proof`, `ended`, or no session: the hold is empty.
 3. A failed or stale read keeps the hold only while `held_since` is inside 60 seconds. Older than that, the hold is empty. No tick counter is consulted.
-4. On one broadcast, chat is the selected winner and the hold is set. A chat reply stamps `world:chat` through the existing 90 second path. A traverse act stamps the hold through the new keys, with no 90 second cutoff and no `dwell_ticks` check. Neither stamps the other's loop. The traverse act does not write `acted` while the posterior flag is off.
+4. On one broadcast, chat is the selected winner and the hold is set. A chat reply stamps `world:chat` through the existing 90 second path. A traverse act stamps the hold when the row's `generated_at` is inside twice the measured median gap of the act's open. It does not use `held_since`, `dwell_ticks`, or the 90 second cutoff. Neither stamps the other's loop. The traverse act does not write `acted` while the posterior flag is off. `frame.open_loops` is unchanged by the hold.
 5. The car id does not appear in `_world_first_external_candidates`. `yield_reading_to_chat` is unchanged.
 6. Flag off: the hold fields stay empty. Motors are not referenced from the hold or the bind branch.
 7. Wiring §7 and parent §18.2 both say exploration is allowed without a meter, and both say unattended drive stays locked.
 
 ## Recommended next patch
 
-One patch, flag off: the hold fields, the bus read, the bind query, the channel consumer line, and the tests above. No Hermes rebuild. No Hub rebuild. Rebuild `orion-substrate-runtime` (it writes the row and reloads the model) and `orion-sql-writer` (it runs the act bind). Turn the flag on only after issue #5004 shows the broadcast log moving again, and after one live session is seen to set the hold and clear it.
+One patch, flag off: the hold fields, the bus read, the bind query, the channel consumer line, the tests above, and the battery leaf reason in `body_state.py`. No Hermes rebuild and no Hub rebuild for the attention path. The reason string is on the body runtime, so that one line shows on the live state only after a later body-runtime deploy. Rebuild `orion-substrate-runtime` (it writes the row and reloads the model) and `orion-sql-writer` (it runs the act bind). Turn the flag on only after issue #5004 shows the broadcast log moving again, the measured median gap is one the stamp window covers, and one live session is seen to set the hold and clear it.
 
 After that flag is on, the following patch is the one that was deferred here: long jobs let go of the GPU while a session is live, and pick up at the next real boundary. The roaming loop waits until something can measure a place.

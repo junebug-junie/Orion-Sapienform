@@ -46,7 +46,12 @@ clocks:
       field digester is 2 s. _tick calls save_field or commit_digest_tick,
       which insert substrate_field_state.generated_at (timestamptz, a new
       tick_id each tick). FIELD_DIGESTER_IDLE_TICK_ENABLED defaults true, so
-      an idle poll writes a row too. This tick runs field decay
+      an idle poll writes a row too. That row is a wake-up, so a stretch
+      with no biometric readings still measures about 2 s. The census window
+      is 14 days. prune_field_state drops rows older than
+      FIELD_STATE_RETENTION_HOURS (default 72), so the rows cover at most
+      about three days and source_coverage_sec is that span. This tick runs
+      field decay
       (BIOMETRICS_FIELD_DECAY_RATE 0.92) every 2 s while biometrics arrive
       every 15 s (EQUILIBRIUM_PUBLISH_INTERVAL_SEC) to 30 s
       (OFFICE_PUBLISH_INTERVAL_SEC): 44% of a reading is gone between two real
@@ -491,7 +496,9 @@ clocks:
       step that changes the situation publishes durable.run.state.v1;
       sql-writer stores substrate_durable_run_state.generated_at where
       workflow is situation.update. The measured gap is the change rate, not
-      the 900 s tick.
+      the 900 s tick. The pass logs rhythm_band_alarm when that gap leaves
+      band 2 (above 1 hour) and rhythm_source_mismatch when it is more than
+      ten times 900 s. The row stores the gap. It does not store a drift flag.
 
   orion-durable-runs.self_monitor:
     organ: metacognition

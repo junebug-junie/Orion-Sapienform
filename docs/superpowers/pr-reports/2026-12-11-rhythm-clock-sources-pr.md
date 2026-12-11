@@ -94,6 +94,8 @@ POSTGRES_URI=postgresql://localhost/conjourney \
 
 /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_rhythm_registry.py
 check_rhythm_registry: OK (157 period keys, 46 source kinds, 19 kinds on clocks, 159 exemptions)
+
+After the receipt-poll and situation notes were clarified, the registry tests and the checker were run again: 32 passed, check_rhythm_registry OK. The measure SQL did not change, so the measure-loop file was not re-run.
 ```
 
 The worktree has no `services/orion-durable-runs/.env`. One measure-loop test imports the service settings at import time, so the run set POSTGRES_URI to a local placeholder. It does not connect.
@@ -116,6 +118,12 @@ Not run. This patch does not change a service image, a port, or the measure loop
 - Finding: the day-close note said the row is written at 07:00 UTC. The chronicle sets closed_at to Denver local midnight, which is 07:00 UTC in winter and 06:00 UTC in summer.
   - Fix: the note now says Denver local midnight, and both UTC hours.
   - Evidence: `orion/temporal_self/day.py` `day_window` is the half-open Denver day, and `orion/temporal_self/arcs.py` sets `closed_at=day_end`. Registry tests re-run: 59 passed.
+- Finding: the receipt-poll note did not say the table is pruned at 72 hours, or that an idle tick still measures about 2 s when no biometric reading arrived.
+  - Fix: the note now says both. The census window stays 14 days. The source stays every field-state row, because this clock is the poll, not a reading.
+  - Evidence: `prune_field_state` deletes rows older than `FIELD_STATE_RETENTION_HOURS` (default 72). Live plan for the 14-day query is a sequential scan of the retained table, about 122k rows, because every retained row is inside 14 days. The `generated_at` index exists and is not used for that predicate.
+- Finding: the situation note did not say what the census logs when the change gap is slower than the 900 s tick.
+  - Fix: the note names `rhythm_band_alarm` above band 2's 1 hour ceiling, and `rhythm_source_mismatch` above ten times 900 s. The row stores the gap and no drift flag.
+  - Evidence: `band_verdict` in `orion/rhythm/bands.py`. Band 2's ceiling is 3600 s. `SOURCE_MISMATCH_FACTOR` is 10.
 - Finding: the world-pulse note did not say that a dry run writes no row, and it did not say created_at is the insert time.
   - Fix: the note now says a dry run writes no row, the example sets ACTIONS_WORLD_PULSE_RUN_DRY_RUN=false, and created_at is the insert time.
   - Evidence: `emit_sql_runtime` returns before publish when `run.dry_run` is true. `services/orion-actions/.env_example` sets ACTIONS_WORLD_PULSE_RUN_DRY_RUN=false. The review found no other material issue. The measure loop, the 19 experience-event clocks, and the required note words were left as they were.
@@ -148,8 +156,10 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 - Concern: a world-pulse retry the same morning, or a reminiscence run id ending in -a2, writes a second row and a short gap.
 - Mitigation: the notes say so. The period was not changed. The measure pass was not given a new per-day collapse.
 
-No issue was opened or closed in this branch except the fix for issue #4874, which this pull request names.
+Opened issue #4998. A clock whose query returns no rows is stored as a measured silence (tick_count 0, burst, skip_reason null). This pull request does not change that. The measure loop was left as it is.
+
+This pull request names the fix for issue #4874. It does not close any other issue.
 
 ## PR link
 
-Opened as a draft from this branch. The link is the pull request this report is filed on.
+https://github.com/junebug-junie/Orion-Sapienform/pull/4981

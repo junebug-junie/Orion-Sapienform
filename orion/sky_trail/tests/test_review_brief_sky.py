@@ -62,14 +62,30 @@ def test_the_letter_cite_opens_the_same_brief():
         ("body_change_review_event", rows({
             "brief_id": BRIEF, "pr_number": 4781, "impact": None,
             "refused_impact": "the grasp changed",
+            "refusal_reason": "every impact sentence carries a label",
             "body_map": [], "write_body_map": [{"organ_id": "organ:aaaaaaaaaa"}],
             "flags": {},
         })),
     ])
     dossier = _go(f"rb:{BRIEF.split(':', 1)[1]}", db)
     assert dossier.ref.startswith("rb:")
-    assert "code record, impact refused" in dossier.plain and "noticed" not in dossier.plain
+    assert "code record, impact refused: every impact sentence carries a label" in dossier.plain
+    assert "noticed" not in dossier.plain
     assert "dig field-note 4781" in dossier.plain
+
+
+def test_the_experience_names_a_refused_impact_and_its_reason():
+    db = FakeDb([
+        ("WHERE event_id = :id", rows(_event())),
+        ("body_change_review_event", rows({
+            "brief_id": BRIEF, "pr_number": 4781, "impact": None,
+            "refused_impact": "the grasp changed",
+            "refusal_reason": "every impact sentence carries a label",
+        })),
+    ])
+    dossier = _go(f"experience:{EVENT_ID}", db)
+    assert "code record, impact refused: every impact sentence carries a label" in dossier.plain
+    assert "noticed" not in dossier.plain
 
 
 def test_a_bad_review_brief_id_is_unknown_and_a_missing_row_is_a_dossier():

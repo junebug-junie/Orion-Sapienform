@@ -53,7 +53,7 @@ def test_two_body_touching_briefs_are_cited_and_the_tooling_record_is_not():
     assert material_ref_records(material)[IMPACT]["pr_number"] == 4812
     window = orion_day_window(DAY)
     assert (BODY_CHANGE_REVIEWS_SQL, (window.window_start, window.window_end,
-                                      datetime.fromisoformat("2026-12-06T00:00:00+00:00"), 13)) in conn.calls
+                                      datetime.fromisoformat("2026-12-06T00:00:00+00:00"), 200)) in conn.calls
 
 
 def test_the_flag_off_does_not_read_reviews():
@@ -81,14 +81,29 @@ def test_the_thirteenth_brief_marks_the_read_truncated():
     assert "more body-touching reviews were written this day than fit here" in render_day_input(material).digest_md
 
 
+def test_twelve_slots_name_twelve_pull_requests_before_a_second_round():
+    rows = [_row(f"rb:4900:{i:010x}", 4900, impact="touched", organ_ids=["organ:aaaaaaaaaa"],
+                 written_at=WHEN - timedelta(minutes=i)) for i in range(12)]
+    rows.append(_row("rb:4901:bbbbbbbbbb", 4901, impact="older touch", organ_ids=["organ:aaaaaaaaaa"],
+                     written_at=WHEN - timedelta(hours=5)))
+    material = _gather(fx.FakeConn(reviews=rows))
+    ids = [r.brief_id for r in material.body_change_reviews]
+    assert len(ids) == 12
+    assert ids[0] == "rb:4900:0000000000"
+    assert "rb:4901:bbbbbbbbbb" in ids
+
+
 def test_a_refused_impact_is_named_on_the_code_record_line():
     conn = fx.FakeConn(reviews=[
-        _row(CODE, 4813, organ_ids=["organ:aaaaaaaaaa"], refused_impact="the grasp changed"),
+        _row(CODE, 4813, organ_ids=["organ:aaaaaaaaaa"], refused_impact="the grasp changed",
+             refusal_reason="every impact sentence carries a label"),
     ])
     material = _gather(conn)
-    assert material.body_change_reviews[0].impact_refused is True
+    review = material.body_change_reviews[0]
+    assert review.impact_refused is True
+    assert review.refusal_reason == "every impact sentence carries a label"
     section = render_day_input(material).digest_md
-    assert "code record, impact refused" in section
+    assert "code record, impact refused: every impact sentence carries a label" in section
     assert "noticed" not in section.split("## Reviews of changes to my body", 1)[1]
 
 
@@ -115,6 +130,6 @@ def test_a_day_that_holds_only_a_review_is_not_empty():
 def test_the_review_sql_uses_the_prompt_map_then_the_write_map():
     sql = " ".join(BODY_CHANGE_REVIEWS_SQL.split())
     assert "body_map" in sql and "write_body_map" in sql and "atlas_gap" in sql
-    assert "refused_impact" in sql
+    assert "refused_impact" in sql and "refusal_reason" in sql
     assert "payload_json" not in sql.split("SELECT", 1)[1].split("FROM", 1)[0] or "payload_json->>" in sql
     assert "SELECT *" not in sql

@@ -342,6 +342,8 @@ class BodyChangeReviewLetterV1(_Model):
     # The fence had impact words and the check dropped them. The line says so. A plain code record
     # (Orion wrote no impact) stays "code record".
     impact_refused: bool = False
+    # Why the check dropped the impact, when it did. Empty when Orion wrote no impact.
+    refusal_reason: str | None = None
     organ_ids: list[str] = Field(default_factory=list)
     flags: list[str] = Field(default_factory=list)
 

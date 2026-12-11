@@ -611,13 +611,16 @@ async def gather_dream_day(conn: Any, letter_date: date) -> DreamDayNightV1:
 
 
 REVIEWS_LIMIT = 12
-REVIEWS_FETCH = REVIEWS_LIMIT + 1
+# One Denver day has been about 100 written briefs. Fetch the day, then keep 12.
+# The 12 are the latest round of each pull request first, then earlier rounds.
+REVIEWS_FETCH = 200
 # One map: the prompt-time body_map when it has entries, else the write-time map (the chronicle's rule).
 # A tooling-only code record (no impact, no organ, no atlas gap) is not a body change and is left out.
 BODY_CHANGE_REVIEWS_SQL = """
 SELECT brief_id, pr_number, written_at,
   NULLIF(btrim(payload_json->>'impact'), '') AS impact,
   NULLIF(btrim(payload_json->>'refused_impact'), '') AS refused_impact,
+  NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason,
   payload_json->'flags' AS flags,
   (SELECT COALESCE(json_agg(DISTINCT e->>'organ_id') FILTER (WHERE COALESCE(e->>'organ_id', '') <> ''), '[]'::json)
      FROM jsonb_array_elements(m.entries) e) AS organ_ids,
@@ -665,6 +668,7 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
         return None
     impact = " ".join(str(row["impact"] or "").split()) or None
     refused = bool(" ".join(str(row.get("refused_impact") or "").split()))
+    reason = " ".join(str(row.get("refusal_reason") or "").split()) or None
     organs = _str_list(row["organ_ids"])
     atlas_gap = _bool(row["atlas_gap"]) is True
     if not impact and not organs and not atlas_gap:
@@ -676,6 +680,7 @@ def _review_item(row: Any, start: datetime, end: datetime, floor: datetime) -> B
     return BodyChangeReviewLetterV1(
         brief_id=brief_id, pr_number=pr_number, written_at=written, impact=impact,
         code_record=impact is None, impact_refused=impact is None and refused,
+        refusal_reason=reason if impact is None else None,
         organ_ids=organs, flags=_flag_names(row["flags"]),
     )
 
@@ -685,9 +690,28 @@ async def gather_body_change_reviews(conn: Any, start: datetime, end: datetime) 
     floor = datetime.fromisoformat(REVIEWS_BEGAN_AT)
     rows = await conn.fetch(BODY_CHANGE_REVIEWS_SQL, start, end, floor, REVIEWS_FETCH)
     items = [item for row in rows if (item := _review_item(row, start, end, floor)) is not None]
-    items.sort(key=lambda r: r.brief_id)
-    items.sort(key=lambda r: r.written_at, reverse=True)
-    return items[:REVIEWS_LIMIT], len(items) > REVIEWS_LIMIT
+    ordered = _latest_round_first(items)
+    return ordered[:REVIEWS_LIMIT], len(ordered) > REVIEWS_LIMIT or len(rows) >= REVIEWS_FETCH
+
+
+def _latest_round_first(items: list[BodyChangeReviewLetterV1]) -> list[BodyChangeReviewLetterV1]:
+    """The latest round of each pull request, newest first, then earlier rounds.
+
+    A day with 90 briefs and a cap of 12 should name 12 pull requests before it repeats one.
+    Earlier rounds still fill slots that are left.
+    """
+    newest: dict[int, BodyChangeReviewLetterV1] = {}
+    for item in items:
+        held = newest.get(item.pr_number)
+        if held is None or (item.written_at, item.brief_id) > (held.written_at, held.brief_id):
+            newest[item.pr_number] = item
+    first = list(newest.values())
+    first.sort(key=lambda r: r.brief_id)
+    first.sort(key=lambda r: r.written_at, reverse=True)
+    rest = [item for item in items if item is not newest[item.pr_number]]
+    rest.sort(key=lambda r: r.brief_id)
+    rest.sort(key=lambda r: r.written_at, reverse=True)
+    return first + rest
 
 
 async def gather_orion_day(

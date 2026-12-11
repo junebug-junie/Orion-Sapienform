@@ -24,7 +24,7 @@ Issue #4463: the epic for putting code-review body changes into the letter and t
 
 The now keeps one review memory per pull request, the latest round in the window. Earlier rounds stay stored, so the sky and the letter can still open them.
 
-The day letter gains a section, `## Reviews of changes to my body`, when that Denver day has a brief that names a body part, leaves an atlas gap, or carries impact words. A tooling-only code record is left out. A code record is labeled `code record`.
+The day letter gains a section, `## Reviews of changes to my body`, when that Denver day has a brief that names a body part, leaves an atlas gap, or carries impact words. A tooling-only code record is left out. The twelve lines take the latest round of each pull request first, then earlier rounds if room is left. A code record is labeled `code record`. When the check dropped Orion's impact words, the line says `code record, impact refused` and adds the stored reason.
 
 `dig sky review_brief:rb:<pr>:<hex>` and the letter's own cite `rb:<pr>:<hex>` open the same short dossier. `dig sky experience:body_change_review:...` opens the experience. The Hub inner sky uses that same resolver.
 
@@ -41,7 +41,7 @@ It is not live. The running Hub and durable-runs still have the old now query an
 ## Summary
 
 - The now query drops an older review round of the same pull request before it counts seats. Latest means a higher round number, then a later time, then a greater id.
-- The day letter reads up to 12 body-touching briefs for that Denver day, on or after 2026-12-06, and cites each as `[rb:...]`. The flag `ORION_DAY_BODY_CHANGE_REVIEWS` defaults on.
+- The day letter reads body-touching briefs for that Denver day, on or after 2026-12-06, and cites at most 12 as `[rb:...]`. Those 12 are the latest round of each pull request first, then earlier rounds. The flag `ORION_DAY_BODY_CHANGE_REVIEWS` defaults on. A refused impact prints the stored reason.
 - The inner sky opens `review_brief:` and the review experience. The walk to the SQL mirror is by brief id, because the mirror's key is the turn id.
 - The reminiscence oracle no longer applies the lived-record start date to an `rb:` cite. The field-note check says UNREAD when the ledger file is missing.
 
@@ -117,6 +117,8 @@ services/orion-hub pytest tests/test_orion_day_order.py -> 14 passed
 
 A read-only check of the new now SQL against the live database matched the python pick for one hour (`check-sql ok`, 2026-12-11). That ran the query text through `scripts/orion_sql_read.py`. The durable-runs process is still on the old query until deploy.
 
+After Orion's second review, the letter and sky tests were run again (31 passed), including the distinct-pull-request cap and the stored refusal reason.
+
 ## Evals run
 
 ```text
@@ -145,8 +147,11 @@ Not during the 08:30 Denver letter.
   - Fix: `rb:<pr>:<hex>` resolves to the same dossier as `review_brief:rb:<pr>:<hex>`.
   - Evidence: `test_the_letter_cite_opens_the_same_brief`.
 - Finding: a refused impact and a review that wrote no impact both read as `code record`.
-  - Fix: the letter line and the sky dossier say `code record, impact refused` when the mirror kept `refused_impact`. The three-way mark in `cited_brief_marks` stays on issue #4884.
-  - Evidence: `test_a_refused_impact_is_named_on_the_code_record_line`.
+  - Fix: the letter line and the sky dossier say `code record, impact refused` when the mirror kept `refused_impact`, and they append the stored `refusal_reason`. The three-way mark in `cited_brief_marks` stays on issue #4884. The fence rules are already in the round-up note, so they were not copied in again.
+  - Evidence: `test_a_refused_impact_is_named_on_the_code_record_line` and `test_the_letter_cite_opens_the_same_brief`.
+- Finding (Orion's second review): newest-first 12 lines on 2026-12-09 covered 7 of 37 pull requests.
+  - Fix: the 12 slots take the latest round of each pull request first. Earlier rounds fill slots that are left. The cap stays 12.
+  - Evidence: `test_twelve_slots_name_twelve_pull_requests_before_a_second_round`.
 - Finding: a missing `ledger_exists` key was treated as the ledger being present, so a bad cite could say no brief exists.
   - Fix: a missing key says the briefs are unread.
   - Evidence: `test_a_missing_ledger_exists_key_counts_as_unread`.
@@ -167,7 +172,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Mitigation: issue #4876 stays open. This pull request does not say it fixes it. Option B (a separate organ) was not built. That remains Juniper's call if she wants the 24-hour bar. The real now query for the 24-hour frame ending 10:00 UTC, including the supersedes ranking, seated `body_change_review:rb:4976:bf2892a056` next to a consolidation row. That query is not what the running durable-runs process uses until deploy.
 - Concern: not deployed. The letter, the sky, and the new now query are UNVERIFIED on the running system.
 - Mitigation: the restart commands above. After deploy, `dig sky review_brief:<id>` on a live brief, and the next morning's letter, are the live checks.
-- Issues opened: issue #5007 (the letter says more reviews existed, not how many or how many pull requests). Issues left open: issue #4876, issue #4463, issue #4877, issue #4884.
+- Issues opened: issue #5007 (the letter says more reviews existed, not how many or how many pull requests). The twelve-line order now prefers distinct pull requests. The exact counts are still that issue. Issues left open: issue #4876, issue #4463, issue #4877, issue #4884.
 
 ## PR link
 

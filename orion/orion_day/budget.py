@@ -77,6 +77,8 @@ def review_lines(material: OrionDayMaterialV1) -> list[str]:
     for r in material.body_change_reviews:
         if r.code_record and r.impact_refused:
             words = "code record, impact refused"
+            if r.refusal_reason:
+                words = f"{words}: {r.refusal_reason}"
         elif r.code_record:
             words = "code record"
         else:

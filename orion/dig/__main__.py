@@ -2310,7 +2310,8 @@ def cmd_organs(start: date, end: date, out: Out, runner=None) -> str:
     days, lines = [], []
     d = max(start, organs.ROUNDUP_FROM)
     while d <= end:
-        r = organs.read_sync(d, lambda sql: psql_rows(runner, sql), registry)
+        r = organs.read_sync(d, lambda sql: psql_rows(runner, sql), registry,
+                             read_at=datetime.now(timezone.utc))
         days.append(dataclasses.asdict(r))
         lines += r.lines
         d += timedelta(days=1)
@@ -2403,7 +2404,8 @@ def cmd_dream_day(day: date, out: Out, runner=None, claude_home: Path | None = N
     runner = runner or ReadOnlyPsql(timeout_sec=60.0)
     unread: dict[str, str] = {}
     try:
-        roundup = organs.read_sync(day, lambda sql: psql_rows(runner, sql), load_organs())
+        roundup = organs.read_sync(day, lambda sql: psql_rows(runner, sql), load_organs(),
+                                   read_at=datetime.now(timezone.utc))
     except Exception as exc:  # noqa: BLE001 -- named in an UNREAD line, never shown as empty
         roundup = organs.Roundup(day=day.isoformat(), unread={"organ roundup": f"{type(exc).__name__}: {exc}"[:300]})
     unread.update({f"roundup {k}": v for k, v in roundup.unread.items()})

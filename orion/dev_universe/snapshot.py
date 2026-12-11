@@ -18,8 +18,10 @@ What one session yields (all from records the harness already writes):
 
 One more read, of the control plane's coordination log (``~/.orion/dev-universe/log.jsonl``,
 the same folder as the snapshot): a handoff successor joins its predecessor's galaxy
-(``handoff_from``), and every open tangent becomes a body of kind "tangent". A missing log
-is fine; a line that does not parse is counted in ``sources.coordination_log``.
+(``handoff_from``), a refused handoff puts its reason on the predecessor
+(``handoff_refused``) until a later handoff succeeds or the successor is stopped, and every
+open tangent becomes a body of kind "tangent". A missing log is fine; a line that does not
+parse is counted in ``sources.coordination_log``.
 
 The transcript format is Claude Code's internal format, not a contract. Every
 field is read defensively; a line that does not parse is counted, never fatal.
@@ -47,7 +49,8 @@ from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn, _s
 
 SCHEMA = "orion.dev_universe.snapshot.v1"  # v1: repo counts moved out of prime into repo; cost_usd renamed cost_estimate_usd
 # Still v1 after Patch 2 + 3: the keys it added are additive only (session handoff_from,
-# bodies of kind "tangent", sources.coordination_log). A v1 reader that ignores them still works.
+# bodies of kind "tangent", sources.coordination_log, and session handoff_refused when a
+# refusal is still current). A v1 reader that ignores them still works.
 # Bump when parsing changes, including the shared human-turn filter in
 # orion/dev_economics/claude_code_ingest.py (5: it now rejects isMeta harness turns),
 # and when a SessionRecord field is renamed, because the cache stores records by field
@@ -749,7 +752,8 @@ def lineage_galaxies(sessions: list[SessionRecord]) -> list[dict[str, Any]]:
 COORDINATION_LOG = "log.jsonl"
 # Only events whose line holds one of these shape the map. Every line is parsed, so a
 # garbled line is always counted.
-_COORD_NEEDLES = (b'"handoff"', b'"session_bound"', b'"tangent_')
+# "handoff" does not match "handoff_refused": the next character is "_", not a quote.
+_COORD_NEEDLES = (b'"handoff"', b'"handoff_refused"', b'"successor_stopped"', b'"session_bound"', b'"tangent_')
 TANGENT_RESOLVE_HELP = 'scripts/universe tangent resolve {id} --built <PR> | --filed <issue> | --killed "<reason>"'
 
 
@@ -806,6 +810,25 @@ def handoff_edges(events: list[dict[str, Any]]) -> dict[str, str]:
         succ, pred = bound.get(e.get("spawn_id")), e.get("from_session")
         if isinstance(succ, str) and isinstance(pred, str) and pred and succ != pred:
             out.setdefault(succ, pred)
+    return out
+
+
+def latest_refusals(events: list[dict[str, Any]]) -> dict[str, str]:
+    """predecessor session id -> reason of the latest handoff_refused nothing later cleared.
+    A later successful handoff, or a later successor_stopped, drops it. A session with no
+    current refusal is absent, so the key is not written onto unrelated sessions."""
+    out: dict[str, str] = {}
+    for e in events:
+        sid = e.get("from_session")
+        if not isinstance(sid, str) or not sid:
+            continue
+        kind = e.get("kind")
+        if kind == "handoff_refused":
+            reason = e.get("reason")
+            if isinstance(reason, str) and reason:
+                out[sid] = reason
+        elif kind in ("handoff", "successor_stopped"):
+            out.pop(sid, None)
     return out
 
 
@@ -932,6 +955,16 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
         "status": "not_running",
         "note": "Claude Prime does not exist yet. Nothing on this node is Prime's own work.",
     }
+    refusals = latest_refusals(coord_events)
+    session_rows = []
+    for s in sorted(sessions, key=lambda s: s.last_at or "", reverse=True):
+        row = _session_out(s)
+        reason = refusals.get(s.id)
+        # On the output dict only. SessionRecord is what the parse cache stores, and a new
+        # field there breaks an older reader that builds SessionRecord(**rec).
+        if reason:
+            row["handoff_refused"] = reason
+        session_rows.append(row)
     return {
         "schema": SCHEMA,
         "built_at": now.isoformat(),
@@ -941,7 +974,7 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
         "prime": prime,
         "repo": repo,
         "galaxies": galaxies,
-        "sessions": [_session_out(s) for s in sorted(sessions, key=lambda s: s.last_at or "", reverse=True)],
+        "sessions": session_rows,
         "bodies": sorted(bodies.values(), key=lambda b: b["id"]),
         "overlaps": overlaps(sessions, galaxy_of),
         "overlap_baseline": overlap_baseline(sessions, galaxy_of),

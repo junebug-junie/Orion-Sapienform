@@ -3,6 +3,7 @@
 #
 #   scripts/universe handoff new
 #   scripts/universe handoff submit <page path>
+#   scripts/universe handoff stop
 #   scripts/universe tangent resolve <id> --built <PR> | --filed <issue> | --killed "<reason>"
 #   scripts/universe blocked "<reason>" | scope "<new scope>" | digest | prime start
 #

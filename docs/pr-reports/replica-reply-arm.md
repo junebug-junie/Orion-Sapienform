@@ -20,7 +20,7 @@ The rhythm-topology design, `docs/superpowers/specs/2026-12-02-mind-rhythm-topol
 
 ## What this changes
 
-A new reply thought stores its arm on the act as `holdback:treated` or `holdback:control`, and the closing sentence no longer names the arm. A held-back reply is kept out of Orion's now by the same rule that already hides a held-back answer. The week gate now counts only the acts Orion is allowed to see. The floor of 10 is that count. A cite from an organ other than curiosity is still required.
+A new reply thought stores its arm on the act as `holdback:treated` or `holdback:control`, and the closing sentence no longer names the arm. A held-back reply is kept out of Orion's now by the same rule that already hides a held-back answer. A reply with no stored arm is shown only when the sentence is an old treated note. A clean sentence with an empty stamp stays out, so restart order cannot show a held-back reply. The week gate now counts only the acts Orion is allowed to see. The floor of 10 is that count. A cite from an organ other than curiosity is still required.
 
 ## What this does not do
 
@@ -45,16 +45,16 @@ The replica opens a reply thought before the model answers, so the arm does not 
 
 - `services/orion-mind`: the replica loop, close note and the act it closes.
 - `orion/grammar/act_ledger.py`: the close update that writes the row.
-- `orion/temporal_self/sources.py`: comments and the same drop rule (a held-back reply, not only a held-back answer).
-- `services/orion-durable-runs`: the chronicle query comment. The filter was already `test_before <> holdback:control`.
+- `orion/temporal_self/sources.py`: the same drop rule, plus a reply with no stored treated arm is shown only when the sentence is an old treated note.
+- `services/orion-durable-runs`: the chronicle query drops that same unstamped reply.
 - The rhythm design spec: Gate on C1, R27, and R35.
 
 ## Files changed
 
-- `services/orion-mind/app/replica_loop.py`: set the arm on the act at close; stop naming it in the note
+- `services/orion-mind/app/replica_loop.py`: set the arm on the act at close; stop naming it in the note and in the answer log
 - `orion/grammar/act_ledger.py`: fill an empty `test_before` on close; do not replace one set at open
-- `orion/temporal_self/sources.py`: say the drop covers replies; keep the old sentence strip
-- `services/orion-durable-runs/app/temporal_self_sources.py`: the query comment now includes replies
+- `orion/temporal_self/sources.py`: drop a reply that has no stored treated arm unless the sentence is an old treated note
+- `services/orion-durable-runs/app/temporal_self_sources.py`: the chronicle query does the same drop
 - `docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md`: Juniper's shown-acts default
 - `services/orion-mind/tests/test_replica_answers_loop.py`: the note must not contain the arm; the close must carry it
 - `orion/temporal_self/tests/test_replica_thought_source.py`: a clean control reply is not a thought
@@ -66,7 +66,7 @@ The replica opens a reply thought before the model answers, so the arm does not 
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: a reply close can fill `grammar_acts.test_before` when it was null. The close event for that act carries `holdback:<arm>`. New reply notes do not name the arm.
+- Behavior changed: a reply close can fill `grammar_acts.test_before` when it was null. The close event for that act carries `holdback:<arm>`. New reply notes do not name the arm. A reply with an empty stamp is not a `replica_thought` unless the note is an old treated sentence.
 - Compatibility notes: old rows stay as they are. The sentence strip still covers them. An answer act's arm, set at open, is not replaced.
 
 ## Env/config changes
@@ -87,14 +87,14 @@ The replica opens a reply thought before the model answers, so the arm does not 
   services/orion-mind/tests/test_replica_loop.py \
   tests/test_act_ledger_contract.py \
   -q --tb=short -p no:cacheprovider
-60 passed after the note guard and the late-open pin.
+85 passed after the unstamped-reply drop, the empty-note fallback, and the answer-log pin.
 services/orion-sql-writer/tests/test_act_ledger_integration.py::test_late_open_keeps_an_arm_the_close_already_stored
-1 passed on the same disposable Postgres.
+1 passed on a disposable Postgres (postgres:16, database scratch, port 55433).
 
 services/orion-durable-runs/tests/test_temporal_self_chronicle_postgres.py
-passed on a disposable Postgres (postgres:16, database scratch, dropped with the container): 1 passed.
-Rows in: plan, held-back answer, treated answer, old treated reply, clean control reply, other actor (6).
-Rows out: the treated reply and the treated answer. The plan, the held-back answer, the clean control reply, and the other actor were absent.
+passed on that same disposable Postgres, then the container was removed: 1 passed.
+Rows in: plan, held-back answer, treated answer, old treated reply, clean control reply, stamped clean reply, unstamped clean reply, old control sentence, other actor (9).
+Rows out: the old treated reply, the stamped clean reply, and the treated answer. The plan, both held-back replies, the unstamped clean reply, the held-back answer, and the other actor were absent.
 ```
 
 ## Evals run
@@ -123,18 +123,26 @@ UNVERIFIED on the running system.
 - Finding: the reply log line printed the arm, and the note pin only sliced one function body.
   - Fix: the reply log line no longer prints the arm. `reply_close_note` drops a target id or a stance that still matches an arm marker.
   - Evidence: `test_a_reply_thought_records_the_arm_on_the_close_and_not_in_the_note`.
+- Finding: the answer log still printed `arm=%s` and the delivery note, and a Bash turn can read `docker logs orion-mind`.
+  - Fix: that line no longer prints the arm or the note.
+  - Evidence: `test_a_new_reply_note_does_not_name_the_arm_and_old_notes_still_strip` pins the log format string.
+- Finding: a new mind with an old writer would store a clean note and a null stamp, and the chronicle would show a held-back reply.
+  - Fix: a reply is shown only with `holdback:treated`, or with a null stamp and an old ` (treated)` sentence. A clean note with a null stamp is dropped, in the SQL and in the Python reader.
+  - Evidence: chronicle test, 9 rows in, 3 out. The unstamped clean reply was absent.
+- Finding: if the note cannot be cleaned, the fallback `answered Prime` would still count toward the floor of 10.
+  - Fix: the fallback is an empty note. An empty note is not a replica thought.
+  - Evidence: `reply_close_note("focus", "f1", stance="control", delivered=True)` returns `""`.
 
 ## Restart required
 
-Restart the SQL writer before the mind. If the mind restarts first, new notes omit the arm while the old writer still leaves `test_before` empty, and a held-back reply would be shown.
+Restart the SQL writer and durable-runs before the mind. Either one alone stops a held-back reply from being shown. Both together also keep a new treated reply visible. If only durable-runs is new, a treated reply with a clean note and an empty stamp stays hidden until the writer stores the arm.
 
 ```bash
 cd /mnt/scripts/Orion-Sapienform && git pull --ff-only
 scripts/safe_docker_build.sh orion-sql-writer up -d --build
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
 scripts/safe_docker_build.sh orion-mind up -d --build
 ```
-
-`orion-durable-runs` does not need a restart. Its filter already drops `holdback:control`.
 
 ## Risks / concerns
 
@@ -146,7 +154,8 @@ scripts/safe_docker_build.sh orion-mind up -d --build
 - Concern: old reply rows still rely on the sentence strip until they age out.
 - Mitigation: the strip and the drop-if-an-arm-remains guard stay.
 
-- Issues opened: none. Issues closed when this merges: issue #4882, issue #4873.
+- Issues opened: issue #5008 (verify after deploy that new reply acts store an arm). Issues closed when this merges: issue #4882, issue #4873. Issue #4257 stays open.
+- The floor of 10 shown acts is unchanged. Live volume is about 6 shown acts a week, so a calendar week may not reach 10. The gate waits until a week contains 10 shown acts. That is the default Juniper took.
 
 ## PR link
 

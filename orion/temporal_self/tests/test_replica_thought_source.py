@@ -84,6 +84,10 @@ def test_registered_on_the_curiosity_organ_and_read_by_the_chronicle():
     assert "actor IN ('curiosity.replica', 'curiosity.replica.answer')" in q
     assert "object_ref NOT LIKE 'curiosity_replica_plan:%%'" in q
     assert "coalesce(test_before, '') <> 'holdback:control'" in q
+    assert "object_ref NOT LIKE 'curiosity_replica_reply:%%'" in q
+    assert "coalesce(test_before, '') = 'holdback:treated'" in q
+    assert "outcome_note LIKE '%% (treated)%%'" in q
+    assert "outcome_note LIKE '%% (treated, delivered)%%'" in q
     assert "curiosity_offer_plans" not in q  # pick reasons never reach Orion's prompt
     assert "slack=timedelta(days=2)" in q and "interval '2 days'" in q
 
@@ -94,7 +98,8 @@ def test_a_note_that_still_names_an_arm_after_the_strip_is_dropped():
                     "answered Prime's focus ae70fb33: support (treated; delivered)",
                     "answered Prime's focus ae70fb33: support (control arm)",
                     "challenge: too vague | focus ae70fb33 | holdback treated"):
-        assert S.replica_thought(_row(outcome_note=drifted)) is None, drifted
+        # Stamped treated, so the drop is the arm guard, not the missing-stamp rule.
+        assert S.replica_thought(_row(outcome_note=drifted, test_before="holdback:treated")) is None, drifted
 
 
 def test_the_real_answer_note_writer_passes_treated_and_drops_control():
@@ -115,13 +120,17 @@ REPLICA_STANCES_ALL = ("support", "challenge", "refuse")
 
 def test_a_new_reply_note_does_not_name_the_arm_and_old_notes_still_strip():
     """Issue #4882. A new reply note has no arm word. A control reply with test_before holdback:control is not a
-    replica_thought even when the note is clean. Old notes that still say (treated) or (control) keep the strip."""
+    replica_thought even when the note is clean. Old notes that still say (treated) or (control) keep the strip.
+    A clean note with no stamp is the restart-skew window and is not a thought."""
     src = (REPO / "services/orion-mind/app/replica_loop.py").read_text()
     assert 'f"{record.stance} ({record.arm}' not in src
     conclude = src.split("async def _conclude")[1].split("async def _deliver_plan_stances")[0]
     assert "(treated" not in conclude and "(control" not in conclude
     assert "reply_close_note(" in conclude
     assert 'f"answered Prime\'s {kind} {target_id}: {what}"' in src
+    answer_at = src.index("curiosity_replica_answer prime_act")
+    assert "arm=%s" not in src[answer_at:answer_at + 400]
+    assert "note=%s" not in src[answer_at:answer_at + 400]
     for arm in ("treated", "control"):
         for delivered in ("", ", delivered"):
             raw = f"answered Prime's focus f1: challenge ({arm}{delivered})"
@@ -129,6 +138,15 @@ def test_a_new_reply_note_does_not_name_the_arm_and_old_notes_still_strip():
             assert (e is None) if arm == "control" else (e.label == "answered Prime's focus f1: challenge")
     clean = "answered Prime's focus f1: challenge, delivered"
     assert S.replica_thought(_row(outcome_note=clean, test_before="holdback:control")) is None
+    assert S.replica_thought(_row(outcome_note=clean)) is None
+    assert S.replica_thought(_row(outcome_note=clean, test_before="")) is None
     shown = S.replica_thought(_row(outcome_note=clean, test_before="holdback:treated"))
     assert shown is not None and shown.label == clean
     assert "treated" not in shown.label and "control" not in shown.label and "holdback" not in shown.label
+
+
+def test_an_answer_reason_that_says_control_is_still_shown():
+    """The reader stays parenthesis-anchored. A reason may contain the word control. That is not an arm leak."""
+    note = "challenge: the control group is too small | focus ae70fb33 | delivered"
+    e = S.replica_thought(_answer(outcome_note=note, test_before="holdback:treated"))
+    assert e is not None and e.verdict == "challenge" and "control" in e.label

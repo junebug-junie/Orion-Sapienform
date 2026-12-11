@@ -139,19 +139,27 @@ from orion.schemas.grammar import ActV1
 logger = logging.getLogger("orion-mind.curiosity_replica")
 
 # The holdback arm must not reach the reply note. A target id or a stance that itself
-# matches is dropped, down to a fixed sentence, so the writer refuses the note rather
-# than trusting a later reader to strip it (issue #4882).
-_ARM_IN_NOTE = re.compile(r"\((?:treated|control)\b|\bholdback\b|\breplica_order\b", re.IGNORECASE)
+# matches is dropped. If the sentence still matches, the note is empty, so it is not an
+# experience (issue #4882). The match includes the bare words, because this note is only
+# kind, target id, and stance. The reader stays parenthesis-anchored: an answer reason
+# is free text and may contain the word "control".
+_ARM_IN_NOTE = re.compile(
+    r"\((?:treated|control)\b|\b(?:treated|control)\b|\bholdback\b|\breplica_order\b",
+    re.IGNORECASE,
+)
 
 
 def reply_close_note(kind: str, target_id: str, *, stance: str | None, delivered: bool) -> str:
-    """The reply thought's close note. It names the stance and whether it was delivered, never the arm."""
+    """The reply thought's close note. It names the stance and whether it was delivered, never the arm.
+
+    An empty string means the sentence could not be cleaned. The reader drops an empty note, so it
+    does not count as a replica thought."""
     what = f"{stance}, delivered" if stance and delivered else (stance or "no answer made (see notes)")
     note = f"answered Prime's {kind} {target_id}: {what}"
     if _ARM_IN_NOTE.search(note):
         note = f"answered Prime's {kind}: {what}"
     if _ARM_IN_NOTE.search(note):
-        note = "answered Prime"
+        return ""
     return note
 
 PRODUCER = "orion-mind.curiosity_replica"
@@ -552,9 +560,10 @@ class ReplicaRuntime(MindLoopRuntime):
         self.state = drop_target(self.state.model_copy(update={"answers": keep_answers(self.state.answers, record)}),
                                  target.prime_act_id)
         await self._close(act, ANSWER_COMPONENT, produced=answer_produced(record), note=answer_note(record), at=now)
-        logger.info("curiosity_replica_answer prime_act=%s act=%s kind=%s target=%s stance=%s arm=%s delivered=%s "
-                    "source=%s note=%s", target.prime_act_id, act.act_id, target.kind, target.target_id, stance, arm,
-                    delivered, source, note[:160] or "-")
+        logger.info(
+            "curiosity_replica_answer prime_act=%s act=%s kind=%s target=%s stance=%s delivered=%s source=%s",
+            target.prime_act_id, act.act_id, target.kind, target.target_id, stance, delivered, source,
+        )
         return record
 
     async def _refuse_focus(self, target: TargetV1, reason: str, act_id: str, *,

@@ -216,6 +216,9 @@ def test_a_reply_thought_records_the_arm_on_the_close_and_not_in_the_note():
     poisoned = reply_close_note("focus", "f1 (treated)", stance="challenge", delivered=True)
     assert "(treated" not in poisoned and "holdback" not in poisoned and "control" not in poisoned
     assert poisoned == "answered Prime's focus: challenge, delivered"
+    # A bare arm word in the stance cannot be cleaned. An empty note is not an experience.
+    assert reply_close_note("focus", "f1", stance="control", delivered=True) == ""
+    assert reply_close_note("focus", "f1 (treated)", stance="treated", delivered=False) == ""
 
 
 def test_a_held_back_refusal_is_recorded_but_never_applied_or_shown_to_prime():

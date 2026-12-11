@@ -652,10 +652,16 @@ def test_replica_thought_sql_drops_plans_and_held_back_answers():
                 "answered Prime's focus f2: challenge (treated, delivered)"),
             act("reply_ctl", "curiosity.replica", "curiosity_replica_reply:r3",
                 "answered Prime's focus f1: challenge", "holdback:control"),
+            act("reply_new", "curiosity.replica", "curiosity_replica_reply:r4",
+                "answered Prime's focus f2: challenge, delivered", "holdback:treated"),
+            act("reply_open", "curiosity.replica", "curiosity_replica_reply:r5",
+                "answered Prime's focus f2: challenge, delivered"),
+            act("reply_old_ctl", "curiosity.replica", "curiosity_replica_reply:r6",
+                "answered Prime's focus f1: challenge (control)"),
             act("other", "prime", "curiosity_focus:f3", "not the replica"),
         ]
         async with pool.connection() as conn:
-            assert await fdb.insert(conn, "grammar_acts", rows) == 6
+            assert await fdb.insert(conn, "grammar_acts", rows) == 9
         import app.temporal_self_sources as sources_mod
         seen: list[str] = []
         adapter = sources_mod.ADAPTERS["replica_thought"]
@@ -664,10 +670,11 @@ def test_replica_thought_sql_drops_plans_and_held_back_answers():
             _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(hours=1), kinds=["replica_thought"])
         finally:
             sources_mod.ADAPTERS["replica_thought"] = adapter
-        # the SQL alone: no plan, no held-back answer, no held-back reply, no other actor
-        assert sorted(seen) == ["reply", "trt"]
+        # the SQL alone: no plan, no held-back answer, no held-back reply, no unstamped clean reply,
+        # no old control sentence, no other actor. An old treated sentence and a stamped treated reply stay.
+        assert sorted(seen) == ["reply", "reply_new", "trt"]
         got = sorted(e.source_ref for e in events if e.source_kind == "replica_thought")
-        assert got == ["reply", "trt"]
+        assert got == ["reply", "reply_new", "trt"]
         assert all("treated" not in e.label for e in events if e.source_kind == "replica_thought")
 
     with_db(scenario_fn)

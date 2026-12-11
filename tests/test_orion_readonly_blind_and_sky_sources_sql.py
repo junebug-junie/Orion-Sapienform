@@ -72,7 +72,7 @@ def test_gate_reads_every_grant_in_the_file():
     rels = _gate().granted_relations(SQL)
     assert "public.orion_metacog" in rels and "orion_scope.dream_day" in rels
     ws = _gate().granted_relations((ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql").read_text())
-    assert "public.journal_entries" in ws and len(ws) == 17
+    assert "public.journal_entries" in ws and "public.cockpit_turn_sighting" not in ws and len(ws) == 16
 
 
 def test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones():
@@ -121,8 +121,12 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
     assert g.granted_relations(sql) == ["public.c", "orion_scope.f", "public.g"]
 
 
-def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok"):
+def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
+          view_strip=()):
     def read(q: str) -> list[str]:
+        # The turn-record strip check and the bus-fallback view check both call pg_get_viewdef.
+        if "strip_arm_keys" in q:
+            return list(view_strip)
         if "pg_get_viewdef" in q:
             return [viewdef]
         if "bus_fallback_log_meta" in q:

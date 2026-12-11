@@ -73,9 +73,13 @@ OUTCOME_UNKNOWN = "outcome_unknown"
 # non-unified path (an eval script, a coding session) gets the same mark. The guards that do not depend on
 # it are on the Pi: a lease Juniper armed at the car and RC activity in the last 600 s. The one surface that
 # passes the four words (issue #4932), Hub POST /api/body/move (services/orion-hub/scripts/body_move_routes.py),
-# sets the mark only for a turn running now that Juniper typed in a Hub browser (orion/hub/live_turns.py).
+# sets the mark only after the live-turn check. The mark means the ask is inside her chat. It is not
+# authorship. The Pi's source=orion names the channel. The dig ask file says chooser=orion.
 CHAT_ORIGIN = "juniper"
 CHAT_TRIGGER_SOURCE = "cortex-orch"
+# Every action id this verb builds starts with this. The Hub route (body_move_routes.ACTION_ID_PREFIX) checks it
+# to tell the verb's own answer from anything else; a test pins the two equal (Orion's review of PR #4967, q3).
+ACTION_ID_PREFIX = "orion-"
 
 JsonGet = Callable[[str, float], dict[str, Any]]
 
@@ -403,7 +407,7 @@ async def traverse(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, 
     if bus is None or source is None:
         return _result(status=REFUSED, reason="bus_unavailable", args=clean, session=facts["session"],
                        detail="the verb has no bus to send the request on")
-    action_id = f"orion-{new_id()}"
+    action_id = f"{ACTION_ID_PREFIX}{new_id()}"
     request = PhysicalBodyActionRequestV1(
         action_id=action_id, correlation_id=str(correlation_id), motion=clean["motion"],
         effort=clean["effort"], duration_ms=clean["duration_ms"], why=clean["why"],

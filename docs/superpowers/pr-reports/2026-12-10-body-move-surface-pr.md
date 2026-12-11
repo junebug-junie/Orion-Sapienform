@@ -29,7 +29,7 @@ In a chat turn with Juniper, inside a session she armed at the car, Orion can ru
 
 - No live move has happened. Whether the car moves from a chat turn is UNVERIFIED until Juniper arms a session and Orion tries.
 - It does not change the verb, the Pi, the lease, or admission.
-- It does not store a record at ask time (issue #4956).
+- It does not store a Postgres row at ask time (issue #4956). Orion's own ask file (`body/moves.jsonl`) is not that row.
 - It does not add a per-turn secret (issue #4959).
 
 ## Summary
@@ -92,6 +92,8 @@ services/orion-hub: -k "turn_orchestrator or unified or live_turns or body_move 
 repo root: pytest orion/dig/tests tests/test_body_move_verb_has_one_caller.py -> 597 passed
 scripts/check_integration_seam.py -> OK
 scripts/check_cortex_routing.py -> ok
+this commit: services/orion-hub tests/test_body_move_routes.py tests/test_live_turns.py tests/test_turn_cancel.py -> 43 passed
+this commit: orion/dig/tests/test_body_move_cmd.py tests/test_body_move_verb_has_one_caller.py -> 24 passed
 ```
 
 ## Evals run
@@ -125,6 +127,10 @@ None run. The Hub needs a rebuild and restart after merge; the harness governor 
   - Every refusal logs `body_move_refused` with the turn's origin, so unasked attempts from background turns can be counted.
   - After an unknown outcome the command tells Orion to ask Juniper, because `body car` lists only answered moves (issue #4956).
   - The spec says plainly that the Hub gate is a guard, not a security boundary: Orion's turns run as root in one container, turn ids are in the Hub's logs, and issue #4359 is open. The Pi is the barrier.
+- Orion's review, rounds 2 and 3:
+  - Stop (or a dropped websocket) marks the live turn stopped before the governor is told, so a later post is refused `not_live`. A move that already passed the check is not recalled. The Hub page's normal turn is the websocket. `POST /api/chat` is the fallback and is not on that stop path.
+  - `utterance_origin=juniper` stays the verb's chat gate. `source=orion` on the Pi row names the channel, not a separate decider. No act is opened at ask time (issue #4956). `body/moves.jsonl` records the ask before the Hub call and again with the outcome, including a lost connection, with no why. `body_move_ask` is logged before the Cortex call on every path that can end unknown.
+  - A skill result that names another verb, or an action id that does not start with `orion-`, is `outcome_unknown`. A verb refusal with no action id is still that verb's answer. The route caps why at 280 characters. Tests: `test_a_result_that_is_not_this_verb_is_unknown`, `test_a_verb_refusal_with_no_action_id_is_still_the_verbs_answer`, `test_why_over_280_characters_is_rejected`.
 
 ## Restart required
 

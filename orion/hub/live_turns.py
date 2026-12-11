@@ -46,6 +46,9 @@ class LiveTurn:
 
 
 _TURNS: dict[str, LiveTurn] = {}
+# Ids stop() hid, kept after the turn entry is dropped, so a late ask still says stopped
+# rather than "this turn was never here". A new opened() of the same id clears it.
+_STOPPED: dict[str, float] = {}
 _GUARD = threading.Lock()
 
 
@@ -60,6 +63,8 @@ def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, 
     turn = LiveTurn(correlation_id=cid, browser_turn_outside_docker=bool(browser_turn_outside_docker),
                     started_mono=mono(), origin=str(origin or ""))
     with _GUARD:
+        _forget_old_stops(mono())
+        _STOPPED.pop(cid, None)
         _TURNS[cid] = turn
     try:
         yield turn
@@ -70,11 +75,22 @@ def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, 
                 del _TURNS[cid]
 
 
+def _forget_old_stops(now: float) -> None:
+    """Drop remembered stops older than MAX_TURN_AGE_S. Caller holds _GUARD.
+
+    A stop that nobody asks about again must not live for the life of the process.
+    """
+    stale = [k for k, marked in _STOPPED.items() if now - marked > MAX_TURN_AGE_S]
+    for k in stale:
+        del _STOPPED[k]
+
+
 def lookup(correlation_id: Optional[str], *, mono: Callable[[], float] = time.monotonic) -> Optional[LiveTurn]:
     cid = str(correlation_id or "").strip()
     if not cid:
         return None
     with _GUARD:
+        _forget_old_stops(mono())
         turn = _TURNS.get(cid)
         if turn is None:
             return None
@@ -87,26 +103,36 @@ def lookup(correlation_id: Optional[str], *, mono: Callable[[], float] = time.mo
         return turn
 
 
-def stop(correlation_id: Optional[str]) -> bool:
-    """Mark the turn stopped. A later lookup is not live. Does not touch a move already claimed."""
+def stop(correlation_id: Optional[str], *, mono: Callable[[], float] = time.monotonic) -> bool:
+    """Mark the turn stopped. A later lookup is not live. Does not touch a move already claimed.
+
+    No entry: return False and write no tombstone. The turn already ended on its own, so a late
+    ask is not_live, not stopped."""
     cid = str(correlation_id or "").strip()
     if not cid:
         return False
+    now = mono()
     with _GUARD:
+        _forget_old_stops(now)
         turn = _TURNS.get(cid)
         if turn is None or turn.stopped:
             return False
         turn.stopped = True
+        _STOPPED[cid] = now
         return True
 
 
-def is_stopped(correlation_id: Optional[str]) -> bool:
+def is_stopped(correlation_id: Optional[str], *, mono: Callable[[], float] = time.monotonic) -> bool:
     cid = str(correlation_id or "").strip()
     if not cid:
         return False
+    now = mono()
     with _GUARD:
+        _forget_old_stops(now)
         turn = _TURNS.get(cid)
-        return turn is not None and turn.stopped
+        if turn is not None and turn.stopped:
+            return True
+        return cid in _STOPPED
 
 
 def claim_move(turn: LiveTurn) -> Optional[str]:
@@ -130,6 +156,7 @@ def finish_move(turn: LiveTurn, *, sent: bool) -> None:
 def _reset_for_tests() -> None:
     with _GUARD:
         _TURNS.clear()
+        _STOPPED.clear()
 
 
 __all__ = ["LiveTurn", "MAX_MOVES_PER_TURN", "MAX_TURN_AGE_S", "claim_move", "finish_move",

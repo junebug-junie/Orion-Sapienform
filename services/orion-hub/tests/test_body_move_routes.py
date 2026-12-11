@@ -90,6 +90,8 @@ def test_live_juniper_turn_sends_the_verb_with_the_words_where_the_adapter_reads
     assert req.verb == "skills.body.traverse.v1" and corr == body["move_corr"] and timeout == mod.RPC_TIMEOUT_SEC
     assert req.metadata["skill_args"] == WORDS          # verb_adapters._skill_args reads metadata.skill_args
     assert req.metadata["utterance_origin"] == "juniper"
+    # Gate mark, not authorship. No unread chooser field: the Pi's row (source=orion) names who chose.
+    assert "move_chooser" not in req.metadata
     assert req.metadata["body_move_turn_id"] == "turn-1"
     # No dispatch flag: the verb's origin gate would refuse it.
     assert not (req.options or {}).get("policy_dispatch_only") and not (req.options or {}).get("source")
@@ -117,7 +119,8 @@ def test_move_cap_per_turn_counts_only_sent_moves(client):
         holder["cortex"].skill_result = {"status": "refused", "reason": "no_session", "sent": False}
         for _ in range(5):
             assert _post(tc)["reason"] == "no_session"
-        holder["cortex"].skill_result = {"status": "completed", "reason": "ok", "sent": True}
+        holder["cortex"].skill_result = {"status": "completed", "reason": "ok", "sent": True,
+                                          "action_id": "orion-cap"}
         for _ in range(live_turns.MAX_MOVES_PER_TURN):
             assert _post(tc)["status"] == "completed"
         body = _post(tc)
@@ -216,6 +219,84 @@ def test_the_move_id_fits_the_bus_envelope(client):
     assert corr == body["move_corr"]
     BaseEnvelope(kind="cortex.gateway.chat.request", source=ServiceRef(name="orion-hub"), correlation_id=corr,
                  payload=holder["cortex"].calls[0][0].model_dump())
+
+
+def test_why_over_280_characters_is_rejected(client):
+    tc, holder = client
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        resp = tc.post("/api/body/move", json={"turn_id": "turn-1", **{**WORDS, "why": "x" * 281}})
+    assert resp.status_code == 422 and holder["cortex"].calls == []
+
+
+@pytest.mark.parametrize("skill", [
+    {"status": "completed", "skill_name": "skills.other.v1", "action_id": "orion-1", "sent": True},
+])
+def test_a_result_that_is_not_this_verb_is_unknown(client, skill):
+    tc, holder = client
+    holder["cortex"] = FakeCortex(skill)
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 1
+    assert (body["status"], body["reason"], body["sent"]) == ("outcome_unknown", "no_skill_result", True)
+
+
+@pytest.mark.parametrize("skill", [
+    {"status": "completed", "action_id": "rc-1", "sent": True},
+    {"status": "completed", "sent": True},
+    {"status": "outcome_unknown", "sent": True},
+])
+def test_a_non_refusal_without_a_prefix_action_id_is_not_finished(client, skill):
+    """A completed or unknown answer with no orion- id must not leave the Hub as a joinable finish."""
+    tc, holder = client
+    holder["cortex"] = FakeCortex(skill)
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 1
+    assert (body["status"], body["reason"], body["action_id"]) == ("outcome_unknown", "action_id_missing", None)
+
+
+def test_a_verb_refusal_with_no_action_id_is_still_the_verbs_answer(client):
+    tc, holder = client
+    holder["cortex"].skill_result = {"status": "refused", "reason": "no_session", "sent": False}
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True) as turn:
+        body = _post(tc)
+        assert turn.moves_sent == 0
+    assert body["reason"] == "no_session" and body["sent"] is False
+
+
+def test_a_move_posted_after_stop_is_refused_not_live(client, caplog):
+    tc, holder = client
+    caplog.set_level("INFO")
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        assert live_turns.stop("turn-1") is True
+        body = _post(tc)
+    assert body["status"] == "refused" and body["reason"] == "origin_not_allowed" and body["why_code"] == "stopped"
+    assert "stopped" in body["detail"] and "not recalled" in body["detail"]
+    assert "why_code=stopped" in caplog.text
+    assert holder["cortex"].calls == []
+
+
+def test_a_move_posted_after_the_stopped_turn_ends_is_still_stopped(client):
+    tc, holder = client
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True):
+        assert live_turns.stop("turn-1") is True
+    body = _post(tc)
+    assert body["why_code"] == "stopped"
+    assert holder["cortex"].calls == []
+
+
+def test_every_refusal_names_its_why_code_in_the_body(client):
+    # The ask file copies why_code, so a gone turn and a background turn read apart (Orion's review of PR #4967, q2).
+    tc, holder = client
+    assert _post(tc, "turn-gone")["why_code"] == "not_live"
+    with live_turns.opened("turn-bg", browser_turn_outside_docker=False):
+        assert _post(tc, "turn-bg")["why_code"] == "not_her_chat"
+    assert holder["cortex"].calls == []
+
+
+def test_the_route_and_the_verb_share_one_action_id_prefix():
+    # If the verb's prefix moved alone, every answered move would read outcome_unknown (no_skill_result).
+    assert mod.ACTION_ID_PREFIX == bt.ACTION_ID_PREFIX
 
 
 def _real_chat_result(skill_result: dict | None, *, ok: bool, steps: int = 1, top_metadata: dict | None = None):

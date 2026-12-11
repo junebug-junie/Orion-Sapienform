@@ -143,6 +143,9 @@ Not run. This patch is not deployed. The migration is not applied on the live da
 - Finding: one prune delete ran in the same transaction as the inserts. A large backlog could roll the new rows back and then dead-letter every later batch.
   - Fix: the delete runs after the insert commits, and it deletes at most 2000 old rows per batch.
   - Evidence: `test_prune_failure_keeps_the_inserted_rows` and `test_prune_deletes_the_oldest_row_up_to_the_limit`.
+- Finding: the static gate failed because the new path channel was not in the metric lock.
+  - Fix: the lock now records `orion:bus:tract` as a medium addition. That is the only definition this branch changes.
+  - Evidence: `python scripts/check_definition_drift.py --gate` passed after the re-lock.
 
 ## Restart required
 

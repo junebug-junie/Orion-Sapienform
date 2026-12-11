@@ -121,8 +121,8 @@ Restart the SQL writer before the mind. If the mind restarts first, new notes om
 
 ```bash
 cd /mnt/scripts/Orion-Sapienform && git pull --ff-only
-ORION_ALLOW_SHARED_CHECKOUT_WRITE=1 scripts/safe_docker_build.sh orion-sql-writer up -d --build
-ORION_ALLOW_SHARED_CHECKOUT_WRITE=1 scripts/safe_docker_build.sh orion-mind up -d --build
+scripts/safe_docker_build.sh orion-sql-writer up -d --build
+scripts/safe_docker_build.sh orion-mind up -d --build
 ```
 
 `orion-durable-runs` does not need a restart. Its filter already drops `holdback:control`.

@@ -20,6 +20,12 @@ idempotent, so a republish is always safe.
 
 Actions: every motion request's action_id is recorded with its terminal
 status for at least DEDUPE_WINDOW_S. A repeated action_id is refused.
+
+Leases (Phase 6): the Orion session lease is minted on the Pi and kept here,
+so a restart can end a lease that was still open (runtime_restart) and a
+request that names an old lease is answered lease_ended, not lease_unknown.
+A blank store holds no lease: every Orion request is refused until a new arm.
+That is what replaced the Phase 2 blank-store dedupe rule.
 """
 
 from __future__ import annotations
@@ -89,6 +95,19 @@ class BodyStore:
               updated_at REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS leases (
+              lease_id TEXT PRIMARY KEY,
+              who TEXT NOT NULL,
+              status TEXT NOT NULL,
+              armed_at REAL NOT NULL,
+              live_at REAL,
+              expires_at REAL NOT NULL,
+              moves_used INTEGER NOT NULL DEFAULT 0,
+              moves_max INTEGER NOT NULL,
+              ended_reason TEXT,
+              ended_at REAL,
+              uno_session TEXT
+            );
             """
         )
         self._migrate_ack_columns()
@@ -255,6 +274,9 @@ class BodyStore:
         with self._lock:
             self._db.execute("DELETE FROM outbox WHERE acked_at IS NOT NULL AND acked_at < ?", (ts - SENT_RETENTION_S,))
             self._db.execute("DELETE FROM actions WHERE updated_at < ?", (ts - DEDUPE_WINDOW_S,))
+            # An ended lease is kept as long as an action_id, so an old request still reads lease_ended.
+            self._db.execute("DELETE FROM leases WHERE status = 'ended' AND ended_at IS NOT NULL AND ended_at < ?",
+                             (ts - DEDUPE_WINDOW_S,))
 
     # --- actions (dedupe) -----------------------------------------------
     def action_status(self, action_id: str) -> Optional[str]:
@@ -275,21 +297,41 @@ class BodyStore:
         with self._lock:
             return int(self._db.execute("SELECT COUNT(*) FROM actions").fetchone()[0])
 
-    def mark_dedupe_synced(self, now: Optional[float] = None) -> None:
-        """Called when an authority sync completes (Phase 4: PostgreSQL)."""
+    # --- leases (Phase 6 session lease) ------------------------------------
+    _LEASE_COLS = ("lease_id", "who", "status", "armed_at", "live_at", "expires_at", "moves_used", "moves_max",
+                   "ended_reason", "ended_at", "uno_session")
+
+    def save_lease(self, *, lease_id: str, who: str, status: str, armed_at: float, live_at: Optional[float],
+                   expires_at: float, moves_used: int, moves_max: int, ended_reason: Optional[str],
+                   ended_at: Optional[float], uno_session: Optional[str]) -> None:
+        """Insert or update one lease. An ended lease is never rewritten: it cannot revive."""
         with self._lock:
             self._db.execute(
-                "INSERT OR REPLACE INTO meta(k, v) VALUES('dedupe_synced_at', ?)",
-                (str(time.time() if now is None else now),),
+                "INSERT INTO leases(lease_id, who, status, armed_at, live_at, expires_at, moves_used, moves_max, "
+                "ended_reason, ended_at, uno_session) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(lease_id) DO UPDATE SET status=excluded.status, live_at=excluded.live_at, "
+                "moves_used=excluded.moves_used, ended_reason=excluded.ended_reason, ended_at=excluded.ended_at "
+                "WHERE leases.status != 'ended'",
+                (lease_id, who, status, armed_at, live_at, expires_at, moves_used, moves_max, ended_reason,
+                 ended_at, uno_session),
             )
 
-    def dedupe_known(self) -> bool:
-        """False when the local dedupe store is blank and was never synced
-        (fresh SD card / reflash). Orion motion must not trust a blank store."""
+    def lease(self, lease_id: str) -> Optional[dict]:
         with self._lock:
-            synced = self._meta_get("dedupe_synced_at") is not None
-            n = int(self._db.execute("SELECT COUNT(*) FROM actions").fetchone()[0])
-        return synced or n > 0
+            row = self._db.execute(f"SELECT {', '.join(self._LEASE_COLS)} FROM leases WHERE lease_id = ?",
+                                   (str(lease_id),)).fetchone()
+        return None if row is None else dict(zip(self._LEASE_COLS, row))
+
+    def open_leases(self) -> list[dict]:
+        """Leases not ended yet, oldest first. After a restart each of these ends with runtime_restart."""
+        with self._lock:
+            rows = self._db.execute(f"SELECT {', '.join(self._LEASE_COLS)} FROM leases WHERE status != 'ended' "
+                                    "ORDER BY armed_at ASC").fetchall()
+        return [dict(zip(self._LEASE_COLS, r)) for r in rows]
+
+    def lease_count(self) -> int:
+        with self._lock:
+            return int(self._db.execute("SELECT COUNT(*) FROM leases").fetchone()[0])
 
     def close(self) -> None:
         with self._lock:

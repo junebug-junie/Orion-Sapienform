@@ -30,6 +30,7 @@ Rows that change after insert (stated, so a live/replay difference is never a su
 from __future__ import annotations
 
 import logging
+import functools
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -85,6 +86,75 @@ class SourceQuery:
 
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
+
+@functools.lru_cache(maxsize=1)
+def rhythm_clock_count() -> int:
+    """How many clocks the registry holds: a census is read only once the measure pass wrote a row for each."""
+    from orion.rhythm.registry import load_clock_registry
+    return len(load_clock_registry().clocks)
+
+
+@functools.lru_cache(maxsize=1)
+def _clock_bands() -> dict[str, tuple[int, Optional[float]]]:
+    from orion.rhythm.registry import load_clock_registry
+    return {cid: (e.band, e.configured_sec) for cid, e in load_clock_registry().clocks.items()}
+
+
+def census_band_verdicts(rows: list[dict], bands: Optional[dict] = None) -> list[dict]:
+    """Each measured clock in a census row gains ``band_verdict`` (orion.rhythm.bands.band_verdict, the same check the
+    measure pass logs as rhythm_band_alarm / rhythm_source_mismatch). The measure row stores no band, so the reader
+    adds it from the registry of this build. A clock in band, unchecked, or skipped gets no key."""
+    import json
+
+    from orion.rhythm.bands import band_verdict
+
+    bands = _clock_bands() if bands is None else bands
+    out: list[dict] = []
+    for row in rows:
+        clocks = row.get("clocks")
+        if isinstance(clocks, str):
+            try:
+                clocks = json.loads(clocks)
+            except ValueError:
+                clocks = None
+        if not isinstance(clocks, list):
+            out.append(row)
+            continue
+        marked = []
+        for c in clocks:
+            if isinstance(c, dict) and not c.get("skip_reason") and c.get("id") in bands:
+                band, configured = bands[c["id"]]
+                v = band_verdict(band, configured, c.get("median_tick_gap_sec"), bool(c.get("burst")))
+                if v is not None:
+                    c = dict(c, band_verdict=v)
+            marked.append(c)
+        out.append(dict(row, clocks=marked))
+    return out
+
+
+def complete_census_rows(rows: list[dict], need: int, warned: set) -> list[dict]:
+    """The census windows that have a row for every registry clock. The measure pass writes one row per clock, one
+    at a time (autocommit, about 43 s live for 46 clocks). A census read in the middle would be stored with some
+    clocks and, once stored, never re-read, so a short window waits. Each short window is logged once per process
+    (``temporal_self_census_incomplete``): a census that never fills (an interrupted pass, a failed skip write)
+    is visible in the log, not silent. The 26 h late probe (LATE_PROBE_OVERRIDES) reads it again once it is full."""
+    keep: list[dict] = []
+    for row in rows:
+        try:
+            have = int(row.get("clock_count") or 0)
+        except (TypeError, ValueError):
+            have = 0
+        if have >= need:
+            keep.append(row)
+            continue
+        key = str(row.get("window_end"))
+        if key not in warned:
+            warned.add(key)
+            logger.warning("temporal_self_census_incomplete window_end=%s rows=%s registry_clocks=%s: "
+                           "not read until every clock has a row", key, have, need)
+    return keep
+
+
 QUERIES: tuple[SourceQuery, ...] = (
     SourceQuery("chat_turn", """
 SELECT id, correlation_id, session_id, source, created_at,
@@ -228,14 +298,21 @@ WHERE event_type = 'room_arrival' AND created_at >= %(lo)s AND created_at < %(hi
     # in. A row sql-writer changes later (a camera witness folded in) gets a new stored_at and is read again.
     # The SQL pre-filters to terminal/now-worthy rows; the adapter applies the full rule.
     # Optional tables: until manual_migration_embodied_body_v1.sql is applied these kinds are skipped.
+    # Phase 6 (2026-12-09 spec 6.5): why is Orion's reason for an Orion move, shown in the label; the column
+    # comes from manual_migration_embodied_body_v2.sql (REQUIRED-BY this service, so a deploy applies it).
+    # optional_column still reads why as NULL while the column is missing, so a database with v1 and without
+    # v2 does not fail the whole chronicle window (the label then has no why-clause). An "admission:" refusal
+    # never reaches the now, so it is not read at all; the adapter refuses it again. session_ended is not
+    # now-worthy and stays out of the kind list below.
     SourceQuery("embodied_action", """
 SELECT action_id, body_id, node, source, who, correlation_id, requested, applied, status, reason,
-  motion_observed, witness_reason, timeline, started_at, ended_at, stored_at
+  motion_observed, witness_reason, timeline, started_at, ended_at, stored_at, why
 FROM embodied_action
 WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
   AND status IN ('failed', 'timeout', 'stopped_by_safety', 'interrupted_manual_takeover', 'rejected', 'completed',
                  'unknown')
-""", optional_table="embodied_action"),
+  AND NOT (status = 'rejected' AND COALESCE(reason, '') LIKE 'admission:%%')
+""", optional_table="embodied_action", optional_column=("embodied_action", "why")),
     SourceQuery("embodied_body_event", """
 SELECT event_id, body_id, node, kind, from_value, to_value, detail, observed_at, stored_at
 FROM embodied_body_event
@@ -408,6 +485,49 @@ FROM grammar_acts
 WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
   AND closed_at >= %(lo)s::timestamptz + interval '3 days' AND closed_at < %(hi)s
 """, slack=timedelta(days=3), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
+    # One curiosity-replica thought (issue #4257): a closed reply thought, or a closed answer to Prime, available at
+    # closed_at. Two blind experiments shape what is read (code review of the branch):
+    #   * plans (curiosity_replica_plan:*) are never read: the replica plans only replica_order runs, so a plan in the
+    #     now would tell Orion which runs drew that arm of the three-arm curiosity test (issue #3183);
+    #   * a held-back answer or reply (test_before 'holdback:control') is never read: it must not reach Prime.
+    #   * a reply (curiosity_replica_reply:*) with a finished stance and an empty stamp is not read: that shape is
+    #     the restart window, where a held-back reply cannot be told from a treated one. An old treated sentence
+    #     (null stamp and ' (treated)' or ' (treated, delivered)') is still read. A failure, a preemption, and
+    #     "no answer made" drew no arm, so an empty stamp still reads.
+    # This query reads the raw table. The postgres role's search_path is "$user", public, so grammar_acts
+    # is public.grammar_acts. The read-role view (orion_scope.grammar_acts, issue #4858) nulls holdback:
+    # on replica rows. coalesce(null, '') would pass the control filter and a held-back row would enter
+    # the now. Do not point this query at that view.
+    # Answer horizons are 24 h, so opened_at (the indexed column) is widened by two days.
+    SourceQuery("replica_thought", """
+SELECT act_id, actor, verb, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note,
+  surprise_nats, surprise_kind, test_before
+FROM grammar_acts
+WHERE actor IN ('curiosity.replica', 'curiosity.replica.answer') AND opened_at >= %(lo)s
+  AND closed_at >= %(lo)s::timestamptz + interval '2 days' AND closed_at < %(hi)s
+  AND object_ref NOT LIKE 'curiosity_replica_plan:%%'
+  AND coalesce(test_before, '') <> 'holdback:control'
+  AND (
+    object_ref NOT LIKE 'curiosity_replica_reply:%%'
+    OR coalesce(test_before, '') = 'holdback:treated'
+    OR (
+      coalesce(test_before, '') = ''
+      AND (
+        outcome_note LIKE '%% (treated)%%'
+        OR outcome_note LIKE '%% (treated, delivered)%%'
+      )
+    )
+    OR (
+      coalesce(test_before, '') = ''
+      AND coalesce(outcome_note, '') NOT LIKE '%% (control%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: support%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: challenge%%'
+      AND coalesce(outcome_note, '') NOT LIKE '%%answered Prime''s %%: refuse%%'
+    )
+  )
+""", slack=timedelta(days=2), optional_table="grammar_acts", surprise_kind_from="grammar_acts",
+        # test_before is live on grammar_acts (holdback answers write it); a test fixture without it reads NULL.
+        optional_columns=(("grammar_acts", "test_before"),)),
     # One reverie (reveries that ask, Patch 1): one reverie_question row, available at created_at. The question
     # text is the label (orion-thought checked it before writing); seed_material is never read here.
     SourceQuery("reverie_question", """
@@ -501,6 +621,8 @@ FROM rhythm_clock_measure
 WHERE window_end >= %(lo)s AND window_end < %(hi)s
 GROUP BY window_end
 HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
+  -- Completeness (a row for every registry clock) is checked in Python, in complete_census_rows, so a census held
+  -- back is logged, not dropped in silence.
 """, optional_table="rhythm_clock_measure", optional_columns=(
         ("rhythm_clock_measure", "source_first_tick_at"),
         ("rhythm_clock_measure", "source_coverage_sec"),
@@ -666,6 +788,18 @@ class SourceReader:
         self._warned_surprise_kind: set[str] = set()
         self._has_optional_column: set[tuple[str, str]] = set()
         self._warned_optional_column: set[tuple[str, str]] = set()
+        self._warned_census: set[str] = set()
+        self._warned_arm_guard: set[str] = set()
+
+    def _log_arm_guard_drops(self, rows: list[dict]) -> None:
+        """One log line per replica act the drift guard drops (orion/temporal_self/sources.py replica_note_names_arm),
+        so how many replica thoughts the guard eats can be counted from the log. The note itself is never logged."""
+        from orion.temporal_self.sources import replica_note_names_arm
+        for r in rows:
+            act = str(r.get("act_id"))
+            if act not in self._warned_arm_guard and replica_note_names_arm(r):
+                self._warned_arm_guard.add(act)
+                logger.warning("temporal_self_replica_arm_guard_drop act_id=%s actor=%s", act, r.get("actor"))
 
     async def _surprise_kind_sql(self, conn: Any, q: SourceQuery) -> str:
         table = q.surprise_kind_from
@@ -739,6 +873,10 @@ class SourceReader:
                                                       "lo_key": _text_key(qlo - timedelta(days=1)),
                                                       "room_streams": sorted(ROOM_STREAMS),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})
+                    if q.kind == "rhythm_measure":
+                        rows = census_band_verdicts(complete_census_rows(rows, rhythm_clock_count(), self._warned_census))
+                    if q.kind == "replica_thought":
+                        self._log_arm_guard_drops(rows)
                     if q.kind == "street_event" and q.optional_table == "vision_motion_story":
                         rows = await self._street_story_extras(conn, rows)
                     events.extend(ADAPTERS[q.kind](r, self._tz) for r in rows)

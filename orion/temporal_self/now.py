@@ -78,6 +78,7 @@ __all__ = [
     "held_lookup",
     "held_ref_keys",
     "held_refs_of",
+    "keep_latest_review_per_pr",
     "magnitude",
     "now_label",
     "parse_organs",
@@ -199,6 +200,13 @@ def _action_outcome_magnitude(p: Mapping[str, Any]) -> Optional[float]:
         return 2.0
     if p.get("motion_observed") is not None and p.get("witness_reason") == "witnessed":
         return 1.0
+    # Phase 6 (D4): Orion's own admitted move is an experience even unwitnessed, so it has a magnitude and never
+    # sorts NULLS LAST in NOW_CANDIDATES_SQL. It ranks BELOW a camera-witnessed drive (Orion's review of PR #4941,
+    # question 3): until the witness is calibrated the only evidence is the command path reporting on itself, and
+    # status unknown means the runtime never saw the output applied. HAND-SET like the rest of this rule;
+    # UNVERIFIED against outcomes (0 Orion moves stored on 2026-12-10).
+    if p.get("source") == "orion" and status in ("completed", "unknown"):
+        return 0.5
     return None
 
 
@@ -239,7 +247,8 @@ MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     "effect_z": lambda r: (lambda z: abs(z) if z is not None else None)(_num((r.get("payload") or {}).get("effect_z"))),
     # body car (Phase 4 spec section 4.3): ranks body rows only against each other (salience is per kind).
     # HAND-SET, UNVERIFIED, inert under 20 past events; revisit at Phase 6 (see _action_outcome_magnitude).
-    # embodied_action: safety stop or takeover 3, failure / timeout / gate refusal of an Orion action 2, witnessed 1.
+    # embodied_action: safety stop or takeover 3, failure / timeout / gate refusal of an Orion action 2, witnessed 1,
+    # Orion's own unwitnessed move 0.5.
     "action_outcome_magnitude": lambda r: _action_outcome_magnitude(r.get("payload") or {}),
     # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost / link_restored 1.
     "body_event_magnitude": lambda r: _body_event_magnitude(r.get("payload") or {}),
@@ -471,6 +480,78 @@ def _revised(c: Mapping[str, Any]) -> bool:
     in that window keeps its place. NOW_CANDIDATES_SQL tests the same non-empty list."""
     sup = (c.get("payload") or {}).get("supersedes")
     return isinstance(sup, list) and bool(sup)
+
+
+def _review_payload(row: Mapping[str, Any]) -> Mapping[str, Any]:
+    payload = row.get("payload")
+    if isinstance(payload, Mapping):
+        return payload
+    payload = row.get("payload_json")
+    return payload if isinstance(payload, Mapping) else {}
+
+
+def _review_round(payload: Mapping[str, Any]) -> int:
+    raw = payload.get("round_index")
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.isdigit():
+        return int(raw)
+    return 0
+
+
+def _review_pr(payload: Mapping[str, Any]) -> str:
+    raw = payload.get("pr_number")
+    if raw is None or isinstance(raw, bool):
+        return ""
+    return str(raw).strip()
+
+
+def _review_newer(row: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """True when ``row`` is a later review round than ``other`` (issue #4876 option D).
+
+    Later means a higher round_index, then a later occurred_at, then a greater event_id.
+    """
+    left = _review_payload(row)
+    right = _review_payload(other)
+    if _review_round(left) != _review_round(right):
+        return _review_round(left) > _review_round(right)
+    left_at = row.get("occurred_at")
+    right_at = other.get("occurred_at")
+    if isinstance(left_at, datetime) and isinstance(right_at, datetime) and left_at != right_at:
+        return left_at > right_at
+    return str(row.get("event_id") or "") > str(other.get("event_id") or "")
+
+
+def keep_latest_review_per_pr(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Issue #4876 option D. Among body_change_review rows, keep the latest round per pr_number.
+
+    Latest is the highest round_index, then the later occurred_at, then the greater event_id.
+    A review row with no pr_number is kept. Every other kind passes through. Earlier rounds stay
+    stored; this only decides which rows may sit in the now. Call it on the windowed candidates,
+    before the per-kind cut, so kind_total is the collapsed count.
+    """
+    best: dict[str, int] = {}
+    drop: set[int] = set()
+    for i, row in enumerate(rows):
+        if str(row.get("source_kind") or "") != "body_change_review":
+            continue
+        pr = _review_pr(_review_payload(row))
+        if not pr:
+            continue
+        prev = best.get(pr)
+        if prev is None:
+            best[pr] = i
+            continue
+        if _review_newer(row, rows[prev]):
+            drop.add(prev)
+            best[pr] = i
+        else:
+            drop.add(i)
+    if not drop:
+        return list(rows)
+    return [row for i, row in enumerate(rows) if i not in drop]
 
 
 def _kind_key(c: Mapping[str, Any]) -> tuple:

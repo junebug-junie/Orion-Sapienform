@@ -1,0 +1,48 @@
+# Save ~/.cache/pip after the job's pip install steps.
+#
+# Call this only when setup-orion-python ran with cache: "on", and call it
+# after the last pip install. The workflow step also sets
+# `if: github.event_name != 'pull_request'` so pull requests never upload.
+# This action repeats that guard.
+#
+# Saving is skipped when the exact key already exists (a second main run).
+# continue-on-error covers the race where two jobs save the same key.
+
+name: save-orion-pip-cache
+description: Save the pip download cache on non-pull_request events
+
+inputs:
+  python-version:
+    description: Same python-version passed to setup-orion-python
+    required: false
+    default: "3.12"
+  cache-dependency-path:
+    description: Same paths passed to setup-orion-python
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Hash pip cache key
+      id: pipkey
+      if: github.event_name != 'pull_request'
+      shell: bash
+      env:
+        CACHE_PATHS: ${{ inputs.cache-dependency-path }}
+        PYTHON_VERSION: ${{ inputs.python-version }}
+      run: python scripts/ci_pip_cache_key.py
+    - name: Probe exact pip cache key
+      id: probe
+      if: github.event_name != 'pull_request'
+      uses: actions/cache/restore@v4
+      with:
+        lookup-only: true
+        path: ~/.cache/pip
+        key: ${{ steps.pipkey.outputs.key }}
+    - name: Save pip download cache
+      if: github.event_name != 'pull_request' && steps.probe.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: ~/.cache/pip
+        key: ${{ steps.pipkey.outputs.key }}

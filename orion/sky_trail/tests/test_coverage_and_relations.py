@@ -59,3 +59,6 @@ def test_rel_picks_the_view_when_one_exists():
     assert relations.rel("temporal_self_event") == "orion_scope.temporal_self_event"
     assert relations.rel("substrate_action_outcomes") == "orion_scope.substrate_action_outcomes"
     assert relations.rel("gpu_pool_events") == "public.gpu_pool_events"
+    assert relations.rel("cockpit_turn_sighting") == "orion_scope.cockpit_turn_sighting"
+    assert relations.rel("harness_turn_trace") == "orion_scope.harness_turn_trace"
+    assert relations.rel("grammar_acts") == "orion_scope.grammar_acts"

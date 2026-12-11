@@ -20,6 +20,10 @@ orion/attention/concern_contest.py; this module applies them to ``PrimeStateV1``
 * **A promise Hub can never carry never pushes out Orion's live project** (issue #4777, Juniper 2026-12-09). A held
   project concern (``event_ref`` starts with ``project:``, not graded) is not an intake victim for such a promise: it
   takes the next weakest slot (never a promise or a taken-on concern), or it waits. A promise from a chat with Juniper still can, under the rule above.
+* **A waiting concern never pushes out Orion's live project either** (issue #4864, Juniper 2026-12-09). In the
+  contest a live project (same test) is not displaceable by a waiting letter thread, curiosity thread or any other
+  non-promise: the waiting concern takes the next weakest displaceable slot, or it waits, with one recent-outcomes line
+  saying so. Only a promise from a chat with Juniper (rule above) or the project's own act closing or lapsing ends it.
 * **Waiting promises from a chat with Juniper open first.** Live 12-08, Orion's "I'm going to build it." waited 9th
   of 9 behind promises the take-on always refuses.
 * **Every displacement is a close** (a concern whose act already closed, settled or lapsed, gets only the frame line):
@@ -41,6 +45,7 @@ from orion.attention.concern_contest import (
     DEFAULT_MARGIN,
     MAX_DISPLACEMENTS_PER_TICK,
     ContestEntry,
+    Displacement,
     displacements,
     intake_victim,
     score,
@@ -74,11 +79,21 @@ PromiseBound = Callable[[PrimeStateV1, PrimeConcernV1], Optional[str]]
 DEAD_PROMISE_INTAKE = "took the slot of a promise Hub can never carry"
 # Why a live project is not an intake victim for a promise Hub can never carry (issue #4777).
 PROJECT_SPARED = "my live project, and that promise can never reach Juniper"
+# Why a live project is not a contest victim for a waiting non-promise (issue #4864).
+PROJECT_KEPT = ("my live project; only a promise from a chat with Juniper, its own act closing, or its own life "
+                "running out (it fades 24 h after its last evidence) ends it")
 
 
 def _live_project(c: PrimeConcernV1) -> bool:
     """A held project concern whose act is still open (issue #4777)."""
     return (c.event_ref or "").startswith(PROJECT_EVENT_PREFIX) and c.graded is None
+
+
+def _spare_live_projects(concerns: list[PrimeConcernV1], entries: list[ContestEntry],
+                         why: str) -> list[ContestEntry]:
+    """``entries`` (one per concern, same order) with every live project marked never displaced for ``why``."""
+    return [replace(e, never_displaced=why) if _live_project(c) and not e.never_displaced else e
+            for c, e in zip(concerns, entries)]
 
 
 def _outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
@@ -179,8 +194,7 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
             first = next(c for c in state.concerns if c.concern_id == victim.concern_id)
             if _live_project(first):
                 spared = first
-                entries = [replace(e, never_displaced=PROJECT_SPARED) if _live_project(c) and not e.never_displaced
-                           else e for c, e in zip(state.concerns, entries)]
+                entries = _spare_live_projects(state.concerns, entries, PROJECT_SPARED)
                 victim = intake_victim(entries, now)
         # A promise from a chat with Juniper takes the slot of a promise Hub can never carry (issue #3777) before a live
         # non-promise (it may be Orion's project). A held concern that is already done goes first. The promise it
@@ -218,7 +232,10 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
             # Once per promise: the waiting list retries every tick, and the line must not fill my recent outcomes. Keyed
             # on the lines already there, not on "not yet waiting": a promise the hand-back's loop guard queued first
             # reaches this rule only on a retry, and it must still get its line.
-            if not any(f"({promise.concern_id}) did not push my project out" in o for o in state.recent_outcomes):
+            # Keyed on the project, not the promise (Orion's review of PR #4904): 8 waiting never-carried promises
+            # would otherwise write 8 of my 10 recent-outcome lines.
+            if not any(f"did not push my project out of its slot ({spared.concern_id}" in o
+                       for o in state.recent_outcomes):
                 state = _outcome_line(state, f"a promise Hub can never carry ({promise.concern_id}) did not push my "
                                              f"project out of its slot ({spared.concern_id}, {spared.text[:100]!r}); "
                                              f"it waits for a slot")
@@ -262,6 +279,8 @@ class ContestReport:
     # (held id, by id): a promise Hub can never carry, moved back to waiting by a chat promise (issue #3777); not closed.
     moved: list[tuple[str, str]] = field(default_factory=list)
     expired: list[str] = field(default_factory=list)
+    # (project id, waiting id): the contest's only victim was a live project, so the waiting concern waits (#4864).
+    kept: list[tuple[str, str]] = field(default_factory=list)
 
 
 def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] = frozenset(), contest: bool = True,
@@ -318,8 +337,17 @@ def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] 
     while n < max(0, int(max_displacements)):
         candidates = [w for w in ranked_rest() if not _group_full(state.concerns, w)]
         held = [entry(c, state, now, taken_on=taken_on) for c in state.concerns]
-        found = displacements(held, [entry(w, state, now) for w in candidates], now, margin=margin, max_n=1)
+        waiting = [entry(w, state, now) for w in candidates]
+        # A waiting non-promise never pushes out Orion's live project (issue #4864, Juniper 2026-12-09); it takes the
+        # next weakest displaceable slot, or it waits.
+        found = displacements(_spare_live_projects(state.concerns, held, PROJECT_KEPT), waiting, now, margin=margin,
+                              max_n=1)
         if not found:
+            blocked = displacements(held, waiting, now, margin=margin, max_n=1)
+            kept = next((c for c in state.concerns if blocked and c.concern_id == blocked[0].held_id), None)
+            if kept is not None and _live_project(kept):
+                rep.kept.append((blocked[0].held_id, blocked[0].by_id))
+                state = _project_kept_line(state, blocked[0], now)
             break
         d = found[0]
         h = next(c for c in state.concerns if c.concern_id == d.held_id)
@@ -332,10 +360,28 @@ def run_contest(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] 
     return state, rep
 
 
+def _project_kept_line(state: PrimeStateV1, d: Displacement, now: datetime) -> PrimeStateV1:
+    """Once per project: the contest's only victim was my live project, so the waiting concern waits (issue #4864).
+    The waiting list retries every tick, and the top waiting concern can change between ticks; the line is keyed on
+    the project in the lines already there, so it does not fill my recent outcomes."""
+    key = f"my project kept its slot against a waiting concern ({d.held_id}"
+    if any(key in o for o in state.recent_outcomes):
+        return state
+    project = next(c for c in state.concerns if c.concern_id == d.held_id)
+    return _outcome_line(state, f"{key}, {project.text[:100]!r}) at {now.strftime('%H:%M')} UTC: {d.by_id} would "
+                                f"have taken it ({d.reason}); the project is live work, and only a promise from a chat "
+                                f"with Juniper, its own act closing, or its own life running out (24 h after its last "
+                                f"evidence) ends it. That concern stays on my waiting list "
+                                f"until a slot frees, its own life runs out, or the list overflows")
+
+
 def standing_lines(state: PrimeStateV1, now: datetime, *, taken_on: frozenset[str] = frozenset()) -> dict[str, str]:
     """concern_id -> its standing in the contest, for Prime's frame."""
     out = {}
-    for s in standings([entry(c, state, now, taken_on=taken_on) for c in state.concerns], now):
+    # The contest's own view: a live project is never displaced by a waiting non-promise (issue #4864).
+    entries = _spare_live_projects(state.concerns, [entry(c, state, now, taken_on=taken_on) for c in state.concerns],
+                                   PROJECT_KEPT)
+    for s in standings(entries, now):
         out[s.concern_id] = f"contest: score {score_words(s.score)}, quiet {s.quiet_h:.1f} h, {s.why}"
     return out
 

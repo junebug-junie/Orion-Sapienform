@@ -54,3 +54,66 @@ def test_atlas_firmware_id_names_a_sketch_in_repo():
     fw = declared_parts_by_role()["mcu_firmware"].facts["firmware_id"]
     base = REPO / "firmware" / "orion-body-uno"
     assert (base / f"{fw}.ino").exists() or (base / fw / f"{fw}.ino").exists(), fw
+
+
+# ------------------------------------------------------------------ Phase 6 pins
+def test_takeover_window_outlasts_retinas_after_frame_wait():
+    """Spec 6.1: the 3 s window is longer than Retina's after-frame wait, so an Orion move's after frame
+    is never taken during an RC drive that does not count as a takeover. Retina owns the two numbers."""
+    from app import session
+
+    ring = (REPO / "services" / "orion-vision-retina" / "app" / "body_ring.py").read_text()
+    delay = float(re.search(r"^AFTER_DELAY_S = ([0-9.]+)", ring, re.M).group(1))
+    wait = float(re.search(r"^AFTER_WAIT_S = ([0-9.]+)", ring, re.M).group(1))
+    assert session.TAKEOVER_WINDOW_S > delay + wait
+    assert session.MIN_GAP_S >= session.TAKEOVER_WINDOW_S, "no Orion move starts inside an RC drive's after window"
+
+
+def test_trace_cap_fits_the_schema_at_the_uno_telemetry_rate():
+    """30 s at about 14-21 Hz. The sample cap (schema max_length) is the backstop when the rate is higher."""
+    from app import session
+    from orion.schemas.physical_body import APPLIED_TRACE_MAX_SAMPLES
+
+    assert session.DEMO_TRACE_CAP_S == 30.0
+    assert session.DEMO_TRACE_CAP_S * 14 < APPLIED_TRACE_MAX_SAMPLES
+
+
+def test_change_kinds_include_session_ended_and_priority_lists_every_kind():
+    from typing import get_args
+
+    from orion.schemas.physical_body import CHANGE_KIND_PRIORITY, ChangeKind
+
+    assert "session_ended" in get_args(ChangeKind)
+    assert set(CHANGE_KIND_PRIORITY) == set(get_args(ChangeKind))
+
+
+def test_orion_request_age_and_lease_words():
+    from app import session
+
+    assert session.REQUEST_MAX_AGE_S == 5.0 and session.RC_PROOF_WINDOW_S == 60.0
+    assert {session.ended_refusal_word(r) for r in session.ENDED_REASONS} == {
+        "lease_ended", "lease_expired", "lease_moves_used"}
+    assert session.ended_refusal_word("expired") == "lease_expired"
+    assert session.ended_refusal_word("moves_used") == "lease_moves_used"
+
+
+PHASE6_ENV = {"ORION_BODY_ORION_COMMAND_ENABLED": "1", "ORION_BODY_SESSION_MAX_MIN": "30",
+              "ORION_BODY_SESSION_MAX_MOVES": "20", "ORION_BODY_SESSION_IDLE_S": "600",
+              "ORION_BODY_RC_FRESH_S": "600"}
+
+
+def test_phase6_env_keys_are_in_every_config_surface_with_the_code_defaults():
+    """.env_example, docker-compose.yml, README and SessionConfig must agree (env parity). The flag ships ON."""
+    from app.session import SessionConfig
+
+    service = REPO / "services" / "orion-body-runtime"
+    example = dict(line.split("=", 1) for line in (service / ".env_example").read_text().splitlines()
+                   if line and not line.startswith("#") and "=" in line)
+    compose = (service / "docker-compose.yml").read_text()
+    readme = (service / "README.md").read_text()
+    for key, default in PHASE6_ENV.items():
+        assert example.get(key) == default, key
+        assert f"{key}: ${{{key}:-{default}}}" in compose, key
+        assert key in readme, key
+    assert SessionConfig.from_env(example, log=lambda m: None) == SessionConfig()
+    assert SessionConfig() == SessionConfig(enabled=True, max_minutes=30, max_moves=20, idle_s=600.0, rc_fresh_s=600.0)

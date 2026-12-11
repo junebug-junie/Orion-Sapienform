@@ -1,6 +1,7 @@
 """Hourly Layer 2 loop in the field digester (causal geometry Patch 4)."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import app.worker as worker_module
@@ -142,3 +143,116 @@ def test_failed_publish_is_retried_not_left_as_a_hole(monkeypatch) -> None:
     asyncio.run(worker._structure_hour())
     assert cycle.call_count == 2
     assert worker._structure_last_cycle["ok"] is True
+
+
+def _freeze_now(monkeypatch, moment: datetime) -> None:
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment
+
+    monkeypatch.setattr(worker_module, "datetime", _Frozen)
+
+
+def test_backlog_scores_the_oldest_missed_hour_two_minutes_past_its_end(monkeypatch) -> None:
+    worker = _make_worker(monkeypatch)
+    worker._structure_backlog_skip = {}
+    worker._structure_last_cycle = {"ok": True, "stage": "completed", "structure_id": "wbs:live"}
+    moment = datetime(2026, 12, 11, 6, 2, tzinfo=timezone.utc)
+    _freeze_now(monkeypatch, moment)
+    from orion.substrate.whole_body_structure_producer import StructureHistory
+
+    history = StructureHistory(
+        first_window_end=datetime(2026, 12, 9, 6, tzinfo=timezone.utc),
+        hours=[],
+    )
+    monkeypatch.setattr(worker_module, "list_stored_structure_hours", lambda uri, *, now: history)
+    seen = {}
+
+    def cycle(**kwargs):
+        seen.update(kwargs)
+        return {"ok": True, "published": True, "structure_id": "wbs:gap", "elapsed_seconds": 1.0,
+                "stage": "completed"}
+
+    monkeypatch.setattr(worker_module, "run_structure_cycle", cycle)
+    worker._structure_backlog_tick()
+    assert seen["require_closed"] is True
+    assert seen["publish_degraded"] is False
+    assert seen["now"] == datetime(2026, 12, 9, 6, 2, tzinfo=timezone.utc)
+    assert worker._structure_last_cycle["structure_id"] == "wbs:live"
+
+
+def test_a_hour_that_is_not_ready_does_not_block_the_next_degraded_hour(monkeypatch) -> None:
+    from orion.substrate.whole_body_structure_producer import StoredStructureHour, StructureHistory
+
+    worker = _make_worker(monkeypatch)
+    worker._structure_backlog_skip = {}
+    moment = datetime(2026, 12, 11, 6, 2, tzinfo=timezone.utc)
+    _freeze_now(monkeypatch, moment)
+    older = datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
+    newer = datetime(2026, 12, 10, 18, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 9, 6, tzinfo=timezone.utc)
+    stored = []
+    for i in range(48):
+        hour = start + timedelta(hours=i)
+        note = ("window's last bucket was never stored",) if hour in (older, newer) else ()
+        missing = 37 if note else 6
+        stored.append(StoredStructureHour(
+            hour,
+            {"meta:window_bus_buckets_missing": missing, "meta:window_body_buckets_missing": 0},
+            note,
+        ))
+    history = StructureHistory(first_window_end=start, hours=stored)
+    monkeypatch.setattr(worker_module, "list_stored_structure_hours", lambda uri, *, now: history)
+    calls = []
+
+    def cycle(**kwargs):
+        calls.append(kwargs["now"])
+        return {"ok": False, "published": False, "stage": "still_degraded", "structure_id": "wbs",
+                "elapsed_seconds": 1.0}
+
+    monkeypatch.setattr(worker_module, "run_structure_cycle", cycle)
+    worker._structure_backlog_tick()
+    worker._structure_backlog_tick()
+    assert calls == [older + timedelta(minutes=2), newer + timedelta(minutes=2)]
+    # Both hours are stuck. The next tick must not clear the skip and load the older one again.
+    worker._structure_backlog_tick()
+    assert calls == [older + timedelta(minutes=2), newer + timedelta(minutes=2)]
+
+
+def test_a_stuck_hour_is_tried_again_after_the_cooldown(monkeypatch) -> None:
+    from orion.substrate.whole_body_structure_producer import (
+        BACKLOG_RETRY_HOURS,
+        StoredStructureHour,
+        StructureHistory,
+    )
+
+    worker = _make_worker(monkeypatch)
+    moment = datetime(2026, 12, 11, 6, 2, tzinfo=timezone.utc)
+    _freeze_now(monkeypatch, moment)
+    older = datetime(2026, 12, 10, 1, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 9, 6, tzinfo=timezone.utc)
+    stored = []
+    for i in range(48):
+        hour = start + timedelta(hours=i)
+        note = ("window's last bucket was never stored",) if hour == older else ()
+        missing = 37 if note else 6
+        stored.append(StoredStructureHour(
+            hour,
+            {"meta:window_bus_buckets_missing": missing, "meta:window_body_buckets_missing": 0},
+            note,
+        ))
+    history = StructureHistory(first_window_end=start, hours=stored)
+    monkeypatch.setattr(worker_module, "list_stored_structure_hours", lambda uri, *, now: history)
+    worker._structure_backlog_skip = {older: moment - timedelta(hours=BACKLOG_RETRY_HOURS, minutes=1)}
+    calls = []
+    monkeypatch.setattr(
+        worker_module,
+        "run_structure_cycle",
+        lambda **kwargs: calls.append(kwargs["now"]) or {
+            "ok": False, "published": False, "stage": "still_degraded", "structure_id": "wbs",
+            "elapsed_seconds": 1.0,
+        },
+    )
+    worker._structure_backlog_tick()
+    assert calls == [older + timedelta(minutes=2)]

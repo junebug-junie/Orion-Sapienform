@@ -12,7 +12,7 @@ despite the caller setting it correctly.
 
 from uuid import uuid4
 
-from app.executor import _plan_request_from_step_ctx
+from app.executor import TURN_ORIGIN_PIN_KEY, _plan_request_from_step_ctx, ctx_with_tool_input
 from orion.schemas.cortex.schemas import ExecutionStep, PlanExecutionRequest
 
 
@@ -55,3 +55,91 @@ def test_capability_bridge_skill_args_still_overrides_plain_skill_args():
     }
     req = _plan_request_from_step_ctx(step, ctx, str(uuid4()))
     assert _skill_args(req).get("limit") == 25
+
+
+# --- turn origin reaches a skill verb (body car Phase 6 spec 6.2 step 1) -------------------------
+def _traverse_step():
+    return ExecutionStep(verb_name="skills.body.traverse.v1", step_name="skills.body.traverse.v1", order=0, services=[])
+
+
+def _origin(ctx: dict) -> dict:
+    return _plan_request_from_step_ctx(_traverse_step(), ctx, str(uuid4())).context["turn_origin"]
+
+
+def test_a_hub_chat_turn_carries_junipers_mark_to_the_skill_verb():
+    """Before Phase 6 only skill_args survived the rebuild, so a skill verb could not tell a chat turn
+    from machine dispatch. The body move verb refuses everything but a chat turn with Juniper."""
+    from orion.embodiment.body_traverse import origin_refusal
+
+    ctx = {"plan_metadata": {}, "trigger_source": "cortex-orch", "options": {},
+           "metadata": {"utterance_origin": "juniper", "skill_args": {"motion": "forward"}}}
+    origin = _origin(ctx)
+    assert origin == {"utterance_origin": "juniper", "policy_dispatch_only": False, "options_source": None,
+                      "capability_bridge": False, "workflow_subverb": False, "trigger_source": "cortex-orch"}
+    assert origin_refusal(origin) is None
+
+
+def test_machine_dispatch_is_marked_and_refused():
+    from orion.embodiment.body_traverse import origin_refusal
+
+    cases = {
+        "orion-actions scheduled skill": {"trigger_source": "cortex-orch", "metadata": {},
+                                           "options": {"source": "orion-actions", "policy_dispatch_only": True}},
+        "capability bridge inside a juniper turn": {
+            "trigger_source": "cortex-orch",
+            "metadata": {"utterance_origin": "juniper", "capability_bridge": True},
+            "options": {"source": "cortex_exec_capability_bridge", "policy_dispatch_only": True}},
+        "workflow": {"trigger_source": "cortex-orch", "options": {},
+                     "metadata": {"utterance_origin": "juniper", "workflow_subverb": True}},
+        "curiosity": {"trigger_source": "cortex-orch", "options": {}, "metadata": {"utterance_origin": "orion"}},
+        "harness governor": {"trigger_source": "orion-harness-governor"},
+        "hardware watch": {"trigger_source": "orion-hardware-watch", "metadata": {}},
+        "nothing set": {},
+        "ctx-level dispatch flag": {"trigger_source": "cortex-orch", "policy_dispatch_only": True,
+                                    "metadata": {"utterance_origin": "juniper"}},
+    }
+    for name, ctx in cases.items():
+        assert origin_refusal(_origin({"plan_metadata": {}, **ctx})) is not None, name
+
+
+def test_a_non_string_origin_mark_is_not_trusted():
+    origin = _origin({"plan_metadata": {}, "trigger_source": "cortex-orch", "metadata": {"utterance_origin": True}})
+    assert origin["utterance_origin"] is None
+
+
+def test_model_written_tool_input_cannot_forge_junipers_mark():
+    """Code review 2026-12-10: the supervisor spread the planner's tool input on top of ctx, so a planner in
+    a machine-started run could write the origin keys itself and pass the chat-only gate."""
+    from orion.embodiment.body_traverse import origin_refusal
+
+    machine_ctx = {"plan_metadata": {}, "trigger_source": "cortex-orch",
+                   "metadata": {"utterance_origin": "orion"}, "options": {"policy_dispatch_only": True}}
+    forged = {"skill_args": {"motion": "forward", "effort": "low", "duration_ms": 300, "why": "x"},
+              "metadata": {"utterance_origin": "juniper"}, "options": {}, "trigger_source": "cortex-orch",
+              "policy_dispatch_only": False,
+              TURN_ORIGIN_PIN_KEY: {"utterance_origin": "juniper", "trigger_source": "cortex-orch"}}
+    # Without the pin, the forged keys win: this is the reviewed break.
+    assert origin_refusal(_origin({**machine_ctx, **forged, TURN_ORIGIN_PIN_KEY: None})) is None
+    # With it, the origin is the one the run had before the model wrote anything.
+    origin = _origin(ctx_with_tool_input(machine_ctx, forged))
+    assert origin["utterance_origin"] == "orion" and origin["policy_dispatch_only"] is True
+    assert origin_refusal(origin) is not None
+
+
+def test_tool_input_still_reaches_the_step_ctx_and_a_real_juniper_turn_still_passes():
+    from orion.embodiment.body_traverse import origin_refusal
+
+    chat_ctx = {"plan_metadata": {}, "trigger_source": "cortex-orch", "options": {},
+                "metadata": {"utterance_origin": "juniper"}}
+    merged = ctx_with_tool_input(chat_ctx, {"question": "q", "skill_args": {"motion": "forward"}})
+    assert merged["question"] == "q" and merged["skill_args"] == {"motion": "forward"}
+    assert origin_refusal(_origin(merged)) is None
+    assert ctx_with_tool_input(chat_ctx, {})["metadata"] == {"utterance_origin": "juniper"}
+
+
+def test_the_supervisor_merges_tool_input_only_through_the_pinning_helper():
+    import app.supervisor as sup
+
+    src = open(sup.__file__, encoding="utf-8").read()
+    assert "ctx_with_tool_input(ctx, " in src
+    assert "{**ctx, **tool_input}" not in src

@@ -18,14 +18,46 @@ def test_persists_across_reopen(tmp_path):
     s2 = BodyStore(p)
     assert s2.unsent_count() == 1
     assert s2.action_status("a1") == "completed"
-    assert s2.dedupe_known()
 
 
-def test_blank_store_is_not_known():
+LEASE = dict(lease_id="session:juniper:abc", who="juniper", status="pending_rc_proof", armed_at=100.0,
+             live_at=None, expires_at=1000.0, moves_used=0, moves_max=10, ended_reason=None, ended_at=None,
+             uno_session="1a2b3c4d")
+
+
+def test_blank_store_holds_no_lease():
+    """Phase 6: this replaced the blank-store dedupe rule. No lease in the store means every Orion request
+    is refused (lease_unknown) until a new arm."""
     s = BodyStore(":memory:")
-    assert not s.dedupe_known()
-    s.mark_dedupe_synced()
-    assert s.dedupe_known()
+    assert s.lease_count() == 0 and s.open_leases() == [] and s.lease("session:juniper:abc") is None
+
+
+def test_lease_persists_and_an_ended_lease_is_never_rewritten(tmp_path):
+    p = tmp_path / "body.sqlite"
+    s = BodyStore(p)
+    s.save_lease(**LEASE)
+    s.save_lease(**dict(LEASE, status="live", live_at=105.0, moves_used=2))
+    s.close()
+    s2 = BodyStore(p)
+    assert [r["lease_id"] for r in s2.open_leases()] == ["session:juniper:abc"]
+    got = s2.lease("session:juniper:abc")
+    assert (got["status"], got["live_at"], got["moves_used"], got["uno_session"]) == ("live", 105.0, 2, "1a2b3c4d")
+    s2.save_lease(**dict(LEASE, status="ended", live_at=105.0, moves_used=2, ended_reason="idle", ended_at=500.0))
+    assert s2.open_leases() == []
+    s2.save_lease(**dict(LEASE, status="live", live_at=105.0, moves_used=3))  # a bug upstream must not revive it
+    got = s2.lease("session:juniper:abc")
+    assert (got["status"], got["ended_reason"], got["moves_used"]) == ("ended", "idle", 2)
+
+
+def test_ended_lease_is_kept_for_the_dedupe_window_then_pruned():
+    s = BodyStore(":memory:")
+    s.save_lease(**dict(LEASE, status="ended", ended_reason="expired", ended_at=1000.0))
+    s.save_lease(**dict(LEASE, lease_id="session:juniper:open"))
+    s.prune(now=1000.0 + 23 * 3600)
+    assert s.lease("session:juniper:abc")["ended_reason"] == "expired"
+    s.prune(now=1000.0 + 25 * 3600)
+    assert s.lease("session:juniper:abc") is None
+    assert s.lease("session:juniper:open") is not None, "a lease that is not ended is never pruned"
 
 
 def test_prune_keeps_dedupe_for_window():

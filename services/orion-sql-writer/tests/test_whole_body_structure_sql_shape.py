@@ -102,6 +102,175 @@ def test_write_redelivery_and_prune_on_sqlite() -> None:
         assert s.query(WholeBodyStructureSQL).count() == 3
 
 
+def test_a_degraded_hour_is_replaced_once_by_a_clean_row(monkeypatch) -> None:
+    """The real _write_row path: a degraded hour can be replaced by one clean row, and not again."""
+    from sqlalchemy.orm import scoped_session
+
+    import app.worker as worker
+
+    engine = create_engine("sqlite://")
+    WholeBodyStructureSQL.__table__.create(bind=engine)
+    factory = scoped_session(sessionmaker(bind=engine))
+    monkeypatch.setattr(worker, "get_session", factory)
+    monkeypatch.setattr(worker, "remove_session", factory.remove)
+    try:
+        degraded = _row().model_copy(update={
+            "notes": ["window's last bucket was never stored (bus or body)"],
+            "source_row_counts": {
+                "meta:window_bus_buckets_missing": 37,
+                "meta:window_body_buckets_missing": 0,
+            },
+        })
+        assert worker._write_row(WholeBodyStructureSQL, degraded.model_dump()) is True
+        # The writer drops its session after each message. A second delivery of the
+        # same degraded hour is still a skip.
+        factory.remove()
+        assert worker._write_row(WholeBodyStructureSQL, degraded.model_dump()) is False
+
+        clean = degraded.model_copy(update={
+            "notes": [],
+            "source_row_counts": {
+                "meta:window_bus_buckets_missing": 6,
+                "meta:window_body_buckets_missing": 0,
+            },
+            "body_coupling": degraded.body_coupling.model_copy(update={"z": 4.0}),
+        })
+        factory.remove()
+        assert worker._write_row(WholeBodyStructureSQL, clean.model_dump()) is True
+        factory.remove()
+        stored = factory().query(WholeBodyStructureSQL).one()
+        assert stored.body_coupling["z"] == 4.0
+        assert stored.notes == []
+
+        again = clean.model_copy(update={
+            "body_coupling": clean.body_coupling.model_copy(update={"z": 9.0}),
+        })
+        factory.remove()
+        assert worker._write_row(WholeBodyStructureSQL, again.model_dump()) is False
+        factory.remove()
+        stored = factory().query(WholeBodyStructureSQL).one()
+        assert stored.body_coupling["z"] == 4.0
+    finally:
+        factory.remove()
+
+
+def test_a_clean_hour_is_replaced_when_the_new_row_has_fewer_holes(monkeypatch) -> None:
+    from sqlalchemy.orm import scoped_session
+
+    import app.worker as worker
+
+    engine = create_engine("sqlite://")
+    WholeBodyStructureSQL.__table__.create(bind=engine)
+    factory = scoped_session(sessionmaker(bind=engine))
+    monkeypatch.setattr(worker, "get_session", factory)
+    monkeypatch.setattr(worker, "remove_session", factory.remove)
+    counts = {"meta:window_bus_buckets_missing": 60, "meta:window_body_buckets_missing": 0}
+    try:
+        stored = _row().model_copy(update={"source_row_counts": counts, "notes": []})
+        assert worker._write_row(WholeBodyStructureSQL, stored.model_dump()) is True
+        factory.remove()
+        worse = stored.model_copy(update={
+            "source_row_counts": {"meta:window_bus_buckets_missing": 70, "meta:window_body_buckets_missing": 0},
+            "body_coupling": stored.body_coupling.model_copy(update={"z": 9.0}),
+        })
+        assert worker._write_row(WholeBodyStructureSQL, worse.model_dump()) is False
+        factory.remove()
+        better = stored.model_copy(update={
+            "source_row_counts": {"meta:window_bus_buckets_missing": 50, "meta:window_body_buckets_missing": 0},
+            "body_coupling": stored.body_coupling.model_copy(update={"z": 4.0}),
+        })
+        assert worker._write_row(WholeBodyStructureSQL, better.model_dump()) is True
+        factory.remove()
+        row = factory().query(WholeBodyStructureSQL).one()
+        assert row.body_coupling["z"] == 4.0
+        assert row.source_row_counts["meta:window_bus_buckets_missing"] == 50
+    finally:
+        factory.remove()
+
+
+def test_postgres_unique_violation_reaches_the_replace(monkeypatch) -> None:
+    """SQLite reports the duplicate as text. Postgres reports pgcode 23505. Both must replace."""
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import scoped_session
+
+    import app.worker as worker
+
+    class _Pg(Exception):
+        def __init__(self) -> None:
+            super().__init__("sqlstate only")
+            self.pgcode = "23505"
+
+    engine = create_engine("sqlite://")
+    WholeBodyStructureSQL.__table__.create(bind=engine)
+    factory = scoped_session(sessionmaker(bind=engine))
+    monkeypatch.setattr(worker, "get_session", factory)
+    monkeypatch.setattr(worker, "remove_session", factory.remove)
+    try:
+        degraded = _row().model_copy(update={
+            "notes": ["window's last bucket was never stored (bus or body)"],
+            "source_row_counts": {
+                "meta:window_bus_buckets_missing": 37,
+                "meta:window_body_buckets_missing": 0,
+            },
+        })
+        assert worker._write_row(WholeBodyStructureSQL, degraded.model_dump()) is True
+        factory.remove()
+        sess = factory()
+        real_commit = sess.commit
+
+        def commit_with_pgcode() -> None:
+            sess.commit = real_commit
+            raise IntegrityError("INSERT", {}, _Pg())
+
+        sess.commit = commit_with_pgcode
+        clean = degraded.model_copy(update={
+            "notes": [],
+            "source_row_counts": {
+                "meta:window_bus_buckets_missing": 6,
+                "meta:window_body_buckets_missing": 0,
+            },
+            "body_coupling": degraded.body_coupling.model_copy(update={"z": 4.0}),
+        })
+        assert "unique constraint" not in "sqlstate only"
+        assert "duplicate key" not in "sqlstate only"
+        assert worker._write_row(WholeBodyStructureSQL, clean.model_dump()) is True
+        factory.remove()
+        stored = factory().query(WholeBodyStructureSQL).one()
+        assert stored.body_coupling["z"] == 4.0
+        assert stored.notes == []
+    finally:
+        factory.remove()
+
+
+def test_replace_locks_the_row_on_postgres() -> None:
+    from app.models.whole_body_structure import replace_degraded_structure_row
+
+    class _Dialect:
+        name = "postgresql"
+
+    class _Bind:
+        dialect = _Dialect()
+
+    class _Sess:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict | None]] = []
+
+        def get_bind(self):
+            return _Bind()
+
+        def execute(self, stmt, params=None):
+            self.calls.append((str(stmt), params))
+
+        def get(self, model, key):
+            return None
+
+    sess = _Sess()
+    assert replace_degraded_structure_row(sess, {"structure_id": "wbs:x"}) is False
+    assert len(sess.calls) == 1
+    assert "pg_advisory_xact_lock" in sess.calls[0][0]
+    assert sess.calls[0][1] == {"row_id": "wbs:x"}
+
+
 def test_migration_file_matches_the_model_columns() -> None:
     sql = (REPO_ROOT / "services/orion-sql-db/manual_migration_whole_body_structure_hourly_v1.sql").read_text()
     assert "CREATE TABLE IF NOT EXISTS whole_body_structure_hourly" in sql

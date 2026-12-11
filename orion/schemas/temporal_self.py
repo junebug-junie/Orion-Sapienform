@@ -168,10 +168,18 @@ TemporalSourceKind = Literal[
     # faculty curiosity.finding). surprise_nats = outcome_surprisal(stated_p, hit), payload surprise_kind
     # 'surprisal', so Prime hunger reads it as an outcome surprisal. Experience only (no arc folds it).
     "finding_bet",
+    # Issue #4257 (rhythm-topology design R35, PR #4204): one curiosity-replica thought, a CLOSED act of actor
+    # curiosity.replica (a plan for a replica-arm run, or a reply thought to Prime) or curiosity.replica.answer (its
+    # support / challenge / refuse to Prime). Label: the act's own outcome note. Experience only (no arc folds it).
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first replica_thought event.
+    "replica_thought",
     # Body car Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3), organ
     # physical_body. Context kinds (arcs.CONTEXT_KINDS): bound to the arc open when they happened.
     # embodied_action: one CONSEQUENTIAL terminal embodied_action row (failure, timeout, safety stop, takeover, a gate
     # refusal of an Orion-source action, or a witnessed drive). A completed unwitnessed drive emits nothing.
+    # Phase 6 (2026-12-09 spec 6.5, D4): every terminal row of an ADMITTED Orion-source move is one too, unwitnessed
+    # included; a refusal with reason "admission:..." never is. session_ended body events are not emitted.
     # embodied_body_event: link_lost, a faulted session_opened, control_changed to RC_CONTROL / E_STOP, fault.
     # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
     # orion-prediction) before orion-durable-runs writes the first of these events (Phase 4 deploy step 1).

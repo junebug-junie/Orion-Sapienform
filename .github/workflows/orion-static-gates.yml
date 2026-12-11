@@ -55,9 +55,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: ./.github/actions/setup-orion-python
         with:
           python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/orion-static-gates.yml
 
       # Static gate dependencies plus pytest for the env-sync regression suite.
       - name: Install minimal deps
@@ -71,6 +73,12 @@ jobs:
       - name: No personal terms in tracked files
         run: python -m pytest tests/test_no_personal_terms.py -q -p no:cacheprovider
 
+      # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
+      # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
+      # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).
+      - name: Body car move verb has no caller yet
+        run: python -m pytest tests/test_body_move_verb_has_one_caller.py -q -p no:cacheprovider
+
       # Orion's organ names stay out of recall/memory until battle-tested (design PR #2888).
       - name: Organ names ledger read only by body atlas + dig
         run: python -m pytest tests/test_organ_names_partition.py -q -p no:cacheprovider
@@ -78,6 +86,11 @@ jobs:
       # Replies to Juniper say "PR #N" or "issue #N", never a bare "#N" (Stop hook).
       - name: Stop hook labels GitHub numbers as PR or issue
         run: python -m pytest tests/test_stop_label_github_refs.py -q -p no:cacheprovider
+
+      # The pull-request-brief checker (client hook + the required GitHub check, with its
+      # no-brief label waiver). tests/scripts is not run as a folder anywhere, so name the file.
+      - name: Pull request brief checker and its label waiver
+        run: python -m pytest tests/scripts/test_pull_request_brief_gate.py -q -p no:cacheprovider
 
       - name: Env sync preserves overrides and reaches admission templates
         run: python -m pytest tests/scripts/test_sync_local_env_from_example.py scripts/tests/test_check_env_template_parity.py -q
@@ -136,6 +149,11 @@ jobs:
       # orion:grammar:event's producer list in channels.yaml vs a static scan of
       # every GrammarProvenanceV1(source_service=...) call site. The list had
       # three phantom vision producers and was missing substrate-runtime.
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/orion-static-gates.yml
       - name: Grammar event producer catalog matches emitting code
         run: python -m pytest tests/test_grammar_event_producer_catalog.py -q -p no:cacheprovider
 
@@ -149,6 +167,13 @@ jobs:
       # per shared runner IP and failed jobs before any test ran.
       - name: CI service images pulled from GHCR with credentials
         run: python -m pytest tests/test_ci_service_image_sources.py -q -p no:cacheprovider
+
+      # Python jobs use the shared pip-cache composite (2026-12-09). The gate
+      # checks real requirement paths, refuses fat wheels (torch, spacy, …),
+      # and requires the save step to skip pull_request. Direct
+      # actions/setup-python calls were cold-installing on every run.
+      - name: CI Python jobs use the pip-cache composite
+        run: python -m pytest tests/test_ci_pip_cache_composite.py -q -p no:cacheprovider
 
       # Field topology: every capability->capability edge must read a channel
       # some edge actually writes, and there is one topology file, not two.

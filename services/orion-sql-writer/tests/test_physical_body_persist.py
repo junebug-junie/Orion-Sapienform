@@ -27,6 +27,8 @@ from app import physical_body_persist as pbp
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SQL = REPO_ROOT / "services/orion-sql-db/manual_migration_embodied_body_v1.sql"
+SQL_V2 = REPO_ROOT / "services/orion-sql-db/manual_migration_embodied_body_v2.sql"
+V2_COLUMNS = ["why", "orion_session_id", "human_label", "label_by", "demo_kind", "applied_trace", "trace_truncated"]
 T0 = datetime(2026, 12, 8, 20, 0, 0, tzinfo=timezone.utc)
 SVC = ServiceRef(name="orion-sql-writer")
 
@@ -274,9 +276,11 @@ def test_migration_is_additive_and_matches_models():
     assert rb is not None and not rb.errors
     assert rb.services == ("orion-sql-writer", "orion-durable-runs")
     assert drift.auto_apply_refusals(text, set()) == []
-    for table, model in (("embodied_action", EmbodiedActionSQL), ("embodied_body_event", EmbodiedBodyEventSQL)):
+    v2_added = re.findall(r"^ALTER TABLE embodied_action ADD COLUMN IF NOT EXISTS ([a-z_]+) ", SQL_V2.read_text(), re.M)
+    for table, model, later in (("embodied_action", EmbodiedActionSQL, v2_added),
+                                ("embodied_body_event", EmbodiedBodyEventSQL, [])):
         block = text.split(f"CREATE TABLE IF NOT EXISTS {table} (", 1)[1].split(");", 1)[0]
-        assert _columns(block) == [c.name for c in model.__table__.columns], table
+        assert _columns(block) + later == [c.name for c in model.__table__.columns], table
     rollback = SQL.with_name("manual_migration_embodied_body_v1_rollback.sql").read_text()
     assert drift.is_rollback_file("manual_migration_embodied_body_v1_rollback.sql") and "-- DESTRUCTIVE" in rollback
     grant = (REPO_ROOT / "scripts/sql/2026-12-08_grant_orion_readonly_embodied_body.sql").read_text()
@@ -412,3 +416,218 @@ def test_lost_ack_publish_then_pi_republish_is_acked_on_conflict():
     assert [a.event_ids for a in bus.acks()] == [["pbo-attended-1-failed"]]
     assert tables.written[-1] == (False, "embodied_action"), "the republish was a conflict, not a second write"
     assert list(tables.actions) == ["attended-1"] and tables.events == {}
+
+
+# ------------------------------------------------------------------ Phase 6 (spec 2026-12-09, acceptance checks 5, 8)
+def test_migration_v2_auto_applies_and_adds_exactly_the_phase6_columns():
+    """Acceptance check 8, migration part: v2 passes the post-pull auto-apply allowlist against a database that
+    already has embodied_action (no index, constraint or default that would lock or rewrite it), names the two
+    services that fail without it, and adds exactly the columns the model and the writer use."""
+    from app.models.embodied_body import EmbodiedActionSQL
+
+    text = SQL_V2.read_text()
+    rb = drift.parse_required_by(text)
+    assert rb is not None and not rb.errors and rb.services == ("orion-sql-writer", "orion-durable-runs")
+    assert drift.auto_apply_refusals(text, {"embodied_action", "embodied_body_event"}) == []
+    assert drift.auto_apply_refusals(text) == [], "also with an unknown catalog (every table counts as existing)"
+    assert drift.transaction_incompatible(text) == []
+    assert drift.has_unconditional_effects(text), "the schema can show whether it ran, so REQUIRED-BY is honest"
+    assert not drift.is_rollback_file(SQL_V2.name) and "-- DESTRUCTIVE" not in text
+    body = [s.strip() for s in re.sub(r"--[^\n]*", "", text).split(";") if s.strip()]
+    assert [re.match(r"ALTER TABLE embodied_action ADD COLUMN IF NOT EXISTS (\w+) (\w+)$", s).groups() for s in body] == [
+        ("why", "text"), ("orion_session_id", "text"), ("human_label", "text"), ("label_by", "text"),
+        ("demo_kind", "text"), ("applied_trace", "jsonb"), ("trace_truncated", "boolean")]
+    cols = {c.name: c for c in EmbodiedActionSQL.__table__.columns}
+    assert all(cols[name].nullable and cols[name].server_default is None for name in V2_COLUMNS)
+    assert pbp._ACTION_COLUMNS[-len(V2_COLUMNS):] == tuple(V2_COLUMNS)
+    assert set(pbp._ACTION_COLUMNS) == set(cols), "the writer reads and writes every model column"
+    # Message-only fields never become columns (seam: traverse_acts and retry_after_s are not stored).
+    assert not ({"traverse_acts", "retry_after_s"} & set(cols))
+    # The view is a SELECT, so it lives with its grant, outside the auto-applied file.
+    assert "create" not in " ".join(body).lower() and "grant" not in " ".join(body).lower()
+
+
+def test_every_outcome_field_lands_in_a_column_or_is_named_message_only():
+    """A field added to PhysicalBodyOutcomeV1 must be given a column, or be named in MESSAGE_ONLY_FIELDS with the
+    reason it is not stored. Without this pin a new field is dropped at the fold and nobody decides."""
+    lands_in = {
+        "body_id": "body_id", "action_id": "action_id", "command_id": "cmd_id", "correlation_id": "correlation_id",
+        "status": "status", "reason": "reason", "observed_at": "timeline", "evidence_refs": "evidence_refs",
+        "source": "source", "who": "who", "uno_session": "uno_session", "seq": "seq",
+        "requested_left": "requested", "requested_right": "requested", "requested_ttl_ms": "requested",
+        "applied_left": "applied", "applied_right": "applied", "applied_at": "applied",
+        "motion_observed": "motion_observed", "witness_reason": "witness_reason", "witness": "witness",
+        **{name: name for name in V2_COLUMNS},
+    }
+    envelope_only = {"kind", "schema_version"}   # the route, not data
+    assert pbp.MESSAGE_ONLY_FIELDS == {"traverse_acts", "retry_after_s"}
+    assert set(PhysicalBodyOutcomeV1.model_fields) == set(lands_in) | envelope_only | pbp.MESSAGE_ONLY_FIELDS
+    assert set(lands_in.values()) <= set(pbp._ACTION_COLUMNS)
+    # And each one really lands: one row that sets them all, folded once.
+    full = rc_outcome(human_label="moved", label_by="juniper", why="set only to prove the column", seq=3,
+                      command_id="cmd9", requested_left=1, requested_right=2, requested_ttl_ms=300,
+                      witness_reason="witnessed", motion_observed=True, witness={"peak_shift_px": 4.0},
+                      evidence_refs=["note:x"], retry_after_s=1.0)
+    row, changed = pbp.merge_action_row(None, full, node="hermes", received_at=T0, now=T0)
+    assert changed and set(row) == set(pbp._ACTION_COLUMNS)
+    empty = {name for name in set(lands_in.values()) if row[name] in (None, {}, [])}
+    assert empty == set(), f"set on the message, missing on the row: {sorted(empty)}"
+    assert not (pbp.MESSAGE_ONLY_FIELDS & set(row))
+
+
+def orion_outcome(status, dt, **kw) -> PhysicalBodyOutcomeV1:
+    """One outcome row of an Orion move as the Pi sends it (seam 1): source/who orion, action id orion-<uuid>,
+    the lease id, and why on every row."""
+    from orion.grammar.body_act_build import build_traverse_acts
+
+    acts = kw.pop("acts", False)
+    base = dict(action_id="orion-m1", correlation_id="turn-9", source="orion", who="orion", requested_left=40,
+                requested_right=40, requested_ttl_ms=500, orion_session_id="session:juniper:abc",
+                why="I want to see what is behind the lamp", evidence_refs=[], uno_session="1a2b", seq=None,
+                command_id=None)
+    base.update(kw)
+    if acts:
+        base["traverse_acts"] = build_traverse_acts(base["action_id"])
+    return outcome(status, dt, **base)
+
+
+def test_an_orion_move_is_stored_with_its_why_and_session_and_replays_change_nothing():
+    """arm -> live -> move -> stored: accepted (with the acts) -> applied -> completed -> witness, then the whole
+    stream again. One row; why and the lease id are on it; the message-only fields are not."""
+    tables, bus = FakeTables(), FakeBus()
+    stream = [orion_outcome("accepted", 0.0, acts=True), orion_outcome("applied", 0.1),
+              orion_outcome("completed", 0.6, reason=COMPLETED_NO_ENCODERS_REASON),
+              orion_outcome("completed", 0.6, reason=COMPLETED_NO_ENCODERS_REASON, witness_reason="uncalibrated",
+                            witness={"threshold": None, "peak_strength": 0.4})]
+    for o in stream:
+        handle(env_of(o), tables, bus)
+    row = deepcopy(tables.actions["orion-m1"])
+    assert (row["source"], row["who"], row["status"]) == ("orion", "orion", "completed")
+    assert row["why"] == "I want to see what is behind the lamp"
+    assert row["orion_session_id"] == "session:juniper:abc"
+    assert row["requested"] == {"left": 40, "right": 40, "ttl_ms": 500}
+    assert (row["witness_reason"], row["motion_observed"]) == ("uncalibrated", None), "uncalibrated is never a verdict"
+    assert (row["human_label"], row["label_by"], row["demo_kind"], row["applied_trace"]) == (None, None, None, None)
+    assert "traverse_acts" not in row and "retry_after_s" not in row
+    assert set(row) == set(pbp._ACTION_COLUMNS)
+    for o in stream:
+        handle(env_of(o), tables, bus)
+    assert tables.actions["orion-m1"] == row, "a replay changes nothing"
+    assert [ok for ok, _ in tables.written] == [True] * 4 + [False] * 4
+
+
+def test_which_outcome_rows_may_open_traverse_acts():
+    """Acceptance check 5, sql-writer half (the transaction itself: test_body_traverse_act_integration.py).
+    Only the row that carries the acts opens them, and only for an admitted Orion move."""
+    from orion.grammar.acts import build_act, stable_act_id
+    from orion.grammar.body_act_build import build_traverse_act, build_traverse_acts
+
+    first = orion_outcome("accepted", 0.0, acts=True)
+    assert [a.act_id for a in pbp.traverse_acts_to_open(first)] == [
+        stable_act_id("orion-body-runtime", "traverse", "orion-m1"),
+        stable_act_id("orion-body-runtime", "traverse", "orion-m1:motion_witnessed")]
+    # The wire shape (JSON and back) opens the same two acts.
+    wire = PhysicalBodyOutcomeV1.model_validate(first.model_dump(mode="json"))
+    assert [a.act_id for a in pbp.traverse_acts_to_open(wire)] == [a.act_id for a in first.traverse_acts]
+    # A row without traverse_acts opens none (every later row of the move, and every attended nudge).
+    assert pbp.traverse_acts_to_open(orion_outcome("applied", 0.1)) == []
+    assert pbp.traverse_acts_to_open(outcome("accepted", 0.0)) == []
+    # A refusal opens none, at admission or at the gate, even if a Pi bug attached acts to it.
+    for reason in ("admission:too_soon", "admission:rc_proof_stale", "admission:lease_ended",
+                   "admission:effort_not_allowed", "gate:rc_owns_motors", "gate:link_not_ready"):
+        assert pbp.traverse_acts_to_open(orion_outcome("rejected", 0.0, reason=reason, acts=True)) == [], reason
+    # Juniper's drives never open Orion's acts.
+    for source in ("attended_operator", "rc", None):
+        assert pbp.traverse_acts_to_open(orion_outcome("accepted", 0.0, source=source, acts=True)) == [], source
+    # The message cannot open an act for another action or under another actor.
+    other = build_traverse_acts("orion-someone-else")
+    assert pbp.traverse_acts_to_open(orion_outcome("accepted", 0.0, traverse_acts=other)) == []
+    forged = build_act(actor="prime", verb="make", key="orion-m1", signal_id="motor_applied", horizon_sec=120.0,
+                       basis="forged", object_ref="embodied_action:orion-m1")
+    mixed = orion_outcome("accepted", 0.0, traverse_acts=[forged, build_traverse_act("orion-m1")] * 2)
+    assert [a.act_id for a in pbp.traverse_acts_to_open(mixed)] == [
+        stable_act_id("orion-body-runtime", "traverse", "orion-m1")], "the forged act is dropped, a duplicate too"
+
+
+def test_an_admission_refusal_is_a_stored_row_with_nothing_else():
+    """Seam 2: status rejected, reason admission:<word>. retry_after_s is a hint for the caller, not a column."""
+    tables, bus = FakeTables(), FakeBus()
+    o = orion_outcome("rejected", 0.0, reason="admission:too_soon", retry_after_s=2.5, requested_left=None,
+                      requested_right=None, requested_ttl_ms=None)
+    handle(env_of(o), tables, bus)
+    row = tables.actions["orion-m1"]
+    assert (row["status"], row["reason"], row["source"]) == ("rejected", "admission:too_soon", "orion")
+    assert row["why"] and row["orion_session_id"] == "session:juniper:abc"
+    assert "retry_after_s" not in row and row["ended_at"] == T0
+    assert bus.acks()[0].event_ids == ["pbo-orion-m1-rejected"] and not bus.acks()[0].rejected
+
+
+def rc_outcome(status="completed", **kw) -> PhysicalBodyOutcomeV1:
+    """An RC demonstration row (seam 4)."""
+    base = dict(action_id="rc-session:juniper:abc-1", correlation_id="rc-1", source="rc", who="juniper",
+                reason="rc_demonstration", orion_session_id="session:juniper:abc", demo_kind="drive",
+                applied_trace=[[0, 0, 0], [100, 55, 60], [200, 55, 60], [300, 0, 0]], trace_truncated=False,
+                requested_left=None, requested_right=None, requested_ttl_ms=None, evidence_refs=[], seq=None,
+                command_id=None)
+    if status == "completed":
+        base.update(applied_left=55, applied_right=60)
+    base.update(kw)
+    return outcome(status, 3.0, **base)
+
+
+def test_an_rc_demonstration_keeps_its_trace_label_and_kind():
+    tables, bus = FakeTables(), FakeBus()
+    handle(env_of(rc_outcome(human_label="moved", label_by="juniper")), tables, bus)
+    row = deepcopy(tables.actions["rc-session:juniper:abc-1"])
+    assert (row["source"], row["who"], row["status"], row["reason"]) == ("rc", "juniper", "completed", "rc_demonstration")
+    assert row["applied_trace"] == [[0, 0, 0], [100, 55, 60], [200, 55, 60], [300, 0, 0]]
+    assert row["trace_truncated"] is False and row["demo_kind"] == "drive"
+    assert (row["human_label"], row["label_by"]) == ("moved", "juniper")
+    assert row["orion_session_id"] == "session:juniper:abc" and row["why"] is None
+    # The witness follow-up carries no trace or label: it must not blank them. A replay changes nothing.
+    follow = rc_outcome(applied_trace=None, trace_truncated=None, witness_reason="late_pair",
+                        witness={"missing": "before_pin_evicted"})
+    handle(env_of(follow), tables, bus)
+    after = tables.actions["rc-session:juniper:abc-1"]
+    assert after["applied_trace"] == row["applied_trace"] and after["human_label"] == "moved"
+    assert after["witness_reason"] == "late_pair" and after["witness"] == {"missing": "before_pin_evicted"}
+    handle(env_of(rc_outcome(human_label="moved", label_by="juniper")), tables, bus)
+    assert [ok for ok, _ in tables.written] == [True, True, False]
+    # An RC row never opens an act, and an unlabeled arm proof stores label NULL.
+    assert pbp.traverse_acts_to_open(rc_outcome()) == []
+    handle(env_of(rc_outcome(action_id="rc-session:juniper:abc-0", demo_kind="arm_proof")), tables, bus)
+    proof = tables.actions["rc-session:juniper:abc-0"]
+    assert (proof["demo_kind"], proof["human_label"], proof["label_by"]) == ("arm_proof", None, None)
+
+
+def test_a_link_loss_mid_demonstration_keeps_the_partial_trace():
+    tables, bus = FakeTables(), FakeBus()
+    handle(env_of(rc_outcome("failed", reason="serial_disconnect", applied_trace=[[0, 0, 0], [100, 55, 60]],
+                             trace_truncated=False)), tables, bus)
+    row = tables.actions["rc-session:juniper:abc-1"]
+    assert (row["status"], row["reason"]) == ("failed", "serial_disconnect")
+    assert row["applied_trace"] == [[0, 0, 0], [100, 55, 60]]
+
+
+def test_session_ended_is_one_event_row_with_its_reason_and_detail():
+    """Seam 5: change_kind session_ended, change_to = the ended reason, detail = lease id, who, moves."""
+    from orion.schemas.physical_body import PhysicalBodyOrionSessionV1
+
+    tables, bus = FakeTables(), FakeBus()
+    lease = PhysicalBodyOrionSessionV1(lease_id="session:juniper:abc", who="juniper", status="ended", armed_at=T0,
+                                       live_at=T0 + timedelta(seconds=20), expires_at=T0 + timedelta(minutes=15),
+                                       moves_used=3, moves_max=10, ended_reason="trouble:failed")
+    detail = {"lease_id": "session:juniper:abc", "who": "juniper", "moves_used": 3, "moves_max": 10}
+    s = state(event_id="pbs-end1", change_kind="session_ended", change_to="trouble:failed", change_detail=detail,
+              orion_session=lease)
+    handle(env_of(s), tables, bus)
+    handle(env_of(s), tables, bus)
+    assert list(tables.events) == ["pbs-end1"]
+    row = tables.events["pbs-end1"]
+    assert (row["kind"], row["from_value"], row["to_value"]) == ("session_ended", None, "trouble:failed")
+    assert row["detail"] == detail and row["node"] == "hermes"
+    assert [a.event_ids for a in bus.acks()] == [["pbs-end1"], ["pbs-end1"]] and tables.dead == []
+    # A heartbeat that merely shows the (live) lease is still not stored.
+    live = lease.model_copy(update={"status": "live", "ended_reason": None})
+    assert handle(env_of(state(event_id="pbs-hb", orion_session=live)), tables, bus) is None
+    assert list(tables.events) == ["pbs-end1"]

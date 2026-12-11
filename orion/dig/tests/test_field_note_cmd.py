@@ -398,3 +398,10 @@ def test_a_reflection_cites_this_prs_brief_and_the_reader_sees_the_earlier_doubt
     code, out, err = run(capsys, "field-notes", "2025-07-03", "2025-07-03")
     assert code == 0, err
     assert f"cites {doubt.brief_id}: an earlier doubt before the merge (unverifiable), not a settled fact" in out
+
+
+def test_a_missing_ledger_exists_key_counts_as_unread():
+    assert dig._briefs_unread(None) is True
+    assert dig._briefs_unread({}) is True
+    assert dig._briefs_unread({"ledger_exists": False}) is True
+    assert dig._briefs_unread({"ledger_exists": True}) is False

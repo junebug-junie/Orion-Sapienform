@@ -102,3 +102,17 @@ def test_color_input_and_size_are_normalized():
     assert abs(float(prepare(rgb).mean())) < 1e-9
     with pytest.raises(ValueError):
         prepare(np.zeros((60, 80)))
+
+
+def test_the_verdict_is_made_on_the_stored_rounded_strength(monkeypatch):
+    """A raw strength within 0.000001 under the threshold rounds up to it. The stored score then equals the
+    threshold, so the verdict must be "witnessed": the calibration script re-reads the stored score and must
+    reach the same verdict the witness gave."""
+    from app import motion_witness as mw
+
+    monkeypatch.setattr(mw, "phase_correlation", lambda b, a: (3, 0, 0.4999996))
+    w = mw.witness_pair(BEFORE, BEFORE, strength_threshold=0.5)
+    assert w.peak_strength == 0.5 and w.reason == "witnessed" and w.moved is True
+    monkeypatch.setattr(mw, "phase_correlation", lambda b, a: (3, 0, 0.4999994))
+    w = mw.witness_pair(BEFORE, BEFORE, strength_threshold=0.5)
+    assert w.peak_strength == 0.499999 and w.reason == "weak_pair" and w.moved is None

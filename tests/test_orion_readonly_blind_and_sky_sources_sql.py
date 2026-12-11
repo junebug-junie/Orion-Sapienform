@@ -72,7 +72,7 @@ def test_gate_reads_every_grant_in_the_file():
     rels = _gate().granted_relations(SQL)
     assert "public.orion_metacog" in rels and "orion_scope.dream_day" in rels
     ws = _gate().granted_relations((ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql").read_text())
-    assert "public.journal_entries" in ws and len(ws) == 17
+    assert "public.journal_entries" in ws and "public.cockpit_turn_sighting" not in ws and len(ws) == 16
 
 
 def test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones():
@@ -121,8 +121,16 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
     assert g.granted_relations(sql) == ["public.c", "orion_scope.f", "public.g"]
 
 
-def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"])):
+def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
+          view_strip=()):
     def read(q: str) -> list[str]:
+        # The turn-record strip check and the bus-fallback view check both call pg_get_viewdef.
+        if "strip_arm_keys" in q:
+            return list(view_strip)
+        if "pg_get_viewdef" in q:
+            return [viewdef]
+        if "bus_fallback_log_meta" in q:
+            return [fallback]
         if "has_column_privilege('orion_readonly', format" in q:
             return list(arm_cols)
         if "'json'::regtype" in q:
@@ -153,6 +161,21 @@ def test_gate_skips_only_where_no_sql_db_should_run(capsys):
     assert capsys.readouterr().out.strip() == "skipped reason=no_sql_db_on_this_host"
 
 
+def test_a_body_left_in_the_fallback_view_fails_the_gate(capsys):
+    """The view's error is text, so the JSON arm sweep never sees a pasted body (issue #4954)."""
+    g = _gate()
+    rel = _all_granted()
+    assert any(p.name == "2026-12-11_grant_orion_readonly_bus_fallback_meta.sql" for p in g.GRANT_FILES)
+    for needle in ("{\"", "\"prompt\"", "prompt='", "reasoning_trace='", "\"arm\"",
+                    "created_at_ts IS NULL", "length(error) > 300", "in kind", "in correlation_id"):
+        assert needle in g.FALLBACK_TEXT_SQL, needle
+    assert "kind,error,created_at_ts,correlation_id" in g.FALLBACK_VIEW_SQL
+    assert "pg_get_viewdef" in g.FALLBACK_VIEW_SQL and "payload" in g.FALLBACK_VIEW_SQL
+    read, run = _fake([], readable=sorted(rel), fallback="2")
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    assert "failed reason=fallback_text" in capsys.readouterr().out
+
+
 def test_gate_fails_on_each_kind_of_problem(capsys):
     g = _gate()
     rel = _all_granted()
@@ -163,7 +186,31 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         "grant_missing": _fake([], readable=sorted(rel - {"public.orion_metacog"})),
         "unnamed_grant": _fake([], readable=sorted(rel | {"public.secret_table"})),
         "unswept": _fake([], readable=sorted(rel), sweep=(False, [])),
+        "fallback_view": _fake([], readable=sorted(rel), viewdef="no-left"),
     }
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind
         assert f"failed reason={kind}" in capsys.readouterr().out, kind
+
+
+def test_the_layer2_grant_is_checked_forward():
+    """An unapplied read grant on the hourly table fails the live gate instead of staying quiet."""
+    g = _gate()
+    path = ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql"
+    assert path in g.GRANT_FILES
+    granted = g.granted_relations(path.read_text())
+    assert granted == ["public.whole_body_structure_hourly"]
+    rel = _all_granted()
+    read, run = _fake([], readable=sorted(rel - {"public.whole_body_structure_hourly"}))
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+
+
+def test_the_graph_table_grant_is_checked_forward():
+    """Orion's review of PR #4859, round 2, question 6: losing one of the three graph tables fails the live gate."""
+    g = _gate()
+    graph = g.granted_relations((ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_graph_tables.sql").read_text())
+    assert set(graph) == {"public.grammar_edges", "public.memory_crystallization_sources", "public.memory_card_edges"}
+    rel = _all_granted()
+    assert set(graph) <= rel
+    read, run = _fake([], readable=sorted(rel - {"public.grammar_edges"}))
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1

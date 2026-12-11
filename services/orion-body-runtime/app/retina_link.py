@@ -8,6 +8,11 @@ published port), never the bus and never an outbox row:
 - POST /witness, called on a worker thread after a drive's terminal outcome
   (timeout 2 s). Any failure reads as device_down: a missing pair is null,
   never false.
+- POST /witness/pin (Phase 6 spec 6.4, issue #4791), called on a worker thread
+  when an Orion command is applied and when an RC demonstration starts. Retina
+  keeps that action's before frame past the 3 s ring, so a long RC drive still
+  gets a pair. Best effort: a failed pin only means the witness falls back to
+  the ring.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from typing import Any, Callable, Optional
 HEALTH_POLL_S = 2.0
 HEALTH_TIMEOUT_S = 1.0
 WITNESS_TIMEOUT_S = 2.0
+PIN_TIMEOUT_S = 1.0
 
 # Reasons Retina may answer with; anything else reads as device_down.
 RETINA_WITNESS_REASONS = {"witnessed", "uncalibrated", "weak_pair", "late_pair", "device_down", "policy_off"}
@@ -63,6 +69,8 @@ class RetinaLink:
         self._health_mono: Optional[float] = None
         self.last_error: Optional[str] = None
         self.witness_calls = 0
+        self.pin_calls = 0
+        self.last_pin_error: Optional[str] = None
 
     # ---------------------------------------------------------------- health
     def poll_once(self) -> None:
@@ -133,6 +141,23 @@ class RetinaLink:
         except Exception as exc:  # noqa: BLE001
             return {"witness_reason": "device_down", "motion_observed": None,
                     "error": f"{type(exc).__name__}: {exc}"}
+
+
+    # ------------------------------------------------------------------- pin
+    def pin(self, action_id: str, at: float, kind: str, duration_ms: Optional[int] = None) -> bool:
+        """POST /witness/pin {action_id, at, kind, duration_ms}. True when Retina answered {"pinned": true}.
+        Never raises: the caller is a worker thread and the pin is best effort."""
+        self.pin_calls += 1
+        try:
+            out = self.http("POST", f"{self.base_url}/witness/pin",
+                            {"action_id": action_id, "at": at, "kind": kind, "duration_ms": duration_ms},
+                            PIN_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001
+            self.last_pin_error = f"{type(exc).__name__}: {exc}"
+            return False
+        ok = out.get("pinned") is True
+        self.last_pin_error = None if ok else f"retina did not pin: {out!r}"[:200]
+        return ok
 
 
 def interpret_witness(answer: Any) -> tuple[str, Optional[bool], dict]:

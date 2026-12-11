@@ -821,7 +821,14 @@ from orion.schemas.causal_geometry import (
     StructureFeatureV1,
     WholeBodyStructureV1,
 )
-from orion.schemas.bus_traffic import BusTrafficHopV1, BusTrafficRollupV1
+from orion.schemas.bus_traffic import (
+    BusTractBatchV1,
+    BusTractStepV1,
+    BusTractV1,
+    BusTrafficHopV1,
+    BusTrafficPublishV1,
+    BusTrafficRollupV1,
+)
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.brain_frame import (
     BrainEdgeSampleV1,
@@ -939,6 +946,7 @@ from orion.schemas.physical_body import (
     PhysicalBodyActionRequestV1,
     PhysicalBodyCommandV1,
     PhysicalBodyControlOwnerV1,
+    PhysicalBodyOrionSessionV1,
     PhysicalBodyOutcomeV1,
     PhysicalBodyStateV1,
     PhysicalBodyStoredV1,
@@ -1616,8 +1624,12 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CausalGeometrySnapshotV2": CausalGeometrySnapshotV2,
     "StructureFeatureV1": StructureFeatureV1,
     "WholeBodyStructureV1": WholeBodyStructureV1,
+    "BusTrafficPublishV1": BusTrafficPublishV1,
     "BusTrafficHopV1": BusTrafficHopV1,
     "BusTrafficRollupV1": BusTrafficRollupV1,
+    "BusTractStepV1": BusTractStepV1,
+    "BusTractV1": BusTractV1,
+    "BusTractBatchV1": BusTractBatchV1,
     "HeartbeatSeatRollupV1": HeartbeatSeatRollupV1,
     "BrainRegionV1": BrainRegionV1,
     "BrainSpotlightV1": BrainSpotlightV1,
@@ -1833,6 +1845,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PhysicalBodyOutcomeV1": PhysicalBodyOutcomeV1,
     "PhysicalBodyControlOwnerV1": PhysicalBodyControlOwnerV1,
     "PhysicalBodyStoredV1": PhysicalBodyStoredV1,
+    # Phase 6: nested in PhysicalBodyStateV1.orion_session. No bus channel of its own.
+    "PhysicalBodyOrionSessionV1": PhysicalBodyOrionSessionV1,
     # Layer A1 clock measure (R10/R23/R24). Postgres rhythm_clock_measure. No bus channel.
     # Also in SCHEMA_REGISTRY.
     "RhythmClockMeasureV1": RhythmClockMeasureV1,
@@ -2184,6 +2198,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "PhysicalBodyStateV1": SchemaRegistration(
         model=PhysicalBodyStateV1, kind="physical_body.state.v1"
     ),
+    # Reshaped in place by the Phase 6 build (spec 2026-12-09-body-car-phase6-command-mode-spec.md,
+    # "Proposed schema / API changes" item 1): seven never-used fields removed, motion / effort /
+    # duration_ms / why / orion_session_id added. The kind was never published, consumed or stored
+    # before that, so it keeps v1. Channel: orion:physical_body:action_request.
     "PhysicalBodyActionRequestV1": SchemaRegistration(
         model=PhysicalBodyActionRequestV1, kind="physical_body.action_request.v1"
     ),
@@ -2231,6 +2249,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "BusTrafficRollupV1": SchemaRegistration(
         model=BusTrafficRollupV1,
         kind="bus.traffic.rollup.v1",
+    ),
+    "BusTractBatchV1": SchemaRegistration(
+        model=BusTractBatchV1,
+        kind="bus.tract.batch.v1",
     ),
     "HeartbeatSeatRollupV1": SchemaRegistration(
         model=HeartbeatSeatRollupV1,

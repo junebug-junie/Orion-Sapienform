@@ -123,6 +123,18 @@ def test_seeded_two_sessions_same_file_shared_pr_digest_names_both(tmp_path):
 # ----- HTTP routes -----------------------------------------------------------------------
 
 TOKEN = "t" * 40
+
+
+REAL_CAN_BIND = {"test_can_bind_reads_the_checkouts_own_poke_hook",
+                 "test_a_handoff_into_a_checkout_that_cannot_bind_is_refused",
+                 "test_a_folder_that_cannot_bind_is_refused_before_the_live_successor_check"}
+
+
+@pytest.fixture(autouse=True)
+def _every_tmp_checkout_can_bind(monkeypatch, request):
+    """Test folders have no poke hook; the real check has its own tests below."""
+    if request.node.name not in REAL_CAN_BIND:
+        monkeypatch.setattr(S, "can_bind", lambda folder: True)
 PRIME = "p" * 40
 
 
@@ -606,6 +618,75 @@ def test_cli_actor_command_ids_and_refusals(tmp_path, monkeypatch, capsys):
     assert len({p[2]["command_id"] for p in posts}) == 3
 
 
+def test_cli_handoff_stop_posts_execute(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ORION_DEV_UNIVERSE_STATE", str(tmp_path))
+
+    class StopClient(FakeClient):
+        def call(self, method, path, body=None):
+            self.calls.append((method, path, body))
+            return {"session_id": A, "stopped": [{"tmux": "cc-stuck", "spawn_id": "sp-1", "session_id": B,
+                                                  "resume": f"cd /tmp/wt && claude --resume {B}"}], "nudge": True}
+
+    assert cli_mod.run(["handoff", "stop"], env={}, client=StopClient()) == 1
+    assert "session id" in capsys.readouterr().err
+    assert cli_mod.run(["--actor", "juniper", "handoff", "stop"], env={}, client=StopClient()) == 1
+    assert "predecessor" in capsys.readouterr().err
+    fc = StopClient()
+    assert cli_mod.run(["handoff", "stop"], env={"CLAUDE_CODE_SESSION_ID": A}, client=fc) == 0
+    assert fc.calls[0][0] == "POST" and fc.calls[0][1] == "/handoffs/stop"
+    assert fc.calls[0][2]["authority_class"] == "execute" and fc.calls[0][2]["session_id"] == A
+    assert fc.calls[0][2]["actor"] == f"session:{A}"
+    out = capsys.readouterr().out
+    assert "cc-stuck" in out and "handoff note will show again" in out
+    assert f"claude --resume {B}" in out and "pane" not in out
+    quiet = StopClient()
+    quiet.call = lambda method, path, body=None: quiet.calls.append((method, path, body)) or {
+        "session_id": A, "stopped": [{"tmux": "cc-stuck", "spawn_id": "sp-1"}], "nudge": False}
+    assert cli_mod.run(["handoff", "stop"], env={"CLAUDE_CODE_SESSION_ID": A}, client=quiet) == 0
+    quiet_out = capsys.readouterr().out
+    assert "stays off" in quiet_out
+    assert "No session id yet for cc-stuck" in quiet_out and "nothing to resume" in quiet_out
+    assert "pane" not in quiet_out
+    assert cli_mod.run(["--actor", "juniper", "--session", A, "handoff", "stop"], env={}, client=fc) == 0
+    assert fc.calls[1][2]["actor"] == "juniper" and fc.calls[1][2]["session_id"] == A
+
+
+def test_a_partial_stop_prints_what_stopped_and_what_is_still_up(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ORION_DEV_UNIVERSE_STATE", str(tmp_path))
+    (tmp_path / "control.token").write_text("tok\n")
+    body = {
+        "error": "could not stop every successor: cc-live (RuntimeError: busy)",
+        "stopped": [
+            {"tmux": "cc-dead", "spawn_id": "sp-1", "session_id": B,
+             "resume": f"cd /tmp/wt && claude --resume {B}"},
+            {"tmux": "cc-unstarted", "spawn_id": "sp-0"},
+        ],
+        "failed": [{"tmux": "cc-live", "spawn_id": "sp-2", "error": "RuntimeError: busy"}],
+    }
+
+    def refuse(payload, code):
+        def urlopen(req, timeout=60):
+            assert req.method == "POST" and req.full_url.endswith("/handoffs/stop")
+            assert req.get_header("X-du-token") == "tok"
+            raise cli_mod.urllib.error.HTTPError(
+                req.full_url, code, "no", hdrs=None, fp=io.BytesIO(json.dumps(payload).encode()))
+        return urlopen
+
+    monkeypatch.setattr(cli_mod.urllib.request, "urlopen", refuse(body, 502))
+    assert cli_mod.run(["handoff", "stop"], env={"CLAUDE_CODE_SESSION_ID": A}) == 1
+    err = capsys.readouterr().err
+    assert "cc-dead" in err and f"claude --resume {B}" in err
+    assert "No session id yet for cc-unstarted" in err and "nothing to resume" in err
+    assert "cc-live" in err and "RuntimeError: busy" in err
+    assert "still up" in err and "pane" not in err
+    # A refusal with no stopped or failed list stays a one-line error.
+    monkeypatch.setattr(cli_mod.urllib.request, "urlopen",
+                        refuse({"error": "session x has no live successor to stop"}, 409))
+    assert cli_mod.run(["handoff", "stop"], env={"CLAUDE_CODE_SESSION_ID": A}) == 1
+    plain = capsys.readouterr().err
+    assert "no live successor" in plain and "Could not stop" not in plain
+
+
 def test_cli_handoff_new_writes_a_private_prefilled_page(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ORION_DEV_UNIVERSE_STATE", str(tmp_path))
     log = EventLog(tmp_path)
@@ -1012,7 +1093,8 @@ def test_cli_says_install_when_the_control_plane_is_not_running(tmp_path, monkey
     monkeypatch.setenv("ORION_DEV_UNIVERSE_STATE", str(tmp_path))
     page = _page(tmp_path, "- new: x")
     env = {"CLAUDE_CODE_SESSION_ID": A}
-    commands = [["handoff", "submit", str(page)], ["tangent", "resolve", "t-abcdef", "--killed", "x"],
+    commands = [["handoff", "submit", str(page)], ["handoff", "stop"],
+                ["tangent", "resolve", "t-abcdef", "--killed", "x"],
                 ["blocked", "x"], ["scope", "y"], ["log", "message", "--to", B, "hi"], ["digest"], ["prime", "start"]]
     with __import__("socket").socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -1042,8 +1124,10 @@ def test_cli_says_install_when_the_control_plane_is_not_running(tmp_path, monkey
                 err = capsys.readouterr().err
                 assert "Traceback" not in err and err.count("\n") == 1, err
                 assert err.startswith("control plane not running: install with orion/dev_universe/systemd/install.sh")
-                if argv[0] == "handoff":
+                if argv[:2] == ["handoff", "submit"]:
                     assert err.strip().endswith(f"; your page is saved at {page}")
+                if argv[:2] == ["handoff", "stop"]:
+                    assert "your page is saved" not in err
     finally:
         srv.shutdown()
         srv.server_close()
@@ -1103,15 +1187,24 @@ def test_a_spawn_that_never_binds_is_flagged_after_60_seconds_once(tmp_path):
     assert "spawn_unbound" in F.render_digest(c.digest(0))
 
 
-def test_health_reports_finished_flag_ticks(tmp_path):
+def test_health_reports_finished_flag_ticks(tmp_path, monkeypatch):
+    real = S.started_commit
     fakes = Fakes(tmp_path)
     control = _control(tmp_path, fakes)
 
     async def fn(c):
         assert (await (await c.get("/health")).json())["flag_ticks"] == 0
         control.flag_tick()
-        assert (await (await c.get("/health")).json())["flag_ticks"] == 1
+        got = await (await c.get("/health")).json()
+        assert got["flag_ticks"] == 1 and got["commit"] == "start000aa"
+        # Read once at start: a checkout that moves on later does not change what /health says.
+        monkeypatch.setattr(S, "started_commit", lambda: "later0000b")
+        assert (await (await c.get("/health")).json())["commit"] == "start000aa"
+    monkeypatch.setattr(S, "started_commit", lambda: "start000aa")
     _run(control, fn)
+    head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short=10", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    assert real() == head  # the default repo path is this checkout
 
 
 def test_a_file_cut_short_in_place_is_reread_with_no_gap(tmp_path):
@@ -1127,7 +1220,8 @@ def test_a_file_cut_short_in_place_is_reread_with_no_gap(tmp_path):
     assert [e["path"] for e in tail.read_new()] == [f"{MAIN}/after.py"] and tail.gap is None
 
 
-def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path):
+def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "USER_SETTINGS", tmp_path / "home-settings.json")
     assert S.can_bind(str(REPO)) is True  # this branch's hook logs session_bound
     old = tmp_path / "old"
     (old / "scripts" / "hooks").mkdir(parents=True)
@@ -1138,3 +1232,259 @@ def test_can_bind_reads_the_checkouts_own_poke_hook(tmp_path):
     bare = tmp_path / "bare"
     (bare / ".git").mkdir(parents=True)
     assert S.can_bind(str(bare)) is False
+    unregistered = tmp_path / "unregistered"  # the hook file is there, but Claude Code never runs it
+    (unregistered / "scripts" / "hooks").mkdir(parents=True)
+    (unregistered / ".git").write_text("gitdir: x\n")
+    (unregistered / "scripts" / "hooks" / "dev_universe_poke.py").write_bytes(
+        (REPO / "scripts" / "hooks" / "dev_universe_poke.py").read_bytes())
+    assert S.can_bind(str(unregistered)) is False
+    line = '{"command": "python3 scripts/hooks/dev_universe_poke.py"}'
+    (tmp_path / "home-settings.json").write_text(line)  # registered at user scope: Claude Code loads it too
+    assert S.can_bind(str(unregistered)) is True
+    (tmp_path / "home-settings.json").unlink()
+    (unregistered / ".claude").mkdir()
+    (unregistered / ".claude" / "settings.local.json").write_text(line)
+    assert S.can_bind(str(unregistered)) is True
+    (unregistered / ".claude" / "settings.local.json").unlink()
+    (unregistered / ".claude" / "settings.json").write_text(line)
+    assert S.can_bind(str(unregistered)) is True
+    (tmp_path / "home-settings.json").write_text(line)
+    assert S.can_bind(str(old / "sub")) is False  # a user-scope line cannot rescue an old hook file
+
+
+# ----- issue #4880 (Orion review round 3) ---------------------------------------------------
+
+def test_a_handoff_into_a_checkout_that_cannot_bind_is_refused(tmp_path):
+    fakes = Fakes(tmp_path)
+    page = _page(tmp_path, "- new: x")
+    before = page.read_text()
+    try:
+        _control(tmp_path, fakes).submit_handoff(str(page), actor=f"session:{A}", cls="coordinate",
+                                                 command_id="cmd-bind-0009")
+        raise AssertionError("a handoff into a checkout with no binding hook was accepted")
+    except S.Refused as exc:
+        assert exc.status == 409 and "merge main" in exc.reason
+    assert fakes.launches == [] and page.read_text() == before
+    refused = [e for e in EventLog(tmp_path).all() if e["kind"] == "handoff_refused"]
+    assert len(refused) == 1 and refused[0]["from_session"] == A and "merge main" in refused[0]["reason"]
+    d = S.flags_mod.digest(since=0, cursor=1, new_events=refused, tangents={}, sessions=[])
+    assert d["handoffs_refused"][0]["from_session"] == A
+    assert "handoff refused: " + A in S.flags_mod.render_digest(d)
+    # A session that retries every turn makes one digest line with a count, not one line per retry.
+    d = S.flags_mod.digest(since=0, cursor=3, new_events=refused * 3, tangents={}, sessions=[])
+    assert len(d["handoffs_refused"]) == 1 and d["handoffs_refused"][0]["count"] == 3
+    assert "handoff refused x3: " + A in S.flags_mod.render_digest(d)
+
+
+def test_a_folder_that_cannot_bind_is_refused_before_the_live_successor_check(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    real = S.can_bind
+    S.can_bind = lambda folder: True
+    try:
+        control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                               command_id="cmd-ord-00001")
+    finally:
+        S.can_bind = real  # the real predicate: these tmp folders have no binding hook
+    try:
+        control.submit_handoff(str(_page(tmp_path, "- new: y", num=2)), actor=f"session:{A}", cls="coordinate",
+                               command_id="cmd-ord-00002")
+        raise AssertionError("accepted")
+    except S.Refused as exc:  # a live successor exists too, but the cause to fix first is the old branch
+        assert exc.status == 409 and "merge main" in exc.reason and "capture-pane" not in exc.reason
+
+
+def test_one_live_successor_per_session_and_the_nudge_stops(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    got = control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                                 command_id="cmd-two-00001")
+    assert (tmp_path / "budget" / f"{A}.handed_off").read_text().strip() == got["spawn_id"]
+    second = _page(tmp_path, "- new: y", num=2)
+    try:
+        control.submit_handoff(str(second), actor=f"session:{A}", cls="coordinate", command_id="cmd-two-00002")
+        raise AssertionError("a second live successor was started")
+    except S.Refused as exc:
+        assert exc.status == 409 and got["tmux"] in exc.reason
+        assert f"tmux -L {got['tmux']} kill-server" in exc.reason  # how to clear a wedged successor
+        assert f"tmux -L {got['tmux']} capture-pane -p -t {got['tmux']}" in exc.reason  # check before killing
+        assert f"scripts/universe handoff stop --session {A}" in exc.reason
+    assert [e["kind"] for e in EventLog(tmp_path).all()].count("handoff_refused") == 1
+    fakes.tmux.discard(got["tmux"])  # the first successor ended: a new handoff is allowed
+    assert control.submit_handoff(str(second), actor=f"session:{A}", cls="coordinate",
+                                  command_id="cmd-two-00003")["tmux"] != got["tmux"]
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("".join(json.dumps({"type": "user", "promptSource": "typed",
+                                              "message": {"role": "user", "content": str(i)}}) + "\n"
+                                  for i in range(9)))
+    (tmp_path / "control.token").write_text("t" * 40)
+    p = _hook("dev_universe_budget.py", {"session_id": A, "transcript_path": str(transcript)},
+              {"ORION_DEV_UNIVERSE_STATE": str(tmp_path), "TMUX": "/tmp/tmux-1000/cc-main-0001,1,0"})
+    assert p.returncode == 0 and p.stdout == ""  # over budget, but its handoff succeeded: no nudge
+    st = json.loads((tmp_path / "budget" / f"{A}.json").read_text())  # still counted
+    assert st["handed_off"] is True and st["last"]["over"] and st["last"]["prompts"] >= 9
+
+
+def test_stopping_a_live_successor_kills_it_and_the_nudge_returns(tmp_path):
+    """handoff stop is execute. It kills the live successor, deletes the handed-off marker,
+    and the budget hook nudges again. Prime cannot do it. A session cannot stop another's."""
+    import http.server
+
+    fakes = Fakes(tmp_path)
+
+    def kill(name):
+        fakes.tmux.discard(name)
+
+    control = _control(tmp_path, fakes)
+    control.kill_tmux = kill
+    page = _page(tmp_path, "- new: x")
+
+    async def fn(c):
+        full, prime = {"X-DU-Token": TOKEN}, {"X-DU-Token": PRIME}
+        r = await c.post("/handoffs", json=_cmd(actor=f"session:{A}", cls="coordinate", cid="cmd-stop-hand",
+                                                page_path=str(page)), headers=full)
+        assert r.status == 200
+        got = await r.json()
+        r = await c.post("/handoffs/stop", json=_cmd(actor="prime", cls="execute", cid="cmd-stop-p",
+                                                     session_id=A), headers=prime)
+        assert r.status == 403 and "Prime token" in (await r.json())["error"]
+        r = await c.post("/handoffs/stop", json=_cmd(actor="juniper", cls="coordinate", cid="cmd-stop-c",
+                                                     session_id=A), headers=full)
+        assert r.status == 403  # stopping a tmux is execute
+        r = await c.post("/handoffs/stop", json=_cmd(actor=f"session:{B}", cls="execute", cid="cmd-stop-b",
+                                                     session_id=A), headers=full)
+        assert r.status == 403
+        assert got["tmux"] in fakes.tmux  # the refusals above did not kill it
+        control.log.append("session_bound", actor="hook", authority_class="observe", session_id=B,
+                           spawn_id=got["spawn_id"])
+        r = await c.post("/handoffs/stop", json=_cmd(actor=f"session:{A}", cls="execute", cid="cmd-stop-a",
+                                                     session_id=A), headers=full)
+        assert r.status == 200
+        body = await r.json()
+        assert body["nudge"] is True and body["already_gone"] is False
+        row = body["stopped"][0]
+        assert row["tmux"] == got["tmux"] and row["spawn_id"] == got["spawn_id"] and row["session_id"] == B
+        assert row["resume"] and f"claude --resume {B}" in row["resume"] and "pane" not in row
+        assert got["tmux"] not in fakes.tmux
+        return got
+
+    got = _run(control, fn)
+    assert not (tmp_path / "budget" / f"{A}.handed_off").exists()
+    stopped = [e for e in EventLog(tmp_path).all() if e["kind"] == "successor_stopped"]
+    assert len(stopped) == 1 and stopped[0]["from_session"] == A
+    try:
+        control.stop_successor(A, actor="juniper", cls="execute", command_id="cmd-stop-none")
+        raise AssertionError("stopped a successor that was already gone")
+    except S.Refused as exc:
+        assert exc.status == 409
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("".join(json.dumps({"type": "user", "promptSource": "typed",
+                                              "message": {"role": "user", "content": str(i)}}) + "\n"
+                                  for i in range(9)))
+    (tmp_path / "control.token").write_text("t" * 40)
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == "/health" else 404)
+            self.end_headers()
+            self.wfile.write(b'{"ok": true}')
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        p = _hook("dev_universe_budget.py", {"session_id": A, "transcript_path": str(transcript)},
+                  {"ORION_DEV_UNIVERSE_STATE": str(tmp_path), "TMUX": "/tmp/tmux-1000/cc-main-0001,1,0",
+                   "DU_CONTROL_URL": url})
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert p.returncode == 0 and "[Claude universe handoff]" in p.stdout
+    st = json.loads((tmp_path / "budget" / f"{A}.json").read_text())
+    assert st["handed_off"] is False and st["last"]["over"]
+    second = control.submit_handoff(str(_page(tmp_path, "- new: y", num=2)), actor=f"session:{A}",
+                                    cls="coordinate", command_id="cmd-stop-next")
+    assert second["tmux"] != got["tmux"] and second["tmux"] in fakes.tmux
+    assert (tmp_path / "budget" / f"{A}.handed_off").is_file()
+
+
+def test_a_hand_killed_successor_still_clears_the_star_and_the_note(tmp_path):
+    """Killing the tmux by hand used to leave the refusal on the star and make handoff stop
+    return 409, so the command printed on the star could not clear the star."""
+    from orion.dev_universe.snapshot import latest_refusals, read_coordination
+
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    control.kill_tmux = lambda name: fakes.tmux.discard(name)
+    control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                           command_id="cmd-gone-0001")
+    try:
+        control.submit_handoff(str(_page(tmp_path, "- new: y", num=2)), actor=f"session:{A}", cls="coordinate",
+                               command_id="cmd-gone-0002")
+        raise AssertionError("accepted")
+    except S.Refused as exc:
+        reason = exc.reason
+    assert "which still runs" not in reason
+    fakes.tmux.clear()  # killed by hand: the server was not asked
+    events, _ = read_coordination(tmp_path)
+    assert latest_refusals(events)[A] == reason
+    got = control.stop_successor(A, actor="juniper", cls="execute", command_id="cmd-gone-0003")
+    assert got["already_gone"] is True and got["stopped"] == [] and got["nudge"] is True
+    assert not (tmp_path / "budget" / f"{A}.handed_off").exists()
+    events, _ = read_coordination(tmp_path)
+    assert A not in latest_refusals(events)
+    try:
+        control.stop_successor(A, actor="juniper", cls="execute", command_id="cmd-gone-0004")
+        raise AssertionError("a second stop had work left")
+    except S.Refused as exc:
+        assert exc.status == 409
+
+
+def test_a_partial_stop_leaves_the_marker_and_the_star(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+
+    def kill(name):
+        if name == "cc-test-other":
+            raise RuntimeError("busy")
+        fakes.tmux.discard(name)
+
+    control.kill_tmux = kill
+    control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                           command_id="cmd-part-0001")
+    EventLog(tmp_path).append("handoff", actor=f"session:{A}", authority_class="coordinate",
+                              command_id="cmd-part-0009", session_id=A, from_session=A, lineage="lin-1",
+                              spawn_id="sp-other", tmux="cc-test-other")
+    fakes.tmux.add("cc-test-other")
+    try:
+        control.stop_successor(A, actor="juniper", cls="execute", command_id="cmd-part-0002")
+        raise AssertionError("a failed kill was treated as a full stop")
+    except S.Refused as exc:
+        assert exc.status == 502 and "cc-test-other" in exc.reason
+        assert exc.detail["failed"][0]["tmux"] == "cc-test-other"
+        assert exc.detail["stopped"] and "pane" not in exc.detail["stopped"][0]
+    kinds = [e["kind"] for e in EventLog(tmp_path).all()]
+    assert kinds.count("successor_stopped") == 0 and kinds.count("successor_stop_partial") == 1
+    assert (tmp_path / "budget" / f"{A}.handed_off").is_file()
+    assert "cc-test-other" in fakes.tmux
+
+
+def test_the_nudge_flag_is_false_when_the_marker_cannot_be_removed(tmp_path, monkeypatch):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    control.kill_tmux = lambda name: fakes.tmux.discard(name)
+    control.submit_handoff(str(_page(tmp_path, "- new: x")), actor=f"session:{A}", cls="coordinate",
+                           command_id="cmd-mark-0001")
+    real = Path.unlink
+
+    def boom(self, *args, **kwargs):
+        if self.name.endswith(".handed_off"):
+            raise OSError("busy")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", boom)
+    got = control.stop_successor(A, actor="juniper", cls="execute", command_id="cmd-mark-0002")
+    assert got["nudge"] is False and (tmp_path / "budget" / f"{A}.handed_off").is_file()

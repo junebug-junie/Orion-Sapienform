@@ -7,6 +7,14 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+from orion.cognition.skill_markers import (
+    ACTUATING_SKILL_MARKERS,
+    BODY_MOVE_SKILL_MARKER,
+    HOST_MUTATING_SKILL_MARKERS,
+    STATE_CHANGING_SKILL_MARKERS,
+    is_body_move_skill,
+)
+
 
 class SkillManifestEntry(BaseModel):
     skill_id: str
@@ -26,48 +34,9 @@ def _default_verbs_dir() -> Path:
     return Path(__file__).resolve().parent / "verbs"
 
 
-# 2026-08-13: ONE list, used by all three classifiers below.
-#
-# Before this, each of `_family_for_skill`, `_risk_for_skill`, and the
-# `requires_execute_opt_in` expression carried its own hand-written substring
-# check, and a skill had to be added to all three independently. builder_prune
-# was added to none of them on arrival and spent its early life advertising
-# itself as read_only + idempotent + observational with
-# requires_confirmation=False -- the one skill in this repo that deletes host
-# data. That was found and patched three separate times on 2026-08-12.
-#
-# A new host-mutating skill now goes in exactly one place. Adding it here
-# cannot half-register it.
-HOST_MUTATING_SKILL_MARKERS = (
-    "docker_prune_stopped_containers",
-    "builder_prune",
-    "image_prune",
-    "up_all_services",
-    "refresh_service_envs",
-)
-
-# 2026-10-01: skills that change the world but are not in the host-mutating
-# list above. Both fell through to the `read_only` default, so the daily
-# selector could offer them as "read-only skill probes" (daily pulse picked
-# compose_service_bringup as one on 2026-08-30).
-#
-# STATE_CHANGING: changes host/runtime state. compose_service_bringup runs
-# `docker compose build` + `up -d`. Deliberately NOT added to
-# HOST_MUTATING_SKILL_MARKERS: that would also move its family to
-# runtime_housekeeping and change which skill cortex-exec's capability bridge
-# resolves for the system_inspection family (assess_runtime_state). The real
-# runtime gate stays SKILLS_ALLOW_DOCKER_COMPOSE_BRINGUP in cortex-exec.
-STATE_CHANGING_SKILL_MARKERS = (
-    "compose_service_bringup",
-)
-
-# ACTUATING: acts outward without mutating the host. render_scene spends GPU
-# watts on circe and persists a new image through orion-thought's chain; it is
-# not an observation, so it is neither read-only nor idempotent.
-ACTUATING_SKILL_MARKERS = (
-    "notify",
-    "render_scene",
-)
+# The marker tuples live in ONE module, orion/cognition/skill_markers.py, shared
+# with services/orion-cortex-exec/app/actions_skill_registry.py (body car Phase 6
+# spec 6.2). Add a new marker there, never here: a second copy can drift.
 
 
 def _is_host_mutating_skill(skill_id: str) -> bool:
@@ -102,6 +71,12 @@ def _family_for_skill(skill_id: str) -> str:
         return "gpu_presence"
     if "skills.perception." in sid or ("perception" in sid and "look_at_camera" in sid):
         return "perception"
+    # Body car Phase 6 (spec 6.2): the move verb has its own family. The capability
+    # bridge picks the first candidate in a family, so a verb that asks for
+    # physical_body can only resolve to the read (inspect). Must stay above the
+    # "skills.body." branch.
+    if BODY_MOVE_SKILL_MARKER in sid:
+        return "physical_body_move"
     # Body car (Phase 3 §3.4): its own family, so skills.body.inspect.v1 never
     # lands in system_inspection (the bridge's default family) by sort order.
     if "skills.body." in sid:
@@ -163,8 +138,9 @@ def load_skill_manifest(*, verbs_dir: Path | None = None) -> list[SkillManifestE
                 idempotent=idempotent,
                 risk_class=risk_class,
                 requires_confirmation=(risk_class == "high_impact"),
+                # Opt-in: host-mutating skills, and the body move (Phase 6 spec 6.2).
                 requires_execute_opt_in=(
-                    _is_host_mutating_skill(skill_id)
+                    _is_host_mutating_skill(skill_id) or is_body_move_skill(skill_id)
                 ),
                 input_schema=raw.get("input_schema") if isinstance(raw.get("input_schema"), dict) else {},
                 output_schema=raw.get("output_schema") if isinstance(raw.get("output_schema"), dict) else {},

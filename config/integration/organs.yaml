@@ -85,7 +85,9 @@ organs:
     # finding_bet (swing A, PR #4603): one settled bet a curiosity run stated on a measurement it did not write,
     # graded by orion-prediction at its deadline (prediction_turn_self_bet, faculty curiosity.finding). Magnitude
     # surprise_nats = outcome_surprisal(stated_p, hit): a stated chance's own -ln q, which does not drift with age.
-    temporal_sources: [curiosity_run, finding_bet]
+    # replica_thought (issue #4257): one closed act of the curiosity replica (a plan, a reply thought, or its answer
+    # to Prime). No magnitude: its act surprisal falls with the family posterior's age, like reading_turn.
+    temporal_sources: [curiosity_run, finding_bet, replica_thought]
     salience_magnitude:
       curiosity_run: curiosity_moved_formed
       finding_bet: surprise_nats
@@ -336,8 +338,8 @@ organs:
       embodied_body_event: body_event_magnitude
     families: [embodiment.active]
     reads_now: null
-    exempt_read: "Phase 4 emits only. The Cortex-side reader orion/embodiment/physical_now.py ships in Phase 6, when Cortex first opens a physical goal. The Pi never reads the now: its control loop must never wait on Temporal Self (architecture v2 §16)"
-    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored"]
+    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. This exemption covers the Pi and the verb only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
+    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request"]
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
@@ -355,4 +357,5 @@ exempt_channels:
   "orion:record:door_fault": "audit, not experience: door write-fault counter signal while record appends fail (issue #4328 / safe-sandbox A2)"
   "orion:record:host_reach_census": "audit, not experience: hourly live host_reach census from the door (safe-sandbox D3); Hub panel + orion_host_reach_census; host census-*.jsonl is the copy of record"
   "orion:causal_geometry:structure": "measurement, not experience: an hourly Layer 2 reading of how tied Orion's channels are (causal geometry Patch 4, issue #3291), computed from rows other organs already wrote; Hub display only, no organ reads it to decide until a feature passes the metric gate for wiring (spec non-goal). Review by 2027-03-09: an organ reading it as evidence (as field_topology_plasticity reads Layer 1 snapshots) ends this exemption (Orion's review of PR #4846)"
+  "orion:bus:tract": "measurement, not experience: closed thought-path segments from the bus mirror (mind atlas Patch 1, PR #4942), stored in bus_tract for the atlas. No organ reads this channel to decide"
   "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."

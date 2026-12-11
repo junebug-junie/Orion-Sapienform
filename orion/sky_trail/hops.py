@@ -502,8 +502,82 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     return out
 
 
+_REVIEW_BRIEF_ID = re.compile(r"^rb:\d+:[0-9a-f]{10}$")
+
+
+def _organ_phrase(organs: list[str], organ_map: str | None) -> str:
+    names = ", ".join(organs) if organs else "none named"
+    if organs and organ_map == "write":
+        return f"Organs (from changed files): {names}"
+    if organs and organ_map == "prompt":
+        return f"Organs (from the map I was shown): {names}"
+    return f"Organs: {names}"
+
+
+def _review_names(raw: Any) -> list[str]:
+    if isinstance(raw, Mapping):
+        return [str(k) for k, v in raw.items() if v]
+    if isinstance(raw, list):
+        return [str(x) for x in raw if str(x or "").strip()]
+    return []
+
+
+def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """One written review brief. The experience payload always supplies the plain. The SQL mirror is optional.
+
+    The mirror's primary key is turn_id, and the experience points at the brief id, so the generic hop cannot
+    find the row. A code record says ``code record``. It does not say a body change was noticed.
+    """
+    out = HopResult()
+    payload = ev.get("payload_json") if isinstance(ev.get("payload_json"), Mapping) else {}
+    brief_id = str(payload.get("brief_id") or ev.get("source_ref") or "")
+    pr = payload.get("pr_number")
+    organs = _review_names(payload.get("organ_ids"))
+    flags = _review_names(payload.get("flags"))
+    organ_map = payload.get("organ_map") if payload.get("organ_map") in ("prompt", "write") else None
+    code = str(ev.get("verdict") or "") == "code_record" or not payload.get("has_impact")
+    words = "code record" if code else "impact recorded"
+    organ_phrase = _organ_phrase(organs, organ_map)
+    flag_words = ", ".join(flags) if flags else "none"
+    out.plain.append(f"PR #{pr}: {words}. {organ_phrase}. Flags: {flag_words}.")
+    if brief_id:
+        out.plain.append(f"dig review-brief {brief_id}.")
+    if pr is not None:
+        out.plain.append(f"dig field-note {pr}.")
+    if _REVIEW_BRIEF_ID.fullmatch(brief_id):
+        out.trail.append(SkyHopV1(ref=f"review_brief:{brief_id}", relation="review brief",
+                                  label=brief_id, source="temporal_self_event.payload_json.brief_id"))
+        gaps: list[str] = []
+        mirror = soft_query(
+            db,
+            "SELECT brief_id, pr_number, NULLIF(btrim(payload_json->>'impact'), '') AS impact, "
+            "NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason "
+            f"FROM {rel('body_change_review_event')} WHERE brief_id = :b LIMIT 1",
+            {"b": brief_id}, gaps)
+        out.gaps.extend(gaps)
+        if not gaps and not mirror:
+            out.gaps.append(f"review brief {brief_id} is not in the SQL mirror")
+        elif mirror and not code:
+            impact = " ".join(str(mirror[0].get("impact") or "").split())
+            if impact:
+                out.plain[0] = f"PR #{pr}: {impact}. {organ_phrase}. Flags: {flag_words}."
+        elif mirror and code:
+            reason = " ".join(str(mirror[0].get("refusal_reason") or "").split())
+            if reason:
+                out.plain[0] = (
+                    f"PR #{pr}: code record, impact refused: {reason}. {organ_phrase}. Flags: {flag_words}."
+                )
+    else:
+        out.gaps.append("no review brief id on this experience")
+    trail, cgaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)
+    out.trail.extend(trail)
+    out.gaps.extend(cgaps)
+    return out
+
+
 HOPS: dict[str, Hop] = {
     "gpu_pool_events": gpu_pool_hop,
+    "body_change_review_event": body_change_review_hop,
 }
 
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
@@ -549,8 +623,8 @@ GENERIC_OK: dict[str, str] = {
     "project_step": _GENERIC,
     "rhythm_measure": _GENERIC,
     "finding_bet": _GENERIC,
-    "body_change_review": "review brief (temporal_self_event); the rb: id reopens it with dig review-brief",
     "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
+    "replica_thought": _GENERIC,
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

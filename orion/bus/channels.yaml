@@ -3288,6 +3288,20 @@ channels:
     stability: "experimental"
     since: "2026-11-13"
 
+  - name: "orion:bus:tract"
+    kind: "event"
+    schema_id: "BusTractBatchV1"
+    message_kind: "bus.tract.batch.v1"
+    # Closed thought-path segments from orion-bus-mirror (mind atlas Patch 1,
+    # PR #4942). One message holds up to 500 segments. orion-sql-writer stores
+    # one row per segment in bus_tract and deletes rows older than 180 days.
+    # The mirror does not count this channel in traffic, hops, or new paths.
+    # Measurement, not experience (config/integration/organs.yaml exempt_channels).
+    producer_services: ["orion-bus-mirror"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-11"
+
   - name: "orion:heartbeat:seat:rollup"
     kind: "event"
     schema_id: "HeartbeatSeatRollupV1"
@@ -3956,6 +3970,17 @@ channels:
     stability: "experimental"
     since: "2026-12-08"
     description: "Attributable drive outcome for one motion action_id from orion-body-runtime: accepted / applied (Uno telemetry shows the command running) / completed / timeout / rejected (gate or Uno nak, with reason) / interrupted_manual_takeover / stopped_by_safety / failed. evidence_refs carry who, source, Uno session and seq. Event id pbo-<action_id>-<status> is stable across outbox replay."
+
+  - name: "orion:physical_body:action_request"
+    kind: "event"
+    schema_id: "PhysicalBodyActionRequestV1"
+    message_kind: "physical_body.action_request.v1"
+    producer_services: ["orion-cortex-exec"]
+    consumer_services: ["orion-body-runtime"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-09"
+    description: "One bounded move Orion asks for (Phase 6): a direction word, an effort word, 200-1000 ms and a why, sent by the cortex verb skills.body.traverse.v1 from a chat turn. It carries the session lease id Juniper armed at the car; the Pi runtime refuses a request whose lease it does not hold live. No speeds travel on this channel: the Pi's motion table is the only place speeds come from. The answer is a PhysicalBodyOutcomeV1 on orion:physical_body:outcome with the same action_id. Pub/sub: a request sent while the runtime is down is lost and the verb reports outcome_unknown; it never retries."
 
   - name: "orion:physical_body:stored"
     kind: "event"

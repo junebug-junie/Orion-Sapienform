@@ -42,8 +42,12 @@ def run(mode, monkeypatch, scenario, **loop_kw):
 
     async def go():
         clock = Clock(datetime.now(timezone.utc).replace(microsecond=0))
-        if clock.now.minute == 59 and clock.now.second > 50:   # keep "this hour" stable while the test runs
-            clock.advance(seconds=-30)
+        # Keep a short step inside this hour. The old guard only moved the last 10 seconds, so a 30s
+        # step at :59:30 crossed the hour. The strike wait is 15 minutes from the bucket start, so it
+        # was already over and the failed ask was submitted again (PR #4972, actions run 48796950371).
+        left = 3600 - (clock.now.minute * 60 + clock.now.second)
+        if 0 < left < 90:
+            clock.advance(seconds=-(90 - left))
         name, pool, store = None, object(), None
         if mode == "fake":
             store = FakeStore(clock)
@@ -83,6 +87,25 @@ def run(mode, monkeypatch, scenario, **loop_kw):
                 await admin.close()
 
     asyncio.run(go())
+
+
+def test_a_start_at_the_end_of_the_hour_keeps_a_short_step_in_that_hour(monkeypatch):
+    """13:59:40 plus 30s used to open the next hour and resubmit a failed ask (PR #4972)."""
+    frozen = datetime(2026, 12, 11, 13, 59, 40, tzinfo=timezone.utc)
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr(f"{__name__}.datetime", Frozen)
+
+    async def scenario(w):
+        left = 3600 - (w.clock.now.minute * 60 + w.clock.now.second)
+        assert left >= 90 and w.clock.now.hour == 13
+        assert (w.clock.now + timedelta(seconds=30)).hour == 13
+
+    run("fake", monkeypatch, scenario)
 
 
 def frames(w):

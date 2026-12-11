@@ -459,6 +459,34 @@ def price_constraint(reading: PhysiologyConstraintReadingV1, ask: _Ask, prev: Ma
 # still pay its price), never strain. Heat, energy, lanes and claude are not here: the room, the
 # always-on floor, Juniper's turns, perception and Claude's own clock all draw on them too.
 SELF_SPENT_CONSTRAINTS = frozenset({ATTENTION_JUNIPER})
+# How long the energy_price_rebased warning repeats after a pricing-rule change (one hour of ticks), so the trace
+# survives a lost row.
+REBASE_WARN_SEC = 3600.0
+# How long the re-base records stay in the carry after the warning stops (Orion's review round 2, point 4): a later
+# accepted row's carry can still say when the rule changed. At most REBASE_KEEP_N records (newest kept).
+REBASE_KEEP_SEC = 7 * 86400.0
+REBASE_KEEP_N = 8
+
+
+def _rebase_records(prev: Mapping) -> list[dict]:
+    """The carried re-base records, valid ones only, oldest first. Reads the list key ``rebases`` and the
+    single-record ``rebased`` key an older build of this branch wrote."""
+    raw = prev.get("rebases")
+    items = list(raw) if isinstance(raw, list) else []
+    if isinstance(prev.get("rebased"), Mapping):
+        items.append(prev["rebased"])
+    out = []
+    for rec in items:
+        if (isinstance(rec, Mapping) and isinstance(rec.get("from"), str) and isinstance(rec.get("to"), str)
+                and _parse_dt(rec.get("at")) is not None):
+            out.append({"from": rec["from"], "to": rec["to"], "at": rec["at"]})
+    return out
+
+
+def _live_rebase_records(prev: Mapping, now: datetime) -> list[dict]:
+    """The carried re-base records not older than REBASE_KEEP_SEC, newest REBASE_KEEP_N."""
+    live = [rec for rec in _rebase_records(prev) if (now - _parse_dt(rec["at"])).total_seconds() <= REBASE_KEEP_SEC]
+    return live[-REBASE_KEEP_N:]
 
 
 def strain_dial(constraints: list[PhysiologyConstraintReadingV1]) -> PhysiologyStrainV1:
@@ -516,12 +544,18 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
     dial, plus the carry for the next tick ({constraint: {price, bind, ceiling_since, at}})."""
     carry = dict(carry or {})
     # Start from the last carry: a constraint absent this tick (a lane with no reading) keeps its
-    # price, bind flag and ceiling run instead of restarting at 0. Entries unseen for a day expire.
+    # price, bind flag and ceiling run instead of restarting at 0. Entries unseen for a day expire,
+    # except their re-base records: those keep their own REBASE_KEEP_SEC clock in a records-only stub
+    # (Orion's review round 3, point 3: a day without energy ticks must not erase when the rule changed).
     out_carry: dict = {}
     for name, prev in carry.items():
         at = _parse_dt((prev or {}).get("at"))
         if at is not None and 0 <= (now - at).total_seconds() <= cfg.carry_keep_sec:
             out_carry[name] = prev
+        elif isinstance(prev, Mapping):
+            live = _live_rebase_records(prev, now)
+            if live:
+                out_carry[name] = {"rebases": live}
     readings: list[PhysiologyConstraintReadingV1] = []
     warnings = list(state.warnings)
     for r in state.constraints:
@@ -533,11 +567,36 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
             # activity price for the hours it takes to decay). A carry with no rule key is the envelope rule.
             allow = cfg.energy_activity_allowance_usd
             rule = "activity" if allow is not None and allow > 0 else "envelope"
-            if prev and (prev.get("rule") or "envelope") != rule:
-                warnings.append(f"energy_price_rebased:{prev.get('rule') or 'envelope'}->{rule}")
+            rebases = _rebase_records(prev)                 # absent or malformed records: dropped, no warning
+            if _parse_dt(prev.get("at")) is None:
+                prev = {}                                   # a records-only stub: no price to re-base
+            flipped = bool(prev) and (prev.get("rule") or "envelope") != rule
+            if flipped:
+                rebases.append({"from": prev.get("rule") or "envelope", "to": rule, "at": now.isoformat()})
                 prev = {}
+            # Each re-base warns on every tick for REBASE_WARN_SEC, from the carry, so one lost physiology_state
+            # row cannot erase the only trace of it (issue #4892: the re-base tick's row was refused by a
+            # not-yet-redeployed sql-writer). The records stay REBASE_KEEP_SEC, so two flips in a day are both
+            # recoverable and a writer out of step for more than an hour still finds them in the carry.
+            kept = []
+            for rec in rebases:
+                age = (now - _parse_dt(rec["at"])).total_seconds()
+                if age > REBASE_KEEP_SEC:
+                    continue
+                kept.append(rec)
+                if 0 <= age <= REBASE_WARN_SEC:
+                    # The re-base time is in the text, so ~30 repeats read as ONE re-base, not 30.
+                    warnings.append(f"energy_price_rebased:{rec['from']}->{rec['to']}@{rec['at']}")
+                # age < 0 (the clock stepped back): keep the record, skip the warning this tick.
+            rebases = kept[-REBASE_KEEP_N:]
         ask = _ask_for(r, body, now, cfg, bool(prev.get("bind")))
         if ask is None:
+            if rule is not None and (flipped or rebases):
+                # No price this tick: still carry the records. After a flip, drop the old rule's price too,
+                # so the next tick does not re-base it again.
+                base = {} if flipped else dict(out_carry.get(r.constraint) or {})
+                base.pop("rebased", None)
+                out_carry[r.constraint] = {**base, **({"rebases": rebases} if rebases else {})}
             readings.append(r)
             continue
         prev_at = _parse_dt(prev.get("at"))
@@ -545,7 +604,8 @@ def price_state(state: PhysiologyStateV1, body: BodyInputs, carry: Optional[Mapp
         tick = min(max(tick, 1.0), cfg.max_tick_sec)
         price, out_carry[r.constraint] = price_constraint(r, ask, prev, now, tick, cfg)
         if rule is not None:
-            out_carry[r.constraint] = {**out_carry[r.constraint], "rule": rule}
+            out_carry[r.constraint] = {**out_carry[r.constraint], "rule": rule,
+                                       **({"rebases": rebases} if rebases else {})}
         update: dict = {}
         if r.constraint == ATTENTION_JUNIPER:
             pacing = juniper_pacing(r, now, cfg)
@@ -576,6 +636,9 @@ __all__ = [
     "BudgetConfig",
     "DEFAULT_SPECS",
     "PriceSpec",
+    "REBASE_KEEP_N",
+    "REBASE_KEEP_SEC",
+    "REBASE_WARN_SEC",
     "SELF_SPENT_CONSTRAINTS",
     "energy_activity",
     "energy_ask",

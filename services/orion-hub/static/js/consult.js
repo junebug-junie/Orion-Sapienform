@@ -6,9 +6,10 @@
   // live on the chat socket as kind "consult_turn"; the brief as
   // "consult_brief", with Yes / No / No-because buttons that POST to
   // /api/consults/{id}/decision. Live turns of one consult fold into a single
-  // line (who spoke last, how many turns, the first sentence). A click on that
-  // line opens the chain and a second click folds it. Clicks in the open text,
-  // double-clicks and drags select text and never fold it.
+  // line (who spoke last, how many turns, the first sentence). That line stays
+  // pinned to the top of the thread while the consult is open. A click on it,
+  // or a click in the open text, folds the chain. A double-click or a drag
+  // selects text and does not fold it.
   // A brief waiting for her answer stays open. Hub chat keeps no history
   // across a reload, so on page load GET /api/consults?recent_hours=48 brings
   // back: every brief still waiting for her answer (in full, with its
@@ -31,6 +32,7 @@
   const shownBriefs = new Set();
   const shownSummaries = new Set();
   const RECENT_HOURS = 48;
+  const PREVIEW_CLASS = "consult-chain-pin text-xs font-semibold";
 
   function conversation(doc) {
     return (doc || global.document).getElementById("conversation");
@@ -111,6 +113,102 @@
     if (container) container.scrollTop = container.scrollHeight;
   }
 
+  // A click in the open text waits this long before it folds, so a double-click
+  // can select a word first. A page cannot read the OS double-click time. 500 ms
+  // is the Windows and macOS default and is longer than GNOME's 400 ms. A second
+  // click later than this is a new single click: the text has already folded.
+  const FOLD_WAIT_MS = 500;
+  // The page learns a slower OS setting. A double-click whose 2nd click came
+  // later than the wait (its detail is 2, so the OS counted it as one double-
+  // click) sets the wait to that gap plus FOLD_WAIT_MARGIN_MS, for the rest of
+  // the page's life. FOLD_WAIT_MAX_MS caps it so a fold never feels stuck.
+  const FOLD_WAIT_MARGIN_MS = 100;
+  const FOLD_WAIT_MAX_MS = 2000;
+  let foldWaitMs = FOLD_WAIT_MS;
+  let lastSingleClickAt = -Infinity;
+  let lastFoldAt = -Infinity;
+
+  // One capture-phase click listener on the thread, installed once. It runs
+  // before any button inside the thread sees the click.
+  // 1. It times each double-click, so the fold wait can learn (above).
+  // 2. A fold from the text moves what is under her cursor. If the OS still
+  //    counts her next click as part of the same double-click (detail 2 or
+  //    more) and a fold fired since its first click, that click was meant for
+  //    the text that is gone. It is dropped, so it cannot press a Copy or
+  //    Expand button, or open another consult, that moved under the cursor.
+  // One monotonic clock for clicks and folds: a click's own timeStamp (when
+  // she clicked, not when a busy page ran the handler) and performance.now()
+  // share it. Date.now() is the fallback outside a browser.
+  function clock() {
+    const perf = global.performance;
+    return perf && typeof perf.now === "function" ? perf.now() : Date.now();
+  }
+  function clickTime(e) {
+    return typeof e.timeStamp === "number" && e.timeStamp > 0 ? e.timeStamp : clock();
+  }
+
+  function guardClicks(container) {
+    if (!container || container.consultClickGuard || typeof container.addEventListener !== "function") return;
+    container.consultClickGuard = true;
+    container.addEventListener("click", function (e) {
+      if (!e) return;
+      const at = clickTime(e);
+      if (!(e.detail > 1)) { lastSingleClickAt = at; return; }
+      // Only a fold that fired after this double-click's first click counts.
+      if (!(lastFoldAt > lastSingleClickAt)) return;
+      // Learn only from a gap the OS could call one double-click. A missed
+      // first click (it landed outside the thread) leaves a stale gap: ignored.
+      const gap = at - lastSingleClickAt;
+      if (e.detail === 2 && gap > foldWaitMs && gap <= FOLD_WAIT_MAX_MS) {
+        foldWaitMs = Math.min(FOLD_WAIT_MAX_MS, gap + FOLD_WAIT_MARGIN_MS);
+      }
+      if (typeof e.stopPropagation === "function") e.stopPropagation();
+      if (typeof e.preventDefault === "function") e.preventDefault();
+    }, true);
+  }
+
+  // After a fold the open text is gone, so the browser no longer knows where she
+  // was reading. Bring the folded line into the thread's view if it left it, so
+  // she lands on the consult she just closed, not somewhere else in the chat.
+  function keepLineInView(container, line) {
+    if (!container || !line || line.isConnected === false || typeof line.getBoundingClientRect !== "function" ||
+        typeof container.getBoundingClientRect !== "function") return;
+    const c = container.getBoundingClientRect();
+    const r = line.getBoundingClientRect();
+    if (r.top < c.top) container.scrollTop -= c.top - r.top;
+    else if (r.bottom > c.bottom) container.scrollTop += r.bottom - c.bottom;
+  }
+
+  // One fold rule for a live chain and a page-load summary line. A click in the
+  // open text folds after FOLD_WAIT_MS. The 2nd and 3rd click of a double- or
+  // triple-click never fold, and neither does a click that ends a selection. A
+  // press of the mouse button (the start of a drag or of a second click) and a
+  // new turn landing (root.cancelFold) both cancel a waiting fold. A click
+  // outside the text calls onLine (null when the line has its own handler).
+  function foldFromBody(root, line, detail, doc, onLine) {
+    let pending = null;
+    guardClicks(conversation(doc));
+    root.cancelFold = function () {
+      if (pending) { clearTimeout(pending); pending = null; }
+    };
+    root.addEventListener("mousedown", root.cancelFold);
+    root.addEventListener("click", function (e) {
+      if (e && e.detail > 1) return;
+      if (selectionInside(root)) { root.cancelFold(); return; }
+      const inBody = detail.style.display !== "none" && e && e.target &&
+        typeof detail.contains === "function" && detail.contains(e.target);
+      root.cancelFold();
+      if (!inBody) { if (onLine) onLine(); return; }
+      pending = setTimeout(function () {
+        pending = null;
+        if (selectionInside(root)) return;
+        detail.style.display = "none";
+        lastFoldAt = clock();
+        keepLineInView(conversation(doc), line);
+      }, foldWaitMs);
+    });
+  }
+
   function renderTurn(frame, doc, fetchFn) {
     doc = doc || global.document;
     const container = conversation(doc);
@@ -125,37 +223,41 @@
     // replaces it, and a later page-load pass must not paint the summary again.
     shownSummaries.add(consultId);
     container.children && Array.prototype.slice.call(container.children).forEach(function (n) {
-      if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) n.remove();
+      if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) {
+        if (n.cancelFold) n.cancelFold();
+        n.remove();
+      }
     });
     let chain = findChain(container, consultId);
     const isNew = !chain;
     if (!chain) {
       chain = doc.createElement("div");
       chain.className = "mb-3 pl-3 border-l-2 border-slate-600 cursor-pointer";
-      chain.title = "Click the top line to open or fold. Drag to copy.";
+      chain.title = "Click the text or the top line to fold. Drag to copy.";
       chain.dataset.role = "consult-chain";
       chain.dataset.consultId = consultId;
       const preview = doc.createElement("div");
-      preview.className = "text-xs font-semibold";
+      // consult-chain-pin (style.css) keeps the line at the top of the thread
+      // while its own chain scrolls past, so a long consult does not make her
+      // scroll back up to find the close line. A folded chain is one line
+      // tall, so its pin has no room to move.
+      preview.className = PREVIEW_CLASS;
       preview.dataset.consultPreview = consultId;
       const detail = doc.createElement("div");
       detail.dataset.consultDetail = consultId;
       detail.style.display = "none";
       chain.appendChild(preview);
       chain.appendChild(detail);
-      // A click on the top line opens or folds. A click inside the open text
-      // never folds: that text is for reading and copying, and a double-click
-      // there must select a word, not fold the text out from under it. The
-      // 2nd and 3rd click of a double- or triple-click (event.detail, counted
-      // by the browser with the OS double-click time) never fold either, and
-      // neither does a click that ends a text selection in the chain.
-      chain.addEventListener("click", function (e) {
-        if (e && e.detail > 1) return;
-        if (e && e.target && typeof detail.contains === "function" && detail.contains(e.target)) return;
-        if (selectionInside(chain)) return;
-        detail.style.display = detail.style.display === "none" ? "" : "none";
+      // A click on the top line opens or folds at once. A click in the open
+      // text folds too (foldFromBody), so she can close it where she is reading.
+      foldFromBody(chain, preview, detail, doc, function () {
+        if (detail.style.display === "none") { detail.style.display = ""; return; }
+        detail.style.display = "none";
+        keepLineInView(conversation(doc), preview);
       });
     }
+    // A new turn changes what she is reading, so a fold her last click asked for is dropped.
+    if (!isNew && chain.cancelFold) chain.cancelFold();
     // Each new turn moves the chain to the bottom of the thread, where the chat scrolls,
     // so a consult that advances is seen advancing.
     container.appendChild(chain);
@@ -207,7 +309,7 @@
     const speaker = String(last.dataset.sender || "");
     const lastBody = last.children && last.children[1];
     const text = lastBody ? lastBody.textContent : "";
-    preview.className = "text-xs font-semibold " + speakerColour(speaker);
+    preview.className = PREVIEW_CLASS + " " + speakerColour(speaker);
     preview.textContent = "Consult · " + speaker + (rows.length > 1 ? " · " + rows.length : "") + " · " + firstSentence(text);
     chain.dataset.sender = speaker;
   }
@@ -260,7 +362,10 @@
     shownBriefs.add(consultId);
     // A consult shown as a summary line at page load whose brief arrives live: the brief replaces it.
     container.children && Array.prototype.slice.call(container.children).forEach(function (n) {
-      if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) n.remove();
+      if (n.dataset && n.dataset.role === "consult-summary" && n.dataset.consultId === consultId) {
+        if (n.cancelFold) n.cancelFold();
+        n.remove();
+      }
     });
     const div = doc.createElement("div");
     div.className = "mb-4 p-3 rounded border border-amber-500/60 bg-slate-800/60";
@@ -382,17 +487,25 @@
     shownSummaries.add(consultId);
     const div = doc.createElement("div");
     div.className = "mb-2 pl-3 border-l-2 border-slate-700";
+    div.title = "Click the text or the top line to fold. Drag to copy.";
     div.dataset.role = "consult-summary";
     div.dataset.consultId = consultId;
     const question = String(c.question || "").replace(/\s+/g, " ");
     const line = button(doc, "Consult " + consultId + " · " + String(c.status || "") + " · " +
       (question.length > 100 ? question.slice(0, 100) + "…" : question), null);
-    line.className = "text-left text-xs text-slate-400 hover:text-slate-200";
+    // The same pin as a live chain's line (style.css consult-chain-pin).
+    line.className = "consult-chain-pin block w-full text-left text-xs text-slate-400 hover:text-slate-200";
     const detail = doc.createElement("div");
     detail.style.display = "none";
     let loaded = false;
-    line.addEventListener("click", async function () {
-      if (detail.style.display !== "none") { detail.style.display = "none"; return; }
+    line.addEventListener("click", async function (e) {
+      // The 2nd click of a double-click is not a new open or fold, as on a live chain's line.
+      if (e && e.detail > 1) return;
+      if (detail.style.display !== "none") {
+        detail.style.display = "none";
+        keepLineInView(conversation(doc), line);
+        return;
+      }
       detail.style.display = "";
       if (loaded) return;
       loaded = true;
@@ -415,6 +528,8 @@
     });
     div.appendChild(line);
     div.appendChild(detail);
+    // A click in the open text folds it, as in a live chain. The line keeps its own handler.
+    foldFromBody(div, line, detail, doc, null);
     container.appendChild(div);
     return div;
   }
@@ -446,7 +561,8 @@
   }
 
   global.OrionConsult = { onFrame: onFrame, renderTurn: renderTurn, renderBrief: renderBrief, renderSummary: renderSummary,
-    statusText: statusText, refText: refText, loadRecentConsults: loadRecentConsults };
+    statusText: statusText, refText: refText, loadRecentConsults: loadRecentConsults,
+    foldWaitMs: function () { return foldWaitMs; } };
   if (global.document && global.document.addEventListener) {
     global.document.addEventListener("DOMContentLoaded", function () { loadRecentConsults(); });
   }

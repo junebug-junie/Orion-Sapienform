@@ -40,6 +40,13 @@ services:
       ORION_BODY_RETINA_URL: http://orion-body-retina:8000
       # Docker masks the container's own /proc/asound; read the host's copy (D1 audio leaf).
       ORION_BODY_PROC_ASOUND: /host/proc/asound
+      # Phase 6: Orion session lease. 0 = the arm op is refused, so Orion can never move. Caps and
+      # windows: see .env_example. The motion table and the 3 s / 60 s rules are code, not env.
+      ORION_BODY_ORION_COMMAND_ENABLED: ${ORION_BODY_ORION_COMMAND_ENABLED:-1}
+      ORION_BODY_SESSION_MAX_MIN: ${ORION_BODY_SESSION_MAX_MIN:-30}
+      ORION_BODY_SESSION_MAX_MOVES: ${ORION_BODY_SESSION_MAX_MOVES:-20}
+      ORION_BODY_SESSION_IDLE_S: ${ORION_BODY_SESSION_IDLE_S:-600}
+      ORION_BODY_RC_FRESH_S: ${ORION_BODY_RC_FRESH_S:-600}
     volumes:
       - orion-body-data:/data
       - /proc/asound:/host/proc/asound:ro

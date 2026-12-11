@@ -27,7 +27,9 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
+import subprocess
 import threading
 import time
 import uuid
@@ -96,8 +98,20 @@ def ping_line(kind: str) -> str:
     return f"[flag {kind}] run: scripts/universe digest"
 
 
+USER_SETTINGS = Path.home() / ".claude" / "settings.json"
+
+
+def _mentions_poke(settings: Path) -> bool:
+    try:
+        return b"dev_universe_poke.py" in settings.read_bytes()
+    except OSError:
+        return False
+
+
 def can_bind(folder: str) -> bool:
-    """True when the checkout claude starts in has a SessionStart hook that logs session_bound.
+    """True when the checkout claude starts in has a SessionStart hook that logs session_bound,
+    registered in that checkout's .claude/settings.json or settings.local.json, or in ~/.claude/settings.json
+    (Claude Code loads all three).
     Claude Code loads hooks from the folder's own checkout, so a worktree on a branch older
     than this feature never binds; spawn_unbound skips those spawns instead of crying wolf."""
     p = Path(folder)
@@ -105,9 +119,12 @@ def can_bind(folder: str) -> bool:
         hook = d / "scripts" / "hooks" / "dev_universe_poke.py"
         if hook.is_file():
             try:
-                return b"session_bound" in hook.read_bytes()
+                if b"session_bound" not in hook.read_bytes():
+                    return False
             except OSError:
                 return False
+            return any(_mentions_poke(s) for s in (d / ".claude" / "settings.json",
+                                                   d / ".claude" / "settings.local.json", USER_SETTINGS))
         if (d / ".git").exists():
             return False
     return False
@@ -260,9 +277,9 @@ def _write_private(path: Path, text: str) -> None:
 # ----- the control plane state and actions ----------------------------------------------
 
 class Refused(Exception):
-    def __init__(self, status: int, reason: str):
+    def __init__(self, status: int, reason: str, detail: dict | None = None):
         super().__init__(reason)
-        self.status, self.reason = status, reason
+        self.status, self.reason, self.detail = status, reason, detail or None
 
 
 class Control:
@@ -566,6 +583,24 @@ class Control:
             raise Refused(403, f"only the session itself ({from_session}) or juniper can submit its handoff")
         # The Prime seat always starts in the main checkout, whatever the page says.
         folder = self.check_folder(self.main_checkout if prime_handoff else self._folder_of(meta.get("worktree")))
+        # A successor in a checkout whose own hooks cannot log session_bound (a branch older than
+        # this feature) would never join its predecessor on the map and nothing would flag it.
+        if not can_bind(folder):
+            raise self._refuse_handoff(actor, cls, command_id, from_session, meta, folder,
+                                       f"{folder} has no hook that binds a successor (its branch predates the "
+                                       "Claude universe handoff); merge main into that worktree first")
+        # One live successor per session. A predecessor left open must not start a second worker
+        # in the same lineage: same_file exempts one lineage, so the two could clobber unseen.
+        for h in self.handoffs():
+            if h.get("from_session") == from_session:
+                prev = self._handoff_result(h).get("tmux")
+                if prev and self.tmux_exists(prev):
+                    raise self._refuse_handoff(actor, cls, command_id, from_session, meta, folder,
+                                               f"this session already handed off to tmux {prev}. Continue there if "
+                                               f"that tmux is still up. To see whether it is stuck or working: tmux -L {prev} "
+                                               f"capture-pane -p -t {prev}. To clear it and turn the handoff note back on: "
+                                               f"scripts/universe handoff stop --session {from_session}. "
+                                               f"To kill it yourself: tmux -L {prev} kill-server")
         taken = set(tangents)
         plan: list[tuple[dict, str, list[str]]] = []  # (page line, its id, ids of its subs)
         for t in page["tangents"]:
@@ -623,8 +658,25 @@ class Control:
                      lineage=lineage, spawn_id=got["spawn_id"], tmux=got["tmux"], page_path=str(path), worktree=folder,
                      prs=meta.get("prs") or [], parked=parked, seconded=seconded, prime=prime_handoff,
                      **self._budget_facts(from_session, prime=prime_handoff))
+        # The budget hook reads this and stops nudging the predecessor.
+        try:
+            mark = self.state / "budget" / f"{from_session}.handed_off"
+            mark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _write_private(mark, got["spawn_id"] + "\n")
+        except OSError as exc:
+            print(f"handed-off marker for {from_session} not written: {exc}", flush=True)
         return self._handoff_result({"spawn_id": got["spawn_id"], "tmux": got["tmux"], "lineage": lineage,
                                      "parked": parked, "seconded": seconded, "page_path": str(path)})
+
+    def _refuse_handoff(self, actor: str, cls: str, command_id: str, from_session: str, meta: dict,
+                        folder: str, reason: str) -> "Refused":
+        """Log a refused handoff (the digest shows it, so a stalled lineage is visible) and return the 409."""
+        try:
+            self._append("handoff_refused", actor, cls, command_id, session_id=from_session,
+                         from_session=from_session, lineage=str(meta.get("lineage")), worktree=folder, reason=reason)
+        except Exception as exc:  # the refusal still stands
+            print(f"handoff_refused not logged: {exc}", flush=True)
+        return Refused(409, reason)
 
     def _handoff_result(self, h: dict) -> dict:
         """The submit result, from a result dict or a logged handoff event."""
@@ -634,6 +686,88 @@ class Control:
         return {"spawn_id": h.get("spawn_id"), "tmux": tmux, "lineage": h.get("lineage"),
                 "parked": list(h.get("parked") or []), "seconded": list(h.get("seconded") or []),
                 "page_path": h.get("page_path")}
+
+    def _clear_handed_off(self, sid: str) -> bool:
+        """Remove the marker that silences the handoff note. True only when it is gone."""
+        mark = self.state / "budget" / f"{sid}.handed_off"
+        try:
+            mark.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"handed-off marker for {sid} not removed: {exc}", flush=True)
+        return not mark.exists()
+
+    def _refusal_current(self, sid: str) -> bool:
+        """True when the latest handoff event for this session is still a refusal.
+        A later handoff or successor_stopped clears it. Same rule as snapshot.latest_refusals."""
+        current = False
+        for e in self.log.all():
+            if e.get("from_session") != sid:
+                continue
+            kind = e.get("kind")
+            if kind == "handoff_refused":
+                current = True
+            elif kind in ("handoff", "successor_stopped"):
+                current = False
+        return current
+
+    def _stop_row(self, h: dict, tmux: str, bound: dict[str, str]) -> dict:
+        """What a stop records about one follow-up. No pane text: that screen can hold a trust
+        prompt or a limit menu, and the command's output lands in the predecessor's transcript."""
+        spawn = h.get("spawn_id")
+        succ = bound.get(spawn) if isinstance(spawn, str) else None
+        folder = h.get("worktree")
+        resume = None
+        if isinstance(succ, str) and succ and isinstance(folder, str) and folder.strip():
+            resume = f"cd {shlex.quote(folder)} && claude --resume {shlex.quote(succ)}"
+        return {"tmux": tmux, "spawn_id": spawn, "session_id": succ, "resume": resume}
+
+    def stop_successor(self, session_id: Any, *, actor: str, cls: str, command_id: str) -> dict:
+        """Stop every live successor tmux of this session and turn its handoff note back on.
+
+        A stuck successor (a trust prompt, a limit menu) keeps its tmux, so every later
+        handoff is refused. Killing it, or finding it already gone, and removing
+        budget/<session>.handed_off lets the budget hook nudge again. A kill that leaves
+        a tmux up does not clear the marker or the star. nudge is true only when the
+        marker is actually gone. execute only: the route refuses Prime."""
+        sid = self.own_session(actor, session_id)
+        if not sid:
+            raise Refused(400, "handoff stop needs the predecessor session id")
+        live: list[tuple[dict, str]] = []
+        had_handoff = False
+        for h in self.handoffs():
+            if h.get("from_session") != sid:
+                continue
+            had_handoff = True
+            prev = self._handoff_result(h).get("tmux")
+            if isinstance(prev, str) and prev and self.tmux_exists(prev):
+                live.append((h, prev))
+        mark = self.state / "budget" / f"{sid}.handed_off"
+        if not live and not mark.exists() and not (had_handoff and self._refusal_current(sid)):
+            raise Refused(409, f"session {sid} has no live successor to stop")
+        bound = self.spawn_bindings()
+        stopped, failed = [], []
+        for h, tmux in live:
+            row = self._stop_row(h, tmux, bound)
+            try:
+                self.kill_tmux(tmux)
+            except Exception as exc:
+                failed.append({**row, "error": f"{type(exc).__name__}: {exc}"[:300]})
+                continue
+            if self.tmux_exists(tmux):
+                failed.append({**row, "error": "tmux still exists after kill"})
+                continue
+            stopped.append(row)
+        if failed:
+            # Not successor_stopped: that event clears the star, and a successor is still up.
+            self._append("successor_stop_partial", actor, cls, command_id, session_id=sid, from_session=sid,
+                         stopped=stopped, failed=failed)
+            names = ", ".join(f"{row['tmux']} ({row['error']})" for row in failed)
+            raise Refused(502, f"could not stop every successor: {names}"[:300],
+                          detail={"stopped": stopped, "failed": failed})
+        nudge = self._clear_handed_off(sid)
+        self._append("successor_stopped", actor, cls, command_id, session_id=sid, from_session=sid,
+                     stopped=stopped, nudge=nudge, already_gone=not stopped)
+        return {"session_id": sid, "stopped": stopped, "nudge": nudge, "already_gone": not stopped}
 
     def _folder_of(self, worktree: Any) -> str:
         if not isinstance(worktree, str) or not worktree.strip():
@@ -753,8 +887,19 @@ def allowed_hosts(port: int) -> frozenset[str]:
     return frozenset({f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"})
 
 
+def started_commit(repo: Path = Path(__file__).resolve().parents[3]) -> str | None:
+    """The git commit this process's code was loaded from, so /health proves which build runs."""
+    try:
+        p = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=10", "HEAD"], capture_output=True,
+                           text=True, timeout=5)
+        return p.stdout.strip() or None if p.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def make_app(control: Control, *, token: Callable[[], str], prime_token: Callable[[], str],
              flag_seconds: float | None = FLAG_SECONDS) -> web.Application:
+    commit = started_commit()
     cmd_lock = asyncio.Lock()
 
     def who(request: web.Request) -> str | None:
@@ -804,7 +949,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
             try:
                 result, status = await asyncio.to_thread(fn, body, actor, cls, cid), 200
             except Refused as exc:
-                result, status = {"error": exc.reason}, exc.status
+                result, status = {"error": exc.reason, **(exc.detail or {})}, exc.status
             # Only a success is remembered. Every 4xx is refused before any side effect, and a
             # 5xx is transient, so a retry of either runs again (a missing folder made later, say).
             if 200 <= status < 300:
@@ -813,7 +958,8 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         return web.json_response(result, status=status)
 
     async def health(_):
-        return web.json_response({"ok": True, "cursor": control.log.size(), "flag_ticks": control.ticks})
+        return web.json_response({"ok": True, "cursor": control.log.size(), "flag_ticks": control.ticks,
+                                  "commit": commit})
 
     async def get_sessions(_):
         return web.json_response(await asyncio.to_thread(control.sessions_view))
@@ -837,6 +983,10 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
     async def post_handoffs(request):
         return await command(request, "coordinate", lambda b, a, c, i: control.submit_handoff(
             b.get("page_path"), actor=a, cls=c, command_id=i))
+
+    async def post_handoff_stop(request):
+        return await command(request, "execute", lambda b, a, c, i: control.stop_successor(
+            b.get("session_id"), actor=a, cls=c, command_id=i))
 
     async def get_tangents(request):
         state = await asyncio.to_thread(control.tangents)
@@ -952,7 +1102,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         web.get("/health", health),
         web.get("/sessions", get_sessions), web.post("/sessions", post_sessions),
         web.post("/sessions/{sid}/message", post_message), web.post("/sessions/{sid}/handoff", post_ask_handoff),
-        web.post("/handoffs", post_handoffs),
+        web.post("/handoffs", post_handoffs), web.post("/handoffs/stop", post_handoff_stop),
         web.get("/tangents", get_tangents), web.post("/tangents/{tid}/resolve", post_resolve),
         web.post("/events", post_events), web.get("/events", get_events), web.get("/digest", get_digest),
         web.get("/prime", get_prime), web.post("/prime/start", post_prime_start),

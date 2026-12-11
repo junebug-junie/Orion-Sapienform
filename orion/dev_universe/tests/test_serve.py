@@ -530,8 +530,8 @@ def test_control_plane_reads_need_the_pairing_cookie(tmp_path):
 
 def test_no_control_plane_post_goes_through_the_map(tmp_path):
     async def fn(c):
-        for path in ("/control/tangents/t-aaaaaa/resolve", "/control/handoffs", "/control/events",
-                     "/control/sessions", "/control/prime/start", "/control/tangents"):
+        for path in ("/control/tangents/t-aaaaaa/resolve", "/control/handoffs", "/control/handoffs/stop",
+                     "/control/events", "/control/sessions", "/control/prime/start", "/control/tangents"):
             r = await c.post(path, json={"command_id": "x" * 10, "actor": "juniper", "authority_class": "execute"})
             assert r.status in (404, 405), (path, r.status)
     assert _with_upstream(tmp_path, fn) == []  # the fake control plane saw nothing at all

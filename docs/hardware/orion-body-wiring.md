@@ -197,17 +197,23 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 - Exact pack / Pi voltages: **UNVERIFIED — no meter** (do not invent numbers).
 - Rails known without a meter: Pi supply is separate from car drivetrain pack for drive (observe-era RC-without-Pi PASS); shared-rail claim for drive is **false**.
 
-### Allowance (Option B — **in force** 2026-12-06)
+### Allowance (2026-12-11 — **in force**)
 
-**Decided 2026-12-06 (relayed):** Option **B**. Dated allowance below is **in force** (issue #4448).
+**Decided 2026-12-11 07:47 UTC (Juniper, working session on the phase 7 spike):** "yup, and override the battery stuff because we dont have a way to measure it ever." That sentence is not in `chat_history_log`. There will never be a battery meter on this car. `not_fitted` stays. Optional exploration is allowed without a reading. Do not estimate watt-hours from motor commands. Soft-reserve and Wh learning are dropped, not deferred. This does not unlock unattended drive. Presence stays the armed session and the remote-control freshness rule. Spec: `docs/superpowers/specs/2026-12-11-body-car-phase7-attention-spike.md`.
+
+The 2026-12-06 allowance below is history. It kept Phase 7 blocked. Juniper replaced it because the car has no way to measure the pack.
+
+### Allowance (Option B — superseded 2026-12-11)
+
+**Decided 2026-12-06 (relayed):** Option **B**. Issue #4448. This text is no longer in force.
 
 **Provenance (not a Juniper chat-lane A/B reply):** Same parent-agent task as §5 (transcript `2d9156fb-35c9-4481-b718-951a45422f47`): “Issue #4448 battery: B” under “AUTHORITATIVE — apply now” / “take your defaults, stop waiting on her.” Session `gh` posted the go-ahead and closed #4448 (~2026-12-07T03:11:55Z / 03:11:56Z).
 
 > Battery telemetry remains `not_fitted`. Optional exploration / situated curiosity (Phase 7) **stays blocked** without battery telemetry (architecture v2 §18.2 default). Observe, RC, and attended lab `m` / bounded Orion command phases may proceed under the existing attended-only and E_STOP rules. Wh learning and soft-reserve gating wait on fitted sensing. This allowance does **not** unlock unattended drive.
 
-### Fit checklist (optional later; not required for Phase 0 battery exit)
+### Fit checklist (not scheduled)
 
-Do not mark fitted until each row has a part + measured evidence in this doc:
+A meter is not planned. Do not mark fitted until each row has a part + measured evidence in this doc:
 
 1. Sense point named (car pack vs Pi pack vs both).
 2. Sensor part (INA219 / voltage divider / etc.) + who owns the I2C/ADC path (Uno vs Pi).

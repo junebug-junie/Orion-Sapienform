@@ -197,6 +197,21 @@ def _measurable(source: MeasureSource) -> bool:
     return source.table != "UNVERIFIED" and source.time_column != "UNVERIFIED"
 
 
+def _percent_for_psycopg(sql: str) -> str:
+    """Double every literal ``%`` so psycopg's placeholder parser leaves it alone.
+
+    The measure pass runs its query through psycopg3's Postgres-style composer,
+    which accepts only ``%(name)s`` and rejects any other ``%x`` (#5048). A clock
+    filter is stored as plain SQL, so a LIKE pattern with a trailing wildcard --
+    ``run_id LIKE 'reminiscence-%'`` -- reads as a bad placeholder before the
+    statement reaches Postgres. Doubling is the composer's own escape: it turns
+    back into one percent in the statement Postgres runs, so the filter means
+    what the registry says it means.
+    """
+
+    return sql.replace("%", "%%")
+
+
 def _source_sql(source: MeasureSource) -> str:
     """One aggregate row. Ticks are collapsed in SQL. Python never sees source rows.
 
@@ -213,7 +228,13 @@ def _source_sql(source: MeasureSource) -> str:
     if source.filter_sql:
         if _UNSAFE_FILTER.search(source.filter_sql):
             raise ValueError(f"unsafe filter_sql on {source.table}")
-        where += f" AND ({source.filter_sql})"
+        # The whole WHERE goes through psycopg's placeholder parser, which reads
+        # every ``%x`` as a placeholder. A filter written as plain SQL -- a LIKE
+        # pattern such as ``run_id LIKE 'reminiscence-%'`` (#5048) -- carries a
+        # literal percent that is not a placeholder. psycopg wants it doubled.
+        # The registry keeps the SQL a person reads; this is where it becomes a
+        # query. An escaped filter composes to exactly what was written.
+        where += f" AND ({_percent_for_psycopg(source.filter_sql)})"
     if source.tick_key:
         key_expr = f"NULLIF(btrim({_ident(source.tick_key)}::text), '')"
     else:

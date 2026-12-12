@@ -83,6 +83,10 @@ services:
       # governor runs the sync now. Mounted at the same absolute host path as before
       # (network_mode: host means no path translation needed).
       - ${HUB_ORION_FCC_SANDBOX_HOST:-/mnt/orion-fcc}:/mnt/orion-fcc:ro
+      # Shelf files written when a read retains text (orion/reference_library/route.py).
+      # Same host directory the harness reads at /mnt/orion-fcc/reference-library.
+      # Not mounted under /mnt/orion-fcc here: that tree stays read-only in Hub.
+      - ${HUB_REFERENCE_LIBRARY_HOST:-/mnt/orion-fcc/reference-library}:/var/lib/orion/reference-library
       # Content-addressed store for images Juniper attaches to a chat turn.
       # Bind-mounted at the same absolute path inside and out (network_mode: host,
       # so no path translation) and rw because the Hub writes uploads here. Without

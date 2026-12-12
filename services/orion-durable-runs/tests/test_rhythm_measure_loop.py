@@ -553,6 +553,64 @@ def test_real_registry_sources_are_safe_to_query():
     assert measurable > 0
 
 
+def _composable(sql: str) -> str:
+    """Run ``sql`` through psycopg's own placeholder parser, without a database.
+
+    This is the same code path ``conn.execute(sql, params)`` takes before a
+    statement is sent, so it raises the real error for a bad placeholder.
+    """
+
+    from psycopg._queries import PostgresQuery
+    from psycopg._transformer import Transformer
+
+    query = PostgresQuery(Transformer())
+    query.convert(sql, {"window_start": 1, "window_end": 2})
+    return query.query.decode()
+
+
+def test_every_registry_filter_survives_psycopg_placeholders():
+    """#5048: a clock filter with a literal ``%`` never reached Postgres.
+
+    ``clocks.yaml`` keeps plain SQL. The measure pass passes params, so psycopg
+    parses every ``%x`` in the composed query as a placeholder and raised
+    ``only '%s', '%b', '%t' are allowed as placeholders, got '%'`` for
+    ``run_id LIKE 'reminiscence-%'``. The pass stored ``skip_reason=measure_failed``
+    for that one clock while the other new clocks measured.
+    """
+
+    from app.rhythm_measure_loop import _measurable, _source_sql
+    from orion.rhythm.registry import load_clock_registry
+
+    registry = load_clock_registry()
+    for entry in registry.clocks.values():
+        if not _measurable(entry.source):
+            continue
+        composed = _composable(_source_sql(entry.source))
+        if entry.source.filter_sql and "%" in entry.source.filter_sql:
+            # The doubled percent is the escape, not a changed filter: what
+            # Postgres runs holds the plain SQL the registry says.
+            # Do not count these filters. A later clock with a real percent
+            # in its filter must pass this same check.
+            assert f"AND ({entry.source.filter_sql})" in composed
+
+
+def test_percent_filter_is_escaped_once_and_means_the_same_query():
+    from app.rhythm_measure_loop import _percent_for_psycopg, _source_sql
+    from orion.rhythm.registry import MeasureSource
+
+    source = MeasureSource(
+        table="durable_admission_runs",
+        time_column="created_at",
+        filter_sql="run_id LIKE 'reminiscence-%'",
+    )
+    assert _percent_for_psycopg(source.filter_sql) == "run_id LIKE 'reminiscence-%%'"
+    composed = _composable(_source_sql(source))
+    assert "AND (run_id LIKE 'reminiscence-%')" in composed
+    # A filter with no percent is untouched, and a named placeholder stays one.
+    assert _percent_for_psycopg("source_kind = 'prime_thought'") == "source_kind = 'prime_thought'"
+    assert "$1" in composed and "%(window_start)s" not in composed
+
+
 def test_measure_interval_is_one_day_and_lifespan_starts_it():
     import inspect
 

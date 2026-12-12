@@ -105,6 +105,20 @@ def test_only_the_governor_mounts_the_sandbox_writable() -> None:
     assert offenders == [], f"only the governor may mount the FCC sandbox writable: {offenders}"
 
 
+def test_hub_shelf_mount_is_not_the_fcc_tree() -> None:
+    """Hub writes the shelf. The FCC tree itself stays read-only."""
+    compose_path = REPO / "services" / "orion-hub" / "docker-compose.yml"
+    data = yaml.load(compose_path.read_text(encoding="utf-8"), Loader=_Loader) or {}
+    hub = data["services"]["hub-app"]
+    shelf = [v for v in _volumes(hub) if v.endswith(":/var/lib/orion/reference-library")]
+    assert len(shelf) == 1, shelf
+    source, _, target = shelf[0].rpartition(":")
+    assert target == "/var/lib/orion/reference-library"
+    assert source.rstrip("/}").endswith("reference-library")
+    fcc = [v for v in _volumes(hub) if ":/mnt/orion-fcc" in v]
+    assert len(fcc) == 1 and fcc[0].endswith(":ro")
+
+
 def test_canary_switch_is_gone() -> None:
     assert not (REPO / "orion/harness/docker_door_canary.py").exists()
     hits = []

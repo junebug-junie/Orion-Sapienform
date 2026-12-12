@@ -63,7 +63,9 @@ def render_list(documents: tuple[Document, ...] | list[Document],
                 refused: tuple[Refused, ...] | list[Refused] = ()) -> list[str]:
     lines = [f"library: {len(documents)} document(s). A hit is a document, not a memory."]
     for doc in documents:
-        lines.append(f"  {doc.document_id}  {doc.title} — {doc.author} ({doc.source_class})")
+        lines.append(
+            f"  {doc.document_id}  {doc.title} — {doc.author} ({doc.source_class}, {doc.form})"
+        )
     if refused:
         lines.append(f"library: {len(refused)} file(s) refused and skipped.")
         lines.extend(render_refused(refused))
@@ -84,7 +86,7 @@ def render_search(query: str, result: SearchResult, shelf_size: int | None = Non
     for hit in result.hits:
         lines.append(
             f"  {hit.passage.passage_id}  {hit.document.title} — {hit.document.author}"
-            f" — {hit.passage.locator} — score {hit.score:.4f}"
+            f" — {hit.passage.locator} — score {hit.score:.4f} — {hit.document.form}"
         )
         lines.append(f"    {_cut(hit.passage.text)}")
     return lines
@@ -93,7 +95,7 @@ def render_search(query: str, result: SearchResult, shelf_size: int | None = Non
 def render_open(passage: Passage, document: Document) -> list[str]:
     return [
         f"library open {passage.passage_id}",
-        f"{document.title} — {document.author}",
+        f"{document.title} — {document.author} ({document.form})",
         passage.locator,
         passage.text,
         "A hit is a document, not a memory.",
@@ -106,6 +108,7 @@ def _payload_hit(hit: Hit) -> dict:
         "document_id": hit.document.document_id,
         "title": hit.document.title,
         "author": hit.document.author,
+        "form": hit.document.form,
         "locator": hit.passage.locator,
         "score": hit.score,
         "text": hit.passage.text,
@@ -180,7 +183,7 @@ def run(args: list[str], *, environ: Optional[dict] = None,
             "count": len(documents),
             "documents": [
                 {"document_id": d.document_id, "title": d.title, "author": d.author,
-                 "source_class": d.source_class, "source_path": d.source_path}
+                 "source_class": d.source_class, "form": d.form, "source_path": d.source_path}
                 for d in documents
             ],
             "refused": refused_payload,
@@ -207,6 +210,7 @@ def run(args: list[str], *, environ: Optional[dict] = None,
             "passage_id": passage.passage_id,
             "document_id": document.document_id,
             "title": document.title,
+            "form": document.form,
             "locator": passage.locator,
             "text": passage.text,
         }

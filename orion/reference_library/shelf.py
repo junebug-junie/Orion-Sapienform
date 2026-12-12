@@ -17,6 +17,8 @@ SOURCE_CLASSES = frozenset({"book", "paper", "article", "technical_doc", "note"}
 TEXT_SUFFIXES = frozenset({".txt", ".md"})
 _AUTHOR = re.compile(r"^Author:\s*(.+?)\s*$", re.I)
 _CLASS = re.compile(r"^Class:\s*(book|paper|article|technical_doc|note)\s*$", re.I)
+_FORM = re.compile(r"^Form:\s*(source_text|tool_digest)\s*$", re.I)
+_SOURCE = re.compile(r"^Source:\s*\S", re.I)
 _HEADING = re.compile(r"^#\s+(.+?)\s*$")
 _REFUSED_AUTHORS = frozenset({"orion", "orion sapienform"})
 
@@ -33,6 +35,7 @@ class Document:
     source_class: str
     source_path: str
     content_sha256: str
+    form: str = "unknown"
 
 
 @dataclass(frozen=True)
@@ -129,13 +132,17 @@ def assert_library_root(root: Path, forbidden: list[Path]) -> Path:
     return resolved
 
 
-def _header_and_body(text: str, fallback_title: str) -> tuple[str, str, str, str]:
+def _header_and_body(text: str, fallback_title: str) -> tuple[str, str, str, str, str]:
     title = fallback_title
     author = "unspecified"
     source_class = "note"
+    form = "unknown"
     body_lines: list[str] = []
-    for i, line in enumerate(text.splitlines()):
-        if i < 6:
+    in_header = True
+    for line in text.splitlines():
+        if in_header:
+            if not line.strip():
+                continue
             if (m := _HEADING.match(line)) and title == fallback_title:
                 title = m.group(1).strip()
                 continue
@@ -145,12 +152,18 @@ def _header_and_body(text: str, fallback_title: str) -> tuple[str, str, str, str
             if m := _CLASS.match(line):
                 source_class = m.group(1).lower()
                 continue
+            if m := _FORM.match(line):
+                form = m.group(1).lower()
+                continue
+            if _SOURCE.match(line):
+                continue
+            in_header = False
         body_lines.append(line)
     if author.lower() in _REFUSED_AUTHORS:
         raise ShelfError(f"refusing author {author!r}: the shelf does not hold Orion's own writing")
     if source_class not in SOURCE_CLASSES:
         raise ShelfError(f"unknown source class {source_class!r}")
-    return title, author, source_class, "\n".join(body_lines).strip()
+    return title, author, source_class, form, "\n".join(body_lines).strip()
 
 
 def _passages(relative: str, document_id_: str, body: str) -> list[Passage]:
@@ -204,7 +217,7 @@ def read_shelf(root: Path, forbidden: list[Path]) -> tuple[tuple[Document, ...],
         except ShelfError as exc:
             refused.append(Refused(path=shown, reason=str(exc)))
             continue
-        title, author, source_class, body = header
+        title, author, source_class, form, body = header
         doc_id = document_id(relative)
         documents.append(Document(
             document_id=doc_id,
@@ -213,13 +226,14 @@ def read_shelf(root: Path, forbidden: list[Path]) -> tuple[tuple[Document, ...],
             source_class=source_class,
             source_path=relative,
             content_sha256=hashlib.sha256(raw.encode()).hexdigest(),
+            form=form,
         ))
         passages.extend(_passages(relative, doc_id, body))
     documents.sort(key=lambda d: (d.title.lower(), d.document_id))
     return tuple(documents), tuple(passages), tuple(refused)
 
 
-def _read_one(path: Path, resolved: Path, forbidden: list[Path]) -> tuple[Path, str, str, tuple[str, str, str, str]]:
+def _read_one(path: Path, resolved: Path, forbidden: list[Path]) -> tuple[Path, str, str, tuple[str, str, str, str, str]]:
     real = path.resolve()
     if not _is_inside(real, resolved):
         raise ShelfError(f"refusing {path}: it resolves outside the library root")

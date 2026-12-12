@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -144,3 +145,45 @@ def test_app_sql_names_only_tables_the_role_can_use() -> None:
     for service in SERVICES:
         missing = missing_app_grants(REPO, reg, service)
         assert missing == [], missing
+
+
+def test_a_long_upsert_and_a_row_lock_need_update() -> None:
+    from orion.postgres.sql_grant_scan import _needs_update, missing_app_grants, sql_blobs
+
+    store = (REPO / "services/orion-durable-runs/app/personality_store.py").read_text(encoding="utf-8")
+    blob = next(
+        b for b in sql_blobs(store)
+        if "INSERT INTO personality_disposition" in b and "DO UPDATE" in b
+    )
+    gap = blob.lower().index("on conflict") - blob.lower().index("personality_disposition")
+    assert gap > 900
+    assert _needs_update(blob, "personality_disposition")
+    nothing = "INSERT INTO personality_weight_history (a) VALUES (1) ON CONFLICT (a) DO NOTHING"
+    assert _needs_update(nothing, "personality_weight_history") is False
+
+    service = "orion-scan-fixture"
+    with tempfile.TemporaryDirectory() as raw:
+        root = Path(raw)
+        app = root / "services" / service / "app"
+        app.mkdir(parents=True)
+        cols = ", ".join(f"c{i}" for i in range(120))
+        (app / "wide.py").write_text(
+            "UPSERT = \"\"\"\n"
+            f"INSERT INTO wide_upsert ({cols})\nVALUES ({cols})\n"
+            "ON CONFLICT (c0) DO UPDATE SET c0 = EXCLUDED.c0\n"
+            "\"\"\"\n"
+            "LOCK = \"\"\"\nSELECT id FROM locked_row WHERE id = 1 FOR UPDATE\n\"\"\"\n"
+            "NOTHING = \"\"\"\n"
+            "INSERT INTO only_insert (a) VALUES (1) ON CONFLICT (a) DO NOTHING\n"
+            "\"\"\"\n",
+            encoding="utf-8",
+        )
+        reg = {"services": {service: {"tables": [
+            {"name": "public.wide_upsert", "privileges": ["INSERT", "SELECT"]},
+            {"name": "public.locked_row", "privileges": ["SELECT"]},
+            {"name": "public.only_insert", "privileges": ["INSERT", "SELECT"]},
+        ], "reads": []}}}
+        missing = missing_app_grants(root, reg, service)
+    assert any(line.endswith("upserts public.wide_upsert without UPDATE") for line in missing), missing
+    assert any(line.endswith("locks public.locked_row without UPDATE") for line in missing), missing
+    assert not any("only_insert" in line for line in missing), missing

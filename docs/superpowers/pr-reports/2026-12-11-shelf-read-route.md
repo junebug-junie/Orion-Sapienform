@@ -116,6 +116,9 @@ No image build. Hub must be recreated from main after merge before a live read w
 - Finding: `Source:` became its own passage, every same-site page inherited the seed title, and `Form:` never reached a citation. The risk note said the running FCC tree was still writable.
 - Fix: skip `Source:` as a header, title only the seed URL, put `form` on the document and the dig line, and record that the live mount is already read-only.
 - Evidence: `test_arxiv_file_is_a_paper_and_search_finds_it`, `test_seed_title_stays_on_the_seed_url`, `test_a_file_without_form_reads_as_unknown`.
+- Finding: blank lines between header fields pushed `Source:` past the six-line window, so the hand-placed paper quoted its extraction note as passage 1.
+- Fix: header fields count until the first prose line. A `Source:` line later in the paper stays quotable.
+- Evidence: `test_blank_lines_between_header_fields_do_not_quote_the_source`. Loaded the live file: a search for `pypdf` is `no_hits`.
 
 ## Restart required
 

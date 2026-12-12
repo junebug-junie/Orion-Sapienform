@@ -1,0 +1,87 @@
+## Why this exists
+
+Durable-runs was recreated at 05:15 UTC and its daily rhythm measure was refused. An insert that also updates the existing row needs UPDATE, and the measure also reads clock tables the role could not read. The privileges are already in the database. This pull request writes them into the grant list.
+
+## The broader arc
+
+D1 of the safe-sandbox least-privilege arc. Orion keeps root and runs projects, and no allowed path reaches the Postgres superuser. Swings 2, 3, and 4 are still ahead. The design is `docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md`.
+
+## What came before
+
+PR #5020 gave durable-runs its own role and shipped. PR #5053 recorded the upsert grants that role needed after the first cutover. This follows them with the rhythm measure and the page-fold upserts.
+
+## Related tickets
+
+issue #4201 is still open: an allowed exec can still reach the Postgres superuser through env DSNs and local trust. This pull request does not close it.
+
+issue #3680 is still open: Orion's turns can still reach Postgres as superuser through the docker socket, and orion_readonly is not the boundary. This pull request does not close it.
+
+issue #5055: re-running a role SQL file resets that role's password. This pull request does not re-run the file.
+
+issue #5056: the grant scan does not see SQL outside the service app directory. The rhythm SQL lives in `orion/rhythm/store.py`, so the scan did not catch this. The scan is not widened here.
+
+## What this changes
+
+The grant list matches the live role. Durable-runs can update the rhythm measure and the two page-fold rows it upserts, and it can read the six clock tables the measure was refused on.
+
+## What this does not do
+
+It does not re-apply the role SQL. It does not restart durable-runs. It does not change local login rules. It does not lower the superuser ceiling. It does not give Orion's read role any new tables. Swings 2, 3, and 4 are not in this pull request. Today's rhythm row waits for the next daily pass.
+
+## Summary
+
+- UPDATE on `rhythm_clock_measure`, `memory_page_fold_tick`, and `memory_page_fold_guard`. The guard had not failed yet. Its SQL is the same upsert.
+- SELECT on `office_env_sample`, `substrate_attention_frames`, `vision_scene_inventory`, `substrate_endogenous_curiosity_candidates`, `memory_crystallizations`, and `world_pulse_run`.
+
+## Outcome moved
+
+The live role holds these privileges. Drift against this registry exits 0: missing grants none, extra grants none. The measure pass that already failed is not replayed. It runs again in 24 hours.
+
+## Current architecture
+
+The registry is `config/integration/postgres_table_writers.yaml`. `orion/postgres/role_sql.py` renders `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`. The live role already holds these privileges.
+
+## Architecture touched
+
+The grant list and the generated role file. No service code, no compose, no env key.
+
+## Files changed
+
+- `config/integration/postgres_table_writers.yaml`
+- `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`
+
+## Schema / bus / API changes
+
+None. No new role, channel, or table.
+
+## Env/config changes
+
+The grant list only. No `.env_example` key. The ceiling stays 23.
+
+## Tests run
+
+`tests/test_d1_swing1_role_sql.py` and `tests/test_check_postgres_table_writers.py`: 45 passed. `scripts/check_postgres_table_writers.py` ok. `scripts/check_host_reach.py` ok, 23 superuser DSN files. `scripts/check_postgres_live_drift.py` exit 0. missing grants none. extra grants none.
+
+## Evals run
+
+No eval harness covers this grant list. The behavior under test is the rendered SQL, which the unit tests pin to the registry.
+
+## Docker/build/smoke checks
+
+No image change. Privileges were checked live after the grants: UPDATE is true on the three upsert tables, and SELECT is true on the six reads.
+
+## Review findings fixed
+
+None yet. This pull request is the record of the live grants.
+
+## Restart required
+
+No. The privileges are already in the database. The rhythm pass does not run again until the next day.
+
+## Risks / concerns
+
+Do not re-run the role file. Re-running resets the password. issue #5055. The scan still misses SQL outside the service app directory. issue #5056. issue #4201 and issue #3680 stay open.
+
+## PR link
+
+Filled after `gh pr create`.

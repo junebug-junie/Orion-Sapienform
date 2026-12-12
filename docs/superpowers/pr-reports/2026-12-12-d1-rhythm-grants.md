@@ -4,7 +4,7 @@ Durable-runs was recreated at 05:15 UTC and its daily rhythm measure was refused
 
 ## The broader arc
 
-D1 of the safe-sandbox least-privilege arc. Orion keeps root and runs projects, and no allowed path reaches the Postgres superuser. Swings 2, 3, and 4 are still ahead. The design is `docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md`.
+D1 of the safe-sandbox least-privilege arc. The goal is that Orion keeps root and runs projects, and no allowed path reaches the Postgres superuser. That is not true yet. issue #4201 and issue #3680 are still open. Swings 2, 3, and 4 are still ahead. The design is `docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md`.
 
 ## What came before
 
@@ -26,7 +26,7 @@ The grant list matches the live role. Durable-runs can update the rhythm measure
 
 ## What this does not do
 
-It does not re-apply the role SQL. It does not restart durable-runs. It does not change local login rules. It does not lower the superuser ceiling. It does not give Orion's read role any new tables. Swings 2, 3, and 4 are not in this pull request. Today's rhythm row waits for the next daily pass.
+It does not re-apply the role SQL. It does not restart durable-runs. A restart would run the measure again and could write today's row. We did not restart. The next automatic pass is about 24 hours after the 05:15 boot. It does not change local login rules. The superuser ceiling stays 23 files, counted by `scripts/check_host_reach.py` on this checkout. It does not give Orion's read role any new tables. Swings 2, 3, and 4 are not in this pull request.
 
 ## Summary
 
@@ -60,7 +60,7 @@ The grant list only. No `.env_example` key. The ceiling stays 23.
 
 ## Tests run
 
-`tests/test_d1_swing1_role_sql.py` and `tests/test_check_postgres_table_writers.py`: 45 passed. `scripts/check_postgres_table_writers.py` ok. `scripts/check_host_reach.py` ok, 23 superuser DSN files. `scripts/check_postgres_live_drift.py` exit 0. missing grants none. extra grants none.
+`tests/test_d1_swing1_role_sql.py` and `tests/test_check_postgres_table_writers.py`: 45 passed. Re-ran both after the comment-only registry edit: 45 passed. `scripts/check_postgres_table_writers.py` ok. `scripts/check_host_reach.py` ok, 23 superuser DSN files. `scripts/check_postgres_live_drift.py` exit 0. missing grants none. extra grants none.
 
 ## Evals run
 
@@ -72,11 +72,19 @@ No image change. Privileges were checked live after the grants: UPDATE is true o
 
 ## Review findings fixed
 
-None yet. This pull request is the record of the live grants.
+- Finding: The broader-arc sentence stated the superuser goal as if it were already true. issue #4201 and issue #3680 are still open.
+- Fix: The sentence now says that goal is not true yet.
+- Evidence: The broader arc section of this report.
+- Finding: "Restart required: No" hid that a restart would run the measure again and could write today's row.
+- Fix: The report says we did not restart. The next automatic pass is about 24 hours after the 05:15 boot.
+- Evidence: Restart required, and What this does not do.
+- Finding: `memory_page_fold_guard` got UPDATE with no denial in the 05:15 log.
+- Fix: The grant-list comment says the UPDATE was read from `GUARD_UPSERT_SQL`, not from a denial.
+- Evidence: the comment on `public.memory_page_fold_guard` in `config/integration/postgres_table_writers.yaml`.
 
 ## Restart required
 
-No. The privileges are already in the database. The rhythm pass does not run again until the next day.
+No new image. The privileges are already in the database. A restart would rerun the measure pass. We did not restart. The next automatic pass is about 24 hours after boot.
 
 ## Risks / concerns
 
@@ -84,4 +92,4 @@ Do not re-run the role file. Re-running resets the password. issue #5055. The sc
 
 ## PR link
 
-Filled after `gh pr create`.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5070

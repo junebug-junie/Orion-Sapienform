@@ -404,6 +404,8 @@ services:
       privileges: [INSERT, SELECT]
       ref: orion/memory/pages/guard_sql.py
     - name: public.memory_page_fold_guard
+      # UPDATE is for GUARD_UPSERT_SQL (ON CONFLICT DO UPDATE). It had not failed
+      # in the 05:15 log. The tick upsert had.
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/pages/guard_sql.py
     - name: public.memory_page_fold_tick

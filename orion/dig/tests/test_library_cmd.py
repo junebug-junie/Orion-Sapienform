@@ -382,3 +382,24 @@ def test_search_hit_line_prints_the_author_and_unspecified_when_missing(home, tm
     assert len(hit_lines) == 2
     assert any("Canals on Mars — Percival Lowell — canals.md passage 1" in line for line in hit_lines)
     assert any("Loose note — unspecified — loose.md passage 1" in line for line in hit_lines)
+    assert all(line.rstrip().endswith("— unknown") for line in hit_lines)
+    assert dig.main(["library"]) == 0
+    listed = capsys.readouterr().out
+    assert listed.count("(note, unknown)") == 2
+
+
+def test_form_is_on_the_list_line(home, tmp_path, monkeypatch, capsys):
+    root = tmp_path / "shelf"
+    root.mkdir()
+    (root / "page.md").write_text(
+        "# Plasma\nAuthor: unspecified\nClass: paper\nForm: tool_digest\nSource: https://arxiv.org/abs/1\n\n"
+        "Voyager crossed the plasma boundary.\n",
+        encoding="utf-8",
+    )
+    _live_env(monkeypatch, root)
+    assert dig.main(["library"]) == 0
+    out = capsys.readouterr().out
+    assert "(paper, tool_digest)" in out
+    assert dig.main(["library", "arxiv"]) == 0
+    search_out = capsys.readouterr().out
+    assert "no hits" in search_out

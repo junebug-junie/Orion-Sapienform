@@ -20,6 +20,12 @@ issue #5055: re-running a role SQL file resets that role's password. This pull r
 
 issue #5056: the grant scan does not see SQL outside the service app directory. The five self-monitor reads are listed by hand here. The scan is not widened in this pull request.
 
+issue #5057: the role gate does not check table grants before compose. This pull request does not add that check.
+
+issue #5058: world settlement can write an acted outcome for any open-loop id. This pull request does not add a prefix guard.
+
+issue #5059: retention can delete a temporal event an open bet still cites. This pull request does not change that cut.
+
 ## What this changes
 
 The grant list matches the live roles. One of the first thirteen privileges was a mistake and is revoked: weight history only inserts, so it does not keep UPDATE. Five self-monitor reads are added. The grant scan now fails when service code updates a row without UPDATE.
@@ -112,6 +118,9 @@ No image change. The live grants were checked before this pull request: each rol
   - Fix: the exit-0 output is in Tests run.
 - Not fixed here: re-running a role file resets the password. issue #5055.
 - Not fixed here: the scan still only reads `services/<service>/app`. issue #5056.
+- Not fixed here: the role gate does not compare live grants before compose. issue #5057.
+- Not fixed here: world settlement does not refuse a memory-confirm loop id. issue #5058.
+- Not fixed here: retention does not skip an event an open bet cites. issue #5059.
 
 ## Restart required
 
@@ -119,15 +128,15 @@ No. The privileges are already in the database. Merging this does not change a r
 
 ## Risks / concerns
 
-Do not re-run the role files. Re-running resets the password from the service env file. issue #5055 tracks a grant-only apply. Nothing compares the live password to the env file.
+Do not re-run the role files. Re-running resets the password from the service env file. issue #5055 tracks a grant-only apply. Nothing compares the live password to the env file. Drift's line `wrong login: none` compares a session's application_name to the registry role. It is not a password check.
 
 The missed writes from about 02:35Z to 03:02Z are not filled back in. Orion counted 979 permission-denied lines in that window. That count was not re-counted here.
 
-The scan does not see SQL outside the service app directory. issue #5056. The five self-monitor reads are listed by hand until that is fixed.
+The scan does not see SQL outside the service app directory. issue #5056. The role gate does not compare live grants before compose. issue #5057. Those two are why a later swing can repeat the gap. The five self-monitor reads are listed by hand until the scan follows imports.
 
 Orion's read role is not given these tables. That stays locked.
 
-The self-monitor row at 03:01Z names the six failed sources. The next row had not been written at 03:52Z. Whether that next row is clean is UNVERIFIED.
+The self-monitor row at 03:01Z has 6 source errors and 54 faculties. The row at 04:02Z has 0 source errors and 63 faculties. No code path averages older history rows into the next faculty status. The next evaluation reads the bet tables again. A failed source keeps the held status in the checkpoint carry. The rhythm clock reads only `computed_at` on that table.
 
 issue #4201 and issue #3680 stay open. Swings 2, 3, and 4 are not started.
 

@@ -111,9 +111,9 @@ No image change. The live grants were checked before this pull request: each rol
 - Finding: five self-monitor reads were refused and were not on the grant list.
   - Fix: SELECT granted live and added to durable-runs reads.
   - Evidence: those five SELECTs are true live. Drift says missing grants none.
-- Finding: the scan treated any write privilege as enough for an upsert.
-  - Fix: the scan reports a plain UPDATE, an upsert that updates, and SELECT FOR UPDATE when UPDATE is missing.
-  - Evidence: `test_app_sql_names_only_tables_the_role_can_use` passed for the six services.
+- Finding: the scan treated any write privilege as enough for an upsert, and a 900-character window missed a long column list.
+  - Fix: the match runs to the next semicolon. A test uses the real personality-disposition upsert, which is longer than 900 characters, plus a synthetic upsert and a SELECT FOR UPDATE that lack UPDATE.
+  - Evidence: `test_a_long_upsert_and_a_row_lock_need_update` and `test_app_sql_names_only_tables_the_role_can_use` passed.
 - Finding: the report did not carry the drift output.
   - Fix: the exit-0 output is in Tests run.
 - Not fixed here: re-running a role file resets the password. issue #5055.

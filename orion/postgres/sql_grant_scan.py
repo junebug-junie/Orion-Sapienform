@@ -136,13 +136,15 @@ def _qualify(schema: str | None, name: str, known: set[str]) -> str | None:
     return None
 
 
+# To the next semicolon, not a fixed character window. A 31-column upsert is
+# longer than 900 characters between the table name and DO UPDATE.
 _UPSERT_UPDATE = re.compile(
     r"(?is)\binsert\s+into\s+(?:only\s+)?(?:(?:public|gpu_pool)\.)?([a-z_][a-z0-9_]*)\b"
-    r"[\s\S]{0,900}?\bon\s+conflict\b[\s\S]{0,500}?\bdo\s+update\b"
+    r"[^;]*?\bon\s+conflict\b[^;]*?\bdo\s+update\b"
 )
 _FOR_UPDATE = re.compile(
     r"(?is)\bfrom\s+(?:only\s+)?(?:(?:public|gpu_pool)\.)?([a-z_][a-z0-9_]*)\b"
-    r"[^;]{0,240}?\bfor\s+update\b"
+    r"[^;]*?\bfor\s+update\b"
 )
 
 

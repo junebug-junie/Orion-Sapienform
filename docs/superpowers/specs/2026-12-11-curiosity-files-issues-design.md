@@ -21,7 +21,7 @@ A reply with no such block stays in the curiosity section the letter already pri
 
 ## Missing questions
 
-- **Token scope.** Post-merge filing already uses this token to create issues. Whether a curiosity create succeeds on the live token is still UNVERIFIED until one witnessed create. A 403 is `action=error`. The letter says GitHub refused. Do not swap in another token inside the patch.
+- **Token scope.** Post-merge filing already uses this token to create issues. Whether a curiosity create succeeds on the live token is still UNVERIFIED until one witnessed create. A 403 is `action=error`. The letter prints the error line below. The flag stays as it was set. Nothing turns the flag off by itself. Do not swap in another token inside the patch.
 - **Project column.** Adding the new issue to the Orion project (Inbox) needs the token to edit that project. If that call fails, the issue still stands and the letter still names it.
 
 ## Proposed schema / API changes
@@ -70,7 +70,7 @@ The table is the authority. Under the advisory lock the filer inserts `action=pe
 
 GitHub search is only the recovery path: a `pending` row with no number, or a hash that is not in the table yet. The query does not say `is:open`. It is `repo:junebug-junie/Orion-Sapienform is:issue evidence_sha256:<hex>`. Search lags, and `/search/issues` is rate limited (`pr_field_note_poll.py` already uses that endpoint). A hit is confirmed by reading the issue body. A closed hit suppresses. An open hit comments. No hit, and no numbered row, creates. After a create, the same row is updated with the number. A crash between create and update leaves `pending`. The next run with that hash searches before it creates.
 
-One new issue per Denver day. A later block that day with a new hash is `capped` and is not posted. Comments on an issue that already exists do not count against the cap. The finding bet still runs. A run can place a bet and file, or place a bet and cap. The bet is the motive path. The issue is the board record.
+One new issue per Denver day. The day is `America/Denver`, the same calendar day the letter uses (`orion_day_letter.letter_date`). The clock is `filed_at`, not the run's start. The cap counts rows from that day whose action is `created` or `pending`. A `pending` row holds the slot so two runs cannot both create. Comments, refusals, errors, suppressed rows, and unresolved rows do not count. A later new hash that day is `capped` and is not posted. A capped hash is not permanent. The next Denver day, the same evidence can create if no issue number exists yet and that day's slot is free. If an issue number already exists, the next day comments or suppresses, the same as any other day. The finding bet still runs. A run can place a bet and file, or place a bet and cap. The bet is the motive path. The issue is the board record.
 
 The evidence line must name a real referent before any create: a repo-relative path that exists, or a table name in the curiosity role's readable set. Three non-empty lines whose evidence names nothing are `unresolved`. No POST. That case has an acceptance check.
 
@@ -109,11 +109,17 @@ Check: <what changes when this is fixed>
 
 The parser takes the last `## Board` heading. The next three lines must be those prefixes, in that order, each with a non-empty value. Any other shape means no filing. Caps: what is wrong 240 characters, evidence 500, check 240. The fingerprint is the sha256 of the evidence after case-folding and collapsing whitespace.
 
-The letter line is one of these, appended by code, one per filing that day:
+The letter prints a line only for a row that is not `pending`. A `pending` row has no issue number, so it is not printed. Recovery that finds the created issue updates that same row to `created` and sets `issue_number`. It does not leave the row pending, and it does not write a second row.
 
-- `Curiosity filed issue #<n>: <what is wrong>.`
-- `Curiosity added to issue #<n>: <what is wrong>.`
-- `Curiosity tried to file an issue for run <run_id> and GitHub refused (<reason>).`
+The letter line is one of these, appended by code:
+
+- `created`: `Curiosity filed issue #<n>: <what is wrong>.`
+- `commented`: `Curiosity added to issue #<n>: <what is wrong>.`
+- `refused` (mesh-edge only): `Curiosity held back a filing for run <run_id> (<reason>).`
+- `error` (no token, HTTP, transport): one line per Denver day, `Curiosity tried to file <count> issue(s) and GitHub returned an error (<reason>).` Later errors that day are stored and folded into that count. They do not each get a line.
+- `capped`: `Curiosity held <count> filing(s) today after the day's one issue.`
+- `suppressed`: `Curiosity left closed issue #<n> closed.`
+- `unresolved`: no letter line. The row is the record. The write-up is already in the curiosity section.
 
 ## Non-goals
 
@@ -135,6 +141,9 @@ The letter line is one of these, appended by code, one per filing that day:
 - Evidence that names no path in the repo and no readable table produces `unresolved` and no POST.
 - The title starts with `UNVERIFIED:`.
 - The row is `pending` before the POST. A retry of that `run_id` does not create a second issue.
+- Recovery that finds the created issue sets that same `pending` row to `created` and fills `issue_number`. The letter does not print a row that is still `pending`.
+- A hash capped today can create tomorrow if no issue number exists and tomorrow's slot is free.
+- `action` stores exactly `pending`, `created`, `commented`, `refused`, `error`, `capped`, `suppressed`, or `unresolved`.
 - A missing line, a blank line, or no `## Board` produces no payload and no row.
 - A philosophical label and an operational label produce the same filing result. The label is not an input.
 - A second call with the same `run_id` does not create a second issue.

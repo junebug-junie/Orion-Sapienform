@@ -30,6 +30,12 @@ issue #4865: the live drift check still runs only by hand. Not fixed here.
 
 issue #3545: the curiosity writer can stop and leave only a log line. The candidate table has been quiet since 2026-12-10 14:20 UTC. Not fixed here.
 
+issue #5077: check the next automatic rhythm pass, about 2026-12-13 05:15 UTC, and confirm the six clocks actually wrote. Not checked yet.
+
+issue #5078: a clock row has no newest-tick time, so a silent writer can still look healthy. Not fixed here.
+
+issue #5079: durable-runs was denied SELECT on substrate_graph_journal. A grant waits on Juniper. Not granted here.
+
 ## What this changes
 
 The grant list matches the live role. Durable-runs can update the rhythm measure and the two page-fold rows it upserts, and it can read the six clock tables the measure was refused on.
@@ -40,8 +46,10 @@ It does not re-apply the role SQL. It does not restart durable-runs. A restart w
 
 ## Summary
 
-- UPDATE on `rhythm_clock_measure`, `memory_page_fold_tick`, and `memory_page_fold_guard`. The guard had not failed yet. Its SQL is the same upsert.
-- SELECT on `office_env_sample`, `substrate_attention_frames`, `vision_scene_inventory`, `substrate_endogenous_curiosity_candidates`, `memory_crystallizations`, and `world_pulse_run`.
+- UPDATE on `rhythm_clock_measure` and `memory_page_fold_tick`. Juniper named these.
+- UPDATE on `memory_page_fold_guard`. She did not name this one. The SQL is the same upsert. The 05:15 log had no denial for it.
+- SELECT on `office_env_sample`, `substrate_attention_frames`, `vision_scene_inventory`, and `substrate_endogenous_curiosity_candidates`. Juniper named these.
+- SELECT on `memory_crystallizations` and `world_pulse_run`. She did not name these. The same pass had already denied them.
 
 ## Outcome moved
 
@@ -98,7 +106,7 @@ No new image. The privileges are already in the database. A restart would rerun 
 
 ## Risks / concerns
 
-Do not re-run the role file. Re-running resets the password. issue #5055. The scan still misses SQL outside the service app directory. issue #5056. issue #4201 and issue #3680 stay open. Opened from this review: issue #5074, issue #5075, and issue #5076. The quiet curiosity writer is already issue #3545. Drift is still not scheduled: issue #4865.
+Do not re-run the role file. Re-running resets the password. issue #5055. The scan still misses SQL outside the service app directory. issue #5056. issue #4201 and issue #3680 stay open. Opened from this review: issue #5074, issue #5075, issue #5076, issue #5077, issue #5078, and issue #5079. The quiet curiosity writer is already issue #3545. Drift is still not scheduled: issue #4865. issue #5079 waits on Juniper before any grant.
 
 ## PR link
 

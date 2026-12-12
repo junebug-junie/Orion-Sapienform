@@ -412,7 +412,7 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
     - name: public.personality_cursor
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
     - name: public.personality_disposition
       privileges: [INSERT, UPDATE, SELECT]
@@ -424,7 +424,7 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
     - name: public.personality_weight_history
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
     - name: public.referent_alias
       privileges: [INSERT, UPDATE, SELECT]
@@ -447,16 +447,16 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/autonomy/world_episodes.py
     - name: public.temporal_self_arc
-      privileges: [INSERT, DELETE, SELECT]
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
     - name: public.temporal_self_cursor
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
     - name: public.temporal_self_day
-      privileges: [INSERT, DELETE, SELECT]
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
     - name: public.temporal_self_event
-      privileges: [INSERT, DELETE, SELECT]
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/regulation_store.py
       primary_basis: migration REQUIRED-BY
       shared_writers:
@@ -464,10 +464,10 @@ services:
         privileges: [INSERT, SELECT]
         ref: services/orion-hub/scripts/hub_presence.py
     - name: public.temporal_self_projection
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
     - name: public.temporal_self_state
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
   orion-equilibrium-service:
     writer: false
@@ -546,7 +546,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
     - name: public.gpu_pool_leases
-      privileges: [INSERT, DELETE, SELECT]
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
     - name: public.gpu_pool_orion_shed
       privileges: [INSERT, UPDATE, SELECT]
@@ -996,7 +996,8 @@ services:
     dsn_env_keys: [MEMORY_CONSOLIDATION_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
     dsn_from_root_env: false
-    reads: [public.chat_history_log, public.episode_memory_referent, public.referent_alias]
+    # confirmation_loop reads Hub's attention_loop_outcome. SELECT only.
+    reads: [public.attention_loop_outcome, public.chat_history_log, public.episode_memory_referent, public.referent_alias]
     tables:
     - name: public.memory_consolidation_windows
       privileges: [INSERT, UPDATE, SELECT]
@@ -1013,7 +1014,7 @@ services:
         privileges: [INSERT, SELECT]
         ref: orion/memory/episode/store.py
     - name: public.referent_projection
-      privileges: [INSERT, TRUNCATE, SELECT]
+      privileges: [INSERT, UPDATE, TRUNCATE, SELECT]
       ref: services/orion-memory-consolidation/app/referent_projector.py
   orion-memory-crystallizer:
     writer: true
@@ -1106,7 +1107,7 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-prediction/app/store.py
     - name: public.prediction_weather_hourly
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-prediction/app/store.py
   orion-recall:
     writer: true
@@ -1503,7 +1504,7 @@ services:
       primary_basis: most write paths (tie broken by name)
       shared_writers:
       - service: orion-vision-window
-        privileges: [INSERT, SELECT]
+        privileges: [INSERT, UPDATE, SELECT]
         ref: services/orion-vision-window/app/presence.py
     - name: public.substrate_organ_emissions
       privileges: [INSERT, UPDATE, DELETE, SELECT]

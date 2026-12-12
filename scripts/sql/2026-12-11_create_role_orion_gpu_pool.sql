@@ -66,7 +66,7 @@ GRANT SELECT, DELETE ON public.checkpoint_blobs TO orion_gpu_pool;
 GRANT SELECT, DELETE ON public.checkpoint_writes TO orion_gpu_pool;
 GRANT SELECT, DELETE ON public.checkpoints TO orion_gpu_pool;
 GRANT SELECT, INSERT, UPDATE ON public.gpu_pool_cards TO orion_gpu_pool;
-GRANT SELECT, INSERT, DELETE ON public.gpu_pool_leases TO orion_gpu_pool;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.gpu_pool_leases TO orion_gpu_pool;
 GRANT SELECT, INSERT, UPDATE ON public.gpu_pool_orion_shed TO orion_gpu_pool;
 
 COMMIT;

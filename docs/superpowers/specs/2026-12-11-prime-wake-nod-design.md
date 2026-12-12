@@ -58,23 +58,42 @@ The cut is `ingested_at`, not `occurred_at`. The glance already works this way (
 - The response still lists episodes by `occurred_at`, oldest first. A beat whose `ingested_at` is after the neighbor it is lived between is marked late in the line. Lived order stays. Arrival order is how it got into the window.
 - A rewrite that changes the stored words moves `ingested_at` (`embodied_action` only, when verdict or payload data differs, and the old words go on `payload.supersedes`). That same episode id is offered again. The line is prefixed `revised:`, the same way the glance prefixes a rewritten row. It is not a second beat. A refold that changes nothing does not move `ingested_at` and is not offered again.
 
-The window matches the glance's bounds (`services/orion-durable-runs/app/main.py`): the read's `as_of` sits 120 seconds behind the clock (`NOW_COMMIT_MARGIN_SEC`), a reader who has never closed sees 24 hours (`NOW_DEFAULT_LOOKBACK_HOURS`), and nothing older than 30 days is read (`NOW_MAX_LOOKBACK_DAYS`, the chronicle's retention). One response holds at most 12 episodes (`CATCHUP_FRAME_BEATS`). `remaining` is how many more episode rows sit unclosed inside the window. `truncated_before` is how many unclosed episode rows are older than the 30-day cap and still in the table. Deleted rows are not invented back.
+The window matches the glance's bounds (`services/orion-durable-runs/app/main.py`): the read's `as_of` sits 120 seconds behind the clock (`NOW_COMMIT_MARGIN_SEC`), and nothing older than 30 days is read (`NOW_MAX_LOOKBACK_DAYS`, the chronicle's retention). The floor is the enable stamp, not "the last 24 hours." One response holds at most 12 episodes (`CATCHUP_FRAME_BEATS`). `remaining` is how many more unclosed episode rows sit inside that window. Retention and the 30-day cap are the same edge, so a beat retention has already deleted leaves no count. That loss is unmeasured. There is no `truncated_before`.
 
-### Close, not a Redis copy
+### Close by id, not by time
 
-The glance keeps its cursor in Postgres. The cut-off is the organ's newest closed read. `POST /temporal-self/now/use` is what moves it. A read the reader never closes is offered again (`main.py`, the comment on `#3498`). An explicit `since` on the glance is an inspection read and does not move that cursor.
+The glance's cursor is a time. `LAST_SHOWN_SQL` is `max(shown_at)` over that reader's closed rows that advance the cursor (`temporal_self_store.py`). The insert stamps `shown_at` as the read's `as_of`, already 120 seconds behind the clock (`main.py`). Closing a glance therefore moves the cut past every row in the window, including rows the response did not hold. That is right for a glance. It is wrong for a stretch. Closing 12 beats that way would skip the 13th. Catch-up does not use that cursor.
 
-Catch-up uses that same close rule and a different cursor. The reader key is `prime_catchup`. It does not share the glance cursor for organ `prime`. Closing a stretch must not move the glance, and closing a glance must not swallow the stretch.
+`prime_catchup` is a reader key on `experience_shown.reader_organ`. That column is plain text (`manual_migration_experience_now_v1.sql`). It is not an organ. The catch-up route does not call `build_now`, and it does not pass the key through the organ check. `config/integration/organs.yaml` is not changed. `scripts/check_integration_seam.py` gains no organ, so it prints nothing new. Registering `prime_catchup` as an organ would be a mistake: rule 5 would then demand `temporal_sources` or `exempt_emit`, and a `reads_now` module.
 
-Prime's saved state does not hold the episode list. `PrimeStateV1` stays as it is. There is no `catch_up` field and no `ingested_through`. A state that gained that field could not be read by an older mind or Hub (`extra="forbid"`), and a lost `orion:prime:state` would forget the only copy of the cursor. The close rows are the cursor. Losing Redis does not skip the stretch: the next tick asks again, and anything not closed is still offered, inside the lookback. Rolling orion-mind back does not require dropping the Prime key for this design.
+The insert, and only for the ids in the frame, with the cursor flag off so `LAST_SHOWN_SQL` ignores the row:
 
-A failed or timed-out read closes nothing. The cursor stays. The thought frame says the stretch was not read. It does not say the stretch was empty. The next tick tries again. That is the same idea as the hunger read (`prime_loop.py`: a failed read keeps the last good one, and a failure never becomes "calm").
+```sql
+INSERT INTO experience_shown
+  (shown_id, reader_organ, reader_run_ref, event_ids, since, shown_at, advances_cursor)
+VALUES
+  (%(shown_id)s, 'prime_catchup', %(run)s, %(ids)s, %(floor)s, %(as_of)s, false);
+```
 
-The first time the flag turns on, the server writes one empty close at that time. The first real read starts there. It does not dump the last 24 hours. A later outage is different: the rows were lived after enable, they are still unclosed, and the next thoughts drain them 12 at a time. They are not skipped, and they are not one sudden wall.
+The close is the existing update, and it runs only when the model was reached:
 
-`shown_at` is the close. It is written only when the model was reached and the id was in that thought's frame. A try that never reaches the model closes nothing, so those beats are offered again. The act note `shown_episodes:` lists the ids in the frame. That list is the proof. The model's sentence is not.
+```sql
+UPDATE experience_shown
+SET closed_at = COALESCE(closed_at, %(at)s)
+WHERE shown_id = %(shown_id)s;
+```
 
-Cites of those ids are checked against the ids in that frame and stored apart from the glance's `experience_shown`. A glance cite still goes through the glance. The two shown-sets are not mixed. An id that was not in the frame cannot be cited. `remaining` is a count, not a cite. There is no span line that stands in for beats the frame did not hold.
+The next read excludes ids already named on a closed `prime_catchup` row. It does not ask for `ingested_at > max(shown_at)`. A revised `embodied_action` whose `ingested_at` is later than that close is offered again. The test is `test_closing_twelve_does_not_skip_the_next_twelve`: 24 episode rows after enable, the first response is the 12 oldest by `occurred_at`, the close names those 12, the next response is the other 12. A close that stamps `as_of` and then uses `LAST_SHOWN_SQL` returns nothing the second time, and the test fails.
+
+The floor is the earliest `shown_at` on `prime_catchup`, not the latest. The first time the flag turns on, one row is inserted with `event_ids` empty, `advances_cursor` false, and `closed_at` equal to that moment. Rows from before it are not offered. A later close must not move this floor forward. An outage after that stamp leaves the unclosed ids in place. They drain 12 at a time. They are not skipped, and they are not one wall.
+
+Prime's saved state does not hold the episode list. `PrimeStateV1` stays as it is. Losing Redis does not skip the stretch: the closed ids are in Postgres. Rolling orion-mind back does not require dropping the Prime key for this design.
+
+A failed or timed-out read inserts nothing and closes nothing. The thought frame says the stretch was not read. It does not say the stretch was empty.
+
+The act note `shown_episodes:` lists the ids in the frame. That list is the proof. The model's sentence is not. A try that never reaches the model lists none and leaves the row unclosed, so those beats are offered again.
+
+A cite is the existing experience ref (`{"kind": "experience", "id": "<event_id>"}`). The frame writes `[experience:<id>]`, which `parse_refs` in `orion/prime/thought.py` already splits out. `shown_cites` in that file keeps an id only when it is in the list it was given. The stretch call gets the catch-up frame's ids. The glance call gets the glance's ids. They are two calls. An id is posted with `POST /temporal-self/now/use` against the shown row that held it, and `record_use` in `orion/temporal_self/now.py` checks that row's `event_ids`. An id in neither list is `experience_unshown` and is not recorded. `remaining` is a count, not a cite. The test is `test_shown_cites_keeps_a_stretch_id_and_rejects_one_the_frame_did_not_hold`.
 
 Episode kinds, one row one beat:
 
@@ -128,7 +147,9 @@ A pull-request review that already wrote a brief is `body_change_review`. The ev
 
 Orion counted the original 14 episode kinds over 30 days: about 3,080 rows, about 103 a day, against a hunger budget of 24 thoughts a day. A fold at 200 unacknowledged beats would be the normal view, and a span line that carries only the first and last id cannot be cited as those beats. That fold is not in this design.
 
-One thought is shown at most 12 episodes, oldest lived time first. 12 times 24 is 288, which covers a day of about 103 plus the chat rows (about 20 a day in that same census) with room left. The rest stay unclosed. The next thought continues at the next oldest. A day when few thoughts run does not delete the unread rows. It also does not collapse them into a fake span.
+One thought is shown at most 12 episodes, oldest lived time first. The rest stay unclosed. The next thought continues at the next oldest. Nothing is folded into a span.
+
+The drain is thinner than 12 times the budget of 24. On 2026-12-11 Orion counted 8 `prime_thought` rows, and the episode kinds in this design are about 131 rows a day (about 3,920 over 30 days, Orion's second count). 8 times 12 is 96, which is under 131, so a day that only reaches the model 8 times grows a backlog. The stretch need may spend the rest of the same budget of 24. 24 times 12 is 288, which covers 131, and only when those thoughts reach the model. Rows still unclosed when the 30-day retention deletes them are gone, and nothing counts them.
 
 `note_change` is not how an episode is stored. Reading the catch-up does not change `pending_changes` and does not by itself make `wants_to_think` true.
 
@@ -152,11 +173,13 @@ A burst of memories, reads, paintings, and reveries does not start a thought unl
 
 ### The thought and the speaking turn
 
-The thought frame gains `WHAT HAPPENED, IN ORDER`. Code writes it from the catch-up response, at most 12 episodes, oldest first, each with `[episode:<id>]`. Between two beats it writes the gap and that gap's sensing counts. A late beat says it arrived late. A revised beat starts with `revised:`. When `remaining` is above zero, one last line says how many older-or-later unread episodes are still waiting. It does not list them and it is not a cite.
+The thought frame gains `WHAT HAPPENED, IN ORDER`. Code writes it from the catch-up response, at most 12 episodes, oldest first, each with `[experience:<id>]`. Between two beats it writes the gap and that gap's sensing counts. A late beat says it arrived late. A revised beat starts with `revised:`. When `remaining` is above zero, one last line says how many older-or-later unread episodes are still waiting. It does not list them and it is not a cite.
 
 The close note gains `shown_episodes:` and those ids, on the same path as `woke_note`, and only when the model was reached. The close post is the same moment. A try that never reaches the model lists none and closes nothing.
 
-The Prime block (`orion/prime/block.py`, cap 600) gains one line when the last good read had unread episodes: the count, the span of the ones just returned, and the latest beat, with `episode:<id>`. The full order stays in the thought frame. The block is how a speaking turn knows a stretch is waiting. The loop holds that summary in memory until the next read. It is not a field on `PrimeStateV1`. A restart leaves the line off until the next tick reads. No unread episodes means the line is absent. A failed read keeps the previous line and does not replace it with "nothing happened."
+The Prime block (`orion/prime/block.py`, cap 600) gains one line when the last good read had unread episodes: the count, and the latest beat as `[experience:<id>]`. The full order stays in the thought frame. The loop holds that summary in memory until the next read. It is not a field on `PrimeStateV1`. A restart leaves the line off until the next tick reads. No unread episodes means the line is absent. A failed read keeps the previous line and does not replace it with "nothing happened."
+
+`_fit` drops the highest rank first. Tending is rank 7, the body line is rank 6, "Asks: none open" is rank 5, later concerns are rank 4, open asks are rank 3, the last thought is rank 2, and the first concern is rank 1. The stretch line is rank 4 and it is appended last, so it drops before a held concern and before the last thought. Tending and the body line still drop before it. Today the prompt does not say a line was dropped. `dropped_lines` is only in the log (`log_fields`). When it is above zero, the block text ends with `(N lines did not fit)`, and that fragment is reserved inside the cap. `experience` is added to `PRIME_REF_KINDS`, so `check_prime_citations` rejects an experience id the block did not show.
 
 Flag `PRIME_CATCHUP_ENABLED`, default off, on orion-mind. Off means the tick does not read, no close is written, and the frame and block omit the section.
 
@@ -180,12 +203,11 @@ A fake catch-up response after one tick. Times are the beats, not the tick. This
     {"from": "2026-12-11T21:15:03Z", "to": "2026-12-11T21:15:05Z", "seconds": 2, "sensing": {}},
     {"from": "2026-12-11T21:15:05Z", "to": "2026-12-11T21:15:10Z", "seconds": 5, "sensing": {"vision_percept": 14, "attention_row": 3}}
   ],
-  "remaining": 0,
-  "truncated_before": 0
+  "remaining": 0
 }
 ```
 
-The blow and the landing are in the list only because those rows exist. If the blow was only camera frames, it would be inside that gap's `sensing.vision_percept` and would not have a sentence. The five-second hole is the gap after the last beat, and the camera rows sit on that gap. `pending_changes` gains one car line for the fault and one for the landing, because those are consequential car events. The two memories do not.
+The blow and the landing are in the list only because the fixture wrote those rows. Live, over the 30 days before this review, `embodied_action` has 1 row (newest 2026-12-10T09:08:55Z) and `embodied_body_event` has 14 (newest 2026-12-10T09:21:24Z). The car wake is for that rare row. This fixture does not prove the live car. If the blow was only camera frames, it would be inside that gap's `sensing.vision_percept` and would not have a sentence. The five-second hole is the gap after the last beat, and the camera rows sit on that gap. `pending_changes` gains one car line for the fault and one for the landing, because those are consequential car events. The two memories do not.
 
 The next thought is shown all four, oldest first, with "1s with no episode", "2s with no episode", "2s with no episode", then "5s with no episode, 14 camera rows, 3 attention rows." Nothing is closed until that thought reaches the model.
 
@@ -200,7 +222,7 @@ Patch 1, the read, pure and behind the flag:
 - `orion/prime/thought.py` — the ordered section and `shown_episodes:`. The close happens only when the model was reached.
 - `orion/prime/block.py` — one line from the last good read, held in memory, not on `PrimeStateV1`.
 - `services/orion-mind/app/settings.py` and `services/orion-mind/.env_example` — the flag, default off.
-- Tests: the filter, the frame order, a late row, a revised id offered again, a failed read that does not close, every `TemporalSourceKind` classified, and `wants_to_think` staying false on a plain read. No new field on `PrimeStateV1`.
+- Tests: the filter, the frame order, a late row, a revised id offered again, a failed read that does not close, every `TemporalSourceKind` classified, `test_closing_twelve_does_not_skip_the_next_twelve`, `test_shown_cites_keeps_a_stretch_id_and_rejects_one_the_frame_did_not_hold`, and `wants_to_think` staying false on a plain read. No new field on `PrimeStateV1`. `organs.yaml` is not touched.
 
 Patch 2, the missing writer, its own change after the read exists:
 
@@ -232,7 +254,10 @@ The integration checker (`scripts/check_integration_seam.py`) cares about new pr
 - A row that arrives late, with an older `occurred_at`, is still returned, ordered by lived time, and marked late.
 - A revised `embodied_action` (same episode id, `ingested_at` moved) is offered again and prefixed `revised:`. It is not a second id.
 - Two beats from the same organ both stay. The glance's cap of 2 is not applied.
-- A 13th unclosed episode is `remaining`, not in the frame, and not citable. The next thought is offered it. Nothing is folded into a span.
+- `test_closing_twelve_does_not_skip_the_next_twelve`: 24 rows, the close names the first 12, the next read is the other 12. A close that moves `max(shown_at)` fails it.
+- `test_shown_cites_keeps_a_stretch_id_and_rejects_one_the_frame_did_not_hold`.
+- A 13th unclosed episode is `remaining`, not in the frame, and not citable. Nothing is folded into a span.
+- The classification test iterates `TemporalSourceKind` (46 members in `orion/schemas/temporal_self.py` as of this design). It does not iterate the live table. Live, the last 30 days have 45 distinct `source_kind` values, and the one in the enum with no row is `room_arrival`. No live kind sat outside the enum.
 - A failed read closes nothing. The frame says the stretch was not read.
 - Reading the fixture leaves `pending_changes` unchanged. The car wake is patch 3, not this read.
 - The act note lists the ids in the frame. A try that never reaches the model lists none and writes no close.

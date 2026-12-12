@@ -3302,6 +3302,20 @@ channels:
     stability: "experimental"
     since: "2026-12-11"
 
+  - name: "orion:mind_atlas:batch"
+    kind: "event"
+    schema_id: "MindAtlasBatchV1"
+    message_kind: "mind.atlas.batch.v1"
+    # One closed map window, one 5-minute contact bucket, or thought-path work.
+    # Mind atlas Patch 2, docs/superpowers/specs/2026-12-10-mind-atlas-design.md.
+    # orion-field-digester publishes. orion-sql-writer stores mind_atlas_window,
+    # mind_atlas_contact, mind_atlas_concept, and stamps bus_tract.
+    # Measurement, not experience (config/integration/organs.yaml exempt_channels).
+    producer_services: ["orion-field-digester"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-11"
+
   - name: "orion:heartbeat:seat:rollup"
     kind: "event"
     schema_id: "HeartbeatSeatRollupV1"

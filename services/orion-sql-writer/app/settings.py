@@ -56,6 +56,7 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "causal.geometry.structure.v1": "WholeBodyStructureSQL",
     "bus.traffic.rollup.v1": "BusTrafficRollupSQL",
     "bus.tract.batch.v1": "BusTractSQL",
+    "mind.atlas.batch.v1": "MindAtlasWindowSQL",
     "heartbeat.seat.rollup.v1": "HeartbeatSeatRollupSQL",
     "memory.field_goals.proposed.v1": "FieldGoalEpisodeSQL",
     "spark.telemetry": "SparkTelemetrySQL",
@@ -289,6 +290,7 @@ class Settings(BaseSettings):
             "orion:causal_geometry:structure",
             "orion:bus:traffic:rollup",
             "orion:bus:tract",
+            "orion:mind_atlas:batch",
             "orion:heartbeat:seat:rollup",
             "orion:memory:goals:proposed",
             "orion:substrate:dev_economics_ledger",
@@ -1225,6 +1227,10 @@ class Settings(BaseSettings):
         # replaces this default, so a stale operator .env still subscribes.
         if "orion:bus:tract" not in channels:
             channels.append("orion:bus:tract")
+        # Mind atlas windows, 5-minute contacts, and path enrichment (Patch 2,
+        # PR #4942). The env list replaces this default, so a stale .env still subscribes.
+        if "orion:mind_atlas:batch" not in channels:
+            channels.append("orion:mind_atlas:batch")
         # Same guarantee, same reason (claude.tool.call.v1 is a code-default route; without the channel
         # claude_tool_call_log stays empty while the broker publishes and Hub's audit reads nothing).
         if "orion:claude:tool:audit" not in channels:

@@ -98,6 +98,9 @@ class FieldDigesterWorker:
         asyncio.create_task(
             self._structure_producer_loop(), name="field-digester-causal-geometry-structure"
         )
+        asyncio.create_task(
+            self._mind_atlas_loop(), name="field-digester-mind-atlas"
+        )
 
     def causal_geometry_heartbeat_details(self) -> dict[str, Any]:
         """Fold last producer cycle into SystemHealthV1.details. Does not change status.
@@ -310,6 +313,47 @@ class FieldDigesterWorker:
             if self._stop.is_set():
                 break
             await self._structure_backlog()
+
+    async def _mind_atlas_loop(self) -> None:
+        """Hourly mind-atlas window. Wakes a few minutes after the hour, like the structure row."""
+        from orion.mind_atlas.cycle import run_mind_atlas_cycle
+
+        while not self._stop.is_set():
+            interval = max(60.0, float(self._settings.mind_atlas_reducer_interval_minutes) * 60.0)
+            now = time.time()
+            wait = interval - (now % interval) + 120.0
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=wait)
+                break
+            except asyncio.TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                break
+            try:
+                result = await asyncio.to_thread(
+                    run_mind_atlas_cycle,
+                    enabled=bool(self._settings.mind_atlas_reducer_enabled),
+                    postgres_uri=self._settings.postgres_uri,
+                    bus_url=self._settings.orion_bus_url,
+                    bus_enabled=bool(self._settings.orion_bus_enabled),
+                    service_name=self._settings.service_name,
+                    service_version=self._settings.service_version,
+                    node_name=self._settings.node_name,
+                )
+            except Exception:
+                logger.exception("mind_atlas_cycle_failed")
+                continue
+            if result.get("ok"):
+                logger.info(
+                    "mind_atlas_cycle_completed stage=%s published=%s windows=%s elapsed_seconds=%s",
+                    result.get("stage"), result.get("published"), result.get("windows"),
+                    result.get("elapsed_seconds"),
+                )
+            else:
+                logger.warning(
+                    "mind_atlas_cycle_failed stage=%s error=%s elapsed_seconds=%s",
+                    result.get("stage"), result.get("error"), result.get("elapsed_seconds"),
+                )
 
     async def _structure_backlog(self) -> None:
         """One missed or degraded hour from the last 48 h. Does not replace the live hour's heartbeat."""

@@ -136,10 +136,41 @@ def _qualify(schema: str | None, name: str, known: set[str]) -> str | None:
     return None
 
 
+# To the next semicolon, not a fixed character window. A 31-column upsert is
+# longer than 900 characters between the table name and DO UPDATE.
+_UPSERT_UPDATE = re.compile(
+    r"(?is)\binsert\s+into\s+(?:only\s+)?(?:(?:public|gpu_pool)\.)?([a-z_][a-z0-9_]*)\b"
+    r"[^;]*?\bon\s+conflict\b[^;]*?\bdo\s+update\b"
+)
+_FOR_UPDATE = re.compile(
+    r"(?is)\bfrom\s+(?:only\s+)?(?:(?:public|gpu_pool)\.)?([a-z_][a-z0-9_]*)\b"
+    r"[^;]*?\bfor\s+update\b"
+)
+
+
+def _needs_update(blob: str, name: str) -> bool:
+    """True when this statement updates that table, including an upsert and SELECT FOR UPDATE."""
+    low = name.lower()
+    for match in _UPSERT_UPDATE.finditer(blob):
+        if match.group(1).lower() == low:
+            return True
+    for match in _FOR_UPDATE.finditer(blob):
+        if match.group(1).lower() == low:
+            return True
+    return False
+
+
 def missing_app_grants(repo: Path, reg: dict[str, Any], service: str) -> list[str]:
-    """Lines naming a registry table the role cannot read, or cannot write when the SQL writes."""
+    """Lines naming a registry table the role cannot read, or cannot write when the SQL writes.
+
+    An insert that also updates the existing row needs UPDATE. INSERT alone is not enough.
+    Postgres checks the privilege before it notices the conflict.
+    """
+    from orion.postgres.role_sql import grants_for
+
     known = _registry_tables(reg)
     write, read = grants_for_service(reg, service)
+    privs = {name.lower(): {p.upper() for p in got} for name, got in grants_for(reg, service).items()}
     app = repo / "services" / service / "app"
     missing: set[str] = set()
     if not app.is_dir():
@@ -162,6 +193,12 @@ def missing_app_grants(repo: Path, reg: dict[str, Any], service: str) -> list[st
                 if verb in ("into", "update", "delete"):
                     if qual not in write:
                         missing.add(f"{rel}: writes {qual} ({verb})")
+                    elif verb == "update" and "UPDATE" not in privs.get(qual, ()):
+                        missing.add(f"{rel}: updates {qual} without UPDATE")
+                    elif verb == "into" and _needs_update(blob, name) and "UPDATE" not in privs.get(qual, ()):
+                        missing.add(f"{rel}: upserts {qual} without UPDATE")
                 elif qual not in read:
                     missing.add(f"{rel}: reads {qual}")
+                elif _needs_update(blob, name) and "UPDATE" not in privs.get(qual, ()):
+                    missing.add(f"{rel}: locks {qual} without UPDATE")
     return sorted(missing)

@@ -829,6 +829,15 @@ from orion.schemas.bus_traffic import (
     BusTrafficPublishV1,
     BusTrafficRollupV1,
 )
+from orion.schemas.mind_atlas import (
+    MindAtlasBatchV1,
+    MindAtlasConceptV1,
+    MindAtlasContactBatchV1,
+    MindAtlasContactV1,
+    MindAtlasTractEnrichmentBatchV1,
+    MindAtlasTractEnrichmentV1,
+    MindAtlasWindowV1,
+)
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.brain_frame import (
     BrainEdgeSampleV1,
@@ -1630,6 +1639,13 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "BusTractStepV1": BusTractStepV1,
     "BusTractV1": BusTractV1,
     "BusTractBatchV1": BusTractBatchV1,
+    "MindAtlasContactV1": MindAtlasContactV1,
+    "MindAtlasConceptV1": MindAtlasConceptV1,
+    "MindAtlasWindowV1": MindAtlasWindowV1,
+    "MindAtlasContactBatchV1": MindAtlasContactBatchV1,
+    "MindAtlasTractEnrichmentV1": MindAtlasTractEnrichmentV1,
+    "MindAtlasTractEnrichmentBatchV1": MindAtlasTractEnrichmentBatchV1,
+    "MindAtlasBatchV1": MindAtlasBatchV1,
     "HeartbeatSeatRollupV1": HeartbeatSeatRollupV1,
     "BrainRegionV1": BrainRegionV1,
     "BrainSpotlightV1": BrainSpotlightV1,
@@ -2253,6 +2269,22 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "BusTractBatchV1": SchemaRegistration(
         model=BusTractBatchV1,
         kind="bus.tract.batch.v1",
+    ),
+    "MindAtlasBatchV1": SchemaRegistration(
+        model=MindAtlasBatchV1,
+        kind="mind.atlas.batch.v1",
+    ),
+    "MindAtlasWindowV1": SchemaRegistration(
+        model=MindAtlasWindowV1,
+        kind="mind.atlas.window.v1",
+    ),
+    "MindAtlasContactBatchV1": SchemaRegistration(
+        model=MindAtlasContactBatchV1,
+        kind="mind.atlas.contact_batch.v1",
+    ),
+    "MindAtlasTractEnrichmentBatchV1": SchemaRegistration(
+        model=MindAtlasTractEnrichmentBatchV1,
+        kind="mind.atlas.tract_enrichment.v1",
     ),
     "HeartbeatSeatRollupV1": SchemaRegistration(
         model=HeartbeatSeatRollupV1,

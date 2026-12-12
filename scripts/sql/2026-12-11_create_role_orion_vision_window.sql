@@ -57,7 +57,7 @@ SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
 GRANT CONNECT ON DATABASE conjourney TO orion_vision_window;
 GRANT USAGE ON SCHEMA public TO orion_vision_window;
 
-GRANT SELECT, INSERT ON public.substrate_embodied_presence TO orion_vision_window;
+GRANT SELECT, INSERT, UPDATE ON public.substrate_embodied_presence TO orion_vision_window;
 GRANT SELECT, INSERT ON public.vision_presence_transition TO orion_vision_window;
 
 COMMIT;

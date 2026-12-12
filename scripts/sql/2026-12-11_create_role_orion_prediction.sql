@@ -90,7 +90,7 @@ GRANT SELECT, INSERT ON public.prediction_model_run TO orion_prediction;
 GRANT SELECT, INSERT, UPDATE ON public.prediction_reachable_forecast TO orion_prediction;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.prediction_shadow_forecast TO orion_prediction;
 GRANT SELECT, INSERT ON public.prediction_turn_self_bet TO orion_prediction;
-GRANT SELECT, INSERT ON public.prediction_weather_hourly TO orion_prediction;
+GRANT SELECT, INSERT, UPDATE ON public.prediction_weather_hourly TO orion_prediction;
 GRANT SELECT ON public.substrate_system_one_appraisal TO orion_prediction;
 GRANT SELECT ON public.thought_decision TO orion_prediction;
 GRANT SELECT ON public.vision_individual_sighting TO orion_prediction;

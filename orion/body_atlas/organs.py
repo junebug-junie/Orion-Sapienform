@@ -106,3 +106,18 @@ def louvain(adj: Graph) -> dict[Hashable, int]:
     for n in sorted(adj, key=str):
         labels.setdefault(membership[n], len(labels))
     return {n: labels[membership[n]] for n in adj}
+
+
+def louvain_two_levels(adj: Graph) -> tuple[dict[Hashable, int], dict[int, int], float]:
+    """One Louvain level, then one pass on that community graph.
+
+    The mind atlas uses the first level as concepts and the second as clouds.
+    ``louvain`` keeps collapsing until it stops. This stops after two passes.
+    Returns (node -> concept, concept -> cloud, modularity of the first level).
+    An empty graph returns empty maps and Q 0.
+    """
+    if _total_weight(adj) <= 0:
+        return {}, {}, 0.0
+    concepts = _one_level(adj)
+    clouds = _one_level(_aggregate(adj, concepts))
+    return concepts, clouds, float(modularity(adj, concepts))

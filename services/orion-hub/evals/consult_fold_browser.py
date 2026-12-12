@@ -1,4 +1,4 @@
-"""Real-browser smoke for folding a consult in Hub chat (PR #4917).
+"""Real-browser smoke for folding a consult in Hub chat.
 
 Loads the real templates/index.html, app.js and consult.js in headless Chromium. Every /api/* call
 is answered here, and the chat websocket is a mock, so no Hub, bus or database is touched. The
@@ -9,11 +9,10 @@ For the page-load summary line and for a live 40-turn consult, it checks:
 
   1. A click on the line opens the text; the line then pins to the top of the thread while the
      text scrolls under it.
-  2. A click in the text waits (still open at 250 ms), then folds, and the folded line is in view.
-  3. A real double-click on a word keeps the text open with the word selected.
-  4. A slow double-click (700 ms apart, longer than the 500 ms wait): click 1 folds, click 2 is
-     dropped before any element sees it, and the wait learns 800 ms. The next slow double-click
-     keeps the text open.
+  2. A click in the text folds at once, and the folded line is in view.
+  3. A drag keeps the text open and selects words.
+  4. On a page-load summary, a drag that is released outside the row, then Enter on the line, folds it.
+  5. A double-click folds on the first click. Its second click is dropped before any element sees it.
 
 It also measures, without failing on it, what a chat message that lands right after a fold does to
 the folded line's place (app.js scrolls the thread to the bottom on every message; issue #4953).
@@ -111,7 +110,7 @@ def run() -> int:
                    "correlation_id": "c-" + text[:6], "request_id": "r-" + text[:6], "message_id": "m-" + text[:12]})
 
         def load() -> None:
-            # A fresh page each scenario, so the fold wait starts at 500 ms (it learns per page).
+            # A fresh page each scenario, so one scenario's clicks do not leak into the next.
             sockets.clear()
             page.goto("http://hub.smoke/")
             page.wait_for_selector("#conversation", state="visible", timeout=20000)
@@ -171,52 +170,60 @@ def run() -> int:
                 return
             x, y = s["point"]["x"], s["point"]["y"]
 
-            wait = page.evaluate("() => OrionConsult.foldWaitMs()")
+            page.evaluate("""() => {
+              window.tapDelta = null; window._down = null;
+              document.addEventListener('mousedown', e => { window._down = {x: e.clientX, y: e.clientY}; }, true);
+              document.addEventListener('click', e => {
+                if (!window._down) return;
+                window.tapDelta = {dx: e.clientX - window._down.x, dy: e.clientY - window._down.y};
+              }, true);
+            }""")
             page.mouse.click(x, y)
-            page.wait_for_timeout(250)
-            check(g()["open"], f"{name}: a click in the text is still open at 250 ms")
-            page.wait_for_timeout(wait)
+            page.wait_for_timeout(50)
             f = g()
-            check(not f["open"] and f["inView"], f"{name}: then it folds and the folded line is in view (top {f['lineTop']:.0f})")
+            delta = page.evaluate("() => window.tapDelta")
+            print(f"INFO {name}: stationary click delta {delta} (headless Chromium, not her trackpad)")
+            check(not f["open"] and f["inView"], f"{name}: a click in the text folds at once and the line is in view (top {f['lineTop']:.0f})")
 
             s = open_and_scroll()
             x, y = s["point"]["x"], s["point"]["y"]
-            page.mouse.dblclick(x, y)
-            page.wait_for_timeout(900)
-            sel = page.evaluate("() => String(getSelection())")
-            check(g()["open"] and bool(sel.strip()), f"{name}: a double-click keeps it open and selects a word ({sel.strip()[:20]!r})")
+            page.evaluate("() => getSelection().removeAllRanges()")
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + 80, y, steps=12)
+            page.mouse.up()
+            page.wait_for_timeout(50)
+            sel = page.evaluate("() => String(getSelection())").strip()
+            check(g()["open"] and bool(sel), f"{name}: a drag keeps the text open and selects words ({sel[:24]!r})")
 
-            # Slow double-click: 700 ms apart, longer than the 500 ms wait.
-            page.evaluate("() => { getSelection().removeAllRanges(); window.reached = []; }")
-            wait0 = page.evaluate("() => OrionConsult.foldWaitMs()")
+            if line_sel == "button":
+                outside = page.evaluate("""(root) => {
+                  const r = document.querySelector(root).getBoundingClientRect();
+                  return {x: Math.min(window.innerWidth - 8, r.right + 48), y: r.top + 8};
+                }""", root)
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(outside["x"], outside["y"])
+                page.mouse.up()
+                page.locator(root).locator(line_sel).focus()
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(50)
+                check(not g()["open"], f"{name}: Enter after a drag released outside folds the line")
+
             s = open_and_scroll()
             x, y = s["point"]["x"], s["point"]["y"]
             page.evaluate("() => { window.reached = []; }")
             page.mouse.move(x, y)
             page.mouse.down(click_count=1)
             page.mouse.up(click_count=1)
-            page.wait_for_timeout(700)
+            page.wait_for_timeout(40)
             folded = not g()["open"]
             page.mouse.down(click_count=2)
             page.mouse.up(click_count=2)
-            page.wait_for_timeout(100)
+            page.wait_for_timeout(40)
             reached = page.evaluate("() => window.reached")
-            learned = page.evaluate("() => OrionConsult.foldWaitMs()")
-            check(wait0 == 500, f"{name}: the fold wait starts at 500 ms ({wait0})")
-            if wait0 == 500:
-                check(folded, f"{name}: a slow double-click's first click folds (wait {wait0} ms)")
-                check([r["detail"] for r in reached] == [1], f"{name}: its second click is dropped before any element sees it ({reached})")
-                check(780 <= learned <= 1300, f"{name}: the wait learns the slow double-click ({learned} ms)")
-            s = open_and_scroll()
-            x, y = s["point"]["x"], s["point"]["y"]
-            page.mouse.move(x, y)
-            page.mouse.down(click_count=1)
-            page.mouse.up(click_count=1)
-            page.wait_for_timeout(max(0, learned - 350))  # slower than 500 ms, well inside the learned wait
-            page.mouse.down(click_count=2)
-            page.mouse.up(click_count=2)
-            page.wait_for_timeout(learned + 300)
-            check(g()["open"], f"{name}: after learning, a slow double-click keeps it open")
+            check(folded, f"{name}: a double-click's first click folds")
+            check([r["detail"] for r in reached] == [1], f"{name}: its second click is dropped before any element sees it ({reached})")
 
         load()
         scenario("page-load summary", '#conversation [data-role="consult-summary"]', "button", "div[data-consult-detail], :scope > div:last-child")
@@ -233,7 +240,7 @@ def run() -> int:
         page.wait_for_timeout(150)
         s = page.evaluate(geo, [root, line_sel, detail_sel])
         page.mouse.click(s["point"]["x"], s["point"]["y"])
-        page.wait_for_timeout(page.evaluate("() => OrionConsult.foldWaitMs()") + 300)
+        page.wait_for_timeout(100)
         before = page.evaluate(geo, [root, line_sel, detail_sel])
         say("A chat message that lands right after the fold. " + "Plain chat text. " * 10)
         page.wait_for_timeout(300)

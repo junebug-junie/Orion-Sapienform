@@ -57,6 +57,9 @@ async def _pool():
 
     from app.store import ensure_checkpoint_schema, pool_kwargs
 
+    async with await _connect() as conn:
+        # The service role cannot CREATE SCHEMA. The scratch database's superuser creates it.
+        await conn.execute("CREATE SCHEMA IF NOT EXISTS gpu_pool")
     await ensure_checkpoint_schema(URI)
     pool = AsyncConnectionPool(conninfo=URI, min_size=1, max_size=6, open=False, kwargs=pool_kwargs())
     await pool.open()

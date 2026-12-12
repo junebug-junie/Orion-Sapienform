@@ -41,6 +41,9 @@ Rules (each one fails the gate):
      reads are not inventoried, so the gate checks only their shape;
   9. write privileges: every primary table entry and every shared_writers entry lists at least one of
      INSERT, UPDATE or DELETE. A table a service only reads is not a write; drop it, or name the real writer.
+     Exception: select_only: {why: ...} with privileges exactly [SELECT]. The role reads the table and
+     must not write it. checkpoint_migrations is that case: the boot gate trusts max(v), and setup()
+     is the only INSERT.
 
 Not checked: the live database (CI has none; issue #4793). Not caught by rule 8: a service that builds its
 Postgres connection in code from parts, with no DSN string in its .env_example or compose file. The seed used live pg_stat_user_tables and pg_stat_statements;
@@ -334,9 +337,18 @@ def _check_privileges(where: str, entry: dict, failures: list[str], *, writer_en
     bad = [p for p in privs if p not in PRIVILEGES]
     if bad:
         failures.append(f"{where}: unknown privilege(s) {bad}; allowed: {', '.join(PRIVILEGES)}")
+    select_only = entry.get("select_only")
+    if select_only is not None:
+        why = str((select_only or {}).get("why") or "").strip() if isinstance(select_only, dict) else ""
+        if not why:
+            failures.append(f"{where}: select_only needs a why (rule 9). Say why this role must not write the table.")
+        if privs != ["SELECT"]:
+            failures.append(f"{where}: select_only privileges must be [SELECT], got {privs} (rule 9)")
+        return
     if writer_entry and not any(p in WRITE_PRIVILEGES for p in privs):
         failures.append(f"{where}: privileges {privs} hold no write ({', '.join(WRITE_PRIVILEGES)}) (rule 9). "
-                        "A writer entry says how it writes; a table this service only reads is not listed here.")
+                        "A writer entry says how it writes; a table this service only reads is not listed here. "
+                        "A ledger the role must not write sets select_only: {why: ...} and privileges: [SELECT].")
 
 
 _CODE_DIRS = ("services", "orion")

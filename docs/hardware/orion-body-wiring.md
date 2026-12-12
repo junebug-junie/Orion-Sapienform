@@ -22,7 +22,7 @@ This file records **measured** rails and devices. Anything not measured is marke
 | Chassis | ELEGOO Smart Robot Car V4.0 class (TB6612 shield path) |
 | RC | FlySky receiver; CH1 steer → Uno pin **11**; CH2 throttle → Uno pin **10** |
 | Camera | Logitech C920 PRO HD (`046d:08e5`) → `/dev/video0`; JPEG capture via GStreamer works |
-| Mic / speaker | Mic: C920 built-in stereo mic, ALSA card 1, capture only (`/proc/asound/card1/stream0`, checked 2026-12-08 20:05 UTC). Speaker: none. The 2026-12-05 "`arecord -l` empty" was a bad probe: user hermes is not in the `audio` group. Use `/proc/asound` as the probe. |
+| Mic / speaker | Mic: C920 built-in stereo mic, ALSA card 1, capture only (`/proc/asound/card1/stream0`, checked 2026-12-08 20:05 UTC). Speaker: no playback device measured. Juniper said a speaker was plugged in on 2026-12-11. That report is not a measurement. Playback device **UNVERIFIED** until `/proc/asound` shows a playback section. The 2026-12-05 "`arecord -l` empty" was a bad probe: user hermes is not in the `audio` group. Use `/proc/asound` as the probe. |
 | Battery telemetry | **not_fitted** (no voltage/current sense path measured on Pi; sketch has no battery channel) |
 | E_STOP latch | **not_fitted** — design **decided Option A** (STBY drive-cut) 2026-12-06; relayed by coding session on PR #4543 from parent-agent instruction (not a Juniper chat-lane A/B reply) — issue #4449; soft stops below are **not** Phase 0 E_STOP exit until the latch is fitted and live-proven. |
 
@@ -189,7 +189,7 @@ RC-path human reaction time is outside this table (operator → stick).
 gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink location=/tmp/hermes_cam_snap.jpg
 ```
 
-- Audio devices: the C920's built-in stereo mic is ALSA card 1 with a capture device only (`/proc/asound/card1` lists `pcm0c`, no `pcm0p`; checked 2026-12-08 20:05 UTC). No speaker. The earlier "not detected (`arecord -l` empty)" was wrong: `arecord` run as user hermes, which is not in the `audio` group, prints "no soundcards found". Probe with `/proc/asound`, not `arecord`.
+- Audio devices: the C920's built-in stereo mic is ALSA card 1 with a capture device only (`/proc/asound/card1` lists `pcm0c`, no `pcm0p`; checked 2026-12-08 20:05 UTC). No playback device was measured. Juniper said a speaker was plugged in on 2026-12-11. That report is not a measurement. The playback card is **UNVERIFIED** until `/proc/asound` shows a playback section. The earlier "not detected (`arecord -l` empty)" was wrong: `arecord` run as user hermes, which is not in the `audio` group, prints "no soundcards found". Probe with `/proc/asound`, not `arecord`. Design: `docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md`.
 
 ## 7. Battery telemetry decision
 
@@ -197,17 +197,23 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 - Exact pack / Pi voltages: **UNVERIFIED — no meter** (do not invent numbers).
 - Rails known without a meter: Pi supply is separate from car drivetrain pack for drive (observe-era RC-without-Pi PASS); shared-rail claim for drive is **false**.
 
-### Allowance (Option B — **in force** 2026-12-06)
+### Allowance (2026-12-11 — **in force**)
 
-**Decided 2026-12-06 (relayed):** Option **B**. Dated allowance below is **in force** (issue #4448).
+**Decided 2026-12-11 07:47 UTC (Juniper, working session on the phase 7 spike):** "yup, and override the battery stuff because we dont have a way to measure it ever." That sentence is not in `chat_history_log`. There will never be a battery meter on this car. `not_fitted` stays. Optional exploration is allowed without a reading. Do not estimate watt-hours from motor commands. Soft-reserve and Wh learning are dropped, not deferred. This does not unlock unattended drive. Presence stays the armed session and the remote-control freshness rule. Spec: `docs/superpowers/specs/2026-12-11-body-car-phase7-attention-spike.md`.
+
+The 2026-12-06 allowance below is history. It kept Phase 7 blocked. Juniper replaced it because the car has no way to measure the pack.
+
+### Allowance (Option B — superseded 2026-12-11)
+
+**Decided 2026-12-06 (relayed):** Option **B**. Issue #4448. This text is no longer in force.
 
 **Provenance (not a Juniper chat-lane A/B reply):** Same parent-agent task as §5 (transcript `2d9156fb-35c9-4481-b718-951a45422f47`): “Issue #4448 battery: B” under “AUTHORITATIVE — apply now” / “take your defaults, stop waiting on her.” Session `gh` posted the go-ahead and closed #4448 (~2026-12-07T03:11:55Z / 03:11:56Z).
 
 > Battery telemetry remains `not_fitted`. Optional exploration / situated curiosity (Phase 7) **stays blocked** without battery telemetry (architecture v2 §18.2 default). Observe, RC, and attended lab `m` / bounded Orion command phases may proceed under the existing attended-only and E_STOP rules. Wh learning and soft-reserve gating wait on fitted sensing. This allowance does **not** unlock unattended drive.
 
-### Fit checklist (optional later; not required for Phase 0 battery exit)
+### Fit checklist (not scheduled)
 
-Do not mark fitted until each row has a part + measured evidence in this doc:
+A meter is not planned. Do not mark fitted until each row has a part + measured evidence in this doc:
 
 1. Sense point named (car pack vs Pi pack vs both).
 2. Sensor part (INA219 / voltage divider / etc.) + who owns the I2C/ADC path (Uno vs Pi).
@@ -223,11 +229,12 @@ Do not mark fitted until each row has a part + measured evidence in this doc:
 4. Confirm shield silk (TB6612 vs DRV8835; gyro present/absent) with a photo; firmware assumes TB6612.
 5. ~~Flash Pi-command firmware~~ — **done** (v1.1 lab smoke 2026-12-05; **v1.2** reflash 2026-12-06 with range reject / min TTL 100).
 6. ~~ModemManager CH340 ignore udev~~ — **installed** on Hermes; add a check that host rule matches repo copy.
-7. ~~Mic/speaker inventory~~ — **done** 2026-12-08: mic fitted (C920 capture, ALSA card 1, evidence `/proc/asound/card1/stream0`; Atlas `sensor:mic:hermes` `fitted=true`); speaker not fitted. The state `audio` leaf reads the mic from `/proc/asound` (`services/orion-body-runtime/app/senses.py`), never from `arecord` (prints "no soundcards found" for user hermes, who is not in the `audio` group). No capture and no STT bridge yet (Phase 3 D1).
+7. ~~Mic/speaker inventory~~ — **done** 2026-12-08: mic fitted (C920 capture, ALSA card 1, evidence `/proc/asound/card1/stream0`; Atlas `sensor:mic:hermes` `fitted=true`); speaker not fitted on that date. The state `audio` leaf reads the mic from `/proc/asound` (`services/orion-body-runtime/app/senses.py`), never from `arecord` (prints "no soundcards found" for user hermes, who is not in the `audio` group). No capture and no STT bridge yet (Phase 3 D1). The 2026-12-11 speaker plug-in is item 12.
 8. Grow `services/orion-body-runtime` to bus state / `embodied_body_event` / Hub — Phase 2. Until then, “it works” for Orion’s body sense is **UNVERIFIED** (stdout on Hermes is not a readable body state).
 9. Re-run RC-without-Pi and **Pi-killed mid-TTL / TX off** on v1.2 with an operator present; record wheels-on-floor vs lifted.
 10. ~~Juniper decides Hermes `/dev/ttyUSB0` `host_reach`~~ — **decided** issue #4485 (2026-12-06). Remaining: merge + Hermes-only Docker deploy + live listen proof.
 11. Cumulative motion budget beyond per-command TTL (if Phase 2 needs one).
+12. Speaker playback. Juniper said a speaker was plugged in on 2026-12-11. That report is not a measurement. **UNVERIFIED** until `/proc/asound` names the playback device. No capture and no speech bridge yet. Design: `docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md`.
 
 ## 9. Session evidence log (2026-12-05)
 

@@ -100,7 +100,7 @@ def test_flag_off_reads_no_brief_rows_and_on_reads_them():
     on = _Pool([_row()])
     _, events = asyncio.run(SourceReader(on, "America/Denver").read(lo, NOW, ticks=False, kinds=["body_change_review"]))
     assert [e.event_id for e in events] == ["body_change_review:rb:4781:1919c71bcf"]
-    assert events[0].label == "Reviewed body change on PR #4781: code record"
+    assert events[0].label == "Reviewed body change on PR #4781: no review fence"
 
 
 def test_the_sql_reads_written_rows_by_written_at_and_never_the_whole_payload():
@@ -113,8 +113,9 @@ def test_the_sql_reads_written_rows_by_written_at_and_never_the_whole_payload():
     assert "payload_json->>'impact' AS impact" in sql
     # Only named keys of the payload: no bare payload_json column, no other text key.
     assert not re.search(r"payload_json\s*(,|AS|FROM)", sql)
-    assert set(re.findall(r"payload_json->>?'(\w+)'", sql)) == {"impact", "flags", "body_map", "write_body_map",
-                                                                "live_checks"}
+    assert set(re.findall(r"payload_json->>?'(\w+)'", sql)) == {
+        "impact", "refusal_reason", "flags", "body_map", "write_body_map", "live_checks"}
+    assert "(fence_json IS NOT NULL) AS had_fence" in sql
 
 
 def test_organ_ids_fall_back_to_the_write_time_map_when_the_prompt_map_is_empty():
@@ -187,7 +188,7 @@ def test_real_postgres_reads_only_written_briefs_in_the_window():
                 assert by["rb:1:aaaaaaaaaa"].payload["organ_map"] == "prompt"
                 assert by["rb:1:aaaaaaaaaa"].payload["live_checks_n"] == 2
                 assert "never read" not in by["rb:1:aaaaaaaaaa"].model_dump_json()
-                assert by["rb:2:bbbbbbbbbb"].label == "Reviewed body change on PR #2: code record"
+                assert by["rb:2:bbbbbbbbbb"].label == "Reviewed body change on PR #2: no review fence"
         finally:
             async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
                 await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')

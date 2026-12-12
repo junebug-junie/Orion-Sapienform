@@ -79,6 +79,10 @@ jobs:
       - name: Body car move verb has no caller yet
         run: python -m pytest tests/test_body_move_verb_has_one_caller.py -q -p no:cacheprovider
 
+      # Explore-and-talk design: the five-minute quiet, the Hub websocket, and the unverified speaker stay written.
+      - name: Body car explore-and-talk spec stays the locked gap
+        run: python -m pytest tests/test_body_explore_talk_spec.py -q -p no:cacheprovider
+
       # Orion's organ names stay out of recall/memory until battle-tested (design PR #2888).
       - name: Organ names ledger read only by body atlas + dig
         run: python -m pytest tests/test_organ_names_partition.py -q -p no:cacheprovider

@@ -71,6 +71,12 @@ class DurableUnavailable(RuntimeError):
     pass
 
 
+# The shared client waits 15s. A body-map preview measured 52s on 2026-12-09 (issue #4832),
+# so every round-up gave up. This call alone waits long enough for one atlas read.
+# The preview process keeps that atlas for ten minutes, so the next pull request is faster.
+BODY_MAP_PREVIEW_TIMEOUT_SEC = 90.0
+
+
 class DurableRunsClient:
     """The two calls Hub needs from orion-durable-runs' HTTP API (services/orion-durable-runs/app/main.py).
     Also used by the consult loop (scripts/consult_loop.py)."""
@@ -119,7 +125,7 @@ class DurableRunsClient:
         map was not built. Raises ``DurableUnavailable`` when durable-runs cannot be reached.
         """
         try:
-            async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout_sec) as client:
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=BODY_MAP_PREVIEW_TIMEOUT_SEC) as client:
                 resp = await client.get(f"/body-map-preview/{int(pr_number)}")
         except httpx.HTTPError as exc:
             raise DurableUnavailable(f"{type(exc).__name__}: {exc}") from exc

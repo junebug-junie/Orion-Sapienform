@@ -25,6 +25,8 @@ on:
       - "services/orion-cortex-exec/app/supervisor.py"
       - "orion/grammar/tests/test_body_act_build_pure.py"
       - "tests/test_body_move_verb_has_one_caller.py"
+      - "tests/test_body_explore_talk_spec.py"
+      - "docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md"
       - "orion/dig/**"            # a caller of the move verb would most likely land in one of these four
       - "orion/harness/**"
       - "orion/hub/**"
@@ -71,6 +73,8 @@ on:
       - "services/orion-cortex-exec/app/supervisor.py"
       - "orion/grammar/tests/test_body_act_build_pure.py"
       - "tests/test_body_move_verb_has_one_caller.py"
+      - "tests/test_body_explore_talk_spec.py"
+      - "docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md"
       - "orion/dig/**"            # a caller of the move verb would most likely land in one of these four
       - "orion/harness/**"
       - "orion/hub/**"
@@ -179,7 +183,8 @@ jobs:
             tests/test_physical_body_bus_catalog.py \
             tests/test_body_witness_calibrate.py \
             tests/test_orion_readonly_embodied_witness_reason_counts_grant_sql.py \
-            tests/test_body_move_verb_has_one_caller.py
+            tests/test_body_move_verb_has_one_caller.py \
+            tests/test_body_explore_talk_spec.py
 
   cortex-verb:
     name: skills.body.* adapters and the chat-only origin gate (orion-cortex-exec)

@@ -1,14 +1,14 @@
 """The integration metric's reads, shared by orion-durable-runs ``GET /temporal-self/integration`` and
 ``scripts/report_integration_coverage.py`` (and the daily roundup, integration patch 4), so the number
-has one definition. SQL strings only (psycopg ``%(name)s`` params, bounds ``lo``/``hi``); the arithmetic is
-``orion.temporal_self.now.use_rate``.
+has one definition. SQL strings (psycopg ``%(name)s`` params, bounds ``lo``/``hi``); the arithmetic is
+``orion.temporal_self.now.use_rate``. ``use_rate_summary`` is the shared last lines of the report and the roundup.
 
 Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, "The integration metric".
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 from orion.schemas.temporal_self import ARC_CITE_MARK, SEED_CITE_MARK, sql_model_cite
 
@@ -23,6 +23,133 @@ def integration_rate_footnote(*, as_of: date) -> str | None:
         return None
     return (f"headline rate is model-named cites only since {INTEGRATION_HEADLINE_MODEL_ONLY_SINCE} (PR #4456); "
             "via-arc / via-seed lines carry code-expanded cites")
+
+
+# Display cut only. An organ is named when it wrote at least FLOOD_NUMERATOR in FLOOD_DENOMINATOR
+# of this window's registered rows, so a few high-volume writers cannot be the only story the last
+# line tells. Not a new sensor: both groups are a partition of the same use_rate counts. The sentence
+# is built from these two ints, so the words and the compare stay the same cut.
+FLOOD_NUMERATOR = 1
+FLOOD_DENOMINATOR = 10
+
+
+def flood_cut_phrase() -> str:
+    """The cut in the same words the compare uses."""
+    return (f"{FLOOD_NUMERATOR} in {FLOOD_DENOMINATOR} of this window's registered rows")
+
+
+def _at_least_flood(experiences: int, total: int) -> bool:
+    """True when ``experiences`` is at least ``FLOOD_NUMERATOR`` in ``FLOOD_DENOMINATOR`` of ``total``."""
+    return experiences * FLOOD_DENOMINATOR >= total * FLOOD_NUMERATOR
+
+
+def _used_count(organ: dict) -> int:
+    """The used count on a report dict. The letter passes objects, which never reach this.
+
+    A dict with neither key is a bookkeeping gap, not a real zero. A dict with both keys at
+    different numbers is two stories, and neither is chosen.
+    """
+    has_used = "used_by_other" in organ
+    has_cites = "cites_received" in organ
+    if has_used and has_cites and int(organ["used_by_other"]) != int(organ["cites_received"]):
+        raise ValueError(
+            f"organ {organ.get('organ')!r} has used_by_other {organ['used_by_other']!r} "
+            f"and cites_received {organ['cites_received']!r}"
+        )
+    if has_used:
+        return int(organ["used_by_other"])
+    if has_cites:
+        return int(organ["cites_received"])
+    raise ValueError(f"organ {organ.get('organ')!r} has no used count")
+
+
+def _organ_counts(organs) -> list[tuple[str, int, int]]:
+    """(name, experiences, used by another organ), one row per organ the caller already counted."""
+    rows: list[tuple[str, int, int]] = []
+    for organ in organs:
+        if isinstance(organ, dict):
+            if "organ" not in organ or "experiences" not in organ:
+                raise ValueError(f"organ row is missing organ or experiences: {sorted(organ)}")
+            rows.append((str(organ["organ"]), int(organ["experiences"]), _used_count(organ)))
+        else:
+            rows.append((str(organ.organ), int(organ.experiences), int(organ.used_by_other)))
+    return rows
+
+
+def _pct(used: int, experiences: int) -> str:
+    if experiences <= 0:
+        return "n/a"
+    return f"{used / experiences:.2%}"
+
+
+def use_rate_summary(*, used: int, experiences: int, closed: list[str], registered: int, organs,
+                     read_at: datetime | None = None) -> list[str]:
+    """The summary lines shared by the daily roundup and the coverage report.
+
+    Line 1 is the headline rate, then how many organs were cited at least once. Those words are
+    the print name for the field ``closed_organs``. The spec, the JSON, and eval E4 still say
+    closed organs. They count the same set. Line 2 names every organ that wrote at least 1 in 10
+    of this window's registered rows, that group's rate, and the rate for the other rows.
+
+    The two groups have to add up to the headline counts. When they do not, line 2 says the flood
+    line was withheld and prints both totals. That withhold is insurance for a caller that passes
+    two different totals. Both live callers pass one ``use_rate`` result, whose organ rows already
+    sum to the headline, so the withheld line does not fire on them and it is not a cross-check of
+    the letter against the report.     When no organ is that large, line 2 says so. A window with fewer than 10 registered
+    rows does not call every writer a flood: one row is already 1 in 10 of a total that small,
+    and a letter day is far above that. A window with no experiences has line 1 only.
+
+    ``read_at`` is the clock of this read. The rate is the rows and cites stored by then. A cite
+    or a row written later is absent, so a stored letter is that read, not a later settled count.
+    A naive ``read_at`` is refused.
+
+    Arguments are keyword-only. A swapped count would otherwise print a sentence that looks finished.
+    """
+    if read_at is not None and read_at.tzinfo is None:
+        raise ValueError("read_at needs a timezone")
+    phrase = flood_cut_phrase()
+    names = ", ".join(closed) or "none"
+    headline = (
+        f"experience use rate: {used} / {experiences} = {_pct(used, experiences)} "
+        f"(cited by another organ within 24 h). "
+        f"Cited at least once: {len(closed)} of {registered} ({names})."
+    )
+    if read_at is not None:
+        headline += f" Read at {read_at.isoformat(timespec='seconds')}."
+    lines = [headline]
+    if experiences <= 0:
+        return lines
+    rows = sorted(_organ_counts(organs), key=lambda row: (-row[1], row[0]))
+    flood = [row for row in rows if _at_least_flood(row[1], experiences)]
+    rest = [row for row in rows if not _at_least_flood(row[1], experiences)]
+    flood_used = sum(u for _, _, u in flood)
+    flood_n = sum(n for _, n, _ in flood)
+    rest_used = sum(u for _, _, u in rest)
+    rest_n = sum(n for _, n, _ in rest)
+    if flood_used + rest_used != used or flood_n + rest_n != experiences:
+        lines.append(
+            f"flood line withheld: organ rows {flood_used + rest_used}/{flood_n + rest_n}, "
+            f"headline {used}/{experiences}."
+        )
+        return lines
+    if experiences < FLOOD_DENOMINATOR:
+        lines.append(
+            f"this window has {experiences} registered rows, under {FLOOD_DENOMINATOR}, "
+            f"so the cut of {phrase} is not applied."
+        )
+        return lines
+    if not flood:
+        lines.append(f"no organ wrote {phrase}.")
+        return lines
+    parts = ", ".join(f"{name} {u}/{n}" for name, n, u in flood)
+    rest_txt = f"{rest_used}/{rest_n}" if rest_n <= 0 else f"{rest_used}/{rest_n} = {_pct(rest_used, rest_n)}"
+    lines.append(
+        f"flood, each wrote at least {phrase}: "
+        f"{parts} (together {flood_used}/{flood_n} = {_pct(flood_used, flood_n)}). "
+        f"The rest: {rest_txt}."
+    )
+    return lines
+
 
 # Code-expanded cites (seed #4090, arc #4097) are not a reader's model-named use (#4186): the metric, the
 # cites-made count and the reads split leave them out and show them on their own via lines. Prime hunger uses

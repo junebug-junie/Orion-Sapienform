@@ -21,13 +21,17 @@
 #                         boundary. Rule 5 allows target_role orion_readonly only for a service whose current_role
 #                         is already orion_readonly (orion-harness-governor, Orion's own reader).
 #     current_role        the DSN user today, when it is not the superuser (rule 8 checks it).
-#     reads               optional, cheap hints only. Reads are NOT inventoried: this registry lists writers only.
+#     reads               SELECT-only tables. A service with a scripts/sql role file is checked:
+#                         SQL strings in services/<svc>/app may name only tables it can write or list
+#                         here (orion/postgres/sql_grant_scan.py). Other services' reads stay hints.
 #     dsn_env_keys        the env keys that hold its Postgres DSN (in its .env_example or compose file).
 #     superuser_dsn       its .env_example holds postgresql://postgres: (counted by host_reach superuser_dsn_ceiling).
 #                         A TEMPLATE fact, not a login fact: false does not mean the service logs in as a limited
 #                         role. Only current_role says that, and only the live drift check / issue #4890 prove it.
 #                         Live counterexamples 2026-12-09: orion-hardware-watch and orion-prediction (superuser_dsn
-#                         false, dsn_from_root_env true) have backends named for them logging in as postgres.
+#                         false, dsn_from_root_env true) had backends logging in as postgres. Swing 1 (2026-12-11)
+#                         stops those six compose files from copying the root URL. The containers keep the
+#                         superuser until the role SQL is applied and the service is redeployed.
 #     dsn_from_root_env   its compose file takes POSTGRES_URI from the root .env (superuser today, NOT counted by
 #                         the ceiling, which only reads service .env_example files).
 #     tables[]            tables this service is the PRIMARY writer of. One primary per table.
@@ -233,9 +237,73 @@ services:
   orion-durable-runs:
     writer: true
     role: orion_durable_runs
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_durable_runs
+    dsn_env_keys: [DURABLE_RUNS_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
+    # SELECT only, from app SQL (2026-12-11, re-read against services/orion-durable-runs/app).
+    reads:
+    - public.act_downstream_use
+    - public.attention_salience_trace
+    - public.cabinet_ambient_spike
+    - public.chat_history_log
+    - public.curiosity_finding_bet
+    - public.curiosity_offer_decisions
+    - public.curiosity_run_outcomes
+    - public.dev_economics_ledger_log
+    - public.dream_cycle
+    - public.dream_hypothesis
+    - public.embodied_action
+    - public.embodied_body_event
+    - public.endogenous_outreach_decisions
+    - public.energy_cost_accrued
+    - public.energy_run_cost
+    - public.field_dominance_run
+    - public.field_goal_episode
+    - public.gpu_pool_events
+    - public.gpu_pool_leases
+    - public.gpu_pool_orion_shed
+    - public.gpu_pool_state_history
+    - public.grammar_acts
+    - public.llm_call_usage
+    - public.memory_consolidation_windows
+    - public.memory_episode_shadow
+    - public.metacog_trigger
+    - public.notify_requests
+    - public.orion_ask
+    - public.orion_biometrics_cluster
+    - public.orion_biometrics_summary
+    - public.orion_disposition_naming
+    - public.orion_energy_attribution_hourly
+    - public.orion_energy_hourly
+    - public.orion_metacog
+    - public.orion_project
+    - public.orion_project_step
+    - public.orion_want_event
+    - public.physiology_state
+    - public.prediction_effect_estimate
+    - public.prediction_exceedance
+    - public.prediction_joint_surprise
+    - public.prediction_turn_self_bet
+    - public.retro_play_sessions
+    - public.retro_sitting
+    - public.retro_watch_look
+    - public.reverie_question
+    - public.reverie_visual_attempt
+    - public.reverie_visual_chain
+    - public.substrate_attention_broadcast_log
+    - public.substrate_attention_schema
+    - public.substrate_durable_run_state
+    - public.substrate_field_state
+    - public.vision_events
+    - public.vision_handoff
+    - public.vision_handoff_street_outbox
+    - public.vision_motion_story
+    - public.vision_motion_story_verdict
+    - public.vision_office_session
+    - public.vision_presence_transition
+    - public.want_ledger
+    - public.world_pulse_read_seed
     tables:
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]
@@ -250,10 +318,13 @@ services:
         privileges: [DELETE, SELECT]
         ref: services/orion-gpu-pool/app/store.py
     - name: public.checkpoint_migrations
-      privileges: [INSERT, SELECT]
+      privileges: [SELECT]
       ref: services/orion-durable-runs/app/main.py
       evidence_token: AsyncPostgresSaver
-      boot_ddl: true
+      # The only INSERT is LangGraph setup(), and boot does not call it. The integer
+      # is what refuse_unless_current trusts. The login role must not be able to write it.
+      select_only:
+        why: LangGraph setup() is the only INSERT, and boot does not call it. The role reads max(v). A written integer would make a behind ledger look current. Postgres applies a new migration.
     - name: public.checkpoint_writes
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/checkpoint_prune.py
@@ -448,19 +519,21 @@ services:
   orion-gpu-pool:
     writer: true
     role: orion_gpu_pool
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_gpu_pool
+    dsn_env_keys: [GPU_POOL_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
     tables:
     - name: gpu_pool.checkpoint_blobs
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
       boot_ddl: true
     - name: gpu_pool.checkpoint_migrations
-      privileges: [INSERT, SELECT]
+      privileges: [SELECT]
       ref: services/orion-gpu-pool/app/main.py
       evidence_token: AsyncPostgresSaver
-      boot_ddl: true
+      select_only:
+        why: LangGraph setup() is the only INSERT, and boot does not call it. The role reads max(v). A written integer would make a behind ledger look current. Postgres applies a new migration.
     - name: gpu_pool.checkpoint_writes
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
@@ -475,6 +548,10 @@ services:
     - name: public.gpu_pool_leases
       privileges: [INSERT, DELETE, SELECT]
       ref: services/orion-gpu-pool/app/store.py
+    - name: public.gpu_pool_orion_shed
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-gpu-pool/app/orion_shed_store.py
+      boot_ddl: true
   orion-graph-compression:
     writer: true
     role: orion_graph_compression
@@ -511,9 +588,11 @@ services:
   orion-hardware-watch:
     writer: true
     role: orion_hardware_watch
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_hardware_watch
+    dsn_env_keys: [HARDWARE_WATCH_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
+    reads: [public.home_cooling_sample, public.orion_biometrics_summary]
     tables:
     - name: public.hardware_watch_incident
       privileges: [INSERT, UPDATE, SELECT]
@@ -913,9 +992,11 @@ services:
   orion-memory-consolidation:
     writer: true
     role: orion_memory_consolidation
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_memory_consolidation
+    dsn_env_keys: [MEMORY_CONSOLIDATION_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
+    reads: [public.chat_history_log, public.episode_memory_referent, public.referent_alias]
     tables:
     - name: public.memory_consolidation_windows
       privileges: [INSERT, UPDATE, SELECT]
@@ -956,9 +1037,31 @@ services:
   orion-prediction:
     writer: true
     role: orion_prediction
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_prediction
+    dsn_env_keys: [PREDICTION_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
+    # Finding bets also SET LOCAL ROLE orion_readonly (NOINHERIT membership in the role SQL).
+    reads:
+    - public.chat_message
+    - public.closet_env_sample
+    - public.curiosity_finding_bet
+    - public.curiosity_finding_register
+    - public.energy_bill_actual
+    - public.energy_usage_interval
+    - public.gpu_pool_leases
+    - public.grammar_acts
+    - public.harness_turn_trace
+    - public.home_cooling_sample
+    - public.hub_attention_minute
+    - public.juniper_affective_state_log
+    - public.office_env_sample
+    - public.orion_biometrics_cluster
+    - public.orion_biometrics_summary
+    - public.substrate_system_one_appraisal
+    - public.thought_decision
+    - public.vision_individual_sighting
+    - public.vision_percept_expectation
     tables:
     - name: public.prediction_act_chain_forecast
       privileges: [INSERT, UPDATE, SELECT]
@@ -1788,9 +1891,10 @@ services:
   orion-vision-window:
     writer: true
     role: orion_vision_window
-    dsn_env_keys: [POSTGRES_URI]
+    current_role: orion_vision_window
+    dsn_env_keys: [VISION_WINDOW_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
-    dsn_from_root_env: true
+    dsn_from_root_env: false
     tables:
     - name: public.vision_presence_transition
       privileges: [INSERT, SELECT]
@@ -1853,9 +1957,6 @@ unattributed:
     pg_stat_statements still shows 12269 old INSERT calls; no code writes it now; live 2026-12-09: ins=12269 upd=0
     del=0 rows=71885'
   live_only: true
-- table: public.gpu_pool_orion_shed
-  evidence: 'created by manual_migration_gpu_pool_orion_shed_v1.sql (REQUIRED-BY: no header); no non-test code writes
-    it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
 - table: public.identity_snapshots
   evidence: 'created by manual_migration_identity_snapshot_v1.sql (REQUIRED-BY: no header); no non-test code writes
     it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'

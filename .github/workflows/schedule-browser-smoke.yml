@@ -71,7 +71,7 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_claude_address_browser_smoke.py | tee claude_address_smoke.out
           if grep -q "SKIPPED" claude_address_smoke.out; then echo "@claude routing smoke skipped -- playwright missing" >&2; exit 1; fi
-      - name: Run consult fold browser smoke (pin, fold from text, double-click, slow double-click)
+      - name: Run consult fold browser smoke (pin, fold at once, drag keeps it open, Enter after an outside release, second click dropped)
         run: |
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_consult_fold_browser_smoke.py | tee consult_fold_smoke.out

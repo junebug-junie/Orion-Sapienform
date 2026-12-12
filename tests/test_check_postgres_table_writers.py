@@ -317,6 +317,16 @@ def test_a_select_only_writer_entry_fails_rule_9(tmp_path: Path) -> None:
     assert any("shared_writers[orion-sql-writer]" in f and "rule 9" in f for f in res.failures), res.failures
     reg["services"]["orion-fixture"]["tables"][0]["shared_writers"][0]["privileges"] = ["DELETE"]
     assert _eval(root, reg).failures == []
+    reg = _base_registry()
+    reg["services"]["orion-fixture"]["tables"][0]["privileges"] = ["SELECT"]
+    reg["services"]["orion-fixture"]["tables"][0]["select_only"] = {
+        "why": "the boot gate trusts this integer and the role must not write it"}
+    assert _eval(root, reg).failures == []
+    reg["services"]["orion-fixture"]["tables"][0]["select_only"] = {"why": "  "}
+    assert any("select_only needs a why" in f for f in _eval(root, reg).failures)
+    reg["services"]["orion-fixture"]["tables"][0]["select_only"] = {"why": "ledger"}
+    reg["services"]["orion-fixture"]["tables"][0]["privileges"] = ["SELECT", "INSERT"]
+    assert any("must be [SELECT]" in f for f in _eval(root, reg).failures)
 
 
 def test_any_postgres_dsn_needs_a_registry_entry_and_a_current_role(tmp_path: Path) -> None:

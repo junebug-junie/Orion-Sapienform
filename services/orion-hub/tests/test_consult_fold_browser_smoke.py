@@ -1,10 +1,10 @@
-"""Browser smoke for folding a consult in Hub chat (PR #4917).
+"""Browser smoke for folding a consult in Hub chat.
 
 Thin pytest wrapper around evals/consult_fold_browser.py: the REAL index.html, app.js and consult.js
 in Chromium, with /api/consults?recent_hours=48 and the chat websocket mocked (no Hub process).
-Covers the changed interaction: the open line pins, a click in the text folds after the wait, a
-double-click keeps a word selected, and a slow double-click's late second click is dropped and
-teaches the wait. Runs on every pull request in .github/workflows/schedule-browser-smoke.yml.
+Covers the interaction: the open line pins, a click in the text folds at once, a drag keeps the
+text open, and a double-click's second click is dropped. Runs on every pull request in
+.github/workflows/schedule-browser-smoke.yml.
 """
 from __future__ import annotations
 

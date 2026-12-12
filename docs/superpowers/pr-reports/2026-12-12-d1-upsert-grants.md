@@ -1,6 +1,6 @@
 ## Why this exists
 
-An insert that also updates the existing row needs UPDATE. The first grant list did not say so, so five of the six services were refused those writes after they logged in as their own roles. The database already has the thirteen privileges. This pull request writes them into the grant list so the record matches.
+An insert that also updates the existing row needs UPDATE. The first grant list did not say so, so five of the six services were refused those writes after they logged in as their own roles. The live roles now have the privileges they needed, including five reads the scan could not see, and one mistaken UPDATE has been taken back. This pull request writes that record down.
 
 ## The broader arc
 
@@ -8,7 +8,7 @@ D1 of the safe-sandbox least-privilege arc. Orion keeps root and runs projects, 
 
 ## What came before
 
-PR #5020 gave the six root-env writers their own roles and shipped. This follows it by recording the UPDATE and one SELECT that the live roles needed after that cutover. PR #4838 was the exo pilot this pattern copies.
+PR #5020 gave the six root-env writers their own roles and shipped. This follows it by recording the privileges those roles needed after that cutover. PR #4838 was the exo pilot this pattern copies.
 
 ## Related tickets
 

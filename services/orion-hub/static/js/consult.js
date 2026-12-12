@@ -103,6 +103,9 @@
 
   let lastSingleClickAt = -Infinity;
   let lastFoldAt = -Infinity;
+  // A real double-click's second press arrives within about a second. After that,
+  // a detail-2 click is a new gesture whose first press this thread never saw.
+  const DOUBLE_CLICK_BOUND_MS = 1000;
 
   // One capture-phase click listener on the thread, installed once. It runs
   // before any button inside the thread sees the click. A fold moves what is
@@ -125,6 +128,9 @@
   // moves much further than this.
   function pointerMoved(down, e) {
     if (!down || !e) return false;
+    // Enter or Space fires a click with detail 0. That is not a drag, even if
+    // an earlier mouse press was never released inside this chain.
+    if (e.detail === 0) return false;
     return Math.abs((e.clientX || 0) - down.x) > 4 || Math.abs((e.clientY || 0) - down.y) > 4;
   }
   // Stamp the fold with the click's own time, not a later clock read. A busy
@@ -145,6 +151,7 @@
       // clock tick. A later double-click, whose first click is newer than the
       // fold, is left alone.
       if (!(Number.isFinite(lastSingleClickAt) && lastFoldAt >= lastSingleClickAt)) return;
+      if (at - lastSingleClickAt > DOUBLE_CLICK_BOUND_MS) return;
       if (typeof e.stopPropagation === "function") e.stopPropagation();
       if (typeof e.preventDefault === "function") e.preventDefault();
     }, true);
@@ -176,6 +183,16 @@
       down = e ? { x: e.clientX || 0, y: e.clientY || 0 } : null;
       root.consultPointer = down;
     });
+    // A drag that is released outside this chain never clicks it, so the press
+    // would stay and the next keyboard activation would look like a drag.
+    if (doc && typeof doc.addEventListener === "function") {
+      doc.addEventListener("mouseup", function (e) {
+        if (!e || !e.target || typeof root.contains !== "function" || !root.contains(e.target)) {
+          down = null;
+          root.consultPointer = null;
+        }
+      });
+    }
     root.addEventListener("click", function (e) {
       const start = down;
       down = null;

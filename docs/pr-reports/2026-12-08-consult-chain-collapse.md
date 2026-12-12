@@ -1,5 +1,7 @@
 # PR report: fold a live consult into one line
 
+Superseded for the click rule by PR #5036. A tap on the open text folds at once. A drag copies the words. A double-click folds on the first click and does not select a word. The lines below are the rule this pull request shipped. PR #5036 replaced that rule.
+
 ## Summary
 
 - A live consult no longer paints every reply in full. Turns of one consult fold into a single line: who spoke last, how many turns, and the first sentence.

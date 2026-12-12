@@ -10,7 +10,7 @@ For the page-load summary line and for a live 40-turn consult, it checks:
   1. A click on the line opens the text; the line then pins to the top of the thread while the
      text scrolls under it.
   2. A click in the text folds at once, and the folded line is in view.
-  3. A drag of 40 px keeps the text open.
+  3. A drag keeps the text open and selects words.
   4. A double-click folds on the first click. Its second click is dropped before any element sees it.
 
 It also measures, without failing on it, what a chat message that lands right after a fold does to
@@ -186,12 +186,14 @@ def run() -> int:
 
             s = open_and_scroll()
             x, y = s["point"]["x"], s["point"]["y"]
+            page.evaluate("() => getSelection().removeAllRanges()")
             page.mouse.move(x, y)
             page.mouse.down()
-            page.mouse.move(x + 40, y)
+            page.mouse.move(x + 80, y, steps=12)
             page.mouse.up()
             page.wait_for_timeout(50)
-            check(g()["open"], f"{name}: a 40 px drag keeps the text open")
+            sel = page.evaluate("() => String(getSelection())").strip()
+            check(g()["open"] and bool(sel), f"{name}: a drag keeps the text open and selects words ({sel[:24]!r})")
 
             s = open_and_scroll()
             x, y = s["point"]["x"], s["point"]["y"]

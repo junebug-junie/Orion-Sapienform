@@ -761,6 +761,28 @@ def test_a_keyboard_press_after_a_mouse_click_still_toggles_the_summary_line():
     assert got == ["", "none"]
 
 
+def test_an_abandoned_drag_does_not_swallow_the_next_keyboard_press():
+    # A press that starts in the row and is released outside never clicks the row, so the
+    # stored point used to stay. Enter (detail 0, clientX 0) was then read as a drag.
+    got = _node("""
+      doc._listeners = {};
+      doc.addEventListener = (k, f) => { (doc._listeners[k] = doc._listeners[k] || []).push(f); };
+      await api.loadRecentConsults(fetchFn, doc);
+      const row = conv.children.find(c => c.dataset.consultId === "c8");
+      const [line, detail] = row.children;
+      row.handlers.mousedown({clientX: 80, clientY: 40, target: line});
+      await line.handlers.click({detail: 0, target: line, clientX: 0, clientY: 0});
+      const afterKey = detail.style.display;
+      row.handlers.mousedown({clientX: 10, clientY: 10, target: line});
+      await line.handlers.click({detail: 1, target: line, clientX: 10, clientY: 10});
+      row.handlers.mousedown({clientX: 80, clientY: 40, target: line});
+      (doc._listeners.mouseup || []).forEach(f => f({target: conv}));
+      await line.handlers.click({detail: 1, target: line, clientX: 0, clientY: 0});
+      return [afterKey, detail.style.display];
+    """)
+    assert got == ["", ""]
+
+
 def test_the_guard_drops_only_the_rest_of_a_double_click_that_a_fold_beat():
     # A double-click with no fold since its first click passes (a double-click on a word elsewhere).
     # A fresh single click after a fold passes (she can click a button right after a fold).
@@ -777,14 +799,16 @@ def test_the_guard_drops_only_the_rest_of_a_double_click_that_a_fold_beat():
 
 
 def test_a_double_click_whose_first_click_the_thread_never_saw_is_not_dropped():
-    # Its first click landed outside the thread, so no fold fired after it. That click reaches
-    # its target. A later second press, after a fold, is dropped.
+    # A second press within a second of the fold is dropped: it belongs to that fold.
+    # A second press seconds later, whose first press landed outside the thread, is a new
+    # gesture. It must reach its target. The guard used to swallow that press forever.
     got = _node(GUARD + """
       const dropped = fire(chain, {detail: 2, target: preview, timeStamp: 1000});
       fire(chain, {detail: 1, target: preview, timeStamp: 2000, clientX: 1, clientY: 1});
       chain.handlers.mousedown({target: body, clientX: 1, clientY: 1});
       fire(chain, {detail: 1, target: body, timeStamp: 3000, clientX: 1, clientY: 1});
-      const stale = fire(chain, {detail: 2, target: preview, timeStamp: 6600});
-      return [dropped, stale, detail.style.display];
+      const near = fire(chain, {detail: 2, target: preview, timeStamp: 3400});
+      const late = fire(chain, {detail: 2, target: preview, timeStamp: 6600});
+      return [dropped, near, late, detail.style.display];
     """)
-    assert got == [False, True, "none"]
+    assert got == [False, True, False, "none"]

@@ -77,11 +77,9 @@ Hub's consult renderer only. No bus channel, schema, or service API.
 ## Evals run
 
 ```text
-/home/athena/.venvs/rmp-portal/bin/python services/orion-hub/evals/consult_fold_browser.py
-PASS both scenarios: click folds at once, 40 px drag stays open, second click of a double-click is dropped.
-INFO stationary click delta {dx: 0, dy: 0} in headless Chromium.
-Exit 0.
-The project venv has no playwright, so the earlier pytest run skipped this file.
+CI job hub-schedule-browser-smoke, workflow .github/workflows/schedule-browser-smoke.yml.
+Green at f3203d00a6. That job installs Playwright and fails if the test is skipped.
+This push adds a selection check to that same job. A local run of the eval selected "mary turn 6" and "turn 4 sente" and stayed open.
 ```
 
 ## Docker/build/smoke checks
@@ -108,7 +106,12 @@ No image change. Hub serves this file from the checkout. Not verified on the run
 ## Restart required
 
 ```text
-No restart required. After merge, reload the Hub page. The script is served from the checkout.
+No container restart. The running Hub reads /mnt/scripts/Orion-Sapienform/services/orion-hub/static, and nothing in this pull request moves that checkout.
+
+After merge:
+1. git -C /mnt/scripts/Orion-Sapienform pull --ff-only
+2. Reload the Hub page.
+3. Fetch the served /static/js/consult.js and confirm it contains pointerMoved.
 ```
 
 ## Risks / concerns

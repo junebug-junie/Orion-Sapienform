@@ -94,8 +94,11 @@ No Docker. No running service changed.
   - Fix: the spec names `GRANT SELECT` for `orion_durable_runs`, the writers registry, and the role SQL. Hub still connects as the superuser, so it can insert without a grant to `orion_hub`.
   - Evidence: `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql` grants `orion_day_letter` to that role. `config/integration/postgres_table_writers.yaml` marks Hub `superuser_dsn: true` and gives Hub no `current_role`.
 - Finding: the issue body did not say the three lines are model-written.
-  - Fix: the body carries the same kind of UNVERIFIED triage line as `post_merge_issue`.
+  - Fix: the body carries the same kind of UNVERIFIED triage line as `post_merge_issue`, and the title starts with `UNVERIFIED:`.
   - Evidence: `orion/session_threads/core.py` `post_merge_issue`.
+- Finding: Orion's round 2. The motive law, a missing rate cap, closed issues being reopened, evidence that names nothing, a crash between create and insert, the test fake, the role grant, and a filing after the letter.
+  - Fix: the spec cites `2026-12-07-motive-from-the-mesh-design.md`. An issue is the project lane, not a Prime concern. One new issue per Denver day. A closed hash is suppressed. Evidence must name a real path or a readable table. The row is pending before the POST. The next letter prints a filing the previous letter missed. The code patch updates the fake and `.env_example`. This pull request still changes no env key.
+  - Evidence: Appendix A rule 5 of that design. `FakeCommenter.open_issue` in `services/orion-hub/tests/session_thread_fakes.py`. `live_tables: 409` in the writers registry. Orion's live check that `orion_durable_runs` exists and `orion_hub` does not.
 
 ## Restart required
 

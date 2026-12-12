@@ -62,6 +62,8 @@ The window matches the glance's bounds (`services/orion-durable-runs/app/main.py
 
 ### Close by id, not by time
 
+One cursor. It is the set of event ids on closed `experience_shown` rows whose `reader_organ` is `prime_catchup`. A row not in that set, inside the window, is not yet shown. There is no Redis field, no `ingested_through`, and no `since` parameter on this read. `occurred_at` is only the order of the list. `ingested_at` is only how a late or rewritten row gets into the window. `GET /temporal-self/now?since=` stays an inspection read of the glance (`advances_cursor=not since` in `main.py`). Catch-up does not call that route.
+
 The glance's cursor is a time. `LAST_SHOWN_SQL` is `max(shown_at)` over that reader's closed rows that advance the cursor (`temporal_self_store.py`). The insert stamps `shown_at` as the read's `as_of`, already 120 seconds behind the clock (`main.py`). Closing a glance therefore moves the cut past every row in the window, including rows the response did not hold. That is right for a glance. It is wrong for a stretch. Closing 12 beats that way would skip the 13th. Catch-up does not use that cursor.
 
 `prime_catchup` is a reader key on `experience_shown.reader_organ`. That column is plain text (`manual_migration_experience_now_v1.sql`). It is not an organ. The catch-up route does not call `build_now`, and it does not pass the key through the organ check. `config/integration/organs.yaml` is not changed. `scripts/check_integration_seam.py` gains no organ, so it prints nothing new. Registering `prime_catchup` as an organ would be a mistake: rule 5 would then demand `temporal_sources` or `exempt_emit`, and a `reads_now` module.
@@ -141,6 +143,14 @@ Excluded, not a beat and not a sensing count:
 
 One producer is still missing. A reminiscence that finishes has no `TemporalSourceKind`. `memory_episode` is a memory that was kept, not that episode ending. The catch-up cannot see it until one row exists, one per finished episode, not one per hop. Organ `memory`. That writer is its own later patch.
 
+These thirteen are already in the lists above. A search should find each one here:
+
+- Beat: `personality_choice`, `replica_thought`, `experiment_result`, `finding_bet`.
+- Count, inside the gap they fall in: `metacog_observation`, `field_dominance_run`, `arousal_transition`, `faculty_status_changed`, `retro_look`, `visual_deferral`.
+- Neither a beat nor a count: `reverie_chain`, `expectation_verdict`, `rhythm_measure`. Retired or a measurement. Old rows stay in the table and are not replayed.
+
+`metacog_observation` is about 5,662 rows in 30 days, `field_dominance_run` about 2,547, `arousal_transition` about 687. Those are counts. They are not added to the episode drain. `expectation_verdict` is the retired room-camera kind. It is not a beat.
+
 A pull-request review that already wrote a brief is `body_change_review`. The event id is `body_change_review:` plus the brief id `rb:<pr>:<hex>` (`sources.py`). Pending, failed, and rows with no brief id are not experience. The glance already keeps the latest round per pull request (`keep_latest_review_per_pr`). The catch-up uses that same collapse, so two rounds of one review in one unread window are one beat, the later round. A later round that arrives after the earlier one was shown is a new beat at the later time. There is no second review kind. A second writer would store the same review twice.
 
 ### How many a thought can hold
@@ -177,9 +187,13 @@ The thought frame gains `WHAT HAPPENED, IN ORDER`. Code writes it from the catch
 
 The close note gains `shown_episodes:` and those ids, on the same path as `woke_note`, and only when the model was reached. The close post is the same moment. A try that never reaches the model lists none and closes nothing.
 
-The Prime block (`orion/prime/block.py`, cap 600) gains one line when the last good read had unread episodes: the count, and the latest beat as `[experience:<id>]`. The full order stays in the thought frame. The loop holds that summary in memory until the next read. It is not a field on `PrimeStateV1`. A restart leaves the line off until the next tick reads. No unread episodes means the line is absent. A failed read keeps the previous line and does not replace it with "nothing happened."
+The Prime block (`orion/prime/block.py`, cap 600) gains one line when the last good read had unread episodes: the count, and the latest beat as `[stretch:<id>]`. The full order stays in the thought frame. The loop holds that summary in memory until the next read. It is not a field on `PrimeStateV1`. A restart leaves the line off until the next tick reads. No unread episodes means the line is absent. A failed read keeps the previous line and does not replace it with "nothing happened."
 
-`_fit` drops the highest rank first. Tending is rank 7, the body line is rank 6, "Asks: none open" is rank 5, later concerns are rank 4, open asks are rank 3, the last thought is rank 2, and the first concern is rank 1. The stretch line is rank 4 and it is appended last, so it drops before a held concern and before the last thought. Tending and the body line still drop before it. Today the prompt does not say a line was dropped. `dropped_lines` is only in the log (`log_fields`). When it is above zero, the block text ends with `(N lines did not fit)`, and that fragment is reserved inside the cap. `experience` is added to `PRIME_REF_KINDS`, so `check_prime_citations` rejects an experience id the block did not show.
+Live, the last day of renders sat at `chars=600` and `dropped=0` (`turn_orchestrator.py` logs `log_fields`). The block is already full, so the new line costs some other line. `_fit` drops the highest rank first. The stretch line is rank 0, so it is dropped last, after the first concern. The line that gives way is the highest rank already on the block: tending if it is present, otherwise the body line, otherwise "Asks: none open", otherwise a later concern. The last thought and the first concern stay.
+
+The prompt does not say a line was dropped today. `dropped_lines` is only in the log. When it is above zero, the block text ends with `(N lines did not fit)`. That fragment is inside the 600. Lines are fitted to `BLOCK_CAP` minus the suffix, not past it.
+
+The block ref kind is `stretch`, added to `PRIME_REF_KINDS`. It is not `experience`. `check_prime_citations` only judges kinds in that tuple. A chat reply that cites `[experience:<id>]` for a glance row is not a stretch ref, and it is not `rejected_unknown`. The test is `test_a_glance_cite_is_not_a_stretch_ref`. The thought frame still writes `[experience:<id>]`, and `shown_cites` checks those.
 
 Flag `PRIME_CATCHUP_ENABLED`, default off, on orion-mind. Off means the tick does not read, no close is written, and the frame and block omit the section.
 
@@ -258,6 +272,8 @@ The integration checker (`scripts/check_integration_seam.py`) cares about new pr
 - `test_shown_cites_keeps_a_stretch_id_and_rejects_one_the_frame_did_not_hold`.
 - A 13th unclosed episode is `remaining`, not in the frame, and not citable. Nothing is folded into a span.
 - The classification test iterates `TemporalSourceKind` (46 members in `orion/schemas/temporal_self.py` as of this design). It does not iterate the live table. Live, the last 30 days have 45 distinct `source_kind` values, and the one in the enum with no row is `room_arrival`. No live kind sat outside the enum.
+- `test_a_glance_cite_is_not_a_stretch_ref`: `[experience:<id>]` in a chat reply is not rejected by `check_prime_citations`.
+- A try that never reaches the model does not close. The next read still returns that id. Losing `orion:prime:state` does not hide it, because the id was never stored there. There is no fold: 201 rows come back 12 at a time, and none are deleted.
 - A failed read closes nothing. The frame says the stretch was not read.
 - Reading the fixture leaves `pending_changes` unchanged. The car wake is patch 3, not this read.
 - The act note lists the ids in the frame. A try that never reaches the model lists none and writes no close.

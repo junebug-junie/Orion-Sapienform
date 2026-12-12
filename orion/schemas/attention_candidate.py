@@ -36,6 +36,9 @@ WORLD_READING_SOURCE_ID = "world:reading"
 # docs/superpowers/specs/2026-11-16-game-company-watch-and-commentary-design.md section 7). Built by
 # orion.attention.world_first.play_candidate from retro_sitting; eligible only while Orion watches.
 WORLD_PLAY_SOURCE_ID = "world:play"
+# Armed car session. A hold beside the turn-toward contest, not a candidate in it.
+# orion.substrate.world_body_hold is the only writer. world_first does not build it.
+WORLD_BODY_SOURCE_ID = "world:body"
 PERCEPTION_NODE_ID = "node:substrate.perception"
 WORLD_SOURCE_PREFIX = "world:"
 

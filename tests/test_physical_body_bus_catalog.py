@@ -46,6 +46,12 @@ def _service_code_publishes_channel() -> bool:
     return False
 
 
+def test_substrate_runtime_reads_body_state_and_is_named() -> None:
+    consumers = list(_channel_entry().get("consumer_services") or [])
+    assert "orion-substrate-runtime" in consumers
+    assert "*" not in consumers
+
+
 def test_physical_body_state_channel_registered() -> None:
     entry = _channel_entry()
     assert entry["schema_id"] == "PhysicalBodyStateV1"

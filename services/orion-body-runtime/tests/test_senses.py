@@ -45,13 +45,30 @@ def test_audio_observed_with_c920_capture(tmp_path):
     assert leaf.availability == "observed" and leaf.observed_at == NOW
     assert leaf.value["cards"][0]["card"] == "card1"
     assert leaf.value["cards"][0]["name"] == "HD Pro Webcam C920"
+    assert leaf.value["capture"] is True
+    assert leaf.value["playback"] is False
+    assert leaf.value["playback_cards"] == []
 
 
-def test_audio_unreachable_without_usb_capture(tmp_path):
-    _card(tmp_path, 0, None)
-    _card(tmp_path, 2, PLAYBACK_ONLY_STREAM0)
+def test_audio_observed_when_usb_playback_is_present(tmp_path):
+    _card(tmp_path, 0, None)  # bcm2835 headphones: no stream0, not the speaker
+    _card(tmp_path, 4, PLAYBACK_ONLY_STREAM0)
     leaf = senses.audio_leaf(tmp_path, now=NOW)
-    assert leaf.availability == "unreachable" and "Capture" in leaf.reason
+    assert leaf.availability == "observed"
+    assert leaf.value["capture"] is False
+    assert leaf.value["playback"] is True
+    assert leaf.value["cards"] == []
+    assert leaf.value["playback_cards"][0]["card"] == "card4"
+    assert leaf.value["playback_cards"][0]["name"] == "Some USB DAC"
+
+
+def test_audio_reports_mic_and_speaker_together(tmp_path):
+    _card(tmp_path, 1, C920_STREAM0)
+    _card(tmp_path, 4, PLAYBACK_ONLY_STREAM0)
+    leaf = senses.audio_leaf(tmp_path, now=NOW)
+    assert leaf.value["capture"] is True and leaf.value["playback"] is True
+    assert [row["card"] for row in leaf.value["cards"]] == ["card1"]
+    assert [row["card"] for row in leaf.value["playback_cards"]] == ["card4"]
 
 
 def test_audio_unreachable_when_proc_asound_missing(tmp_path):

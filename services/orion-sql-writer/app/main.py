@@ -1230,6 +1230,11 @@ async def lifespan(app: FastAPI):
     from orion.grammar.act_ledger import configure_body_traverse_posterior
 
     configure_body_traverse_posterior(bool(getattr(settings, "orion_body_traverse_posterior", False)))
+    from orion.grammar.act_ledger import configure_world_body_stamp_max_age
+
+    configure_world_body_stamp_max_age(
+        float(getattr(settings, "attention_world_body_stamp_max_age_sec", 360.0))
+    )
     from orion.grammar.reply_base_rate import configure_reply_base_rate
 
     configure_reply_base_rate(bool(getattr(settings, "sql_writer_act_reply_base_rate_enabled", True)))

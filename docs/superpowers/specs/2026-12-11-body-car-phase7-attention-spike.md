@@ -1,7 +1,7 @@
 # Body car Phase 7 — attention spike
 
 - Date: 2026-12-11
-- Status: design, for Juniper and Orion review. It touches attention and what Orion may do with the car, so proposal mode applies. No code until Juniper says go.
+- Status: Juniper said go on 2026-12-12, and the same day said the hold ships turned on, so no later pull request is required to enable it. The go-closer loop stays out. The speech bridge is a different design and is not this patch. A live session that sets the hold and clears it is still UNVERIFIED. The broadcast log may still be stopped (issue #5004). The hold is on the next row that loop writes.
 - Parent: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md` §9, §18.2, §21 Phase 7, open decision #9.
 - Depends on: Phase 6 command mode (PR #4964 merged). The live "move reports completed" check is still open (issue #4932) and is not this spike.
 - Tickets: issue #4767 (`world:body` has no publisher). Issue #4448 is the old battery allowance; Juniper replaced it on 2026-12-11.
@@ -27,7 +27,7 @@ Battery: Juniper said on 2026-12-11 that this car will never have a meter. `not_
 - Privacy: the hold carries the lease id and the status word. It does not carry what anyone said.
 - Trace: a live session sets the hold; an ended session clears it; a traverse act stamps the hold; a chat reply in the same window still stamps `world:chat` when chat won the turn-toward slot.
 - Dangerous failure: a hold that never clears after the session ends, or a chat reply that starts stamping the car loop and stops stamping `world:chat`. Losing the broadcast must not refuse or command motion.
-- Rollback: one flag, default off. Off, the hold stays empty and the bind path is the one that ships today.
+- Rollback: one flag, `ATTENTION_WORLD_BODY_ENABLED`. It ships on. Off, the written row omits the three hold keys and a car act finds no hold to stamp.
 
 ## Current architecture
 
@@ -69,7 +69,7 @@ Also:
 
 - Add `WORLD_BODY_SOURCE_ID = "world:body"` next to the other world ids in `orion/schemas/attention_candidate.py`. The hold uses that constant. The car is not added to `_world_first_external_candidates`.
 - Add `orion-substrate-runtime` to `consumer_services` on `orion:physical_body:state`. It reads the newest state. It does not command the car.
-- Two settings. `ATTENTION_WORLD_BODY_ENABLED`, default off. `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC`, default 360. The 360 is a stored ceiling, not a median read at bind time. Issue #3456 measured the gap between broadcast rows at 37 seconds, then 117, then 138, clustering near 45, 92, 137, and 182 seconds. The gap is the graph reload plus the 30 second sleep. 360 covers that slowest documented cluster and still refuses a row from a log that has been dead for hours. A bind does not compute a median. A median over a stalled log would widen with the stall.
+- Two settings. `ATTENTION_WORLD_BODY_ENABLED` ships on (Juniper, 2026-12-12). Set it false to omit the three keys. `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC`, default 360. The 360 is a stored ceiling, not a median read at bind time. Issue #3456 measured the gap between broadcast rows at 37 seconds, then 117, then 138, clustering near 45, 92, 137, and 182 seconds. The gap is the graph reload plus the 30 second sleep. 360 covers that slowest documented cluster and still refuses a row from a log that has been dead for hours. A bind does not compute a median. A median over a stalled log would widen with the stall.
 
 The worker reads the newest `PhysicalBodyStateV1` on `orion:physical_body:state`. It does not read `embodied_body_event`. That table's `session_opened` is the Uno serial session. Its `session_ended` is the lease end (`detail.lease_id`). Heartbeats are not stored, and `detail` does not carry `orion_session.status`. A count of those kinds cannot say whether the lease is live.
 
@@ -92,28 +92,28 @@ Rules:
 
 Bind, in `bind_act_to_workspace`:
 
-- Actor `orion-body-runtime`: read the newest broadcast row. Stamp only if that row has a hold and its `generated_at` is inside `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC` of the act's open. Do not skip a newer empty row to find an older hold. That walk would let a dead lease stamp a later move. Do not use the 90 second window and do not use `dwell_ticks`. Those belong to the contest winner. Do not stamp from `held_since`. Do not compute a median at bind time. Do not look at `selected_open_loop_id`.
+- Actor `orion-body-runtime`: read the newest broadcast row. Stamp only if that row has a hold and its `generated_at` is inside `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC` of the act's open. When the move's action row names a session, that session must be the hold's lease. A move in a new session does not stamp the previous session's loop. Do not skip a newer empty row to find an older hold. That walk would let a dead lease stamp a later move. Do not use the 90 second window and do not use `dwell_ticks`. Those belong to the contest winner. Do not stamp from `held_since`. Do not compute a median at bind time. Do not look at `selected_open_loop_id`.
 - Actor `hub.chat_reply`: unchanged. It still uses the 90 second window and stamps only when the selected winner is `world:chat`.
 - Do not let a chat reply stamp the hold. Do not let a traverse act stamp `world:chat`.
 
 `bind_workspace_winner` stays the rule for the selected slot. The hold is a separate branch, used only by the actor whose map entry is `world:body`.
 
-Do not turn on `ORION_BODY_TRAVERSE_POSTERIOR`. A stamp can exist. An `acted` verdict on `world:body` still cannot, until a real witness grades the close. There is no salience on the hold, and this spike does not invent one. `write_orion_loop_outcome` looks salience up in `frame.open_loops`. That lookup is a later concern, for the patch that turns the posterior on. Until then it is not used for a traverse close. A chat reply's `acted` verdict stays on the chat loop.
+Do not turn on `ORION_BODY_TRAVERSE_POSTERIOR`. A stamp can exist. An `acted` verdict on `world:body` still cannot, until a real witness grades the close. There is no salience on the hold, and this spike does not invent one. `write_orion_loop_outcome` looks salience up in `frame.open_loops`. A traverse close whose loop id is missing there does not write a row, even after the posterior flag is on. A missed lookup must not be stored as salience 0.0. The posterior patch does not inherit the chat reply's 90 second window or its dwell rule. The car stamp stays the newest row inside `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC`. That patch has to make the lookup return a real salience before a traverse close can write `acted`. A chat reply's `acted` verdict stays on the chat loop.
 
-The hold cannot be seen on a broadcast row until the log is writing again (issue #5004). The flag stays off until all three of these are true. Each one can fail.
+The hold cannot be seen on a broadcast row until the log is writing again (issue #5004). Juniper said on 2026-12-12 to ship the flag on in this patch anyway. These three checks are what a person looks at after deploy. They are not a second pull request.
 
 1. The newest row is younger than `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC`. A log stopped for hours fails this. The window does not grow to fit the stop.
-2. Over a moving hour, the median gap between rows, ignoring any gap longer than 10 minutes, is at most that same setting. If the reload has gotten slower than the stored ceiling, the flag stays off. Do not raise the setting to make this pass.
+2. Over a moving hour, the median gap between rows, ignoring any gap longer than 10 minutes, is at most that same setting. If the reload has gotten slower than the stored ceiling, say so. Do not raise the setting to make this pass.
 3. One live session sets the hold and clears it.
 
-Issue #5004's fix is not a person restarting the container. Both dead loops are one `asyncio.to_thread` call, and nothing starts the task again if that call never returns. The fix times the call out so the loop logs and schedules the next tick, and the worker starts the task again if it has exited. A restart that only makes lines appear does not close the issue. The flag stays off until that behavior is in the running process.
+Issue #5004's fix is not a person restarting the container. Both dead loops are one `asyncio.to_thread` call, and nothing starts the task again if that call never returns. The fix times the call out so the loop logs and schedules the next tick, and the worker starts the task again if it has exited. A restart that only makes lines appear does not close the issue. Shipping the flag on does not restart that loop. The hold is on the next row the loop writes.
 
 ### Metric gate (the "session is live" bit)
 
 1. Provenance: `PhysicalBodyStateV1.orion_session.status`, published by `services/orion-body-runtime/app/body_state.py` on `orion:physical_body:state`.
 2. Independence: it is the Pi's lease, not a rewrite of chat rate, play minutes, or a prediction error.
 3. Why it measures the claim: the hold is set only while the Pi says a session is live (or a live reading is still inside the 60 second window during a blip). The claim is that one status word, not "the car seems interesting."
-4. Live check, before the flag defaults on: one real session sets the hold, talk during that session leaves the hold set, and the hold is empty after the session ends. A state older than 60 seconds clears it. UNVERIFIED until that session is seen. The flag stays off until then.
+4. Live check: one real session sets the hold, talk during that session leaves the hold set, and the hold is empty after the session ends. A state older than 60 seconds clears it. UNVERIFIED until that session is seen. Juniper said to ship the flag on before that session (2026-12-12).
 5. The state channel already exists. The hold on the broadcast does not. Do not add a second target id, and do not put this id into the turn-toward contest. Adding `orion-substrate-runtime` to `consumer_services` is the catalog line. `scripts/platform_audits/audit_channels.py` only checks that the catalog keys are present. The patch still has to subscribe.
 6. Removal is the flag. The grammar line can stay.
 
@@ -161,6 +161,6 @@ This design change already edits:
 
 ## Recommended next patch
 
-One patch, flag off: the hold fields, the bus read, the bind query, the channel consumer line, the stamp-age setting, the tests above, and the battery leaf reason in `body_state.py`. The reason string is on the body runtime, so that one line shows on the live state only after a later body-runtime deploy. Rebuild `orion-hub` and `orion-thought` before any writer emits the three keys. Rebuild `orion-substrate-runtime` (it writes the row) and `orion-sql-writer` (it runs the act bind). While the flag is off the writer omits the keys, so the substrate deploy does not wait on Hub. Turn the flag on only after Hub and thought are on the new model, issue #5004's loop recovers itself without a person restarting the container, the newest row is younger than the stamp ceiling, the healthy median gap is at most that ceiling, and one live session is seen to set the hold and clear it.
+This patch ships the hold with the flag on. The fields, the bus read, the bind query, the channel consumer line, the stamp-age setting, the tests above, and the battery leaf reason in `body_state.py`. The reason string and the speaker leaf show on the live car only after a later body-runtime deploy. Rebuild `orion-hub` from this commit with `orion-substrate-runtime`. Hub accepts the three keys on the stored row and drops them on the message it sends to thought, so an older thought does not fail the turn. Rebuild `orion-sql-writer` so a car act can stamp the hold. An older Hub that has not been rebuilt drops the broadcast for that turn and lets the turn continue. Issue #5004's timeout fix is not this patch.
 
-After that flag is on, the following patch is the one that was deferred here: long jobs let go of the GPU while a session is live, and pick up at the next real boundary. The roaming loop waits until something can measure a place.
+The following patch is the one that was deferred here: long jobs let go of the GPU while a session is live, and pick up at the next real boundary. The roaming loop waits until something can measure a place.

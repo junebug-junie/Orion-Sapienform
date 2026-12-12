@@ -54,7 +54,9 @@ def test_spec_uses_design_headings_and_the_locked_gap() -> None:
     assert "inspect_look" in text
     assert "speaker_fitted" in text
     assert "Hub owns it" in text
-    assert '"playback": False' in text
+    assert "Jieli Technology" in text
+    assert "speech bridge" in text
+    assert "stays unbuilt" in text
     assert "wake word" in text
     assert "never drives" in text or "does not start a motor" in text
 
@@ -68,7 +70,8 @@ def test_parent_phase3_and_wiring_point_at_the_spec() -> None:
     assert name in PHASE3.read_text(encoding="utf-8")
     wiring = WIRING.read_text(encoding="utf-8")
     assert name in wiring
-    assert "Playback device **UNVERIFIED**" in wiring
-    assert "no playback device measured" in wiring
+    assert "Jieli Technology USB Composite Device" in wiring
+    assert "/proc/asound/card4/stream0" in wiring
     assert "That report is not a measurement" in wiring
+    assert "The speech bridge is not built" in wiring
     assert "Speaker: none" not in wiring

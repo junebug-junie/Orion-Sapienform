@@ -680,6 +680,15 @@ class BiometricsSubstrateWorker:
                 ),
             )
         )
+        # Newest physical-body state. The attention tick copies a live car
+        # session onto the broadcast as a hold. The listener and the tick
+        # do not share a thread.
+        from orion.substrate.world_body_hold import WorldBodyHold
+
+        self._world_body_lock = threading.Lock()
+        self._world_body_state = None
+        self._world_body_received_at = None
+        self._world_body_hold = WorldBodyHold()
 
     @property
     def bus(self):
@@ -723,6 +732,19 @@ class BiometricsSubstrateWorker:
             asyncio.create_task(
                 self._attention_broadcast_loop(), name="substrate-attention-broadcast"
             ),
+        ]
+        if (
+            self._bus is not None
+            and s.attention_world_body_enabled
+            and s.enable_attention_broadcast
+        ):
+            self._tasks.append(
+                asyncio.create_task(
+                    self._world_body_state_listener_loop(),
+                    name="substrate-world-body-state",
+                )
+            )
+        self._tasks += [
             asyncio.create_task(
                 self._endogenous_curiosity_loop(), name="substrate-endogenous-curiosity"
             ),
@@ -3849,14 +3871,28 @@ class BiometricsSubstrateWorker:
                         asyncio.create_task(self._maybe_trigger_room_arrival_look())
             except Exception:  # noqa: BLE001 -- a counter must not cost the broadcast
                 logger.debug("substrate_street_win_count_failed", exc_info=True)
-            self._store.save_attention_broadcast(projection)
+            include_hold = False
+            if bool(getattr(s, "attention_world_body_enabled", True)):
+                try:
+                    include_hold = self._apply_cached_world_body_hold(projection, now=tick_now)
+                except Exception:
+                    logger.exception("substrate_world_body_hold_failed")
+                    projection.held_open_loop_id = None
+                    projection.held_node_ids = []
+                    projection.held_since = None
+                    include_hold = False
+            self._store.save_attention_broadcast(
+                projection, include_world_body_hold=include_hold
+            )
             try:
                 self._store.save_coalition_dwell(projection)
             except Exception:
                 logger.exception("substrate_coalition_dwell_persist_failed")
             try:
                 self._store.save_attention_broadcast_history(
-                    projection, retention_hours=s.attention_broadcast_log_retention_hours
+                    projection,
+                    retention_hours=s.attention_broadcast_log_retention_hours,
+                    include_world_body_hold=include_hold,
                 )
             except Exception:
                 logger.exception("substrate_attention_broadcast_history_persist_failed")
@@ -3881,6 +3917,69 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_system_one_appraisal_tick_failed")
         except Exception:
             logger.exception("substrate_attention_broadcast_failed")
+
+    def _apply_cached_world_body_hold(self, projection: Any, *, now: datetime) -> bool:
+        """Copy a live car session onto the projection. Does not edit the contest.
+
+        Returns False when this worker has no body-state cache, so a half-built
+        test object does not write the keys. The lock covers the read and the
+        stored hold together: a session that ends during the decision cannot
+        be written back as still live.
+        """
+        from orion.substrate.world_body_hold import apply_world_body_hold, resolve_world_body_hold
+
+        lock = getattr(self, "_world_body_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            hold = resolve_world_body_hold(
+                previous=self._world_body_hold,
+                state=self._world_body_state,
+                now=now,
+                last_received_at=self._world_body_received_at,
+            )
+            self._world_body_hold = hold
+        apply_world_body_hold(projection, hold)
+        return True
+
+    def ingest_world_body_state(self, payload: Any, *, received_at: datetime | None = None) -> bool:
+        """Keep the newest body state. A bad payload does not clear the last good one."""
+        from pydantic import ValidationError
+
+        from orion.embodiment import physical_body_freshness as freshness
+        from orion.schemas.physical_body import PhysicalBodyStateV1
+
+        try:
+            state = PhysicalBodyStateV1.model_validate(payload)
+        except (ValidationError, TypeError, ValueError):
+            logger.warning("substrate_world_body_state_invalid")
+            return False
+        when = received_at or datetime.now(timezone.utc)
+        with self._world_body_lock:
+            if freshness.newer(self._world_body_state, state):
+                self._world_body_state = state
+                self._world_body_received_at = when
+        return True
+
+    async def _world_body_state_listener_loop(self) -> None:
+        from orion.substrate.world_body_hold import PHYSICAL_BODY_STATE_CHANNEL
+
+        await run_subscription(
+            self._bus,
+            PHYSICAL_BODY_STATE_CHANNEL,
+            self._handle_world_body_state_message,
+            stop_event=self._stop,
+            name="substrate_world_body_state_listener",
+        )
+
+    async def _handle_world_body_state_message(self, raw_msg: dict[str, Any]) -> None:
+        if self._bus is None:
+            return
+        decoded = self._bus.codec.decode(raw_msg.get("data"))
+        if not decoded.ok:
+            logger.warning("substrate_world_body_state_decode_failed: %s", decoded.error)
+            return
+        self.ingest_world_body_state(getattr(decoded.envelope, "payload", None))
 
     def _world_first_external_candidates(self, now: datetime) -> list[Any]:
         """World sources that are not graph nodes (spec 2026-10-07 section A):

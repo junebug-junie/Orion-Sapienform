@@ -32,11 +32,16 @@ def test_pi_and_runtime_are_declared() -> None:
     assert by_role["pi_runtime"].part_id == "service:orion-body-runtime"
 
 
-def test_mic_is_fitted_from_proc_asound_and_speaker_is_not() -> None:
-    # C920 capture device on ALSA card 1 (Phase 3 spec, D1). The probe is
-    # /proc/asound, never arecord (user hermes is not in the audio group).
+def test_mic_and_speaker_are_fitted_from_proc_asound() -> None:
+    # C920 capture is ALSA card 1. The speaker is a separate USB playback
+    # card, read 2026-12-12. The probe is /proc/asound, never arecord.
     mic = declared_parts_by_role()["microphone"]
     assert mic.part_id == "sensor:mic:hermes"
     assert mic.facts["fitted"] == "true"
     assert mic.facts["evidence_path"] == "/proc/asound/card1/stream0"
-    assert mic.facts["speaker_fitted"] == "false"
+    assert mic.facts["speaker_fitted"] == "true"
+    speaker = declared_parts_by_role()["speaker"]
+    assert speaker.part_id == "sensor:speaker:hermes"
+    assert speaker.evidence == "human_confirmed_hardware"
+    assert speaker.facts["fitted"] == "true"
+    assert speaker.facts["evidence_path"] == "/proc/asound/card4/stream0"

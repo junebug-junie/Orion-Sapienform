@@ -3,9 +3,9 @@
   "metric_count": 761,
   "_last_change": {
     "change_count": 1,
-    "high_severity_count": 0,
+    "high_severity_count": 1,
     "changes": [
-      "medium added metric://bus_channel/orion-bus-mirror/orion:bus:tract"
+      "high   routing_changed metric://bus_channel/orion-body-runtime/orion:physical_body:state (declared_consumers: ['orion-hub', 'orion-sql-writer'] -> ['orion-hub', 'orion-sql-writer', 'orion-substrate-runtime'])"
     ]
   },
   "definitions": {
@@ -569,7 +569,8 @@
       ],
       "declared_consumers": [
         "orion-hub",
-        "orion-sql-writer"
+        "orion-sql-writer",
+        "orion-substrate-runtime"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"

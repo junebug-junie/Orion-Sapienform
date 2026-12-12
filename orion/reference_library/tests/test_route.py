@@ -19,10 +19,13 @@ def test_arxiv_file_is_a_paper_and_search_finds_it(tmp_path: Path) -> None:
     status = write_retained_fetch(tmp_path, text=TEXT, url=PAPER, sha256=SHA)
     assert status == "written"
     page = (tmp_path / f"{SHA}.md").read_text(encoding="utf-8")
-    assert page.startswith("# 2310.19279\nAuthor: unspecified\nClass: paper\nForm: tool_digest\n")
-    assert "Source: " + PAPER in page
-    assert "Form:" not in documents_passage(tmp_path)
+    assert page.startswith(
+        "# 2310.19279\nAuthor: unspecified\nClass: paper\nForm: tool_digest\nSource: " + PAPER + "\n"
+    )
     documents, passages = load_shelf(tmp_path, [])
+    assert documents[0].form == "tool_digest"
+    assert all(not p.text.startswith("Source:") for p in passages)
+    assert search(documents, passages, "arxiv").status == "no_hits"
     assert len(documents) == 1
     assert documents[0].author == "unspecified"
     assert documents[0].source_class == "paper"
@@ -77,7 +80,10 @@ def test_seed_title_is_the_heading(tmp_path: Path) -> None:
     )
     assert status == "written"
     page = (tmp_path / f"{SHA}.md").read_text(encoding="utf-8")
-    assert page.startswith("# Let's fail step by step\nAuthor: unspecified\nClass: paper\nForm: tool_digest\n")
+    assert page.startswith(
+        "# Let's fail step by step\nAuthor: unspecified\nClass: paper\nForm: tool_digest\n"
+        "Source: https://arxiv.org/abs/2310.19279\n"
+    )
 
 
 def test_repo_file_is_refused(tmp_path: Path) -> None:
@@ -95,6 +101,21 @@ def test_root_inside_the_repo_is_refused() -> None:
     env = {"REFERENCE_LIBRARY_ENABLED": "1", "REFERENCE_LIBRARY_ROOT": str(repo)}
     assert file_retained_fetch(TEXT, NEWS, SHA, environ=env, root=repo) == "refused_root"
     assert not (repo / f"{SHA}.md").exists()
+
+
+def test_a_bad_hash_writes_nothing(tmp_path: Path) -> None:
+    env = {"REFERENCE_LIBRARY_ENABLED": "1", "REFERENCE_LIBRARY_ROOT": str(tmp_path)}
+    assert file_retained_fetch(TEXT, NEWS, "../outside", environ=env, root=tmp_path) == "bad_hash"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_file_without_form_reads_as_unknown(tmp_path: Path) -> None:
+    (tmp_path / "placed.md").write_text(
+        "# Let's Fail Step by Step\nAuthor: Yunjae Won\nClass: paper\n\nThe paper text.\n",
+        encoding="utf-8",
+    )
+    documents, _passages = load_shelf(tmp_path, [])
+    assert documents[0].form == "unknown"
 
 
 def test_hub_and_harness_name_one_host_directory() -> None:
@@ -131,9 +152,3 @@ def test_retain_stores_the_snapshot_and_does_not_file(tmp_path: Path) -> None:
     assert kept[0].content_text is None and kept[0].content_sha256
     assert calls and "INSERT INTO reading_document_snapshot" in str(calls[0][0])
     assert list(tmp_path.glob("*.md")) == []
-
-
-def documents_passage(root: Path) -> str:
-    documents, passages = load_shelf(root, [])
-    assert documents
-    return "\n".join(p.text for p in passages)

@@ -241,6 +241,11 @@ def _stage1_json_contract(trace_id: str) -> str:
     )
 
 
+def _same_shelf_url(left: str, right: str) -> bool:
+    """The seed page and a fetch of that same page. A trailing slash does not make a second page."""
+    return (left or "").strip().rstrip("/") == (right or "").strip().rstrip("/")
+
+
 class WorldPulseReadPipeline:
     def __init__(
         self,
@@ -857,8 +862,12 @@ class WorldPulseReadPipeline:
         return handoff
 
     def _file_reading_on_shelf(self, seed: WorldPulseReadSeedV1, evidence: list[SourceFetchEvidenceV1], document) -> None:
-        """Copy outside text onto the shelf. Repo paths and a failed write stay off it."""
-        title = (seed.title or "").strip() or None
+        """Copy outside text onto the shelf. Repo paths and a failed write stay off it.
+
+        The seed title belongs to the seed URL. A sibling page on the same site
+        keeps the heading taken from its own URL.
+        """
+        seed_title = (seed.title or "").strip() or None
         for item in evidence:
             if not item.content_text:
                 continue
@@ -866,13 +875,13 @@ class WorldPulseReadPipeline:
                 item.content_text,
                 item.url,
                 text_sha256(item.content_text),
-                title=title,
+                title=seed_title if _same_shelf_url(item.url, seed.url) else None,
                 form=fetch_representation(item),
             )
         if document is None:
             return
         file_retained_fetch(
-            document[1], seed.url, document[0], title=title, form="source_text",
+            document[1], seed.url, document[0], title=seed_title, form="source_text",
         )
 
     async def _retain_fetch_texts(self, evidence: list[SourceFetchEvidenceV1]) -> list[SourceFetchEvidenceV1]:

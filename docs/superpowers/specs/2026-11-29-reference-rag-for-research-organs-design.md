@@ -153,7 +153,7 @@ The vector-writer README change already on this branch stays. It removes a Qdran
 
 ## Acceptance checks
 
-- `library` lists every ingested document, and the printed total matches the table count.
+- `library` lists every ingested document. The printed total is the number of files. A matching table count stays unverified until a writer role exists (issue #4732).
 - `library <words>` returns the planted passage for a fixture query, with its locator and `refpsg:` id.
 - A query that shares no terms returns `no_hits` and no passage text.
 - Ingest refuses a path that resolves inside the repo, a worktree, `~/.claude`, `~/.orion`, or `graphify-out`.
@@ -167,6 +167,6 @@ The vector-writer README change already on this branch stays. It removes a Qdran
 
 ## Recommended next patch
 
-The shelf command is on main. A retained read now writes one markdown file into the shelf directory, one file per content hash. The heading is the reading's title when the seed has one. A `Form:` line says `tool_digest` for a web fetch and `source_text` for a page Hub read itself. A path inside the repo, a worktree, a session directory, or the shelf is refused. The shelf root is refused when it sits in those trees. Hub mounts that directory at `/var/lib/orion/reference-library` and leaves the rest of `/mnt/orion-fcc` read-only. The harness still reads `/mnt/orion-fcc/reference-library`. A failed write does not fail the read. Journals and chat are not inputs. Search counts the files in the directory. A matching table row stays unverified until a writer role exists (issue #4732).
+The shelf command is on main. A retained read now writes one markdown file into the shelf directory, one file per content hash. The heading is the reading's title on the seed page. A sibling page keeps the heading from its own URL. A `Form:` line says `tool_digest` for a web fetch and `source_text` for a page Hub read itself. A file with no `Form:` line lists as `unknown`. `dig library` prints that form. `Source:` stays in the header, so a search does not quote the URL as a passage. A path inside the repo, a worktree, a session directory, or the shelf is refused. The shelf root is refused when it sits in those trees. Hub mounts that directory at `/var/lib/orion/reference-library` and leaves the rest of `/mnt/orion-fcc` read-only. The harness still reads `/mnt/orion-fcc/reference-library`. A failed write does not fail the read. Journals and chat are not inputs. Search counts the files in the directory. A matching table row stays unverified until a writer role exists (issue #4732).
 
 PageIndex is not this patch. It still needs its own design.

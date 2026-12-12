@@ -22,6 +22,8 @@ from orion.reference_library.shelf import (
 
 logger = logging.getLogger(__name__)
 
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
 # Hub cannot mount /mnt/orion-fcc writable. The same host directory is mounted
 # here. The harness keeps reading /mnt/orion-fcc/reference-library.
 HUB_SHELF_ROOT = "/var/lib/orion/reference-library"
@@ -64,7 +66,6 @@ def shelf_markdown(
         f"Author: {cleaned}\n"
         f"Class: {source_class_for_url(url)}\n"
         f"Form: {label}\n"
-        f"\n"
         f"Source: {url}\n"
         f"\n"
         f"{body}\n"
@@ -82,8 +83,10 @@ def write_retained_fetch(
     """
     if not text or not text.strip():
         return "empty"
-    if not sha256 or not root.is_dir():
+    if not root.is_dir():
         return "root_missing"
+    if not _SHA256.fullmatch(sha256 or ""):
+        return "bad_hash"
     assert_library_root(root, shelf_forbidden(_running_repo(), Path.home()))
     dest = root / f"{sha256}.md"
     if dest.is_file():
@@ -115,7 +118,8 @@ def file_retained_fetch(
         return reason or "skipped"
     directory = root if root is not None else Path(env["REFERENCE_LIBRARY_ROOT"])
     if not source_is_outside(url, directory):
-        logger.warning("shelf_route_refused_source url=%s", url)
+        # Repo roots are the normal document seeds. A warning here would fire on every one of those reads.
+        logger.debug("shelf_route_refused_source url=%s", url)
         return "refused_source"
     try:
         status = write_retained_fetch(

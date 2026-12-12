@@ -241,7 +241,7 @@ services:
     dsn_env_keys: [DURABLE_RUNS_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
     dsn_from_root_env: false
-    # SELECT only, from app SQL (2026-12-11, re-read against services/orion-durable-runs/app).
+    # SELECT only. App SQL, plus the self-monitor sources in orion/self_monitor/collect.py.
     reads:
     - public.act_downstream_use
     - public.attention_salience_trace
@@ -281,9 +281,13 @@ services:
     - public.orion_project_step
     - public.orion_want_event
     - public.physiology_state
+    - public.prediction_action_bet
+    - public.prediction_bill_forecast
     - public.prediction_effect_estimate
     - public.prediction_exceedance
+    - public.prediction_forecast
     - public.prediction_joint_surprise
+    - public.prediction_reachable_forecast
     - public.prediction_turn_self_bet
     - public.retro_play_sessions
     - public.retro_sitting
@@ -301,6 +305,7 @@ services:
     - public.vision_motion_story
     - public.vision_motion_story_verdict
     - public.vision_office_session
+    - public.vision_percept_expectation
     - public.vision_presence_transition
     - public.want_ledger
     - public.world_pulse_read_seed
@@ -424,7 +429,7 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
     - name: public.personality_weight_history
-      privileges: [INSERT, UPDATE, SELECT]
+      privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/personality_store.py
     - name: public.referent_alias
       privileges: [INSERT, UPDATE, SELECT]

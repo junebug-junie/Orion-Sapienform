@@ -16,9 +16,13 @@ issue #4201 is still open: an allowed exec can still reach the Postgres superuse
 
 issue #3680 is still open: Orion's turns can still reach Postgres as superuser through the docker socket, and orion_readonly is not the boundary. This pull request does not close it.
 
+issue #5055: re-running a role SQL file resets that role's password. This pull request does not split the password out of the file.
+
+issue #5056: the grant scan does not see SQL outside the service app directory. The five self-monitor reads are listed by hand here. The scan is not widened in this pull request.
+
 ## What this changes
 
-The grant list and the five role files now include the privileges that are already live. A later drift check can match the database without calling those grants extra.
+The grant list matches the live roles. One of the first thirteen privileges was a mistake and is revoked: weight history only inserts, so it does not keep UPDATE. Five self-monitor reads are added. The grant scan now fails when service code updates a row without UPDATE.
 
 ## What this does not do
 
@@ -26,15 +30,16 @@ It does not re-apply the role SQL. It does not restart the six services. It does
 
 ## Summary
 
-- durable-runs: UPDATE on the personality cursor, the weight history, and the six temporal-self tables it upserts.
-- gpu-pool: UPDATE on `gpu_pool_leases`.
+- durable-runs: UPDATE on the personality cursor and the six temporal-self tables it upserts. Weight history stays INSERT and SELECT. The UPDATE granted by mistake is revoked. SELECT on `prediction_action_bet`, `prediction_bill_forecast`, `prediction_forecast`, `prediction_reachable_forecast`, and `vision_percept_expectation`.
+- gpu-pool: UPDATE on `gpu_pool_leases`. SELECT stays on `gpu_pool.checkpoint_migrations` only.
 - memory-consolidation: UPDATE on `referent_projection`, and SELECT on Hub's `attention_loop_outcome`.
 - prediction: UPDATE on `prediction_weather_hourly`.
 - vision-window: UPDATE on `substrate_embodied_presence`. The table stays owned by sql-writer.
+- The grant scan fails when service app SQL does a plain UPDATE, an insert that updates the existing row, or SELECT FOR UPDATE, without UPDATE.
 
 ## Outcome moved
 
-The recorded grants match the thirteen privileges applied on 2026-12-12. After those grants, presence, GPU leases, and the temporal-self state each gained a new row, and the permission denials stopped.
+The recorded grants match the live roles. After the first grants, presence, GPU leases, and the temporal-self state each gained a new row. The missed minutes are not filled back in. Presence keeps only the latest snapshot per stream.
 
 ## Current architecture
 
@@ -47,6 +52,7 @@ The grant list and the generated role files. No service code, no compose, no env
 ## Files changed
 
 - `config/integration/postgres_table_writers.yaml`
+- `orion/postgres/sql_grant_scan.py`
 - the five `scripts/sql/2026-12-11_create_role_orion_*.sql` files for durable-runs, gpu-pool, memory-consolidation, prediction, and vision-window
 
 ## Schema / bus / API changes
@@ -59,7 +65,29 @@ The grant list only. No `.env_example` key. The ceiling stays 23.
 
 ## Tests run
 
-`tests/test_d1_swing1_role_sql.py`, `tests/test_check_postgres_table_writers.py`, and `tests/test_check_postgres_live_drift.py`: 64 passed. `scripts/check_postgres_table_writers.py` ok. `scripts/check_host_reach.py` ok, 23 superuser DSN files.
+`tests/test_d1_swing1_role_sql.py`, `tests/test_check_postgres_table_writers.py`, and `tests/test_check_postgres_live_drift.py`: 64 passed. `scripts/check_postgres_table_writers.py` ok (378 tables with a writer). `scripts/check_host_reach.py` ok, 23 superuser DSN files.
+
+`scripts/check_postgres_live_drift.py` from this worktree, without `--require-sessions`, exit 0:
+
+```text
+tables: 412 live, 428 in the registry; roles: 11 live, 11 required, 22 planned
+new tables: none
+missing tables: none
+dropped on purpose and absent: 16
+resurrected: none
+unknown roles: none
+missing roles: none
+planned roles not created yet: 22
+planned roles already live: none
+grants compared: orion_durable_runs, orion_exo_exploration, orion_gpu_pool, orion_hardware_watch, orion_memory_consolidation, orion_prediction, orion_vision_window
+missing grants: none
+extra grants: none
+missing reads: none
+wrong login: none
+check_postgres_live_drift: ok
+```
+
+`--require-sessions` fails only because `orion_exo_exploration` has no session. That was already true. It is not this change.
 
 ## Evals run
 
@@ -71,7 +99,19 @@ No image change. The live grants were checked before this pull request: each rol
 
 ## Review findings fixed
 
-None yet. This pull request is the record of the live fix.
+- Finding: weight history was given UPDATE, and its SQL only inserts or does nothing on conflict.
+  - Fix: revoked live. The grant list and the durable-runs role file are INSERT and SELECT.
+  - Evidence: live UPDATE is false and INSERT is true. Drift says extra grants none.
+- Finding: five self-monitor reads were refused and were not on the grant list.
+  - Fix: SELECT granted live and added to durable-runs reads.
+  - Evidence: those five SELECTs are true live. Drift says missing grants none.
+- Finding: the scan treated any write privilege as enough for an upsert.
+  - Fix: the scan reports a plain UPDATE, an upsert that updates, and SELECT FOR UPDATE when UPDATE is missing.
+  - Evidence: `test_app_sql_names_only_tables_the_role_can_use` passed for the six services.
+- Finding: the report did not carry the drift output.
+  - Fix: the exit-0 output is in Tests run.
+- Not fixed here: re-running a role file resets the password. issue #5055.
+- Not fixed here: the scan still only reads `services/<service>/app`. issue #5056.
 
 ## Restart required
 
@@ -79,8 +119,18 @@ No. The privileges are already in the database. Merging this does not change a r
 
 ## Risks / concerns
 
-A person who re-runs a role file also resets that role's password from the service `.env`. Do not re-run them for this change. The drift check was not re-run after this file edit. issue #4201 and issue #3680 stay open.
+Do not re-run the role files. Re-running resets the password from the service env file. issue #5055 tracks a grant-only apply. Nothing compares the live password to the env file.
+
+The missed writes from about 02:35Z to 03:02Z are not filled back in. Orion counted 979 permission-denied lines in that window. That count was not re-counted here.
+
+The scan does not see SQL outside the service app directory. issue #5056. The five self-monitor reads are listed by hand until that is fixed.
+
+Orion's read role is not given these tables. That stays locked.
+
+The self-monitor row at 03:01Z names the six failed sources. The next row had not been written at 03:52Z. Whether that next row is clean is UNVERIFIED.
+
+issue #4201 and issue #3680 stay open. Swings 2, 3, and 4 are not started.
 
 ## PR link
 
-Filled after `gh pr create`.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5053

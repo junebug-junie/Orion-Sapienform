@@ -468,14 +468,17 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   prompt budget (floor 8,000 characters; `GET /api/debug/session-threads` shows `budget_chars`).
 - **The PR comment.** For a thread with a pull request and real questions, Hub posts one comment on the
   PR with Orion's GitHub token (`ORION_GITHUB_TOKEN`, user `orion-sapienform`), headed "Orion's
-  review questions (session-thread round-up)". Code posts it, not the model. It only ever posts on
+  review questions (session-thread round-up)". A parsed `NO QUESTIONS` answer is posted too, headed
+  "Orion has no new questions (session-thread round-up)", and it says this read only. A later one
+  does not post again once that comment is up. The comment names the head commit when Hub recorded
+  one, and says when it did not. A closing note is not posted. Code posts the comment, not the model. It only ever posts on
   `HUB_SESSION_ROUNDUP_GITHUB_REPO`, and only after it read the PR back: the number must be an open pull
   request whose head branch is the thread's branch. `@name` and `#123` are broken so nobody is pinged
   and no issue is linked. No token or an API error
   is logged and the turn is kept. Off: `HUB_SESSION_ROUNDUP_PR_COMMENTS=false`. Before each round Hub
   reads each thread's PR state; a closed or merged PR gets a `[Hub]` line in the prompt, so Orion knows
   its questions there reach only the session.
-- **At most 3 rounds of questions per thread** (so Orion writes on a PR at most 3 times). Once
+- **At most 3 rounds of questions per thread** (so Orion asks questions on a PR at most 3 times). Once
   Orion has used them on a thread (`core.MAX_QUESTION_ROUNDS_PER_THREAD = 3`), a session reply is still read at the next round-up, but
   the prompt marks the thread ANSWER PHASE (no spec again, no new questions) and whatever Orion writes
   for it is stored as a closing note: status `closed`, never posted on the PR, shown to the session as

@@ -2594,22 +2594,35 @@ class SessionRoundupLoop:
         return {"applied": roundup_id, **counts}
 
     async def _comment(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer) -> bool:
-        """One PR comment for real, parsed questions. Never fails the round."""
+        """One PR comment for parsed questions, or for a no-questions answer. Never fails the round.
+
+        A closing note stays off the pull request: it can still hold question lines Orion wrote
+        after the last question round. An unparsed reply stays off it too."""
         if (not self.pr_comments or self._commenter is None or not thread.get("pr_number")
-                or answer.no_questions or answer.unparsed or answer.closing or turn.get("pr_comment_url")):
+                or answer.unparsed or answer.closing or turn.get("pr_comment_url")):
             return False
-        questions = core.comment_questions(answer.text)
-        if not questions:
-            return False
+        if answer.no_questions:
+            prior = await thread_turns(pool, [thread["thread_id"]])
+            if core.no_questions_already_posted(prior, except_turn_id=turn.get("turn_id")):
+                logger.info("session_thread_pr_comment_skipped thread=%s pr=%s why=no_questions_already_posted",
+                            thread["thread_id"], thread["pr_number"])
+                return False
+            body = core.pr_no_questions_comment_body(
+                thread_id=thread["thread_id"], head_sha=(turn.get("meta") or {}).get("head_sha"))
+        else:
+            questions = core.comment_questions(answer.text)
+            if not questions:
+                return False
+            body = core.pr_comment_body(thread_id=thread["thread_id"], questions=questions)
         try:
             url = await self._commenter.post(
-                int(thread["pr_number"]),
-                core.pr_comment_body(thread_id=thread["thread_id"], questions=questions),
-                branch=thread.get("branch"))
+                int(thread["pr_number"]), body, branch=thread.get("branch"))
             if not url:
                 return False
             await set_pr_comment_url(pool, turn["turn_id"], url)
-            logger.info("session_thread_pr_comment thread=%s pr=%s url=%s", thread["thread_id"], thread["pr_number"], url)
+            logger.info("session_thread_pr_comment thread=%s pr=%s kind=%s url=%s",
+                        thread["thread_id"], thread["pr_number"],
+                        "no_questions" if answer.no_questions else "questions", url)
             return True
         except Exception as exc:  # noqa: BLE001 -- the turn is stored; a comment is extra
             logger.warning("session_thread_pr_comment_error thread=%s err=%s", thread["thread_id"], exc)

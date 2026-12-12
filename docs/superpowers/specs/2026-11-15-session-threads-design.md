@@ -123,8 +123,9 @@ Rules that carry weight:
 - A run that has not ended 30 minutes after its deadline fails the round, so one stuck run cannot block
   later rounds.
 - Code posts the PR comment. Only on the configured repo, and only on an open pull request whose head
-  branch is the thread's branch. `@name` and `#123` are broken. `NO QUESTIONS` and unparsed replies are
-  never posted.
+  branch is the thread's branch. `@name` and `#123` are broken. A parsed `NO QUESTIONS` answer is
+  posted once per thread, as its own comment, and the comment says this read only. Unparsed replies
+  are never posted. A closing note is never posted.
 - **One round of questions per thread** (`MAX_QUESTION_ROUNDS_PER_THREAD = 1` in
   `orion/session_threads/core.py`, a constant, no env key). A thread whose Orion turns include one with
   questions (not `NO QUESTIONS`, not a closing note, not a re-queued `unparsed` reply) is in its ANSWER

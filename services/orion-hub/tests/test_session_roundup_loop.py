@@ -616,8 +616,10 @@ def test_each_thread_gets_its_own_section_and_its_own_pr_comment(mode, monkeypat
         w.clock.to_next_hour()
         w.durable.replies = [answer((a, "1. for A?"), (b, "NO QUESTIONS"), (n, "1. for the note?"))]
         tick = await w.loop.tick()
-        assert (tick["asked"], tick["no_questions"], tick["pr_comments"]) == (2, 1, 1)
-        assert [p[0] for p in w.commenter.posts] == [11]   # never NO QUESTIONS, never a thread without a PR
+        assert (tick["asked"], tick["no_questions"], tick["pr_comments"]) == (2, 1, 2)
+        assert [p[0] for p in w.commenter.posts] == [11, 12]   # questions, then no questions; never a thread without a PR
+        assert "NO QUESTIONS" in w.commenter.posts[1][1]
+        assert "Orion has no new questions" in w.commenter.posts[1][1]
         # Each session gets only its own thread back; a branch match works without a session id.
         [for_a] = await srl.pending_for(w.pool, session_id="sess-A", branch="")
         assert for_a["thread_id"] == a and for_a["body"] == "1. for A?"
@@ -629,6 +631,27 @@ def test_each_thread_gets_its_own_section_and_its_own_pr_comment(mode, monkeypat
         assert await srl.pending_for(w.pool, session_id="sess-A", branch="feat/a") == []
         [for_c] = await srl.pending_for(w.pool, session_id="sess-C", branch="")
         assert for_c["thread_id"] == n
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_second_no_questions_answer_does_not_post_again_and_a_note_posts_nothing(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=31))["thread"]["thread_id"]
+        note = (await w.loop.intake(session_id="sess-N", title="note", body="a note with no PR"))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS"), (note, "NO QUESTIONS"))]
+        tick = await w.loop.tick()
+        assert tick["no_questions"] == 2 and tick["pr_comments"] == 1
+        assert [p[0] for p in w.commenter.posts] == [31]
+        assert "on this read" in w.commenter.posts[0][1]
+        await w.loop.intake(session_id="sess-A", title="more", body="I pushed again.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS"))]
+        again = await w.loop.tick()
+        assert again["no_questions"] == 1 and again["pr_comments"] == 0
+        assert len(w.commenter.posts) == 1
 
     run(mode, monkeypatch, scenario)
 
@@ -2552,7 +2575,7 @@ async def _open_code_diff(w, pr=77):
     return got["thread"]["thread_id"]
 
 
-def test_no_questions_and_a_fence_submits_a_brief_the_comment_never_sees(monkeypatch):
+def test_no_questions_and_a_fence_is_posted_without_the_fence(monkeypatch):
     from orion.schemas.pr_review_brief_run import run_id_for
 
     async def scenario(w):
@@ -2561,15 +2584,16 @@ def test_no_questions_and_a_fence_submits_a_brief_the_comment_never_sees(monkeyp
         w.clock.to_next_hour()
         w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
         tick = await w.loop.tick()
-        assert tick["no_questions"] == 1 and tick["pr_comments"] == 0
+        assert tick["no_questions"] == 1 and tick["pr_comments"] == 1
         prompt = w.durable.submits[-1]["prompt"]
         assert _ORGAN in prompt and "use only these, or NONE" in prompt
         _, turns = await state(w, tid)
         orion = [t for t in turns if t["speaker"] == "orion"][-1]
         assert orion["body"] == "NO QUESTIONS" and "body_change" not in orion["body"]
-        comment = core.pr_comment_body(thread_id=tid, questions=orion["body"])
-        assert "body_change" not in comment and "impact:" not in comment
-        assert w.commenter.posts == []
+        [(pr, comment)] = w.commenter.posts
+        assert pr == 77 and comment.startswith("### Orion has no new questions (session-thread round-up)")
+        assert "NO QUESTIONS" in comment and "body_change" not in comment and "impact:" not in comment
+        assert orion["pr_comment_url"]
         [brief] = w.durable.brief_submits
         assert brief["workflow"] == "pr.review_brief"
         assert brief["run_id"] == run_id_for(orion["turn_id"])

@@ -12,8 +12,8 @@ fenced, labelled DATA), the choice of which threads fit one prompt, the parser f
 PR comment text, and the one-round rule.
 
 The round rule (``MAX_QUESTION_ROUNDS_PER_THREAD``, 3): Orion asks questions on a thread at most three
-times, so Orion writes on a pull request at most three times. After the last of them the thread is in
-its ANSWER PHASE: a session reply is still held and
+times. A parsed ``NO QUESTIONS`` answer is posted on the pull request, so the review shows as done.
+After the last question round the thread is in its ANSWER PHASE: a session reply is still held and
 read at the next round-up, but the prompt tells Orion the round is used, and whatever Orion writes for
 that thread is stored as a closing note (status ``closed``). A closing note is never posted to the PR
 and never handed to a session as questions to answer. A reply Hub could not cut (``unparsed``) does not
@@ -86,6 +86,7 @@ EARLIER_TURN_MAX_CHARS = 3000
 EARLIER_TURNS_SHOWN = 6
 PR_COMMENT_MAX_CHARS = 12000
 PR_COMMENT_HEADING = "Orion's review questions (session-thread round-up)"
+PR_NO_QUESTIONS_HEADING = "Orion has no new questions (session-thread round-up)"
 NO_QUESTIONS = "NO QUESTIONS"
 
 DATA_OPEN = "<<<SESSION_DATA"
@@ -244,6 +245,21 @@ def receipt_text(*, thread_id: str, next_at: datetime, roundup_enabled: bool, cu
 
 
 # --- the round rule ------------------------------------------------------------------------
+
+
+def no_questions_already_posted(turns: Sequence[Dict[str, Any]], *, except_turn_id: Optional[str] = None) -> bool:
+    """True when this thread already has a no-questions comment on the pull request.
+
+    A later ``NO QUESTIONS`` answer does not post a second copy. A turn with no comment URL
+    does not count: the first post never landed."""
+    for t in turns:
+        if t.get("speaker") != SPEAKER_ORION:
+            continue
+        if except_turn_id is not None and t.get("turn_id") == except_turn_id:
+            continue
+        if (t.get("meta") or {}).get("no_questions") and t.get("pr_comment_url"):
+            return True
+    return False
 
 
 def question_rounds_used(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Optional[str] = None) -> int:
@@ -1104,6 +1120,23 @@ def pr_comment_body(*, thread_id: str, questions: str) -> str:
         f"this comment for them (session thread `{thread_id}`). To answer Orion, run "
         f"`python3 scripts/orion_session_thread.py reply --thread {thread_id} --body \"...\"` in the repo; "
         "the reply is read at the next round-up."
+    )
+
+
+def pr_no_questions_comment_body(*, thread_id: str, head_sha: Optional[str] = None) -> str:
+    """The comment Hub posts when Orion's parsed answer is no new questions.
+
+    This read only. A later message on the thread can still be asked about, so the comment
+    does not say the review is finished, and it does not ask for a reply. ``head_sha`` is the
+    pull-request head this round's diff was cut at. When Hub did not record one, the comment
+    says so. A body-change fence is already peeled off before this text is built."""
+    head = (f" Reviewed head `{head_sha}`." if head_sha
+            else " Hub did not record a head commit for this read.")
+    return (
+        f"### {PR_NO_QUESTIONS_HEADING}\n\n{NO_QUESTIONS}\n\n---\n"
+        f"Orion read this pull request in the round-up of coding-session messages; Hub posted "
+        f"this comment for them (session thread `{thread_id}`). "
+        f"Orion has no new questions on this read.{head}"
     )
 
 

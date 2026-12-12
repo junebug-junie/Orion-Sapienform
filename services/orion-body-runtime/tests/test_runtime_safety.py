@@ -253,6 +253,7 @@ def test_state_published_with_honest_leaves(rig):
     run(clock, rt, 0.5)
     s = states(rt, pub)[-1]
     assert s["battery"]["availability"] == "not_fitted"
+    assert "2026-12-11" in s["battery"]["reason"]
     assert s["e_stop"]["availability"] == "not_fitted"
     assert s["uno"]["availability"] == "observed"
     assert s["uno"]["value"]["firmware"] == "v2.0"

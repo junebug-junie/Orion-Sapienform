@@ -240,7 +240,7 @@ class BodyTracker:
 
         battery = PhysicalBodyLeafV1(
             availability="not_fitted", source="body_atlas:declared",
-            reason="no battery sense path (issue #4448 allowance)",
+            reason="no battery sense path (Juniper 2026-12-11: this car will never have a meter)",
         )
         e_stop = self._estop_leaf(t, t_obs, age)
         prov = {"producer": SOURCE, "node": self.node, "owner_reason": owner.reason}

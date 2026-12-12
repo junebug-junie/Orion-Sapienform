@@ -54,6 +54,84 @@ def _tick(worker):
     return worker._store.save_attention_broadcast.call_args.args[0]
 
 
+def test_world_body_is_not_a_contest_candidate(monkeypatch) -> None:
+    w = _worker(monkeypatch, world_first=True)
+    w._store.fetch_chat_turn_times.return_value = []
+    ids = [c.source_id for c in w._world_first_external_candidates(datetime.now(timezone.utc))]
+    assert "world:chat" in ids
+    assert "world:body" not in ids
+
+
+def test_world_body_hold_ships_on(monkeypatch) -> None:
+    monkeypatch.delenv("ATTENTION_WORLD_BODY_ENABLED", raising=False)
+    w = _worker(monkeypatch, world_first=True)
+    assert w._settings.attention_world_body_enabled is True
+
+
+def test_hold_flag_off_omits_the_keys_from_the_written_row(monkeypatch) -> None:
+    monkeypatch.setenv("ATTENTION_WORLD_BODY_ENABLED", "false")
+    w = _worker(monkeypatch, world_first=True)
+    w._store.fetch_chat_turn_times.return_value = []
+    proj = _tick(w)
+    assert w._store.save_attention_broadcast.call_args.kwargs["include_world_body_hold"] is False
+    assert proj.held_open_loop_id is None
+    history = w._store.save_attention_broadcast_history.call_args.kwargs
+    assert history["include_world_body_hold"] is False
+
+
+def test_live_session_hold_does_not_take_the_chat_slot(monkeypatch) -> None:
+    import threading
+
+    from orion.schemas.physical_body import (
+        PhysicalBodyLeafV1,
+        PhysicalBodyOrionSessionV1,
+        PhysicalBodyStateV1,
+    )
+    from orion.substrate.attention.scoring import open_loop_id
+    from orion.substrate.world_body_hold import WorldBodyHold
+
+    monkeypatch.setenv("ATTENTION_WORLD_BODY_ENABLED", "true")
+    w = _worker(monkeypatch, world_first=True)
+    now = datetime.now(timezone.utc)
+    leaf = PhysicalBodyLeafV1(availability="not_fitted", source="test", reason="not_fitted")
+    observed = PhysicalBodyLeafV1(availability="observed", observed_at=now, source="test")
+    w._world_body_lock = threading.Lock()
+    w._world_body_hold = WorldBodyHold()
+    w._world_body_received_at = now
+    w._world_body_state = PhysicalBodyStateV1(
+        event_id="evt-live",
+        observed_at=now,
+        control_mode="SAFE_IDLE",
+        command_owner="none",
+        pi=observed,
+        uno=observed,
+        serial=observed,
+        motor_driver=observed,
+        battery=leaf,
+        e_stop=leaf,
+        orion_session=PhysicalBodyOrionSessionV1(
+            lease_id="lease-arm-1",
+            who="juniper",
+            status="live",
+            armed_at=now,
+            live_at=now,
+            expires_at=now + timedelta(minutes=30),
+            moves_max=3,
+        ),
+    )
+    w._store.fetch_chat_turn_times.return_value = [
+        now - timedelta(days=d, minutes=40) for d in range(1, 7)
+    ] + [now - timedelta(minutes=1)]
+    before = list(w._world_body_state.model_dump())
+    proj = _tick(w)
+    assert proj.attended_node_ids == ["world:chat"]
+    assert proj.held_open_loop_id == open_loop_id("world:body lease-arm-1")
+    assert proj.held_node_ids == ["world:body", "lease-arm-1"]
+    assert proj.held_open_loop_id not in [loop.id for loop in proj.frame.open_loops]
+    assert w._store.save_attention_broadcast.call_args.kwargs["include_world_body_hold"] is True
+    assert list(w._world_body_state.model_dump()) == before
+
+
 def test_flag_on_reads_chat_and_attends_the_busy_world(monkeypatch) -> None:
     w = _worker(monkeypatch, world_first=True)
     now = datetime.now(timezone.utc)

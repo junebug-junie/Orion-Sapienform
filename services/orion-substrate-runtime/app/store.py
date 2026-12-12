@@ -706,8 +706,11 @@ class BiometricsSubstrateStore:
             payload = json.loads(payload)
         return model.model_validate(payload)
 
-    def _save_projection(self, table: str, projection: Any) -> None:
+    def _save_projection(
+        self, table: str, projection: Any, *, projection_json: dict | None = None
+    ) -> None:
         now = datetime.now(timezone.utc)
+        payload = projection.model_dump(mode="json") if projection_json is None else projection_json
         with self._engine.begin() as conn:
             conn.execute(
                 text(
@@ -722,10 +725,16 @@ class BiometricsSubstrateStore:
                 {
                     "projection_id": projection.projection_id,
                     "generated_at": projection.generated_at,
-                    "projection_json": Json(projection.model_dump(mode="json")),
+                    "projection_json": Json(payload),
                     "created_at": now,
                 },
             )
+
+    @staticmethod
+    def _broadcast_json(projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool) -> dict:
+        from orion.substrate.world_body_hold import broadcast_row
+
+        return broadcast_row(projection, include_hold=include_world_body_hold)
 
     def load_attention_broadcast(
         self, projection_id: str = "substrate.attention.broadcast.v1"
@@ -736,11 +745,23 @@ class BiometricsSubstrateStore:
             AttentionBroadcastProjectionV1,
         )
 
-    def save_attention_broadcast(self, projection: AttentionBroadcastProjectionV1) -> None:
-        self._save_projection("substrate_attention_broadcast_projection", projection)
+    def save_attention_broadcast(
+        self, projection: AttentionBroadcastProjectionV1, *, include_world_body_hold: bool = False
+    ) -> None:
+        self._save_projection(
+            "substrate_attention_broadcast_projection",
+            projection,
+            projection_json=self._broadcast_json(
+                projection, include_world_body_hold=include_world_body_hold
+            ),
+        )
 
     def save_attention_broadcast_history(
-        self, projection: AttentionBroadcastProjectionV1, *, retention_hours: float
+        self,
+        projection: AttentionBroadcastProjectionV1,
+        *,
+        retention_hours: float,
+        include_world_body_hold: bool = False,
     ) -> None:
         """Append one broadcast-history row per tick; prunes rows beyond retention.
 
@@ -778,7 +799,11 @@ class BiometricsSubstrateStore:
                 {
                     "log_id": f"broadcast-{digest}",
                     "generated_at": generated_at,
-                    "projection_json": Json(projection.model_dump(mode="json")),
+                    "projection_json": Json(
+                        self._broadcast_json(
+                            projection, include_world_body_hold=include_world_body_hold
+                        )
+                    ),
                     "created_at": now,
                 },
             )

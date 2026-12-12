@@ -213,6 +213,22 @@ def body_traverse_posterior_enabled() -> bool:
     return _BODY_TRAVERSE_POSTERIOR_ENABLED
 
 
+# Newest broadcast row a car act may stamp. A stored ceiling, not a median read at bind time.
+# Issue #3456 measured broadcast gaps at 37s, then 117s, then 138s. 360 covers that cluster
+# and still refuses a row from a log that has been dead for hours.
+_WORLD_BODY_STAMP_MAX_AGE_SEC = 360.0
+
+
+def configure_world_body_stamp_max_age(seconds: float) -> None:
+    """ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC. The body actor's stamp window."""
+    global _WORLD_BODY_STAMP_MAX_AGE_SEC
+    _WORLD_BODY_STAMP_MAX_AGE_SEC = float(seconds)
+
+
+def world_body_stamp_max_age_sec() -> float:
+    return _WORLD_BODY_STAMP_MAX_AGE_SEC
+
+
 def act_may_answer_loop(act: ActV1, outcome_note: str | None) -> bool:
     """May this close write Orion's ``acted`` verdict on the loop the act is bound to?
 
@@ -243,7 +259,10 @@ _BROADCAST_AT_SQL = text(
            projection_json->>'selected_action_type' AS selected_action_type,
            projection_json->>'selected_open_loop_id' AS selected_open_loop_id,
            projection_json->'attended_node_ids' AS attended_node_ids,
-           projection_json->>'dwell_ticks' AS dwell_ticks
+           projection_json->>'dwell_ticks' AS dwell_ticks,
+           projection_json->>'held_open_loop_id' AS held_open_loop_id,
+           projection_json->'held_node_ids' AS held_node_ids,
+           projection_json->>'held_since' AS held_since
       FROM substrate_attention_broadcast_log
      WHERE generated_at <= :at AND generated_at > :since
      ORDER BY generated_at DESC
@@ -259,8 +278,21 @@ def bind_act_to_workspace(conn: Any, *, actor: str, opened_at: datetime) -> str 
     if not refs or not _WORKSPACE_BINDING_ENABLED:
         return None
     from orion.autonomy.self_shed import WINNER_MAX_AGE_SEC, bind_workspace_winner
+    from orion.schemas.attention_candidate import WORLD_BODY_SOURCE_ID
+    from orion.substrate.world_body_hold import hold_loop_id_from_row
 
     at = _aware(opened_at)
+    # The car session is a hold beside the winner. It does not use the 90 second
+    # contest window, dwell ticks, or selected_open_loop_id. One newest row only:
+    # an empty newer row must not fall through to an older hold.
+    if refs == (WORLD_BODY_SOURCE_ID,):
+        row = conn.execute(
+            _BROADCAST_AT_SQL,
+            {"at": at, "since": at - timedelta(seconds=_WORLD_BODY_STAMP_MAX_AGE_SEC)},
+        ).mappings().first()
+        return hold_loop_id_from_row(
+            row, opened_at=at, max_age_sec=_WORLD_BODY_STAMP_MAX_AGE_SEC,
+        )
     row = conn.execute(_BROADCAST_AT_SQL, {"at": at, "since": at - timedelta(seconds=WINNER_MAX_AGE_SEC)}).mappings().first()
     if row is None:
         return None

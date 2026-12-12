@@ -3,9 +3,10 @@
 Pure functions. The runtime calls them on each state snapshot; nothing here
 publishes, opens a device, or runs a subprocess.
 
-- audio_leaf: the C920 mic, read from /proc/asound. Never runs `arecord`:
-  as user hermes (not in the `audio` group) `arecord -l` prints "no
-  soundcards found", which produced the false not_fitted on 2026-12-05.
+- audio_leaf: the C920 mic and a USB speaker, read from /proc/asound.
+  Never runs `arecord`: as user hermes (not in the `audio` group)
+  `arecord -l` prints "no soundcards found", which produced the false
+  not_fitted on 2026-12-05. The Pi headphone jack and HDMI are not the speaker.
 - camera_leaf: from Retina's local health on Hermes (age of the newest
   in-memory ring frame), never from config and never from uploads.
 """
@@ -57,54 +58,68 @@ def _read(path: Path) -> Optional[str]:
         return None
 
 
-def _usb_capture_cards(root: Path) -> list[dict[str, str]]:
-    """USB-Audio cards whose stream0 has a Capture section.
+def _usb_stream_cards(root: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """USB-Audio cards split into capture and playback.
 
-    Only USB-Audio cards have a stream0 file; its first line names the device
-    ("HD Pro Webcam C920 at usb-..., high speed : USB Audio") and a line
-    "Capture:" starts the capture section. Playback-only cards have no
-    "Capture:" line.
+    Only USB-Audio cards have a stream0 file. Its first line names the device.
+    A line "Capture:" or "Playback:" starts that section. The Pi headphone
+    jack and HDMI cards have no stream0, so they are not the speaker.
     """
-    found: list[dict[str, str]] = []
+    capture: list[dict[str, str]] = []
+    playback: list[dict[str, str]] = []
     try:
         cards = sorted(p for p in root.glob("card[0-9]*") if p.is_dir())
     except OSError:
-        return found
+        return capture, playback
     for card in cards:
         text = _read(card / "stream0")
         if not text:
             continue
         lines = text.splitlines()
-        if not any(line.strip() == "Capture:" for line in lines):
+        has_capture = any(line.strip() == "Capture:" for line in lines)
+        has_playback = any(line.strip() == "Playback:" for line in lines)
+        if not has_capture and not has_playback:
             continue
         first = lines[0].strip() if lines else ""
         name = first.split(" at ", 1)[0].strip() or card.name
-        found.append({"card": card.name, "name": name, "stream": str(card / "stream0")})
-    return found
+        row = {"card": card.name, "name": name, "stream": str(card / "stream0")}
+        if has_capture:
+            capture.append(row)
+        if has_playback:
+            playback.append(row)
+    return capture, playback
 
 
 def audio_leaf(
     proc_asound_root: str | Path = "/proc/asound",
     now: Optional[datetime] = None,
 ) -> PhysicalBodyLeafV1:
-    """observed when a USB-Audio card with a Capture section is present,
-    unreachable otherwise (including /proc/asound missing or unreadable)."""
+    """observed when a USB-Audio card has a Capture or Playback section.
+
+    unreachable when /proc/asound is missing, unreadable, or has neither.
+    playback is true only when a USB stream0 has a Playback section.
+    """
 
     t = now or _utcnow()
     root = Path(proc_asound_root)
-    cards = _usb_capture_cards(root)
-    if cards:
+    capture, playback = _usb_stream_cards(root)
+    if capture or playback:
         return PhysicalBodyLeafV1(
             availability="observed",
             observed_at=t,
             source=AUDIO_SOURCE,
-            value={"cards": cards, "capture": True, "playback": False},
+            value={
+                "cards": capture,
+                "playback_cards": playback,
+                "capture": bool(capture),
+                "playback": bool(playback),
+            },
         )
     return PhysicalBodyLeafV1(
         availability="unreachable",
         observed_at=t,
         source=AUDIO_SOURCE,
-        reason=f"no USB-Audio card with a Capture section under {root}",
+        reason=f"no USB-Audio card with a Capture or Playback section under {root}",
     )
 
 

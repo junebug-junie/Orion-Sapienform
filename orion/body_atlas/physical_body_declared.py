@@ -103,11 +103,25 @@ HERMES_DECLARED_PARTS: tuple[DeclaredPhysicalPartFactV1, ...] = (
             "fitted": "true",
             "evidence_path": "/proc/asound/card1/stream0",
             "probe": "/proc/asound/card1/stream0 on hermes, 2026-12-08 20:05 UTC",
-            "speaker": "none: the C920 has no playback device",
-            "speaker_fitted": "false",
+            "speaker": "separate USB device, sensor:speaker:hermes",
+            "speaker_fitted": "true",
             "note": "the 2026-12-05 'not_fitted' came from arecord -l run as user hermes, "
             "which is not in the audio group and so prints 'no soundcards found'; "
             "use /proc/asound, not arecord, as the probe",
+        },
+    ),
+    DeclaredPhysicalPartFactV1(
+        part_id="sensor:speaker:hermes",
+        atlas_kind="sensor",
+        role="speaker",
+        evidence="observed_runtime",
+        facts={
+            "device": "Jieli Technology USB Composite Device, ALSA card 4, playback only (pcm0p)",
+            "fitted": "true",
+            "evidence_path": "/proc/asound/card4/stream0",
+            "probe": "/proc/asound/card4/stream0 on hermes, 2026-12-12, Playback section",
+            "note": "not the Pi headphone jack (card 0) and not HDMI (cards 2 and 3). "
+            "Those have no USB stream0. The speech bridge is not built.",
         },
     ),
     DeclaredPhysicalPartFactV1(

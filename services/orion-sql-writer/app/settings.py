@@ -1002,6 +1002,12 @@ class Settings(BaseSettings):
     # Body car SHADOW (Phase 4 spec section 4.4): graded traverse closes update act:traverse only when on. Shipped off
     # by the parent spec's lock (orion/grammar/act_ledger.py configure_body_traverse_posterior).
     orion_body_traverse_posterior: bool = Field(False, alias="ORION_BODY_TRAVERSE_POSTERIOR")
+    # How old the newest broadcast row may be when a car act stamps the session hold.
+    # A stored ceiling. The bind does not compute a median. Default 360 covers the
+    # slow broadcast gaps in issue #3456 and still refuses a log that has been dead for hours.
+    attention_world_body_stamp_max_age_sec: float = Field(
+        360.0, gt=0, alias="ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC"
+    )
 
     @property
     def route_map_degraded(self) -> bool:

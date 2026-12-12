@@ -3956,10 +3956,10 @@ channels:
     message_kind: "physical_body.state.v1"
     producer_services: ["orion-body-runtime"]
     # sql-writer (Phase 4) stores only rows with change_kind set into embodied_body_event.
-    consumer_services: ["orion-hub", "orion-sql-writer"]
+    consumer_services: ["orion-hub", "orion-sql-writer", "orion-substrate-runtime"]
     stability: "experimental"
     since: "2026-12-06"
-    description: "PhysicalBodyStateV1 from Hermes orion-body-runtime: published on every mode/owner/fault/leaf change, else heartbeat (1 s while not SAFE_IDLE, 5 s idle). Leaves are honest (observed/stale/unreachable/unknown/not_fitted). Readers age it with physical_body_freshness: silence after 12 s is stale, after 60 s unreachable, never-received is never_published (not calm). Outbox replay can deliver old states late: order by observed_at, never arrival."
+    description: "PhysicalBodyStateV1 from Hermes orion-body-runtime: published on every mode/owner/fault/leaf change, else heartbeat (1 s while not SAFE_IDLE, 5 s idle). Leaves are honest (observed/stale/unreachable/unknown/not_fitted). Readers age it with physical_body_freshness: silence after 12 s is stale, after 60 s unreachable, never-received is never_published (not calm). Outbox replay can deliver old states late: order by observed_at, never arrival. orion-substrate-runtime reads the newest state for the attention hold and does not command the car."
 
   - name: "orion:physical_body:outcome"
     kind: "event"

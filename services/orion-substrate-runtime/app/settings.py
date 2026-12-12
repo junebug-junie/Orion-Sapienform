@@ -272,6 +272,14 @@ class Settings(BaseSettings):
     attention_broadcast_log_retention_hours: float = Field(
         168.0, alias="ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS"
     )
+    # Car session hold on the attention broadcast. On: the written row carries
+    # held_open_loop_id, held_node_ids, and held_since, including null when the
+    # hold is clear. Off: those keys are omitted. Ships on (Juniper 2026-12-12)
+    # so a later pull request is not required to enable it. Rebuild Hub from
+    # this commit with substrate-runtime. The message Hub sends to thought
+    # drops the three keys, so an older thought does not fail the turn.
+    # The stamp ceiling lives on sql-writer (ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC).
+    attention_world_body_enabled: bool = Field(True, alias="ATTENTION_WORLD_BODY_ENABLED")
     # Prediction-error magnitude history (docs/superpowers/specs/2026-10-02-
     # reverie-prediction-error-magnitude-proposal.md, step 1). When on, the
     # attention-broadcast tick records each node:substrate.* node's

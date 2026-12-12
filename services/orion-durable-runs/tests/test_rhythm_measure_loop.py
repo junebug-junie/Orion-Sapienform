@@ -582,17 +582,16 @@ def test_every_registry_filter_survives_psycopg_placeholders():
     from orion.rhythm.registry import load_clock_registry
 
     registry = load_clock_registry()
-    with_percent = 0
     for entry in registry.clocks.values():
         if not _measurable(entry.source):
             continue
         composed = _composable(_source_sql(entry.source))
         if entry.source.filter_sql and "%" in entry.source.filter_sql:
-            with_percent += 1
             # The doubled percent is the escape, not a changed filter: what
             # Postgres runs holds the plain SQL the registry says.
+            # Do not count these filters. A later clock with a real percent
+            # in its filter must pass this same check.
             assert f"AND ({entry.source.filter_sql})" in composed
-    assert with_percent == 1  # orion-durable-runs.reminiscence
 
 
 def test_percent_filter_is_escaped_once_and_means_the_same_query():

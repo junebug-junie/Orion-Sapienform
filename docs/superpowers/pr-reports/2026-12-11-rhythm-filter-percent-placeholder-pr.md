@@ -33,7 +33,10 @@ first ran against Postgres.
 
 The reminiscence clock's day filter carries a literal percent sign, psycopg reads
 it as a placeholder, and the pass stores `measure_failed` instead of a measure.
-issue #5048.
+issue #5048 stays open until `orion-durable-runs` is rebuilt from main and the
+latest `rhythm_clock_measure` row for that clock has a blank `skip_reason` and
+a real `source_coverage_sec`. This pull request does not use a closing keyword,
+so merging it leaves the issue open.
 
 ## What this changes
 
@@ -55,7 +58,8 @@ container changes.
 
 ## Summary
 
-- Fixes #5048.
+- issue #5048 stays open. The code change is in this pull request. The
+  issue's own check is the live row after `orion-durable-runs` is rebuilt.
 - `_percent_for_psycopg()` in `services/orion-durable-runs/app/rhythm_measure_loop.py`
   doubles every literal `%`. `_source_sql()` applies it to `filter_sql` only, so
   the pass's own `%(window_start)s` / `%(window_end)s` placeholders stay intact.
@@ -138,6 +142,16 @@ The pytest run needs `POSTGRES_URI` set to a placeholder: one measure-loop test
 imports the service settings at import time and does not connect. Same note as
 PR #4981's report.
 
+After the review change that drops the percent count, the two placeholder
+tests were run again:
+
+```text
+POSTGRES_URI=postgresql://localhost:1/placeholder python3 -m pytest \
+  services/orion-durable-runs/tests/test_rhythm_measure_loop.py::test_every_registry_filter_survives_psycopg_placeholders \
+  services/orion-durable-runs/tests/test_rhythm_measure_loop.py::test_percent_filter_is_escaped_once_and_means_the_same_query -q
+  2 passed in 0.42s
+```
+
 ## Evals run
 
 ```text
@@ -179,7 +193,22 @@ a unique btree index on run_id, and 38 rows carry the reminiscence- prefix.
 ## Review findings fixed
 
 ```text
-None yet — opened as draft for review.
+- Finding: test_every_registry_filter_survives_psycopg_placeholders asserted
+  with_percent == 1. A later clock filter that honestly contains a percent
+  would fail the test even when the escape works.
+  Fix: the counter is gone. Every measurable clock's query still goes through
+  psycopg's parser, and a filter that contains a percent must still come back
+  as the SQL the registry wrote.
+  Evidence: the two placeholder tests, run after the change.
+
+- Finding: the summary and the first commit message used a closing keyword
+  on issue #5048. GitHub closes an issue on that word at merge. The issue is
+  met only when the live row has a blank skip_reason and a real
+  source_coverage_sec, and this pull request does not rebuild the container.
+  Fix: the report, the pull request body, and the commit message no longer
+  use a closing keyword. issue #5048 stays open.
+  Evidence: the summary bullet, the Related tickets paragraph, and the
+  commit message.
 ```
 
 ## Restart required

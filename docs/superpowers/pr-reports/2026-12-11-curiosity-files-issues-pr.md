@@ -84,9 +84,18 @@ No Docker. No running service changed.
 
 ## Review findings fixed
 
-- Finding: none yet. This is the opening pull request.
-  - Fix: none.
-  - Evidence: none.
+- Finding: the design said Hub does not open issues. `GitHubCommenter.open_issue` already does, and `_file_findings` uses it.
+  - Fix: the spec now reuses `open_issue` and does not add a second POST.
+  - Evidence: `services/orion-hub/scripts/session_roundup_loop.py` `open_issue` and `_file_findings`.
+- Finding: `open_issue` returns `None` for a mesh refusal and for a token or HTTP failure, so the row could not tell them apart.
+  - Fix: the spec changes that return into a url or a reason. Mesh reasons stay `refused`. The rest are `error`.
+  - Evidence: the same method, read at the lines Orion named.
+- Finding: a new table has no grant, and `orion_durable_runs` would not be able to read it for the letter.
+  - Fix: the spec names `GRANT SELECT` for `orion_durable_runs`, the writers registry, and the role SQL. Hub still connects as the superuser, so it can insert without a grant to `orion_hub`.
+  - Evidence: `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql` grants `orion_day_letter` to that role. `config/integration/postgres_table_writers.yaml` marks Hub `superuser_dsn: true` and gives Hub no `current_role`.
+- Finding: the issue body did not say the three lines are model-written.
+  - Fix: the body carries the same kind of UNVERIFIED triage line as `post_merge_issue`.
+  - Evidence: `orion/session_threads/core.py` `post_merge_issue`.
 
 ## Restart required
 
@@ -102,4 +111,4 @@ No restart required.
 
 ## PR link
 
-Filled after the pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5050

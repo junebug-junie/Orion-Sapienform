@@ -16,12 +16,12 @@ A reply with no such block stays in the curiosity section the letter already pri
 - **The judge.** `services/orion-hub/scripts/curiosity_finding_register.py` writes one row to `curiosity_finding_register`. The label is one of philosophical, operational, or no finding (`orion/curiosity/register.py`). About 1 in 8 philosophical findings get called operational. Juniper accepted that for attention. It is the wrong instrument for opening work.
 - **The prompts.** Investigate is `build_kickoff_prompt` in `orion/curiosity/kickoff_prompt.py`. Self-inquiry is `build_self_inquiry_prompt` in `orion/curiosity/self_inquiry_prompt.py`. Urgent investigate uses `build_urgent_prompt` in `orion/curiosity/urgent_prompt.py`. None of them mention GitHub.
 - **The letter.** One durable turn writes the day letter (`services/orion-durable-runs/app/orion_day_graph.py`, `check_letter` then `letter_row`). The note is the model's reply after citation checks. Curiosity write-ups are already inside the day's record (`orion/orion_day/budget.py`, `curiosity_section`). The letter model is not a work queue.
-- **GitHub from Hub.** Hub already comments on pull requests as Orion. `GitHubCommenter` in `services/orion-hub/scripts/session_roundup_loop.py` uses `ORION_GITHUB_TOKEN` or `GH_TOKEN`, and it refuses a body that fails the mesh-edge check. It posts comments on pull requests. It does not open issues.
+- **GitHub from Hub.** Hub already opens issues. `GitHubCommenter.open_issue` in `services/orion-hub/scripts/session_roundup_loop.py` checks the mesh-edge guard, the token, and POSTs to `/repos/{repo}/issues`. `_file_findings` is the only caller. It files Orion's post-merge findings with labels `follow-up` and an area. `open_issue` returns the issue URL, or `None` for every failure: a mesh-edge refusal, no token, a bad repo name, an HTTP error, or a transport error. The log line names which. The return value does not. The same class also comments on pull requests.
 - **The board.** Deferred work lives as a GitHub issue: one issue, search first, label `follow-up` or `bug`, with what is wrong, the evidence, and how to check the fix.
 
 ## Missing questions
 
-- **Token scope.** Whether `ORION_GITHUB_TOKEN` can create an issue is UNVERIFIED. The first live create answers it. A 403 is recorded, the letter says GitHub refused, and filing stops until the token is fixed. Do not swap in another token inside the patch.
+- **Token scope.** Post-merge filing already uses this token to create issues. Whether a curiosity create succeeds on the live token is still UNVERIFIED until one witnessed create. A 403 is `action=error`. The letter says GitHub refused. Do not swap in another token inside the patch.
 - **Project column.** Adding the new issue to the Orion project (Inbox) needs the token to edit that project. If that call fails, the issue still stands and the letter still names it.
 
 ## Proposed schema / API changes
@@ -43,12 +43,14 @@ One new table, `curiosity_filed_issue`, one row per run:
 
 Hub takes a Postgres advisory lock on the evidence hash before it searches or posts, so two runs with the same evidence cannot both create.
 
-The issue body is only this, and nothing else from the journal:
+The issue body is the three lines, a caveat, and the two tokens. Nothing else from the journal. The caveat matches the post-merge issue (`post_merge_issue` in `orion/session_threads/core.py`): the lines were written by the curiosity model and are UNVERIFIED, so a person triages each one.
 
 ```text
 What is wrong: <line>
 Evidence: <line>
 Check: <line>
+
+UNVERIFIED: the curiosity model wrote these three lines. Triage each one.
 
 evidence_sha256:<hex>
 curiosity_run:<run_id>
@@ -56,9 +58,16 @@ curiosity_run:<run_id>
 
 The title is `what_wrong`, cut at 80 characters. The label is the existing label `follow-up`. No new label.
 
-Before any POST, the body goes through the same mesh-edge guard `GitHubCommenter` uses. A hit is `action=refused` and no HTTP post.
+The filer reuses `GitHubCommenter.open_issue`. It does not POST on its own. `open_issue` grows a result instead of `None`, so the row can tell the cases apart. The result carries `url` or a `reason`:
+
+- `mesh_edge_leak:<n>` or `mesh_edge_unavailable` → `action=refused`
+- `no_token`, `bad_repo`, `http_<code>`, or the exception name → `action=error`
+
+`mesh_edge_refusal` already returns the mesh reason. The filer records that before it calls `open_issue`. `_file_findings` is the only current caller, and it keeps treating a missing URL as "not filed." PR comments stay on `post`, which still returns a URL or `None`.
 
 Search is `repo:junebug-junie/Orion-Sapienform is:issue is:open evidence_sha256:<hex>`, then a read of that issue's body to confirm the token is really there. The table is checked under the same lock. A match comments. No match creates.
+
+Grants. `orion-durable-runs` logs in as `orion_durable_runs` and has no grant on a new table. The letter loader needs `GRANT SELECT ON public.curiosity_filed_issue TO orion_durable_runs`. That line goes in the new migration and in `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`. The table is added to `config/integration/postgres_table_writers.yaml`: `orion-hub` is the primary writer (`INSERT`, `SELECT`), and `orion-durable-runs` lists it under `reads`. `tests/test_d1_swing1_role_sql.py` keeps the role SQL equal to that registry. Hub's role in the registry is `orion_hub`, and Hub still connects as the superuser (`superuser_dsn: true`, no `current_role`, no `create_role_orion_hub` script). The superuser can insert without a grant. Do not `GRANT` to `orion_hub` until that role exists.
 
 Flag `HUB_CURIOSITY_FILE_ISSUES_ENABLED`, default `false`, on orion-hub. Off means the parser may log and nothing is written, posted, or added to the letter.
 
@@ -68,9 +77,11 @@ Flag `HUB_CURIOSITY_FILE_ISSUES_ENABLED`, default `false`, on orion-hub. Off mea
 - `orion/curiosity/tests/test_file_issue.py`
 - `orion/curiosity/kickoff_prompt.py`, `orion/curiosity/self_inquiry_prompt.py`, `orion/curiosity/urgent_prompt.py` — the same block instructions.
 - `services/orion-hub/scripts/curiosity_investigation.py` — call the filer from the same three sites that call `_schedule_finding_register`, after the reply text exists. Do not call it from the judge.
-- `services/orion-hub/scripts/curiosity_file_issue.py` — lock, search, post, insert the row. HTTP stays here.
+- `services/orion-hub/scripts/curiosity_file_issue.py` — lock, search, call `open_issue`, insert the row. No second HTTP client.
+- `services/orion-hub/scripts/session_roundup_loop.py` — `open_issue` returns a url or a reason. `_file_findings` reads the url.
 - `services/orion-hub/app/settings.py`, `services/orion-hub/.env_example`, `services/orion-hub/README.md` — the flag.
-- `services/orion-sql-db/manual_migration_curiosity_filed_issue_v1.sql`
+- `services/orion-sql-db/manual_migration_curiosity_filed_issue_v1.sql` — the table and `GRANT SELECT` to `orion_durable_runs`.
+- `config/integration/postgres_table_writers.yaml` and `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql` — the same grant, kept in step with the registry.
 - `orion/orion_day/filing_lines.py` — pure append of one line per filing.
 - `services/orion-durable-runs/app/orion_day_graph.py` — load filings whose `filed_at` is inside `brief.window_start` and `brief.window_end`, append after `check_note`, then store that note in `letter_row`.
 - Tests on the letter append, beside the existing orion-day letter tests.
@@ -116,7 +127,8 @@ The letter line is one of these, appended by code, one per filing that day:
 - A second call with the same `run_id` does not create a second issue.
 - Two overlapping calls with the same evidence produce one issue and one comment.
 - A mesh-edge hit produces `refused` and no POST.
-- No token, or HTTP 403, produces `error` once. No retry loop.
+- No token, or HTTP 403, produces `error` once, with a different `detail` from a mesh refusal. No retry loop.
+- The posted body contains the UNVERIFIED triage line.
 - Flag off: no row, no HTTP, and the stored letter is unchanged.
 - A stored letter for a day with one created row ends with the filed-issue line, and the line is still there after the citation checks.
 - A day with no filings stores the letter the model wrote.

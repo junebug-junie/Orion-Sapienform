@@ -169,6 +169,21 @@
     else if (r.bottom > c.bottom) container.scrollTop += r.bottom - c.bottom;
   }
 
+  const presses = [];
+  // One mouseup listener for the whole page, not one per consult. A removed
+  // chain drops out of the list the next time the mouse button comes up.
+  function installPointerGuard(doc) {
+    if (!doc || doc.consultPointerGuard || typeof doc.addEventListener !== "function") return;
+    doc.consultPointerGuard = true;
+    doc.addEventListener("mouseup", function (e) {
+      for (let i = presses.length - 1; i >= 0; i--) {
+        const p = presses[i];
+        if (p.root.isConnected === false) { presses.splice(i, 1); continue; }
+        if (!e || !e.target || typeof p.root.contains !== "function" || !p.root.contains(e.target)) p.clear();
+      }
+    });
+  }
+
   // One fold rule for a live chain and a page-load summary line. A stationary
   // click in the open text folds at once. The page used to wait, and then throw
   // the click away if the browser had selected the words under it, so a tap on
@@ -185,14 +200,11 @@
     });
     // A drag that is released outside this chain never clicks it, so the press
     // would stay and the next keyboard activation would look like a drag.
-    if (doc && typeof doc.addEventListener === "function") {
-      doc.addEventListener("mouseup", function (e) {
-        if (!e || !e.target || typeof root.contains !== "function" || !root.contains(e.target)) {
-          down = null;
-          root.consultPointer = null;
-        }
-      });
-    }
+    installPointerGuard(doc);
+    presses.push({
+      root: root,
+      clear: function () { down = null; root.consultPointer = null; }
+    });
     root.addEventListener("click", function (e) {
       const start = down;
       down = null;

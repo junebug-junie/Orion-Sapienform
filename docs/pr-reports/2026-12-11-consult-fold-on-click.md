@@ -102,23 +102,58 @@ No image change. Hub serves this file from the checkout. Not verified on the run
 - Finding: Orion round 1. The browser eval still required the old wait, and the learned wait had no consumer. A keyboard click could be dropped as a drag. A late fold handler could stamp the fold in the future.
   - Fix: the eval matches an immediate fold. The learned wait and `cancelFold` are gone. The fold is stamped with the click's own time. The pointer is cleared when the click is handled.
   - Evidence: 42 node tests passed. The browser eval exited 0 on both scenarios.
+- Finding: Orion round 3. Each consult added its own mouseup listener and never removed it, and the node fake document had no listener list, so only one test ran that path. A 4px tap box is the Windows default and has not been measured on her trackpad.
+  - Fix: one page-level mouseup listener, dropped when the consult node is gone. The fake document records document listeners, so every node test runs that path. The browser eval presses Enter on the summary line after a drag is released outside it.
+  - Evidence: 45 node tests passed, including `test_every_consult_on_the_page_shares_one_mouseup_listener` and `test_a_removed_consult_is_dropped_from_the_shared_mouseup_guard`. The browser eval exited 0, including Enter after a drag released outside the summary line.
 
 ## Restart required
 
 ```text
 No container restart. The running Hub reads /mnt/scripts/Orion-Sapienform/services/orion-hub/static, and nothing in this pull request moves that checkout.
 
+The page is http://127.0.0.1:8080/ . Docker shows no published port because the container uses the host network. The process listens on the host at that address.
+
+Before the pull (measured 2026-12-12, still the old file):
+  curl -sS http://127.0.0.1:8080/ | grep -o 'consult.js?v=[^" ]*'
+    -> consult.js?v=0.4.0-1797007959
+  curl -sS http://127.0.0.1:8080/static/js/consult.js | grep -c pointerMoved
+    -> 0
+
+After the pull, run the same two commands again:
+
 After merge:
 1. git -C /mnt/scripts/Orion-Sapienform pull --ff-only
-2. Reload the Hub page.
-3. Fetch the served /static/js/consult.js and confirm it contains pointerMoved.
+2. Reload http://127.0.0.1:8080/
+3. The first curl's ?v= token changes. The second curl's count goes from 0 to more than 0.
 ```
 
 ## Risks / concerns
 
 - Severity: low
 - Concern: a double-click no longer selects a word inside an open consult, because the first click folds it. Copy is a drag. Live behavior is UNVERIFIED until this is on main and the page is reloaded. Issue #4722 stays open.
-- Mitigation: the node tests cover a stationary click, a drag, the 4 pixel edge, and a second press that shares the fold's clock tick.
+- Concern: 4 pixels is the Windows default drag box. Her trackpad was never measured. A tap that drifts past 4 pixels on either axis does not fold, which is the old complaint at a lower rate. The watch on issue #4722 can paste the snippet below into the browser console, tap the open consult text ten times, and read max |dx| and max |dy|. Those are the same distances the fold uses. If either max is over 4, a follow-up raises the constant. No flag, and no new telemetry channel.
+
+```javascript
+(() => {
+  let down = null, maxDx = 0, maxDy = 0, n = 0;
+  const onDown = (e) => { down = {x: e.clientX, y: e.clientY}; };
+  const onUp = (e) => {
+    if (!down) return;
+    const dx = Math.abs(e.clientX - down.x), dy = Math.abs(e.clientY - down.y);
+    maxDx = Math.max(maxDx, dx); maxDy = Math.max(maxDy, dy); n += 1;
+    console.log("tap", n, "dx", dx, "dy", dy);
+    down = null;
+  };
+  document.addEventListener("pointerdown", onDown, true);
+  document.addEventListener("pointerup", onUp, true);
+  setTimeout(() => {
+    document.removeEventListener("pointerdown", onDown, true);
+    document.removeEventListener("pointerup", onUp, true);
+    console.log("max |dx|", maxDx, "max |dy|", maxDy, "taps", n);
+  }, 20000);
+})();
+```
+- Mitigation: the node tests cover a stationary click, a drag, the 4 pixel edge, a second press that shares the fold's clock tick, and one shared mouseup listener. The browser eval selects words on a drag and folds on Enter after a drag released outside the summary.
 
 ## PR link
 

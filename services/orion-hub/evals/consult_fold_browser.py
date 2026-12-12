@@ -11,7 +11,8 @@ For the page-load summary line and for a live 40-turn consult, it checks:
      text scrolls under it.
   2. A click in the text folds at once, and the folded line is in view.
   3. A drag keeps the text open and selects words.
-  4. A double-click folds on the first click. Its second click is dropped before any element sees it.
+  4. On a page-load summary, a drag that is released outside the row, then Enter on the line, folds it.
+  5. A double-click folds on the first click. Its second click is dropped before any element sees it.
 
 It also measures, without failing on it, what a chat message that lands right after a fold does to
 the folded line's place (app.js scrolls the thread to the bottom on every message; issue #4953).
@@ -194,6 +195,20 @@ def run() -> int:
             page.wait_for_timeout(50)
             sel = page.evaluate("() => String(getSelection())").strip()
             check(g()["open"] and bool(sel), f"{name}: a drag keeps the text open and selects words ({sel[:24]!r})")
+
+            if line_sel == "button":
+                outside = page.evaluate("""(root) => {
+                  const r = document.querySelector(root).getBoundingClientRect();
+                  return {x: Math.min(window.innerWidth - 8, r.right + 48), y: r.top + 8};
+                }""", root)
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(outside["x"], outside["y"])
+                page.mouse.up()
+                page.locator(root).locator(line_sel).focus()
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(50)
+                check(not g()["open"], f"{name}: Enter after a drag released outside folds the line")
 
             s = open_and_scroll()
             x, y = s["point"]["x"], s["point"]["y"]

@@ -29,7 +29,11 @@ function el(tag) {
     },
     get childNodes() { return node.children; },
     addEventListener(k, f) { node.handlers[k] = f; },
-    remove() { if (node.parent) node.parent.children = node.parent.children.filter(x => x !== node); },
+    remove() {
+      if (node.parent) node.parent.children = node.parent.children.filter(x => x !== node);
+      node.parent = null;
+      node.isConnected = false;
+    },
     focus() {},
     set textContent(v) { node._text = String(v); if (v === "") node.children = []; },
     get textContent() { return node._text; },
@@ -37,7 +41,10 @@ function el(tag) {
   return node;
 }
 const conv = el("div");
-const doc = {createElement: el, getElementById: (id) => id === "conversation" ? conv : null};
+const doc = {createElement: el, getElementById: (id) => id === "conversation" ? conv : null,
+  _listeners: {},
+  addEventListener(k, f) { (this._listeners[k] = this._listeners[k] || []).push(f); },
+};
 function all(n, out) { out = out || []; out.push(n); n.children.forEach(c => all(c, out)); return out; }
 function buttons() { return all(conv).filter(n => n.tag === "button"); }
 function byText(t) { return buttons().find(b => b.textContent.startsWith(t)); }
@@ -765,8 +772,6 @@ def test_an_abandoned_drag_does_not_swallow_the_next_keyboard_press():
     # A press that starts in the row and is released outside never clicks the row, so the
     # stored point used to stay. Enter (detail 0, clientX 0) was then read as a drag.
     got = _node("""
-      doc._listeners = {};
-      doc.addEventListener = (k, f) => { (doc._listeners[k] = doc._listeners[k] || []).push(f); };
       await api.loadRecentConsults(fetchFn, doc);
       const row = conv.children.find(c => c.dataset.consultId === "c8");
       const [line, detail] = row.children;
@@ -781,6 +786,28 @@ def test_an_abandoned_drag_does_not_swallow_the_next_keyboard_press():
       return [afterKey, detail.style.display];
     """)
     assert got == ["", ""]
+
+
+def test_every_consult_on_the_page_shares_one_mouseup_listener():
+    got = _node("""
+      await api.loadRecentConsults(fetchFn, doc);
+      const rows = conv.children.filter(c => c.dataset && c.dataset.consultId);
+      return [(doc._listeners.mouseup || []).length, rows.length > 1];
+    """)
+    assert got == [1, True]
+
+
+def test_a_removed_consult_is_dropped_from_the_shared_mouseup_guard():
+    # The next mouseup must not call contains on a chain the page already removed.
+    got = _node("""
+      await api.loadRecentConsults(fetchFn, doc);
+      const row = conv.children.find(c => c.dataset.consultId === "c8");
+      row.remove();
+      row.contains = () => { throw new Error("detached"); };
+      (doc._listeners.mouseup || []).forEach(f => f({target: conv}));
+      return (doc._listeners.mouseup || []).length;
+    """)
+    assert got == 1
 
 
 def test_the_guard_drops_only_the_rest_of_a_double_click_that_a_fold_beat():

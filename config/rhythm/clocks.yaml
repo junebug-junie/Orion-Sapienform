@@ -13,6 +13,10 @@
 # orion_scope.temporal_self_event (the arm is stripped). The measure pass
 # still reads public.temporal_self_event as the postgres writer.
 # A source whose table or time column is UNVERIFIED is not a confirmed measure yet.
+# filter_sql is plain SQL, not a driver query. The measure pass adds its own
+# %(window_start)s/%(window_end)s params, so psycopg reads every %x in the
+# composed statement as a placeholder: write a literal percent as one % here
+# (run_id LIKE 'reminiscence-%'), and the pass doubles it for the driver (#5048).
 # Spec: docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md
 
 clocks:

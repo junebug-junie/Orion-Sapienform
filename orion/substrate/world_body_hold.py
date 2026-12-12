@@ -126,11 +126,14 @@ def hold_loop_id_from_row(
     *,
     opened_at: datetime,
     max_age_sec: float,
+    lease_id: str | None = None,
 ) -> str | None:
     """The held loop id to stamp, or None.
 
     Uses the newest row only. Age is generated_at against the act open.
     Does not read held_since, dwell_ticks, or selected_open_loop_id.
+    When lease_id is set, the row's second held node must be that same lease.
+    A move in a new session must not stamp the previous session's loop.
     """
     if row is None:
         return None
@@ -151,5 +154,7 @@ def hold_loop_id_from_row(
             return None
     nodes = list(nodes or [])
     if not nodes or str(nodes[0]) != WORLD_BODY_SOURCE_ID:
+        return None
+    if lease_id is not None and (len(nodes) < 2 or str(nodes[1]) != str(lease_id)):
         return None
     return str(loop_id)

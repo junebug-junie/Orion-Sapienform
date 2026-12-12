@@ -200,7 +200,7 @@ Use scripts/safe_docker_build.sh. Do not deploy from this worktree.
 - Severity: low
 - Concern: the speaker fact is true in the repo and UNVERIFIED on the running car until body-runtime is deployed.
 - Mitigation: the speech bridge is not built. Issues #5034 and #5035 stay open.
-- Issues opened: issue #5066 (the 360 second ceiling misses some measured gaps). issue #5067 (the speaker has not been heard). issue #5068 (after the paired deploy, one chat turn must still return a stance). issue #5069 (the posterior patch must not store a missed hold as salience 0).
+- Issues opened: issue #5066 (the 360 second ceiling misses some measured gaps). issue #5067 (the speaker has not been heard). issue #5068 (after the paired deploy, one chat turn must still return a stance). issue #5069 (the posterior patch must not store a missed hold as salience 0). issue #5071 (a missed stamp is only a container log). issue #5072 (the deploy script does not keep Hub and substrate together). issue #5073 (nothing compares the declared speaker to the live audio leaf).
 - Issues closed: issue #5031, when this merges
 
 ## PR link

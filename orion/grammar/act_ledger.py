@@ -103,6 +103,7 @@ from orion.grammar.body_acts import (
     EMBODIED_ACTION_FOR_ACT_SQL,
     EMBODIED_ACTION_PRESENT_SQL,
     MOTION_WITNESSED_SIGNAL,
+    TRAVERSE_ACTOR,
     TRAVERSE_VERB,
     action_id_of,
     body_act_outcome,
@@ -271,7 +272,9 @@ _BROADCAST_AT_SQL = text(
 )
 
 
-def bind_act_to_workspace(conn: Any, *, actor: str, opened_at: datetime) -> str | None:
+def bind_act_to_workspace(
+    conn: Any, *, actor: str, opened_at: datetime, lease_id: str | None = None,
+) -> str | None:
     """The open_loop_id of the winner this act answers, or None. Reads the broadcast row current
     at ``opened_at`` (not "now": the writer may lag the act by seconds), so it is replayable."""
     refs = ACT_ANSWERS_WORKSPACE_REFS.get(actor)
@@ -292,12 +295,31 @@ def bind_act_to_workspace(conn: Any, *, actor: str, opened_at: datetime) -> str 
         ).mappings().first()
         loop_id = hold_loop_id_from_row(
             row, opened_at=at, max_age_sec=_WORLD_BODY_STAMP_MAX_AGE_SEC,
+            lease_id=lease_id,
         )
         if loop_id is None:
+            generated = row.get("generated_at") if row is not None else None
+            age = None
+            if isinstance(generated, datetime):
+                age = round((_aware(at) - _aware(generated)).total_seconds(), 1)
+            nodes = row.get("held_node_ids") if row is not None else None
+            if isinstance(nodes, str):
+                try:
+                    nodes = json.loads(nodes)
+                except json.JSONDecodeError:
+                    nodes = None
+            row_lease = None
+            if isinstance(nodes, list) and len(nodes) >= 2:
+                row_lease = str(nodes[1])
             logger.info(
-                "world_body_bind_miss actor=%s had_row=%s",
+                "world_body_bind_miss actor=%s had_row=%s age_sec=%s generated_at=%s "
+                "row_lease=%s act_lease=%s",
                 actor,
                 row is not None,
+                age,
+                generated.isoformat() if isinstance(generated, datetime) else None,
+                row_lease,
+                lease_id,
             )
         return loop_id
     row = conn.execute(_BROADCAST_AT_SQL, {"at": at, "since": at - timedelta(seconds=WINNER_MAX_AGE_SEC)}).mappings().first()
@@ -514,12 +536,45 @@ def _isolated(conn: Any, what: str, act_id: str, fn: Any, *, log_prefix: str = "
         return None
 
 
+_SESSION_LEASE_SQL = text(
+    "SELECT orion_session_id FROM embodied_action WHERE action_id = :action_id"
+)
+
+
+def _act_session_lease(conn: Any, act: ActV1) -> str | None:
+    """The move's session, when the action row is already in this transaction.
+
+    A missing table must not abort the act open. No row means no lease to compare.
+    """
+    action_id = action_id_of(act.object_ref)
+    if not action_id:
+        return None
+    nested = conn.begin_nested() if hasattr(conn, "begin_nested") else None
+    try:
+        if not conn.execute(EMBODIED_ACTION_PRESENT_SQL).scalar():
+            if nested is not None:
+                nested.commit()
+            return None
+        found = conn.execute(_SESSION_LEASE_SQL, {"action_id": action_id}).scalar()
+        if nested is not None:
+            nested.commit()
+    except Exception:
+        if nested is not None:
+            nested.rollback()
+        logger.info("world_body_lease_unread action_id=%s", action_id)
+        return None
+    if found in (None, ""):
+        return None
+    return str(found)
+
+
 def _stamp_workspace(conn: Any, params: dict[str, Any], act: ActV1, event: GrammarEventV1) -> None:
     """Writer-stamped workspace_ref (rung 3), only when the producer left it unset."""
     if params.get("workspace_ref") or act.actor not in ACT_ANSWERS_WORKSPACE_REFS or not _WORKSPACE_BINDING_ENABLED:
         return
+    lease_id = _act_session_lease(conn, act) if act.actor == TRAVERSE_ACTOR else None
     loop_id = _isolated(conn, "bind", act.act_id, lambda: bind_act_to_workspace(
-        conn, actor=act.actor, opened_at=event.observed_at or event.emitted_at))
+        conn, actor=act.actor, opened_at=event.observed_at or event.emitted_at, lease_id=lease_id))
     if loop_id:
         params["workspace_ref"] = loop_id
 

@@ -92,7 +92,7 @@ Rules:
 
 Bind, in `bind_act_to_workspace`:
 
-- Actor `orion-body-runtime`: read the newest broadcast row. Stamp only if that row has a hold and its `generated_at` is inside `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC` of the act's open. Do not skip a newer empty row to find an older hold. That walk would let a dead lease stamp a later move. Do not use the 90 second window and do not use `dwell_ticks`. Those belong to the contest winner. Do not stamp from `held_since`. Do not compute a median at bind time. Do not look at `selected_open_loop_id`.
+- Actor `orion-body-runtime`: read the newest broadcast row. Stamp only if that row has a hold and its `generated_at` is inside `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC` of the act's open. When the move's action row names a session, that session must be the hold's lease. A move in a new session does not stamp the previous session's loop. Do not skip a newer empty row to find an older hold. That walk would let a dead lease stamp a later move. Do not use the 90 second window and do not use `dwell_ticks`. Those belong to the contest winner. Do not stamp from `held_since`. Do not compute a median at bind time. Do not look at `selected_open_loop_id`.
 - Actor `hub.chat_reply`: unchanged. It still uses the 90 second window and stamps only when the selected winner is `world:chat`.
 - Do not let a chat reply stamp the hold. Do not let a traverse act stamp `world:chat`.
 

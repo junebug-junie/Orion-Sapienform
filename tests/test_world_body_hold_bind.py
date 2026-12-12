@@ -93,6 +93,16 @@ def test_empty_newest_row_does_not_fall_through(caplog) -> None:
     assert chat.calls[0][1]["since"] == NOW - timedelta(seconds=90)
 
 
+def test_a_move_does_not_stamp_a_different_sessions_hold() -> None:
+    row = _row(age_sec=10, hold=HOLD)
+    assert bind_act_to_workspace(
+        _Conn(row), actor="orion-body-runtime", opened_at=NOW, lease_id="lease-other",
+    ) is None
+    assert bind_act_to_workspace(
+        _Conn(row), actor="orion-body-runtime", opened_at=NOW, lease_id=LEASE,
+    ) == HOLD
+
+
 def test_body_stamp_reads_held_nodes_when_the_driver_returns_json_text() -> None:
     row = _row(age_sec=10, hold=HOLD)
     row["held_node_ids"] = '["world:body", "%s"]' % LEASE

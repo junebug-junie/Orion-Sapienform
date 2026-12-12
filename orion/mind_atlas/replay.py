@@ -106,12 +106,14 @@ def _variant(keys: list[datetime], grouped: dict, partial_keys: set, name: str, 
             noise_pairs += 1
     between = class_counts(events)
     floor = class_counts(noise)
+    same = _same_size(keys, grouped, partial_keys, name, grain_sec)
     return {
         "events": {k: int(events.get(k, 0)) for k in ("born", "died", "split", "merged", "grew", "shrank", "continued")},
         "noise_events": {k: int(noise.get(k, 0)) for k in ("born", "died", "split", "merged")},
         "noise_pairs": noise_pairs,
         "split_merge": _beat(between["split_merge"], floor["split_merge"]),
         "born_died": _beat(between["born_died"], floor["born_died"]),
+        "same_size": same,
         "contact_q": summarize_series(qs, at_rest=lambda v: v < 0.05),
         "link_turnover": summarize_series(turnovers, at_rest=lambda v: 0.05 <= v <= 0.5),
     }
@@ -119,6 +121,43 @@ def _variant(keys: list[datetime], grouped: dict, partial_keys: set, name: str, 
 
 def _beat(between: int, floor: int) -> dict:
     return {"between": between, "floor": floor, "above": between > floor}
+
+
+def _same_size(keys: list[datetime], grouped: dict, partial_keys: set, name: str, grain_sec: int) -> dict:
+    """Events between two half-size graphs that sit on either side of a real window boundary.
+
+    The noise floor compares the even and odd halves of one window. This compares
+    the odd half of one window with the even half of the next, so both sides are
+    the same size as the floor. It does not replace the floor.
+    """
+    events: Counter = Counter()
+    pairs = 0
+    prev_key: datetime | None = None
+    prev_buckets: list[dict] | None = None
+    for key in keys:
+        buckets = None if key in partial_keys else grouped.get(key)
+        gap = prev_key is not None and (key - prev_key).total_seconds() > grain_sec
+        if prev_buckets is not None and buckets is not None and not gap:
+            left = _half_parts(prev_buckets, name, odd=True)
+            right = _half_parts(buckets, name, odd=False)
+            if left is not None and right is not None:
+                family = match_family(_as_previous(left), right, grain="x", window_start_iso="s")
+                events.update(family.events)
+                pairs += 1
+        prev_key = key
+        prev_buckets = buckets
+    counts = class_counts(events)
+    return {"pairs": pairs, "split_merge": counts["split_merge"], "born_died": counts["born_died"]}
+
+
+def _half_parts(buckets: list[dict], name: str, *, odd: bool):
+    chosen = [row for i, row in enumerate(buckets) if (i % 2 == 1) == odd]
+    if not chosen:
+        return None
+    parts, _ = parts_from_graph(_variant_graph(chosen, name))
+    if not parts:
+        return None
+    return parts
 
 
 def _half_noise(buckets: list[dict], name: str) -> Counter | None:

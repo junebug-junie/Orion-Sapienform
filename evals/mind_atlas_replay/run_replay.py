@@ -42,9 +42,12 @@ def main() -> int:
     for name, variant in grain["variants"].items():
         sm = variant["split_merge"]
         bd = variant["born_died"]
+        same = variant.get("same_size") or {}
         print(
             f"  {name}: split+merge {sm['between']} vs floor {sm['floor']}; "
-            f"born+died {bd['between']} vs floor {bd['floor']}"
+            f"born+died {bd['between']} vs floor {bd['floor']}; "
+            f"same-size pairs {same.get('pairs')} "
+            f"split+merge {same.get('split_merge')} born+died {same.get('born_died')}"
         )
     rail = report.get("rail_day") or {}
     if rail:

@@ -49,4 +49,5 @@ CREATE TABLE IF NOT EXISTS mind_atlas_concept (
     event         text NOT NULL,
     PRIMARY KEY (window_start, grain, concept_id)
 );
-CREATE INDEX IF NOT EXISTS ix_mind_atlas_concept_window ON mind_atlas_concept (window_start, grain);
+-- No extra index on (window_start, grain). The primary key already starts
+-- with those two columns, so a lookup for one window uses it.

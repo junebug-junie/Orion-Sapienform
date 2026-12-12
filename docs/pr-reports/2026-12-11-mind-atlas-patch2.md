@@ -28,7 +28,7 @@ It does not draw the Inner Sky card. It does not put a shift in Orion's now. It 
 - Contacts keep tokens, GPU seconds, and message counts in separate fields. Doors (`http:anthropic`, `http:openai`, `llm-gateway`) are not nodes. `orion-hub` and `hub` are one name.
 - The stored concept graph is the token lens. Hops and publishes are stored as contacts. Their groups are computed by the replay, not stored as three extra partitions.
 - The field digester wakes two minutes past the hour and publishes `mind.atlas.batch.v1` on `orion:mind_atlas:batch`. The sql writer replaces that window. A repeated hour replaces the same rows.
-- The replay over 8,042 closed 5-minute buckets says 6-hour formation is above noise on all three message variants. No measure in that replay is pinned or flat.
+- The replay over 8,045 closed 5-minute buckets says 6-hour formation is above noise on all three message variants. No measure in that replay is pinned or flat.
 
 ## Outcome moved
 
@@ -121,6 +121,10 @@ Blank correlation id on temporal_self_event, last 30 days: 42,346 of 85,638 rows
 ```
 
 Equal to the floor does not pass. The raw publish counts did not wipe the groups. The prediction that telemetry would dominate was not what this run showed.
+
+A second run on 2026-12-12, after more buckets had landed (8,142 closed, 166 partial), printed the same 6 h hops result: split+merge 19 against 17, born+died 67 against 4. The replay now also counts a same-size control: the odd half of one window against the even half of the next. At 6 h that control is 72 pairs, split+merge 20, born+died 63. Split+merge does not beat it (19 is under 20). Born+died does (67 against 63). The spec's floor is still the even/odd half, and the family tree stays on that rule. The three publish variants printed the same 6 h counts as hops. Publishes exist in 129 of 8,141 non-partial buckets, and in 3 six-hour windows, first at 2026-12-11 16:55 UTC. The channel question is not a separate result yet.
+
+The field digester reads Postgres as the `postgres` role. That role can select `bus_tract`, `bus_traffic_rollup_5m`, `gpu_pool_events`, `llm_call_usage`, `experience_shown`, `experience_use`, `temporal_self_event`, `notify_requests`, `mind_runs`, and `substrate_durable_run_state`. Checked 2026-12-12 with `has_table_privilege`. Live `bus_tract.calls` and `gpu` are JSON null on every row (72,446 rows), and `enriched_at` is null on every row. None of those paths have been stamped.
 
 ## Docker/build/smoke checks
 

@@ -226,11 +226,15 @@ def test_a_new_community_beats_a_zero_noise_floor():
     for n in range(8):
         rows.extend(hour(start + timedelta(hours=n), extra=n >= 6))
     report = replay_rollups(rows)
-    one_hour = report["grains"]["1h"]["variants"]["hops"]["born_died"]
-    six_hour = report["grains"]["6h"]["variants"]["hops"]["born_died"]
+    hops = report["grains"]["1h"]["variants"]["hops"]
+    six_hops = report["grains"]["6h"]["variants"]["hops"]
+    one_hour = hops["born_died"]
+    six_hour = six_hops["born_died"]
     assert one_hour["floor"] == 0 and one_hour["above"] is True
     assert six_hour["floor"] == 0 and six_hour["above"] is True
     assert report["formation_above_noise"] is True
+    assert hops["same_size"]["pairs"] > 0
+    assert six_hops["same_size"]["pairs"] >= 0
 
 
 def test_scaled_publish_weight_matches_hop_weight():

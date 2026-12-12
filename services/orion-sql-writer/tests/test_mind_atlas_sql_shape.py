@@ -72,6 +72,7 @@ def test_route_and_subscribe_include_the_batch_channel():
     text = MIGRATION.read_text()
     assert text.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
     assert "mind_atlas_contact" in text and "mind_atlas_window" in text and "mind_atlas_concept" in text
+    assert "ix_mind_atlas_concept_window" not in text
 
 
 def test_window_replace_is_idempotent_and_enrichment_stamps_once(monkeypatch):

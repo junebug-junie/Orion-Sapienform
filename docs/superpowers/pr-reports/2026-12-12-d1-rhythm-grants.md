@@ -20,6 +20,16 @@ issue #5055: re-running a role SQL file resets that role's password. This pull r
 
 issue #5056: the grant scan does not see SQL outside the service app directory. The rhythm SQL lives in `orion/rhythm/store.py`, so the scan did not catch this. The scan is not widened here.
 
+issue #5074: a failed rhythm measure leaves no row that says it failed, and a later pass replaces the day. Opened from this review. Not fixed here.
+
+issue #5075: a read grant has no code ref, and drift does not flag an unused read. Opened from this review. Not fixed here.
+
+issue #5076: a failed page-fold heartbeat is only a warning. Opened from this review. Not fixed here.
+
+issue #4865: the live drift check still runs only by hand. Not fixed here.
+
+issue #3545: the curiosity writer can stop and leave only a log line. The candidate table has been quiet since 2026-12-10 14:20 UTC. Not fixed here.
+
 ## What this changes
 
 The grant list matches the live role. Durable-runs can update the rhythm measure and the two page-fold rows it upserts, and it can read the six clock tables the measure was refused on.
@@ -88,7 +98,7 @@ No new image. The privileges are already in the database. A restart would rerun 
 
 ## Risks / concerns
 
-Do not re-run the role file. Re-running resets the password. issue #5055. The scan still misses SQL outside the service app directory. issue #5056. issue #4201 and issue #3680 stay open.
+Do not re-run the role file. Re-running resets the password. issue #5055. The scan still misses SQL outside the service app directory. issue #5056. issue #4201 and issue #3680 stay open. Opened from this review: issue #5074, issue #5075, and issue #5076. The quiet curiosity writer is already issue #3545. Drift is still not scheduled: issue #4865.
 
 ## PR link
 

@@ -241,7 +241,8 @@ services:
     dsn_env_keys: [DURABLE_RUNS_PG_DSN, POSTGRES_URI]
     superuser_dsn: false
     dsn_from_root_env: false
-    # SELECT only. App SQL, plus the self-monitor sources in orion/self_monitor/collect.py.
+    # SELECT only. App SQL, the self-monitor sources in orion/self_monitor/collect.py,
+    # and the rhythm clock sources the daily measure reads.
     reads:
     - public.act_downstream_use
     - public.attention_salience_trace
@@ -267,9 +268,11 @@ services:
     - public.grammar_acts
     - public.llm_call_usage
     - public.memory_consolidation_windows
+    - public.memory_crystallizations
     - public.memory_episode_shadow
     - public.metacog_trigger
     - public.notify_requests
+    - public.office_env_sample
     - public.orion_ask
     - public.orion_biometrics_cluster
     - public.orion_biometrics_summary
@@ -296,8 +299,10 @@ services:
     - public.reverie_visual_attempt
     - public.reverie_visual_chain
     - public.substrate_attention_broadcast_log
+    - public.substrate_attention_frames
     - public.substrate_attention_schema
     - public.substrate_durable_run_state
+    - public.substrate_endogenous_curiosity_candidates
     - public.substrate_field_state
     - public.vision_events
     - public.vision_handoff
@@ -307,8 +312,10 @@ services:
     - public.vision_office_session
     - public.vision_percept_expectation
     - public.vision_presence_transition
+    - public.vision_scene_inventory
     - public.want_ledger
     - public.world_pulse_read_seed
+    - public.world_pulse_run
     tables:
     - name: public.physiology_need_relief
       privileges: [INSERT, SELECT]
@@ -397,10 +404,12 @@ services:
       privileges: [INSERT, SELECT]
       ref: orion/memory/pages/guard_sql.py
     - name: public.memory_page_fold_guard
-      privileges: [INSERT, SELECT]
+      # UPDATE is for GUARD_UPSERT_SQL (ON CONFLICT DO UPDATE). It had not failed
+      # in the 05:15 log. The tick upsert had.
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/pages/guard_sql.py
     - name: public.memory_page_fold_tick
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/pages/guard_sql.py
     - name: public.memory_supersede_run
       privileges: [INSERT, SELECT]
@@ -435,7 +444,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/memory/referents/store.py
     - name: public.rhythm_clock_measure
-      privileges: [INSERT, DELETE, SELECT]
+      privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: orion/rhythm/store.py
     - name: public.substrate_self_monitor_history
       privileges: [INSERT, DELETE, SELECT]

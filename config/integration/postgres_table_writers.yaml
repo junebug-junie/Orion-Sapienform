@@ -1179,8 +1179,17 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/main.py
     - name: public.bus_tract
-      privileges: [INSERT, SELECT, DELETE]
+      privileges: [INSERT, SELECT, UPDATE, DELETE]
       ref: services/orion-sql-writer/app/models/bus_tract.py
+    - name: public.mind_atlas_contact
+      privileges: [INSERT, SELECT, DELETE]
+      ref: services/orion-sql-writer/app/models/mind_atlas.py
+    - name: public.mind_atlas_window
+      privileges: [INSERT, SELECT, DELETE]
+      ref: services/orion-sql-writer/app/models/mind_atlas.py
+    - name: public.mind_atlas_concept
+      privileges: [INSERT, SELECT, DELETE]
+      ref: services/orion-sql-writer/app/models/mind_atlas.py
     - name: public.bus_traffic_rollup_5m
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/bus_traffic_rollup.py

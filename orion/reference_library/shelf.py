@@ -138,8 +138,11 @@ def _header_and_body(text: str, fallback_title: str) -> tuple[str, str, str, str
     source_class = "note"
     form = "unknown"
     body_lines: list[str] = []
-    for i, line in enumerate(text.splitlines()):
-        if i < 6:
+    in_header = True
+    for line in text.splitlines():
+        if in_header:
+            if not line.strip():
+                continue
             if (m := _HEADING.match(line)) and title == fallback_title:
                 title = m.group(1).strip()
                 continue
@@ -154,6 +157,7 @@ def _header_and_body(text: str, fallback_title: str) -> tuple[str, str, str, str
                 continue
             if _SOURCE.match(line):
                 continue
+            in_header = False
         body_lines.append(line)
     if author.lower() in _REFUSED_AUTHORS:
         raise ShelfError(f"refusing author {author!r}: the shelf does not hold Orion's own writing")

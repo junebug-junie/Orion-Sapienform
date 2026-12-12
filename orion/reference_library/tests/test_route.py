@@ -109,6 +109,32 @@ def test_a_bad_hash_writes_nothing(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_blank_lines_between_header_fields_do_not_quote_the_source(tmp_path: Path) -> None:
+    (tmp_path / "placed.md").write_text(
+        "# Let's Fail Step by Step\n"
+        "\n"
+        "Author: Yunjae Won\n"
+        "\n"
+        "Class: paper\n"
+        "\n"
+        "Source: arXiv:2612.15491v1, https://arxiv.org/abs/2612.15491. "
+        "Text extracted from the PDF with pypdf; math and figure content did not survive extraction.\n"
+        "\n"
+        "Contrastive distillation trains a student.\n"
+        "\n"
+        "Source: the paper cites a prior result.\n",
+        encoding="utf-8",
+    )
+    documents, passages = load_shelf(tmp_path, [])
+    assert documents[0].form == "unknown"
+    assert documents[0].author == "Yunjae Won"
+    assert passages[0].text == "Contrastive distillation trains a student."
+    assert search(documents, passages, "pypdf").status == "no_hits"
+    found = search(documents, passages, "cites")
+    assert found.status == "hits"
+    assert "prior result" in found.hits[0].passage.text
+
+
 def test_a_file_without_form_reads_as_unknown(tmp_path: Path) -> None:
     (tmp_path / "placed.md").write_text(
         "# Let's Fail Step by Step\nAuthor: Yunjae Won\nClass: paper\n\nThe paper text.\n",

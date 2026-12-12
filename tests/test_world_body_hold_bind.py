@@ -80,9 +80,11 @@ def test_body_stamp_ignores_dwell_selected_winner_and_held_since() -> None:
     assert bind_act_to_workspace(_Conn(slow), actor="orion-body-runtime", opened_at=NOW) == HOLD
 
 
-def test_empty_newest_row_does_not_fall_through() -> None:
+def test_empty_newest_row_does_not_fall_through(caplog) -> None:
     conn = _Conn(_row(age_sec=10, hold=None))
-    assert bind_act_to_workspace(conn, actor="orion-body-runtime", opened_at=NOW) is None
+    with caplog.at_level("INFO", logger="orion.grammar.act_ledger"):
+        assert bind_act_to_workspace(conn, actor="orion-body-runtime", opened_at=NOW) is None
+    assert any("world_body_bind_miss" in rec.message for rec in caplog.records)
     assert len(conn.calls) == 1
     _sql, params = conn.calls[0]
     assert params["since"] == NOW - timedelta(seconds=360)

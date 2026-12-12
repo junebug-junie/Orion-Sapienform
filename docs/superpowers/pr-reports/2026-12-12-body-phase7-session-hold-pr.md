@@ -164,6 +164,12 @@ commit. It reaches the running substrate only after a later deploy from clean ma
 - Finding: the tick dropped the lock while deciding the hold, so a session that ended in that gap could be written back as still live for one broadcast.
   - Fix: the lock covers the read and the stored hold together.
   - Evidence: `_apply_cached_world_body_hold` in `services/orion-substrate-runtime/app/worker.py`.
+- Finding: a car act that finds no hold left no trace, and a Hub that cannot read the new row logged that only at debug.
+  - Fix: the bind logs `world_body_bind_miss`. Hub logs `hub association lane read failed` at warning.
+  - Evidence: `test_empty_newest_row_does_not_fall_through`. `orion/hub/association.py`.
+- Finding: the speaker part was marked `observed_runtime` for a hand reading of `/proc/asound`. The running body service has not made that reading.
+  - Fix: the part's evidence is `human_confirmed_hardware`.
+  - Evidence: `test_mic_and_speaker_are_fitted_from_proc_asound`.
 
 ## Restart required
 
@@ -191,9 +197,9 @@ Use scripts/safe_docker_build.sh. Do not deploy from this worktree.
 - Severity: low
 - Concern: the speaker fact is true in the repo and UNVERIFIED on the running car until body-runtime is deployed.
 - Mitigation: the speech bridge is not built. Issues #5034 and #5035 stay open.
-- Issues opened: none
+- Issues opened: issue #5066 (the 360 second ceiling misses some measured gaps). issue #5067 (the speaker has not been heard).
 - Issues closed: issue #5031, when this merges
 
 ## PR link
 
-Filled when the draft opens.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5060

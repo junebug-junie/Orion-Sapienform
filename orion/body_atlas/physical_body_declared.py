@@ -114,7 +114,7 @@ HERMES_DECLARED_PARTS: tuple[DeclaredPhysicalPartFactV1, ...] = (
         part_id="sensor:speaker:hermes",
         atlas_kind="sensor",
         role="speaker",
-        evidence="observed_runtime",
+        evidence="human_confirmed_hardware",
         facts={
             "device": "Jieli Technology USB Composite Device, ALSA card 4, playback only (pcm0p)",
             "fitted": "true",

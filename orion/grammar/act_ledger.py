@@ -290,9 +290,16 @@ def bind_act_to_workspace(conn: Any, *, actor: str, opened_at: datetime) -> str 
             _BROADCAST_AT_SQL,
             {"at": at, "since": at - timedelta(seconds=_WORLD_BODY_STAMP_MAX_AGE_SEC)},
         ).mappings().first()
-        return hold_loop_id_from_row(
+        loop_id = hold_loop_id_from_row(
             row, opened_at=at, max_age_sec=_WORLD_BODY_STAMP_MAX_AGE_SEC,
         )
+        if loop_id is None:
+            logger.info(
+                "world_body_bind_miss actor=%s had_row=%s",
+                actor,
+                row is not None,
+            )
+        return loop_id
     row = conn.execute(_BROADCAST_AT_SQL, {"at": at, "since": at - timedelta(seconds=WINNER_MAX_AGE_SEC)}).mappings().first()
     if row is None:
         return None

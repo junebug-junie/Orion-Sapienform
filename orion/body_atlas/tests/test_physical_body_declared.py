@@ -42,5 +42,6 @@ def test_mic_and_speaker_are_fitted_from_proc_asound() -> None:
     assert mic.facts["speaker_fitted"] == "true"
     speaker = declared_parts_by_role()["speaker"]
     assert speaker.part_id == "sensor:speaker:hermes"
+    assert speaker.evidence == "human_confirmed_hardware"
     assert speaker.facts["fitted"] == "true"
     assert speaker.facts["evidence_path"] == "/proc/asound/card4/stream0"

@@ -342,6 +342,13 @@ def write_orion_loop_outcome(conn: Any, *, loop_id: str, act: ActV1, value: floa
     start = _aware(opened_at) if opened_at is not None else _aware(closed_at) - timedelta(hours=24)
     since = start - timedelta(seconds=WINNER_MAX_AGE_SEC)
     salience = conn.execute(_LOOP_SALIENCE_SQL, {"since": since, "until": _aware(closed_at), "loop": loop_id}).scalar()
+    # A car hold id is not in frame.open_loops, so this lookup misses. A miss
+    # must not become salience 0.0: that number would read as a measured low,
+    # and each lease would add its own theme. The posterior patch has to make
+    # this lookup return a real salience before a traverse close can write a row.
+    if act.verb == TRAVERSE_VERB and salience is None:
+        logger.info("world_body_loop_outcome_skipped loop_id=%s act_id=%s", loop_id, act.act_id)
+        return ""
     features = {
         "act_id": act.act_id, "actor": act.actor, "verb": act.verb,
         "signal_id": act.expect.signal_id if act.expect else None,

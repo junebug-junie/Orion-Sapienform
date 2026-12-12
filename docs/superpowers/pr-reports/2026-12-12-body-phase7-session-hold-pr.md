@@ -170,6 +170,9 @@ commit. It reaches the running substrate only after a later deploy from clean ma
 - Finding: the speaker part was marked `observed_runtime` for a hand reading of `/proc/asound`. The running body service has not made that reading.
   - Fix: the part's evidence is `human_confirmed_hardware`.
   - Evidence: `test_mic_and_speaker_are_fitted_from_proc_asound`.
+- Finding: the bind tests never ran the real SQL, and a traverse close whose hold id is missing from `open_loops` would store salience 0.0 once the posterior flag is on.
+  - Fix: a Postgres test stamps the newest hold from a real jsonb row. A missed salience lookup does not write a row.
+  - Evidence: `test_a_body_act_stamps_the_hold_from_a_real_jsonb_row` and `test_a_hold_missing_from_open_loops_does_not_store_salience_zero`. 12 passed on a throwaway database.
 
 ## Restart required
 
@@ -197,7 +200,7 @@ Use scripts/safe_docker_build.sh. Do not deploy from this worktree.
 - Severity: low
 - Concern: the speaker fact is true in the repo and UNVERIFIED on the running car until body-runtime is deployed.
 - Mitigation: the speech bridge is not built. Issues #5034 and #5035 stay open.
-- Issues opened: issue #5066 (the 360 second ceiling misses some measured gaps). issue #5067 (the speaker has not been heard).
+- Issues opened: issue #5066 (the 360 second ceiling misses some measured gaps). issue #5067 (the speaker has not been heard). issue #5068 (after the paired deploy, one chat turn must still return a stance). issue #5069 (the posterior patch must not store a missed hold as salience 0).
 - Issues closed: issue #5031, when this merges
 
 ## PR link

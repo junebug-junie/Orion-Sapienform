@@ -93,6 +93,15 @@ def test_empty_newest_row_does_not_fall_through(caplog) -> None:
     assert chat.calls[0][1]["since"] == NOW - timedelta(seconds=90)
 
 
+def test_body_stamp_reads_held_nodes_when_the_driver_returns_json_text() -> None:
+    row = _row(age_sec=10, hold=HOLD)
+    row["held_node_ids"] = '["world:body", "%s"]' % LEASE
+    assert bind_act_to_workspace(_Conn(row), actor="orion-body-runtime", opened_at=NOW) == HOLD
+    broken = _row(age_sec=10, hold=HOLD)
+    broken["held_node_ids"] = "not-json"
+    assert bind_act_to_workspace(_Conn(broken), actor="orion-body-runtime", opened_at=NOW) is None
+
+
 def test_selected_world_body_does_not_stamp_without_a_hold() -> None:
     row = _row(age_sec=10, hold=None, node="world:body")
     row["selected_open_loop_id"] = "open-loop-pretend-body"

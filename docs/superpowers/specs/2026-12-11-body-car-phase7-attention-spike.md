@@ -98,7 +98,7 @@ Bind, in `bind_act_to_workspace`:
 
 `bind_workspace_winner` stays the rule for the selected slot. The hold is a separate branch, used only by the actor whose map entry is `world:body`.
 
-Do not turn on `ORION_BODY_TRAVERSE_POSTERIOR`. A stamp can exist. An `acted` verdict on `world:body` still cannot, until a real witness grades the close. There is no salience on the hold, and this spike does not invent one. `write_orion_loop_outcome` looks salience up in `frame.open_loops`. That lookup is a later concern, for the patch that turns the posterior on. Until then it is not used for a traverse close. A chat reply's `acted` verdict stays on the chat loop.
+Do not turn on `ORION_BODY_TRAVERSE_POSTERIOR`. A stamp can exist. An `acted` verdict on `world:body` still cannot, until a real witness grades the close. There is no salience on the hold, and this spike does not invent one. `write_orion_loop_outcome` looks salience up in `frame.open_loops`. A traverse close whose loop id is missing there does not write a row, even after the posterior flag is on. A missed lookup must not be stored as salience 0.0. The posterior patch does not inherit the chat reply's 90 second window or its dwell rule. The car stamp stays the newest row inside `ATTENTION_WORLD_BODY_STAMP_MAX_AGE_SEC`. That patch has to make the lookup return a real salience before a traverse close can write `acted`. A chat reply's `acted` verdict stays on the chat loop.
 
 The hold cannot be seen on a broadcast row until the log is writing again (issue #5004). Juniper said on 2026-12-12 to ship the flag on in this patch anyway. These three checks are what a person looks at after deploy. They are not a second pull request.
 

@@ -9,12 +9,19 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
 log = logging.getLogger("orion.dig.body_map")
 
 _UNSET = object()
+# One round-up asks for a map per pull request. The live atlas read is the slow part
+# (measured about 52s on 2026-12-09). Keep a successful read for ten minutes so the
+# next pull request in that round-up does not pay it again. A failure is not cached.
+_ATLAS_TTL_SEC = 600.0
+_atlas_cache: tuple[float, Any] | None = None
+_importer_cache: dict[tuple, tuple[float, dict]] = {}
 
 
 class MappedBody(list):
@@ -64,6 +71,37 @@ def _try_atlas() -> Any:
         return None
 
 
+def _cached_live_atlas() -> Any:
+    """The live atlas, reused for ten minutes after a successful read."""
+    global _atlas_cache
+    now = time.monotonic()
+    if _atlas_cache is not None and now - _atlas_cache[0] < _ATLAS_TTL_SEC:
+        log.info("body_map_atlas_cache hit")
+        return _atlas_cache[1]
+    log.info("body_map_atlas_cache miss")
+    atlas = _try_atlas()
+    if atlas is not None:
+        _atlas_cache = (now, atlas)
+    return atlas
+
+
+def _cached_importers(root: Path, shared: set[str]) -> dict:
+    """The importer scan for this root and these packages, reused for ten minutes."""
+    from orion.body_atlas import field_notes as fn
+
+    key = (str(root), tuple(sorted(shared)))
+    now = time.monotonic()
+    expired = [k for k, (ts, _found) in _importer_cache.items() if now - ts >= _ATLAS_TTL_SEC]
+    for k in expired:
+        _importer_cache.pop(k, None)
+    hit = _importer_cache.get(key)
+    if hit is not None and now - hit[0] < _ATLAS_TTL_SEC:
+        return hit[1]
+    found = fn.orion_importers(root, shared)
+    _importer_cache[key] = (now, found)
+    return found
+
+
 def map_changed_paths(
     paths: list[str],
     *,
@@ -83,7 +121,7 @@ def map_changed_paths(
     atlas_unavailable = False
     if atlas is _UNSET:
         if load_live:
-            atlas = _try_atlas()
+            atlas = _cached_live_atlas()
             atlas_unavailable = atlas is None
         else:
             atlas = None
@@ -91,7 +129,7 @@ def map_changed_paths(
         shared = {key for kind, key in map(fn.classify, paths) if kind == "shared"}
         if shared and root_path.is_dir():
             try:
-                importers = fn.orion_importers(root_path, shared)
+                importers = _cached_importers(root_path, shared)
             except OSError:
                 importers = {}
         else:

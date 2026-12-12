@@ -45,12 +45,23 @@ def test_a_brief_with_impact_is_labelled_with_its_words_and_cites_the_brief():
 
 
 def test_a_brief_with_no_impact_is_a_code_record_never_a_noticed_change():
-    """Acceptance check 8: impact null + empty body map is a code record."""
+    """Acceptance check 8: impact null + empty body map is not a noticed change.
+
+    Issue #4884: the blank-impact label says which of the three it was.
+    """
     for empty in (None, "", "   \n "):
         e = S.body_change_review(_row(impact=empty, organ_ids=[], flags={}))
-        assert e.label == "Reviewed body change on PR #4781: code record"
+        assert e.label == "Reviewed body change on PR #4781: no review fence"
         assert e.verdict == "code_record" and e.payload["has_impact"] is False
+        assert e.payload["had_fence"] is False
         assert "notic" not in e.label.lower()
+    refused = S.body_change_review(_row(
+        impact=None, refusal_reason="every impact sentence carries a label", had_fence=True))
+    assert refused.label == ("Reviewed body change on PR #4781: a refused claim "
+                             "(reason: every impact sentence carries a label)")
+    blank = S.body_change_review(_row(impact=None, had_fence=True))
+    assert blank.label == "Reviewed body change on PR #4781: no impact line written"
+    assert "notic" not in refused.label.lower() and "notic" not in blank.label.lower()
 
 
 def test_a_late_mirror_write_is_available_when_the_row_turned_written():

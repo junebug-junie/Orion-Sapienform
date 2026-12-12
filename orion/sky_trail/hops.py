@@ -551,7 +551,8 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         mirror = soft_query(
             db,
             "SELECT brief_id, pr_number, NULLIF(btrim(payload_json->>'impact'), '') AS impact, "
-            "NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason "
+            "NULLIF(btrim(payload_json->>'refusal_reason'), '') AS refusal_reason, "
+            "(fence_json IS NOT NULL) AS had_fence "
             f"FROM {rel('body_change_review_event')} WHERE brief_id = :b LIMIT 1",
             {"b": brief_id}, gaps)
         out.gaps.extend(gaps)
@@ -563,10 +564,18 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
                 out.plain[0] = f"PR #{pr}: {impact}. {organ_phrase}. Flags: {flag_words}."
         elif mirror and code:
             reason = " ".join(str(mirror[0].get("refusal_reason") or "").split())
+            had_fence = mirror[0].get("had_fence")
+            if isinstance(had_fence, str):
+                had_fence = had_fence.strip().lower() in {"t", "true", "1"}
+            else:
+                had_fence = bool(had_fence)
             if reason:
-                out.plain[0] = (
-                    f"PR #{pr}: code record, impact refused: {reason}. {organ_phrase}. Flags: {flag_words}."
-                )
+                mark = f"a refused claim (reason: {reason})"
+            elif had_fence:
+                mark = "no impact line written"
+            else:
+                mark = "no review fence"
+            out.plain[0] = f"PR #{pr}: {mark}. {organ_phrase}. Flags: {flag_words}."
     else:
         out.gaps.append("no review brief id on this experience")
     trail, cgaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)

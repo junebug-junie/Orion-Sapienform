@@ -405,6 +405,8 @@ Initial implementation can use the current explicit interaction path (for exampl
 
 Speech and movement are separate capabilities. Orion can speak without moving and move without narrating each motor action.
 
+The explore-and-talk session is `docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md`. It uses this Hub path. It does not add a second conversation path or a wake word. A slow turn can take five minutes, so the next spoken line waits until the reply has been heard, then five minutes of quiet. The clock does not start a motor.
+
 ## 9. Attention: movement is an attended activity
 
 Attention is a separate cognitive subsystem, but physical embodiment must participate in it.

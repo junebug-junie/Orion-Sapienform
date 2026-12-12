@@ -45,7 +45,7 @@ def test_two_body_touching_briefs_are_cited_and_the_tooling_record_is_not():
     assert material.body_change_reviews[0].code_record is False
     view = render_day_input(material)
     assert "## Reviews of changes to my body" in view.digest_md
-    assert IMPACT in view.digest_md and CODE in view.digest_md and "code record" in view.digest_md
+    assert IMPACT in view.digest_md and CODE in view.digest_md and "no review fence" in view.digest_md
     assert TOOL not in view.digest_md
     section = view.digest_md.split("## Reviews of changes to my body", 1)[1].split("\n## ", 1)[0]
     assert "noticed" not in section
@@ -78,7 +78,26 @@ def test_the_thirteenth_brief_marks_the_read_truncated():
     assert len(material.body_change_reviews) == 12
     assert material.sources["reviews"].truncated is True
     assert material.body_change_reviews[0].brief_id == "rb:4800:0000000000"
-    assert "more body-touching reviews were written this day than fit here" in render_day_input(material).digest_md
+    assert "12 of 13 briefs across 13 pull requests" in render_day_input(material).digest_md
+    counted = [_row(f"rb:{4800 + i}:{i:010x}", 4800 + i, impact="touched", organ_ids=["organ:aaaaaaaaaa"],
+                    written_at=WHEN - timedelta(minutes=i), passing_n=98, passing_prs=41) for i in range(13)]
+    counted_view = render_day_input(_gather(fx.FakeConn(reviews=counted)))
+    assert "12 of 98 briefs across 41 pull requests" in counted_view.digest_md
+    assert "count(*) FROM passing" in BODY_CHANGE_REVIEWS_SQL
+    assert "count(DISTINCT pr_number) FROM passing" in BODY_CHANGE_REVIEWS_SQL
+    assert "OVER ()" not in BODY_CHANGE_REVIEWS_SQL
+
+
+def test_a_long_line_seats_fewer_than_twelve_and_names_that_count():
+    """The 2,000-character cap can seat fewer than 12. The cut line uses the lines that fit."""
+    impact = "touched " + ("word " * 40)
+    rows = [_row(f"rb:{4800 + i}:{i:010x}", 4800 + i, impact=impact, organ_ids=["organ:aaaaaaaaaa"],
+                 written_at=WHEN - timedelta(minutes=i)) for i in range(13)]
+    section = render_day_input(_gather(fx.FakeConn(reviews=rows))).digest_md
+    body = section.split("## Reviews of changes to my body", 1)[1]
+    seated = [ln for ln in body.splitlines() if ln.startswith("- [rb:")]
+    assert 0 < len(seated) < 12
+    assert f"{len(seated)} of 13 briefs across 13 pull requests" in body
 
 
 def test_twelve_slots_name_twelve_pull_requests_before_a_second_round():
@@ -117,8 +136,28 @@ def test_a_dropped_impact_is_named_on_the_code_record_line():
     assert review.impact_refused is True
     assert review.refusal_reason == "every impact sentence carries a label"
     section = render_day_input(material).digest_md
-    assert "code record, impact refused: every impact sentence carries a label" in section
+    assert "a refused claim (reason: every impact sentence carries a label)" in section
     assert "noticed" not in section.split("## Reviews of changes to my body", 1)[1]
+
+
+def test_python_keeps_a_row_only_when_the_sql_filter_would():
+    """The letter states the SQL count. Python must keep the same rows that filter keeps."""
+    window = orion_day_window(DAY)
+    floor = datetime.fromisoformat("2026-12-06T00:00:00+00:00")
+    kept = _row(IMPACT, 4812, impact="the grasp changed", organ_ids=["organ:aaaaaaaaaa"])
+    organs_only = _row("rb:4815:dddddddddd", 4815, organ_ids=["organ:aaaaaaaaaa"])
+    gap_only = _row("rb:4816:eeeeeeeeee", 4816, atlas_gap=True)
+    tooling = _row(TOOL, 4814)
+    bad_id = _row("brief:1", 1, impact="the grasp changed", organ_ids=["organ:aaaaaaaaaa"])
+    bad_pr = _row("rb:4817:ffffffffff", "nope", impact="the grasp changed", organ_ids=["organ:aaaaaaaaaa"])
+    early = _row("rb:4818:1111111111", 4818, impact="old words", organ_ids=["organ:aaaaaaaaaa"],
+                 written_at=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    blank_time = _row("rb:4819:2222222222", 4819, impact="the grasp changed", organ_ids=["organ:aaaaaaaaaa"],
+                      written_at=None)
+    start, end = window.window_start, window.window_end
+    survivors = [row for row in (kept, organs_only, gap_only, tooling, bad_id, bad_pr, early, blank_time)
+                 if _review_item(row, start, end, floor) is not None]
+    assert [row["brief_id"] for row in survivors] == [IMPACT, "rb:4815:dddddddddd", "rb:4816:eeeeeeeeee"]
 
 
 def test_a_brief_from_before_the_cutoff_is_not_a_letter_line():

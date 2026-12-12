@@ -1,11 +1,11 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 761,
+  "metric_count": 762,
   "_last_change": {
     "change_count": 1,
     "high_severity_count": 0,
     "changes": [
-      "medium added metric://bus_channel/orion-bus-mirror/orion:bus:tract"
+      "medium added metric://bus_channel/orion-field-digester/orion:mind_atlas:batch"
     ]
   },
   "definitions": {
@@ -1793,6 +1793,17 @@
     },
     "metric://bus_channel/orion-field-digester/orion:causal_geometry:structure": {
       "schema_id": "WholeBodyStructureV1",
+      "all_producers": [
+        "orion-field-digester"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-field-digester/orion:mind_atlas:batch": {
+      "schema_id": "MindAtlasBatchV1",
       "all_producers": [
         "orion-field-digester"
       ],

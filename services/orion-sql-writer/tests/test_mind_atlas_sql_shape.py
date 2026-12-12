@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -62,6 +63,9 @@ def _window():
 
 def test_route_and_subscribe_include_the_batch_channel():
     assert DEFAULT_ROUTE_MAP[MIND_ATLAS_BATCH_KIND] == "MindAtlasWindowSQL"
+    env_example = (SERVICE_ROOT / ".env_example").read_text(encoding="utf-8")
+    route_line = next(line for line in env_example.splitlines() if line.startswith("SQL_WRITER_ROUTE_MAP_JSON="))
+    assert json.loads(route_line.split("=", 1)[1])[MIND_ATLAS_BATCH_KIND] == "MindAtlasWindowSQL"
     assert MIND_ATLAS_CHANNEL in Settings.model_fields["sql_writer_subscribe_channels"].default
     channels = Settings(SQL_WRITER_SUBSCRIBE_CHANNELS=["orion:chat:history:log"]).effective_subscribe_channels
     assert MIND_ATLAS_CHANNEL in channels

@@ -15,7 +15,7 @@ When she sends a message, that turn reads recent Hub lines from her browsers tog
 
 A flag defaults off. Off means today's one-browser window.
 
-This does not make Orion ask how she and Amanda are. The stance rules can still refuse to bring a subject up. That is a separate failure. This design only puts the other screen's words where the stance can see them.
+This does not make Orion ask how she is holding up. The stance rules can still refuse to bring a subject up. That is a separate failure. This design only puts the other screen's words where the stance can see them.
 
 ## Current architecture
 

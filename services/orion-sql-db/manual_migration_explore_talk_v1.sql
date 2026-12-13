@@ -1,16 +1,16 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-hub, orion-sql-writer
+-- ORION-MIGRATION-REQUIRED-BY: orion-hub
 -- Explore-talk bridge storage (spec docs/superpowers/specs/2026-12-11-body-car-
 -- explore-talk-spec.md; issues #5034 and #5035).
 --
--- WHY BOTH SERVICES: orion-hub writes every tick row through
--- ExploreTalkStore.record (an unapplied migration makes every tick fail open
--- into a log line, which is the exact failure this table exists to close), and
--- orion-sql-writer declares turn_origin on ChatHistoryTurnV1/ChatHistoryLogSQL,
--- so it reads the column back for the memory initiator. The writer's boot check
--- (services/orion-sql-writer/app/main.py -> set_chat_turn_origin_ready) keeps a
--- turn when the column is missing,
--- so the writer degrades rather than losing turns -- but the deploy gate still
--- names both, because neither half of issue #5034 works without this file.
+-- WHY ONLY HUB IS NAMED: the header names services that FAIL without this file.
+-- orion-hub is the table's single writer (ExploreTalkStore.record is the one
+-- choke point), and without the table every tick decision survives only as a
+-- Hub log line -- the exact failure issue #5034 exists to close, and why the
+-- audio patch is blocked on it. orion-sql-writer also reads turn_origin back
+-- for the memory initiator but deliberately does NOT fail when the column is
+-- absent: its boot check (services/orion-sql-writer/app/main.py ->
+-- set_chat_turn_origin_ready) omits the stamp and keeps the turn, so naming it
+-- here would claim a hard dependency the writer was built not to have.
 --
 -- WHY THIS EXISTS: the design left each quiet-clock tick as "a Hub log line until
 -- issue #5034 lands", and that log dies with the Hub process (uvicorn, no

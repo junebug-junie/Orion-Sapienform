@@ -687,6 +687,10 @@ services:
     - name: public.eval_label_review_state
       privileges: [UPDATE, SELECT]
       ref: services/orion-hub/scripts/ask_routes.py
+    - name: public.explore_talk_tick_log
+      privileges: [INSERT, SELECT]
+      ref: services/orion-hub/scripts/explore_talk.py
+      primary_basis: single writer -- ExploreTalkStore.record is the one choke point
     - name: public.hub_attention_minute
       privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/hub_attention_routes.py

@@ -236,7 +236,15 @@ async def test_run_unified_turn_passes_juniper_utterance_origin() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_unified_turn_keeps_orion_as_the_speaker() -> None:
+async def test_run_unified_turn_marks_only_juniper_and_still_carries_the_clock_stamp() -> None:
+    """run_unified_turn keeps main's tier-gate contract: only juniper or None
+    reaches execute_unified_turn from this layer (test_mind_tier_by_caller.py
+    pins it as if:juniper|else:None). A clock line is Orion-started work with
+    nobody waiting, so it arrives as None -- "orion" would switch on the
+    curiosity role-teach splice and the self-authored-subject stance note,
+    neither of which belongs to an unprompted spoken question. Authorship is
+    durable anyway: turn_origin rides through to the chat row, which is what
+    sql-writer's _memory_turn_initiator reads."""
     captured: dict = {}
 
     async def _fake_execute_unified_turn(**kwargs):
@@ -257,11 +265,11 @@ async def test_run_unified_turn_keeps_orion_as_the_speaker() -> None:
             correlation_id=_CORR_ID,
             session_id="sess-1",
             user_message="Quiet at the car.",
-            utterance_origin="orion",
+            utterance_origin=None,
             turn_origin="car_clock",
         )
 
-    assert captured.get("utterance_origin") == "orion"
+    assert captured.get("utterance_origin") is None
     assert captured.get("turn_origin") == "car_clock"
 
 

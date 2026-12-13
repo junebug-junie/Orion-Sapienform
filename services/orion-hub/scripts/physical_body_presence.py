@@ -93,10 +93,25 @@ class PhysicalBodyPresenceCache:
         except (ValidationError, TypeError, ValueError):
             self._mark_invalid("state")
             return False
+        stored = False
         with self._lock:
             self._last_received_at = received_at or self._clock()
             if freshness.newer(self._state, state):
                 self._state = state
+                stored = True
+        # Explore-talk (spec 2026-12-11): a session_ended change latches the
+        # quiet clock off when it arrives -- the clock does not wait for the
+        # next cached state. Only for a state that actually became the newest:
+        # a late outbox replay of an OLD ended row must not kill the quiet of
+        # a NEW live session. Lazy import keeps this module independent of the
+        # bridge; fail-open, a latch failure never eats a state ingest.
+        if stored and getattr(state, "change_kind", None) == "session_ended":
+            try:
+                from scripts.explore_talk import clock as _et_clock
+
+                _et_clock.note_session_ended()
+            except Exception:  # noqa: BLE001
+                logger.debug("explore_talk_session_ended_latch_failed", exc_info=True)
         return True
 
     def ingest_outcome(self, payload: Any) -> bool:

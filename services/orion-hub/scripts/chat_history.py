@@ -332,8 +332,14 @@ def build_chat_turn_envelope(
     inline_think_content: Optional[str] = None,
     thinking_source: Optional[str] = None,
     reasoning_trace: Optional[MetacognitiveTraceV1 | dict] = None,
+    turn_origin: Optional[str] = None,
 ) -> ChatHistoryTurnEnvelope:
-    """Construct a turn-level chat history envelope (prompt + response)."""
+    """Construct a turn-level chat history envelope (prompt + response).
+
+    ``turn_origin`` (issue #5034): on a car-session turn, how the line entered
+    -- ``car_clock`` / ``car_voice`` / ``typed`` / ``browser_voice``. Leave
+    None for lanes that do not stamp.
+    """
     merged_spark_meta = dict(spark_meta or {})
     if client_meta:
         merged_spark_meta.setdefault("client_meta", client_meta)
@@ -375,6 +381,7 @@ def build_chat_turn_envelope(
         memory_reason=memory_reason,
         client_meta=client_meta,
         reasoning_trace=normalized_reasoning_trace,
+        turn_origin=turn_origin,
     )
     return ChatHistoryTurnEnvelope(
         correlation_id=correlation_id or uuid4(),

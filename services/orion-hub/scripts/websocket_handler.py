@@ -55,6 +55,7 @@ from scripts.workflow_payloads import extract_workflow_payload
 from scripts.mutation_cognition_context import build_mutation_cognition_context
 from scripts.presence_session import inject_session_presence
 from scripts import chat_turn_affect
+from scripts import explore_talk
 from scripts.substrate_effect_pipeline import run_substrate_effect_pipeline
 from scripts.repair_pressure_wiring import attach_repair_pressure_contract
 from scripts.warm_start import mini_personality_summary
@@ -80,6 +81,7 @@ logger = logging.getLogger("orion-hub.ws")
 # (as it already does) is automatically visible here with no separate
 # register/clear calls to keep in sync at every turn site.
 _ACTIVE_TURNS_BY_CONNECTION: Dict[str, Dict[str, Optional[str]]] = {}
+
 
 
 async def cancel_active_turn_for_connection(
@@ -481,7 +483,13 @@ async def _rehydrate_connection_history(
         return 0
 
 
-async def drain_queue(websocket: WebSocket, queue: asyncio.Queue, cache: Optional[BiometricsCache]):
+async def drain_queue(
+    websocket: WebSocket,
+    queue: asyncio.Queue,
+    cache: Optional[BiometricsCache],
+    *,
+    connection_id: Optional[str] = None,
+):
     try:
         while websocket.client_state.name == "CONNECTED":
             msg = await queue.get()
@@ -506,6 +514,12 @@ async def drain_queue(websocket: WebSocket, queue: asyncio.Queue, cache: Optiona
                     (perf_counter() - queued_at) * 1000.0,
                     queue.qsize(),
                 )
+                # Explore-talk quiet clock: the reply audio has left Hub to the
+                # car socket -- that is "the speaker has finished the reply"
+                # from Hub's side (the spec starts the next quiet here, not at
+                # turn start). No-op for non-car sockets.
+                if connection_id is not None:
+                    explore_talk.note_playback_done(connection_id)
             queue.task_done()
             await asyncio.sleep(0.01)
     except asyncio.CancelledError:
@@ -910,9 +924,17 @@ async def websocket_endpoint(websocket: WebSocket):
     ]
 
     tts_q: asyncio.Queue = asyncio.Queue()
-    if notification_cache is not None:
-        notification_cache.register_queue(tts_q)
-    drain_task = asyncio.create_task(drain_queue(websocket, tts_q, biometrics_cache))
+    # Explore-talk (spec 2026-12-11, issues #5034/#5035): the three outbound
+    # registries -- notifications, endogenous outreach, room relay -- are NOT
+    # registered at accept any more. A car socket must never be in them (mail,
+    # notifications, and room replies would play on the car speaker, including
+    # after the session ended), and Hub cannot know which kind of socket this
+    # is until its first frame. Browser tabs send their `session_hello`
+    # handshake immediately on connect, so _register_outbound_registries below
+    # runs within milliseconds of accept for every browser tab -- the
+    # open-but-idle-tab outreach case the old accept-time comment cared about
+    # is unchanged in practice. A car socket never calls it at all.
+    drain_task = asyncio.create_task(drain_queue(websocket, tts_q, biometrics_cache, connection_id=connection_id))
     # Active FCC / harness turn for this socket — cancelled on WS disconnect.
     active_turn: Dict[str, Optional[str]] = {"correlation_id": None, "kind": None}
     # Registered by reference: mutating active_turn above is automatically visible
@@ -923,13 +945,23 @@ async def websocket_endpoint(websocket: WebSocket):
     # outbound queue (to push an unsolicited Orion bubble) and active_turn (so it
     # never speaks over a turn in flight). Best-effort: outreach is optional.
     endogenous_outreach = getattr(scripts.main, "endogenous_outreach", None)
-    if endogenous_outreach is not None:
-        endogenous_outreach.register_connection(connection_id, tts_q, active_turn)
     # Same queue, so a Claude reply reaches the browser by the identical path
     # an Orion outreach bubble does.
     room_relay = getattr(scripts.main, "room_claude_relay", None)
-    if room_relay is not None:
-        room_relay.register_connection(connection_id, tts_q)
+
+    def _register_outbound_registries() -> None:
+        """Join the notification / outreach / room-relay fan-out. Called on
+        the browser's session_hello handshake, NOT at accept: a verified car
+        socket must stay out of all three (explore-talk spec; otherwise mail,
+        notifications, and room replies play on the car speaker even after the
+        session ended). note_busy/note_idle/note_session on an unregistered
+        connection are no-ops, so the loop below is safe before this runs."""
+        if notification_cache is not None:
+            notification_cache.register_queue(tts_q)
+        if endogenous_outreach is not None:
+            endogenous_outreach.register_connection(connection_id, tts_q, active_turn)
+        if room_relay is not None:
+            room_relay.register_connection(connection_id, tts_q)
 
     try:
         while True:
@@ -947,6 +979,69 @@ async def websocket_endpoint(websocket: WebSocket):
                 data: Dict[str, Any] = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+
+            # Explore-talk car claim (issue #5035). `audio_origin=car` is a
+            # client claim on a socket /ws accepts with no credential check;
+            # it is never authority by itself. The host check is the peer IP
+            # against HUB_EXPLORE_TALK_CAR_IPS (empty = refuse every claim).
+            # A refused claim keeps the socket as an ordinary socket -- it
+            # does not join the thread as the car, is not registered with
+            # outreach/notifications/room relay, and never reaches the quiet
+            # clock. The lease id is a separate field (car_lease_id), never
+            # the chat session_id.
+            if (str(data.get("audio_origin") or "").strip() == "car"
+                    or explore_talk.is_car_socket(connection_id)):
+                if not bool(getattr(settings, "HUB_EXPLORE_TALK_ENABLED", False)):
+                    await _safe_ws_send_json(websocket, {
+                        "error": "Car audio is off (HUB_EXPLORE_TALK_ENABLED=false).",
+                        "state": "idle",
+                    })
+                    logger.info("explore_talk_car_claim_refused reason=switch_off conn=%s", connection_id)
+                    continue
+                if not explore_talk.car_host_allowed(
+                    client_meta.get("client_host"),
+                    str(getattr(settings, "HUB_EXPLORE_TALK_CAR_IPS", "") or ""),
+                ):
+                    await _safe_ws_send_json(websocket, {
+                        "error": "Car claim refused: this host is not the car.",
+                        "state": "idle",
+                    })
+                    logger.warning(
+                        "explore_talk_car_claim_refused reason=host conn=%s peer=%r",
+                        connection_id, client_meta.get("client_host"),
+                    )
+                    continue
+                if not explore_talk.is_car_socket(connection_id):
+                    _CAR_SOCKETS[connection_id] = {
+                        "websocket": websocket,
+                        "tts_q": tts_q,
+                        "lease_id": str(data.get("car_lease_id") or "").strip() or None,
+                    }
+                    explore_talk.register_car_socket(
+                        connection_id, lease_id=_CAR_SOCKETS[connection_id]["lease_id"],
+                    )
+                    logger.info(
+                        "explore_talk_car_socket_accepted conn=%s peer=%s lease=%s",
+                        connection_id, client_meta.get("client_host"),
+                        _CAR_SOCKETS[connection_id]["lease_id"],
+                    )
+                # A car socket speaks into her open browser thread, never its
+                # own id and never "unknown": resolve it here per message.
+                data["session_id"] = explore_talk.live_browser_session()
+                if not data["session_id"]:
+                    await _safe_ws_send_json(websocket, {
+                        "error": "No open browser thread; the car cannot start a turn.",
+                        "state": "idle",
+                    })
+                    logger.info("explore_talk_car_turn_refused reason=no_browser_thread conn=%s", connection_id)
+                    continue
+                # Her held-talk turn during the quiet: her turn wins, the
+                # clock waits for this reply's playback (note_playback_done).
+                explore_talk.note_user_turn(connection_id)
+                if data.get("audio"):
+                    data["turn_origin"] = explore_talk.TURN_ORIGIN_CAR_VOICE
+                elif data.get("text_input") or data.get("text") or data.get("content"):
+                    data["turn_origin"] = explore_talk.TURN_ORIGIN_TYPED
             if endogenous_outreach is not None:
                 # Set for EVERY mode. active_turn["correlation_id"] is only
                 # populated by the unified orion/agent lane, so the
@@ -960,6 +1055,11 @@ async def websocket_endpoint(websocket: WebSocket):
             # otherwise only arrives on an outbound message), so outreach posts
             # to its fallback session rather than the thread on screen.
             if str(data.get("type") or "").strip() == "session_hello":
+                # A session_hello handshake is a browser tab (a car socket
+                # never sends one): this is where the outbound registries are
+                # joined and where Hub learns her open thread for car turns.
+                _register_outbound_registries()
+                explore_talk.note_browser_session(connection_id, data.get("session_id"))
                 if endogenous_outreach is not None:
                     endogenous_outreach.note_session(connection_id, data.get("session_id"))
                 _rr = getattr(scripts.main, "room_claude_relay", None)
@@ -991,6 +1091,10 @@ async def websocket_endpoint(websocket: WebSocket):
             )
             session_id = data.get("session_id")
             publish_session_id = session_id or "unknown"
+            if not explore_talk.is_car_socket(connection_id):
+                # Browser tabs keep their thread current on every message;
+                # car sockets resolve theirs at the claim gate instead.
+                explore_talk.note_browser_session(connection_id, session_id)
             if endogenous_outreach is not None:
                 # session_id is client-side (localStorage) and only reaches Hub
                 # here, so this is the one place outreach can learn which thread
@@ -1404,7 +1508,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 # then, so there is no transcript belonging to that window,
                 # and reusing this one would present her opening words as if
                 # they were her reaction to Orion's reply.
-                if retro_origin == "juniper":     # a guest's chat-box turn is not a read of Juniper
+                if retro_origin == "juniper" and not explore_talk.is_car_socket(connection_id):
+                    # A guest's chat-box turn is not a read of Juniper. A car
+                    # turn is hers, but she is AT THE CAR: the affect capture
+                    # is her laptop webcam and mic, so firing it would record
+                    # an empty room attributed to her car session.
                     chat_turn_affect.fire(
                         settings=settings,
                         trigger=chat_turn_affect.TRIGGER_PRE,
@@ -1440,6 +1548,9 @@ async def websocket_endpoint(websocket: WebSocket):
                             # (issue #4932: gates POST /api/body/move).
                             caller_outside_docker=not is_docker_network_caller(
                                 getattr(websocket.client, "host", None)),
+                            # Issue #5034: car_voice / typed stamped at the car
+                            # claim gate; None for every browser turn.
+                            turn_origin=str(data.get("turn_origin") or "").strip() or None,
                         ),
                         bus=rpc_bus or bus,
                         correlation_id=trace_id,
@@ -1466,7 +1577,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     # finding, 2026-08-26). A disconnect is the one case
                     # where the missing half of the pair is the correct
                     # outcome.
-                    if websocket.client_state == WebSocketState.CONNECTED and retro_origin == "juniper":
+                    if (websocket.client_state == WebSocketState.CONNECTED and retro_origin == "juniper"
+                            and not explore_talk.is_car_socket(connection_id)):
+                        # Car turn: no laptop webcam recording of an empty room.
                         chat_turn_affect.fire(
                             settings=settings,
                             trigger=chat_turn_affect.TRIGGER_POST,
@@ -2147,6 +2260,9 @@ async def websocket_endpoint(websocket: WebSocket):
                         inline_think_content=inline_think_content,
                         thinking_source=thinking_source,
                         reasoning_trace=selected_reasoning_trace,
+                        # Issue #5034: car_voice / typed stamped at the car
+                        # claim gate; None for browser turns.
+                        turn_origin=str(data.get("turn_origin") or "").strip() or None,
                     )
                     wrote_chat_history = bool(bus) and (not no_write)
                     if str(trace_verb or "").strip() == "chat_general":
@@ -2323,6 +2439,12 @@ async def websocket_endpoint(websocket: WebSocket):
             )
     finally:
         _ACTIVE_TURNS_BY_CONNECTION.pop(connection_id, None)
+        # Explore-talk: a dropped car socket clears the quiet clock (a wifi
+        # blip must not keep the old quiet running), and her open-thread
+        # bookkeeping drops this socket either way.
+        explore_talk.drop_car_socket(connection_id)
+        _CAR_SOCKETS.pop(connection_id, None)
+        explore_talk.drop_browser_session(connection_id)
         if endogenous_outreach is not None:
             endogenous_outreach.unregister_connection(connection_id)
         _room_relay = getattr(scripts.main, "room_claude_relay", None)
@@ -2333,3 +2455,105 @@ async def websocket_endpoint(websocket: WebSocket):
             notification_cache.unregister_queue(tts_q)
         if presence_state:
             presence_state.disconnected()
+
+# Verified car sockets (explore-talk, issue #5035): connection_id -> the pieces
+# the quiet clock needs to run one line on that socket. Populated only after
+# the host check passes; cleared on disconnect. A car socket is deliberately
+# absent from notification_cache, endogenous_outreach, and room_claude_relay.
+_CAR_SOCKETS: Dict[str, Dict[str, Any]] = {}
+
+# The clock line's prompt. Deliberately one short question with no look: no
+# path in this patch selects a body frame (issues #4768/#4744 stay open), so
+# the line must not pretend Orion noticed something, and it never calls
+# Retina POST /look or writes motion_observed. An empty reply is a failed
+# tick, recorded as one.
+_CAR_CLOCK_PROMPT = (
+    "Quiet at the car. Say one short thing to Juniper: a question about what "
+    "she wants next here. You have no fresh frame, so do not claim to have "
+    "noticed anything. One sentence, spoken aloud."
+)
+
+
+async def run_car_clock_line(
+    *,
+    connection_id: str,
+    session_id: str,
+    correlation_id: str,
+    lease_id: Optional[str],
+) -> str:
+    """The quiet clock's runner (issue #5034 storage; spec: one normal chat
+    turn in Juniper's open browser thread). Frames go to the car socket; the
+    spoken reply is queued to that socket's tts_q like any voice reply, and
+    drain_queue's note_playback_done re-arms the quiet. Returns the final
+    text ("" = failed tick)."""
+    import scripts.main
+
+    entry = _CAR_SOCKETS.get(connection_id)
+    if entry is None:
+        return ""
+    websocket = entry["websocket"]
+    bus = scripts.main.bus
+    cortex_client = scripts.main.cortex_client
+    tts_client = scripts.main.tts_client
+    biometrics_cache = scripts.main.biometrics_cache
+    harness_step_relay = scripts.main.harness_step_relay
+    rpc_bus = scripts.main.rpc_bus
+    # Fresh context for this thread, same restore a reconnecting tab gets --
+    # the car socket's own `history` is cold and must not leak into her line.
+    history: List[Dict[str, Any]] = [
+        {"role": "system", "content": mini_personality_summary()}
+    ]
+    await _rehydrate_connection_history(history, session_id=session_id)
+    # Same guarded import shape as the live loop (issue #4407-era outage guard):
+    # a broken import must not crash the clock task.
+    from orion.hub.turn_orchestrator import run_unified_turn
+    frames = await run_unified_turn(
+        websocket,
+        bus=bus,
+        correlation_id=correlation_id,
+        session_id=session_id,
+        user_message=_CAR_CLOCK_PROMPT,
+        payload={
+            "mode": "orion",
+            "audio_origin": "car",
+            "car_lease_id": lease_id,
+            "turn_origin": explore_talk.TURN_ORIGIN_CAR_CLOCK,
+        },
+        continuity_messages=build_continuity_messages(
+            history=history,
+            latest_user_prompt=_CAR_CLOCK_PROMPT,
+            turns=int(settings.HUB_CONTEXT_TURNS),
+            keep_timestamps=True,
+        ),
+        with_biometrics=_with_biometrics,
+        biometrics_cache=biometrics_cache,
+        harness_rpc_bus=rpc_bus or bus,
+        harness_step_relay=harness_step_relay,
+        client_meta={"audio_origin": "car", "car_lease_id": lease_id},
+        # Orion's own line, not a turn Juniper typed: no affect capture, no
+        # browser-turn body gate (issue #4932 stays gated to her browser).
+        utterance_origin="orion",
+        caller_outside_docker=False,
+        turn_origin=explore_talk.TURN_ORIGIN_CAR_CLOCK,
+    )
+    final_text = extract_unified_turn_final_text(frames) or ""
+    if final_text and websocket.client_state == WebSocketState.CONNECTED:
+        dispatch_tts_reply(
+            text=final_text,
+            disable_tts=False,
+            tts_client=tts_client,
+            tts_q=entry["tts_q"],
+            correlation_id=correlation_id,
+            session_id=session_id,
+            lane="car_clock",
+        )
+    return final_text
+
+
+def car_turn_running() -> bool:
+    """Any live turn on any socket -- the gate that keeps the next clock line
+    from starting while a turn is in flight."""
+    return any(
+        (entry or {}).get("correlation_id")
+        for entry in _ACTIVE_TURNS_BY_CONNECTION.values()
+    )

@@ -1194,6 +1194,7 @@ async def _execute_unified_turn_body(
     workspace: str | None = None,
     draft_preview: bool = False,
     stance_view_message: str | None = None,
+    turn_origin: str | None = None,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -2001,6 +2002,7 @@ async def _execute_unified_turn_body(
             client_meta=client_meta,
             conversation_phase=situation_bundle.get("conversation_phase"),
             promise_view=promise_view,
+            turn_origin=turn_origin,
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2038,6 +2040,7 @@ async def _execute_unified_turn_body(
         client_meta=client_meta,
         conversation_phase=situation_bundle.get("conversation_phase"),
         promise_view=promise_view,
+        turn_origin=turn_origin,
     )
     await _finish_cockpit(run, success=True)
     return _with_staged_count(_success_frames(
@@ -2063,6 +2066,7 @@ async def _publish_unified_turn_chat_history(
     client_meta: dict[str, Any] | None = None,
     conversation_phase: dict[str, Any] | None = None,
     promise_view: Any = None,
+    turn_origin: str | None = None,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2195,6 +2199,7 @@ async def _publish_unified_turn_chat_history(
         memory_tier="ephemeral",
         reasoning_trace=reasoning_trace,
         thinking_source="orion_unified_turn",
+        turn_origin=turn_origin,
     )
     await publish_chat_turn(bus, env_turn)
 
@@ -2499,12 +2504,16 @@ async def run_unified_turn(
     client_meta: dict[str, Any] | None = None,
     utterance_origin: str | None = "juniper",
     caller_outside_docker: bool = False,
+    turn_origin: str | None = None,
 ) -> list[dict[str, Any]]:
     """Execute unified turn and emit WS frames.
 
     ``utterance_origin``: "juniper" for her own turn (the default). None for a speaker who is not known to be
     her: a guest typing in the game page's chat box (game company patch 3), like a relayed third-party room
     turn on the HTTP path (scripts/api_routes.py).
+
+    ``turn_origin`` (issue #5034): car_clock / car_voice / typed on a car-session
+    turn, persisted on the chat_history_log row. Leave None for browser turns.
 
     With HUB_UNIFIED_DRAFT_FIRST_ENABLED (spec L8) the governor's pre-judge
     draft is forwarded as a `draft_preview` frame the moment it arrives, and
@@ -2633,6 +2642,7 @@ async def run_unified_turn(
             client_meta=client_meta,
             draft_preview=draft_first,
             caller_outside_docker=caller_outside_docker,
+            turn_origin=turn_origin,
         )
     except Exception as exc:  # noqa: BLE001 -- re-raised below, after the drain flush
         # Held until the step drain has flushed, so a draft still queued is

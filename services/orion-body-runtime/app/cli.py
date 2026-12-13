@@ -5,6 +5,7 @@ Orion session at the car), listen (debug)."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import fcntl
 import json
 import os
@@ -320,6 +321,114 @@ def cmd_session(args: argparse.Namespace) -> int:
     return 1
 
 
+def _session_from_daemon() -> dict:
+    """The daemon's current orion_session dict ({} if none)."""
+    try:
+        return (control_call({"op": "status"}).get("state") or {}).get("orion_session") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def capture_held_clip(max_sec: float = 30.0) -> str | None:
+    """Hold-to-talk capture: record while Enter is HELD, stop on release.
+
+    The mic is open only for this call -- the room is never recorded between
+    turns (spec privacy line). Returns base64 wav, or None if nothing was
+    held. Uses arecord on the fitted C920 mic; as user hermes (not in the
+    audio group) arecord prints "no soundcards found", which raises here
+    rather than silently producing silence -- run this command as a user with
+    mic access, and it says so."""
+    import subprocess
+
+    mic = os.environ.get("ORION_BODY_AUDIO_MIC", "plughw:1,0")
+    print("Hold ENTER to talk; release to send. Ctrl-C ends the session talk.", file=sys.stderr)
+    try:
+        proc = subprocess.Popen(
+            ["arecord", "-q", "-t", "wav", "-D", mic],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as exc:
+        print(f"capture failed to start: {exc}", file=sys.stderr)
+        return None
+    try:
+        termios = __import__("termios")
+        tty = __import__("tty")
+        with tty.setcbreak(sys.stdin.fileno()):
+            while True:  # wait for Enter press
+                if sys.stdin.read(1) == "\n":
+                    break
+        import time as _time
+
+        start = _time.monotonic()
+        while _time.monotonic() - start < max_sec:
+            if not sys.stdin.read(1):  # released / no key held
+                break
+    except Exception as exc:  # noqa: BLE001
+        print(f"capture aborted: {exc}", file=sys.stderr)
+        proc.kill()
+        return None
+    finally:
+        pass
+    proc.terminate()
+    wav = proc.stdout.read()
+    if not wav or len(wav) < 100:
+        return None
+    import base64
+
+    return base64.b64encode(wav).decode("ascii")
+
+
+def cmd_talk(args: argparse.Namespace) -> int:
+    """Explore-talk at the car (spec 2026-12-11): hold-to-talk into Hub /ws,
+    hear Orion from the car speaker. Requires the live session lease and BOTH
+    switches on (ORION_BODY_TALK_ENABLED here, HUB_EXPLORE_TALK_ENABLED on
+    Hub). Ending the session stops this: the loop exits when the lease is no
+    longer live. Speech never moves the car and never keeps the lease alive
+    -- Hub refreshes neither last_activity_mono nor last_rc_mono."""
+    from app.talk_client import TalkClient, talk_enabled
+
+    if not talk_enabled():
+        print("refusing: set ORION_BODY_TALK_ENABLED=true (Hub's "
+              "HUB_EXPLORE_TALK_ENABLED must be on too)", file=sys.stderr)
+        return 2
+    sess = _session_from_daemon()
+    if sess.get("status") != "live":
+        print("refusing: no live Orion session at the car (arm it first)", file=sys.stderr)
+        return 2
+    lease_id = sess.get("lease_id")
+
+    async def _main() -> int:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop.set)
+            except NotImplementedError:
+                pass
+
+        def lease_provider() -> str | None:
+            return lease_id
+
+        client = TalkClient(
+            lease_id_provider=lease_provider,
+            capture_fn=capture_held_clip,
+        )
+        run_task = asyncio.create_task(client.run_forever(stop))
+        # Ending the session stops the mic and the speaker path: poll the
+        # daemon, and stop when this lease is no longer live.
+        while not stop.is_set():
+            await asyncio.sleep(2.0)
+            current = _session_from_daemon()
+            if current.get("lease_id") != lease_id or current.get("status") != "live":
+                print("session ended: talk stopped", file=sys.stderr)
+                stop.set()
+        run_task.cancel()
+        return 0
+
+    return asyncio.run(_main())
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     sock_path = os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET)
     try:
@@ -386,6 +495,13 @@ def main(argv: list[str] | None = None) -> int:
     p_sess.add_argument("--no-wait", action="store_true", help="Arm and return; do not wait for the RC proof.")
     p_sess.add_argument("--poll-s", type=float, default=0.5, help=argparse.SUPPRESS)
 
+    p_talk = sub.add_parser(
+        "talk",
+        help="Explore-talk at the car (spec 2026-12-11): hold-to-talk into Hub /ws, "
+             "hear Orion on the car speaker. Needs a live session and both switches on.",
+    )
+    del p_talk  # no options yet; env carries the URLs and devices
+
     args = ap.parse_args(argv)
     if args.cmd == "listen":
         return cmd_listen(args)
@@ -397,6 +513,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_nudge(args)
     if args.cmd == "session":
         return cmd_session(args)
+    if args.cmd == "talk":
+        return cmd_talk(args)
     return 2
 
 

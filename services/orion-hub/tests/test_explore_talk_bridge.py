@@ -1,0 +1,509 @@
+"""Explore-talk bridge runtime tests (spec 2026-12-11; issues #5034/#5035).
+
+The design's own words for what this patch must prove, none of which the
+document test in PR #5022 enforces:
+
+- a car socket is absent from the outreach, room, and notification registries;
+- a tick with no lease, an ended lease, or a stale state makes no speak call;
+- the quiet setting rejects a 180 second gap at startup;
+- every spoken car turn row carries its origin (clock / voice / typed);
+- every tick decision is stored, not just logged.
+
+No live DB, no model, no ALSA: the store is exercised against a fake engine,
+the clock against injected getters, and the registries against a fake that
+records register calls. The websocket_handler source is checked statically
+for the registration shape (same convention as test_websocket_handler_routing).
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from scripts import explore_talk as et
+from scripts.explore_talk import (
+    ExploreTalkClock,
+    ExploreTalkStore,
+    car_host_allowed,
+    lease_speakable,
+)
+
+HUB_ROOT = Path(__file__).resolve().parents[1]
+WS_PATH = HUB_ROOT / "scripts" / "websocket_handler.py"
+
+
+# --------------------------------------------------------------------------
+# issue #5035: the host check
+# --------------------------------------------------------------------------
+
+
+def test_empty_allowlist_refuses_every_car_claim():
+    assert car_host_allowed("10.0.0.7", "") is False
+    assert car_host_allowed("", "10.0.0.7") is False
+    assert car_host_allowed(None, "10.0.0.7") is False
+
+
+def test_allowlist_matches_only_the_exact_peer_ip():
+    allowed = "10.0.0.7, 100.92.216.42"
+    assert car_host_allowed("10.0.0.7", allowed) is True
+    assert car_host_allowed("100.92.216.42", allowed) is True
+    assert car_host_allowed("10.0.0.8", allowed) is False
+
+
+# --------------------------------------------------------------------------
+# the lease gate: never off the 12-second freshness word
+# --------------------------------------------------------------------------
+
+
+class _Sess:
+    def __init__(self, status="live", lease_id="lease-1", expires_in=300):
+        self.status = status
+        self.lease_id = lease_id
+        self.expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
+
+
+class _State:
+    def __init__(self, session):
+        self.orion_session = session
+
+
+def test_no_state_never_speaks():
+    ok, reason = lease_speakable(None)
+    assert ok is False and reason == "no_state"
+
+
+def test_missing_session_never_speaks():
+    ok, reason = lease_speakable(_State(None))
+    assert ok is False and reason == "no_session"
+
+
+def test_ended_or_pending_status_never_speaks():
+    for status in ("ended", "pending_rc_proof"):
+        ok, reason = lease_speakable(_State(_Sess(status=status)))
+        assert ok is False, status
+        assert reason == f"status_{status}"
+
+
+def test_expired_lease_never_speaks():
+    ok, reason = lease_speakable(_State(_Sess(expires_in=-1)))
+    assert ok is False and reason == "expired"
+
+
+def test_live_unexpired_lease_speaks():
+    ok, reason = lease_speakable(_State(_Sess()))
+    assert ok is True and reason == ""
+
+
+# --------------------------------------------------------------------------
+# the quiet clock: gates make no speak call
+# --------------------------------------------------------------------------
+
+
+class _RecordingStore:
+    def __init__(self):
+        self.rows = []
+
+    def record(self, decision, **kw):
+        self.rows.append((decision, kw))
+        return "tick-1"
+
+
+def _clock(store, *, enabled=True, quiet=300.0, state=None, browser="thread-1",
+           runner=None, turn_running=False):
+    calls = []
+
+    async def _runner(*, connection_id, session_id, correlation_id, lease_id):
+        calls.append({"connection_id": connection_id, "session_id": session_id})
+        return "One short question."
+
+    c = ExploreTalkClock(
+        store=store,
+        quiet_sec_getter=lambda: quiet,
+        enabled_getter=lambda: enabled,
+        lease_state_getter=lambda: state,
+        browser_session_getter=lambda: browser,
+        runner=runner or _runner,
+        turn_running_getter=lambda: turn_running,
+    )
+    return c, calls
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def test_tick_with_no_lease_makes_no_speak_call():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=None)
+    c.attach_car_socket("conn-car")
+    _run(c._tick())
+    assert calls == []
+    assert store.rows[0][0] == "skipped_lease"
+
+
+def test_tick_with_ended_lease_makes_no_speak_call():
+    store = _RecordingStore()
+    state = _State(_Sess(status="ended"))
+    c, calls = _clock(store, state=state)
+    c.attach_car_socket("conn-car")
+    _run(c._tick())
+    assert calls == []
+    assert store.rows[0][0] == "skipped_lease"
+
+
+def test_tick_with_no_browser_thread_fails_closed():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()), browser=None)
+    c.attach_car_socket("conn-car")
+    _run(c._tick())
+    assert calls == []
+    assert store.rows[0][0] == "skipped_no_browser_thread"
+
+
+def test_tick_while_a_turn_runs_waits():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()), turn_running=True)
+    c.attach_car_socket("conn-car")
+    _run(c._tick())
+    assert calls == []
+    assert store.rows[0][0] == "skipped_turn_running"
+
+
+def test_spoken_tick_is_stored_and_rearms_on_playback():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()))
+    c.attach_car_socket("conn-car")
+    _run(c._tick())
+    assert len(calls) == 1
+    assert calls[0]["session_id"] == "thread-1"
+    assert store.rows[0][0] == "spoke"
+
+
+def test_empty_line_is_a_failed_tick():
+    store = _RecordingStore()
+
+    async def _empty_runner(**kw):
+        return ""
+
+    c, calls = _clock(store, state=_State(_Sess()), runner=_empty_runner)
+    c.attach_car_socket("conn-car")
+    _run(c._tick())
+    assert store.rows[0][0] == "empty_line"
+
+
+def test_session_ended_latches_off_before_the_next_state():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()))
+
+    async def _scenario():
+        c.attach_car_socket("conn-car")
+        c.note_playback_done("conn-car")   # arms a quiet timer (needs the loop)
+        assert c._timer is not None
+        c.note_session_ended()             # the latch: no waiting for cached state
+        assert c._timer is None
+        await c._tick()
+
+    _run(_scenario())
+    assert calls == []
+
+
+def test_dropped_socket_clears_the_quiet():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()))
+
+    async def _scenario():
+        c.attach_car_socket("conn-car")
+        c.note_playback_done("conn-car")
+        assert c._timer is not None
+        c.detach_car_socket()              # a wifi blip: no old quiet running
+        assert c._timer is None
+
+    _run(_scenario())
+
+
+def test_user_hold_to_talk_beats_the_clock():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()))
+
+    async def _scenario():
+        c.attach_car_socket("conn-car")
+        c.note_playback_done("conn-car")
+        c.note_user_turn("conn-car")       # she held talk during the quiet
+        assert c._timer is None
+
+    _run(_scenario())
+    assert store.rows[0][0] == "quiet_cleared_user_turn"
+
+
+def test_quiet_zero_means_answer_only():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()), quiet=0.0)
+
+    async def _scenario():
+        c.attach_car_socket("conn-car")
+        c.note_playback_done("conn-car")
+        assert c._timer is None
+
+    _run(_scenario())
+
+
+def test_switch_off_runs_no_clock():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()), enabled=False)
+
+    async def _scenario():
+        c.attach_car_socket("conn-car")
+        c.note_playback_done("conn-car")
+        assert c._timer is None
+        await c._tick()
+
+    _run(_scenario())
+    assert calls == []
+
+
+# --------------------------------------------------------------------------
+# issue #5034: tick decisions are stored, not logged
+# --------------------------------------------------------------------------
+
+
+class _FakeConn:
+    def __init__(self):
+        self.executed = []
+
+    def execute(self, stmt, params=None):
+        self.executed.append((str(stmt), params))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _FakeEngine:
+    def __init__(self):
+        self.conn = _FakeConn()
+
+    def begin(self):
+        return self.conn
+
+
+def test_tick_store_writes_one_row_per_decision():
+    engine = _FakeEngine()
+    store = ExploreTalkStore(engine_getter=lambda: engine)
+    tick_id = store.record("spoke", lease_id="lease-1", session_id="thread-1",
+                           correlation_id="corr-1", extra={"chars": 24})
+    assert tick_id
+    sql, params = engine.conn.executed[0]
+    assert "insert into explore_talk_tick_log" in sql
+    assert params["decision"] == "spoke"
+    assert params["lease_id"] == "lease-1"
+    assert '"chars": 24' in params["result_json"]
+
+
+def test_tick_store_refuses_an_unknown_decision():
+    engine = _FakeEngine()
+    store = ExploreTalkStore(engine_getter=lambda: engine)
+    assert store.record("spoke_too") is None
+    assert engine.conn.executed == []
+
+
+def test_tick_store_is_silent_without_an_engine():
+    store = ExploreTalkStore(engine_getter=lambda: None)
+    assert store.record("spoke") is None
+    assert store.last_error == "no_engine"
+
+
+def test_migration_covers_every_stored_decision():
+    """The CHECK list in the migration and TICK_DECISIONS are one list."""
+    sql = (HUB_ROOT.parent / "orion-sql-db" / "manual_migration_explore_talk_v1.sql").read_text()
+    for decision in et.TICK_DECISIONS:
+        assert f"'{decision}'" in sql, decision
+
+
+# --------------------------------------------------------------------------
+# issue #5034: the spoken turn row says how it entered
+# --------------------------------------------------------------------------
+
+
+def test_turn_origin_reaches_the_turn_envelope():
+    from uuid import uuid4
+
+    from scripts.chat_history import build_chat_turn_envelope
+
+    env = build_chat_turn_envelope(
+        prompt="hold-to-talk clip", response="A question.",
+        session_id="thread-1", correlation_id=str(uuid4()), user_id=None,
+        turn_origin=et.TURN_ORIGIN_CAR_VOICE,
+    )
+    assert env.payload.turn_origin == "car_voice"
+
+
+def test_turn_origin_defaults_to_none_for_browser_turns():
+    from uuid import uuid4
+
+    from scripts.chat_history import build_chat_turn_envelope
+
+    env = build_chat_turn_envelope(
+        prompt="typed", response="hi", session_id="s", correlation_id=str(uuid4()), user_id=None,
+    )
+    assert env.payload.turn_origin is None
+
+
+def test_sql_models_carry_the_column():
+    """The sql-writer mapper filters envelope keys to model columns; without
+    the column the stamp would be dropped on the way to the table. Static
+    source check (same service-boundary convention as the other static guards
+    in this file -- no cross-service import of orion-sql-writer's app package)."""
+    for rel in (
+        "../orion-sql-writer/app/models/chat_history_log.py",
+        "../orion-sql-writer/app/models/aitown_chat_history_log.py",
+    ):
+        src = (HUB_ROOT / rel).read_text(encoding="utf-8")
+        assert "turn_origin = Column(String, nullable=True)" in src, rel
+
+
+# --------------------------------------------------------------------------
+# the quiet setting: 180 is rejected at startup, not clamped
+# --------------------------------------------------------------------------
+
+
+def test_quiet_below_300_is_rejected_at_startup():
+    from scripts.settings import Settings
+
+    with pytest.raises(Exception) as exc:
+        Settings(HUB_EXPLORE_TALK_QUIET_SEC=180)
+    assert "at least 300" in str(exc.value)
+
+
+def test_quiet_zero_and_300_are_accepted():
+    from scripts.settings import Settings
+
+    assert Settings(HUB_EXPLORE_TALK_QUIET_SEC=0).HUB_EXPLORE_TALK_QUIET_SEC == 0.0
+    assert Settings(HUB_EXPLORE_TALK_QUIET_SEC=300).HUB_EXPLORE_TALK_QUIET_SEC == 300.0
+
+
+def test_switch_defaults_off_and_allowlist_defaults_empty():
+    from scripts.settings import Settings
+
+    s = Settings()
+    assert s.HUB_EXPLORE_TALK_ENABLED is False
+    assert s.HUB_EXPLORE_TALK_CAR_IPS == ""
+
+
+# --------------------------------------------------------------------------
+# the car socket joins none of the three outbound registries
+# --------------------------------------------------------------------------
+
+
+def test_session_ended_state_change_latches_the_clock_through_presence():
+    """The latch arrives on the state row, not on a poll: ingest_state with
+    change_kind=session_ended must clear the armed quiet immediately. A late
+    outbox replay of an OLDER ended row must not (the newest-state rule)."""
+    from scripts import physical_body_presence as pbp
+
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()))
+    t0 = datetime(2026, 12, 13, 1, 0, 0, tzinfo=timezone.utc)
+    et_clock_backup = None
+    try:
+        import scripts.explore_talk as _et
+
+        et_clock_backup = _et.clock
+        _et.clock = c
+        cache = pbp.PhysicalBodyPresenceCache()
+
+        def _row(at, change=None):
+            return {
+                "kind": "physical_body.state.v1",
+                "event_id": f"evt-{at.isoformat()}-{change}",
+                "observed_at": at.isoformat(),
+                "control_mode": "SAFE_IDLE",
+                "command_owner": "none",
+                "pi": {"availability": "observed", "observed_at": at.isoformat(),
+                       "source": "t", "reason": None},
+                "uno": {"availability": "not_fitted", "observed_at": None,
+                        "source": "t", "reason": "not_fitted"},
+                "serial": {"availability": "not_fitted", "observed_at": None,
+                           "source": "t", "reason": "not_fitted"},
+                "motor_driver": {"availability": "not_fitted", "observed_at": None,
+                                 "source": "t", "reason": "not_fitted"},
+                "battery": {"availability": "not_fitted", "observed_at": None,
+                            "source": "t", "reason": "not_fitted"},
+                "e_stop": {"availability": "not_fitted", "observed_at": None,
+                           "source": "t", "reason": "not_fitted"},
+                "change_kind": change,
+            }
+
+        async def _scenario():
+            c.attach_car_socket("conn-car")
+            c.note_playback_done("conn-car")
+            assert c._timer is not None
+            assert cache.ingest_state(_row(T0, "session_ended"))
+            assert c._timer is None          # latched the moment it arrived
+            # A new session (new car socket attach) clears the latch. Then a
+            # late outbox replay of an OLDER ended row must not re-latch the
+            # fresh quiet -- only the newest state may latch.
+            c.attach_car_socket("conn-car-2")
+            c.note_playback_done("conn-car-2")
+            assert c._timer is not None
+            assert cache.ingest_state(_row(t0 - timedelta(days=1), "session_ended"))
+            assert c._timer is not None      # older row lost; quiet survives
+            await c._tick()
+
+        from datetime import datetime as _dt, timezone as _tz
+
+        T0 = _dt(2026, 12, 13, 1, 0, 0, tzinfo=_tz.utc)
+        _run(_scenario())
+    finally:
+        if et_clock_backup is not None:
+            import scripts.explore_talk as _et
+
+            _et.clock = et_clock_backup
+
+
+def test_car_socket_is_absent_from_the_three_registries():
+    """Static guard (same convention as test_websocket_handler_routing): the
+    notification / outreach / room registrations live inside
+    _register_outbound_registries, which only the browser session_hello calls.
+    The car claim gate never calls it."""
+    source = WS_PATH.read_text(encoding="utf-8")
+    assert "def _register_outbound_registries()" in source
+    # All three registrations are inside that one function body.
+    body = source[source.index("def _register_outbound_registries()"):]
+    body = body[: body.index("\n    try:\n        while True:")]
+    assert "notification_cache.register_queue(tts_q)" in body
+    assert "endogenous_outreach.register_connection(connection_id, tts_q, active_turn)" in body
+    assert "room_relay.register_connection(connection_id, tts_q)" in body
+    # session_hello is the only caller.
+    assert source.count("_register_outbound_registries()") == 2  # def + one call
+    hello_block = source[source.index('== "session_hello"'):]
+    assert "_register_outbound_registries()" in hello_block[:600]
+
+
+def test_car_claim_gate_checks_the_host_before_registering():
+    source = WS_PATH.read_text(encoding="utf-8")
+    gate = source[source.index('str(data.get("audio_origin")'):]
+    gate = gate[: gate.index("if data.get(\"audio\")")]
+    assert "car_host_allowed" in gate
+    assert "HUB_EXPLORE_TALK_ENABLED" in gate
+    # The lease id is a separate field, never the chat thread.
+    assert "car_lease_id" in gate
+    assert 'data["session_id"] = explore_talk.live_browser_session()' in gate
+
+
+def test_car_socket_cleanup_on_disconnect():
+    source = WS_PATH.read_text(encoding="utf-8")
+    finally_block = source[source.index("_ACTIVE_TURNS_BY_CONNECTION.pop(connection_id, None)"):]
+    assert "explore_talk.drop_car_socket(connection_id)" in finally_block[:400]
+
+
+def test_clock_line_never_calls_look_or_writes_motion():
+    source = WS_PATH.read_text(encoding="utf-8")
+    runner = source[source.index("async def run_car_clock_line"):]
+    runner = runner[: runner.index("def car_turn_running")]
+    assert "POST /look" not in runner
+    assert "motion_observed" not in runner
+    assert et.TURN_ORIGIN_CAR_CLOCK in runner

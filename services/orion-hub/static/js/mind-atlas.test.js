@@ -1,0 +1,129 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const atlas = require("./mind-atlas.js");
+
+test("doors are not nodes, and openai without the door prefix stays", () => {
+  assert.equal(atlas.isDoor("http:openai"), true);
+  assert.equal(atlas.isDoor("http:openai/ai-town"), true);
+  assert.equal(atlas.isDoor("orion-llm-gateway"), true);
+  assert.equal(atlas.isDoor("openai"), false);
+  assert.equal(atlas.isDoor("hub"), false);
+  assert.equal(atlas.normalize("orion-hub"), "hub");
+  assert.equal(atlas.keepContact({ src: "http:anthropic", dst: "hub" }), false);
+  assert.equal(atlas.keepContact({ src: "openai", dst: "hub" }), true);
+});
+
+test("a lens is one number, never the sum of the three", () => {
+  const call = { rail: "model_call", work_tokens: 10, work_gpu_sec: 7, count: 4 };
+  const hop = { rail: "bus_hop", work_tokens: 10, work_gpu_sec: 7, count: 4 };
+  const hold = { rail: "gpu_hold", work_tokens: 10, work_gpu_sec: 7, count: 4 };
+  assert.equal(atlas.lensWeight(call, "tokens"), 10);
+  assert.equal(atlas.lensWeight(hold, "gpu"), 7);
+  assert.equal(atlas.lensWeight(hop, "messages"), 4);
+  assert.equal(atlas.lensWeight(call, "messages"), 0);
+  assert.equal(atlas.lensWeight(hop, "tokens"), 0);
+  assert.equal(atlas.lensWeight(hold, "messages"), 0);
+  assert.notEqual(atlas.lensWeight(call, "tokens"), 21);
+});
+
+test("a gap is not drawn as a quiet zero, and a partial window stays an undercount", () => {
+  const gap = atlas.sparkMark({ gap: true, label: "missing window (issue #5028). Not a quiet hour." }, "tokens");
+  assert.equal(gap.kind, "gap");
+  assert.equal(gap.weight, null);
+  assert.match(gap.label, /Not a quiet hour/);
+  const partial = atlas.sparkMark({
+    partial: true,
+    partial_label: "This window is partial. It is an undercount.",
+    concepts: [{ level: 1, mass: 12, event: "born" }],
+  }, "tokens");
+  assert.equal(partial.kind, "partial");
+  assert.equal(partial.weight, 12);
+  assert.match(partial.label, /undercount/);
+});
+
+test("token clouds use mass, and a message lens does not add tokens", () => {
+  const row = {
+    concepts: [{ level: 1, mass: 50, event: "born" }],
+    contacts: [
+      { src: "hub", dst: "mind", rail: "bus_hop", work_tokens: 50, work_gpu_sec: 9, count: 3 },
+      { src: "hub", dst: "lane", rail: "gpu_hold", work_tokens: 50, work_gpu_sec: 9, count: 3 },
+    ],
+  };
+  assert.equal(atlas.sparkMark(row, "tokens").weight, 50);
+  assert.equal(atlas.sparkMark(row, "messages").weight, 3);
+  assert.equal(atlas.sparkMark(row, "gpu").weight, 9);
+});
+
+test("a cloud born is not a family-tree birth, and there is no floor badge", () => {
+  const cloud = atlas.conceptView({
+    concept_id: "cloud:1", level: 1, name: "agent", mass: 4, event: "born",
+    members: { agent: 1, "http:openai": 1 }, above_floor: true,
+  });
+  const family = atlas.conceptView({
+    concept_id: "ma:1", level: 0, name: "request", mass: 4, event: "born", members: { hub: 1 },
+  });
+  assert.equal(cloud.family_event, false);
+  assert.match(cloud.event_note, /not a family-tree birth/);
+  assert.deepEqual(cloud.members, { agent: 1 });
+  assert.equal(family.family_event, true);
+  assert.equal(family.event, "born");
+  assert.equal("above_floor" in cloud, false);
+  assert.equal(atlas.familyTree, true);
+});
+
+test("dark rails stay unlit and grow no edges", () => {
+  const rails = atlas.darkRails({ dark_rails: [{ rail: "embeddings_chroma", note: "no row" }] });
+  assert.equal(rails[0].lit, false);
+  assert.deepEqual(rails[0].edges, []);
+  assert.equal(rails[0].label, "no row");
+});
+
+test("rest_share is not calm, a low Q is no regions, and turnover 0 is frozen", () => {
+  const lines = atlas.measureLine({
+    measures: { contact_q: 0.01, link_turnover: 0, rest_share: 1 },
+    measure_notes: { contact_q: "no regions", link_turnover: "frozen", rest_share: "not a calm state" },
+  });
+  assert.ok(lines.some((line) => line.includes("no regions")));
+  assert.ok(lines.some((line) => line.includes("frozen")));
+  assert.ok(lines.some((line) => line.includes("not a calm state")));
+  assert.equal(lines.some((line) => /is calm/.test(line)), false);
+});
+
+test("no model work is withheld until the reducer has looked", () => {
+  assert.equal(atlas.modelWorkLine({ looked: false, say_no_model_work: false }), null);
+  assert.equal(atlas.modelWorkLine({ looked: true, say_no_model_work: true, text: "looked and attached nothing" }), "looked and attached nothing");
+  const empty = { looked: true, say_no_model_work: true, text: "looked and attached nothing" };
+  const held = { looked: true, say_no_model_work: false, text: null };
+  assert.equal(atlas.attachedNothing({ model_work: empty, gpu_work: held }), null);
+  assert.equal(atlas.attachedNothing({ model_work: empty, gpu_work: empty }), "looked and attached nothing");
+  assert.equal(atlas.attachedNothing({ model_work: { looked: false, say_no_model_work: false }, gpu_work: empty }), null);
+});
+
+test("cloud mass stays tokens, and a step with no organ is not called a door", () => {
+  assert.equal(atlas.cloudMassUnit(), "tokens");
+  assert.equal(atlas.stepCaption({ door: true, node: false, organ: "llm-gateway", channel: "orion:x" }), "door, not a node");
+  assert.equal(atlas.stepCaption({ door: false, node: true, organ: "llm-gateway" }), "door, not a node");
+  const blank = atlas.stepCaption({ door: false, node: false, organ: null, channel: "orion:mind:run" });
+  assert.equal(blank.includes("door"), false);
+  assert.equal(blank, "orion:mind:run");
+  assert.equal(atlas.stepCaption({ door: false, node: true, organ: "equilibrium-service", channel: "orion:x" }), "equilibrium-service orion:x");
+});
+
+test("the voyage reaches one source row, and the tract names arrival order", () => {
+  let state = atlas.reduceVoyage(null, { type: "home" });
+  state = atlas.reduceVoyage(state, { type: "cloud", id: "cloud:1" });
+  state = atlas.reduceVoyage(state, { type: "concept", id: "ma:1" });
+  state = atlas.reduceVoyage(state, { type: "organ", id: "hub" });
+  state = atlas.reduceVoyage(state, { type: "tract", id: "cid-1" });
+  state = atlas.reduceVoyage(state, { type: "row", ref: "experience:chat_turn:1" });
+  assert.equal(state.stage, "row");
+  assert.equal(state.cloudId, "cloud:1");
+  assert.equal(state.conceptId, "ma:1");
+  assert.equal(state.organ, "hub");
+  assert.equal(state.correlationId, "cid-1");
+  assert.equal(state.ref, "experience:chat_turn:1");
+  assert.equal(atlas.ORDER_NOTE, "order of arrival, not cause");
+  assert.match(atlas.CITE_AGE, /not a call duration/);
+  assert.match(atlas.CITE_GAP, /4566/);
+  assert.equal(atlas.NEAR, "near in time, not on a path");
+});

@@ -1012,6 +1012,9 @@
 
     var toggle = el("ekgViewToggle");
     if (toggle) toggle.addEventListener("click", toggleCardView);
+    document.addEventListener("ekg-show-brain", function () {
+      showCardView("brain");
+    });
 
     var preview = el("biometricsPreviewContainer");
     if (preview) preview.addEventListener("click", openModal);

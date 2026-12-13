@@ -3264,6 +3264,21 @@ async def handle_chat_request(
             user_messages=user_messages,
             max_turns=context_turns,
         )
+        # Cross-chat blend runs AFTER the thin restore, not inside it: a page
+        # turn whose list was already restored must still blend. The Hub page's
+        # fallback posts one untimed line; the blend sorts the timed phone
+        # lines in with the timed restored lines and keeps that current line
+        # last (chat_history_rehydrate.blend_other_chats).
+        from scripts.chat_history_rehydrate import blend_history_with_other_chats
+
+        effective_messages = await blend_history_with_other_chats(
+            effective_messages,
+            session_id=session_id,
+            max_turns=context_turns,
+            max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
+            enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+            correlation_id=corr_id,
+        )
         continuity_messages = build_continuity_messages(
             history=effective_messages,
             latest_user_prompt=user_prompt,
@@ -3393,6 +3408,20 @@ async def handle_chat_request(
         session_id=session_id,
         user_messages=user_messages,
         max_turns=context_turns,
+    )
+    # Same blend as the unified HTTP branch above. On this legacy path the
+    # other_chat mark is dropped by build_continuity_messages (keep_timestamps
+    # False feeds CortexChatRequest.messages, a list[LLMMessage] that forbids
+    # unknown keys) -- the lines still merge in time order.
+    from scripts.chat_history_rehydrate import blend_history_with_other_chats
+
+    effective_messages = await blend_history_with_other_chats(
+        effective_messages,
+        session_id=session_id,
+        max_turns=context_turns,
+        max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
+        enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+        correlation_id=corr_id,
     )
     continuity_messages = build_continuity_messages(
         history=effective_messages,

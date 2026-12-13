@@ -30,8 +30,10 @@ touches one with live turns in it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
@@ -352,6 +354,297 @@ def insert_by_time(messages: List[Dict[str, Any]], block: Dict[str, Any]) -> Non
     if messages and at == 0:
         at = 1
     messages.insert(at, block)
+
+
+# -- Cross-chat blend (docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md) --
+#
+# Juniper chats from two browsers: the laptop and the phone. Each holds its own
+# ``orion_sid``, so each connection's in-memory ``history`` is one browser only.
+# Saturday 2026-12-12 she said "hia" on the laptop at 01:24 UTC; the turn read
+# the laptop's comma thread from Friday and never saw the hospital conversation
+# she'd had on the phone that morning (phone session rows sat in
+# chat_history_log the whole time). Connect-time restore cannot fix that: an
+# open tab never re-runs it. The lookup belongs on the turn she sends.
+#
+# So: when she sends a message, this reads recent rows from her OTHER browser
+# sessions -- one query, newest 2 * HUB_CONTEXT_TURNS rows across them, inside
+# the same 48h window and the same row exclusions as fetch_recent_rows -- and
+# returns them marked ``other_chat: True``. The caller blends them into a COPY
+# for that turn only; the connection's own ``history`` list is never touched,
+# so nothing re-persists phone rows as laptop rows and a reconnect still
+# restores one browser. Behind HUB_HISTORY_ALL_CHATS_ENABLED, on since 2026-12-13.
+
+# One pattern, two uses: compiled for the Python-side predicate and passed as
+# the ``~`` operand of the other-session read. Written twice it can drift, and
+# the SQL copy is the one that decides what enters the blend. POSIX ARE and
+# Python agree on this shape (anchored, fixed-length hex groups).
+_BROWSER_UUID_PATTERN = (
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_BROWSER_UUID_RE = re.compile(_BROWSER_UUID_PATTERN)
+
+
+def is_browser_session_id(session_id: Any) -> bool:
+    """True for a browser-generated ``orion_sid`` (a uuid4), False otherwise.
+
+    An allowlist of shape, not a denylist of names: named sessions like
+    ``orion_outreach``, ``consult-*`` and ``retro-guest-page-*`` are not her
+    side of the chat, and the next named session cannot be missed by a list of
+    names. Browser tabs generate uuids (app.js's ``orion_sid``), so only uuid
+    shapes can be another one of her browsers. Not a person boundary -- see
+    missing question 4 in the design doc: any uuid on this table inside the
+    window is inside the blend.
+    """
+    return bool(_BROWSER_UUID_RE.match(str(session_id or "").strip()))
+
+
+def fetch_other_chat_rows(
+    session_id: str,
+    *,
+    row_limit: int,
+    max_age_hours: float,
+    statement_timeout_ms: int = 3000,
+) -> List[Dict[str, Any]]:
+    """Recent persisted turns from OTHER browser-uuid sessions, oldest first.
+
+    One statement (never one read per session id), over every browser-uuid
+    session except this tab's own, inside ``max_age_hours``, newest
+    ``row_limit`` rows across all of them -- not per session. Same row
+    exclusions as ``fetch_recent_rows``: no unsolicited rows, no room_claude
+    rows. No source filter: in the last 30 days 394 rows have a null source,
+    301 of them inside uuid sessions (of 537 uuid rows total), so requiring a
+    source would hide most of her other browser's lines. A statement timeout bounds the query; on
+    timeout (or any failure) this raises and the caller treats the blend as
+    failed, so the tab keeps its own lines.
+
+    Rows carry ``session_id`` so the blend can mark every line from a session
+    other than this tab's as ``other_chat``.
+    """
+    uri = os.getenv("POSTGRES_URI", "").strip()
+    if not uri or not str(session_id or "").strip():
+        return []
+    if int(row_limit) <= 0:
+        return []
+    from sqlalchemy import text
+
+    from scripts.pg_engine import module_engine
+
+    # One cached pool for this reader (scripts.pg_engine), never one per turn.
+    engine = module_engine(__name__ + ".other_chats", uri)
+    with engine.connect() as conn:
+        # The timeout is set on this connection's transaction only
+        # (SET LOCAL): the pool is shared, and a statement_timeout leaking
+        # onto other readers would change their behavior.
+        conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(statement_timeout_ms)}")
+        rows = (
+            conn.execute(
+                text(
+                    """
+                    SELECT prompt, response, created_at, session_id FROM chat_history_log
+                    WHERE session_id <> :sid
+                      -- uuid shape only: her other browsers. Named sessions
+                      -- (orion_outreach, consult-, retro-guest-page-*) stay out.
+                      AND session_id ~ :uuid_pattern
+                      -- secs, not hours: make_interval's hours arg is int, so a
+                      -- float max_age_hours raises UndefinedFunction (same as
+                      -- fetch_recent_rows above).
+                      AND created_at >= now() - make_interval(secs => :max_age_secs)
+                      AND coalesce(client_meta->>'unsolicited', '') <> 'true'
+                      AND coalesce(client_meta->>'room_claude', '') = ''
+                    ORDER BY created_at DESC
+                    LIMIT :lim
+                    """
+                ),
+                {
+                    "sid": str(session_id),
+                    # Same pattern object the Python predicate uses, so the two
+                    # cannot drift.
+                    "uuid_pattern": _BROWSER_UUID_PATTERN,
+                    "max_age_secs": float(max_age_hours) * 3600.0,
+                    "lim": int(row_limit),
+                },
+            )
+            .mappings()
+            .all()
+        )
+    return [dict(r) for r in reversed(list(rows))]  # oldest first
+
+
+def blend_other_chats(
+    history: List[Dict[str, Any]],
+    rows: List[Dict[str, Any]],
+    *,
+    session_id: str,
+    max_turns: int,
+) -> List[Dict[str, Any]]:
+    """Return a NEW list: this tab's lines plus other-chat lines, in time order.
+
+    Never mutates ``history`` — the websocket loop holds that exact list
+    (trim_history_window shortens it, append_live_assistant_reply extends it,
+    and publish_chat_turn writes THIS turn under THIS session id). Phone lines
+    must not join it: a later walk could store them as laptop rows, and a
+    reconnect would restore two browsers where one is honest.
+
+    Every line unpacked from a row whose session_id differs from this tab's
+    gets ``other_chat: True`` — her line AND Orion's reply on that row. Lines
+    already in ``history`` (this session's live list, or its thin restore) are
+    never re-added: the read excludes this session id rather than matching
+    time plus text, because the tab stamps its own clocks and they do not
+    match ``created_at``.
+
+    Order is by parsed instant, never by timestamp text (``Z`` and ``+00:00``
+    are one instant). A leading system line is pinned at index 0 first, the
+    same way ``trim_history_window`` keeps it — it has no ``ts``, so sorting
+    alone would move it to the end. Among the chat lines a line with no
+    timestamp stays after every timed line, in arrival order — so the message
+    she just sent (the Hub page's HTTP fallback posts it untimed) remains
+    last. After the unpack the merged list keeps the newest ``2 * max_turns``
+    chat lines under that pinned head; the harness cap of 8 still cuts that
+    further downstream.
+    """
+    own = str(session_id or "").strip()
+    blended: List[Dict[str, Any]] = [dict(item) for item in history if isinstance(item, dict)]
+
+    # Pin the system priming line before sorting. It carries no ``ts``, so the
+    # untimed bucket would put it after every timed line, and the websocket
+    # list always starts with it. That is not cosmetic: turn_orchestrator
+    # removes her current message from the recent-conversation block only when
+    # the last continuity item IS that message, so a system line landing last
+    # makes her message render twice and ends the block on the personality
+    # summary. Same index-0 rule as trim_history_window's ``head``.
+    head: List[Dict[str, Any]] = []
+    if blended and str(blended[0].get("role") or "") == "system":
+        head = [blended[0]]
+        blended = blended[1:]
+
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        sid = str(row.get("session_id") or "").strip()
+        if sid == own:
+            continue  # this tab's own rows are already the live list
+        if not is_browser_session_id(sid):
+            # The read filters on shape; this keeps a named session out even
+            # if the SQL filter ever changes. Only uuid tabs can be blended.
+            continue
+        ts = _row_ts(row.get("created_at"))
+        extra = {"ts": ts} if ts else {}
+        for msg in (
+            {"role": "user", "content": str(row.get("prompt") or "").strip(), **extra},
+            {
+                "role": "assistant",
+                "content": str(row.get("response") or "").strip(),
+                **extra,
+            },
+        ):
+            if not msg["content"] or _is_error_shaped(msg["content"]):
+                continue
+            msg["other_chat"] = True
+            blended.append(msg)
+
+    def _sort_key(pair: tuple[int, Dict[str, Any]]) -> tuple[int, datetime, int]:
+        idx, msg = pair
+        ts = _parse_ts(msg.get("ts"))
+        if ts is None:
+            # Untimed: after every timed line, arrival order preserved. The
+            # Hub page's HTTP fallback posts the current message untimed, so
+            # this is what keeps it last.
+            return (1, datetime.max.replace(tzinfo=timezone.utc), idx)
+        return (0, ts, idx)
+
+    ordered = sorted(enumerate(blended), key=_sort_key)
+    blended = [msg for _, msg in ordered]
+
+    limit = max(0, int(max_turns)) * 2
+    if limit and len(blended) > limit:
+        blended = blended[-limit:]  # newest kept, same rule as rows_to_history_messages
+    return head + blended
+
+
+async def blend_history_with_other_chats(
+    history: List[Dict[str, Any]],
+    *,
+    session_id: Optional[str],
+    max_turns: int,
+    max_age_hours: float,
+    enabled: bool = False,
+    correlation_id: str = "",
+) -> List[Dict[str, Any]]:
+    """The turn-time cross-chat blend: a NEW list with her other browser's
+    recent lines merged in, or ``history`` unchanged.
+
+    Called on the turn she sends — after her message is on the tab's list,
+    before ``build_continuity_messages`` — on both the websocket and the HTTP
+    path, including when the tab's list was already restored (an open tab is
+    the case this exists for). Connect-time restore stays one session.
+    Only a browser-uuid session asks. A named session returns the tab's own
+    lines and does not read.
+
+    Best-effort at every step like rehydrate_history: a failed read, a timeout,
+    or an unparsable row leaves the tab's own lines and never raises into the
+    turn. Success logs one line with the correlation id, this session id, and
+    how many other-chat messages were added; that log is Hub stdout, not proof
+    of the words (the words are in cockpit_turn_sighting).
+
+    Returns a new list when blending, never a mutated ``history``.
+    """
+    own = str(session_id or "").strip()
+    if not enabled or not own:
+        return history
+    # The shape allowlist decides which rows are read. It also decides who
+    # may ask. A turn under orion_journal, orion_outreach, consult-*, or a
+    # guest page id would otherwise pull her laptop and phone lines into
+    # that turn. Only a browser-uuid session blends.
+    if not is_browser_session_id(own):
+        logger.info(
+            "history_blend_skipped corr=%s session=%s reason=not_browser_uuid",
+            correlation_id,
+            own,
+        )
+        return history
+    try:
+        rows = await asyncio.to_thread(
+            fetch_other_chat_rows,
+            own,
+            row_limit=max(1, int(max_turns) * 2),
+            max_age_hours=float(max_age_hours),
+        )
+    except Exception as exc:  # noqa: BLE001 -- a failed blend must never cost the turn
+        logger.warning(
+            "history_blend_fetch_failed corr=%s session=%s err=%s", correlation_id, own, exc
+        )
+        return history
+    if not rows:
+        # Enabled and found nothing must be distinguishable from never having
+        # run: with the flag on, this is the only line that says the read
+        # happened. POSTGRES_URI unset also lands here (the fetch returns []).
+        logger.info("history_blend_no_rows corr=%s session=%s", correlation_id, own)
+        return history
+
+    try:
+        blended = blend_other_chats(list(history), rows, session_id=own, max_turns=max_turns)
+    except Exception as exc:  # noqa: BLE001 -- a malformed row costs the blend, not the turn
+        logger.warning(
+            "history_blend_merge_failed corr=%s session=%s rows=%d err=%s",
+            correlation_id,
+            own,
+            len(rows),
+            exc,
+        )
+        return history
+    added = sum(1 for m in blended if isinstance(m, dict) and m.get("other_chat"))
+    if not added:
+        return history
+    logger.info(
+        "history_blended corr=%s session=%s other_chat_messages=%d rows=%d max_turns=%d max_age_hours=%s",
+        correlation_id,
+        own,
+        added,
+        len(rows),
+        max_turns,
+        max_age_hours,
+    )
+    return blended
 
 
 def history_is_empty(history: Optional[List[Dict[str, Any]]]) -> bool:

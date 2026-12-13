@@ -20,6 +20,13 @@ class TurnWindowMessageV1(BaseModel):
     # into the harness RECENT CONVERSATION block (orion/harness/prefix.py) so
     # the motor can tell order and elapsed time apart.
     at: datetime | None = None
+    # True when this line came from one of Juniper's other browser sessions
+    # (the cross-chat blend, 2026-12-13-hub-cross-chat-blend design). The Hub
+    # marks it; build_turn_window copies it; format_recent_turns renders the
+    # words "other chat" and changes the block header. Declared here because
+    # this model forbids unknown fields. None means "not marked" -- never
+    # invented.
+    other_chat: bool | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unknown_at(self, handler):  # type: ignore[no-untyped-def]
@@ -27,9 +34,14 @@ class TurnWindowMessageV1(BaseModel):
         # `at` when it is None keeps payloads that carry no timestamp (every
         # pre-turn appraisal request) byte-identical to before this field
         # existed, so an un-rebuilt consumer never sees a key it would reject.
+        # Same rule for other_chat: omitted when false/None, so an
+        # un-rebuilt consumer never sees the new key at all.
         data = handler(self)
-        if isinstance(data, dict) and data.get("at") is None:
-            data.pop("at", None)
+        if isinstance(data, dict):
+            if data.get("at") is None:
+                data.pop("at", None)
+            if not data.get("other_chat"):
+                data.pop("other_chat", None)
         return data
 
 

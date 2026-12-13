@@ -183,6 +183,7 @@ test("a wait is not a missing window, and the stylesheet is inserted", () => {
   assert.equal(style.id, "mind-atlas-css");
   assert.match(style.textContent, /flex-shrink:0/);
   assert.match(style.textContent, /\.mind-atlas-narrow \.mind-atlas-main/);
+  assert.match(style.textContent, /min-height:160px/);
   assert.equal(style.textContent.includes("min-height:320px"), false);
 });
 
@@ -243,13 +244,17 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
       ok: true,
       json: async () => ({ windows: [
         { gap: false, window_start: "2026-12-12T00:00:00Z", concepts: [], contacts: [] },
-        { gap: false, window_start: "2026-12-12T18:00:00Z", concepts: [], contacts: [], partial: true },
+        { gap: false, window_start: "2026-12-12T18:00:00Z", partial: true,
+          concepts: [{ concept_id: "cloud:1", level: 1, name: "agent", mass: 10, event: "born", members: { agent: 1 } }],
+          contacts: [{ src: "hub", dst: "agent", rail: "cite", weight: 1 }] },
       ] }),
     });
     await new Promise((done) => setImmediate(done));
     const slider = win.document.querySelector("[data-slider]");
     assert.equal(slider.value, "1");
     assert.match(win.document.querySelector("[data-foot]").textContent, /2026-12-12T18:00:00Z/);
+    assert.match(win.document.querySelector("[data-panel]").textContent, /agent/);
+    assert.ok(win.document.querySelector("[data-cloud='cloud:1']"));
     slider.value = "0";
     slider.dispatchEvent(new win.Event("input"));
     let releaseLens;

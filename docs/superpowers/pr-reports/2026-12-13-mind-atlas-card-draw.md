@@ -94,17 +94,19 @@ Not run. This patch does not deploy or restart.
 
 ## Restart required
 
-Not run. After this merges, from the clean primary checkout:
+Not run. The running Hub serves `services/orion-hub/static` and `templates` from the primary checkout by a bind mount. This patch is only the page script. After it merges, a pull on that checkout changes the file the Hub already serves, and the `?v=` token follows the file's time. A Hub image rebuild is not required for this patch.
 
 ```bash
-cd /mnt/scripts/Orion-Sapienform && git pull --ff-only && scripts/safe_docker_build.sh orion-hub up -d --build
+cd /mnt/scripts/Orion-Sapienform && git pull --ff-only
 ```
+
+Then reload the Hub page. Do not run that pull until this is merged. The primary checkout is still `901bf44263`, and its script is the 37105-byte file without this fix.
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the running Hub still has the broken script. This fix is not on it.
-- Mitigation: rebuild Hub after merge. Until that page is opened again, the card is UNVERIFIED.
+- Concern: the running Hub still serves the broken script from the primary checkout. This fix is not on that checkout.
+- Mitigation: after merge, pull on the primary checkout and reload the page. No image rebuild. Until that page is opened, the card is UNVERIFIED. issue #5085 closes only with the stage size, the loading line, and the newest hour, plus the `?v=` token.
 
 - Severity: low
 - Concern: the windows route took 41 seconds once, while another query had been running for hours. The picture cannot appear before that response.

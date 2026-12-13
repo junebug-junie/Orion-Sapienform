@@ -292,7 +292,7 @@
     ".mind-atlas-tools-label{color:#9c9c9c}",
     ".mind-atlas button{font:inherit;color:#efefef;background:#24354a;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:2px 8px;cursor:pointer}",
     ".mind-atlas-main{display:flex;flex:1;min-height:0;gap:8px}",
-    ".mind-atlas-stage{position:relative;flex:1;min-width:0;min-height:0;background:#12141a;border-radius:8px;overflow:hidden}",
+    ".mind-atlas-stage{position:relative;flex:1;min-width:0;min-height:160px;background:#12141a;border-radius:8px;overflow:hidden}",
     ".mind-atlas-stage canvas{width:100%;height:100%;display:block}",
     ".mind-atlas-panel{width:34%;min-width:180px;overflow:auto;padding-right:4px}",
     ".mind-atlas-narrow .mind-atlas-main{flex-direction:column}",
@@ -446,7 +446,11 @@
       var controller = typeof AbortController === "function" ? new AbortController() : null;
       inflight = controller;
       var timer = root.setTimeout(function () {
+        if (mine !== requestId || phase !== "loading") return;
         if (controller) controller.abort();
+        phase = "error";
+        loadError = "The hours did not load.";
+        paint();
       }, 60000);
       phase = "loading";
       loadError = null;
@@ -1003,6 +1007,7 @@
     });
 
     function frameLoop() {
+      fit();
       if (!reduceMotion && mode === "clouds" && !container.classList.contains("hidden")) spin += 0.002;
       if (mode === "clouds") drawStage(current());
       root.requestAnimationFrame(frameLoop);

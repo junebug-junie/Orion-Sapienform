@@ -286,7 +286,6 @@
   }
 
   var ATLAS_CSS = [
-    "#mindAtlas{container-type:inline-size}",
     ".mind-atlas{display:flex;flex-direction:column;height:100%;min-height:0;color:#efefef;font:12px/1.45 sans-serif}",
     ".mind-atlas-tools,.mind-atlas-spark,.mind-atlas-foot,.mind-atlas input{flex-shrink:0}",
     ".mind-atlas-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}",
@@ -296,7 +295,8 @@
     ".mind-atlas-stage{position:relative;flex:1;min-width:0;min-height:0;background:#12141a;border-radius:8px;overflow:hidden}",
     ".mind-atlas-stage canvas{width:100%;height:100%;display:block}",
     ".mind-atlas-panel{width:34%;min-width:180px;overflow:auto;padding-right:4px}",
-    "@container (max-width:520px){.mind-atlas-main{flex-direction:column}.mind-atlas-panel{width:auto;min-width:0;max-height:40%}}",
+    ".mind-atlas-narrow .mind-atlas-main{flex-direction:column}",
+    ".mind-atlas-narrow .mind-atlas-panel{width:auto;min-width:0;max-height:40%}",
     ".mind-atlas-spark{width:100%;height:36px;margin-top:6px}",
     ".mind-atlas-foot{color:#9c9c9c;margin:4px 0 0}",
     ".mind-atlas-crumb{color:#9c9c9c}",
@@ -417,11 +417,19 @@
     }
 
     function apply(next, keepPlace) {
-      var previous = frame;
+      var kept = null;
+      var currentRow = windows()[frame];
+      if (keepPlace && currentRow && currentRow.window_start) kept = currentRow.window_start;
       body = next;
-      if (keepPlace && previous < windows().length) frame = previous;
-      else frame = newestIndex(windows());
-      slider.max = String(Math.max(0, windows().length - 1));
+      var list = windows();
+      var found = -1;
+      if (kept) {
+        list.forEach(function (row, index) {
+          if (found < 0 && row && row.window_start === kept) found = index;
+        });
+      }
+      frame = found >= 0 ? found : newestIndex(list);
+      slider.max = String(Math.max(0, list.length - 1));
       slider.value = String(frame);
       paint();
     }
@@ -462,7 +470,7 @@
       }).catch(function (err) {
         if (mine !== requestId) return finish(null);
         phase = "error";
-        loadError = err && err.name === "AbortError" ? "The hours did not load." : ((err && err.message) || "The hours did not load.");
+        loadError = "The hours did not load.";
         paint();
         return finish(null);
       });
@@ -535,22 +543,36 @@
       }).map(conceptView);
     }
 
+    function fit() {
+      var width = container.clientWidth || 0;
+      container.classList.toggle("mind-atlas-narrow", width > 0 && width < 520);
+    }
+
     function paint() {
+      fit();
       if ((phase === "loading" || phase === "error") && !windows().length) {
         var line = phase === "loading" ? LOADING : (loadError || "The hours did not load.");
         var attr = phase === "loading" ? "data-loading=\"1\"" : "data-load-error=\"1\"";
-        panel.innerHTML = "<p " + attr + ">" + esc(line) + "</p>";
+        var retry = phase === "error" ? " <button type=\"button\" data-retry=\"1\">Try again</button>" : "";
+        panel.innerHTML = "<p " + attr + ">" + esc(line) + retry + "</p>";
         foot.textContent = line;
         drawStage(null);
         drawSpark();
         return;
       }
       var row = current();
+      if (!row) {
+        drawStage(null);
+        drawSpark();
+        panel.innerHTML = "<p data-empty=\"1\">No stored window.</p>";
+        foot.textContent = "No stored window.";
+        return;
+      }
       drawStage(row);
       drawSpark();
       var banner = "";
       if (phase === "loading") banner = "<p data-loading=\"1\">" + esc(LOADING) + "</p>";
-      if (phase === "error" && loadError) banner = "<p data-load-error=\"1\">" + esc(loadError) + "</p>";
+      if (phase === "error" && loadError) banner = "<p data-load-error=\"1\">" + esc(loadError) + " <button type=\"button\" data-retry=\"1\">Try again</button></p>";
       panel.innerHTML = banner + panelHtml(row);
       var mark = sparkMark(row, lens);
       var when = row ? (row.window_start || "") : "";
@@ -890,8 +912,13 @@
       var organ = event.target.closest("[data-organ]");
       var tract = event.target.closest("[data-tract]");
       var ref = event.target.closest("[data-ref]");
+      var retry = event.target.closest("[data-retry]");
       var lensBtn = event.target.closest("[data-lens]");
       var grainBtn = event.target.closest("[data-grain]");
+      if (retry) {
+        refresh(windows().length > 0);
+        return;
+      }
       if (lensBtn) {
         lens = lensBtn.getAttribute("data-lens");
         container.querySelectorAll("[data-lens]").forEach(function (button) {
@@ -983,10 +1010,12 @@
 
     var started = false;
     function ensure() {
-      if (started) return;
-      started = true;
-      refresh(false);
-      if (root.requestAnimationFrame) root.requestAnimationFrame(frameLoop);
+      var first = !started;
+      if (first) {
+        started = true;
+        if (root.requestAnimationFrame) root.requestAnimationFrame(frameLoop);
+      }
+      if (first || phase === "error") refresh(false);
     }
     bindTabs(function (next) {
       if (next === "sky") return;

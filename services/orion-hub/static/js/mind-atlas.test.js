@@ -182,7 +182,7 @@ test("a wait is not a missing window, and the stylesheet is inserted", () => {
   assert.equal(held.length, 1);
   assert.equal(style.id, "mind-atlas-css");
   assert.match(style.textContent, /flex-shrink:0/);
-  assert.match(style.textContent, /@container \(max-width:520px\)/);
+  assert.match(style.textContent, /\.mind-atlas-narrow \.mind-atlas-main/);
   assert.equal(style.textContent.includes("min-height:320px"), false);
 });
 
@@ -206,11 +206,23 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
   });
   win.requestAnimationFrame = () => 0;
-  win.setTimeout = () => 0;
+  const timers = [];
+  win.setTimeout = (fn) => { timers.push(fn); return timers.length; };
   win.clearTimeout = () => {};
   win.matchMedia = () => ({ matches: true });
-  let release;
-  win.fetch = () => new Promise((resolve) => { release = resolve; });
+  function hungFetch(url, opts) {
+    return new Promise((resolve, reject) => {
+      if (opts && opts.signal) {
+        opts.signal.addEventListener("abort", () => {
+          const err = new Error("aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      }
+      hungFetch.release = resolve;
+    });
+  }
+  win.fetch = hungFetch;
   const previousWindow = global.window;
   const previousDocument = global.document;
   global.window = win;
@@ -227,7 +239,7 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     assert.ok(win.document.querySelector("[data-loading='1']"));
     assert.match(win.document.querySelector("[data-panel]").textContent, /Loading the stored hours/);
     assert.equal(win.document.body.textContent.includes("5028"), false);
-    release({
+    hungFetch.release({
       ok: true,
       json: async () => ({ windows: [
         { gap: false, window_start: "2026-12-12T00:00:00Z", concepts: [], contacts: [] },
@@ -241,25 +253,51 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     slider.value = "0";
     slider.dispatchEvent(new win.Event("input"));
     let releaseLens;
-    win.fetch = () => new Promise((resolve) => { releaseLens = resolve; });
+    win.fetch = (url, opts) => new Promise((resolve, reject) => {
+      if (opts && opts.signal) {
+        opts.signal.addEventListener("abort", () => {
+          const err = new Error("aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      }
+      releaseLens = resolve;
+    });
     win.document.querySelector("[data-lens='gpu']").click();
     assert.ok(win.document.querySelector("[data-loading='1']"));
-    assert.match(win.document.querySelector("[data-foot]").textContent, /2026-12-12T18:00:00Z/);
     releaseLens({
       ok: true,
       json: async () => ({ windows: [
+        { gap: false, window_start: "2026-12-11T18:00:00Z", concepts: [], contacts: [] },
         { gap: false, window_start: "2026-12-12T00:00:00Z", concepts: [], contacts: [] },
         { gap: false, window_start: "2026-12-12T18:00:00Z", concepts: [], contacts: [], partial: true },
       ] }),
     });
     await new Promise((done) => setImmediate(done));
-    assert.equal(win.document.querySelector("[data-slider]").value, "0");
-    assert.match(win.document.querySelector("[data-foot]").textContent, /2026-12-12T00:00:00Z/);
+    assert.equal(win.document.querySelector("[data-slider]").value, "1");
+    assert.match(win.document.querySelector("[data-foot]").textContent, /^2026-12-12T00:00:00Z/);
     win.fetch = () => Promise.reject(new Error("HTTP 503"));
     win.document.querySelector("[data-lens='messages']").click();
     await new Promise((done) => setImmediate(done));
     assert.ok(win.document.querySelector("[data-load-error='1']"));
+    assert.match(win.document.querySelector("[data-panel]").textContent, /The hours did not load/);
+    assert.equal(win.document.querySelector("[data-panel]").textContent.includes("HTTP 503"), false);
     assert.match(win.document.querySelector("[data-foot]").textContent, /Newest stored window 2026-12-12T18:00:00Z/);
+    win.fetch = () => Promise.resolve({
+      ok: true,
+      json: async () => ({ windows: [] }),
+    });
+    win.document.querySelector("[data-grain]").click();
+    await new Promise((done) => setImmediate(done));
+    assert.ok(win.document.querySelector("[data-empty='1']"));
+    assert.equal(win.document.querySelector("[data-foot]").textContent, "No stored window.");
+    win.fetch = hungFetch;
+    win.document.querySelector("[data-lens='tokens']").click();
+    timers[timers.length - 1]();
+    await new Promise((done) => setImmediate(done));
+    assert.ok(win.document.querySelector("[data-load-error='1']"));
+    assert.match(win.document.querySelector("[data-foot]").textContent, /The hours did not load/);
+    assert.ok(win.document.querySelector("[data-retry]"));
   } finally {
     delete require.cache[resolved];
     if (previousWindow === undefined) delete global.window;

@@ -372,7 +372,7 @@ def insert_by_time(messages: List[Dict[str, Any]], block: Dict[str, Any]) -> Non
 # returns them marked ``other_chat: True``. The caller blends them into a COPY
 # for that turn only; the connection's own ``history`` list is never touched,
 # so nothing re-persists phone rows as laptop rows and a reconnect still
-# restores one browser. Flagged off by default (HUB_HISTORY_ALL_CHATS_ENABLED).
+# restores one browser. Behind HUB_HISTORY_ALL_CHATS_ENABLED, on since 2026-12-13.
 
 # One pattern, two uses: compiled for the Python-side predicate and passed as
 # the ``~`` operand of the other-session read. Written twice it can drift, and

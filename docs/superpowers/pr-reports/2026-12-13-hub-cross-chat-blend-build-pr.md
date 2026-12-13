@@ -41,9 +41,9 @@ It does not turn the flag on. It does not change the stance, the short-greeting 
 
 ## Env/config changes
 
-- Added keys: `HUB_HISTORY_ALL_CHATS_ENABLED` (default false) in `services/orion-hub/.env_example` and `app/settings.py`.
+- Added keys: `HUB_HISTORY_ALL_CHATS_ENABLED` in `services/orion-hub/.env_example` and `app/settings.py`. Turned ON 2026-12-13 at Juniper's request; the code default was raised to match, because `check_settings_defaults.py --example-drift` fails when `.env_example` and the default disagree.
 - Removed / renamed keys: none.
-- `.env_example` updated: yes. `local .env` synced with `python scripts/sync_local_env_from_example.py`: not run — the flag stays off until Juniper turns it on, and this patch deploys nothing.
+- `.env_example` updated: yes (on). `local .env` synced with `python scripts/sync_local_env_from_example.py`: not run by this patch — the deployed env lives at `/mnt/scripts/Orion-Sapienform/services/orion-hub/.env`, and turning the feature on for real needs that key written there plus a Hub restart.
 
 ## Tests run
 

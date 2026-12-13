@@ -1908,15 +1908,17 @@ class Settings(BaseSettings):
     # Cross-chat blend: when she sends a Hub message from a browser-uuid
     # session, that turn also reads her OTHER browser-uuid sessions' recent
     # rows and marks them other chat, so a laptop turn can see the phone
-    # conversation. Off means today's one-browser window exactly. Leave this
-    # off until the running cortex-exec image includes
+    # conversation. Off means today's one-browser window exactly. ON since
+    # 2026-12-13 (Juniper turned it on; the code default is aligned to
+    # .env_example by scripts/check_settings_defaults.py --example-drift).
+    # Requires the running cortex-exec image to accept
     # TurnWindowMessageV1.other_chat: with the flag on, marked lines serialize
     # other_chat:true into the pre-turn appraisal request, and an older
     # cortex-exec rejects that key (extra=forbid) and the turn loses the
     # appraisal. See scripts/chat_history_rehydrate.py and
     # docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md.
     HUB_HISTORY_ALL_CHATS_ENABLED: bool = Field(
-        default=False, alias="HUB_HISTORY_ALL_CHATS_ENABLED"
+        default=True, alias="HUB_HISTORY_ALL_CHATS_ENABLED"
     )
     # Hard cap to avoid runaway prompts when users paste long text
     HUB_CONTEXT_MAX_CHARS: int = Field(default=12000, alias="HUB_CONTEXT_MAX_CHARS")

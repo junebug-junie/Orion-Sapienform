@@ -1244,8 +1244,8 @@ async def websocket_endpoint(websocket: WebSocket):
             # list now, so read her OTHER browser sessions and build a blended
             # COPY for this turn only. `history` itself is never touched -- it
             # is what trim/append mutate and what publish_chat_turn writes
-            # under this session id. Off by default (HUB_HISTORY_ALL_CHATS_ENABLED);
-            # a failed read leaves the tab's own lines. An open tab is exactly
+            # under this session id. Behind HUB_HISTORY_ALL_CHATS_ENABLED, on
+            # since 2026-12-13; a failed read leaves the tab's own lines. An open tab is exactly
             # the case this exists for, so it runs on every turn, not only an
             # empty-list restore.
             turn_history = await blend_history_with_other_chats(

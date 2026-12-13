@@ -387,3 +387,73 @@ test("the dots split by token mass", { skip: !JSDOM }, () => {
     else global.document = previousDocument;
   }
 });
+
+test("a zero mass is not a share", () => {
+  const none = atlas.massShares([{ mass: 0 }, { mass: 0 }]);
+  assert.deepEqual(none, [null, null]);
+  const split = atlas.massShares([{ mass: 9 }, { mass: 1 }]);
+  assert.ok(Math.abs(split[0] - 0.9) < 1e-9);
+  assert.ok(Math.abs(split[1] - 0.1) < 1e-9);
+  const one = atlas.massShares([{ mass: 0 }, { mass: 4 }]);
+  assert.equal(one[0], 0);
+  assert.ok(Math.abs(one[1] - 1) < 1e-9);
+});
+
+test("a zero mass paints no even split", { skip: !JSDOM }, () => {
+  const dom = new JSDOM("<!doctype html><body><div id=\"mindAtlas\"></div></body>");
+  const win = dom.window;
+  const counts = {};
+  const labels = [];
+  win.HTMLCanvasElement.prototype.getContext = () => ({
+    fillStyle: "",
+    globalCompositeOperation: "source-over",
+    setTransform() {}, clearRect() {},
+    fillRect() {
+      if (this.globalCompositeOperation === "lighter") {
+        counts[this.fillStyle] = (counts[this.fillStyle] || 0) + 1;
+      }
+    },
+    fillText(text) { labels.push(String(text)); },
+    beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
+  });
+  win.requestAnimationFrame = () => 0;
+  win.matchMedia = () => ({ matches: true });
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  global.window = win;
+  global.document = win.document;
+  const resolved = require.resolve("./mind-atlas.js");
+  delete require.cache[resolved];
+  const fresh = require("./mind-atlas.js");
+  try {
+    fresh.mount(win.document.getElementById("mindAtlas"), {
+      fixture: { windowsBody: { windows: [{
+        gap: false,
+        window_start: "2026-12-12T18:00:00Z",
+        concepts: [
+          { concept_id: "c1", level: 1, name: "quiet", mass: 0, event: "born", parent_ids: ["a", "b"], members: {} },
+          { concept_id: "c2", level: 1, name: "still", mass: 0, event: "born", parent_ids: [], members: {} },
+          { concept_id: "a", level: 0, name: "left", mass: 0, event: "born", members: {} },
+          { concept_id: "b", level: 0, name: "right", mass: 0, event: "born", members: {} },
+        ],
+        contacts: [],
+      }] } },
+    });
+    assert.deepEqual(counts, {});
+    assert.ok(labels.length > 0);
+    labels.forEach((text) => assert.equal(text.includes("%"), false, text));
+    const panel = win.document.querySelector("[data-panel]");
+    assert.match(panel.textContent, /No token mass in this window/);
+    assert.equal(panel.textContent.includes("%"), false);
+    panel.querySelector("[data-cloud='c1']").click();
+    assert.deepEqual(counts, {});
+    labels.forEach((text) => assert.equal(text.includes("%"), false, text));
+    assert.match(panel.textContent, /No token mass stored for these groups/);
+  } finally {
+    delete require.cache[resolved];
+    if (previousWindow === undefined) delete global.window;
+    else global.window = previousWindow;
+    if (previousDocument === undefined) delete global.document;
+    else global.document = previousDocument;
+  }
+});

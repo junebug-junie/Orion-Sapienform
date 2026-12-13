@@ -85,6 +85,15 @@
     });
   }
 
+  function massShares(rows) {
+    var sum = 0;
+    (rows || []).forEach(function (row) { sum += Math.max(0, Number(row && row.mass) || 0); });
+    return (rows || []).map(function (row) {
+      var mass = Math.max(0, Number(row && row.mass) || 0);
+      return sum > 0 ? mass / sum : null;
+    });
+  }
+
   function stepCam(state, dt, auto) {
     var step = Math.max(0, Number(dt) || 0);
     var yaw = Number(state && state.yaw) || 0;
@@ -393,6 +402,7 @@
     keepContact: keepContact,
     memberShares: memberShares,
     stepCam: stepCam,
+    massShares: massShares,
     cloudMassUnit: cloudMassUnit,
     stepCaption: stepCaption,
     conceptView: conceptView,
@@ -755,19 +765,21 @@
           if (!biggest || cloud.mass > biggest.mass) biggest = cloud;
         });
         html += "<p>Each cloud is a token group. The name is the heaviest members, not a topic. One dot is a share of those tokens. Click a cloud to go inside.</p>";
-        if (biggest) {
-          html += "<p>Biggest cloud: " + esc(displayName(biggest)) + " at " + esc(pct(total ? biggest.mass / total : 0)) + " of the token groups.</p>";
+        if (biggest && total > 0) {
+          html += "<p>Biggest cloud: " + esc(displayName(biggest)) + " at " + esc(pct(biggest.mass / total)) + " of the token groups.</p>";
           html += "<p>Those percents leave out unattributed work. That number is under the list.</p>";
+        } else if (biggest) {
+          html += "<p>No token mass in this window.</p>";
         }
         if (!clouds.length) html += "<p>No token groups in this window.</p>";
         clouds.forEach(function (cloud) {
-          var shareOf = total ? cloud.mass / total : 0;
+          var shareOf = total > 0 ? cloud.mass / total : null;
           var color = colorFor(cloud.concept_id);
           html += '<div class="mind-atlas-crow">'
             + '<button type="button" data-cloud="' + esc(cloud.concept_id) + '"><i class="mind-atlas-sw" style="background:' + color + '"></i>'
             + esc(displayName(cloud)) + "</button>"
-            + "<span>" + esc(pct(shareOf)) + "</span>"
-            + '<div class="mind-atlas-bar"><i style="width:' + (shareOf * 100).toFixed(1) + "%;background:" + color + '"></i></div>'
+            + "<span>" + (shareOf == null ? "" : esc(pct(shareOf))) + "</span>"
+            + '<div class="mind-atlas-bar"><i style="width:' + ((shareOf || 0) * 100).toFixed(1) + "%;background:" + color + '"></i></div>'
             + "<small>" + esc(fmt(cloud.mass)) + " " + esc(cloudMassUnit()) + "</small>"
             + "</div>";
         });
@@ -780,7 +792,11 @@
       if (voyage.stage === "cloud") {
         var cloud = findConcept(row, voyage.cloudId);
         html += "<p>" + esc(cloud ? cloud.event_note || CLOUD_BORN : "") + "</p>";
-        conceptsIn(row, cloud || { parent_ids: [] }).forEach(function (concept) {
+        var innerConcepts = conceptsIn(row, cloud || { parent_ids: [] });
+        if (innerConcepts.length && innerConcepts.every(function (concept) { return !(Number(concept.mass) > 0); })) {
+          html += "<p>No token mass stored for these groups.</p>";
+        }
+        innerConcepts.forEach(function (concept) {
           html += '<p><button type="button" data-concept="' + esc(concept.concept_id) + '">' + esc(displayName(concept))
             + "</button> " + esc(fmt(concept.mass)) + " " + esc(cloudMassUnit()) + ". " + esc(concept.event) + "</p>";
         });
@@ -920,8 +936,7 @@
 
     function layoutClouds(row) {
       var clouds = cloudsOf(row);
-      var total = 0;
-      clouds.forEach(function (cloud) { total += cloud.mass; });
+      var shares = massShares(clouds);
       var radius = clouds.length <= 1 ? 0 : 240;
       return clouds.map(function (cloud, index) {
         var point = fibPoint(index, clouds.length, radius);
@@ -929,7 +944,7 @@
           id: cloud.concept_id,
           name: displayName(cloud),
           mass: cloud.mass,
-          share: total ? cloud.mass / total : 0,
+          share: shares[index],
           x: point.x,
           y: point.y,
           z: point.z,
@@ -940,12 +955,11 @@
     }
 
     function layoutChildren(parent, kids) {
-      var sum = 0;
-      kids.forEach(function (kid) { sum += kid.mass; });
+      var shares = massShares(kids);
       var radius = kids.length <= 1 ? 0 : 78;
       return kids.map(function (kid, index) {
         var point = fibPoint(index, kids.length, radius);
-        var share = sum ? kid.mass / sum : (kids.length ? 1 / kids.length : 0);
+        var share = shares[index];
         return {
           id: kid.concept_id,
           name: displayName(kid),
@@ -1009,8 +1023,11 @@
         }
         if (inside && !voyage.conceptId) {
           var children = layoutChildren(cloud, conceptsIn(row, cloud.concept));
-          if (children.length) {
-            children.forEach(function (kid) {
+          var weightedKids = children.filter(function (kid) {
+            return Number(kid.share) > 0 && Number(cloud.share) > 0;
+          });
+          if (weightedKids.length) {
+            weightedKids.forEach(function (kid) {
               groups.push({
                 x: kid.x, y: kid.y, z: kid.z,
                 share: cloud.share * kid.share,
@@ -1063,7 +1080,8 @@
     }
 
     function assignDots(groups) {
-      var key = groups.map(function (group) {
+      var live = (groups || []).filter(function (group) { return Number(group.share) > 0; });
+      var key = live.map(function (group) {
         return [
           group.cloudId,
           group.x.toFixed(1),
@@ -1076,19 +1094,16 @@
       if (key === dotKey && dotPool) return;
       dotKey = key;
       if (!dotPool) dotPool = buildPool();
-      if (!groups.length) {
+      if (!live.length) {
         dotPool.forEach(function (dot) { dot.on = 0; dot.anchor = null; });
         return;
       }
       var sum = 0;
-      groups.forEach(function (group) { sum += Math.max(0, group.share); });
-      if (sum <= 0) sum = groups.length;
+      live.forEach(function (group) { sum += Number(group.share); });
       var counts = [];
       var used = 0;
-      groups.forEach(function (group, index) {
-        var weight = Math.max(0, group.share);
-        if (weight === 0) weight = 1 / groups.length;
-        var count = Math.max(1, Math.round(weight / sum * DOTS));
+      live.forEach(function (group, index) {
+        var count = Math.max(1, Math.round(Number(group.share) / sum * DOTS));
         counts[index] = count;
         used += count;
       });
@@ -1102,7 +1117,7 @@
         guard += 1;
       }
       var cursor = 0;
-      groups.forEach(function (group, index) {
+      live.forEach(function (group, index) {
         var spread = 12 + 52 * Math.sqrt(Math.max(group.share, 0.002));
         for (var n = 0; n < counts[index] && cursor < DOTS; n += 1, cursor += 1) {
           var dot = dotPool[cursor];
@@ -1238,12 +1253,13 @@
           inner.forEach(function (kid) {
             var point = project(kid.x, kid.y, kid.z, w, h);
             if (!point) return;
-            var radius = Math.max(16, (12 + 36 * Math.sqrt(kid.share)) * point[2]);
+            var kidShare = Number(kid.share);
+            var radius = kidShare > 0 ? Math.max(16, (12 + 36 * Math.sqrt(kidShare)) * point[2]) : 16;
             hits.push({
               x: point[0], y: point[1], r: radius, type: "concept", id: kid.id,
               name: kid.name, mass: kid.mass, share: kid.share,
             });
-            paintLabel(ctx2, point[0], point[1], kid.name + "  " + pct(kid.share), true, { w: w });
+            paintLabel(ctx2, point[0], point[1], kid.share == null ? kid.name : kid.name + "  " + pct(kid.share), true, { w: w });
           });
         } else {
           var alone = project(scene.selected.x, scene.selected.y, scene.selected.z, w, h);
@@ -1253,7 +1269,8 @@
         scene.clouds.forEach(function (cloud) {
           var point = project(cloud.x, cloud.y, cloud.z, w, h);
           if (!point) return;
-          var radius = Math.max(18, (16 + 70 * Math.sqrt(cloud.share)) * point[2]);
+          var cloudShare = Number(cloud.share);
+          var radius = cloudShare > 0 ? Math.max(18, (16 + 70 * Math.sqrt(cloudShare)) * point[2]) : 18;
           hits.push({
             x: point[0], y: point[1], r: radius, type: "cloud", id: cloud.id,
             name: cloud.name, mass: cloud.mass, share: cloud.share,
@@ -1266,7 +1283,7 @@
             ctx2.strokeStyle = "rgba(255,255,255,0.55)";
             ctx2.stroke();
           }
-          paintLabel(ctx2, point[0], point[1], cloud.name + "  " + pct(cloud.share), true, { w: w });
+          paintLabel(ctx2, point[0], point[1], cloud.share == null ? cloud.name : cloud.name + "  " + pct(cloud.share), true, { w: w });
         });
       }
     }
@@ -1532,8 +1549,9 @@
     function cloudTip(hit) {
       if (!hit) return "";
       if (hit.type === "cloud") {
+        var percent = hit.share == null ? "" : ", " + esc(pct(hit.share)) + " of the token groups";
         return "<b>" + esc(hit.name) + "</b><br>" + esc(fmt(hit.mass)) + " " + esc(cloudMassUnit())
-          + ", " + esc(pct(hit.share)) + " of the token groups<br><span>Click to go inside.</span>";
+          + percent + "<br><span>Click to go inside.</span>";
       }
       if (hit.type === "concept") {
         return "<b>" + esc(hit.name) + "</b><br>" + esc(fmt(hit.mass)) + " " + esc(cloudMassUnit())

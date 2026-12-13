@@ -67,8 +67,10 @@ The Inner Sky card has five tabs. Clouds asks `GET /api/mind-atlas/windows` and 
 
 ```text
 NODE_PATH=/tmp/hub-jsdom/node_modules node --test services/orion-hub/static/js/mind-atlas.test.js
-16 passed (jsdom 25, same package the static gate installs)
+18 passed (jsdom 25, same package the static gate installs)
 ```
+
+Stored rows, read 2026-12-13 from `mind_atlas_concept`: 213 concept rows, 0 with mass 0, 0 with mass null. 91 level-1 clouds have children. 0 of those have children whose masses sum to 0. The same 213 rows have no empty member map and no all-zero member map. A zero mass gets no share. The picture does not print a percent for it, and it does not give that group an even pile of the dots.
 
 Live, on the running Hub, before this fix: `GET /api/mind-atlas/windows?grain=6h&lens=tokens` returned 200 and four windows. The stylesheet tag `mind-atlas-css` was absent. The stage measured 309 by 150. After the same rules were inserted into that open page, the stage measured 121 by 555 and the atlas filled the card (309 by 752). One quiet SQL read of the 6-hour contacts took 16 ms. One Hub response of the same route took 41 seconds while the Hub was busy. The card had already said there was no window.
 
@@ -90,6 +92,10 @@ Not run. This patch does not deploy or restart.
 - Finding: the deployed Clouds tab was a short black strip, and the wait was labelled as a missing window.
   - Fix: insert the stylesheet, and say "Loading the stored hours." until the hours arrive.
   - Evidence: `installCss` and `gapSentence` in `mind-atlas.test.js`. The live page had no `mind-atlas-css` tag. The stage was 150 pixels tall until those rules were inserted.
+
+- Finding: a child group with no recorded tokens still got an even percent and an even share of the dots.
+  - Fix: a mass that sums to zero is not a share. The dots skip a share that is not above zero. A missing share prints the name only.
+  - Evidence: 213 concept rows, 0 with mass 0, 91 clouds with children, 0 whose children sum to 0. The test asserts a null share, and a zero-mass picture paints no percent and no colored dots.
 
 ## Restart required
 

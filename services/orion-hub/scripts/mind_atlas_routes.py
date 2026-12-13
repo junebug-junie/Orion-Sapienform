@@ -445,6 +445,26 @@ def shape_tract(correlation_id: str, segments: list[Mapping[str, Any]], source_r
     }
 
 
+def blank_groups(rows: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One group per kind that never stamps a correlation id.
+
+    Each group keeps its own time. A later kind must not borrow an earlier
+    kind's neighbours.
+    """
+    by_kind: dict[str, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        kind = str(row.get("source_kind") or "").strip() or "unknown-kind"
+        by_kind.setdefault(kind, []).append(row)
+    groups = []
+    for kind, group in sorted(by_kind.items()):
+        if any(row.get("correlation_id") for row in group):
+            continue
+        when = next((row.get("cited_at") or row.get("occurred_at") for row in group), None)
+        own = {str(row.get("event_id")) for row in group if row.get("event_id")}
+        groups.append({"kind": kind, "when": when, "own": own, "rows": group})
+    return groups
+
+
 def cite_gaps(rows: list[Mapping[str, Any]], neighbours: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """A kind with no correlation id is a labelled gap, not a silent end.
 
@@ -649,11 +669,10 @@ def fetch_organ(organ: str, start: datetime, end: datetime, grain: str, lens: st
         """,
         params,
     )
-    blank = [row for row in cites if not row.get("correlation_id")]
-    neighbours: list[dict[str, Any]] = []
-    if blank:
-        moment = blank[0].get("cited_at") or blank[0].get("occurred_at")
-        own = {str(row.get("event_id")) for row in blank if row.get("event_id")}
+    cite_gap_rows: list[dict[str, Any]] = []
+    for group in blank_groups(cites):
+        neighbours = []
+        moment = group["when"]
         if moment is not None:
             found = _rows(
                 """
@@ -665,7 +684,9 @@ def fetch_organ(organ: str, start: datetime, end: datetime, grain: str, lens: st
                 """,
                 {"start": moment - timedelta(seconds=_NEAR_SEC), "end": moment + timedelta(seconds=_NEAR_SEC)},
             )
+            own = group["own"]
             neighbours = [row for row in found if str(row.get("event_id")) not in own][:8]
+        cite_gap_rows.extend(cite_gaps(group["rows"], neighbours))
     shaped = []
     for contact in contacts:
         one = shape_contact(contact, lens)
@@ -688,7 +709,7 @@ def fetch_organ(organ: str, start: datetime, end: datetime, grain: str, lens: st
             }
             for row, has_source in tracts
         ],
-        "cite_gaps": cite_gaps(cites, neighbours),
+        "cite_gaps": cite_gap_rows,
     }
 
 

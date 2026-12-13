@@ -22,6 +22,7 @@ The mind atlas, designed in PR #4942 (`docs/superpowers/specs/2026-12-10-mind-at
 - Orion's read role cannot query the atlas tables. The grant waits on Juniper. This patch does not apply it. issue #5082.
 - The card does not say the newest window is stale if the writer stops. A hole is still only drawn between stored windows. issue #5083.
 - A GPU hold is kept on a path only when it ends as released. This patch does not change that join. issue #5084.
+- The running Hub has not been restarted, so the new routes are not on the live card yet. That check waits on Juniper. issue #5085.
 
 ## What this changes
 
@@ -131,6 +132,8 @@ Not run. This patch does not deploy or restart.
 Orion's first review, on PR #5080, asked ten questions. The picture changes from that review: a path that has not been looked at says so; an id is not drawn as a name; the cloud line says the name is the heaviest members, not a topic; unlit rails say they are the stored list; a cut list says it is cut; a cite with no experience row is not blamed on issue #4566; the drawing uses the route's weight when that field is present; a failed source-row lookup says it did not open. The organ match trims and lowercases before it strips a leading `orion-`.
 
 Not fixed here: issue #5082, issue #5083, issue #5084. issue #5064 stays open.
+
+The second review: each cite kind keeps its own near-in-time window. A partial window prints skipped buckets and read failures, and says that is the stored window. The GPU lens says released holds only. The foot prints the newest stored window and how old it is.
 
 ## Restart required
 

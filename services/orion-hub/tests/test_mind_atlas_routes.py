@@ -197,6 +197,14 @@ def test_a_cite_kind_with_no_correlation_id_is_a_labelled_gap():
     )
     assert missed[0]["label"] == atlas.JOIN_MISS_LABEL
     assert "4566" not in missed[0]["label"]
+    groups = atlas.blank_groups([
+        {"source_kind": "day_letter", "correlation_id": None, "cited_at": T0, "event_id": "day_letter:1"},
+        {"source_kind": "curiosity_run", "correlation_id": None, "cited_at": T12, "event_id": "curiosity_run:1"},
+        {"source_kind": "chat_turn", "correlation_id": "abc", "cited_at": T6, "event_id": "chat_turn:1"},
+    ])
+    assert [group["kind"] for group in groups] == ["curiosity_run", "day_letter"]
+    assert groups[0]["when"] == T12
+    assert groups[1]["when"] == T0
 
 
 def test_dark_rails_are_unlit_and_grow_no_edges():

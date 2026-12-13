@@ -163,6 +163,26 @@
     return calls.text || "looked and attached nothing";
   }
 
+  function partialDetail(row) {
+    if (!row || !row.partial) return null;
+    var measures = row.measures || {};
+    var bits = [row.partial_label || PARTIAL];
+    if (measures.skipped_partial_buckets != null) bits.push("Skipped buckets: " + measures.skipped_partial_buckets + ".");
+    if (measures.read_failures != null) bits.push("Read failures: " + measures.read_failures + ".");
+    bits.push("This is the stored window.");
+    return bits.join(" ");
+  }
+
+  function gpuLensNote(lens) {
+    return lens === "gpu" ? "GPU seconds are released holds only." : null;
+  }
+
+  function windowAge(iso, nowMs) {
+    var t = Date.parse(iso);
+    if (!iso || !isFinite(t)) return null;
+    return { start: iso, hours: Math.round((nowMs - t) / 3600000) };
+  }
+
   function notLookedLine(segment) {
     var work = segment && segment.model_work;
     if (!work || work.looked) return null;
@@ -240,6 +260,9 @@
     drawnWeight: drawnWeight,
     displayName: displayName,
     notLookedLine: notLookedLine,
+    partialDetail: partialDetail,
+    gpuLensNote: gpuLensNote,
+    windowAge: windowAge,
     STORED_RAILS: STORED_RAILS,
     NOT_LOOKED: NOT_LOOKED,
     UNNAMED: UNNAMED,
@@ -438,6 +461,12 @@
       var bits = [grain === "1h" ? "One hour is a zoom." : "Six hours is the map."];
       if (mode === "clouds") bits.push("Clouds are the token partition.");
       bits.push("Lens: " + unit() + ".");
+      var gpuNote = gpuLensNote(lens);
+      if (gpuNote) bits.push(gpuNote);
+      var stored = windows().filter(function (item) { return item && !item.gap && item.window_start; });
+      var newest = stored.length ? stored[stored.length - 1] : null;
+      var age = newest ? windowAge(newest.window_start, Date.now()) : null;
+      if (age) bits.push("Newest stored window " + age.start + ", " + age.hours + " hours old.");
       if (mark.kind === "gap") bits.push(mark.label);
       if (mark.kind === "partial") bits.push(mark.label);
       if (row && !row.gap) {
@@ -456,7 +485,7 @@
       if (!row) return "<p>No stored window.</p>";
       var html = "";
       if (row.gap) return "<p data-gap=\"1\">" + esc(row.label || GAP) + "</p>";
-      if (row.partial) html += "<p data-partial=\"1\">" + esc(row.partial_label || PARTIAL) + "</p>";
+      if (row.partial) html += "<p data-partial=\"1\">" + esc(partialDetail(row)) + "</p>";
       html += "<p>" + esc(NO_PATH) + ": <b>" + esc(share(row.no_correlation_share)) + "</b></p>";
       html += "<p>" + esc(UNMATCHED) + ": <b>" + esc(share(row.unmatched_share)) + "</b></p>";
       html += "<p>Unattributed share: <b>" + esc(share(row.unattributed_share)) + "</b></p>";

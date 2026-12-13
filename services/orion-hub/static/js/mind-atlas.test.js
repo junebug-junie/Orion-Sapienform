@@ -109,6 +109,21 @@ test("cloud mass stays tokens, and a step with no organ is not called a door", (
   assert.equal(atlas.stepCaption({ door: false, node: true, organ: "equilibrium-service", channel: "orion:x" }), "equilibrium-service orion:x");
 });
 
+test("a partial window names its skipped buckets, and the gpu lens says released only", () => {
+  const line = atlas.partialDetail({
+    partial: true,
+    partial_label: "This window is partial. It is an undercount.",
+    measures: { skipped_partial_buckets: 2, read_failures: 0 },
+  });
+  assert.match(line, /undercount/);
+  assert.match(line, /Skipped buckets: 2/);
+  assert.match(line, /stored window/);
+  assert.equal(atlas.gpuLensNote("gpu"), "GPU seconds are released holds only.");
+  assert.equal(atlas.gpuLensNote("tokens"), null);
+  const age = atlas.windowAge("2026-12-12T18:00:00Z", Date.parse("2026-12-13T03:00:00Z"));
+  assert.equal(age.hours, 9);
+});
+
 test("the live drawing uses the route weight, and an id is not a name", () => {
   const contact = { rail: "model_call", work_tokens: 99, weight: 5 };
   assert.equal(atlas.drawnWeight(contact, "tokens"), 5);

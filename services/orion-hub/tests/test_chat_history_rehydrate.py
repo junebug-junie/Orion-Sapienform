@@ -17,8 +17,12 @@ import inspect
 
 import scripts.chat_history_rehydrate as rehydrate_mod
 from scripts.chat_history_rehydrate import (
+    blend_history_with_other_chats,
+    blend_other_chats,
+    fetch_other_chat_rows,
     fetch_recent_rows,
     history_is_empty,
+    is_browser_session_id,
     rehydrate_history,
     rows_to_history_messages,
 )
@@ -346,3 +350,293 @@ def test_unified_turn_call_sites_keep_message_times() -> None:
     api = (scripts_dir / "api_routes.py").read_text()
     route = api[api.index("continuity_messages = build_continuity_messages(") : api.index("frames = await execute_unified_turn(")]
     assert "keep_timestamps=True" in route
+
+
+# --------------------------------------------------------------------------
+# Cross-chat blend (docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md)
+# Fixture rows only: no live database, no model.
+# --------------------------------------------------------------------------
+
+LAPTOP = "9c91d646-cbd0-4977-8cdd-d2c82045c7f9"
+PHONE = "79d91d83-935f-4c50-a2d4-28c0cf5e3ce6"
+
+
+def _row(session_id, prompt, response, created_at):
+    return {
+        "session_id": session_id,
+        "prompt": prompt,
+        "response": response,
+        "created_at": created_at,
+    }
+
+
+def _patch_other_rows(monkeypatch, rows) -> dict:
+    seen: dict = {}
+
+    def fake_fetch(session_id, *, row_limit, max_age_hours, statement_timeout_ms=3000):
+        seen.update(
+            session_id=session_id,
+            row_limit=row_limit,
+            max_age_hours=max_age_hours,
+            statement_timeout_ms=statement_timeout_ms,
+        )
+        return rows
+
+    monkeypatch.setattr(rehydrate_mod, "fetch_other_chat_rows", fake_fetch)
+    return seen
+
+
+def test_blend_flag_off_keeps_the_one_browser_window(monkeypatch) -> None:
+    """Acceptance 1. Off means today's behavior exactly: the phone's hospital
+    thread never enters the laptop turn, and nothing is read at all."""
+    calls = _patch_other_rows(
+        monkeypatch,
+        [_row(PHONE, "Amanda got discharged", "Glad she's resting", "2026-12-13T10:10:00+00:00")],
+    )
+    history = [
+        {"role": "system", "content": "you are orion"},
+        {"role": "user", "content": "the comma thread", "ts": "2026-12-12T01:00:00+00:00"},
+    ]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=False
+        )
+    )
+    assert out == history
+    assert not calls, "flag off must skip the other-session read entirely"
+
+
+def test_blend_flag_on_merges_both_threads_in_time_order(monkeypatch) -> None:
+    """Acceptance 2. Both threads fit: order is time order, the hospital comes
+    after the comma, phone lines (her line AND Orion's reply on that row) say
+    other chat, laptop lines do not."""
+    _patch_other_rows(
+        monkeypatch,
+        [_row(PHONE, "Amanda got discharged", "Glad she's resting", "2026-12-12T10:10:00+00:00")],
+    )
+    history = [
+        {"role": "user", "content": "the comma is a tell", "ts": "2026-12-12T01:00:00+00:00"},
+        {"role": "assistant", "content": "noted", "ts": "2026-12-12T01:00:30+00:00"},
+        {"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"},
+    ]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    assert [m["content"] for m in out] == [
+        "the comma is a tell",
+        "noted",
+        "Amanda got discharged",
+        "Glad she's resting",
+        "hia",
+    ]
+    marked = {m["content"]: bool(m.get("other_chat")) for m in out}
+    assert marked["Amanda got discharged"] and marked["Glad she's resting"]
+    assert not marked["the comma is a tell"] and not marked["hia"]
+
+
+def test_blend_read_cap_is_newest_across_sessions_not_per_session(monkeypatch) -> None:
+    """Acceptance 15. One query returns the newest 2 * max_turns rows across
+    the other uuids; a phone line older than 24 newer rows from another uuid
+    never reaches the blend. That is the read cap, not the stance cap of 8."""
+    seen = _patch_other_rows(
+        monkeypatch,
+        [_row(PHONE, "old hospital line", "", f"2026-12-12T1{i:02d}:00+00:00") for i in range(24)],
+    )
+    history = [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    assert seen["row_limit"] == 24, "the read must be capped at 2 * HUB_CONTEXT_TURNS rows"
+    kept = [m for m in out if m.get("other_chat")]
+    assert len(kept) == 24
+    assert kept[-1]["content"] == "old hospital line", "newest kept, oldest dropped"
+
+
+def test_blend_keeps_own_history_object_untouched(monkeypatch) -> None:
+    """Acceptance 7. The blend is a copy for that turn. The connection's
+    history list must survive byte-identical: it is what trim shortens, what
+    append_live_assistant_reply extends, and what publish_chat_turn writes
+    under this session id."""
+    _patch_other_rows(
+        monkeypatch, [_row(PHONE, "hospital", "resting", "2026-12-13T10:10:00+00:00")]
+    )
+    history = [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}]
+    before = [dict(m) for m in history]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    assert history == before, "the tab's list must not gain the phone lines"
+    assert out is not history
+    assert any(m.get("other_chat") for m in out)
+
+
+def test_blend_on_a_full_tab_list_still_adds_the_phone(monkeypatch) -> None:
+    """Acceptance 4. The open-tab case: the list is already restored and has
+    live turns in it. A blend wired only into empty-list restore or only into
+    thin HTTP history fails here."""
+    _patch_other_rows(
+        monkeypatch, [_row(PHONE, "hospital lines", "I'm here", "2026-12-13T10:10:00+00:00")]
+    )
+    history = [
+        {"role": "system", "content": "you are orion"},
+        *[
+            {"role": "user", "content": f"laptop {i}", "ts": f"2026-12-12T14:{i:02d}:00+00:00"}
+            for i in range(5)
+        ],
+    ]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    assert any(m.get("other_chat") for m in out)
+
+
+def test_blend_read_failure_keeps_the_tab_lines(monkeypatch) -> None:
+    """Acceptance 5. A raising read (or a statement timeout surfacing as an
+    exception) leaves the tab's own lines and never raises into the turn."""
+
+    def boom(session_id, *, row_limit, max_age_hours, statement_timeout_ms=3000):
+        raise RuntimeError("statement timeout")
+
+    monkeypatch.setattr(rehydrate_mod, "fetch_other_chat_rows", boom)
+    history = [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    assert out == history
+
+
+def test_blend_never_re_adds_this_session_rows(monkeypatch) -> None:
+    """Acceptance 8. A stored row for THIS session id with the same text and a
+    different created_at is not added. The read excludes this session rather
+    than matching time plus text, because the tab's clocks and created_at do
+    not share a clock."""
+    _patch_other_rows(
+        monkeypatch, [_row(LAPTOP, "hia", "", "2026-12-13T01:24:55+00:00")]
+    )
+    history = [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    assert [m["content"] for m in out] == ["hia"]
+
+
+def test_blend_sorts_by_instant_and_keeps_untimed_last() -> None:
+    """Acceptance 10. Z and +00:00 of one instant sort together, not as
+    strings; an untimed line stays after every timed line (the Hub page's HTTP
+    fallback posts the current message with no timestamp)."""
+    rows = [
+        _row(PHONE, "timed zulu", "", "2026-12-13T10:00:00Z"),
+        _row(PHONE, "timed offset", "", "2026-12-13T09:00:00+00:00"),
+    ]
+    history = [{"role": "user", "content": "current line"}]
+    out = blend_other_chats(history, rows, session_id=LAPTOP, max_turns=12)
+    assert [m["content"] for m in out] == ["timed offset", "timed zulu", "current line"]
+
+
+def test_blend_hub_cap_keeps_the_newest() -> None:
+    """Acceptance 3's blend-side half: after the unpack the merged list keeps
+    the newest 2 * max_turns messages; the harness cap of 8 cuts further."""
+    rows = [_row(PHONE, f"phone {i}", "", f"2026-12-13T10:{i:02d}:00+00:00") for i in range(6)]
+    history = [{"role": "user", "content": "old laptop line", "ts": "2026-12-12T01:00:00+00:00"}]
+    out = blend_other_chats(history, rows, session_id=LAPTOP, max_turns=3)
+    assert len(out) == 6, "the Hub cap of 2 * max_turns messages holds on the blended list"
+    assert "old laptop line" not in [m["content"] for m in out]
+    assert out[0]["content"] == "phone 0", "the oldest line is what the cap drops"
+    assert all(m.get("other_chat") for m in out)
+
+
+def test_is_browser_session_id_allowlists_shape_not_names() -> None:
+    """Acceptance 6, the allowlist half. A denylist of names misses the next
+    named session; a uuid shape cannot. orion_journal is inside only when it
+    is the tab she is typing in, which the read handles by excluding this
+    session id rather than by name."""
+    assert is_browser_session_id(PHONE)
+    assert is_browser_session_id("0F9E1D2B-3C4D-5E6F-7A8B-9C0D1E2F3A4B")
+    for named in (
+        "orion_outreach",
+        "consult-7",
+        "retro-guest-page-abc",
+        "orion_journal",
+        "",
+        None,
+        "not-a-uuid",
+    ):
+        assert not is_browser_session_id(named), f"{named} must stay out of the blend"
+
+
+def test_fetch_other_chat_rows_sql_shape() -> None:
+    """Acceptance 6 and 13, at the SQL level (no live Postgres here, same
+    level as the existing room_claude check): one statement, the uuid-shape
+    allowlist, this session excluded, the existing row exclusions kept, no
+    source filter, a row limit, and a timeout on the connection."""
+    where = _sql_where_clause(inspect.getsource(fetch_other_chat_rows))
+    assert "session_id <> :sid", "this tab's rows must not be re-added"
+    assert "session_id ~ :uuid_pattern", "browser uuid shape only"
+    assert "client_meta->>'unsolicited'" in where and "client_meta->>'room_claude'" in where
+    assert "source" not in where, "a source filter would hide the 394 null-source rows"
+    assert "LIMIT :lim" in where
+    src = inspect.getsource(fetch_other_chat_rows)
+    assert "SET LOCAL statement_timeout" in src, "the query must be bounded"
+    assert "module_engine" in src, "one cached pool, never one engine per turn"
+
+
+def test_blend_wired_on_both_paths_after_restore() -> None:
+    """Acceptance 4 and 14 at the call sites the unit tests cannot drive: the
+    websocket handler blends on every turn from the live list, and the HTTP
+    route blends after the thin restore, not inside it."""
+    import re
+    from pathlib import Path
+
+    scripts_dir = Path(rehydrate_mod.__file__).resolve().parent
+
+    ws = (scripts_dir / "websocket_handler.py").read_text()
+    assert "turn_history = await blend_history_with_other_chats(" in ws
+    unified = ws[ws.index("run_unified_turn(") : ws.index("with_biometrics=_with_biometrics", ws.index("run_unified_turn("))]
+    assert "history=turn_history" in unified, "the unified lane must read the blended copy"
+
+    api = (scripts_dir / "api_routes.py").read_text()
+    # Slice from the HTTP unified branch's thin restore through the turn: the
+    # blend must appear inside it, and after the restore. Anchoring on
+    # build_continuity_messages would start the slice after the blend call.
+    start = api.index("_augment_thin_history_from_persisted(\n            session_id=session_id")
+    route = api[start : api.index("frames = await execute_unified_turn(", start)]
+    assert "blend_history_with_other_chats" in route
+    assert route.index("_augment_thin_history_from_persisted") < route.index(
+        "blend_history_with_other_chats"
+    ), "the blend runs after the thin restore, so an already-restored page turn still blends"
+
+
+def test_legacy_path_messages_stay_llmmessage_buildable() -> None:
+    """Acceptance 9. The legacy chat path calls build_continuity_messages with
+    keep_timestamps=False and feeds CortexChatRequest.messages, a
+    list[LLMMessage] with extra=forbid and only role+content. A blended
+    history must lose the other_chat key there or every such request is
+    rejected outright."""
+    from scripts.cortex_request_builder import build_continuity_messages
+
+    blended = blend_other_chats(
+        [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}],
+        [_row(PHONE, "hospital", "resting", "2026-12-12T10:10:00+00:00")],
+        session_id=LAPTOP,
+        max_turns=12,
+    )
+    legacy = build_continuity_messages(
+        history=blended, latest_user_prompt="hia", turns=12
+    )
+    assert all("other_chat" not in m for m in legacy)
+    from orion.core.bus.bus_schemas import LLMMessage
+
+    for m in legacy:
+        LLMMessage(**m)  # raises ValidationError if the key leaked through

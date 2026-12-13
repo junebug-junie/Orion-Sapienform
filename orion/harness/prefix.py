@@ -325,10 +325,24 @@ def format_recent_turns(
     if not recent_turns:
         return []
     tz, _ = _juniper_tz()
-    lines = [
-        f"RECENT CONVERSATION (this session so far, {len(recent_turns)} prior "
-        "message(s) -- you are mid-conversation, not opening a new one)"
-    ]
+    # The header is chosen from the messages that render: it stops saying
+    # "this session so far" only when at least one rendered line carries the
+    # cross-chat mark (TurnWindowMessageV1.other_chat). If the copy patch is
+    # missing and every message lacks the mark, the old header stays -- a
+    # header claiming another chat with no marked line under it would be a lie.
+    has_other_chat = any(getattr(msg, "other_chat", False) for msg in recent_turns)
+    if has_other_chat:
+        header = (
+            f"RECENT CONVERSATION (across chats, {len(recent_turns)} prior "
+            "message(s), including another chat -- you are mid-conversation, "
+            "not opening a new one)"
+        )
+    else:
+        header = (
+            f"RECENT CONVERSATION (this session so far, {len(recent_turns)} prior "
+            "message(s) -- you are mid-conversation, not opening a new one)"
+        )
+    lines = [header]
     prev_at: datetime | None = None
     for msg in recent_turns:
         gap = _gap_line(prev_at, msg.at)
@@ -338,6 +352,10 @@ def format_recent_turns(
         if msg.at is not None:
             when = _format_local_time(msg.at, tz)
             label = f"{label[:-1]}, {when})" if label.endswith(")") else f"{label} ({when})"
+        if getattr(msg, "other_chat", False):
+            # The row has no device name, so the mark honestly says other chat,
+            # never phone or laptop (missing question 1 in the design doc).
+            label = f"{label[:-1]}, other chat)" if label.endswith(")") else f"{label} (other chat)"
         content = msg.content
         if max_content_chars is not None and len(content) > max_content_chars:
             content = content[:max_content_chars].rstrip() + " …"

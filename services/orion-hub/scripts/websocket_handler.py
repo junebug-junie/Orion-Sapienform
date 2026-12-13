@@ -31,7 +31,11 @@ from scripts.chat_history import (
     publish_chat_turn,
     select_reasoning_trace_for_history,
 )
-from scripts.chat_history_rehydrate import append_live_assistant_reply, trim_history_window
+from scripts.chat_history_rehydrate import (
+    append_live_assistant_reply,
+    blend_history_with_other_chats,
+    trim_history_window,
+)
 from scripts.social_room import (
     apply_social_memory_summary_to_payload,
     hub_direct_room_identity,
@@ -1236,6 +1240,23 @@ async def websocket_endpoint(websocket: WebSocket):
 
             trace_id = str(uuid.uuid4())
 
+            # Cross-chat blend (2026-12-13 design): her message is on the tab's
+            # list now, so read her OTHER browser sessions and build a blended
+            # COPY for this turn only. `history` itself is never touched -- it
+            # is what trim/append mutate and what publish_chat_turn writes
+            # under this session id. Off by default (HUB_HISTORY_ALL_CHATS_ENABLED);
+            # a failed read leaves the tab's own lines. An open tab is exactly
+            # the case this exists for, so it runs on every turn, not only an
+            # empty-list restore.
+            turn_history = await blend_history_with_other_chats(
+                history,
+                session_id=session_id,
+                max_turns=turns,
+                max_age_hours=float(getattr(settings, "HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS", 48.0)),
+                enabled=bool(getattr(settings, "HUB_HISTORY_ALL_CHATS_ENABLED", False)),
+                correlation_id=trace_id,
+            )
+
             # "agent" rides the exact same FCC/harness-governor path as
             # "orion" -- same claude -p spawn mechanism, same
             # run_unified_turn plumbing, just tagged differently below for
@@ -1424,7 +1445,9 @@ async def websocket_endpoint(websocket: WebSocket):
                             user_message=transcript,
                             payload=data,
                             continuity_messages=build_continuity_messages(
-                                history=history,
+                                # turn_history: this tab's lines plus the blend
+                                # copy (see blend_history_with_other_chats above).
+                                history=turn_history,
                                 latest_user_prompt=transcript,
                                 turns=turns,
                                 keep_timestamps=True,
@@ -1532,7 +1555,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 continue
 
             continuity_messages = build_continuity_messages(
-                history=history,
+                history=turn_history,
                 latest_user_prompt=transcript,
                 turns=turns,
             )

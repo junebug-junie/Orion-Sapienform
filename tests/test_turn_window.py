@@ -32,3 +32,20 @@ def test_build_turn_window_skips_empty_and_unknown_roles() -> None:
     assert len(window) == 2
     assert window[0].role == "user"
     assert window[1].content == "visible"
+
+
+def test_build_turn_window_carries_other_chat_only_on_the_harness_path() -> None:
+    """The blend mark rides the unified harness path (keep_timestamps=True)
+    only; the appraisal call site keeps its byte-identical window. Acceptance
+    9's window half: the legacy chat dicts never get the key, so building
+    LLMMessage from build_continuity_messages output stays valid."""
+    messages = [
+        {"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"},
+        {"role": "user", "content": "hospital", "ts": "2026-12-13T10:10:00+00:00", "other_chat": True},
+    ]
+    harness = build_turn_window(messages, max_turns=8, keep_timestamps=True)
+    assert [m.other_chat for m in harness] == [None, True]
+
+    appraisal = build_turn_window(messages)
+    assert all(m.other_chat is None for m in appraisal)
+    assert "other_chat" not in appraisal[1].model_dump()

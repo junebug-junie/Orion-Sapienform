@@ -1905,6 +1905,14 @@ class Settings(BaseSettings):
     HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS: float = Field(
         default=48.0, alias="HUB_HISTORY_REHYDRATE_MAX_AGE_HOURS"
     )
+    # Cross-chat blend: when she sends a Hub message, that turn also reads her
+    # OTHER browser-uuid sessions' recent rows and marks them other chat, so a
+    # laptop turn can see the phone conversation. Off means today's one-browser
+    # window exactly. See scripts/chat_history_rehydrate.py and
+    # docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md.
+    HUB_HISTORY_ALL_CHATS_ENABLED: bool = Field(
+        default=False, alias="HUB_HISTORY_ALL_CHATS_ENABLED"
+    )
     # Hard cap to avoid runaway prompts when users paste long text
     HUB_CONTEXT_MAX_CHARS: int = Field(default=12000, alias="HUB_CONTEXT_MAX_CHARS")
 

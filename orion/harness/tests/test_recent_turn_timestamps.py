@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from orion.harness.prefix import compile_harness_prefix
+from orion.harness.prefix import compile_harness_prefix, format_recent_turns
 from orion.harness.tests.fixtures import make_thought
 from orion.schemas.harness_finalize import HarnessRepairOverlayV1
 from orion.schemas.pre_turn_appraisal import PreTurnAppraisalRequestV1, TurnWindowMessageV1
@@ -159,3 +159,65 @@ def test_untimed_payloads_stay_byte_identical_for_forbid_consumers() -> None:
 
     fields = HarnessRunRequestV1.model_fields["recent_turns"]
     assert fields.annotation == list[TurnWindowMessageV1]
+
+
+def test_other_chat_mark_renders_and_changes_the_header() -> None:
+    """Cross-chat blend (2026-12-13 design): a marked line says other chat
+    after the time, and the header stops claiming "this session so far" only
+    when at least one rendered line carries the mark."""
+    turns = [
+        TurnWindowMessageV1(
+            role="user", content="the comma is a tell",
+            at=datetime(2026, 12, 12, 1, 0, tzinfo=UTC),
+        ),
+        TurnWindowMessageV1(
+            role="user", content="Amanda got discharged",
+            at=datetime(2026, 12, 13, 10, 10, tzinfo=UTC), other_chat=True,
+        ),
+    ]
+    lines = format_recent_turns(turns, now=datetime(2026, 12, 13, 12, 0, tzinfo=UTC))
+    assert "across chats" in lines[0]
+    assert "this session so far" not in lines[0]
+    marked = [ln for ln in lines if "Amanda got discharged" in ln]
+    assert marked and "other chat" in marked[0]
+    laptop = [ln for ln in lines if "comma is a tell" in ln]
+    assert laptop and "other chat" not in laptop[0]
+
+
+def test_unmarked_render_keeps_the_session_header() -> None:
+    """Acceptance 11. A header that claims another chat with no marked line
+    under it is a failed check; with no marks at all the old header stays."""
+    turns = [
+        TurnWindowMessageV1(role="user", content="hia", at=datetime(2026, 12, 13, 1, 24, tzinfo=UTC)),
+    ]
+    lines = format_recent_turns(turns)
+    assert "this session so far" in lines[0]
+    assert "across chats" not in lines[0]
+
+
+def test_stance_and_motor_render_the_same_mark() -> None:
+    """Acceptance 12. Both format_recent_turns call sites (stance with the
+    400-char trim, motor without) see the mark and the same header."""
+    long_reply = "x" * 900
+    turns = [
+        TurnWindowMessageV1(
+            role="assistant", content=long_reply,
+            at=datetime(2026, 12, 13, 10, 28, tzinfo=UTC), other_chat=True,
+        ),
+    ]
+    stance = format_recent_turns(turns, max_content_chars=400)
+    motor = format_recent_turns(turns)
+    assert stance[0] == motor[0] and "across chats" in stance[0]
+    stance_line = next(ln for ln in stance if long_reply[:40] in ln)
+    motor_line = next(ln for ln in motor if long_reply[:40] in ln)
+    assert "other chat" in stance_line and "other chat" in motor_line
+    assert len(stance_line) < len(motor_line), "the stance line is trimmed, the motor line is not"
+
+
+def test_other_chat_omitted_from_serialized_window_when_false() -> None:
+    """The serializer omits other_chat when false/None, so every existing
+    extra="forbid" consumer (pre-turn appraisal payloads) stays byte-identical."""
+    msg = TurnWindowMessageV1(role="user", content="hia")
+    assert "other_chat" not in msg.model_dump()
+    marked = TurnWindowMessageV1(role="user", content="hia", other_chat=True)
+    assert marked.model_dump().get("other_chat") is True

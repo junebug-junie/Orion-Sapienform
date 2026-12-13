@@ -163,12 +163,22 @@
     return calls.text || "looked and attached nothing";
   }
 
+  function failureText(value) {
+    if (value == null) return null;
+    if (Object.prototype.toString.call(value) === "[object Array]") {
+      if (!value.length) return "Read failures: 0.";
+      return "Read failures: " + value.length + " (" + value.join(", ") + ").";
+    }
+    return "Read failures: " + value + ".";
+  }
+
   function partialDetail(row) {
     if (!row || !row.partial) return null;
     var measures = row.measures || {};
     var bits = [row.partial_label || PARTIAL];
     if (measures.skipped_partial_buckets != null) bits.push("Skipped buckets: " + measures.skipped_partial_buckets + ".");
-    if (measures.read_failures != null) bits.push("Read failures: " + measures.read_failures + ".");
+    var failures = failureText(measures.read_failures);
+    if (failures) bits.push(failures);
     bits.push("This is the stored window.");
     return bits.join(" ");
   }
@@ -540,6 +550,9 @@
       if (voyage.stage === "organ") {
         if (!organBody) return html + "<p>Loading this organ.</p>";
         if (organBody.tracts_capped) html += "<p>This list is cut at 20 paths.</p>";
+        if ((organBody.siblings || []).length) {
+          html += "<p>Also stored, not this node: " + esc(organBody.siblings.join(", ")) + ".</p>";
+        }
         (organBody.tracts || []).forEach(function (tract) {
           var note = tract.has_source === false ? " (no source row)" : "";
           html += '<p><button type="button" data-tract="' + esc(tract.correlation_id) + '">' + esc(tract.correlation_id) + "</button>" + esc(note) + "</p>";

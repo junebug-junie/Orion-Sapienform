@@ -113,11 +113,17 @@ test("a partial window names its skipped buckets, and the gpu lens says released
   const line = atlas.partialDetail({
     partial: true,
     partial_label: "This window is partial. It is an undercount.",
-    measures: { skipped_partial_buckets: 2, read_failures: 0 },
+    measures: { skipped_partial_buckets: 2, read_failures: [] },
   });
   assert.match(line, /undercount/);
   assert.match(line, /Skipped buckets: 2/);
+  assert.match(line, /Read failures: 0/);
   assert.match(line, /stored window/);
+  const named = atlas.partialDetail({
+    partial: true,
+    measures: { read_failures: ["shown", "cites"] },
+  });
+  assert.match(named, /Read failures: 2 \(shown, cites\)/);
   assert.equal(atlas.gpuLensNote("gpu"), "GPU seconds are released holds only.");
   assert.equal(atlas.gpuLensNote("tokens"), null);
   const age = atlas.windowAge("2026-12-12T18:00:00Z", Date.parse("2026-12-13T03:00:00Z"));

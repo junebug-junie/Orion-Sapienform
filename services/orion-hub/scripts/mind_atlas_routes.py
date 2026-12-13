@@ -446,10 +446,10 @@ def shape_tract(correlation_id: str, segments: list[Mapping[str, Any]], source_r
 
 
 def blank_groups(rows: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """One group per kind that never stamps a correlation id.
+    """One group per cite whose kind never stamps a correlation id.
 
-    Each group keeps its own time. A later kind must not borrow an earlier
-    kind's neighbours.
+    Two cites of the same kind keep two times. A later cite must not borrow
+    an earlier cite's neighbours.
     """
     by_kind: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
@@ -459,10 +459,28 @@ def blank_groups(rows: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
     for kind, group in sorted(by_kind.items()):
         if any(row.get("correlation_id") for row in group):
             continue
-        when = next((row.get("cited_at") or row.get("occurred_at") for row in group), None)
-        own = {str(row.get("event_id")) for row in group if row.get("event_id")}
-        groups.append({"kind": kind, "when": when, "own": own, "rows": group})
+        for row in group:
+            when = row.get("cited_at") or row.get("occurred_at")
+            event_id = str(row.get("event_id") or "")
+            groups.append({
+                "kind": kind,
+                "when": when,
+                "own": {event_id} if event_id else set(),
+                "rows": [row],
+            })
     return groups
+
+
+def sibling_names(names: list[Any], organ: str) -> list[str]:
+    """Dotted or colon suffixes of this node. They are other nodes, not this one."""
+    dot = organ + "."
+    colon = organ + ":"
+    found = set()
+    for name in names:
+        text = str(name or "")
+        if text.startswith(dot) or text.startswith(colon):
+            found.add(text)
+    return sorted(found)
 
 
 def cite_gaps(rows: list[Mapping[str, Any]], neighbours: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -666,8 +684,27 @@ def fetch_organ(organ: str, start: datetime, end: datetime, grain: str, lens: st
         LEFT JOIN temporal_self_event e ON e.event_id = u.event_id
         WHERE u.cited_at >= :start AND u.cited_at < :end
           AND regexp_replace(lower(btrim(coalesce(u.citing_organ, ''))), '^orion-', '') = :organ
+        ORDER BY u.cited_at
         """,
         params,
+    )
+    sibling_rows = _rows(
+        """
+        SELECT src, dst
+        FROM mind_atlas_contact
+        WHERE grain = :grain AND bucket_start >= :start AND bucket_start < :end
+          AND (
+            left(src, char_length(:organ) + 1) = :organ || '.'
+            OR left(src, char_length(:organ) + 1) = :organ || ':'
+            OR left(dst, char_length(:organ) + 1) = :organ || '.'
+            OR left(dst, char_length(:organ) + 1) = :organ || ':'
+          )
+        """,
+        params,
+    )
+    siblings = sibling_names(
+        [row.get("src") for row in sibling_rows] + [row.get("dst") for row in sibling_rows],
+        name,
     )
     cite_gap_rows: list[dict[str, Any]] = []
     for group in blank_groups(cites):
@@ -709,6 +746,7 @@ def fetch_organ(organ: str, start: datetime, end: datetime, grain: str, lens: st
             }
             for row, has_source in tracts
         ],
+        "siblings": siblings,
         "cite_gaps": cite_gap_rows,
     }
 

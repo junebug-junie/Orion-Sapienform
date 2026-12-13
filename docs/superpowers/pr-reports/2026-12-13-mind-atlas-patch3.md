@@ -23,6 +23,7 @@ The mind atlas, designed in PR #4942 (`docs/superpowers/specs/2026-12-10-mind-at
 - The card does not say the newest window is stale if the writer stops. A hole is still only drawn between stored windows. issue #5083.
 - A GPU hold is kept on a path only when it ends as released. This patch does not change that join. issue #5084.
 - The running Hub has not been restarted, so the new routes are not on the live card yet. That check waits on Juniper. issue #5085.
+- hub and hub.retro_commentary are two nodes. The organ panel lists the dotted names. Whether they should roll into one node is not decided. issue #5086.
 
 ## What this changes
 

@@ -205,6 +205,14 @@ def test_a_cite_kind_with_no_correlation_id_is_a_labelled_gap():
     assert [group["kind"] for group in groups] == ["curiosity_run", "day_letter"]
     assert groups[0]["when"] == T12
     assert groups[1]["when"] == T0
+    two = atlas.blank_groups([
+        {"source_kind": "day_letter", "correlation_id": None, "cited_at": T0, "event_id": "day_letter:1"},
+        {"source_kind": "day_letter", "correlation_id": None, "cited_at": T12, "event_id": "day_letter:2"},
+    ])
+    assert [group["when"] for group in two] == [T0, T12]
+    assert atlas.sibling_names(["hub", "hub.retro_commentary", "hub:watch", "mind"], "hub") == [
+        "hub.retro_commentary", "hub:watch",
+    ]
 
 
 def test_dark_rails_are_unlit_and_grow_no_edges():

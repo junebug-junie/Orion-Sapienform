@@ -3714,6 +3714,12 @@ no private chat/dream content reaches the prompt yet. This tab must be revisited
 The drawer beside chat, and the full page at `/static/inner-sky.html`, draw Orion's last 12 hours from
 stored rows. Every light is one row; nothing is a fused score.
 
+The same card has five tabs: Inner Sky, Clouds, Mesh, Block, and Cites. Inner Sky stays this live sky.
+Clouds, Mesh, Block, and Cites read stored mind-atlas windows (`static/js/mind-atlas.js`). Clouds is the
+token partition. GPU seconds and message counts are other lenses, and the three are never added. A click
+goes cloud, concept, organ, tract, then one source row. That last click is the sky dossier below, not a
+new page. Read routes: `GET /api/mind-atlas/windows`, `/concept/{id}`, `/organ/{organ}`, `/tract/{id}`.
+
 | On screen | Source | Route |
 |-----------|--------|-------|
 | Comet flying into the center | one `temporal_self_event` experience, labelled by `orion.temporal_self.now.now_label` (the same words Orion is shown) | `GET /api/inner-sky/events` |

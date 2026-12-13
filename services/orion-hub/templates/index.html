@@ -394,9 +394,17 @@
           >Biometrics ⇄</button>
           </div>
         </div>
+        <div id="ekgAtlasTabs" class="flex flex-wrap gap-1" role="tablist" aria-label="Inner Sky and atlas">
+          <button type="button" role="tab" data-ekg-tab="sky" aria-selected="true" class="px-2 py-1 rounded-lg border border-gray-700 bg-gray-800 text-xs text-white">Inner Sky</button>
+          <button type="button" role="tab" data-ekg-tab="clouds" aria-selected="false" class="px-2 py-1 rounded-lg border border-gray-700 bg-gray-800 text-xs text-gray-300">Clouds</button>
+          <button type="button" role="tab" data-ekg-tab="mesh" aria-selected="false" class="px-2 py-1 rounded-lg border border-gray-700 bg-gray-800 text-xs text-gray-300">Mesh</button>
+          <button type="button" role="tab" data-ekg-tab="block" aria-selected="false" class="px-2 py-1 rounded-lg border border-gray-700 bg-gray-800 text-xs text-gray-300">Block</button>
+          <button type="button" role="tab" data-ekg-tab="cites" aria-selected="false" class="px-2 py-1 rounded-lg border border-gray-700 bg-gray-800 text-xs text-gray-300">Cites</button>
+        </div>
 
         <div id="stateVisualizerContainer" class="w-full flex-1 bg-gray-800/50 rounded-lg overflow-hidden border border-gray-800 shadow-inner">
-          <iframe src="/static/inner-sky.html?v={{HUB_UI_ASSET_VERSION}}" class="w-full h-full border-0" title="Orion's Inner Sky: experiences, bindings and services, live"></iframe>
+          <iframe id="innerSkyFrame" src="/static/inner-sky.html?v={{HUB_UI_ASSET_VERSION}}" class="w-full h-full border-0" title="Orion's Inner Sky: experiences, bindings and services, live"></iframe>
+          <div id="mindAtlas" class="hidden w-full h-full min-h-0"></div>
         </div>
 
         <div id="biometricsPreviewContainer" class="hidden w-full flex-1 bg-gray-800/50 rounded-lg overflow-hidden border border-gray-800 shadow-inner p-3 cursor-pointer" title="Click to open the full Biometrics view">
@@ -5055,6 +5063,7 @@
   <script src="/static/js/orion-message-tray.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-abilities.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/inner-sky-core.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/mind-atlas.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/sky-pocket.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-attention-tracker.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/claude-address.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

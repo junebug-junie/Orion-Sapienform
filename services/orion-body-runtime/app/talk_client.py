@@ -157,6 +157,12 @@ class TalkClient:
                     corr = msg.get("correlation_id")
                     if corr:
                         report["correlation_id"] = corr
+                    # Echo the chunk position Hub put on the frame, so Hub can
+                    # tell which part of a multi-chunk reply this covers and
+                    # write one verdict row per line instead of one per chunk.
+                    for _k in ("chunk_index", "chunk_total"):
+                        if isinstance(msg.get(_k), int):
+                            report[_k] = msg[_k]
                     try:
                         await ws.send(json.dumps(report))
                     except Exception as exc:  # noqa: BLE001

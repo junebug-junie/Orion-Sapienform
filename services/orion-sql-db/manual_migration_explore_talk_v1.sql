@@ -46,11 +46,18 @@ create table if not exists explore_talk_tick_log (
     -- clock_armed: a verified car socket attached and the clock may fire; the
     -- only row written before any tick, so a blank table is never ambiguous
     -- with "the switch was off" -- an armed session always leaves this row.
+    -- playback_line_complete / playback_line_partial: one verdict per
+    -- correlation_id, written once every chunk of that line is accounted for.
+    -- complete means every chunk was accepted (she heard the whole line);
+    -- partial means at least one failed. The per-chunk rows stay as the
+    -- evidence; these two answer "how many lines did she hear to the end",
+    -- which per-chunk rows alone cannot.
     decision text not null check (decision in (
         'spoke', 'empty_line', 'skipped_lease', 'skipped_turn_running',
         'skipped_no_browser_thread', 'skipped_no_runner', 'socket_dropped',
         'quiet_cleared_user_turn', 'session_ended_latch',
         'playback_device_accepted', 'playback_device_failed',
+        'playback_line_complete', 'playback_line_partial',
         'car_claim_refused', 'clock_armed'
     )),
     reason text,

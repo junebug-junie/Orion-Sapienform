@@ -178,6 +178,77 @@ def test_tick_while_a_turn_runs_waits():
     assert _tick_rows(store)[0][0] == "skipped_turn_running"
 
 
+def test_skipped_tick_rearms_the_same_gap():
+    """Review round 3: the live-turn gate is "any socket", so a browser-tab
+    turn in flight at tick time used to end the clock for the rest of the
+    session -- only a car playback_done report re-armed, and a browser turn
+    never produces one. A skip is a wait, not an end."""
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()), turn_running=True)
+
+    async def _scenario():
+        c.attach_car_socket("conn-car")
+        await c._tick()
+        assert c._timer is not None          # re-armed, same gap
+        # The gap is the configured quiet, not a tight loop: the handle's due
+        # time sits about one quiet away from when it was scheduled.
+        loop = asyncio.get_running_loop()
+        assert 299.0 <= c._timer.when() - loop.time() <= 300.5
+
+    _run(_scenario())
+    assert calls == []
+
+
+def test_no_browser_thread_skip_rearms_for_a_blip():
+    """A tab that is briefly closed or asleep must not end the clock."""
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()), browser=None)
+
+    async def _scenario():
+        c.attach_car_socket("conn-car")
+        await c._tick()
+        assert c._timer is not None
+
+    _run(_scenario())
+    assert calls == []
+    assert _tick_rows(store)[0][0] == "skipped_no_browser_thread"
+
+
+def test_lease_skip_does_not_rearm():
+    """The one skip that stays terminal: a lease that ended during the quiet
+    stops the clock for good (spec) -- only new playback on a live session
+    re-arms."""
+    store = _RecordingStore()
+    c, calls = _clock(store, state=None)
+
+    async def _scenario():
+        c.attach_car_socket("conn-car")
+        await c._tick()
+        assert c._timer is None
+
+    _run(_scenario())
+    assert calls == []
+    assert _tick_rows(store)[0][0] == "skipped_lease"
+
+
+def test_empty_line_tick_rearms():
+    """A failed tick retries next gap; the failure is stored either way."""
+    store = _RecordingStore()
+
+    async def _empty_runner(**kw):
+        return ""
+
+    c, calls = _clock(store, state=_State(_Sess()), runner=_empty_runner)
+
+    async def _scenario():
+        c.attach_car_socket("conn-car")
+        await c._tick()
+        assert c._timer is not None
+
+    _run(_scenario())
+    assert _tick_rows(store)[0][0] == "empty_line"
+
+
 def test_spoken_tick_is_stored_and_rearms_on_playback():
     store = _RecordingStore()
     c, calls = _clock(store, state=_State(_Sess()))
@@ -186,7 +257,41 @@ def test_spoken_tick_is_stored_and_rearms_on_playback():
     assert len(calls) == 1
     assert calls[0]["session_id"] == "thread-1"
     assert _tick_rows(store)[0][0] == "spoke"
-    assert _tick_rows(store)[0][1]["extra"]["text"] == "One short question."
+    extra = _tick_rows(store)[0][1]["extra"]
+    assert extra["text"] == "One short question."
+    # Review round 3: the row must match what the speaker was fed, including
+    # the tail -- which is where an unperceived claim would sit.
+    assert extra["text_truncated"] is False
+    import hashlib
+    assert extra["tts_text_sha256"] == hashlib.sha256(
+        b"One short question."
+    ).hexdigest()
+
+
+def test_spoke_text_cap_is_above_ordinary_reply_length():
+    """400 chars cut the tail of replies this brain actually writes (~2200
+    chars average over 90d of Hub turns), so the row could not answer the
+    question it exists for. The cap now sits above that, and a longer line is
+    flagged AND hashed rather than silently shortened."""
+    assert et.SPOKE_TEXT_MAX >= 2500
+
+    store = _RecordingStore()
+    long_line = "I noticed the mail truck. " * 300  # ~8100 chars
+
+    async def _long_runner(**kw):
+        return long_line
+
+    c, calls = _clock(store, state=_State(_Sess()), runner=_long_runner)
+    c.attach_car_socket("conn-car")
+    _run(c._tick())
+    extra = _tick_rows(store)[0][1]["extra"]
+    assert extra["chars"] == len(long_line.strip())
+    assert extra["text_truncated"] is True
+    assert len(extra["text"]) == et.SPOKE_TEXT_MAX
+    import hashlib
+    assert extra["tts_text_sha256"] == hashlib.sha256(
+        long_line.strip().encode("utf-8")
+    ).hexdigest()
 
 
 def test_empty_line_is_a_failed_tick():
@@ -685,3 +790,96 @@ def test_accepted_device_playback_arms_the_quiet():
         et.drop_car_socket("car")
         et.store = real_store
         et.clock = real_clock
+
+
+# --------------------------------------------------------------------------
+# review round 3: one spoken reply is several chunks, so playback needs a
+# per-LINE verdict, not just per-chunk rows
+# --------------------------------------------------------------------------
+
+
+def _playback_scenario(body):
+    """Run `body` against module singletons with a recording store/clock."""
+    real_store, real_clock = et.store, et.clock
+    store = _RecordingStore()
+    clock, _calls = _clock(store, state=_State(_Sess()))
+    et.store, et.clock = store, clock
+    et.clear_playback_line_state()
+
+    async def _scenario():
+        et.register_car_socket("car", lease_id="lease-1")
+        body(et, store, clock)
+
+    try:
+        _run(_scenario())
+    finally:
+        et.drop_car_socket("car")
+        et.clear_playback_line_state()
+        et.store, et.clock = real_store, real_clock
+    return store
+
+
+def test_all_chunks_accepted_writes_one_complete_row():
+    """A six-chunk reply leaves six evidence rows AND one line verdict -- so
+    "how many clock lines did she hear to the end" is a count of verdicts."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.note_device_playback(
+            "car", ok=True, correlation_id="corr-A", chunk_index=i, chunk_total=3
+        ) for i in range(3)
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert decisions.count("playback_device_accepted") == 3
+    assert decisions.count("playback_line_complete") == 1
+    verdict = [r for r in store.rows if r[0] == "playback_line_complete"][0]
+    assert verdict[1]["extra"]["chunks_accepted"] == 3
+    assert verdict[1]["extra"]["chunks_failed"] == 0
+
+
+def test_last_chunk_failure_writes_partial_not_both_readings():
+    """The exact hole: accepted rows plus a failed row for one correlation_id
+    read as "she heard it" when she heard part of it."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.note_device_playback("car", ok=True, correlation_id="corr-B", chunk_index=0, chunk_total=3),
+        et.note_device_playback("car", ok=True, correlation_id="corr-B", chunk_index=1, chunk_total=3),
+        et.note_device_playback("car", ok=False, correlation_id="corr-B", chunk_index=2, chunk_total=3),
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert decisions.count("playback_line_partial") == 1
+    assert "playback_line_complete" not in decisions
+    verdict = [r for r in store.rows if r[0] == "playback_line_partial"][0]
+    assert verdict[1]["reason"] == "1_of_3_chunks_failed"
+
+
+def test_incomplete_chunk_set_writes_no_verdict():
+    """A lost report must not invent a verdict: completeness is unknown, so
+    only the per-chunk evidence rows exist."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.note_device_playback("car", ok=True, correlation_id="corr-C", chunk_index=0, chunk_total=4),
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert "playback_line_complete" not in decisions
+    assert "playback_line_partial" not in decisions
+
+
+def test_client_without_chunk_position_gets_no_verdict():
+    """An older Pi that does not echo position: rows stay per-chunk, and no
+    verdict is claimed. Same as before the fix, never a false 'complete'."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.note_device_playback("car", ok=True, correlation_id="corr-D"),
+        et.note_device_playback("car", ok=False, correlation_id="corr-D"),
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert decisions.count("playback_device_accepted") == 1
+    assert decisions.count("playback_device_failed") == 1
+    assert "playback_line_complete" not in decisions
+    assert "playback_line_partial" not in decisions
+
+
+def test_duplicate_report_after_verdict_does_not_write_a_second_one():
+    store = _playback_scenario(lambda et, store, clock: [
+        et.note_device_playback("car", ok=True, correlation_id="corr-E", chunk_index=0, chunk_total=1),
+        et.note_device_playback("car", ok=False, correlation_id="corr-E", chunk_index=0, chunk_total=1),
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert decisions.count("playback_line_complete") == 1
+    assert "playback_line_partial" not in decisions

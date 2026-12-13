@@ -849,6 +849,15 @@ async def run_tts_remote(
         if not result:
             return
         msg = {**result, "state": "speaking" if "audio_response" in result else "idle"}
+        # Chunk position rides the frame so a device report can say WHICH part
+        # of the reply it covers (review round 3: one spoken reply is several
+        # chunks, and per-chunk rows alone cannot answer "did she hear the
+        # whole line"). The browser ignores unknown keys; talk_client echoes
+        # both back in playback_done. An older client that does not echo them
+        # leaves Hub writing per-chunk rows with no position -- same as before,
+        # just without a line verdict.
+        msg["chunk_index"] = index
+        msg["chunk_total"] = total
         if "tts_error" in result:
             # Stop the stream rather than skipping ahead. Playing chunk 3
             # after chunk 2 failed would speak a reply with a hole in the
@@ -1011,10 +1020,15 @@ async def websocket_endpoint(websocket: WebSocket):
                     or explore_talk.is_car_socket(connection_id)):
                 if str(data.get("type") or "").strip() == "playback_done":
                     if explore_talk.is_car_socket(connection_id):
+                        def _chunk_int(key: str) -> Optional[int]:
+                            v = data.get(key)
+                            return v if isinstance(v, int) and not isinstance(v, bool) else None
                         explore_talk.note_device_playback(
                             connection_id,
                             ok=bool(data.get("ok")),
                             correlation_id=str(data.get("correlation_id") or "").strip() or None,
+                            chunk_index=_chunk_int("chunk_index"),
+                            chunk_total=_chunk_int("chunk_total"),
                         )
                     continue
                 if not bool(getattr(settings, "HUB_EXPLORE_TALK_ENABLED", False)):

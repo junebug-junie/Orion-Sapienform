@@ -148,6 +148,42 @@ def test_audio_response_plays_and_other_frames_do_not():
     assert ws.sent == [{"type": "playback_done", "audio_origin": "car", "ok": True}]
 
 
+def test_playback_report_echoes_chunk_position():
+    """Hub decides "did she hear the whole line" from per-chunk reports, so
+    the report must say WHICH chunk it covers. Hub puts chunk_index /
+    chunk_total on the audio frame; the client echoes both back."""
+
+    class _WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+        async def recv(self):
+            return json.dumps({
+                "audio_response": "QUFB", "correlation_id": "corr-9",
+                "chunk_index": 1, "chunk_total": 3,
+            })
+
+    ws = _WS()
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            TalkClient._pump_replies(ws, lambda b64: None, stop)
+        )
+        await asyncio.sleep(0.2)
+        stop.set()
+        task.cancel()
+
+    asyncio.run(_main())
+    assert ws.sent[0] == {
+        "type": "playback_done", "audio_origin": "car", "ok": True,
+        "correlation_id": "corr-9", "chunk_index": 1, "chunk_total": 3,
+    }
+
+
 def test_playback_failure_is_logged_not_raised():
     class _WS:
         def __init__(self):

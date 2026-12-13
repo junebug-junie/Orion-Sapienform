@@ -24,6 +24,12 @@ Three jobs, all behind ONE switch (``HUB_EXPLORE_TALK_ENABLED``, default off):
    ``session_ended`` change latches the clock off when it arrives. The next
    line never starts while a turn is running; if Juniper holds talk during
    the quiet, her turn wins and the clock waits for her reply's playback.
+   A skipped tick RE-ARMS the same gap (review round 3): the live-turn gate is
+   "any socket", so a browser-tab turn or a briefly closed tab used to end the
+   clock for the rest of the session, since only a car ``playback_done`` report
+   re-armed it. Only these stop it for good: the lease ending (spec), the socket
+   dropping, ``session_ended``, and ``quiet == 0`` -- each leaves its own row,
+   so "the clock died" and "she stopped talking at the car" read differently.
    Speech refreshes neither ``last_activity_mono`` nor ``last_rc_mono`` -- this
    module never touches the Pi's lease; talking does not keep the session
    alive, and no spoken turn reaches a motor (it is a normal chat turn).
@@ -39,6 +45,7 @@ gate failure never speaks.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import datetime, timezone
@@ -64,12 +71,21 @@ TICK_DECISIONS = frozenset(
      "skipped_no_browser_thread", "skipped_no_runner", "socket_dropped",
      "quiet_cleared_user_turn", "session_ended_latch",
      "playback_device_accepted", "playback_device_failed",
+     "playback_line_complete", "playback_line_partial",
      "car_claim_refused", "clock_armed"}
 )
 
-# The spoke row keeps the line itself, capped, so a later read can see what
-# was said. A phrase list that rejects "I noticed" is not a check.
-SPOKE_TEXT_MAX = 400
+# The spoke row keeps the line itself, so a later read can see what was said.
+# A phrase list that rejects "I noticed" is not a check.
+#
+# Review round 3: 400 chars was shorter than the replies this brain actually
+# writes (about 2200 chars average over 90d of Hub turns), and the tail is
+# exactly where an unperceived claim would sit -- a cap that cuts the tail
+# keeps the row unable to answer the question it exists for. The cap now sits
+# above ordinary reply length, and every spoke row carries sha256 of the FULL
+# text handed to TTS regardless of length: if a row is ever truncated, the
+# hash still pins what the speaker was fed, and ``text_truncated`` says so.
+SPOKE_TEXT_MAX = 4000
 
 
 def car_host_allowed(host: Optional[str], allowlist_csv: str) -> bool:
@@ -302,6 +318,37 @@ class ExploreTalkClock:
             self._timer.cancel()
         self._timer = loop.call_later(delay_sec, lambda: asyncio.ensure_future(self._tick()))
 
+    def _rearm_after_skip(self) -> bool:
+        """Re-arm the same gap after a TRANSIENT skip.
+
+        Review round 3: every skip path used to return with no ``_schedule``,
+        so one skipped tick ended the clock for the rest of the session -- and
+        the comment's promise ("the next quiet restarts when that turn's reply
+        finishes playback") could not be kept, because only a ``playback_done``
+        report on the CAR socket re-arms. ``car_turn_running()`` is "any live
+        turn on any socket", so a browser-tab turn in flight at tick time -- or
+        a tab that is briefly closed or asleep -- killed the clock while the
+        switch was on and the lease was live.
+
+        A skip is a wait, not an end: the same gap is re-armed, so the clock
+        survives a tab blip and retries. Bounded by construction -- one tick and
+        one row per gap, never a tight loop. The lease path does NOT use this:
+        a lease that ended during the quiet stops the clock for good, per the
+        spec, and only new playback on a live session re-arms.
+
+        Every way the clock can stop now leaves a named row (``skipped_lease``,
+        ``socket_dropped``, ``session_ended_latch``), so "the clock died
+        mid-session" is distinguishable from "she stopped talking at the car"
+        after the fact: the first writes rows, the second leaves silence.
+        """
+        if self._latched_off or not self._enabled() or self._connection_id is None:
+            return False
+        quiet = float(self._quiet_sec())
+        if quiet <= 0:
+            return False
+        self._schedule(quiet)
+        return True
+
     async def _tick(self) -> None:
         self._timer = None
         if self._latched_off or not self._enabled() or self._connection_id is None:
@@ -316,17 +363,24 @@ class ExploreTalkClock:
             return
         if self._runner is None:
             self._store.record("skipped_no_runner", lease_id=lease_id)
+            self._rearm_after_skip()
             return
         if self._turn_running():
-            # A slow turn can take five minutes; the clock waits. The next
-            # quiet restarts when that turn's reply finishes playback.
+            # A slow turn can take five minutes; the clock waits. The gate is
+            # "any live turn on any socket", so a browser-tab turn in flight at
+            # tick time skips this one -- and the same gap is re-armed here,
+            # because a browser turn never produces a car playback_done report
+            # to re-arm it (review round 3).
             self._store.record("skipped_turn_running", lease_id=lease_id)
+            self._rearm_after_skip()
             return
         browser_session = self._browser_session()
         if not browser_session:
             # No browser thread means no turn and no speech -- and never a
             # session_id="unknown" row. A pin whose tab closed says which one,
             # so the table can tell "never had a thread" from "the thread died".
+            # Re-armed: a tab that is briefly closed or asleep must not end the
+            # clock for the rest of the session.
             self._store.record(
                 "skipped_no_browser_thread",
                 reason=(
@@ -336,6 +390,7 @@ class ExploreTalkClock:
                 ),
                 lease_id=lease_id,
             )
+            self._rearm_after_skip()
             return
         correlation_id = str(uuid4())
         try:
@@ -352,6 +407,9 @@ class ExploreTalkClock:
                 session_id=browser_session, correlation_id=correlation_id,
                 extra={"error": str(exc)},
             )
+            # A failed tick is transient too: one retry per gap, never a tight
+            # loop, and the failure is stored either way.
+            self._rearm_after_skip()
             return
         if not str(text or "").strip():
             # An empty line is a failed tick (spec).
@@ -359,12 +417,25 @@ class ExploreTalkClock:
                 "empty_line", lease_id=lease_id, session_id=browser_session,
                 correlation_id=correlation_id,
             )
+            self._rearm_after_skip()
             return
         spoken = str(text).strip()
         self._store.record(
             "spoke", lease_id=lease_id, session_id=browser_session,
             correlation_id=correlation_id,
-            extra={"chars": len(spoken), "text": spoken[:SPOKE_TEXT_MAX]},
+            extra={
+                "chars": len(spoken),
+                "text": spoken[:SPOKE_TEXT_MAX],
+                "text_truncated": len(spoken) > SPOKE_TEXT_MAX,
+                # sha256 of the FULL text handed to TTS, whatever the row keeps.
+                # This is what was fed to the speaker, not what came out of it:
+                # chunk_text_for_speech re-joins sentences with single spaces
+                # after stripping each, so the chunk concatenation is not
+                # byte-identical to this string. The hash pins the input.
+                "tts_text_sha256": hashlib.sha256(
+                    spoken.encode("utf-8")
+                ).hexdigest(),
+            },
         )
 
 
@@ -498,6 +569,9 @@ def drop_car_socket(connection_id: str) -> None:
     entry = _car_sockets.pop(connection_id, None)
     if entry is not None:
         clock.detach_car_socket()
+        # A socket that dies mid-reply leaves chunks unaccounted for; their
+        # line verdict must not be written against the next session.
+        clear_playback_line_state()
         store.record("socket_dropped", reason="car_socket_closed",
                      lease_id=entry.get("lease_id"))
 
@@ -540,11 +614,36 @@ def drop_car_claim(connection_id: str) -> None:
 
 
 def note_device_playback(
-    connection_id: str, *, ok: bool, correlation_id: Optional[str] = None
+    connection_id: str,
+    *,
+    ok: bool,
+    correlation_id: Optional[str] = None,
+    chunk_index: Optional[int] = None,
+    chunk_total: Optional[int] = None,
 ) -> None:
     """The Pi reported aplay's result. Quiet starts only when the device
     accepted the bytes. Hub finishing the send is not the speaker finishing.
-    Accepted is still not proof she heard it."""
+    Accepted is still not proof she heard it.
+
+    Review round 3: one spoken reply is several audio chunks
+    (``chunk_text_for_speech`` -- small first chunk, doubling ramp), and the Pi
+    reports each one, so a six-chunk reply used to leave six rows for one
+    correlation_id. A reply whose last chunk failed left both accepted and
+    failed rows for the same line, which read as "she heard it" when she heard
+    part of it. The per-chunk rows stay (they are the evidence); when every
+    chunk of a line is accounted for, one verdict row is written per
+    correlation_id: ``playback_line_complete`` (every chunk accepted -- she
+    heard the whole line) or ``playback_line_partial`` (at least one failed).
+    "How many clock lines did she actually hear to the end" is then
+    ``select count(*) from explore_talk_tick_log where decision =
+    'playback_line_complete'``, joined to ``spoke`` by correlation_id.
+
+    A client that does not echo chunk position gets per-chunk rows only -- no
+    verdict, because completeness cannot be known. Re-arm stays per accepted
+    chunk: each one restarts the same gap, so the quiet effectively counts from
+    the LAST chunk played, and a lost report still leaves an earlier arm
+    standing rather than killing the clock (same hole as finding 1).
+    """
     entry = _car_sockets.get(connection_id)
     if entry is None:
         return
@@ -554,12 +653,77 @@ def note_device_playback(
             "playback_device_accepted",
             lease_id=lease_id,
             correlation_id=correlation_id,
+            extra=_chunk_extra(chunk_index, chunk_total),
         )
         clock.note_playback_done(connection_id)
-        return
-    store.record(
-        "playback_device_failed",
-        reason="aplay_failed",
+    else:
+        store.record(
+            "playback_device_failed",
+            reason="aplay_failed",
+            lease_id=lease_id,
+            correlation_id=correlation_id,
+            extra=_chunk_extra(chunk_index, chunk_total),
+        )
+    _note_line_chunk(
+        correlation_id, ok=ok, chunk_index=chunk_index, chunk_total=chunk_total,
         lease_id=lease_id,
-        correlation_id=correlation_id,
     )
+
+
+def _chunk_extra(chunk_index: Optional[int], chunk_total: Optional[int]) -> Dict[str, Any]:
+    extra: Dict[str, Any] = {}
+    if isinstance(chunk_index, int):
+        extra["chunk_index"] = chunk_index
+    if isinstance(chunk_total, int):
+        extra["chunk_total"] = chunk_total
+    return extra
+
+
+# Per-line playback accounting: correlation_id -> {"total": int, "ok": int,
+# "bad": int}. Written once per line when every chunk is accounted for, then
+# dropped. Bounded by _PLAYBACK_LINES_MAX so a client that never completes a
+# line cannot grow it; the oldest entries go first.
+_playback_lines: Dict[str, Dict[str, int]] = {}
+_PLAYBACK_LINES_MAX = 64
+
+
+def _note_line_chunk(
+    correlation_id: Optional[str],
+    *,
+    ok: bool,
+    chunk_index: Optional[int],
+    chunk_total: Optional[int],
+    lease_id: Optional[str],
+) -> None:
+    """Accumulate chunk reports and write the line verdict when complete."""
+    cid = str(correlation_id or "").strip()
+    if not cid or not isinstance(chunk_total, int) or chunk_total < 1:
+        return  # no position echoed: completeness is unknowable, rows stay per-chunk
+    if len(_playback_lines) >= _PLAYBACK_LINES_MAX and cid not in _playback_lines:
+        _playback_lines.pop(next(iter(_playback_lines)), None)
+    line = _playback_lines.setdefault(cid, {"total": int(chunk_total), "ok": 0, "bad": 0, "decided": 0})
+    if line["decided"]:
+        return  # a duplicate report after the verdict must not double-count the line
+    line["ok"] += 1 if ok else 0
+    line["bad"] += 0 if ok else 1
+    accounted = line["ok"] + line["bad"]
+    if accounted < line["total"]:
+        return
+    decision = "playback_line_complete" if line["bad"] == 0 else "playback_line_partial"
+    store.record(
+        decision,
+        reason=None if line["bad"] == 0 else f"{line['bad']}_of_{line['total']}_chunks_failed",
+        lease_id=lease_id,
+        correlation_id=cid,
+        extra={
+            "chunks_total": line["total"],
+            "chunks_accepted": line["ok"],
+            "chunks_failed": line["bad"],
+        },
+    )
+    line["decided"] = 1
+
+
+def clear_playback_line_state() -> None:
+    """Drop per-line accounting (socket drop / session end / tests)."""
+    _playback_lines.clear()

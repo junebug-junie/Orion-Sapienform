@@ -263,6 +263,57 @@
     return sign + String(n);
   }
 
+  var LOADING = "Loading the stored hours.";
+
+  function gapSentence(phase, row) {
+    // A missing slot between stored windows is a gap. A wait, and an empty
+    // result, are not that slot, so they do not use the issue #5028 sentence.
+    if (phase === "loading" && !row) return null;
+    if (!row || !row.gap) return null;
+    return row.label || GAP;
+  }
+
+  function newestIndex(list) {
+    var last = 0;
+    var saw = false;
+    (list || []).forEach(function (row, index) {
+      if (row && !row.gap) {
+        last = index;
+        saw = true;
+      }
+    });
+    return saw ? last : 0;
+  }
+
+  var ATLAS_CSS = [
+    ".mind-atlas{display:flex;flex-direction:column;height:100%;min-height:0;color:#efefef;font:12px/1.45 sans-serif}",
+    ".mind-atlas-tools,.mind-atlas-spark,.mind-atlas-foot,.mind-atlas input{flex-shrink:0}",
+    ".mind-atlas-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}",
+    ".mind-atlas-tools-label{color:#9c9c9c}",
+    ".mind-atlas button{font:inherit;color:#efefef;background:#24354a;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:2px 8px;cursor:pointer}",
+    ".mind-atlas-main{display:flex;flex:1;min-height:0;gap:8px}",
+    ".mind-atlas-stage{position:relative;flex:1;min-width:0;min-height:160px;background:#12141a;border-radius:8px;overflow:hidden}",
+    ".mind-atlas-stage canvas{width:100%;height:100%;display:block}",
+    ".mind-atlas-panel{width:34%;min-width:180px;overflow:auto;padding-right:4px}",
+    ".mind-atlas-narrow .mind-atlas-main{flex-direction:column}",
+    ".mind-atlas-narrow .mind-atlas-panel{width:auto;min-width:0;max-height:40%}",
+    ".mind-atlas-spark{width:100%;height:36px;margin-top:6px}",
+    ".mind-atlas-foot{color:#9c9c9c;margin:4px 0 0}",
+    ".mind-atlas-crumb{color:#9c9c9c}",
+  ].join("");
+
+  function installCss(doc) {
+    var document = doc || root.document;
+    if (!document || document.getElementById("mind-atlas-css")) return null;
+    var style = document.createElement("style");
+    style.id = "mind-atlas-css";
+    style.textContent = ATLAS_CSS;
+    var parent = document.head || document.documentElement;
+    if (!parent || !parent.appendChild) return null;
+    parent.appendChild(style);
+    return style;
+  }
+
   var api = {
     isDoor: isDoor,
     normalize: normalize,
@@ -292,25 +343,14 @@
     NEAR: NEAR,
     familyTree: true,
     mount: mount,
+    LOADING: LOADING,
+    gapSentence: gapSentence,
+    newestIndex: newestIndex,
+    installCss: installCss,
   };
 
   function ensureCss() {
-    if (!root.document || root.document.getElementById("mind-atlas-css")) return;
-    var style = root.document.createElement("style");
-    style.id = "mind-atlas-css";
-    style.textContent = [
-      ".mind-atlas{display:flex;flex-direction:column;height:100%;min-height:0;color:#efefef;font:12px/1.45 sans-serif}",
-      ".mind-atlas-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}",
-      ".mind-atlas-tools-label{color:#9c9c9c}",
-      ".mind-atlas button{font:inherit;color:#efefef;background:#24354a;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:2px 8px;cursor:pointer}",
-      ".mind-atlas-main{display:flex;flex:1;min-height:0;gap:8px}",
-      ".mind-atlas-stage{position:relative;flex:1;min-width:0;background:#12141a;border-radius:8px;overflow:hidden}",
-      ".mind-atlas-stage canvas{width:100%;height:100%;display:block}",
-      ".mind-atlas-panel{width:34%;min-width:180px;overflow:auto;padding-right:4px}",
-      ".mind-atlas-spark{width:100%;height:36px;margin-top:6px}",
-      ".mind-atlas-foot{color:#9c9c9c;margin:4px 0 0}",
-      ".mind-atlas-crumb{color:#9c9c9c}",
-    ].join("");
+    installCss(root.document);
   }
 
   function mount(container, options) {
@@ -330,6 +370,10 @@
     var dossier = null;
     var hits = [];
     var spin = 0.4;
+    var phase = "idle";
+    var requestId = 0;
+    var loadError = null;
+    var inflight = null;
     var reduceMotion = root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     container.innerHTML = ""
@@ -372,25 +416,67 @@
       return "tokens";
     }
 
-    function apply(next) {
+    function apply(next, keepPlace) {
+      var kept = null;
+      var currentRow = windows()[frame];
+      if (keepPlace && currentRow && currentRow.window_start) kept = currentRow.window_start;
       body = next;
-      if (frame >= windows().length) frame = Math.max(0, windows().length - 1);
-      slider.max = String(Math.max(0, windows().length - 1));
+      var list = windows();
+      var found = -1;
+      if (kept) {
+        list.forEach(function (row, index) {
+          if (found < 0 && row && row.window_start === kept) found = index;
+        });
+      }
+      frame = found >= 0 ? found : newestIndex(list);
+      slider.max = String(Math.max(0, list.length - 1));
       slider.value = String(frame);
       paint();
     }
 
-    function refresh() {
+    function refresh(keepPlace) {
       if (fixture) {
-        apply(fixture.windowsBody);
+        phase = "ready";
+        loadError = null;
+        apply(fixture.windowsBody, false);
         return Promise.resolve(body);
       }
+      var mine = ++requestId;
+      if (inflight) inflight.abort();
+      var controller = typeof AbortController === "function" ? new AbortController() : null;
+      inflight = controller;
+      var timer = root.setTimeout(function () {
+        if (mine !== requestId || phase !== "loading") return;
+        if (controller) controller.abort();
+        phase = "error";
+        loadError = "The hours did not load.";
+        paint();
+      }, 60000);
+      phase = "loading";
+      loadError = null;
+      paint();
       var query = "/api/mind-atlas/windows?grain=" + encodeURIComponent(grain) + "&lens=" + encodeURIComponent(lens);
-      return fetch(query).then(function (res) {
+      var opts = controller ? { signal: controller.signal } : {};
+      function finish(value) {
+        root.clearTimeout(timer);
+        return value;
+      }
+      var fetchFn = root.fetch || fetch;
+      return fetchFn(query, opts).then(function (res) {
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.json();
-      }).then(apply).catch(function (err) {
-        panel.innerHTML = "<p>" + esc(err.message) + "</p>";
+      }).then(function (payload) {
+        if (mine !== requestId) return finish(null);
+        phase = "ready";
+        loadError = null;
+        apply(payload, !!keepPlace);
+        return finish(body);
+      }).catch(function (err) {
+        if (mine !== requestId) return finish(null);
+        phase = "error";
+        loadError = "The hours did not load.";
+        paint();
+        return finish(null);
       });
     }
 
@@ -461,11 +547,37 @@
       }).map(conceptView);
     }
 
+    function fit() {
+      var width = container.clientWidth || 0;
+      container.classList.toggle("mind-atlas-narrow", width > 0 && width < 520);
+    }
+
     function paint() {
+      fit();
+      if ((phase === "loading" || phase === "error") && !windows().length) {
+        var line = phase === "loading" ? LOADING : (loadError || "The hours did not load.");
+        var attr = phase === "loading" ? "data-loading=\"1\"" : "data-load-error=\"1\"";
+        var retry = phase === "error" ? " <button type=\"button\" data-retry=\"1\">Try again</button>" : "";
+        panel.innerHTML = "<p " + attr + ">" + esc(line) + retry + "</p>";
+        foot.textContent = line;
+        drawStage(null);
+        drawSpark();
+        return;
+      }
       var row = current();
+      if (!row) {
+        drawStage(null);
+        drawSpark();
+        panel.innerHTML = "<p data-empty=\"1\">No stored window.</p>";
+        foot.textContent = "No stored window.";
+        return;
+      }
       drawStage(row);
       drawSpark();
-      panel.innerHTML = panelHtml(row);
+      var banner = "";
+      if (phase === "loading") banner = "<p data-loading=\"1\">" + esc(LOADING) + "</p>";
+      if (phase === "error" && loadError) banner = "<p data-load-error=\"1\">" + esc(loadError) + " <button type=\"button\" data-retry=\"1\">Try again</button></p>";
+      panel.innerHTML = banner + panelHtml(row);
       var mark = sparkMark(row, lens);
       var when = row ? (row.window_start || "") : "";
       var bits = [grain === "1h" ? "One hour is a zoom." : "Six hours is the map."];
@@ -477,8 +589,9 @@
       var newest = stored.length ? stored[stored.length - 1] : null;
       var age = newest ? windowAge(newest.window_start, Date.now()) : null;
       if (age) bits.push("Newest stored window " + age.start + ", " + age.hours + " hours old.");
-      if (mark.kind === "gap") bits.push(mark.label);
       if (mark.kind === "partial") bits.push(mark.label);
+      var gapLine = gapSentence(phase, row);
+      if (gapLine) bits.push(gapLine);
       if (row && !row.gap) {
         bits.push(NO_PATH + ": " + share(row.no_correlation_share) + ".");
         bits.push(UNMATCHED + ": " + share(row.unmatched_share) + ".");
@@ -803,21 +916,26 @@
       var organ = event.target.closest("[data-organ]");
       var tract = event.target.closest("[data-tract]");
       var ref = event.target.closest("[data-ref]");
+      var retry = event.target.closest("[data-retry]");
       var lensBtn = event.target.closest("[data-lens]");
       var grainBtn = event.target.closest("[data-grain]");
+      if (retry) {
+        refresh(windows().length > 0);
+        return;
+      }
       if (lensBtn) {
         lens = lensBtn.getAttribute("data-lens");
         container.querySelectorAll("[data-lens]").forEach(function (button) {
           button.setAttribute("aria-pressed", button === lensBtn ? "true" : "false");
         });
-        refresh();
+        refresh(true);
         return;
       }
       if (grainBtn) {
         grain = grain === "1h" ? "6h" : "1h";
         grainBtn.setAttribute("aria-pressed", grain === "1h" ? "true" : "false");
         grainBtn.textContent = grain === "1h" ? "Back to 6 hours" : "1 hour zoom";
-        refresh();
+        refresh(false);
         return;
       }
       if (home) {
@@ -889,6 +1007,7 @@
     });
 
     function frameLoop() {
+      fit();
       if (!reduceMotion && mode === "clouds" && !container.classList.contains("hidden")) spin += 0.002;
       if (mode === "clouds") drawStage(current());
       root.requestAnimationFrame(frameLoop);
@@ -896,10 +1015,12 @@
 
     var started = false;
     function ensure() {
-      if (started) return;
-      started = true;
-      refresh();
-      if (root.requestAnimationFrame) root.requestAnimationFrame(frameLoop);
+      var first = !started;
+      if (first) {
+        started = true;
+        if (root.requestAnimationFrame) root.requestAnimationFrame(frameLoop);
+      }
+      if (first || phase === "error") refresh(false);
     }
     bindTabs(function (next) {
       if (next === "sky") return;
@@ -932,7 +1053,10 @@
       var on = button.getAttribute("data-ekg-tab") === name;
       button.setAttribute("aria-selected", on ? "true" : "false");
     });
-    if (root.document) root.document.dispatchEvent(new CustomEvent("ekg-show-brain"));
+    if (root.document) {
+      var EventCtor = root.CustomEvent || CustomEvent;
+      root.document.dispatchEvent(new EventCtor("ekg-show-brain"));
+    }
     if (brain) brain.classList.remove("hidden");
     if (preview) preview.classList.add("hidden");
     if (name === "sky") {

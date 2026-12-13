@@ -263,6 +263,51 @@
     return sign + String(n);
   }
 
+  var LOADING = "Loading the stored hours.";
+
+  function gapSentence(phase, row) {
+    if (phase !== "ready" || !row || !row.gap) return null;
+    return row.label || GAP;
+  }
+
+  function newestIndex(list) {
+    var last = 0;
+    var saw = false;
+    (list || []).forEach(function (row, index) {
+      if (row && !row.gap) {
+        last = index;
+        saw = true;
+      }
+    });
+    return saw ? last : 0;
+  }
+
+  var ATLAS_CSS = [
+    ".mind-atlas{display:flex;flex-direction:column;height:100%;min-height:0;color:#efefef;font:12px/1.45 sans-serif}",
+    ".mind-atlas-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}",
+    ".mind-atlas-tools-label{color:#9c9c9c}",
+    ".mind-atlas button{font:inherit;color:#efefef;background:#24354a;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:2px 8px;cursor:pointer}",
+    ".mind-atlas-main{display:flex;flex:1;min-height:0;gap:8px}",
+    ".mind-atlas-stage{position:relative;flex:1;min-width:0;min-height:320px;background:#12141a;border-radius:8px;overflow:hidden}",
+    ".mind-atlas-stage canvas{width:100%;height:100%;display:block}",
+    ".mind-atlas-panel{width:34%;min-width:180px;overflow:auto;padding-right:4px}",
+    ".mind-atlas-spark{width:100%;height:36px;margin-top:6px}",
+    ".mind-atlas-foot{color:#9c9c9c;margin:4px 0 0}",
+    ".mind-atlas-crumb{color:#9c9c9c}",
+  ].join("");
+
+  function installCss(doc) {
+    var document = doc || root.document;
+    if (!document || document.getElementById("mind-atlas-css")) return null;
+    var style = document.createElement("style");
+    style.id = "mind-atlas-css";
+    style.textContent = ATLAS_CSS;
+    var parent = document.head || document.documentElement;
+    if (!parent || !parent.appendChild) return null;
+    parent.appendChild(style);
+    return style;
+  }
+
   var api = {
     isDoor: isDoor,
     normalize: normalize,
@@ -292,25 +337,14 @@
     NEAR: NEAR,
     familyTree: true,
     mount: mount,
+    LOADING: LOADING,
+    gapSentence: gapSentence,
+    newestIndex: newestIndex,
+    installCss: installCss,
   };
 
   function ensureCss() {
-    if (!root.document || root.document.getElementById("mind-atlas-css")) return;
-    var style = root.document.createElement("style");
-    style.id = "mind-atlas-css";
-    style.textContent = [
-      ".mind-atlas{display:flex;flex-direction:column;height:100%;min-height:0;color:#efefef;font:12px/1.45 sans-serif}",
-      ".mind-atlas-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}",
-      ".mind-atlas-tools-label{color:#9c9c9c}",
-      ".mind-atlas button{font:inherit;color:#efefef;background:#24354a;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:2px 8px;cursor:pointer}",
-      ".mind-atlas-main{display:flex;flex:1;min-height:0;gap:8px}",
-      ".mind-atlas-stage{position:relative;flex:1;min-width:0;background:#12141a;border-radius:8px;overflow:hidden}",
-      ".mind-atlas-stage canvas{width:100%;height:100%;display:block}",
-      ".mind-atlas-panel{width:34%;min-width:180px;overflow:auto;padding-right:4px}",
-      ".mind-atlas-spark{width:100%;height:36px;margin-top:6px}",
-      ".mind-atlas-foot{color:#9c9c9c;margin:4px 0 0}",
-      ".mind-atlas-crumb{color:#9c9c9c}",
-    ].join("");
+    installCss(root.document);
   }
 
   function mount(container, options) {
@@ -330,6 +364,8 @@
     var dossier = null;
     var hits = [];
     var spin = 0.4;
+    var phase = "idle";
+    var requestId = 0;
     var reduceMotion = root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     container.innerHTML = ""
@@ -374,7 +410,7 @@
 
     function apply(next) {
       body = next;
-      if (frame >= windows().length) frame = Math.max(0, windows().length - 1);
+      frame = newestIndex(windows());
       slider.max = String(Math.max(0, windows().length - 1));
       slider.value = String(frame);
       paint();
@@ -382,15 +418,27 @@
 
     function refresh() {
       if (fixture) {
+        phase = "ready";
         apply(fixture.windowsBody);
         return Promise.resolve(body);
       }
+      var mine = ++requestId;
+      phase = "loading";
+      paint();
       var query = "/api/mind-atlas/windows?grain=" + encodeURIComponent(grain) + "&lens=" + encodeURIComponent(lens);
       return fetch(query).then(function (res) {
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.json();
-      }).then(apply).catch(function (err) {
+      }).then(function (payload) {
+        if (mine !== requestId) return null;
+        phase = "ready";
+        apply(payload);
+        return body;
+      }).catch(function (err) {
+        if (mine !== requestId) return null;
+        phase = "error";
         panel.innerHTML = "<p>" + esc(err.message) + "</p>";
+        foot.textContent = "";
       });
     }
 
@@ -462,6 +510,13 @@
     }
 
     function paint() {
+      if (phase === "loading" && !windows().length) {
+        panel.innerHTML = "<p data-loading=\"1\">" + LOADING + "</p>";
+        foot.textContent = LOADING;
+        drawStage(null);
+        drawSpark();
+        return;
+      }
       var row = current();
       drawStage(row);
       drawSpark();
@@ -477,8 +532,9 @@
       var newest = stored.length ? stored[stored.length - 1] : null;
       var age = newest ? windowAge(newest.window_start, Date.now()) : null;
       if (age) bits.push("Newest stored window " + age.start + ", " + age.hours + " hours old.");
-      if (mark.kind === "gap") bits.push(mark.label);
       if (mark.kind === "partial") bits.push(mark.label);
+      var gapLine = gapSentence(windows().length ? "ready" : "idle", row);
+      if (gapLine) bits.push(gapLine);
       if (row && !row.gap) {
         bits.push(NO_PATH + ": " + share(row.no_correlation_share) + ".");
         bits.push(UNMATCHED + ": " + share(row.unmatched_share) + ".");

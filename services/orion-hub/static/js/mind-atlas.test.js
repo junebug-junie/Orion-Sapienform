@@ -154,6 +154,26 @@ test("the voyage reaches one source row, and the tract names arrival order", () 
   assert.equal(state.organ, "hub");
   assert.equal(state.correlationId, "cid-1");
   assert.equal(state.ref, "experience:chat_turn:1");
+  assert.equal(atlas.newestIndex([
+    { gap: false },
+    { gap: true },
+    { gap: false },
+  ]), 2);
+  assert.equal(atlas.newestIndex([]), 0);
+  assert.equal(atlas.gapSentence("loading", null), null);
+  assert.equal(atlas.gapSentence("ready", null), null);
+  assert.match(atlas.gapSentence("ready", { gap: true, label: "missing window (issue #5028). Not a quiet hour." }), /5028/);
+  assert.equal(atlas.LOADING.includes("5028"), false);
+  const held = [];
+  const style = atlas.installCss({
+    getElementById: () => null,
+    createElement: () => ({ id: "", textContent: "" }),
+    head: { appendChild: (node) => held.push(node) },
+  });
+  assert.equal(held.length, 1);
+  assert.equal(style.id, "mind-atlas-css");
+  assert.match(style.textContent, /min-height:320px/);
+  assert.match(style.textContent, /\.mind-atlas\{display:flex/);
   assert.equal(atlas.ORDER_NOTE, "order of arrival, not cause");
   assert.match(atlas.CITE_AGE, /not a call duration/);
   assert.match(atlas.CITE_GAP, /4566/);

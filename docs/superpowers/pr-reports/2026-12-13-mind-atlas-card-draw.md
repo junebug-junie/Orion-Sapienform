@@ -1,0 +1,115 @@
+## Why this exists
+
+The Clouds tab on the running Inner Sky card loaded the stored hours, then drew them in a 150-pixel strip. While it waited, the card said "No stored window" and called that a missing window. The drawing rules were built in the page script and never inserted into the page.
+
+## The broader arc
+
+This is the Mind Atlas, the map of stored hours on the existing Inner Sky card. The design is `docs/superpowers/specs/2026-12-10-mind-atlas-design.md`. Patch 3 is the card. This fix makes that card draw.
+
+## What came before
+
+PR #4977 stored the bus tracts and the rollup. PR #5052 wrote the closed hours into the atlas tables. PR #5080 added the five tabs and the read routes, and that is the page that was deployed. This follows PR #5080. It does not add a new tab.
+
+## Related tickets
+
+The running card was still unchecked when the routes shipped, and the check was left for after a Hub restart (issue #5085). A missing slot between stored windows is a gap, not a quiet hour (issue #5028). This patch does not close either ticket. The live card still has to be rebuilt before issue #5085 can close.
+
+## What this changes
+
+Clouds fills the card instead of a short black strip. While the hours are on the way, the card says "Loading the stored hours." It opens on the newest stored hour.
+
+## What this does not do
+
+It does not rebuild Hub. The running card stays the broken one until that rebuild. It does not speed the read. It does not backfill a missing hour, and it does not change the reducer.
+
+## Summary
+
+- The atlas stylesheet is inserted into the page. Before this, the function built the style tag and stopped.
+- The picture area has a floor of 320 pixels and grows to fill the card.
+- A wait is not drawn as a missing window.
+- The time slider starts on the newest stored hour, not the oldest.
+
+## Outcome moved
+
+The deployed Clouds tab showed a 150 by 309 pixel stage and the sentence "No stored window." Putting the same stylesheet on the live page grew that stage to 555 pixels tall inside the card. That check was an injection into the already-open page, not this build.
+
+## Current architecture
+
+The Inner Sky card has five tabs. Clouds asks `GET /api/mind-atlas/windows` and paints from `mind-atlas.js`. The route answered 200 with four 6-hour windows. The paint rules never reached the document, so the canvas stayed at the browser's default height.
+
+## Architecture touched
+
+`orion-hub` static script only. No route, schema, bus, or config change.
+
+## Files changed
+
+- `services/orion-hub/static/js/mind-atlas.js`: insert the stylesheet, say when the hours are loading, open on the newest stored hour.
+- `services/orion-hub/static/js/mind-atlas.test.js`: cover those three rules.
+- `docs/superpowers/pr-reports/2026-12-13-mind-atlas-card-draw.md`: this report.
+
+## Schema / bus / API changes
+
+- Added:
+- Removed:
+- Renamed:
+- Behavior changed: none. The windows route is the same.
+- Compatibility notes: the page script is the only change. A Hub rebuild picks it up.
+
+## Env/config changes
+
+- Added keys:
+- Removed keys:
+- Renamed keys:
+- `.env_example` updated: no
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed
+- skipped keys requiring operator action:
+
+## Tests run
+
+```text
+node --test services/orion-hub/static/js/mind-atlas.test.js
+12 passed
+```
+
+Live, on the running Hub, before this fix: `GET /api/mind-atlas/windows?grain=6h&lens=tokens` returned 200 and four windows. The stylesheet tag `mind-atlas-css` was absent. The stage measured 309 by 150. After the same rules were inserted into that open page, the stage measured 121 by 555 and the atlas filled the card (309 by 752). One quiet SQL read of the 6-hour contacts took 16 ms. One Hub response of the same route took 41 seconds while the Hub was busy. The card had already said there was no window.
+
+## Evals run
+
+```text
+No separate eval harness. The node tests cover the stylesheet, the loading sentence, and the newest hour.
+The rebuilt card is not verified. Hub was not restarted.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run. This patch does not deploy or restart.
+```
+
+## Review findings fixed
+
+- Finding: the deployed Clouds tab was a short black strip, and the wait was labelled as a missing window.
+  - Fix: insert the stylesheet, and say "Loading the stored hours." until the hours arrive.
+  - Evidence: `installCss` and `gapSentence` in `mind-atlas.test.js`. The live page had no `mind-atlas-css` tag. The stage was 150 pixels tall until those rules were inserted.
+
+## Restart required
+
+Not run. After this merges, from the clean primary checkout:
+
+```bash
+cd /mnt/scripts/Orion-Sapienform && git pull --ff-only && scripts/safe_docker_build.sh orion-hub up -d --build
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the running Hub still has the broken script. This fix is not on it.
+- Mitigation: rebuild Hub after merge. Until that page is opened again, the card is UNVERIFIED.
+
+- Severity: low
+- Concern: the windows route took 41 seconds once, while another query had been running for hours. The picture cannot appear before that response.
+- Mitigation: the card now says it is loading. The SQL itself was 16 ms. This patch does not change the read.
+
+## PR link
+
+Filled in when the draft is opened.

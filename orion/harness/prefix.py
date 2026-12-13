@@ -332,11 +332,15 @@ def format_recent_turns(
     # header claiming another chat with no marked line under it would be a lie.
     has_other_chat = any(getattr(msg, "other_chat", False) for msg in recent_turns)
     if has_other_chat:
-        # A brand-new tab has none of its own lines: every rendered line came
-        # from another chat. Claiming "you are mid-conversation" there would be
-        # true of a different window, not this one, so that case says where the
-        # thread actually is.
-        only_other = not any(not getattr(msg, "other_chat", False) for msg in recent_turns)
+        # A brand-new tab has none of its own chat lines: every user or
+        # assistant line came from another chat. The system priming line is
+        # unmarked and is not a chat line, so it must not hide this header.
+        # Claiming "you are mid-conversation" there would be true of a
+        # different window, so that case says where the thread actually is.
+        chat_lines = [msg for msg in recent_turns if getattr(msg, "role", "") != "system"]
+        only_other = bool(chat_lines) and all(
+            getattr(msg, "other_chat", False) for msg in chat_lines
+        )
         if only_other:
             header = (
                 f"RECENT CONVERSATION (all from another chat, {len(recent_turns)} "

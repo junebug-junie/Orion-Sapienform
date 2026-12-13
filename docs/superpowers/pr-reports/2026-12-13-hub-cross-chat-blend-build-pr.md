@@ -76,7 +76,25 @@ newer phone line) stays UNVERIFIED until the flag is on, per the design.
 
 ## Review findings fixed
 
-- None yet — first review pending.
+- Finding: a successful blend moved the untimed system line to the end, so her current message rendered twice.
+  - Fix: pin a leading system line at index 0, then sort the chat lines.
+  - Evidence: `test_blend_pins_the_system_line_first_and_her_message_last`.
+- Finding: test fixtures contained a denylisted personal name. Static repo gates failed.
+  - Fix: made-up rows.
+  - Evidence: `tests/test_no_personal_terms.py`.
+- Finding: the "all from another chat" header treated the unmarked system line as a line of this chat, so a fresh tab still said mid-conversation.
+  - Fix: the header looks at user and assistant lines only.
+  - Evidence: `test_system_line_does_not_hide_the_elsewhere_header`.
+- Finding: a named session id could read her browser lines.
+  - Fix: the blend returns immediately unless the asking session is a browser uuid, and logs `history_blend_skipped`.
+  - Evidence: `test_blend_does_not_run_when_the_asker_is_not_a_browser`.
+- Finding: flag-on appraisal requests carry `other_chat:true`, and cortex-exec validates that model with `extra=forbid`.
+  - Fix: a cortex-exec test validates a marked request. The flag comment says to leave it off until that image is what is running.
+  - Evidence: `test_appraisal_request_accepts_a_marked_other_chat_line`.
+- Finding: the Postgres fixture inserted Python dict text, which is not JSON, and its LIMIT case had only two eligible rows.
+  - Fix: `json.dumps`, a JSON boolean for unsolicited, and extra rows so LIMIT 2 drops the older ones.
+  - Evidence: `test_chat_history_other_chats_pg.py`. Execution against a database is UNVERIFIED in this patch if no throwaway Postgres was available.
+- Not changed: the harness cap of 8. Acceptance check 3 locks that a long other chat can push the older laptop thread out. Her current message stays last.
 
 ## Restart required
 

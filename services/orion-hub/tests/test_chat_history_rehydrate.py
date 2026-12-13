@@ -678,6 +678,34 @@ def test_blend_skips_a_non_uuid_session_even_if_the_read_returns_it(monkeypatch)
     )
 
 
+def test_blend_does_not_run_when_the_asker_is_not_a_browser(monkeypatch, caplog) -> None:
+    """A turn under a named session must not read her browser lines. The
+    allowlist filters rows and also who may ask: orion_journal, outreach,
+    consult, and a guest page would otherwise receive the laptop and phone."""
+    seen = _patch_other_rows(
+        monkeypatch, [_row(PHONE, "the new router is up", "", "2026-12-13T10:12:00+00:00")]
+    )
+    history = [{"role": "user", "content": "journal line", "ts": "2026-12-13T11:00:00+00:00"}]
+    with caplog.at_level("INFO", logger="orion-hub.history_rehydrate"):
+        out = asyncio.run(
+            blend_history_with_other_chats(
+                history,
+                session_id="orion_journal",
+                max_turns=12,
+                max_age_hours=48.0,
+                enabled=True,
+                correlation_id="corr-named-1",
+            )
+        )
+    assert out == history
+    assert not seen, "a named session must not open the other-chat read"
+    logged = [r.getMessage() for r in caplog.records]
+    assert any(
+        "history_blend_skipped" in m and "not_browser_uuid" in m and "corr-named-1" in m
+        for m in logged
+    ), logged
+
+
 def test_blend_never_re_adds_this_session_rows(monkeypatch) -> None:
     """Acceptance 8. A stored row for THIS session id with the same text and a
     different created_at is not added. The read excludes this session rather

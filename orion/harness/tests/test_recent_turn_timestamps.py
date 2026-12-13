@@ -234,6 +234,23 @@ def test_a_tab_with_only_other_chat_lines_says_the_thread_is_elsewhere() -> None
     assert "other chat" in lines[1]
 
 
+def test_system_line_does_not_hide_the_elsewhere_header() -> None:
+    """The live window still has the unmarked system priming line. That line
+    is not one of this tab's chat lines, so the header still says the thread
+    is somewhere else."""
+    turns = [
+        TurnWindowMessageV1(role="system", content="you are orion"),
+        TurnWindowMessageV1(
+            role="user", content="the new router is up",
+            at=datetime(2026, 12, 13, 10, 10, tzinfo=UTC), other_chat=True,
+        ),
+    ]
+    lines = format_recent_turns(turns)
+    assert "all from another chat" in lines[0]
+    assert "mid-conversation" not in lines[0]
+    assert any("you are orion" in ln for ln in lines)
+
+
 def test_other_chat_omitted_from_serialized_window_when_false() -> None:
     """The serializer omits other_chat when false/None, so every existing
     extra="forbid" consumer (pre-turn appraisal payloads) stays byte-identical."""

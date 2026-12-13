@@ -24,6 +24,7 @@ surviving a string pin.
 """
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -70,7 +71,9 @@ def _reset(engine) -> None:
         ("orion_outreach", "endogenous outreach line", "outreach reply", None, now - timedelta(hours=1)),
         ("consult-7", "a consult line", "consult reply", None, now - timedelta(hours=1)),
         # excluded by client_meta even with a uuid shape
-        (PHONE, "unsolicited line", "unprompted", {"unsolicited": "true"}, now - timedelta(hours=1)),
+        # Live rows store unsolicited as a JSON boolean. ->> renders it as the
+        # text 'true', which is what the exclusion compares.
+        (PHONE, "unsolicited line", "unprompted", {"unsolicited": True}, now - timedelta(hours=1)),
         (PHONE, "room claude line", "claude reply", {"room_claude": "room-1"}, now - timedelta(hours=1)),
         # outside the window
         (PHONE, "ancient line", "old reply", None, now - timedelta(hours=90)),
@@ -82,7 +85,7 @@ def _reset(engine) -> None:
             conn.exec_driver_sql(
                 "INSERT INTO chat_history_log (session_id, prompt, response, client_meta, created_at)"
                 " VALUES (%s, %s, %s, %s::jsonb, %s)",
-                (sid, prompt, response, str(meta) if meta else None, at),
+                (sid, prompt, response, json.dumps(meta) if meta else None, at),
             )
 
 
@@ -125,11 +128,26 @@ def test_other_chat_read_limit_is_total_not_per_session(monkeypatch) -> None:
     monkeypatch.setenv("POSTGRES_URI", PG)
     pge.module_engine.cache_clear()
 
+    # More than two eligible rows, across both uuids, so a missing LIMIT (or a
+    # per-session LIMIT) would return the older lines too.
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with engine.begin() as conn:
+        for sid, prompt, at in (
+            (PHONE, "newer phone a", now - timedelta(minutes=30)),
+            (PHONE, "newer phone b", now - timedelta(minutes=20)),
+            (THIRD, "newer third", now - timedelta(minutes=10)),
+        ):
+            conn.exec_driver_sql(
+                "INSERT INTO chat_history_log (session_id, prompt, response, created_at)"
+                " VALUES (%s, %s, %s, %s)",
+                (sid, prompt, "", at),
+            )
+
     rows = reh.fetch_other_chat_rows(LAPTOP, row_limit=2, max_age_hours=48.0)
     assert len(rows) == 2, "LIMIT bounds the whole read, not each session"
-    # newest two across both uuids: PHONE at -3h and THIRD at -4h are the two
-    # newest eligible rows, so a per-session LIMIT would return four.
-    assert [r["prompt"] for r in rows] == ["third browser line", "the new router is up"]
+    # Newest two, returned oldest-first: phone b at -20 min, then third at -10.
+    # A per-session cap of 2 would also keep the older third-browser line.
+    assert [r["prompt"] for r in rows] == ["newer phone b", "newer third"]
 
 
 @needs_pg

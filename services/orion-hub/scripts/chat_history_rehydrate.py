@@ -577,6 +577,8 @@ async def blend_history_with_other_chats(
     before ``build_continuity_messages`` — on both the websocket and the HTTP
     path, including when the tab's list was already restored (an open tab is
     the case this exists for). Connect-time restore stays one session.
+    Only a browser-uuid session asks. A named session returns the tab's own
+    lines and does not read.
 
     Best-effort at every step like rehydrate_history: a failed read, a timeout,
     or an unparsable row leaves the tab's own lines and never raises into the
@@ -588,6 +590,17 @@ async def blend_history_with_other_chats(
     """
     own = str(session_id or "").strip()
     if not enabled or not own:
+        return history
+    # The shape allowlist decides which rows are read. It also decides who
+    # may ask. A turn under orion_journal, orion_outreach, consult-*, or a
+    # guest page id would otherwise pull her laptop and phone lines into
+    # that turn. Only a browser-uuid session blends.
+    if not is_browser_session_id(own):
+        logger.info(
+            "history_blend_skipped corr=%s session=%s reason=not_browser_uuid",
+            correlation_id,
+            own,
+        )
         return history
     try:
         rows = await asyncio.to_thread(

@@ -1684,7 +1684,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     _retro_commentary.note_reply_frames(orion_turn_frames)
                 if websocket.client_state == WebSocketState.CONNECTED:
                     orion_final_text = extract_unified_turn_final_text(orion_turn_frames)
-                    dispatch_tts_reply(
+                    _orion_will_tts = dispatch_tts_reply(
                         text=orion_final_text,
                         disable_tts=disable_tts,
                         tts_client=tts_client,
@@ -1693,6 +1693,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         session_id=session_id,
                         lane=client_mode,
                     )
+                    explore_talk.note_car_turn_dispatch(connection_id, _orion_will_tts)
                 # Orion's reply joins history (see append_live_assistant_reply).
                 append_live_assistant_reply(history, extract_unified_turn_final_text(orion_turn_frames))
                 trim_history_window(history, turns)
@@ -2449,6 +2450,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 extra_gate=not workflow_metadata_only,
                 log_extra={"workflow_metadata_only": workflow_metadata_only},
             )
+            explore_talk.note_car_turn_dispatch(connection_id, will_tts)
             if not will_tts and not disable_tts and orion_response_text:
                 tts_debug_payload = await _with_biometrics(
                     {

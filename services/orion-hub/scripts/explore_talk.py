@@ -585,6 +585,29 @@ def note_playback_done(connection_id: str) -> None:
         clock.note_playback_done(connection_id)
 
 
+def note_car_turn_dispatch(connection_id: str, will_tts: bool) -> None:
+    """A car turn finished; ``will_tts`` is what dispatch_tts_reply decided.
+
+    The same dead-clock hole as review round 3's finding 1, on her lane instead
+    of the clock's: ``note_user_turn`` cancelled the quiet when she held talk,
+    and the only thing that re-arms it is a ``playback_done`` report from the
+    Pi -- which never arrives when nothing was queued to speak (no TTS client,
+    ``disable_tts``, empty final text). Without this, one silent reply ends the
+    clock for the rest of the session.
+
+    Re-arms the gap and stores nothing: there was no playback to record. The
+    other half of that hole is NOT closed here -- if audio WAS dispatched and
+    synthesis died before any chunk reached the Pi, no report arrives either,
+    and only a dispatch-side timeout would notice. That is a wider change than
+    this bridge, so it is named rather than silently left.
+
+    One call site per lane, immediately after dispatch_tts_reply, because
+    tests/test_orion_unified_turn_tts.py pins the shape of that region by
+    source position."""
+    if not will_tts and connection_id in _car_sockets:
+        clock.note_playback_done(connection_id)
+
+
 def note_user_turn(connection_id: str) -> None:
     if connection_id in _car_sockets:
         clock.note_user_turn(connection_id)

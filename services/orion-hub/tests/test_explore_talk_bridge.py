@@ -214,6 +214,36 @@ def test_no_browser_thread_skip_rearms_for_a_blip():
     assert _tick_rows(store)[0][0] == "skipped_no_browser_thread"
 
 
+def test_car_turn_with_no_speech_rearms_the_quiet():
+    """Her lane, same hole as finding 1: note_user_turn cancelled the quiet
+    when she held talk, and a reply with nothing to speak sends no
+    playback_done report -- the only thing that re-arms. One silent reply used
+    to end the clock for the rest of the session."""
+    real_store, real_clock = et.store, et.clock
+    store = _RecordingStore()
+    clock, _calls = _clock(store, state=_State(_Sess()))
+    et.store, et.clock = store, clock
+
+    async def _scenario():
+        et.register_car_socket("car", lease_id="lease-1")
+        et.note_user_turn("car")             # she held talk; quiet cancelled
+        assert clock._timer is None
+        et.note_car_turn_dispatch("car", False)  # reply had no audio to speak
+        assert clock._timer is not None      # quiet restarted anyway
+        # The other half: speech WAS queued, so Hub must not arm off its own
+        # send -- the Pi's playback_done report is what arms it.
+        clock._timer.cancel()
+        clock._timer = None
+        et.note_car_turn_dispatch("car", True)
+        assert clock._timer is None
+
+    try:
+        _run(_scenario())
+    finally:
+        et.drop_car_socket("car")
+        et.store, et.clock = real_store, real_clock
+
+
 def test_lease_skip_does_not_rearm():
     """The one skip that stays terminal: a lease that ended during the quiet
     stops the clock for good (spec) -- only new playback on a live session

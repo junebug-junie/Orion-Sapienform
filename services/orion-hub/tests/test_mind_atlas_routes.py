@@ -191,6 +191,12 @@ def test_a_cite_kind_with_no_correlation_id_is_a_labelled_gap():
     assert gaps[0]["label"] == atlas.CITE_GAP_LABEL
     assert gaps[0]["near"][0]["label"] == atlas.NEAR_LABEL
     assert "4566" in gaps[0]["label"]
+    missed = atlas.cite_gaps(
+        [{"source_kind": None, "correlation_id": None, "event_id": None, "cited_at": T0}],
+        [],
+    )
+    assert missed[0]["label"] == atlas.JOIN_MISS_LABEL
+    assert "4566" not in missed[0]["label"]
 
 
 def test_dark_rails_are_unlit_and_grow_no_edges():
@@ -230,6 +236,10 @@ def test_concepts_have_no_floor_badge_and_a_cloud_born_is_not_a_family_birth():
     assert family["event_note"] is None
     assert family["event"] == "born"
     assert family["name"] == "request · turn"
+    assert cloud["name_is_id"] is False
+    bare = atlas.shape_concept(_concept("cloud:6h:x:9", 1, "born", name="", members={"http:openai": 1}))
+    assert bare["name_is_id"] is True
+    assert bare["members"] == {}
 
 
 def test_roles_are_counts_on_the_window_and_concepts_have_no_role():
@@ -351,6 +361,7 @@ def test_a_path_with_a_source_row_is_listed_before_one_without(monkeypatch):
     assert [item["correlation_id"] for item in body["tracts"]] == ["has-row", "no-row"]
     assert body["tracts"][0]["has_source"] is True
     assert body["tracts"][1]["has_source"] is False
+    assert body["tracts_capped"] is False
 
 
 def test_the_inner_sky_card_has_the_five_tabs_and_keeps_the_sky():

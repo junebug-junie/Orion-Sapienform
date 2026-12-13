@@ -15,6 +15,9 @@
   var NO_PATH = "no path possible: caller sends no correlation id";
   var UNMATCHED = "the id had no first publisher";
   var CLOUD_BORN = "This born is the cloud row. It is not a family-tree birth.";
+  var STORED_RAILS = "Unlit rails are the stored list, not a live census.";
+  var NOT_LOOKED = "This path has not been looked at.";
+  var UNNAMED = "unnamed group";
 
   function normalize(name) {
     var text = String(name == null ? "" : name).trim().toLowerCase();
@@ -31,6 +34,18 @@
       if (text.indexOf(keys[i] + "/") === 0) return true;
     }
     return false;
+  }
+
+  function drawnWeight(contact, lens) {
+    if (contact && contact.weight != null && contact.weight !== "") return Number(contact.weight) || 0;
+    return lensWeight(contact, lens);
+  }
+
+  function displayName(concept) {
+    if (!concept) return UNNAMED;
+    var name = concept.name || "";
+    if (!name || concept.name_is_id || name === concept.concept_id) return UNNAMED;
+    return name;
   }
 
   function lensWeight(contact, lens) {
@@ -105,7 +120,7 @@
       }
     } else {
       (windowRow.contacts || []).forEach(function (contact) {
-        if (keepContact(contact)) weight += lensWeight(contact, lens);
+        if (keepContact(contact)) weight += drawnWeight(contact, lens);
       });
     }
     return {
@@ -146,6 +161,12 @@
     if (!calls || !calls.looked || !calls.say_no_model_work) return null;
     if (gpu && gpu.looked && !gpu.say_no_model_work) return null;
     return calls.text || "looked and attached nothing";
+  }
+
+  function notLookedLine(segment) {
+    var work = segment && segment.model_work;
+    if (!work || work.looked) return null;
+    return NOT_LOOKED;
   }
 
   function reduceVoyage(state, action) {
@@ -216,6 +237,12 @@
     isDoor: isDoor,
     normalize: normalize,
     lensWeight: lensWeight,
+    drawnWeight: drawnWeight,
+    displayName: displayName,
+    notLookedLine: notLookedLine,
+    STORED_RAILS: STORED_RAILS,
+    NOT_LOOKED: NOT_LOOKED,
+    UNNAMED: UNNAMED,
     keepContact: keepContact,
     cloudMassUnit: cloudMassUnit,
     stepCaption: stepCaption,
@@ -381,6 +408,9 @@
       }).then(function (payload) {
         dossier = payload;
         paint();
+      }).catch(function () {
+        dossier = { title: "This source row did not open." };
+        paint();
       });
     }
 
@@ -435,6 +465,7 @@
         var roles = Object.keys(row.roles).map(function (key) { return key + " " + row.roles[key]; }).join(", ");
         html += "<p>Roles, as counts in this window: " + esc(roles) + ".</p>";
       }
+      if ((row.dark_rails || []).length) html += "<p>" + esc(STORED_RAILS) + "</p>";
       darkRails(row).forEach(function (rail) {
         html += "<p data-dark=\"1\">Unlit. " + esc(rail.label) + ".</p>";
       });
@@ -449,9 +480,9 @@
       if (voyage.organ) html += " / " + esc(voyage.organ);
       html += "</p>";
       if (voyage.stage === "clouds") {
-        html += "<p>Each cloud is a token group. Click one.</p>";
+        html += "<p>Each cloud is a token group. The name is the heaviest members, not a topic.</p>";
         cloudsOf(row).forEach(function (cloud) {
-          html += '<p><button type="button" data-cloud="' + esc(cloud.concept_id) + '">' + esc(cloud.name || cloud.concept_id)
+          html += '<p><button type="button" data-cloud="' + esc(cloud.concept_id) + '">' + esc(displayName(cloud))
             + "</button> " + esc(fmt(cloud.mass)) + " " + esc(cloudMassUnit()) + "</p>";
           html += "<p>" + esc(cloud.event_note || "") + "</p>";
         });
@@ -465,7 +496,7 @@
         var cloud = findConcept(row, voyage.cloudId);
         html += "<p>" + esc(cloud ? cloud.event_note || CLOUD_BORN : "") + "</p>";
         conceptsIn(row, cloud || { parent_ids: [] }).forEach(function (concept) {
-          html += '<p><button type="button" data-concept="' + esc(concept.concept_id) + '">' + esc(concept.name || concept.concept_id)
+          html += '<p><button type="button" data-concept="' + esc(concept.concept_id) + '">' + esc(displayName(concept))
             + "</button> " + esc(concept.event) + "</p>";
         });
         return html;
@@ -479,6 +510,7 @@
       }
       if (voyage.stage === "organ") {
         if (!organBody) return html + "<p>Loading this organ.</p>";
+        if (organBody.tracts_capped) html += "<p>This list is cut at 20 paths.</p>";
         (organBody.tracts || []).forEach(function (tract) {
           var note = tract.has_source === false ? " (no source row)" : "";
           html += '<p><button type="button" data-tract="' + esc(tract.correlation_id) + '">' + esc(tract.correlation_id) + "</button>" + esc(note) + "</p>";
@@ -504,6 +536,8 @@
         (tractBody.segments || []).forEach(function (segment) {
           var line = attachedNothing(segment);
           if (line) html += "<p data-model-work=\"1\">" + esc(line) + "</p>";
+          var missed = notLookedLine(segment);
+          if (!line && missed) html += "<p data-not-looked=\"1\">" + esc(missed) + "</p>";
           (segment.steps || []).forEach(function (step) {
             var caption = stepCaption(step);
             if (!caption) return;
@@ -513,6 +547,7 @@
         (tractBody.source_rows || []).forEach(function (source) {
           html += '<p><button type="button" data-ref="' + esc(source.ref) + '">' + esc(source.ref) + "</button></p>";
         });
+        if (tractBody.source_capped) html += "<p>Showing 12 source rows. The list is cut.</p>";
         if (!(tractBody.source_rows || []).length) html += "<p>No source row on this path.</p>";
         if (voyage.stage === "row") {
           if (!dossier) html += "<p>Loading the source row.</p>";
@@ -533,7 +568,7 @@
 
     function nameOf(row, id) {
       var concept = findConcept(row, id);
-      return (concept && (concept.name || concept.concept_id)) || id || "";
+      return displayName(concept) || id || "";
     }
 
     function drawStage(row) {
@@ -586,7 +621,7 @@
         ctx2.globalAlpha = 1;
         ctx2.fillStyle = "#efefef";
         ctx2.font = "12px sans-serif";
-        ctx2.fillText(cloud.name || cloud.concept_id, x - radius, y - radius - 4);
+        ctx2.fillText(displayName(cloud), x - radius, y - radius - 4);
         hits.push({ x: x, y: y, r: radius + 6, type: "cloud", id: cloud.concept_id });
       });
       ctx2.globalAlpha = 1;
@@ -596,7 +631,7 @@
       var nodes = [];
       var seen = {};
       (row.contacts || []).forEach(function (contact) {
-        if (!keepContact(contact) || lensWeight(contact, lens) <= 0 || contact.src === contact.dst) return;
+        if (!keepContact(contact) || drawnWeight(contact, lens) <= 0 || contact.src === contact.dst) return;
         [contact.src, contact.dst].forEach(function (name) {
           if (!seen[name]) {
             seen[name] = 1;
@@ -611,7 +646,7 @@
       });
       ctx2.strokeStyle = "rgba(255,255,255,0.35)";
       (row.contacts || []).forEach(function (contact) {
-        if (!keepContact(contact) || lensWeight(contact, lens) <= 0 || !pos[contact.src] || !pos[contact.dst]) return;
+        if (!keepContact(contact) || drawnWeight(contact, lens) <= 0 || !pos[contact.src] || !pos[contact.dst]) return;
         ctx2.beginPath();
         ctx2.moveTo(pos[contact.src].x, pos[contact.src].y);
         ctx2.lineTo(pos[contact.dst].x, pos[contact.dst].y);
@@ -637,7 +672,7 @@
       rows.forEach(function (row) {
         if (row.gap) return;
         (row.contacts || []).forEach(function (contact) {
-          if (!keepContact(contact) || lensWeight(contact, lens) <= 0) return;
+          if (!keepContact(contact) || drawnWeight(contact, lens) <= 0) return;
           [contact.src, contact.dst].forEach(function (name) {
             if (!seen[name]) { seen[name] = 1; names.push(name); }
           });
@@ -660,7 +695,7 @@
           var weight = 0;
           (row.contacts || []).forEach(function (contact) {
             if (!keepContact(contact)) return;
-            if (contact.src === name || contact.dst === name) weight += lensWeight(contact, lens);
+            if (contact.src === name || contact.dst === name) weight += drawnWeight(contact, lens);
           });
           if (weight <= 0) return;
           ctx2.fillStyle = index === frame ? "#efefef" : COL[n % COL.length];

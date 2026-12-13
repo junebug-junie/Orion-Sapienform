@@ -32,6 +32,7 @@ UNMATCHED_LABEL = "the id had no first publisher"
 PARTIAL_LABEL = "This window is partial. It is an undercount."
 GAP_LABEL = "missing window (issue #5028). Not a quiet hour."
 CITE_GAP_LABEL = "this kind does not stamp a correlation id (issue #4566)"
+JOIN_MISS_LABEL = "no experience row for this cite"
 NEAR_LABEL = "near in time, not on a path"
 ORDER_LABEL = "order of arrival, not cause"
 CITE_AGE_LABEL = "cite age, not a call duration"
@@ -157,12 +158,15 @@ def shape_concept(row: Mapping[str, Any]) -> dict[str, Any]:
     parents = _json(row.get("parent_ids"), [])
     if not isinstance(parents, list):
         parents = []
+    concept_id = str(row.get("concept_id") or "")
+    name = concept_name(row, members)
     shaped = {
-        "concept_id": str(row.get("concept_id") or ""),
+        "concept_id": concept_id,
         "window_start": _iso(row.get("window_start")),
         "grain": row.get("grain"),
         "level": level,
-        "name": concept_name(row, members),
+        "name": name,
+        "name_is_id": name == concept_id,
         "mass": float(row.get("mass") or 0.0),
         "event": event,
         "family_event": family,
@@ -465,7 +469,7 @@ def cite_gaps(rows: list[Mapping[str, Any]], neighbours: list[Mapping[str, Any]]
             })
         gaps.append({
             "kind": kind,
-            "label": CITE_GAP_LABEL,
+            "label": JOIN_MISS_LABEL if kind == "unknown-kind" else CITE_GAP_LABEL,
             "cited_at": _iso(when),
             "near": near,
         })
@@ -608,11 +612,11 @@ def fetch_organ(organ: str, start: datetime, end: datetime, grain: str, lens: st
         WHERE segment_started_at >= :start AND segment_started_at < :end
           AND EXISTS (
             SELECT 1 FROM jsonb_array_elements(steps) AS step
-            WHERE lower(regexp_replace(coalesce(step->>'organ', ''), '^orion-', '')) = :organ
+            WHERE regexp_replace(lower(btrim(coalesce(step->>'organ', ''))), '^orion-', '') = :organ
           )
           AND {source_clause}
-        ORDER BY segment_started_at
-        LIMIT 20
+        ORDER BY segment_started_at DESC
+        LIMIT 21
     """
     # A path with a source row comes first, so the last click has somewhere to land.
     # The clause is fixed text. The organ name stays a bound parameter.
@@ -630,6 +634,10 @@ def fetch_organ(organ: str, start: datetime, end: datetime, grain: str, lens: st
         )),
         params,
     )
+    sourced_capped = len(sourced) > 20
+    unsourced_capped = len(unsourced) > 20
+    sourced = sourced[:20]
+    unsourced = unsourced[:20]
     tracts = [(row, True) for row in sourced] + [(row, False) for row in unsourced]
     cites = _rows(
         """
@@ -637,7 +645,7 @@ def fetch_organ(organ: str, start: datetime, end: datetime, grain: str, lens: st
         FROM experience_use u
         LEFT JOIN temporal_self_event e ON e.event_id = u.event_id
         WHERE u.cited_at >= :start AND u.cited_at < :end
-          AND lower(regexp_replace(coalesce(u.citing_organ, ''), '^orion-', '')) = :organ
+          AND regexp_replace(lower(btrim(coalesce(u.citing_organ, ''))), '^orion-', '') = :organ
         """,
         params,
     )
@@ -668,6 +676,7 @@ def fetch_organ(organ: str, start: datetime, end: datetime, grain: str, lens: st
         "grain": grain,
         "lens": lens,
         "contacts": shaped,
+        "tracts_capped": sourced_capped or unsourced_capped,
         "tracts": [
             {
                 "correlation_id": row["correlation_id"],
@@ -702,12 +711,15 @@ def fetch_tract(correlation_id: str) -> dict[str, Any]:
         SELECT event_id, source_kind, occurred_at
         FROM temporal_self_event
         WHERE correlation_id = :correlation_id
-        ORDER BY occurred_at
-        LIMIT 12
+        ORDER BY occurred_at DESC
+        LIMIT 13
         """,
         {"correlation_id": correlation_id},
     )
-    return shape_tract(correlation_id, segments, sources)
+    capped = len(sources) > 12
+    shaped = shape_tract(correlation_id, segments, sources[:12])
+    shaped["source_capped"] = capped
+    return shaped
 
 
 def _windows_route(

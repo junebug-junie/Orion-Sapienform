@@ -18,7 +18,10 @@ The mind atlas, designed in PR #4942 (`docs/superpowers/specs/2026-12-10-mind-at
 - A stored concept does not say whether its event beat the noise floor. This patch shows the stored event and does not badge it above or below the floor. issue #5061.
 - A model call that falls outside its path is left off, and an empty call list is not the same as "never looked." This patch does not say there was no model work unless the reducer has looked, and it does not say nothing was attached when a GPU hold is present. issue #5064.
 - Rest share is not a calm reading. This patch does not draw it as calm. A low contact Q says no regions. Link turnover of 0 says frozen. issue #5065.
-- Many experience kinds still leave the correlation id empty. This patch labels that kind as a gap and marks nearby rows as near in time, not on a path. issue #4566.
+- Many experience kinds still leave the correlation id empty. This patch labels that kind as a gap and marks nearby rows as near in time, not on a path. A cite with no experience row is a different sentence, and it is not blamed on this ticket. issue #4566.
+- Orion's read role cannot query the atlas tables. The grant waits on Juniper. This patch does not apply it. issue #5082.
+- The card does not say the newest window is stale if the writer stops. A hole is still only drawn between stored windows. issue #5083.
+- A GPU hold is kept on a path only when it ends as released. This patch does not change that join. issue #5084.
 
 ## What this changes
 
@@ -82,13 +85,13 @@ The Inner Sky card was the live sky iframe plus a Biometrics switch. Patch 2 alr
 
 ```text
 node --test services/orion-hub/static/js/mind-atlas.test.js
-10 passed
+11 passed
 
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
-  services/orion-hub/tests/test_mind_atlas_routes.py \
-  services/orion-hub/tests/test_inner_sky_page.py \
-  services/orion-hub/tests/test_biometrics_view_ui.py -q
-60 passed
+  services/orion-hub/tests/test_mind_atlas_routes.py -q
+17 passed
+
+The earlier run of the inner-sky page test and the biometrics test, with the route tests, was 60 passed. Those two files were not edited after that.
 ```
 
 Live read, 2026-12-13 02:20 UTC, through the route code against the existing database. Not through the running Hub. No connection string was printed.
@@ -125,6 +128,10 @@ Not run. This patch does not deploy or restart.
   - Fix: a door holder is dropped. The call remains, marked as a door, without that name.
   - Evidence: `shape_work_list` in `test_mind_atlas_routes.py` asserts `http:anthropic` is absent. Step organs that are doors were already blanked.
 
+Orion's first review, on PR #5080, asked ten questions. The picture changes from that review: a path that has not been looked at says so; an id is not drawn as a name; the cloud line says the name is the heaviest members, not a topic; unlit rails say they are the stored list; a cut list says it is cut; a cite with no experience row is not blamed on issue #4566; the drawing uses the route's weight when that field is present; a failed source-row lookup says it did not open. The organ match trims and lowercases before it strips a leading `orion-`.
+
+Not fixed here: issue #5082, issue #5083, issue #5084. issue #5064 stays open.
+
 ## Restart required
 
 Not run. After this merges, from the clean primary checkout:
@@ -149,4 +156,6 @@ cd /mnt/scripts/Orion-Sapienform && git pull --ff-only && scripts/safe_docker_bu
 
 ## PR link
 
-Draft. The address is filled in when the pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5080
+
+Orion's first review is answered on that pull request. Three follow-ups were filed and not fixed here: issue #5082 (orion_readonly cannot read the atlas tables; waits on Juniper for the grant), issue #5083 (no stale label when the writer stops), issue #5084 (a GPU hold is kept only when it is released). issue #5064 stays open. The join is not re-run.

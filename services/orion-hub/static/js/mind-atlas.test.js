@@ -109,6 +109,17 @@ test("cloud mass stays tokens, and a step with no organ is not called a door", (
   assert.equal(atlas.stepCaption({ door: false, node: true, organ: "equilibrium-service", channel: "orion:x" }), "equilibrium-service orion:x");
 });
 
+test("the live drawing uses the route weight, and an id is not a name", () => {
+  const contact = { rail: "model_call", work_tokens: 99, weight: 5 };
+  assert.equal(atlas.drawnWeight(contact, "tokens"), 5);
+  assert.equal(atlas.drawnWeight({ rail: "bus_hop", count: 3 }, "messages"), 3);
+  assert.equal(atlas.displayName({ name: "cloud:6h:1", concept_id: "cloud:6h:1", name_is_id: true }), atlas.UNNAMED);
+  assert.equal(atlas.displayName({ name: "agent · durable-runs", concept_id: "cloud:1" }), "agent · durable-runs");
+  assert.equal(atlas.notLookedLine({ model_work: { looked: false } }), atlas.NOT_LOOKED);
+  assert.equal(atlas.notLookedLine({ model_work: { looked: true, say_no_model_work: true } }), null);
+  assert.match(atlas.STORED_RAILS, /stored list/);
+});
+
 test("the voyage reaches one source row, and the tract names arrival order", () => {
   let state = atlas.reduceVoyage(null, { type: "home" });
   state = atlas.reduceVoyage(state, { type: "cloud", id: "cloud:1" });

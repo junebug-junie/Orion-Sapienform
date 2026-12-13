@@ -8,7 +8,7 @@ This is the Mind Atlas, the map of stored hours on the existing Inner Sky card. 
 
 ## What came before
 
-PR #4977 stored the bus tracts and the rollup. PR #5052 wrote the closed hours into the atlas tables. PR #5080 added the five tabs and the read routes, and that is the page that was deployed. This follows PR #5080. It does not add a new tab.
+PR #4977 stored the bus tracts and the rollup. PR #5052 wrote the closed hours into the atlas tables. PR #5080 added the five tabs and the read routes. PR #5087 put the stylesheet on the card and opened the newest hour. The picture was still a few flat disks. This follows PR #5087. It does not add a new tab.
 
 ## Related tickets
 
@@ -99,12 +99,12 @@ Not run. The running Hub serves `services/orion-hub/static` and `templates` from
 cd /mnt/scripts/Orion-Sapienform && git pull --ff-only
 ```
 
-Then reload the Hub page. Do not run that pull until this is merged. The primary checkout is still `901bf44263`, and its script is the 37105-byte file without this fix.
+Then reload the Hub page. Do not run that pull until this is merged. The primary checkout is at the merge of PR #5087 (`4cdfa6cbe9`). That is the flat-disk card. This picture is not in that checkout yet.
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the running Hub still serves the old script from the primary checkout. This picture is not on that checkout. Orion's three review rounds on PR #5087 were about the earlier card, before this picture.
+- Concern: the running Hub serves the primary checkout, which is the merge of PR #5087. That card is the flat disks. This picture is not on that checkout. Orion's three review rounds on PR #5087 were about the earlier card, before this picture.
 - Mitigation: after merge, pull on the primary checkout and reload the page. No image rebuild. Until that page is opened, the card is UNVERIFIED. issue #5085 closes only with the stage size, the loading line, and the newest hour, plus the `?v=` token.
 
 - Severity: low

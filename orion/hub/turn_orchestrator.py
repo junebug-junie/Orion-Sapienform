@@ -1421,8 +1421,13 @@ async def _execute_unified_turn_body(
     if utterance_origin in ("juniper", "orion"):
         stance_inputs["utterance_origin"] = utterance_origin
     if turn_origin:
-        # car_clock / car_voice / typed. Stance and the act lane can tell a
-        # line Orion started from one Juniper asked for. Browser turns omit it.
+        # car_clock / car_voice / typed. Every stance_inputs key is rendered
+        # into the stance LLM prompt (services/orion-thought/app/bus_listener.py
+        # "stance_react.j2 renders every stance_inputs key"), so a clock line
+        # reaches stance as Orion's own speaking, not as her request. No lane
+        # branches on it durably -- the durable record is the chat row column
+        # (sql-writer _memory_turn_initiator reads THAT, not stance). Browser
+        # turns omit it.
         stance_inputs["turn_origin"] = turn_origin
     if appraisal:
         # The task the motor gets, as the stance may read it (the stance view when one
@@ -2651,7 +2656,7 @@ async def run_unified_turn(
             harness_step_queue=step_queue,
             cockpit_sink=cockpit_sink,
             cockpit_run_holder=cockpit_run_holder,
-            utterance_origin=utterance_origin if utterance_origin in ("juniper", "orion") else None,
+            utterance_origin="juniper" if utterance_origin == "juniper" else None,
             client_meta=client_meta,
             draft_preview=draft_first,
             caller_outside_docker=caller_outside_docker,

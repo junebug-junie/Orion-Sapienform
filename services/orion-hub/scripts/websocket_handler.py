@@ -947,13 +947,33 @@ async def websocket_endpoint(websocket: WebSocket):
     # an Orion outreach bubble does.
     room_relay = getattr(scripts.main, "room_claude_relay", None)
 
+    # One join per socket. The hello path and the message-path backstop both
+    # call _register_outbound_registries; re-registering would reset the
+    # session_id outreach and the room relay already learned.
+    _outbound_registered = False
+
     def _register_outbound_registries() -> None:
         """Join the notification / outreach / room-relay fan-out. Called on
-        the browser's session_hello handshake, NOT at accept: a verified car
+        the browser's session_hello handshake AND, as a backstop, on the first
+        ordinary message from a non-car socket -- NOT at accept: a verified car
         socket must stay out of all three (explore-talk spec; otherwise mail,
         notifications, and room replies play on the car speaker even after the
         session ended). note_busy/note_idle/note_session on an unregistered
-        connection are no-ops, so the loop below is safe before this runs."""
+        connection are no-ops, so the loop below is safe before this runs.
+
+        The backstop matters because app.js only sends the connect-time hello
+        when it already has a stored session id (static/js/app.js:11809
+        `if (orionSessionId)`): a first-ever tab, a cleared-storage or private
+        window has none, so it never sends that hello. Without this it would
+        sit outside the fan-out for the whole life of the socket -- no outreach
+        bubble, no notifications, no room replies -- which is exactly the
+        unsolicited-mail path this move was supposed to leave intact.
+        Idempotent: outreach and room relay key their registry by connection_id
+        and re-registering would reset a session_id already learned."""
+        nonlocal _outbound_registered
+        if _outbound_registered:
+            return
+        _outbound_registered = True
         if notification_cache is not None:
             notification_cache.register_queue(tts_q)
         if endogenous_outreach is not None:
@@ -1112,7 +1132,14 @@ async def websocket_endpoint(websocket: WebSocket):
             publish_session_id = session_id or "unknown"
             if not explore_talk.is_car_socket(connection_id):
                 # Browser tabs keep their thread current on every message;
-                # car sockets resolve theirs at the claim gate instead.
+                # car sockets resolve theirs at the claim gate instead. A
+                # non-car socket that never sent session_hello (first-ever tab,
+                # cleared storage -- app.js only sends the hello when it has a
+                # stored session id) joins the fan-out here, once. A REFUSED
+                # car claim stays barred from all three registries on this
+                # socket too (issue #5035): mail would play on the speaker.
+                if not explore_talk.car_claim_barred(connection_id):
+                    _register_outbound_registries()
                 explore_talk.note_browser_session(connection_id, session_id)
             if endogenous_outreach is not None:
                 # session_id is client-side (localStorage) and only reaches Hub
@@ -2489,7 +2516,8 @@ _CAR_SOCKETS: Dict[str, Dict[str, Any]] = {}
 # tick, recorded as one.
 _CAR_CLOCK_PROMPT = (
     "Quiet at the car. Say one short thing to Juniper: a question about what "
-    "she wants next here. You have no fresh frame, so do not claim to have "
+    "she wants next here. This turn took no fresh look from the car -- no "
+    "camera frame was captured for it -- so do not say you just saw or "
     "noticed anything. One sentence, spoken aloud."
 )
 
@@ -2550,9 +2578,18 @@ async def run_car_clock_line(
         harness_rpc_bus=rpc_bus or bus,
         harness_step_relay=harness_step_relay,
         client_meta={"audio_origin": "car", "car_lease_id": lease_id},
-        # Orion's own line, not a turn Juniper typed: no affect capture, no
-        # browser-turn body gate (issue #4932 stays gated to her browser).
-        utterance_origin="orion",  # passed through; a clock line is Orion's, not hers
+        # Orion's own line, not a turn Juniper typed. None, NOT "orion" and
+        # NOT "juniper": the same marking endogenous outreach uses for an
+        # unsolicited Orion turn (see tests/test_mind_tier_by_caller.py). Only
+        # two things key on utterance_origin=="orion" -- the curiosity
+        # role-teach splice and the self-authored-subject stance note -- and
+        # neither belongs in a one-sentence spoken question at the car. The
+        # durable authorship record is turn_origin=car_clock on the chat row;
+        # sql-writer's _memory_turn_initiator credits the line to Orion from
+        # that column regardless of this field or the prompt text. Affect
+        # capture never fires here: it lives in websocket_endpoint's turn block,
+        # which this runner bypasses by calling run_unified_turn directly.
+        utterance_origin=None,
         caller_outside_docker=False,
         turn_origin=explore_talk.TURN_ORIGIN_CAR_CLOCK,
     )

@@ -29,7 +29,7 @@ class ChatHistoryLogSQL(Base):
     thought_process = Column(Text, nullable=True)
     client_meta = Column(JSONB, nullable=True)
     # Issue #5034 (explore-talk spec): on a car-session turn row, how the
-    # spoken line entered -- car_clock / car_voice / typed / browser_voice.
+    # spoken line entered -- car_clock / car_voice / typed (see explore_talk.TURN_ORIGINS).
     # NULL for lanes that do not stamp and for every row written before this
     # column existed. Added by manual_migration_explore_talk_v1.sql.
     turn_origin = Column(String, nullable=True)

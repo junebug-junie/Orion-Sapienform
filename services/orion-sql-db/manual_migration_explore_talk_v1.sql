@@ -1,5 +1,16 @@
+-- ORION-MIGRATION-REQUIRED-BY: orion-hub, orion-sql-writer
 -- Explore-talk bridge storage (spec docs/superpowers/specs/2026-12-11-body-car-
 -- explore-talk-spec.md; issues #5034 and #5035).
+--
+-- WHY BOTH SERVICES: orion-hub writes every tick row through
+-- ExploreTalkStore.record (an unapplied migration makes every tick fail open
+-- into a log line, which is the exact failure this table exists to close), and
+-- orion-sql-writer declares turn_origin on ChatHistoryTurnV1/ChatHistoryLogSQL,
+-- so it reads the column back for the memory initiator. The writer's boot check
+-- (services/orion-sql-writer/app/main.py -> set_chat_turn_origin_ready) keeps a
+-- turn when the column is missing,
+-- so the writer degrades rather than losing turns -- but the deploy gate still
+-- names both, because neither half of issue #5034 works without this file.
 --
 -- WHY THIS EXISTS: the design left each quiet-clock tick as "a Hub log line until
 -- issue #5034 lands", and that log dies with the Hub process (uvicorn, no
@@ -32,12 +43,15 @@ create table if not exists explore_talk_tick_log (
     -- spoke: a line was produced and queued to the car socket.
     -- empty_line: the turn produced no text -- a failed tick by the spec.
     -- skipped_*: the clock did not speak, with the reason column naming which gate.
+    -- clock_armed: a verified car socket attached and the clock may fire; the
+    -- only row written before any tick, so a blank table is never ambiguous
+    -- with "the switch was off" -- an armed session always leaves this row.
     decision text not null check (decision in (
         'spoke', 'empty_line', 'skipped_lease', 'skipped_turn_running',
         'skipped_no_browser_thread', 'skipped_no_runner', 'socket_dropped',
         'quiet_cleared_user_turn', 'session_ended_latch',
         'playback_device_accepted', 'playback_device_failed',
-        'car_claim_refused'
+        'car_claim_refused', 'clock_armed'
     )),
     reason text,
     lease_id text,
@@ -52,8 +66,15 @@ create index if not exists idx_explore_talk_tick_log_decided_at
 create index if not exists idx_explore_talk_tick_log_decision
     on explore_talk_tick_log (decision, decided_at desc);
 
-alter table chat_history_log add column if not exists turn_origin text;
-alter table if exists aitown_chat_history_log add column if not exists turn_origin text;
+-- turn_origin is stamped by exactly three lanes, so the database says so too:
+-- a free-text column would let a typo ("car-clock") read back as a real lane
+-- and quietly change every count of "turns Orion authored". The file has never
+-- been applied (Juniper holds the live run), so the constraint is added here
+-- rather than bolted on by a second migration.
+alter table chat_history_log add column if not exists turn_origin text
+    check (turn_origin is null or turn_origin in ('car_clock', 'car_voice', 'typed'));
+alter table if exists aitown_chat_history_log add column if not exists turn_origin text
+    check (turn_origin is null or turn_origin in ('car_clock', 'car_voice', 'typed'));
 
 -- orion_readonly SELECT. New tables also pick up the postgres default ACL
 -- ({orion_readonly=r/postgres}), and this line is the explicit grant so a

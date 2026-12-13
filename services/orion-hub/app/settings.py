@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Live-queried 2026-08-19 against this deployment's pinned hdbscan==0.8.41 /
@@ -1936,10 +1936,23 @@ class Settings(BaseSettings):
         default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
     )
 
-    @field_validator("HUB_EXPLORE_TALK_QUIET_SEC")
-    @classmethod
-    def _validate_explore_talk_quiet(cls, value: float) -> float:
-        if value < 0.0 or 0.0 < value < 300.0:
+    @model_validator(mode="after")
+    def _validate_explore_talk_quiet(self) -> "Settings":
+        """Range-check the quiet gap only while the lane is enabled.
+
+        Hub is one uvicorn process holding chat, outreach, notifications and
+        the room relay (services/orion-hub/Dockerfile, no --workers). A
+        field_validator here made one bad number for a *disabled* lane abort
+        settings construction, so a typo in an env file for a switch that is
+        off could stop all of Hub. While the lane is off the value is inert:
+        the clock checks the switch before it ever reads the gap
+        (ExploreTalkClock.note_playback_done / _tick both bail on
+        ``not self._enabled()``). The moment HUB_EXPLORE_TALK_ENABLED is
+        true the same number must fail loudly -- a 180s gap firing before the
+        previous line exists is exactly what Juniper rejected on 2026-12-11.
+        """
+        value = float(self.HUB_EXPLORE_TALK_QUIET_SEC)
+        if self.HUB_EXPLORE_TALK_ENABLED and (value < 0.0 or 0.0 < value < 300.0):
             raise ValueError(
                 "HUB_EXPLORE_TALK_QUIET_SEC must be 0 (answer-only) or at "
                 f"least 300 seconds -- got {value}. Juniper rejected a 180s "
@@ -1947,7 +1960,7 @@ class Settings(BaseSettings):
                 "shorter gap fires the next line before the previous one "
                 "exists."
             )
-        return value
+        return self
 
     # --- Recall eval → mutation telemetry (manual operator ingest; default off) ---
     HUB_RECALL_EVAL_RECORDING_ENABLED: bool = Field(default=False, alias="HUB_RECALL_EVAL_RECORDING_ENABLED")

@@ -337,8 +337,12 @@ def build_chat_turn_envelope(
     """Construct a turn-level chat history envelope (prompt + response).
 
     ``turn_origin`` (issue #5034): on a car-session turn, how the line entered
-    -- ``car_clock`` / ``car_voice`` / ``typed`` / ``browser_voice``. Leave
-    None for lanes that do not stamp.
+    -- exactly ``car_clock`` / ``car_voice`` / ``typed``, the three values
+    ``scripts/explore_talk.py::TURN_ORIGINS`` defines and the migration's CHECK
+    allows. Leave None for lanes that do not stamp (a browser-mic turn, the
+    HTTP fallback, a retro guest). No fourth value is written anywhere; the
+    earlier draft of this docstring named ``browser_voice``, which nothing ever
+    set, so it is gone rather than reserved.
     """
     merged_spark_meta = dict(spark_meta or {})
     if client_meta:

@@ -32,6 +32,7 @@ from scripts.explore_talk import (
 
 HUB_ROOT = Path(__file__).resolve().parents[1]
 WS_PATH = HUB_ROOT / "scripts" / "websocket_handler.py"
+MIGRATION_PATH = HUB_ROOT.parent / "orion-sql-db" / "manual_migration_explore_talk_v1.sql"
 
 
 # --------------------------------------------------------------------------
@@ -110,6 +111,12 @@ class _RecordingStore:
         return "tick-1"
 
 
+def _tick_rows(store):
+    """Tick rows only, without the ``clock_armed`` row attach_car_socket writes
+    first (see test_attach_stores_clock_armed)."""
+    return [r for r in store.rows if r[0] != "clock_armed"]
+
+
 def _clock(store, *, enabled=True, quiet=300.0, state=None, browser="thread-1",
            runner=None, turn_running=False):
     calls = []
@@ -140,7 +147,7 @@ def test_tick_with_no_lease_makes_no_speak_call():
     c.attach_car_socket("conn-car")
     _run(c._tick())
     assert calls == []
-    assert store.rows[0][0] == "skipped_lease"
+    assert _tick_rows(store)[0][0] == "skipped_lease"
 
 
 def test_tick_with_ended_lease_makes_no_speak_call():
@@ -150,7 +157,7 @@ def test_tick_with_ended_lease_makes_no_speak_call():
     c.attach_car_socket("conn-car")
     _run(c._tick())
     assert calls == []
-    assert store.rows[0][0] == "skipped_lease"
+    assert _tick_rows(store)[0][0] == "skipped_lease"
 
 
 def test_tick_with_no_browser_thread_fails_closed():
@@ -159,7 +166,7 @@ def test_tick_with_no_browser_thread_fails_closed():
     c.attach_car_socket("conn-car")
     _run(c._tick())
     assert calls == []
-    assert store.rows[0][0] == "skipped_no_browser_thread"
+    assert _tick_rows(store)[0][0] == "skipped_no_browser_thread"
 
 
 def test_tick_while_a_turn_runs_waits():
@@ -168,7 +175,7 @@ def test_tick_while_a_turn_runs_waits():
     c.attach_car_socket("conn-car")
     _run(c._tick())
     assert calls == []
-    assert store.rows[0][0] == "skipped_turn_running"
+    assert _tick_rows(store)[0][0] == "skipped_turn_running"
 
 
 def test_spoken_tick_is_stored_and_rearms_on_playback():
@@ -178,8 +185,8 @@ def test_spoken_tick_is_stored_and_rearms_on_playback():
     _run(c._tick())
     assert len(calls) == 1
     assert calls[0]["session_id"] == "thread-1"
-    assert store.rows[0][0] == "spoke"
-    assert store.rows[0][1]["extra"]["text"] == "One short question."
+    assert _tick_rows(store)[0][0] == "spoke"
+    assert _tick_rows(store)[0][1]["extra"]["text"] == "One short question."
 
 
 def test_empty_line_is_a_failed_tick():
@@ -191,7 +198,7 @@ def test_empty_line_is_a_failed_tick():
     c, calls = _clock(store, state=_State(_Sess()), runner=_empty_runner)
     c.attach_car_socket("conn-car")
     _run(c._tick())
-    assert store.rows[0][0] == "empty_line"
+    assert _tick_rows(store)[0][0] == "empty_line"
 
 
 def test_session_ended_latches_off_before_the_next_state():
@@ -235,7 +242,7 @@ def test_user_hold_to_talk_beats_the_clock():
         assert c._timer is None
 
     _run(_scenario())
-    assert store.rows[0][0] == "quiet_cleared_user_turn"
+    assert _tick_rows(store)[0][0] == "quiet_cleared_user_turn"
 
 
 def test_quiet_zero_means_answer_only():
@@ -371,12 +378,24 @@ def test_sql_models_carry_the_column():
 # --------------------------------------------------------------------------
 
 
-def test_quiet_below_300_is_rejected_at_startup():
+def test_quiet_below_300_is_rejected_when_the_lane_is_on():
     from scripts.settings import Settings
 
     with pytest.raises(Exception) as exc:
-        Settings(HUB_EXPLORE_TALK_QUIET_SEC=180)
+        Settings(HUB_EXPLORE_TALK_ENABLED=True, HUB_EXPLORE_TALK_QUIET_SEC=180)
     assert "at least 300" in str(exc.value)
+
+
+def test_quiet_below_300_does_not_stop_hub_while_the_lane_is_off():
+    """Hub is one process holding chat, outreach, notifications and the room
+    relay. A bad gap for a DISABLED lane must not abort settings construction
+    and take all of it down. The clock checks the switch before reading the
+    gap, so an off lane never speaks on an out-of-range number."""
+    from scripts.settings import Settings
+
+    s = Settings(HUB_EXPLORE_TALK_QUIET_SEC=180)
+    assert s.HUB_EXPLORE_TALK_ENABLED is False
+    assert s.HUB_EXPLORE_TALK_QUIET_SEC == 180.0
 
 
 def test_quiet_zero_and_300_are_accepted():
@@ -468,8 +487,10 @@ def test_session_ended_state_change_latches_the_clock_through_presence():
 def test_car_socket_is_absent_from_the_three_registries():
     """Static guard (same convention as test_websocket_handler_routing): the
     notification / outreach / room registrations live inside
-    _register_outbound_registries, which only the browser session_hello calls.
-    The car claim gate never calls it."""
+    _register_outbound_registries, which only a browser path calls -- the
+    session_hello handshake, or the message-path backstop for a tab that never
+    sent one. The car claim gate never calls it, and a refused claim is barred
+    from both callers."""
     source = WS_PATH.read_text(encoding="utf-8")
     assert "def _register_outbound_registries()" in source
     # All three registrations are inside that one function body.
@@ -478,11 +499,21 @@ def test_car_socket_is_absent_from_the_three_registries():
     assert "notification_cache.register_queue(tts_q)" in body
     assert "endogenous_outreach.register_connection(connection_id, tts_q, active_turn)" in body
     assert "room_relay.register_connection(connection_id, tts_q)" in body
-    # session_hello is the only caller.
-    assert source.count("_register_outbound_registries()") == 2  # def + one call
+    # def + the hello call + the message-path backstop, and no other caller.
+    assert source.count("_register_outbound_registries()") == 3
     hello_block = source[source.index('== "session_hello"'):]
     assert "car_claim_barred" in hello_block[:500]
     assert "_register_outbound_registries()" in hello_block[:800]
+    # The backstop sits on the ordinary message path, inside the non-car branch,
+    # and is guarded by the same refused-claim bar.
+    msg = source[source.index('session_id = data.get("session_id")'):]
+    msg = msg[: msg.index("if endogenous_outreach is not None:")]
+    assert "if not explore_talk.is_car_socket(connection_id):" in msg
+    assert "if not explore_talk.car_claim_barred(connection_id):" in msg
+    assert "_register_outbound_registries()" in msg
+    # One join per socket: re-registering would reset a learned session_id.
+    assert "nonlocal _outbound_registered" in source
+    assert "_outbound_registered = False" in source[: source.index("def _register_outbound_registries()")]
     assert "note_playback_done(connection_id)" not in source[source.index("async def drain_queue"):source.index("def extract_unified_turn_final_text")]
 
 
@@ -510,7 +541,12 @@ def test_clock_line_never_calls_look_or_writes_motion():
     assert "POST /look" not in runner
     assert "motion_observed" not in runner
     assert et.TURN_ORIGIN_CAR_CLOCK in runner
-    assert 'utterance_origin="orion"' in runner
+    # A clock line is marked like outreach, not like a curiosity run: None,
+    # never "orion" (which would switch on the role-teach splice and the
+    # self-authored-subject stance note). Memory still credits it to Orion
+    # through turn_origin=car_clock.
+    assert "utterance_origin=None," in runner
+    assert 'utterance_origin="orion"' not in runner
 
 
 def test_recent_tab_wins_and_the_car_keeps_that_thread():
@@ -531,6 +567,70 @@ def test_recent_tab_wins_and_the_car_keeps_that_thread():
         et.drop_car_socket("car")
         et._browser_sessions.clear()
         et._car_sockets.clear()
+
+
+def test_closed_pinned_tab_drops_the_pin_and_re_resolves():
+    """Issue #5034 review: the pin is re-validated on every use. A clock that
+    kept spending full turns into a closed tab would write chat rows, an
+    episode credited to Orion, and a spoke row nobody could hear."""
+    et._browser_sessions.clear()
+    et._car_sockets.clear()
+    try:
+        et.note_browser_session("tab-a", "thread-a")
+        et.register_car_socket("car", lease_id="lease-1")
+        assert et.resolve_car_browser_session("car") == "thread-a"
+        assert et.browser_thread_live("thread-a") is True
+        et.drop_browser_session("tab-a")
+        assert et.browser_thread_live("thread-a") is False
+        # The pinned tab closed: the pin is dropped, not returned.
+        assert et.resolve_car_browser_session("car") is None
+        assert et.take_pin_went_stale("car") is True
+        assert et.take_pin_went_stale("car") is False
+        # A new tab is adopted rather than staying pinned to the dead thread.
+        et.note_browser_session("tab-b", "thread-b")
+        assert et.resolve_car_browser_session("car") == "thread-b"
+    finally:
+        et.drop_car_socket("car")
+        et._browser_sessions.clear()
+        et._car_sockets.clear()
+
+
+def test_stale_pin_is_stored_as_its_own_skip_reason():
+    store = _RecordingStore()
+    c, calls = _clock(store, state=_State(_Sess()), browser=None)
+    c.attach_car_socket("conn-car")
+    # The getter returns None and the pin flag says the thread died.
+    et._car_sockets["conn-car"] = {"lease_id": "lease-1", "session_id": None,
+                                   "pin_went_stale": True}
+    try:
+        _run(c._tick())
+        assert calls == []
+        rows = _tick_rows(store)
+        assert rows[0][0] == "skipped_no_browser_thread"
+        assert rows[0][1]["reason"] == "pinned_tab_closed"
+    finally:
+        et._car_sockets.clear()
+
+
+def test_attach_stores_clock_armed_so_a_blank_table_is_not_ambiguous():
+    """A blank tick table must not read as "the switch was off": an armed
+    session always leaves this row before any tick fires."""
+    store = _RecordingStore()
+    c, _ = _clock(store)
+    c.attach_car_socket("conn-car")
+    assert store.rows[0][0] == "clock_armed"
+    assert store.rows[0][1]["extra"]["connection_id"] == "conn-car"
+    assert "clock_armed" in et.TICK_DECISIONS
+
+
+def test_clock_armed_is_in_the_migration_check_list():
+    """The store's decision set and the table's CHECK list must stay equal --
+    a decision the store allows and the database rejects loses the row."""
+    sql = MIGRATION_PATH.read_text(encoding="utf-8")
+    block = sql[sql.index("decision text not null check ("):]
+    block = block[: block.index("),")]
+    for decision in et.TICK_DECISIONS:
+        assert f"'{decision}'" in block, decision
 
 
 def test_refused_claim_is_barred_and_stored():

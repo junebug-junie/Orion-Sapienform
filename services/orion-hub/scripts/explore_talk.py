@@ -12,8 +12,9 @@ Three jobs, all behind ONE switch (``HUB_EXPLORE_TALK_ENABLED``, default off):
    empty line, skipped for lease/turn/browser-thread, socket dropped -- writes
    one row to ``explore_talk_tick_log`` (manual_migration_explore_talk_v1.sql)
    and every spoken car turn row carries ``turn_origin`` (car_clock / car_voice
-   / typed / browser_voice). A Hub log line is not storage: the design's own
-   words, and this table is why the audio patch can merge.
+   / typed -- exactly TURN_ORIGINS, no fourth value). A Hub log line is not
+   storage: the design's own words, and this table is why the audio patch can
+   merge.
 3. **The quiet clock.** In-process timer in the one Hub process (uvicorn with
    no --workers). Quiet starts when playback finished on a connected car
    socket, NOT when the turn started; a slow five-minute turn plus 300s quiet
@@ -63,7 +64,7 @@ TICK_DECISIONS = frozenset(
      "skipped_no_browser_thread", "skipped_no_runner", "socket_dropped",
      "quiet_cleared_user_turn", "session_ended_latch",
      "playback_device_accepted", "playback_device_failed",
-     "car_claim_refused"}
+     "car_claim_refused", "clock_armed"}
 )
 
 # The spoke row keeps the line itself, capped, so a later read can see what
@@ -240,10 +241,17 @@ class ExploreTalkClock:
 
     def attach_car_socket(self, connection_id: str) -> None:
         """A verified car socket connected. Does NOT start the quiet -- quiet
-        starts only after playback, per the spec."""
+        starts only after playback, per the spec.
+
+        Stores ``clock_armed`` first: the one row written before any tick, so a
+        blank table is never ambiguous with "the switch was off". Only a
+        verified claim reaches here -- a disabled lane or a wrong host writes
+        ``car_claim_refused`` instead and never arms -- so the pair distinguishes
+        "armed and enabled" from "the switch was off"."""
         self.detach_car_socket()
         self._connection_id = connection_id
         self._latched_off = False
+        self._store.record("clock_armed", extra={"connection_id": connection_id})
 
     def detach_car_socket(self) -> None:
         """Socket dropped or session ended: clear the timer (a wifi blip must
@@ -317,9 +325,15 @@ class ExploreTalkClock:
         browser_session = self._browser_session()
         if not browser_session:
             # No browser thread means no turn and no speech -- and never a
-            # session_id="unknown" row.
+            # session_id="unknown" row. A pin whose tab closed says which one,
+            # so the table can tell "never had a thread" from "the thread died".
             self._store.record(
-                "skipped_no_browser_thread", reason="no_live_browser_socket",
+                "skipped_no_browser_thread",
+                reason=(
+                    "pinned_tab_closed"
+                    if take_pin_went_stale(self._connection_id or "")
+                    else "no_live_browser_socket"
+                ),
                 lease_id=lease_id,
             )
             return
@@ -422,22 +436,54 @@ def register_car_socket(connection_id: str, *, lease_id: Optional[str]) -> None:
     clock.attach_car_socket(connection_id)
 
 
+def browser_thread_live(session_id: Optional[str]) -> bool:
+    """Is any live browser socket currently in this thread?
+
+    ``_browser_sessions`` is keyed by connection_id and a closed tab drops its
+    entry, so membership here means "a socket is open on that thread right
+    now" -- not "Hub once saw that thread"."""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return False
+    return sid in set(_browser_sessions.values())
+
+
 def resolve_car_browser_session(connection_id: str) -> Optional[str]:
     """Pin the car to the first live browser thread it finds, then keep it.
 
     A tab that connects later does not steal the thread. None until a browser
     thread exists, and never "unknown".
+
+    The pin is re-validated on every use (issue #5034 review): if the pinned
+    tab closed, the pin is dropped and re-resolved to a live thread. Without
+    that check the clock kept spending full turns into a dead thread -- writing
+    chat rows and an episode credited to Orion, plus a ``spoke`` row that read
+    like success nobody could hear.
     """
     entry = _car_sockets.get(connection_id)
     if entry is None:
         return None
     pinned = str(entry.get("session_id") or "").strip()
     if pinned:
-        return pinned
+        if browser_thread_live(pinned):
+            return pinned
+        # The pinned tab closed. Say so once per stale pin, then re-resolve.
+        entry["session_id"] = None
+        entry["pin_went_stale"] = True
     current = live_browser_session()
     if current:
         entry["session_id"] = current
     return current
+
+
+def take_pin_went_stale(connection_id: str) -> bool:
+    """Consume the 'this car's pinned thread closed' flag, so the tick that
+    notices it can store the reason instead of a bare no-thread skip."""
+    entry = _car_sockets.get(connection_id)
+    if entry is None or not entry.get("pin_went_stale"):
+        return False
+    entry["pin_went_stale"] = False
+    return True
 
 
 def clock_browser_session() -> Optional[str]:

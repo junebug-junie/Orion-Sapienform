@@ -184,6 +184,8 @@ test("a wait is not a missing window, and the stylesheet is inserted", () => {
   assert.match(style.textContent, /flex-shrink:0/);
   assert.match(style.textContent, /\.mind-atlas-narrow \.mind-atlas-main/);
   assert.match(style.textContent, /min-height:160px/);
+  assert.match(style.textContent, /mind-atlas-tip/);
+  assert.match(style.textContent, /mind-atlas-crow/);
   assert.equal(style.textContent.includes("min-height:320px"), false);
 });
 
@@ -254,7 +256,14 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     assert.equal(slider.value, "1");
     assert.match(win.document.querySelector("[data-foot]").textContent, /2026-12-12T18:00:00Z/);
     assert.match(win.document.querySelector("[data-panel]").textContent, /agent/);
+    assert.match(win.document.querySelector("[data-panel]").textContent, /tokens/);
     assert.ok(win.document.querySelector("[data-cloud='cloud:1']"));
+    assert.ok(win.document.querySelector(".mind-atlas-bar"));
+    assert.ok(win.document.querySelector("[data-tip]"));
+    assert.ok(win.document.querySelector("[data-zoom='in']"));
+    assert.match(win.document.querySelector("[data-hint]").textContent, /tokens/);
+    win.document.querySelector("[data-cloud='cloud:1']").click();
+    assert.match(win.document.querySelector("[data-panel]").textContent, /not a family-tree birth/);
     slider.value = "0";
     slider.dispatchEvent(new win.Event("input"));
     let releaseLens;

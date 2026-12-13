@@ -263,6 +263,33 @@
     return sign + String(n);
   }
 
+  function colorFor(id) {
+    var text = String(id || "");
+    var n = 0;
+    for (var i = 0; i < text.length; i++) n = (n * 33 + text.charCodeAt(i)) >>> 0;
+    return COL[n % COL.length];
+  }
+
+  function pct(share) {
+    var x = Number(share) || 0;
+    if (x >= 0.1) return Math.round(x * 100) + "%";
+    if (x >= 0.001) return (x * 100).toFixed(1) + "%";
+    if (x > 0) return "under 0.1%";
+    return "0%";
+  }
+
+  function fibPoint(i, n, radius) {
+    if (n <= 1) return { x: 0, y: 0, z: 0 };
+    var y = 1 - 2 * (i + 0.5) / n;
+    var ring = Math.sqrt(Math.max(0, 1 - y * y));
+    var theta = i * 2.399963;
+    return {
+      x: Math.cos(theta) * ring * radius,
+      y: y * radius,
+      z: Math.sin(theta) * ring * radius,
+    };
+  }
+
   var LOADING = "Loading the stored hours.";
 
   function gapSentence(phase, row) {
@@ -292,11 +319,24 @@
     ".mind-atlas-tools-label{color:#9c9c9c}",
     ".mind-atlas button{font:inherit;color:#efefef;background:#24354a;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:2px 8px;cursor:pointer}",
     ".mind-atlas-main{display:flex;flex:1;min-height:0;gap:8px}",
-    ".mind-atlas-stage{position:relative;flex:1;min-width:0;min-height:160px;background:#12141a;border-radius:8px;overflow:hidden}",
-    ".mind-atlas-stage canvas{width:100%;height:100%;display:block}",
+    ".mind-atlas-stage{position:relative;flex:1;min-width:0;min-height:160px;background:#191919;border:1px solid rgba(255,255,255,.10);border-radius:10px;overflow:hidden}",
+    ".mind-atlas-stage canvas{width:100%;height:100%;display:block;cursor:grab;touch-action:none}",
+    ".mind-atlas-stage canvas.mind-atlas-drag{cursor:grabbing}",
+    ".mind-atlas-tip{position:absolute;pointer-events:none;display:none;z-index:2;max-width:260px;background:#0b0b0b;border:1px solid rgba(255,255,255,.10);border-radius:7px;padding:6px 9px;font-size:12px}",
+    ".mind-atlas-tip span{color:#9c9c9c}",
+    ".mind-atlas-zoom{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:4px}",
+    ".mind-atlas-zoom button{width:32px;height:32px;padding:0;font-size:17px;line-height:1}",
+    ".mind-atlas-hint{position:absolute;left:12px;bottom:10px;color:#9c9c9c;font-size:12px;pointer-events:none}",
     ".mind-atlas-panel{width:34%;min-width:180px;overflow:auto;padding-right:4px}",
     ".mind-atlas-narrow .mind-atlas-main{flex-direction:column}",
     ".mind-atlas-narrow .mind-atlas-panel{width:auto;min-width:0;max-height:40%}",
+    ".mind-atlas-crow{display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:center;padding:6px 0;border-bottom:1px solid #303030}",
+    ".mind-atlas-crow button{text-align:left;background:transparent;border-color:transparent;padding:0;font-weight:600}",
+    ".mind-atlas-sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;vertical-align:-1px}",
+    ".mind-atlas-bar{grid-column:1/-1;height:6px;background:#303030;border-radius:3px;overflow:hidden}",
+    ".mind-atlas-bar i{display:block;height:100%}",
+    ".mind-atlas-crow small{grid-column:1/-1;color:#9c9c9c}",
+    ".mind-atlas-notes{color:#9c9c9c;margin-top:12px}",
     ".mind-atlas-spark{width:100%;height:36px;margin-top:6px}",
     ".mind-atlas-foot{color:#9c9c9c;margin:4px 0 0}",
     ".mind-atlas-crumb{color:#9c9c9c}",
@@ -369,12 +409,23 @@
     var tractBody = null;
     var dossier = null;
     var hits = [];
-    var spin = 0.4;
     var phase = "idle";
     var requestId = 0;
     var loadError = null;
     var inflight = null;
     var reduceMotion = root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var cam = { yaw: 0.6, pitch: 0.3, dist: 900, goal: 900, tx: 0, ty: 0, tz: 0, auto: true };
+    var camLook = { x: 0, y: 0, z: 0 };
+    var goalKey = "";
+    var clock = 0;
+    var hoverHit = null;
+    var pointer = null;
+    var suppressClick = false;
+    var dotPool = null;
+    var dotKey = "";
+    var stageW = 320;
+    var stageH = 240;
+    var DOTS = 1600;
 
     container.innerHTML = ""
       + '<div class="mind-atlas">'
@@ -386,7 +437,16 @@
       + '    <button type="button" data-grain="1h" aria-pressed="false">1 hour zoom</button>'
       + "  </div>"
       + '  <div class="mind-atlas-main">'
-      + '    <div class="mind-atlas-stage"><canvas data-canvas="1" aria-label="Mind atlas. Tokens, not message counts."></canvas></div>'
+      + '    <div class="mind-atlas-stage">'
+      + '      <canvas data-canvas="1" aria-label="Mind atlas. A cloud of dots. Each dot is a share of the tokens."></canvas>'
+      + '      <div class="mind-atlas-tip" data-tip="1"></div>'
+      + '      <div class="mind-atlas-zoom">'
+      + '        <button type="button" data-zoom="in" aria-label="Zoom in">+</button>'
+      + '        <button type="button" data-zoom="out" aria-label="Zoom out">&minus;</button>'
+      + '        <button type="button" data-zoom="home" aria-label="Reset view">&#8962;</button>'
+      + "      </div>"
+      + '      <div class="mind-atlas-hint" data-hint="1">Every dot is a share of the tokens. Click a cloud to go inside. Click empty space to come back out.</div>'
+      + "    </div>"
       + '    <aside class="mind-atlas-panel" data-panel="1"></aside>'
       + "  </div>"
       + '  <canvas data-spark="1" class="mind-atlas-spark" aria-hidden="true"></canvas>'
@@ -552,8 +612,27 @@
       container.classList.toggle("mind-atlas-narrow", width > 0 && width < 520);
     }
 
+    function syncGoal() {
+      var key = voyage.stage + "|" + (voyage.cloudId || "") + "|" + (voyage.conceptId || "");
+      if (key === goalKey) return;
+      goalKey = key;
+      if (!voyage.cloudId) cam.goal = 900;
+      else if (!voyage.conceptId) cam.goal = 620;
+      else cam.goal = 330;
+    }
+
+    function setHint() {
+      var hint = container.querySelector("[data-hint]");
+      if (!hint) return;
+      hint.textContent = mode === "clouds"
+        ? "Every dot is a share of the tokens. Click a cloud to go inside. Click empty space to come back out."
+        : "The list beside the picture is the same hour.";
+    }
+
     function paint() {
       fit();
+      syncGoal();
+      setHint();
       if ((phase === "loading" || phase === "error") && !windows().length) {
         var line = phase === "loading" ? LOADING : (loadError || "The hours did not load.");
         var attr = phase === "loading" ? "data-loading=\"1\"" : "data-load-error=\"1\"";
@@ -606,8 +685,12 @@
 
     function panelHtml(row) {
       if (!row) return "<p>No stored window.</p>";
-      var html = "";
       if (row.gap) return "<p data-gap=\"1\">" + esc(row.label || GAP) + "</p>";
+      return voyageHtml(row) + notesHtml(row);
+    }
+
+    function notesHtml(row) {
+      var html = '<div class="mind-atlas-notes">';
       if (row.partial) html += "<p data-partial=\"1\">" + esc(partialDetail(row)) + "</p>";
       html += "<p>" + esc(NO_PATH) + ": <b>" + esc(share(row.no_correlation_share)) + "</b></p>";
       html += "<p>" + esc(UNMATCHED) + ": <b>" + esc(share(row.unmatched_share)) + "</b></p>";
@@ -621,7 +704,7 @@
       darkRails(row).forEach(function (rail) {
         html += "<p data-dark=\"1\">Unlit. " + esc(rail.label) + ".</p>";
       });
-      html += voyageHtml(row);
+      html += "</div>";
       return html;
     }
 
@@ -632,11 +715,26 @@
       if (voyage.organ) html += " / " + esc(voyage.organ);
       html += "</p>";
       if (voyage.stage === "clouds") {
-        html += "<p>Each cloud is a token group. The name is the heaviest members, not a topic.</p>";
-        cloudsOf(row).forEach(function (cloud) {
-          html += '<p><button type="button" data-cloud="' + esc(cloud.concept_id) + '">' + esc(displayName(cloud))
-            + "</button> " + esc(fmt(cloud.mass)) + " " + esc(cloudMassUnit()) + "</p>";
-          html += "<p>" + esc(cloud.event_note || "") + "</p>";
+        var clouds = cloudsOf(row);
+        var total = 0;
+        var biggest = null;
+        clouds.forEach(function (cloud) {
+          total += cloud.mass;
+          if (!biggest || cloud.mass > biggest.mass) biggest = cloud;
+        });
+        html += "<p>Each cloud is a token group. The name is the heaviest members, not a topic. One dot is a share of those tokens. Click a cloud to go inside.</p>";
+        if (biggest) html += "<p>Biggest cloud: " + esc(displayName(biggest)) + " at " + esc(pct(total ? biggest.mass / total : 0)) + ".</p>";
+        if (!clouds.length) html += "<p>No token groups in this window.</p>";
+        clouds.forEach(function (cloud) {
+          var shareOf = total ? cloud.mass / total : 0;
+          var color = colorFor(cloud.concept_id);
+          html += '<div class="mind-atlas-crow">'
+            + '<button type="button" data-cloud="' + esc(cloud.concept_id) + '"><i class="mind-atlas-sw" style="background:' + color + '"></i>'
+            + esc(displayName(cloud)) + "</button>"
+            + "<span>" + esc(pct(shareOf)) + "</span>"
+            + '<div class="mind-atlas-bar"><i style="width:' + (shareOf * 100).toFixed(1) + "%;background:" + color + '"></i></div>'
+            + "<small>" + esc(fmt(cloud.mass)) + " " + esc(cloudMassUnit()) + "</small>"
+            + "</div>";
         });
         (row.concepts || []).forEach(function (concept) {
           if (concept.level !== 0) return;
@@ -649,7 +747,7 @@
         html += "<p>" + esc(cloud ? cloud.event_note || CLOUD_BORN : "") + "</p>";
         conceptsIn(row, cloud || { parent_ids: [] }).forEach(function (concept) {
           html += '<p><button type="button" data-concept="' + esc(concept.concept_id) + '">' + esc(displayName(concept))
-            + "</button> " + esc(concept.event) + "</p>";
+            + "</button> " + esc(fmt(concept.mass)) + " " + esc(cloudMassUnit()) + ". " + esc(concept.event) + "</p>";
         });
         return html;
       }
@@ -731,11 +829,17 @@
       var w = Math.max(80, rect.width || 320);
       var h = Math.max(80, rect.height || 240);
       var dpr = Math.min(2, root.devicePixelRatio || 1);
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      stageW = w;
+      stageH = h;
+      var nextW = Math.round(w * dpr);
+      var nextH = Math.round(h * dpr);
+      if (canvas.width !== nextW || canvas.height !== nextH) {
+        canvas.width = nextW;
+        canvas.height = nextH;
+      }
+      if (ctx.setTransform) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = "#12141a";
+      ctx.fillStyle = "#191919";
       ctx.fillRect(0, 0, w, h);
       hits = [];
       if (!row) return;
@@ -751,35 +855,375 @@
       else drawClouds(ctx, w, h, row);
     }
 
-    function drawClouds(ctx2, w, h, row) {
+    function project(x, y, z, w, h) {
+      x -= cam.tx;
+      y -= cam.ty;
+      z -= cam.tz;
+      var yawCos = Math.cos(cam.yaw);
+      var yawSin = Math.sin(cam.yaw);
+      var pitchCos = Math.cos(cam.pitch);
+      var pitchSin = Math.sin(cam.pitch);
+      var x1 = x * yawCos - z * yawSin;
+      var z1 = x * yawSin + z * yawCos;
+      var y1 = y * pitchCos - z1 * pitchSin;
+      var z2 = y * pitchSin + z1 * pitchCos;
+      var depth = cam.dist + z2;
+      if (depth < 40) return null;
+      var scale = (Math.min(w, h) * 1.02) / depth;
+      return [w / 2 + x1 * scale, h / 2 - y1 * scale, scale, depth];
+    }
+
+    function layoutClouds(row) {
       var clouds = cloudsOf(row);
       var total = 0;
       clouds.forEach(function (cloud) { total += cloud.mass; });
-      clouds.forEach(function (cloud, index) {
-        var angle = spin + index / Math.max(clouds.length, 1) * Math.PI * 2;
-        var ring = Math.min(w, h) * 0.28;
-        var x = w / 2 + Math.cos(angle) * ring;
-        var y = h / 2 + Math.sin(angle) * ring * 0.62;
-        var share = total ? cloud.mass / total : 0;
-        var radius = 16 + 64 * Math.sqrt(share);
-        ctx2.fillStyle = COL[index % COL.length];
-        ctx2.globalAlpha = voyage.cloudId && voyage.cloudId !== cloud.concept_id ? 0.25 : 0.9;
-        ctx2.beginPath();
-        ctx2.arc(x, y, radius, 0, Math.PI * 2);
-        ctx2.fill();
-        var dots = Math.max(3, Math.min(36, Math.round(Math.sqrt(Math.max(cloud.mass, 1)) / 80)));
-        ctx2.globalAlpha = 0.8;
-        for (var n = 0; n < dots; n++) {
-          var a = n / dots * Math.PI * 2;
-          ctx2.fillRect(x + Math.cos(a) * radius * 0.7, y + Math.sin(a) * radius * 0.7, 2, 2);
+      var radius = clouds.length <= 1 ? 0 : 240;
+      return clouds.map(function (cloud, index) {
+        var point = fibPoint(index, clouds.length, radius);
+        return {
+          id: cloud.concept_id,
+          name: displayName(cloud),
+          mass: cloud.mass,
+          share: total ? cloud.mass / total : 0,
+          x: point.x,
+          y: point.y,
+          z: point.z,
+          color: colorFor(cloud.concept_id),
+          concept: cloud,
+        };
+      });
+    }
+
+    function layoutChildren(parent, kids) {
+      var sum = 0;
+      kids.forEach(function (kid) { sum += kid.mass; });
+      var radius = kids.length <= 1 ? 0 : 78;
+      return kids.map(function (kid, index) {
+        var point = fibPoint(index, kids.length, radius);
+        var share = sum ? kid.mass / sum : (kids.length ? 1 / kids.length : 0);
+        return {
+          id: kid.concept_id,
+          name: displayName(kid),
+          mass: kid.mass,
+          share: share,
+          x: parent.x + point.x,
+          y: parent.y + point.y,
+          z: parent.z + point.z,
+          color: parent.color,
+          concept: kid,
+        };
+      });
+    }
+
+    function layoutMembers(parent, concept) {
+      var names = Object.keys((concept && concept.members) || {});
+      names.sort();
+      var radius = names.length <= 1 ? 0 : 42;
+      return names.map(function (name, index) {
+        var point = fibPoint(index, names.length, radius);
+        return {
+          id: name,
+          name: name,
+          mass: concept.members[name],
+          share: names.length ? 1 / names.length : 0,
+          x: parent.x + point.x,
+          y: parent.y + point.y,
+          z: parent.z + point.z,
+          color: parent.color,
+        };
+      });
+    }
+
+    function dotGroups(row) {
+      var clouds = layoutClouds(row);
+      var selected = null;
+      clouds.forEach(function (cloud) {
+        if (cloud.id === voyage.cloudId) selected = cloud;
+      });
+      var groups = [];
+      clouds.forEach(function (cloud) {
+        var inside = selected && cloud.id === selected.id && voyage.cloudId;
+        if (inside && voyage.conceptId) {
+          var kids = layoutChildren(cloud, conceptsIn(row, cloud.concept));
+          var focus = null;
+          kids.forEach(function (kid) {
+            if (kid.id === voyage.conceptId) focus = kid;
+          });
+          var base = focus || cloud;
+          var members = layoutMembers(base, (focus && focus.concept) || cloud.concept);
+          if (members.length) {
+            members.forEach(function (member) {
+              groups.push({
+                x: member.x, y: member.y, z: member.z,
+                share: cloud.share * member.share,
+                color: cloud.color, dim: false, cloudId: cloud.id,
+              });
+            });
+            return;
+          }
         }
-        ctx2.globalAlpha = 1;
-        ctx2.fillStyle = "#efefef";
-        ctx2.font = "12px sans-serif";
-        ctx2.fillText(displayName(cloud), x - radius, y - radius - 4);
-        hits.push({ x: x, y: y, r: radius + 6, type: "cloud", id: cloud.concept_id });
+        if (inside && !voyage.conceptId) {
+          var children = layoutChildren(cloud, conceptsIn(row, cloud.concept));
+          if (children.length) {
+            children.forEach(function (kid) {
+              groups.push({
+                x: kid.x, y: kid.y, z: kid.z,
+                share: cloud.share * kid.share,
+                color: cloud.color, dim: false, cloudId: cloud.id,
+              });
+            });
+            return;
+          }
+        }
+        groups.push({
+          x: cloud.x, y: cloud.y, z: cloud.z, share: cloud.share,
+          color: cloud.color, dim: !!(selected && cloud.id !== selected.id), cloudId: cloud.id,
+        });
+      });
+      return { clouds: clouds, groups: groups, selected: selected };
+    }
+
+    function buildPool() {
+      var seed = 20261209;
+      function rand() {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed / 4294967296;
+      }
+      var pool = [];
+      for (var i = 0; i < DOTS; i++) {
+        var ux = rand() - 0.5;
+        var uy = rand() - 0.5;
+        var uz = rand() - 0.5;
+        var ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+        ux /= ul;
+        uy /= ul;
+        uz /= ul;
+        var wx = rand() - 0.5;
+        var wy = rand() - 0.5;
+        var wz = rand() - 0.5;
+        var vx = uy * wz - uz * wy;
+        var vy = uz * wx - ux * wz;
+        var vz = ux * wy - uy * wx;
+        var vl = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
+        pool.push({
+          ax: ux, ay: uy, az: uz,
+          bx: vx / vl, by: vy / vl, bz: vz / vl,
+          ph: rand() * 6.283185,
+          w: (0.35 + 0.7 * rand()) * (rand() < 0.5 ? -1 : 1),
+          rho: Math.min(1.6, Math.sqrt(-2 * Math.log(rand() + 1e-6)) * 0.55),
+          x: 0, y: 0, z: 0, on: 0, color: COL[0], dim: 0, snap: 1, spread: 20, anchor: null,
+        });
+      }
+      return pool;
+    }
+
+    function assignDots(groups) {
+      var key = groups.map(function (group) {
+        return [
+          group.cloudId,
+          group.x.toFixed(1),
+          group.y.toFixed(1),
+          group.z.toFixed(1),
+          group.share.toFixed(4),
+          group.dim ? 1 : 0,
+        ].join(":");
+      }).join("|");
+      if (key === dotKey && dotPool) return;
+      dotKey = key;
+      if (!dotPool) dotPool = buildPool();
+      if (!groups.length) {
+        dotPool.forEach(function (dot) { dot.on = 0; dot.anchor = null; });
+        return;
+      }
+      var sum = 0;
+      groups.forEach(function (group) { sum += Math.max(0, group.share); });
+      if (sum <= 0) sum = groups.length;
+      var counts = [];
+      var used = 0;
+      groups.forEach(function (group, index) {
+        var weight = Math.max(0, group.share);
+        if (weight === 0) weight = 1 / groups.length;
+        var count = Math.max(1, Math.round(weight / sum * DOTS));
+        counts[index] = count;
+        used += count;
+      });
+      var guard = 0;
+      while (used > DOTS && guard < DOTS * 4) {
+        var slot = guard % counts.length;
+        if (counts[slot] > 1) {
+          counts[slot] -= 1;
+          used -= 1;
+        }
+        guard += 1;
+      }
+      var cursor = 0;
+      groups.forEach(function (group, index) {
+        var spread = 12 + 52 * Math.sqrt(Math.max(group.share, 0.002));
+        for (var n = 0; n < counts[index] && cursor < DOTS; n += 1, cursor += 1) {
+          var dot = dotPool[cursor];
+          dot.on = 1;
+          dot.color = group.color;
+          dot.dim = group.dim ? 1 : 0;
+          dot.spread = spread;
+          dot.anchor = group;
+          if (dot.snap) {
+            var r = spread * dot.rho;
+            dot.x = group.x + r * dot.ax;
+            dot.y = group.y + r * dot.ay;
+            dot.z = group.z + r * dot.az;
+            dot.snap = 0;
+          }
+        }
+      });
+      for (; cursor < DOTS; cursor += 1) {
+        dotPool[cursor].on = 0;
+        dotPool[cursor].anchor = null;
+      }
+    }
+
+    function stepDots() {
+      if (!dotPool) return;
+      var speed = reduceMotion ? 0 : 1;
+      var ease = reduceMotion ? 1 : 0.14;
+      dotPool.forEach(function (dot) {
+        if (!dot.on || !dot.anchor) return;
+        var theta = dot.ph + clock * dot.w * speed;
+        var cos = Math.cos(theta);
+        var sin = Math.sin(theta);
+        var radius = dot.spread * dot.rho;
+        var tx = dot.anchor.x + (cos * dot.ax + sin * dot.bx) * radius;
+        var ty = dot.anchor.y + (cos * dot.ay + sin * dot.by) * radius;
+        var tz = dot.anchor.z + (cos * dot.az + sin * dot.bz) * radius;
+        dot.x += (tx - dot.x) * ease;
+        dot.y += (ty - dot.y) * ease;
+        dot.z += (tz - dot.z) * ease;
+      });
+    }
+
+    function textWidth(ctx2, text) {
+      if (!ctx2.measureText) return String(text).length * 6.6;
+      var measured = ctx2.measureText(text);
+      return measured && measured.width ? measured.width : String(text).length * 6.6;
+    }
+
+    function paintLabel(ctx2, x, y, text, strong, bounds) {
+      if (!ctx2.fillText) return;
+      ctx2.font = (strong ? "600 " : "") + "12px sans-serif";
+      var width = textWidth(ctx2, text);
+      var left = x + 8;
+      if (left + width > bounds.w - 4) left = x - 8 - width;
+      if (left < 4) left = 4;
+      var top = y - 8;
+      for (var i = 0; i < placedLabels.length; i++) {
+        var box = placedLabels[i];
+        if (left < box[0] + box[2] + 3 && left + width + 3 > box[0] && top < box[1] + 16 && top + 16 > box[1]) return;
+      }
+      placedLabels.push([left, top, width]);
+      ctx2.fillStyle = strong ? "#efefef" : "#c4c4c4";
+      if (ctx2.strokeText) {
+        ctx2.lineWidth = 3;
+        ctx2.strokeStyle = "rgba(25,25,25,0.88)";
+        ctx2.strokeText(text, left, y + 4);
+      }
+      ctx2.fillText(text, left, y + 4);
+    }
+
+    var placedLabels = [];
+
+    function drawClouds(ctx2, w, h, row) {
+      var scene = dotGroups(row);
+      assignDots(scene.groups);
+      stepDots();
+      if (scene.selected && voyage.conceptId) {
+        var focusKids = layoutChildren(scene.selected, conceptsIn(row, scene.selected.concept));
+        var focus = null;
+        focusKids.forEach(function (kid) {
+          if (kid.id === voyage.conceptId) focus = kid;
+        });
+        camLook = focus || scene.selected;
+      } else if (scene.selected) {
+        camLook = scene.selected;
+      } else {
+        camLook = { x: 0, y: 0, z: 0 };
+      }
+      if (!scene.clouds.length) {
+        ctx2.fillStyle = "#9c9c9c";
+        ctx2.font = "14px sans-serif";
+        if (ctx2.fillText) ctx2.fillText("No token groups in this window.", 16, 32);
+        return;
+      }
+      ctx2.globalCompositeOperation = "lighter";
+      var seenColor = {};
+      scene.groups.forEach(function (group) { seenColor[group.color] = 1; });
+      Object.keys(seenColor).forEach(function (color) {
+        [1, 0].forEach(function (dim) {
+          ctx2.fillStyle = color;
+          ctx2.globalAlpha = dim ? 0.1 : 0.62;
+          dotPool.forEach(function (dot) {
+            if (!dot.on || dot.color !== color || dot.dim !== dim) return;
+            var point = project(dot.x, dot.y, dot.z, w, h);
+            if (!point || !ctx2.fillRect) return;
+            var size = Math.max(1.2, Math.min(3.6, 2.1 * point[2]));
+            ctx2.fillRect(point[0] - size / 2, point[1] - size / 2, size, size);
+          });
+        });
       });
       ctx2.globalAlpha = 1;
+      ctx2.globalCompositeOperation = "source-over";
+      placedLabels = [];
+      if (voyage.conceptId && scene.selected) {
+        var kids = layoutChildren(scene.selected, conceptsIn(row, scene.selected.concept));
+        var chosen = null;
+        kids.forEach(function (kid) {
+          if (kid.id === voyage.conceptId) chosen = kid;
+        });
+        var members = layoutMembers(chosen || scene.selected, (chosen && chosen.concept) || scene.selected.concept);
+        members.forEach(function (member) {
+          var point = project(member.x, member.y, member.z, w, h);
+          if (!point) return;
+          hits.push({
+            x: point[0], y: point[1], r: 16, type: "organ", id: member.id,
+            name: member.name, mass: member.mass, share: member.share,
+          });
+          paintLabel(ctx2, point[0], point[1], member.name, true, { w: w });
+        });
+      } else if (voyage.cloudId && scene.selected) {
+        var inner = layoutChildren(scene.selected, conceptsIn(row, scene.selected.concept));
+        if (inner.length) {
+          inner.forEach(function (kid) {
+            var point = project(kid.x, kid.y, kid.z, w, h);
+            if (!point) return;
+            var radius = Math.max(16, (12 + 36 * Math.sqrt(kid.share)) * point[2]);
+            hits.push({
+              x: point[0], y: point[1], r: radius, type: "concept", id: kid.id,
+              name: kid.name, mass: kid.mass, share: kid.share,
+            });
+            paintLabel(ctx2, point[0], point[1], kid.name + "  " + pct(kid.share), true, { w: w });
+          });
+        } else {
+          var alone = project(scene.selected.x, scene.selected.y, scene.selected.z, w, h);
+          if (alone) paintLabel(ctx2, alone[0], alone[1], scene.selected.name, true, { w: w });
+        }
+      } else {
+        scene.clouds.forEach(function (cloud) {
+          var point = project(cloud.x, cloud.y, cloud.z, w, h);
+          if (!point) return;
+          var radius = Math.max(18, (16 + 70 * Math.sqrt(cloud.share)) * point[2]);
+          hits.push({
+            x: point[0], y: point[1], r: radius, type: "cloud", id: cloud.id,
+            name: cloud.name, mass: cloud.mass, share: cloud.share,
+          });
+          var hot = hoverHit && hoverHit.type === "cloud" && hoverHit.id === cloud.id;
+          if (hot && ctx2.arc && ctx2.stroke) {
+            ctx2.beginPath();
+            ctx2.arc(point[0], point[1], radius, 0, 6.2832);
+            ctx2.lineWidth = 1;
+            ctx2.strokeStyle = "rgba(255,255,255,0.55)";
+            ctx2.stroke();
+          }
+          paintLabel(ctx2, point[0], point[1], cloud.name + "  " + pct(cloud.share), true, { w: w });
+        });
+      }
     }
 
     function drawMesh(ctx2, w, h, row) {
@@ -892,10 +1336,45 @@
       sctx.clearRect(0, 0, w, h);
       var rows = windows();
       if (!rows.length) return;
+      var bw = w / rows.length;
+      if (mode === "clouds") {
+        var maxCloud = 1;
+        var stacks = rows.map(function (row) {
+          if (!row || row.gap) return null;
+          var clouds = cloudsOf(row);
+          var sum = 0;
+          clouds.forEach(function (cloud) { sum += cloud.mass; });
+          if (sum > maxCloud) maxCloud = sum;
+          return clouds;
+        });
+        stacks.forEach(function (clouds, index) {
+          var x = index * bw + 1;
+          var barW = Math.max(1, bw - 2);
+          if (!clouds) {
+            sctx.fillStyle = "#5a5a5a";
+            sctx.fillRect(x, 4, barW, h - 8);
+            return;
+          }
+          var y = h - 1;
+          clouds.forEach(function (cloud) {
+            var sh = (h - 5) * cloud.mass / maxCloud;
+            if (sh < 0.4) return;
+            sctx.globalAlpha = index === frame ? 1 : (index < frame ? 0.72 : 0.28);
+            sctx.fillStyle = colorFor(cloud.concept_id);
+            sctx.fillRect(x, y - sh, barW, sh);
+            y -= sh;
+          });
+          sctx.globalAlpha = 1;
+          if (index === frame) {
+            sctx.fillStyle = "#ffffff";
+            sctx.fillRect(x, 0, barW, 2);
+          }
+        });
+        return;
+      }
       var max = 1;
       var marks = rows.map(function (row) { return sparkMark(row, lens); });
       marks.forEach(function (mark) { if (mark.weight != null && mark.weight > max) max = mark.weight; });
-      var bw = w / rows.length;
       marks.forEach(function (mark, index) {
         var x = index * bw + 1;
         if (mark.kind === "gap") {
@@ -919,6 +1398,23 @@
       var retry = event.target.closest("[data-retry]");
       var lensBtn = event.target.closest("[data-lens]");
       var grainBtn = event.target.closest("[data-grain]");
+      var zoomBtn = event.target.closest("[data-zoom]");
+      if (zoomBtn) {
+        var which = zoomBtn.getAttribute("data-zoom");
+        cam.auto = false;
+        if (which === "in") cam.goal = Math.max(180, cam.goal * 0.78);
+        else if (which === "out") cam.goal = Math.min(2600, cam.goal * 1.28);
+        else {
+          voyage = reduceVoyage(voyage, { type: "home" });
+          goalKey = "clouds||";
+          cam.goal = 900;
+          cam.yaw = 0.6;
+          cam.pitch = 0.3;
+          cam.auto = true;
+          paint();
+        }
+        return;
+      }
       if (retry) {
         refresh(windows().length > 0);
         return;
@@ -979,25 +1475,139 @@
       }
     });
 
-    canvas.addEventListener("click", function (event) {
+    function pickHit(x, y) {
+      var best = null;
+      hits.forEach(function (hit) {
+        var distance = Math.hypot(hit.x - x, hit.y - y);
+        if (distance <= hit.r + 4 && (!best || hit.r < best.hit.r)) best = { hit: hit };
+      });
+      return best;
+    }
+
+    function cloudTip(hit) {
+      if (!hit) return "";
+      if (hit.type === "cloud") {
+        return "<b>" + esc(hit.name) + "</b><br>" + esc(fmt(hit.mass)) + " " + esc(cloudMassUnit())
+          + ", " + esc(pct(hit.share)) + " of this window<br><span>Click to go inside.</span>";
+      }
+      if (hit.type === "concept") {
+        return "<b>" + esc(hit.name) + "</b><br>" + esc(fmt(hit.mass)) + " " + esc(cloudMassUnit())
+          + "<br><span>Click to see who is in it.</span>";
+      }
+      return "<b>" + esc(hit.name) + "</b><br><span>Click to open its paths.</span>";
+    }
+
+    function showTip(html, x, y) {
+      var tip = container.querySelector("[data-tip]");
+      if (!tip) return;
+      tip.innerHTML = html;
+      tip.style.display = "block";
+      var tipW = tip.offsetWidth || 180;
+      var tipH = tip.offsetHeight || 52;
+      tip.style.left = Math.max(4, Math.min(stageW - tipW - 4, x + 14)) + "px";
+      tip.style.top = Math.max(4, Math.min(stageH - tipH - 4, y + 14)) + "px";
+    }
+
+    function hideTip() {
+      var tip = container.querySelector("[data-tip]");
+      if (tip) tip.style.display = "none";
+    }
+
+    function backOut() {
+      if (voyage.stage === "clouds") return;
+      if (voyage.conceptId && voyage.stage !== "concept" && voyage.stage !== "cloud") {
+        voyage = reduceVoyage(
+          { stage: "cloud", cloudId: voyage.cloudId, conceptId: null, organ: null, correlationId: null, ref: null },
+          { type: "concept", id: voyage.conceptId }
+        );
+      } else if (voyage.stage === "concept" && voyage.cloudId) {
+        voyage = reduceVoyage(null, { type: "cloud", id: voyage.cloudId });
+      } else {
+        voyage = reduceVoyage(null, { type: "home" });
+      }
+      paint();
+    }
+
+    function goHit(hit) {
+      if (!hit) {
+        if (mode === "clouds") backOut();
+        return;
+      }
+      if (hit.type === "cloud") {
+        voyage = reduceVoyage(voyage, { type: "cloud", id: hit.id });
+      } else if (hit.type === "concept") {
+        voyage = reduceVoyage(voyage, { type: "concept", id: hit.id });
+      } else if (hit.type === "organ" && !isDoor(hit.id)) {
+        voyage = reduceVoyage(voyage, { type: "organ", id: hit.id });
+        organBody = null;
+        hideTip();
+        paint();
+        loadOrgan(hit.id);
+        return;
+      } else return;
+      hideTip();
+      paint();
+    }
+
+    canvas.addEventListener("pointerdown", function (event) {
+      if (mode !== "clouds") return;
+      pointer = {
+        x: event.clientX,
+        y: event.clientY,
+        yaw: cam.yaw,
+        pitch: cam.pitch,
+        moved: false,
+      };
+      cam.auto = false;
+      canvas.classList.add("mind-atlas-drag");
+      if (canvas.setPointerCapture && event.pointerId != null) {
+        try { canvas.setPointerCapture(event.pointerId); } catch (err) { /* a test canvas has no capture */ }
+      }
+    });
+    canvas.addEventListener("pointermove", function (event) {
       var rect = canvas.getBoundingClientRect();
       var x = event.clientX - rect.left;
       var y = event.clientY - rect.top;
-      var best = null;
-      hits.forEach(function (hit) {
-        var d = Math.hypot(hit.x - x, hit.y - y);
-        if (d <= hit.r && (!best || d < best.d)) best = { d: d, hit: hit };
-      });
-      if (!best) return;
-      if (best.hit.type === "cloud") {
-        voyage = reduceVoyage(voyage, { type: "cloud", id: best.hit.id });
-        paint();
-      } else if (best.hit.type === "organ" && !isDoor(best.hit.id)) {
-        voyage = reduceVoyage(voyage, { type: "organ", id: best.hit.id });
-        organBody = null;
-        paint();
-        loadOrgan(best.hit.id);
+      if (pointer) {
+        var dx = event.clientX - pointer.x;
+        var dy = event.clientY - pointer.y;
+        if (Math.abs(dx) + Math.abs(dy) > 5) pointer.moved = true;
+        cam.yaw = pointer.yaw + dx * 0.006;
+        cam.pitch = Math.max(-1.35, Math.min(1.35, pointer.pitch + dy * 0.006));
+        hideTip();
+        return;
       }
+      if (mode !== "clouds") return;
+      var found = pickHit(x, y);
+      hoverHit = found ? found.hit : null;
+      if (hoverHit) showTip(cloudTip(hoverHit), x, y);
+      else hideTip();
+    });
+    canvas.addEventListener("pointerup", function () {
+      if (pointer && pointer.moved) suppressClick = true;
+      pointer = null;
+      canvas.classList.remove("mind-atlas-drag");
+    });
+    canvas.addEventListener("pointerleave", function () {
+      if (!pointer) {
+        hoverHit = null;
+        hideTip();
+      }
+    });
+    canvas.addEventListener("wheel", function (event) {
+      if (mode !== "clouds") return;
+      if (event.preventDefault) event.preventDefault();
+      cam.auto = false;
+      cam.goal = Math.max(180, Math.min(2600, cam.goal * Math.exp((event.deltaY || 0) * 0.0012)));
+    }, { passive: false });
+    canvas.addEventListener("click", function (event) {
+      if (suppressClick) {
+        suppressClick = false;
+        return;
+      }
+      var rect = canvas.getBoundingClientRect();
+      var found = pickHit(event.clientX - rect.left, event.clientY - rect.top);
+      goHit(found && found.hit);
     });
 
     slider.addEventListener("input", function () {
@@ -1008,9 +1618,19 @@
 
     function frameLoop() {
       fit();
-      if (!reduceMotion && mode === "clouds" && !container.classList.contains("hidden")) spin += 0.002;
-      if (mode === "clouds") drawStage(current());
-      root.requestAnimationFrame(frameLoop);
+      var shown = mode === "clouds" && !container.classList.contains("hidden");
+      if (shown) {
+        if (!reduceMotion) {
+          if (cam.auto) cam.yaw += 0.012;
+          clock += 0.016;
+        }
+        cam.dist += (cam.goal - cam.dist) * 0.12;
+        cam.tx += (camLook.x - cam.tx) * 0.08;
+        cam.ty += (camLook.y - cam.ty) * 0.08;
+        cam.tz += (camLook.z - cam.tz) * 0.08;
+        drawStage(current());
+      }
+      if (root.requestAnimationFrame) root.requestAnimationFrame(frameLoop);
     }
 
     var started = false;

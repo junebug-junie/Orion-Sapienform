@@ -1,6 +1,6 @@
 ## Why this exists
 
-The Clouds tab on the running Inner Sky card loaded the stored hours, then drew them in a 150-pixel strip. While it waited, the card said "No stored window" and called that a missing window. The drawing rules were built in the page script and never inserted into the page.
+The Clouds tab drew a few flat disks and a wall of notes. The original picture is a cloud of moving dots you can turn, zoom, and click into. The dots on this card are shares of the stored tokens.
 
 ## The broader arc
 
@@ -16,18 +16,17 @@ The running card was still unchecked when the routes shipped, and the check was 
 
 ## What this changes
 
-Clouds fills the card instead of a short black strip. While the hours are on the way, the card says "Loading the stored hours." It opens on the newest stored hour.
+Clouds is a picture you can turn. Drag turns it. The scroll wheel and the + and − buttons zoom. Click a cloud to go inside. Click empty space to come back out. The list beside the picture is the same clouds, with a share bar. While the hours are on the way, the card says "Loading the stored hours." It opens on the newest stored hour.
 
 ## What this does not do
 
-It does not rebuild Hub. The running card stays the broken one until that rebuild. It does not speed the read. It does not backfill a missing hour, and it does not change the reducer.
+It does not change the running page. That page changes only after this merges and the primary checkout is pulled. It does not rebuild Hub. It does not speed the read. It does not backfill a missing hour, and it does not change the reducer. It does not copy the original's message counts. A dot is tokens.
 
 ## Summary
 
-- The atlas stylesheet is inserted into the page. Before this, the function built the style tag and stopped.
-- The picture grows to fill the card. The notes under it do not shrink away. A narrow card stacks the notes under the picture.
-- A wait is not drawn as a missing window.
-- The time slider starts on the newest stored hour, not the oldest.
+- Clouds draws a field of moving dots, one share of the token mass each. Drag turns the field. Scroll zooms. Click a cloud to go inside it.
+- The side list leads with the cloud name, its share, and a bar. The partial-window line, the two unattributed shares, and the unlit rails stay on the card, under that list.
+- The atlas stylesheet is inserted into the page. A wait is not drawn as a missing window. The time slider starts on the newest stored hour.
 
 ## Outcome moved
 
@@ -43,7 +42,7 @@ The Inner Sky card has five tabs. Clouds asks `GET /api/mind-atlas/windows` and 
 
 ## Files changed
 
-- `services/orion-hub/static/js/mind-atlas.js`: insert the stylesheet, say when the hours are loading, open on the newest stored hour.
+- `services/orion-hub/static/js/mind-atlas.js`: draw the token clouds as a turning picture, and keep the loading sentence and the newest hour.
 - `services/orion-hub/static/js/mind-atlas.test.js`: cover those three rules.
 - `docs/superpowers/pr-reports/2026-12-13-mind-atlas-card-draw.md`: this report.
 
@@ -53,7 +52,7 @@ The Inner Sky card has five tabs. Clouds asks `GET /api/mind-atlas/windows` and 
 - Removed:
 - Renamed:
 - Behavior changed: none. The windows route is the same.
-- Compatibility notes: the page script is the only change. A Hub rebuild picks it up.
+- Compatibility notes: the page script is the only change. After merge, a pull on the primary checkout picks it up. A Hub image rebuild does not.
 
 ## Env/config changes
 
@@ -76,8 +75,8 @@ Live, on the running Hub, before this fix: `GET /api/mind-atlas/windows?grain=6h
 ## Evals run
 
 ```text
-No separate eval harness. The node tests cover the stylesheet, the loading sentence, and the newest hour.
-The rebuilt card is not verified. Hub was not restarted.
+No separate eval harness. The node tests cover the stylesheet, the loading sentence, the newest hour, and that a cloud click opens the cloud note.
+A headless page with six sample clouds drew the dots, the names, the share bars, and the zoom buttons. That page is not the running Hub. Hub was not restarted.
 ```
 
 ## Docker/build/smoke checks
@@ -105,7 +104,7 @@ Then reload the Hub page. Do not run that pull until this is merged. The primary
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the running Hub still serves the broken script from the primary checkout. This fix is not on that checkout.
+- Concern: the running Hub still serves the old script from the primary checkout. This picture is not on that checkout. Orion's three review rounds on PR #5087 were about the earlier card, before this picture.
 - Mitigation: after merge, pull on the primary checkout and reload the page. No image rebuild. Until that page is opened, the card is UNVERIFIED. issue #5085 closes only with the stage size, the loading line, and the newest hour, plus the `?v=` token.
 
 - Severity: low

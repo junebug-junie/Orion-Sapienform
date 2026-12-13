@@ -266,7 +266,10 @@
   var LOADING = "Loading the stored hours.";
 
   function gapSentence(phase, row) {
-    if (phase !== "ready" || !row || !row.gap) return null;
+    // A missing slot between stored windows is a gap. A wait, and an empty
+    // result, are not that slot, so they do not use the issue #5028 sentence.
+    if (phase === "loading" && !row) return null;
+    if (!row || !row.gap) return null;
     return row.label || GAP;
   }
 
@@ -283,14 +286,17 @@
   }
 
   var ATLAS_CSS = [
+    "#mindAtlas{container-type:inline-size}",
     ".mind-atlas{display:flex;flex-direction:column;height:100%;min-height:0;color:#efefef;font:12px/1.45 sans-serif}",
+    ".mind-atlas-tools,.mind-atlas-spark,.mind-atlas-foot,.mind-atlas input{flex-shrink:0}",
     ".mind-atlas-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px}",
     ".mind-atlas-tools-label{color:#9c9c9c}",
     ".mind-atlas button{font:inherit;color:#efefef;background:#24354a;border:1px solid rgba(255,255,255,.2);border-radius:6px;padding:2px 8px;cursor:pointer}",
     ".mind-atlas-main{display:flex;flex:1;min-height:0;gap:8px}",
-    ".mind-atlas-stage{position:relative;flex:1;min-width:0;min-height:320px;background:#12141a;border-radius:8px;overflow:hidden}",
+    ".mind-atlas-stage{position:relative;flex:1;min-width:0;min-height:0;background:#12141a;border-radius:8px;overflow:hidden}",
     ".mind-atlas-stage canvas{width:100%;height:100%;display:block}",
     ".mind-atlas-panel{width:34%;min-width:180px;overflow:auto;padding-right:4px}",
+    "@container (max-width:520px){.mind-atlas-main{flex-direction:column}.mind-atlas-panel{width:auto;min-width:0;max-height:40%}}",
     ".mind-atlas-spark{width:100%;height:36px;margin-top:6px}",
     ".mind-atlas-foot{color:#9c9c9c;margin:4px 0 0}",
     ".mind-atlas-crumb{color:#9c9c9c}",
@@ -366,6 +372,8 @@
     var spin = 0.4;
     var phase = "idle";
     var requestId = 0;
+    var loadError = null;
+    var inflight = null;
     var reduceMotion = root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     container.innerHTML = ""
@@ -408,37 +416,55 @@
       return "tokens";
     }
 
-    function apply(next) {
+    function apply(next, keepPlace) {
+      var previous = frame;
       body = next;
-      frame = newestIndex(windows());
+      if (keepPlace && previous < windows().length) frame = previous;
+      else frame = newestIndex(windows());
       slider.max = String(Math.max(0, windows().length - 1));
       slider.value = String(frame);
       paint();
     }
 
-    function refresh() {
+    function refresh(keepPlace) {
       if (fixture) {
         phase = "ready";
-        apply(fixture.windowsBody);
+        loadError = null;
+        apply(fixture.windowsBody, false);
         return Promise.resolve(body);
       }
       var mine = ++requestId;
+      if (inflight) inflight.abort();
+      var controller = typeof AbortController === "function" ? new AbortController() : null;
+      inflight = controller;
+      var timer = root.setTimeout(function () {
+        if (controller) controller.abort();
+      }, 60000);
       phase = "loading";
+      loadError = null;
       paint();
       var query = "/api/mind-atlas/windows?grain=" + encodeURIComponent(grain) + "&lens=" + encodeURIComponent(lens);
-      return fetch(query).then(function (res) {
+      var opts = controller ? { signal: controller.signal } : {};
+      function finish(value) {
+        root.clearTimeout(timer);
+        return value;
+      }
+      var fetchFn = root.fetch || fetch;
+      return fetchFn(query, opts).then(function (res) {
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.json();
       }).then(function (payload) {
-        if (mine !== requestId) return null;
+        if (mine !== requestId) return finish(null);
         phase = "ready";
-        apply(payload);
-        return body;
+        loadError = null;
+        apply(payload, !!keepPlace);
+        return finish(body);
       }).catch(function (err) {
-        if (mine !== requestId) return null;
+        if (mine !== requestId) return finish(null);
         phase = "error";
-        panel.innerHTML = "<p>" + esc(err.message) + "</p>";
-        foot.textContent = "";
+        loadError = err && err.name === "AbortError" ? "The hours did not load." : ((err && err.message) || "The hours did not load.");
+        paint();
+        return finish(null);
       });
     }
 
@@ -510,9 +536,11 @@
     }
 
     function paint() {
-      if (phase === "loading" && !windows().length) {
-        panel.innerHTML = "<p data-loading=\"1\">" + LOADING + "</p>";
-        foot.textContent = LOADING;
+      if ((phase === "loading" || phase === "error") && !windows().length) {
+        var line = phase === "loading" ? LOADING : (loadError || "The hours did not load.");
+        var attr = phase === "loading" ? "data-loading=\"1\"" : "data-load-error=\"1\"";
+        panel.innerHTML = "<p " + attr + ">" + esc(line) + "</p>";
+        foot.textContent = line;
         drawStage(null);
         drawSpark();
         return;
@@ -520,7 +548,10 @@
       var row = current();
       drawStage(row);
       drawSpark();
-      panel.innerHTML = panelHtml(row);
+      var banner = "";
+      if (phase === "loading") banner = "<p data-loading=\"1\">" + esc(LOADING) + "</p>";
+      if (phase === "error" && loadError) banner = "<p data-load-error=\"1\">" + esc(loadError) + "</p>";
+      panel.innerHTML = banner + panelHtml(row);
       var mark = sparkMark(row, lens);
       var when = row ? (row.window_start || "") : "";
       var bits = [grain === "1h" ? "One hour is a zoom." : "Six hours is the map."];
@@ -533,7 +564,7 @@
       var age = newest ? windowAge(newest.window_start, Date.now()) : null;
       if (age) bits.push("Newest stored window " + age.start + ", " + age.hours + " hours old.");
       if (mark.kind === "partial") bits.push(mark.label);
-      var gapLine = gapSentence(windows().length ? "ready" : "idle", row);
+      var gapLine = gapSentence(phase, row);
       if (gapLine) bits.push(gapLine);
       if (row && !row.gap) {
         bits.push(NO_PATH + ": " + share(row.no_correlation_share) + ".");
@@ -866,14 +897,14 @@
         container.querySelectorAll("[data-lens]").forEach(function (button) {
           button.setAttribute("aria-pressed", button === lensBtn ? "true" : "false");
         });
-        refresh();
+        refresh(true);
         return;
       }
       if (grainBtn) {
         grain = grain === "1h" ? "6h" : "1h";
         grainBtn.setAttribute("aria-pressed", grain === "1h" ? "true" : "false");
         grainBtn.textContent = grain === "1h" ? "Back to 6 hours" : "1 hour zoom";
-        refresh();
+        refresh(false);
         return;
       }
       if (home) {
@@ -954,7 +985,7 @@
     function ensure() {
       if (started) return;
       started = true;
-      refresh();
+      refresh(false);
       if (root.requestAnimationFrame) root.requestAnimationFrame(frameLoop);
     }
     bindTabs(function (next) {
@@ -988,7 +1019,10 @@
       var on = button.getAttribute("data-ekg-tab") === name;
       button.setAttribute("aria-selected", on ? "true" : "false");
     });
-    if (root.document) root.document.dispatchEvent(new CustomEvent("ekg-show-brain"));
+    if (root.document) {
+      var EventCtor = root.CustomEvent || CustomEvent;
+      root.document.dispatchEvent(new EventCtor("ekg-show-brain"));
+    }
     if (brain) brain.classList.remove("hidden");
     if (preview) preview.classList.add("hidden");
     if (name === "sky") {

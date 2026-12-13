@@ -25,7 +25,7 @@ It does not rebuild Hub. The running card stays the broken one until that rebuil
 ## Summary
 
 - The atlas stylesheet is inserted into the page. Before this, the function built the style tag and stopped.
-- The picture area has a floor of 320 pixels and grows to fill the card.
+- The picture grows to fill the card. The notes under it do not shrink away. A narrow card stacks the notes under the picture.
 - A wait is not drawn as a missing window.
 - The time slider starts on the newest stored hour, not the oldest.
 
@@ -67,8 +67,8 @@ The Inner Sky card has five tabs. Clouds asks `GET /api/mind-atlas/windows` and 
 ## Tests run
 
 ```text
-node --test services/orion-hub/static/js/mind-atlas.test.js
-12 passed
+NODE_PATH=/tmp/hub-jsdom/node_modules node --test services/orion-hub/static/js/mind-atlas.test.js
+14 passed (jsdom 25, same package the static gate installs)
 ```
 
 Live, on the running Hub, before this fix: `GET /api/mind-atlas/windows?grain=6h&lens=tokens` returned 200 and four windows. The stylesheet tag `mind-atlas-css` was absent. The stage measured 309 by 150. After the same rules were inserted into that open page, the stage measured 121 by 555 and the atlas filled the card (309 by 752). One quiet SQL read of the 6-hour contacts took 16 ms. One Hub response of the same route took 41 seconds while the Hub was busy. The card had already said there was no window.
@@ -112,4 +112,4 @@ cd /mnt/scripts/Orion-Sapienform && git pull --ff-only && scripts/safe_docker_bu
 
 ## PR link
 
-Filled in when the draft is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5087

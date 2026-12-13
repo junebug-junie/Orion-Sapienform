@@ -154,15 +154,24 @@ test("the voyage reaches one source row, and the tract names arrival order", () 
   assert.equal(state.organ, "hub");
   assert.equal(state.correlationId, "cid-1");
   assert.equal(state.ref, "experience:chat_turn:1");
+  assert.equal(atlas.ORDER_NOTE, "order of arrival, not cause");
+  assert.match(atlas.CITE_AGE, /not a call duration/);
+  assert.match(atlas.CITE_GAP, /4566/);
+  assert.equal(atlas.NEAR, "near in time, not on a path");
+});
+
+test("a wait is not a missing window, and the stylesheet is inserted", () => {
   assert.equal(atlas.newestIndex([
     { gap: false },
     { gap: true },
     { gap: false },
   ]), 2);
+  assert.equal(atlas.newestIndex([{ gap: true }, { gap: false }, { gap: true }]), 1);
   assert.equal(atlas.newestIndex([]), 0);
   assert.equal(atlas.gapSentence("loading", null), null);
   assert.equal(atlas.gapSentence("ready", null), null);
   assert.match(atlas.gapSentence("ready", { gap: true, label: "missing window (issue #5028). Not a quiet hour." }), /5028/);
+  assert.match(atlas.gapSentence("error", { gap: true, label: "missing window (issue #5028). Not a quiet hour." }), /5028/);
   assert.equal(atlas.LOADING.includes("5028"), false);
   const held = [];
   const style = atlas.installCss({
@@ -172,10 +181,90 @@ test("the voyage reaches one source row, and the tract names arrival order", () 
   });
   assert.equal(held.length, 1);
   assert.equal(style.id, "mind-atlas-css");
-  assert.match(style.textContent, /min-height:320px/);
-  assert.match(style.textContent, /\.mind-atlas\{display:flex/);
-  assert.equal(atlas.ORDER_NOTE, "order of arrival, not cause");
-  assert.match(atlas.CITE_AGE, /not a call duration/);
-  assert.match(atlas.CITE_GAP, /4566/);
-  assert.equal(atlas.NEAR, "near in time, not on a path");
+  assert.match(style.textContent, /flex-shrink:0/);
+  assert.match(style.textContent, /@container \(max-width:520px\)/);
+  assert.equal(style.textContent.includes("min-height:320px"), false);
+});
+
+let JSDOM = null;
+try { ({ JSDOM } = require("jsdom")); } catch (_) { JSDOM = null; }
+
+test("mount inserts the stylesheet and says the hours are loading", { skip: !JSDOM }, async () => {
+  const dom = new JSDOM(`<!doctype html><body>
+    <div id="ekgAtlasTabs">
+      <button type="button" data-ekg-tab="sky">Inner Sky</button>
+      <button type="button" data-ekg-tab="clouds">Clouds</button>
+    </div>
+    <div id="stateVisualizerContainer"></div>
+    <iframe id="innerSkyFrame"></iframe>
+    <div id="biometricsPreviewContainer"></div>
+    <div id="mindAtlas"></div>
+  </body>`);
+  const win = dom.window;
+  win.HTMLCanvasElement.prototype.getContext = () => ({
+    setTransform() {}, clearRect() {}, fillRect() {}, fillText() {},
+    beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
+  });
+  win.requestAnimationFrame = () => 0;
+  win.setTimeout = () => 0;
+  win.clearTimeout = () => {};
+  win.matchMedia = () => ({ matches: true });
+  let release;
+  win.fetch = () => new Promise((resolve) => { release = resolve; });
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  global.window = win;
+  global.document = win.document;
+  const resolved = require.resolve("./mind-atlas.js");
+  delete require.cache[resolved];
+  const fresh = require("./mind-atlas.js");
+  try {
+    fresh.mount(win.document.getElementById("mindAtlas"), {});
+    const style = win.document.getElementById("mind-atlas-css");
+    assert.ok(style);
+    assert.match(style.textContent, /\.mind-atlas\{display:flex/);
+    win.document.querySelector('[data-ekg-tab="clouds"]').click();
+    assert.ok(win.document.querySelector("[data-loading='1']"));
+    assert.match(win.document.querySelector("[data-panel]").textContent, /Loading the stored hours/);
+    assert.equal(win.document.body.textContent.includes("5028"), false);
+    release({
+      ok: true,
+      json: async () => ({ windows: [
+        { gap: false, window_start: "2026-12-12T00:00:00Z", concepts: [], contacts: [] },
+        { gap: false, window_start: "2026-12-12T18:00:00Z", concepts: [], contacts: [], partial: true },
+      ] }),
+    });
+    await new Promise((done) => setImmediate(done));
+    const slider = win.document.querySelector("[data-slider]");
+    assert.equal(slider.value, "1");
+    assert.match(win.document.querySelector("[data-foot]").textContent, /2026-12-12T18:00:00Z/);
+    slider.value = "0";
+    slider.dispatchEvent(new win.Event("input"));
+    let releaseLens;
+    win.fetch = () => new Promise((resolve) => { releaseLens = resolve; });
+    win.document.querySelector("[data-lens='gpu']").click();
+    assert.ok(win.document.querySelector("[data-loading='1']"));
+    assert.match(win.document.querySelector("[data-foot]").textContent, /2026-12-12T18:00:00Z/);
+    releaseLens({
+      ok: true,
+      json: async () => ({ windows: [
+        { gap: false, window_start: "2026-12-12T00:00:00Z", concepts: [], contacts: [] },
+        { gap: false, window_start: "2026-12-12T18:00:00Z", concepts: [], contacts: [], partial: true },
+      ] }),
+    });
+    await new Promise((done) => setImmediate(done));
+    assert.equal(win.document.querySelector("[data-slider]").value, "0");
+    assert.match(win.document.querySelector("[data-foot]").textContent, /2026-12-12T00:00:00Z/);
+    win.fetch = () => Promise.reject(new Error("HTTP 503"));
+    win.document.querySelector("[data-lens='messages']").click();
+    await new Promise((done) => setImmediate(done));
+    assert.ok(win.document.querySelector("[data-load-error='1']"));
+    assert.match(win.document.querySelector("[data-foot]").textContent, /Newest stored window 2026-12-12T18:00:00Z/);
+  } finally {
+    delete require.cache[resolved];
+    if (previousWindow === undefined) delete global.window;
+    else global.window = previousWindow;
+    if (previousDocument === undefined) delete global.document;
+    else global.document = previousDocument;
+  }
 });

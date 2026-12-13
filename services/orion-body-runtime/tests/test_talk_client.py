@@ -118,6 +118,10 @@ def test_audio_response_plays_and_other_frames_do_not():
     class _WS:
         def __init__(self, frames):
             self._frames = list(frames)
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
 
         async def recv(self):
             if not self._frames:
@@ -141,21 +145,35 @@ def test_audio_response_plays_and_other_frames_do_not():
 
     asyncio.run(_main())
     assert played == ["QUFB"]   # only the audio frame reached the speaker path
+    assert ws.sent == [{"type": "playback_done", "audio_origin": "car", "ok": True}]
 
 
 def test_playback_failure_is_logged_not_raised():
     class _WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
         async def recv(self):
-            return json.dumps({"audio_response": "QUFB"})
+            if self.sent:
+                await asyncio.sleep(3600)
+            return json.dumps({"audio_response": "QUFB", "correlation_id": "corr-1"})
 
     def _boom(_b64):
         raise RuntimeError("aplay exit 1")
 
+    ws = _WS()
+
     async def _main():
         stop = asyncio.Event()
-        task = asyncio.create_task(TalkClient._pump_replies(_WS(), _boom, stop))
+        task = asyncio.create_task(TalkClient._pump_replies(ws, _boom, stop))
         await asyncio.sleep(0.2)
         stop.set()
         task.cancel()
 
     asyncio.run(_main())   # must not raise; the outer loop keeps the socket
+    assert ws.sent == [{
+        "type": "playback_done", "audio_origin": "car", "ok": False, "correlation_id": "corr-1",
+    }]

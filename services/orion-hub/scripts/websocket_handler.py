@@ -514,12 +514,9 @@ async def drain_queue(
                     (perf_counter() - queued_at) * 1000.0,
                     queue.qsize(),
                 )
-                # Explore-talk quiet clock: the reply audio has left Hub to the
-                # car socket -- that is "the speaker has finished the reply"
-                # from Hub's side (the spec starts the next quiet here, not at
-                # turn start). No-op for non-car sockets.
-                if connection_id is not None:
-                    explore_talk.note_playback_done(connection_id)
+                # Quiet does not start here. Hub finishing the send is not the
+                # speaker finishing. The Pi reports aplay's result as
+                # playback_done, and that is what arms the clock.
             queue.task_done()
             await asyncio.sleep(0.01)
     except asyncio.CancelledError:
@@ -716,6 +713,7 @@ async def synthesize_tts_reply(
         )
         return {
             "audio_response": result.audio_b64,
+            "correlation_id": correlation_id,
             # Not `text` — the UI treats d.text like llm_response and would duplicate the bubble.
             "tts_source_text": text,
             "tts_meta": {
@@ -991,7 +989,18 @@ async def websocket_endpoint(websocket: WebSocket):
             # the chat session_id.
             if (str(data.get("audio_origin") or "").strip() == "car"
                     or explore_talk.is_car_socket(connection_id)):
+                if str(data.get("type") or "").strip() == "playback_done":
+                    if explore_talk.is_car_socket(connection_id):
+                        explore_talk.note_device_playback(
+                            connection_id,
+                            ok=bool(data.get("ok")),
+                            correlation_id=str(data.get("correlation_id") or "").strip() or None,
+                        )
+                    continue
                 if not bool(getattr(settings, "HUB_EXPLORE_TALK_ENABLED", False)):
+                    explore_talk.refuse_car_claim(
+                        connection_id, reason="switch_off", peer=client_meta.get("client_host"),
+                    )
                     await _safe_ws_send_json(websocket, {
                         "error": "Car audio is off (HUB_EXPLORE_TALK_ENABLED=false).",
                         "state": "idle",
@@ -1002,6 +1011,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     client_meta.get("client_host"),
                     str(getattr(settings, "HUB_EXPLORE_TALK_CAR_IPS", "") or ""),
                 ):
+                    explore_talk.refuse_car_claim(
+                        connection_id, reason="host", peer=client_meta.get("client_host"),
+                    )
                     await _safe_ws_send_json(websocket, {
                         "error": "Car claim refused: this host is not the car.",
                         "state": "idle",
@@ -1027,7 +1039,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                 # A car socket speaks into her open browser thread, never its
                 # own id and never "unknown": resolve it here per message.
-                data["session_id"] = explore_talk.live_browser_session()
+                data["session_id"] = explore_talk.resolve_car_browser_session(connection_id)
                 if not data["session_id"]:
                     await _safe_ws_send_json(websocket, {
                         "error": "No open browser thread; the car cannot start a turn.",
@@ -1055,6 +1067,13 @@ async def websocket_endpoint(websocket: WebSocket):
             # otherwise only arrives on an outbound message), so outreach posts
             # to its fallback session rather than the thread on screen.
             if str(data.get("type") or "").strip() == "session_hello":
+                # A refused car claim must not join the fan-out on a later
+                # handshake. Mail would play on the speaker.
+                if explore_talk.car_claim_barred(connection_id):
+                    logger.warning(
+                        "explore_talk_car_claim_barred_hello conn=%s", connection_id,
+                    )
+                    continue
                 # A session_hello handshake is a browser tab (a car socket
                 # never sends one): this is where the outbound registries are
                 # joined and where Hub learns her open thread for car turns.
@@ -2443,6 +2462,7 @@ async def websocket_endpoint(websocket: WebSocket):
         # blip must not keep the old quiet running), and her open-thread
         # bookkeeping drops this socket either way.
         explore_talk.drop_car_socket(connection_id)
+        explore_talk.drop_car_claim(connection_id)
         _CAR_SOCKETS.pop(connection_id, None)
         explore_talk.drop_browser_session(connection_id)
         if endogenous_outreach is not None:
@@ -2532,7 +2552,7 @@ async def run_car_clock_line(
         client_meta={"audio_origin": "car", "car_lease_id": lease_id},
         # Orion's own line, not a turn Juniper typed: no affect capture, no
         # browser-turn body gate (issue #4932 stays gated to her browser).
-        utterance_origin="orion",
+        utterance_origin="orion",  # passed through; a clock line is Orion's, not hers
         caller_outside_docker=False,
         turn_origin=explore_talk.TURN_ORIGIN_CAR_CLOCK,
     )

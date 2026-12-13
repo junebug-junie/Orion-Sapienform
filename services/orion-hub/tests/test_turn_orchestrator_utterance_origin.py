@@ -236,6 +236,36 @@ async def test_run_unified_turn_passes_juniper_utterance_origin() -> None:
 
 
 @pytest.mark.asyncio
+async def test_run_unified_turn_keeps_orion_as_the_speaker() -> None:
+    captured: dict = {}
+
+    async def _fake_execute_unified_turn(**kwargs):
+        captured.update(kwargs)
+        return [{"type": "final", "correlation_id": _CORR_ID, "llm_response": "hi"}]
+
+    class _FakeWS:
+        async def send_json(self, _frame: dict) -> None:
+            return None
+
+    with patch(
+        "orion.hub.turn_orchestrator.execute_unified_turn",
+        _fake_execute_unified_turn,
+    ):
+        await run_unified_turn(
+            _FakeWS(),
+            bus=MagicMock(),
+            correlation_id=_CORR_ID,
+            session_id="sess-1",
+            user_message="Quiet at the car.",
+            utterance_origin="orion",
+            turn_origin="car_clock",
+        )
+
+    assert captured.get("utterance_origin") == "orion"
+    assert captured.get("turn_origin") == "car_clock"
+
+
+@pytest.mark.asyncio
 async def test_execute_unified_turn_uses_mind_appraisal_text_for_stance_not_harness() -> None:
     """Stance/Mind see the short subject; the motor still gets the full prompt."""
     kickoff = (

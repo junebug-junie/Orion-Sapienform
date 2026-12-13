@@ -61,8 +61,14 @@ TURN_ORIGINS = frozenset(
 TICK_DECISIONS = frozenset(
     {"spoke", "empty_line", "skipped_lease", "skipped_turn_running",
      "skipped_no_browser_thread", "skipped_no_runner", "socket_dropped",
-     "quiet_cleared_user_turn", "session_ended_latch"}
+     "quiet_cleared_user_turn", "session_ended_latch",
+     "playback_device_accepted", "playback_device_failed",
+     "car_claim_refused"}
 )
+
+# The spoke row keeps the line itself, capped, so a later read can see what
+# was said. A phrase list that rejects "I noticed" is not a check.
+SPOKE_TEXT_MAX = 400
 
 
 def car_host_allowed(host: Optional[str], allowlist_csv: str) -> bool:
@@ -265,7 +271,7 @@ class ExploreTalkClock:
             return
         quiet = float(self._quiet_sec())
         if quiet <= 0:
-            # Zero means he only answers her -- no clock line ever.
+            # Zero means Orion only answers her. No clock line ever.
             return
         self._schedule(quiet)
 
@@ -296,7 +302,7 @@ class ExploreTalkClock:
         ok, reason = lease_speakable(state)
         lease_id = getattr(getattr(state, "orion_session", None), "lease_id", None)
         if not ok:
-            # "If the lease ended during the quiet, he does not speak." The
+            # If the lease ended during the quiet, Orion does not speak. The
             # clock stops here; only new playback on a live session re-arms.
             self._store.record("skipped_lease", reason=reason, lease_id=lease_id)
             return
@@ -340,10 +346,11 @@ class ExploreTalkClock:
                 correlation_id=correlation_id,
             )
             return
+        spoken = str(text).strip()
         self._store.record(
             "spoke", lease_id=lease_id, session_id=browser_session,
             correlation_id=correlation_id,
-            extra={"chars": len(str(text))},
+            extra={"chars": len(spoken), "text": spoken[:SPOKE_TEXT_MAX]},
         )
 
 
@@ -366,8 +373,12 @@ _browser_sessions: Dict[str, str] = {}
 
 def note_browser_session(connection_id: str, session_id: Optional[str]) -> None:
     sid = str(session_id or "").strip()
-    if sid:
-        _browser_sessions[connection_id] = sid
+    if not sid:
+        return
+    # A repeat note moves this tab to the end, so "most recent" is the tab
+    # that last spoke, not the tab that connected last and then sat idle.
+    _browser_sessions.pop(connection_id, None)
+    _browser_sessions[connection_id] = sid
 
 
 def drop_browser_session(connection_id: str) -> None:
@@ -375,11 +386,12 @@ def drop_browser_session(connection_id: str) -> None:
 
 
 def live_browser_session() -> Optional[str]:
-    """The thread to run a car turn in: the most recent live browser session.
-    None means no browser thread -- fail closed, never "unknown"."""
+    """The thread a new car claim may pin: the browser tab noted most recently.
+    None means no browser thread. Never "unknown". A second person's newer
+    tab can still win this lookup. The socket carries no person id, so the
+    car pins the first thread it resolves and does not follow a later tab."""
     if not _browser_sessions:
         return None
-    # Dicts keep insertion order; last noted is her most recent thread.
     return next(reversed(_browser_sessions.values()))
 
 
@@ -395,7 +407,7 @@ def wire_clock_at_startup() -> None:
         clock._lease_state = lambda: physical_body_presence.state
     except Exception as exc:  # noqa: BLE001
         logger.warning("explore_talk_lease_getter_failed err=%s", exc)
-    clock._browser_session = live_browser_session
+    clock._browser_session = clock_browser_session
 
 
 # Car sockets that passed the host check, by connection_id. websocket_handler
@@ -405,8 +417,35 @@ _car_sockets: Dict[str, Dict[str, Any]] = {}
 
 
 def register_car_socket(connection_id: str, *, lease_id: Optional[str]) -> None:
-    _car_sockets[connection_id] = {"lease_id": lease_id}
+    _refused_car_claims.discard(connection_id)
+    _car_sockets[connection_id] = {"lease_id": lease_id, "session_id": None}
     clock.attach_car_socket(connection_id)
+
+
+def resolve_car_browser_session(connection_id: str) -> Optional[str]:
+    """Pin the car to the first live browser thread it finds, then keep it.
+
+    A tab that connects later does not steal the thread. None until a browser
+    thread exists, and never "unknown".
+    """
+    entry = _car_sockets.get(connection_id)
+    if entry is None:
+        return None
+    pinned = str(entry.get("session_id") or "").strip()
+    if pinned:
+        return pinned
+    current = live_browser_session()
+    if current:
+        entry["session_id"] = current
+    return current
+
+
+def clock_browser_session() -> Optional[str]:
+    """The quiet clock speaks into the armed car socket's pinned thread."""
+    cid = clock.armed_connection
+    if not cid:
+        return None
+    return resolve_car_browser_session(cid)
 
 
 def drop_car_socket(connection_id: str) -> None:
@@ -429,3 +468,52 @@ def note_playback_done(connection_id: str) -> None:
 def note_user_turn(connection_id: str) -> None:
     if connection_id in _car_sockets:
         clock.note_user_turn(connection_id)
+
+
+# A socket that claimed audio_origin=car and was refused. It must not later
+# send session_hello and join notifications, outreach, or the room relay:
+# that would play mail on the speaker. Cleared when the socket drops.
+_refused_car_claims: set[str] = set()
+
+
+def refuse_car_claim(connection_id: str, *, reason: str, peer: Optional[str]) -> None:
+    _refused_car_claims.add(connection_id)
+    store.record(
+        "car_claim_refused",
+        reason=reason,
+        extra={"peer": str(peer or ""), "connection_id": connection_id},
+    )
+
+
+def car_claim_barred(connection_id: str) -> bool:
+    return connection_id in _refused_car_claims
+
+
+def drop_car_claim(connection_id: str) -> None:
+    _refused_car_claims.discard(connection_id)
+
+
+def note_device_playback(
+    connection_id: str, *, ok: bool, correlation_id: Optional[str] = None
+) -> None:
+    """The Pi reported aplay's result. Quiet starts only when the device
+    accepted the bytes. Hub finishing the send is not the speaker finishing.
+    Accepted is still not proof she heard it."""
+    entry = _car_sockets.get(connection_id)
+    if entry is None:
+        return
+    lease_id = entry.get("lease_id")
+    if ok:
+        store.record(
+            "playback_device_accepted",
+            lease_id=lease_id,
+            correlation_id=correlation_id,
+        )
+        clock.note_playback_done(connection_id)
+        return
+    store.record(
+        "playback_device_failed",
+        reason="aplay_failed",
+        lease_id=lease_id,
+        correlation_id=correlation_id,
+    )

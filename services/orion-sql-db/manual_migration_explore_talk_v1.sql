@@ -10,15 +10,19 @@
 -- for outreach decisions, replayed here. The audio patch does not merge without
 -- this table (issue #5034).
 --
--- Single writer: services/orion-hub/scripts/explore_talk.py::ExploreTalkTickStore.record
+-- Single writer: services/orion-hub/scripts/explore_talk.py::ExploreTalkStore.record
 -- (the one choke point every tick decision funnels through).
 --
 -- turn_origin (issue #5034, second half): each spoken chat turn row says whether
 -- it was the quiet clock (car_clock), Juniper's voice at the car (car_voice),
--- text she typed (typed), or a browser mic turn (browser_voice). NULL means a
--- turn from before this column existed, or a lane that does not stamp (HTTP
--- fallback, retro guest). Column-for-column identical on the AI Town mirror
--- table, matching the existing chat_history_log / aitown_chat_history_log rule.
+-- or text she typed (typed). A browser mic turn stays NULL, like every row
+-- from before this column existed, and like a lane that does not stamp (HTTP
+-- fallback, retro guest). The AI Town mirror gets the same column. That mirror
+-- is hidden from orion_readonly on purpose (scripts/sql/scope_orion_readonly_off_aitown.sql).
+-- This file runs as the migration role, which can see the table. IF EXISTS
+-- skips only a database that never created the mirror. It does not skip a
+-- table the read role is walled off from, and it does not grant that role
+-- the town table.
 --
 -- Apply: psql "$POSTGRES_URI" -f services/orion-sql-db/manual_migration_explore_talk_v1.sql
 
@@ -31,7 +35,9 @@ create table if not exists explore_talk_tick_log (
     decision text not null check (decision in (
         'spoke', 'empty_line', 'skipped_lease', 'skipped_turn_running',
         'skipped_no_browser_thread', 'skipped_no_runner', 'socket_dropped',
-        'quiet_cleared_user_turn', 'session_ended_latch'
+        'quiet_cleared_user_turn', 'session_ended_latch',
+        'playback_device_accepted', 'playback_device_failed',
+        'car_claim_refused'
     )),
     reason text,
     lease_id text,
@@ -48,3 +54,14 @@ create index if not exists idx_explore_talk_tick_log_decision
 
 alter table chat_history_log add column if not exists turn_origin text;
 alter table if exists aitown_chat_history_log add column if not exists turn_origin text;
+
+-- orion_readonly SELECT. New tables also pick up the postgres default ACL
+-- ({orion_readonly=r/postgres}), and this line is the explicit grant so a
+-- database without that default still lets Orion read the tick log. The town
+-- mirror is not granted here.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly') THEN
+        GRANT SELECT ON explore_talk_tick_log TO orion_readonly;
+    END IF;
+END $$;

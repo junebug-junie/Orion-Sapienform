@@ -1420,6 +1420,10 @@ async def _execute_unified_turn_body(
     stance_inputs: dict[str, Any] = {"user_message": stance_user_message}
     if utterance_origin in ("juniper", "orion"):
         stance_inputs["utterance_origin"] = utterance_origin
+    if turn_origin:
+        # car_clock / car_voice / typed. Stance and the act lane can tell a
+        # line Orion started from one Juniper asked for. Browser turns omit it.
+        stance_inputs["turn_origin"] = turn_origin
     if appraisal:
         # The task the motor gets, as the stance may read it (the stance view when one
         # was given). stance_inputs["user_message"] must match
@@ -2157,19 +2161,28 @@ async def _publish_unified_turn_chat_history(
                 "session_id": session,
             }
 
-    envelopes = [
-        build_chat_history_envelope(
-            content=user_message,
-            role="user",
-            session_id=session,
-            correlation_id=correlation_id,
-            speaker=str(user_id or "user"),
-            tags=[mode_tag],
-            message_id=f"{correlation_id}:user",
-            memory_status="accepted",
-            memory_tier="ephemeral",
-            client_meta=dict(client_meta) if client_meta else None,
-        ),
+    # A clock line's instruction is not something Juniper said. Do not store
+    # it as the user half. The spoken reply is the assistant half. The model
+    # still received the instruction as this turn's user_message.
+    clock_line = turn_origin == "car_clock"
+    stored_prompt = "" if clock_line else user_message
+    envelopes = []
+    if not clock_line:
+        envelopes.append(
+            build_chat_history_envelope(
+                content=user_message,
+                role="user",
+                session_id=session,
+                correlation_id=correlation_id,
+                speaker=str(user_id or "user"),
+                tags=[mode_tag],
+                message_id=f"{correlation_id}:user",
+                memory_status="accepted",
+                memory_tier="ephemeral",
+                client_meta=dict(client_meta) if client_meta else None,
+            )
+        )
+    envelopes.append(
         build_chat_history_envelope(
             content=response_text,
             role="assistant",
@@ -2181,12 +2194,12 @@ async def _publish_unified_turn_chat_history(
             message_id=f"{correlation_id}:assistant",
             reasoning_trace=reasoning_trace,
             client_meta=dict(client_meta) if client_meta else None,
-        ),
-    ]
+        )
+    )
     await publish_chat_history(bus, envelopes)
 
     env_turn = build_chat_turn_envelope(
-        prompt=user_message,
+        prompt=stored_prompt,
         response=response_text,
         session_id=session,
         correlation_id=correlation_id,
@@ -2638,7 +2651,7 @@ async def run_unified_turn(
             harness_step_queue=step_queue,
             cockpit_sink=cockpit_sink,
             cockpit_run_holder=cockpit_run_holder,
-            utterance_origin="juniper" if utterance_origin == "juniper" else None,
+            utterance_origin=utterance_origin if utterance_origin in ("juniper", "orion") else None,
             client_meta=client_meta,
             draft_preview=draft_first,
             caller_outside_docker=caller_outside_docker,

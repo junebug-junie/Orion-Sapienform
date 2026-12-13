@@ -142,6 +142,17 @@ def test_blank_rows_contribute_nothing() -> None:
     assert rows_to_history_messages([{"prompt": "  ", "response": None}], max_turns=10) == []
 
 
+def test_clock_instruction_is_not_replayed_as_her_words() -> None:
+    rows = [{
+        "prompt": "Quiet at the car. Say one short thing.",
+        "response": "What do you want to look at next?",
+        "turn_origin": "car_clock",
+    }]
+    got = rows_to_history_messages(rows, max_turns=10)
+    assert [m["role"] for m in got] == ["assistant"]
+    assert "Quiet at the car" not in got[0]["content"]
+
+
 # --------------------------------------------------------------------------
 # Emptiness detection
 # --------------------------------------------------------------------------

@@ -73,7 +73,11 @@ def rows_to_history_messages(
         # halves of a turn share it. Absent -> no "ts" key, never invented.
         ts = _row_ts(row.get("created_at"))
         extra = {"ts": ts} if ts else {}
-        if prompt:
+        # A clock line stores its instruction in the prompt half only on rows
+        # written before this skip. turn_origin=car_clock is Orion speaking,
+        # not Juniper. Keep the reply. Drop the instruction.
+        origin = str(row.get("turn_origin") or "").strip()
+        if prompt and origin != "car_clock":
             messages.append({"role": "user", "content": prompt, **extra})
         if response and not _is_error_shaped(response):
             messages.append({"role": "assistant", "content": response, **extra})
@@ -187,13 +191,24 @@ def fetch_recent_rows(
     # max_turns could return fewer messages than the window allows.
     row_limit = max(1, int(max_turns) * 2)
 
-    engine = create_engine(uri, pool_pre_ping=True)
-    try:
-        with engine.connect() as conn:
-            rows = (
-                conn.execute(
-                    text(
+    params = {
+        "sid": str(session_id),
+        "max_age_secs": float(max_age_hours) * 3600.0,
+        "lim": row_limit,
+    }
+    # turn_origin lets a clock line's instruction stay out of the user half.
+    # Before the migration the column is absent: retry without it, and every
+    # prompt is still a user line (no clock rows exist yet).
+    sql_with_origin = """
+                        SELECT prompt, response, created_at, turn_origin FROM chat_history_log
+                        WHERE session_id = :sid
+                          AND created_at >= now() - make_interval(secs => :max_age_secs)
+                          AND coalesce(client_meta->>'unsolicited', '') <> 'true'
+                          AND coalesce(client_meta->>'room_claude', '') = ''
+                        ORDER BY created_at DESC
+                        LIMIT :lim
                         """
+    sql_without_origin = """
                         SELECT prompt, response, created_at FROM chat_history_log
                         WHERE session_id = :sid
                           -- secs, not hours: make_interval's hours arg is int,
@@ -205,16 +220,19 @@ def fetch_recent_rows(
                         ORDER BY created_at DESC
                         LIMIT :lim
                         """
-                    ),
-                    {
-                        "sid": str(session_id),
-                        "max_age_secs": float(max_age_hours) * 3600.0,
-                        "lim": row_limit,
-                    },
-                )
-                .mappings()
-                .all()
-            )
+
+    def _read(conn, sql: str):
+        return conn.execute(text(sql), params).mappings().all()
+
+    engine = create_engine(uri, pool_pre_ping=True)
+    try:
+        with engine.connect() as conn:
+            try:
+                rows = _read(conn, sql_with_origin)
+            except Exception as exc:
+                if "turn_origin" not in str(exc):
+                    raise
+                rows = _read(conn, sql_without_origin)
     finally:
         engine.dispose()
 

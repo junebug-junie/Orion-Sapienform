@@ -904,6 +904,36 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("vision_events.stream_id check failed: %s", e)
 
+    # Explore-talk turn_origin. Hand-applied (manual_migration_explore_talk_v1.sql).
+    # Until the column is there, chat turns still write and the stamp is omitted.
+    # A missing column must not fail the whole insert.
+    try:
+        from app import worker as _worker
+
+        with engine.connect() as conn:
+            chat_ready = conn.exec_driver_sql(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name = 'chat_history_log' AND column_name = 'turn_origin'"
+            ).first() is not None
+            town_ready = conn.exec_driver_sql(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name = 'aitown_chat_history_log' AND column_name = 'turn_origin'"
+            ).first() is not None
+        _worker.set_chat_turn_origin_ready(chat=chat_ready, town=town_ready)
+        if not chat_ready:
+            logger.error(
+                "chat_history_log.turn_origin MISSING -- turns still write, the stamp is omitted; "
+                "apply services/orion-sql-db/manual_migration_explore_talk_v1.sql"
+            )
+    except Exception as e:
+        logger.error("chat turn_origin check failed: %s", e)
+        try:
+            from app import worker as _worker
+
+            _worker.set_chat_turn_origin_ready(chat=False, town=False)
+        except Exception:
+            logger.error("chat turn_origin fail-closed set failed", exc_info=True)
+
     # Deliberately NOT inside the long bootstrap transaction above, and
     # verified rather than assumed. Backs
     # orion/substrate/metacog_trend_signals.py::latest_biometrics_induction_by_node,

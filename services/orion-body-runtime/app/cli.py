@@ -329,54 +329,125 @@ def _session_from_daemon() -> dict:
         return {}
 
 
-def capture_held_clip(max_sec: float = 30.0) -> str | None:
-    """Hold-to-talk capture: record while Enter is HELD, stop on release.
+def read_talk_key(stdin, *, stop_check, timeout: float = 0.2) -> str | None:
+    """One key, or None on timeout. "" means stop or EOF.
 
-    The mic is open only for this call -- the room is never recorded between
-    turns (spec privacy line). Returns base64 wav, or None if nothing was
-    held. Uses arecord on the fitted C920 mic; as user hermes (not in the
-    audio group) arecord prints "no soundcards found", which raises here
-    rather than silently producing silence -- run this command as a user with
-    mic access, and it says so."""
+    A terminal does not report key-up, so Enter is a press, not a hold.
+    select returns on the timeout so a session end is not stuck in read(1).
+    """
+    if stop_check():
+        return ""
+    readable, _, _ = select.select([stdin], [], [], timeout)
+    if stop_check():
+        return ""
+    if not readable:
+        return None
+    chunk = stdin.read(1)
+    return chunk if chunk else ""
+
+
+def finish_arecord(proc) -> str | None:
+    """Stop arecord and return base64 wav, or None when the bytes are not a wav.
+
+    stderr is kept. "no soundcards found" is printed. A terminate that still
+    leaves a RIFF header of at least 100 bytes is a clip. Anything else is not.
+    """
+    import base64
+    import subprocess
+
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    try:
+        stdout, stderr = proc.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        stdout, stderr = proc.communicate(timeout=2)
+    err = (stderr or b"").decode("utf-8", errors="replace").strip()
+    if not stdout or not stdout.startswith(b"RIFF") or len(stdout) < 100:
+        if err:
+            print(err, file=sys.stderr)
+        elif proc.returncode not in (0, None, -15):
+            print(f"arecord exit {proc.returncode}", file=sys.stderr)
+        return None
+    return base64.b64encode(stdout).decode("ascii")
+
+
+def capture_held_clip(
+    max_sec: float = 30.0,
+    *,
+    stop_check=None,
+    read_key=None,
+    spawn=None,
+    clock=None,
+) -> str | None:
+    """Press Enter to start, press Enter again to send.
+
+    The mic stays closed until the first Enter. A terminal cannot see a key
+    release, so this is two presses, not a hold. stop_check ends the wait
+    without a clip. arecord's stderr is printed when the clip is not a wav.
+    """
+    stop_check = stop_check or (lambda: False)
+    clock = clock or time.monotonic
+    spawn = spawn or _spawn_arecord
+    if read_key is None:
+        print("Press ENTER to talk, ENTER again to send. Ctrl-C ends talk.", file=sys.stderr)
+        try:
+            tty = __import__("tty")
+            with tty.setcbreak(sys.stdin.fileno()):
+                return _capture_loop(
+                    max_sec,
+                    stop_check=stop_check,
+                    read_key=lambda: read_talk_key(sys.stdin, stop_check=stop_check),
+                    spawn=spawn,
+                    clock=clock,
+                )
+        except Exception as exc:  # noqa: BLE001
+            print(f"capture aborted: {exc}", file=sys.stderr)
+            return None
+    return _capture_loop(
+        max_sec, stop_check=stop_check, read_key=read_key, spawn=spawn, clock=clock,
+    )
+
+
+def _spawn_arecord():
     import subprocess
 
     mic = os.environ.get("ORION_BODY_AUDIO_MIC", "plughw:1,0")
-    print("Hold ENTER to talk; release to send. Ctrl-C ends the session talk.", file=sys.stderr)
+    return subprocess.Popen(
+        ["arecord", "-q", "-t", "wav", "-D", mic],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
+def _capture_loop(max_sec, *, stop_check, read_key, spawn, clock) -> str | None:
+    while True:
+        key = read_key()
+        if key == "":
+            return None
+        if key == "\n":
+            break
     try:
-        proc = subprocess.Popen(
-            ["arecord", "-q", "-t", "wav", "-D", mic],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
+        proc = spawn()
     except OSError as exc:
         print(f"capture failed to start: {exc}", file=sys.stderr)
         return None
+    start = clock()
     try:
-        termios = __import__("termios")
-        tty = __import__("tty")
-        with tty.setcbreak(sys.stdin.fileno()):
-            while True:  # wait for Enter press
-                if sys.stdin.read(1) == "\n":
-                    break
-        import time as _time
-
-        start = _time.monotonic()
-        while _time.monotonic() - start < max_sec:
-            if not sys.stdin.read(1):  # released / no key held
+        while clock() - start < max_sec:
+            key = read_key()
+            if key == "" or key == "\n":
                 break
     except Exception as exc:  # noqa: BLE001
         print(f"capture aborted: {exc}", file=sys.stderr)
-        proc.kill()
+        try:
+            proc.kill()
+        except Exception:
+            pass
         return None
-    finally:
-        pass
-    proc.terminate()
-    wav = proc.stdout.read()
-    if not wav or len(wav) < 100:
-        return None
-    import base64
-
-    return base64.b64encode(wav).decode("ascii")
+    return finish_arecord(proc)
 
 
 def cmd_talk(args: argparse.Namespace) -> int:
@@ -400,10 +471,16 @@ def cmd_talk(args: argparse.Namespace) -> int:
 
     async def _main() -> int:
         stop = asyncio.Event()
+        capture_stop = threading.Event()
         loop = asyncio.get_running_loop()
+
+        def _stop_all() -> None:
+            capture_stop.set()
+            stop.set()
+
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
-                loop.add_signal_handler(sig, stop.set)
+                loop.add_signal_handler(sig, _stop_all)
             except NotImplementedError:
                 pass
 
@@ -412,7 +489,7 @@ def cmd_talk(args: argparse.Namespace) -> int:
 
         client = TalkClient(
             lease_id_provider=lease_provider,
-            capture_fn=capture_held_clip,
+            capture_fn=lambda: capture_held_clip(stop_check=capture_stop.is_set),
         )
         run_task = asyncio.create_task(client.run_forever(stop))
         # Ending the session stops the mic and the speaker path: poll the
@@ -422,7 +499,9 @@ def cmd_talk(args: argparse.Namespace) -> int:
             current = _session_from_daemon()
             if current.get("lease_id") != lease_id or current.get("status") != "live":
                 print("session ended: talk stopped", file=sys.stderr)
+                capture_stop.set()
                 stop.set()
+        capture_stop.set()
         run_task.cancel()
         return 0
 

@@ -179,6 +179,7 @@ def test_spoken_tick_is_stored_and_rearms_on_playback():
     assert len(calls) == 1
     assert calls[0]["session_id"] == "thread-1"
     assert store.rows[0][0] == "spoke"
+    assert store.rows[0][1]["extra"]["text"] == "One short question."
 
 
 def test_empty_line_is_a_failed_tick():
@@ -480,7 +481,9 @@ def test_car_socket_is_absent_from_the_three_registries():
     # session_hello is the only caller.
     assert source.count("_register_outbound_registries()") == 2  # def + one call
     hello_block = source[source.index('== "session_hello"'):]
-    assert "_register_outbound_registries()" in hello_block[:600]
+    assert "car_claim_barred" in hello_block[:500]
+    assert "_register_outbound_registries()" in hello_block[:800]
+    assert "note_playback_done(connection_id)" not in source[source.index("async def drain_queue"):source.index("def extract_unified_turn_final_text")]
 
 
 def test_car_claim_gate_checks_the_host_before_registering():
@@ -491,7 +494,7 @@ def test_car_claim_gate_checks_the_host_before_registering():
     assert "HUB_EXPLORE_TALK_ENABLED" in gate
     # The lease id is a separate field, never the chat thread.
     assert "car_lease_id" in gate
-    assert 'data["session_id"] = explore_talk.live_browser_session()' in gate
+    assert 'data["session_id"] = explore_talk.resolve_car_browser_session(connection_id)' in gate
 
 
 def test_car_socket_cleanup_on_disconnect():
@@ -507,3 +510,78 @@ def test_clock_line_never_calls_look_or_writes_motion():
     assert "POST /look" not in runner
     assert "motion_observed" not in runner
     assert et.TURN_ORIGIN_CAR_CLOCK in runner
+    assert 'utterance_origin="orion"' in runner
+
+
+def test_recent_tab_wins_and_the_car_keeps_that_thread():
+    et._browser_sessions.clear()
+    et._car_sockets.clear()
+    et._refused_car_claims.clear()
+    try:
+        et.note_browser_session("tab-a", "thread-a")
+        et.note_browser_session("tab-b", "thread-b")
+        assert et.live_browser_session() == "thread-b"
+        et.note_browser_session("tab-a", "thread-a")
+        assert et.live_browser_session() == "thread-a"
+        et.register_car_socket("car", lease_id="lease-1")
+        assert et.resolve_car_browser_session("car") == "thread-a"
+        et.note_browser_session("tab-c", "thread-c")
+        assert et.resolve_car_browser_session("car") == "thread-a"
+    finally:
+        et.drop_car_socket("car")
+        et._browser_sessions.clear()
+        et._car_sockets.clear()
+
+
+def test_refused_claim_is_barred_and_stored():
+    real = et.store
+    et.store = _RecordingStore()
+    et._refused_car_claims.clear()
+    try:
+        et.refuse_car_claim("sock", reason="host", peer="10.1.1.1")
+        assert et.car_claim_barred("sock") is True
+        assert et.store.rows[0][0] == "car_claim_refused"
+        assert et.store.rows[0][1]["extra"]["peer"] == "10.1.1.1"
+    finally:
+        et.drop_car_claim("sock")
+        et.store = real
+
+
+def test_failed_device_playback_does_not_arm_the_quiet():
+    real_store = et.store
+    real_clock = et.clock
+    store = _RecordingStore()
+    clock, _calls = _clock(store, state=_State(_Sess()))
+    et.store = store
+    et.clock = clock
+    try:
+        et.register_car_socket("car", lease_id="lease-1")
+        et.note_device_playback("car", ok=False, correlation_id="corr-1")
+        assert store.rows[-1][0] == "playback_device_failed"
+        assert clock._timer is None
+    finally:
+        et.drop_car_socket("car")
+        et.store = real_store
+        et.clock = real_clock
+
+
+def test_accepted_device_playback_arms_the_quiet():
+    real_store = et.store
+    real_clock = et.clock
+    store = _RecordingStore()
+    clock, _calls = _clock(store, state=_State(_Sess()))
+    et.store = store
+    et.clock = clock
+
+    async def _scenario():
+        et.register_car_socket("car", lease_id="lease-1")
+        et.note_device_playback("car", ok=True, correlation_id="corr-2")
+        assert store.rows[-1][0] == "playback_device_accepted"
+        assert clock._timer is not None
+
+    try:
+        _run(_scenario())
+    finally:
+        et.drop_car_socket("car")
+        et.store = real_store
+        et.clock = real_clock

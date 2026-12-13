@@ -1893,6 +1893,30 @@ def set_vision_events_stream_id_ready(ready: bool) -> None:
     _VISION_EVENTS_STREAM_ID_READY = bool(ready)
 
 
+# Set at boot after information_schema. Until chat_history_log.turn_origin
+# exists, the key is stripped from that table's writes. The turn still lands.
+# The stamp is the only thing omitted. Same for the AI Town mirror. Default
+# false: a missed boot check drops the stamp rather than losing the turn.
+_CHAT_HISTORY_TURN_ORIGIN_READY = False
+_AITOWN_CHAT_TURN_ORIGIN_READY = False
+
+
+def set_chat_turn_origin_ready(*, chat: bool, town: bool) -> None:
+    global _CHAT_HISTORY_TURN_ORIGIN_READY, _AITOWN_CHAT_TURN_ORIGIN_READY
+    _CHAT_HISTORY_TURN_ORIGIN_READY = bool(chat)
+    _AITOWN_CHAT_TURN_ORIGIN_READY = bool(town)
+
+
+def omit_unready_turn_origin(sql_model_cls: type, data: dict) -> dict:
+    """Copy data and drop turn_origin when that table's column is not there yet."""
+    out = dict(data)
+    if sql_model_cls is ChatHistoryLogSQL and not _CHAT_HISTORY_TURN_ORIGIN_READY:
+        out.pop("turn_origin", None)
+    elif sql_model_cls is AitownChatHistoryLogSQL and not _AITOWN_CHAT_TURN_ORIGIN_READY:
+        out.pop("turn_origin", None)
+    return out
+
+
 def _replace_degraded_structure(sess, data: dict) -> bool:
     """One clean row may replace a degraded Layer 2 hour. Any failure leaves the stored row."""
     try:
@@ -1912,7 +1936,7 @@ def _write_row(sql_model_cls, data: dict) -> bool:
     sess = get_session()
     try:
         mapper = inspect(sql_model_cls)
-        write_data = dict(data)
+        write_data = omit_unready_turn_origin(sql_model_cls, data)
         if sql_model_cls is VisionEventSQL and not _VISION_EVENTS_STREAM_ID_READY:
             write_data.pop("stream_id", None)
         if sql_model_cls is NotificationRequestDB:
@@ -2626,11 +2650,13 @@ def _chat_source_platform(client_meta: Any) -> str | None:
     return str(platform) if platform else None
 
 
-def _memory_turn_initiator(prompt: str, client_meta: Any) -> str | None:
+def _memory_turn_initiator(prompt: str, client_meta: Any, turn_origin: str | None = None) -> str | None:
     """Who opened a turn, or None when the turn is not memory: "juniper" when she wrote a
-    prompt; "orion" only for Orion's own outreach (client_meta.unsolicited, the flag the
-    outreach path writes). Other prompt-less rows -- e.g. Claude speaking in the room
-    (client_meta.room_claude, 18 live rows) -- stay out of memory, as before 2026-10-09.
+    prompt; "orion" for a car clock line (turn_origin car_clock) and for Orion's own
+    outreach (client_meta.unsolicited). Other prompt-less rows -- e.g. Claude speaking
+    in the room (client_meta.room_claude, 18 live rows) -- stay out of memory, as before
+    2026-10-09. A clock line is checked before the prompt, so its instruction is never
+    counted as something Juniper wrote.
 
     A room_claude row is never memory, even with a prompt (2026-11-12): Hub now keeps
     Juniper's @claude prompt in client_meta.room_claude.prompt, and a side exchange with
@@ -2643,6 +2669,8 @@ def _memory_turn_initiator(prompt: str, client_meta: Any) -> str | None:
             meta = None
     if isinstance(meta, dict) and meta.get("room_claude"):
         return None
+    if str(turn_origin or "").strip() == "car_clock":
+        return "orion"
     if prompt:
         return "juniper"
     if isinstance(client_meta, dict) and client_meta.get("unsolicited") is True:
@@ -2682,7 +2710,9 @@ def _fetch_chat_turn_for_memory_emit(corr_id: str) -> dict | None:
             return None
         prompt = str(getattr(row, "prompt", "") or "").strip()
         response = str(getattr(row, "response", "") or "").strip()
-        initiated_by = _memory_turn_initiator(prompt, getattr(row, "client_meta", None))
+        initiated_by = _memory_turn_initiator(
+            prompt, getattr(row, "client_meta", None), getattr(row, "turn_origin", None)
+        )
         if not response or initiated_by is None:
             return None
         spark_meta = getattr(row, "spark_meta", None)
@@ -3537,7 +3567,9 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                     corr = str(env.correlation_id or extra_sql_fields.get("correlation_id") or "")
                     prompt = str(data_to_process.get("prompt") or "").strip()
                     response = str(data_to_process.get("response") or "").strip()
-                    initiated_by = _memory_turn_initiator(prompt, payload.get("client_meta"))
+                    initiated_by = _memory_turn_initiator(
+                        prompt, payload.get("client_meta"), data_to_process.get("turn_origin")
+                    )
                     if corr and response and initiated_by is not None:
                         await _emit_memory_turn_from_envelope_once(
                             bus,

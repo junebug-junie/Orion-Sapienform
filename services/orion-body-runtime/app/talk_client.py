@@ -139,14 +139,28 @@ class TalkClient:
                     continue
                 audio = msg.get("audio_response")
                 if audio:
-                    # Hub queued the reply to THIS socket; play it here. The
-                    # Hub-side quiet clock starts when Hub finished sending
-                    # this frame -- not when we finish playing it.
+                    # Play, then tell Hub whether aplay accepted the bytes.
+                    # Hub starts the quiet on that report, not on its own send.
+                    # Accepted is still not proof she heard it.
+                    ok = False
                     try:
                         await asyncio.to_thread(play_fn, audio)
+                        ok = True
                         logger.info("talk_client_playback_submitted b64_chars=%d", len(audio))
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("talk_client_playback_failed err=%s", exc)
+                    report = {
+                        "type": "playback_done",
+                        "audio_origin": "car",
+                        "ok": ok,
+                    }
+                    corr = msg.get("correlation_id")
+                    if corr:
+                        report["correlation_id"] = corr
+                    try:
+                        await ws.send(json.dumps(report))
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("talk_client_playback_report_failed err=%s", exc)
                 elif msg.get("error"):
                     logger.info("talk_client_hub_error error=%r", msg.get("error"))
         except asyncio.CancelledError:

@@ -11,7 +11,7 @@ The model does not read the chat table. It reads the open tab's list in memory. 
 
 A cron that copies the other screen into a side file does not help. An open tab never reloads that file. The lookup belongs on the turn she sends.
 
-When she sends a message, that turn reads recent Hub lines from her browsers together, ordered by time, newest kept. Same age window. Same caps. A line from a different browser session is marked other chat. Each screen stays its own screen. Nothing is written back as a second transcript. If the read fails, the tab keeps its own lines.
+When she sends a message, that turn reads recent Hub lines from her browsers together, ordered by time, newest kept. Same age window. Same caps. A line from a different browser session is marked other chat. The blend is a copy for that turn. It is not written onto the tab's list, and it is not written back as rows. If the read fails, the tab keeps its own lines.
 
 A flag defaults off. Off means today's one-browser window.
 
@@ -43,19 +43,25 @@ Recall did not search. The hello was a short greeting, and that gate writes no s
 
 4. This Hub is one person's. The blend does not filter by a user id. A second person on the same table would be mixed in. That is not true today.
 
-5. A system session we have not named could enter the blend. The denylist is the sessions we know are not her chat.
+5. Named sessions that are not a browser. A denylist of `orion_outreach` and `consult-` misses `retro-guest-page-*`, and the next named session would miss too. The rule below is an allowlist of browser ids, checked against the live table on 2026-12-13.
 
 ## Proposed schema / API changes
 
 No new table. No new bus channel. No second stored transcript. No cron.
 
-The turn-time read uses the same table, the same 48 hour window, and the same row exclusions (not unsolicited, not room_claude). It does not keep `session_id` equal to this tab only. It drops sessions that are not her Hub chat. Today those are `orion_outreach` and ids that start with `consult-`.
+The turn-time read uses the same table, the same 48 hour window, and the same row exclusions (not unsolicited, not room_claude). It keeps a row when the session id is a browser uuid, or when the session id is the tab she is typing in. Everything else stays out.
 
-It does not drop `orion_journal`. That id was her chat in the HTTP-gap incident recorded in `api_routes.py`. It does not require `source = hub_orion`. Older lines on the laptop session have a null source, and requiring the source would hide them.
+That is an allowlist, not a list of names to refuse. Live `chat_history_log` for the 30 days ending 2026-12-13: 539 rows on browser uuids, 69 on `orion_outreach`, 9 on `consult-`, and 14 on eight `retro-guest-page-*` sessions (newest 2026-11-30). No `orion_journal`, `orion_curiosity`, or `orion_world_pulse` row in that window. `orion_journal` was her chat in the HTTP-gap incident recorded in `api_routes.py`. It is included when that is the tab she is typing in, because the current tab's id is always kept. It is not pulled in from another screen. The read does not require `source = hub_orion`. In that same window, 394 rows have a null source, and requiring the source would hide them.
 
-The tab's live list stays. Stored lines from other session ids are added. A stored line whose time and text are already on the list is kept once. The message she just sent stays last. The harness still treats that last message as the one being answered.
+Each included session is read with today's per-session row cap (`max_turns * 2` rows, newest first). The sessions are then merged. A line whose time and text are already on the list is dropped before any cap. The merged list then keeps the newest `2 * HUB_CONTEXT_TURNS` messages. The harness still cuts that to 8 inside `build_turn_window`. Dedup before the caps so a duplicate cannot take a slot from a real line.
 
-A line from a session id other than this tab's gets `other_chat: true`. `TurnWindowMessageV1` (`orion/schemas/pre_turn_appraisal.py`) forbids unknown fields, so the field has to be declared. It is optional and omitted when false, the same way a missing time is omitted. `build_continuity_messages` and `build_turn_window` have to copy it. If they do not, the mark dies before the model sees it.
+The blend is a new list. It is the `history` argument to `build_continuity_messages` for this turn only. It is not appended onto the connection's `history`. That list is what `trim_history_window` shortens, what `append_live_assistant_reply` extends, and what the next turn starts from. `publish_chat_turn` writes this turn's prompt and response under this session id (`build_chat_turn_envelope` in `websocket_handler.py`). It does not walk `history`. Leaving the phone lines off that list means a later walk cannot store them as laptop rows, and a reconnect still restores only this browser.
+
+Lines with a timestamp sort by that time. A line with no timestamp keeps the order it arrived in and sits after the timed lines. The message she just sent stays last either way. The harness still strips that last message when its text matches the message being answered. The open tab's lines already carry `ts` (Hub receive time, set where the websocket appends her message). Stored rows carry `created_at`. The Hub page's HTTP fallback sends one line and no timestamp (`app.js` posts `messages: [{role, content}]`). Thin restore prepends this session's stored rows, which have times. The untimed current line stays last. That case is defined.
+
+A line from a session id other than this tab's gets `other_chat: true` on the harness copy only. `build_continuity_messages` copies it only when `keep_timestamps` is true. That is the unified harness path. The legacy chat path calls it with `keep_timestamps` false and feeds `CortexChatRequest.messages`, which is `list[LLMMessage]`. `LLMMessage` (`orion/core/bus/bus_schemas.py`) is `extra=forbid` and has only `role` and `content`. An `other_chat` key there rejects the request. The field is not added to `LLMMessage`.
+
+`build_turn_window` today builds `TurnWindowMessageV1(role, content, at)` and drops every other key. The build patch copies `other_chat` there. `TurnWindowMessageV1` forbids unknown fields, so the field is declared. The serializer omits it when false, the same way it omits `at` when None (`pre_turn_appraisal.py`). Appraisal may ignore it. `format_recent_turns` is what prints it. The stance reads that rendered text, not the dict.
 
 `format_recent_turns` keeps today's header when every line is this session. When any line is other chat, the header stops saying "this session so far". The proposed header is:
 
@@ -67,7 +73,7 @@ The Hub cap stays `HUB_CONTEXT_TURNS` pairs, applied to the blended list. The ha
 
 The flag is `HUB_HISTORY_ALL_CHATS_ENABLED`, default off. Off skips the other-session read. The tab behaves as it does today. The flag is named here. This pull request does not add it to `.env_example`.
 
-A failed read is logged, and the tab keeps its own lines. The turn still answers.
+A failed read is logged, and the tab keeps its own lines. The turn still answers. A successful blend logs one line with the correlation id, this session id, and how many other-chat messages were added. Nothing is written to `chat_history_log` to prove it. The proof that the phone line reached the stance is the rendered recent-conversation block on that turn's harness trace. Until the flag is on, that proof is UNVERIFIED.
 
 Connect-time restore stays one session. An open tab does not re-run it. Connect time cannot fix a laptop tab that was already open while she used the phone.
 
@@ -77,10 +83,10 @@ The HTTP path blends too, including when the client already sent a full thread. 
 
 The build patch, not this pull request:
 
-- `services/orion-hub/scripts/chat_history_rehydrate.py` — the other-session read and the denylist
+- `services/orion-hub/scripts/chat_history_rehydrate.py` — the other-session read, the uuid allowlist, and the success and failure log lines
 - `services/orion-hub/scripts/websocket_handler.py` — call it on the turn, after her message is on the list, before `build_continuity_messages`
 - `services/orion-hub/scripts/api_routes.py` — the same blend on HTTP, not only the thin-history branch
-- `services/orion-hub/scripts/cortex_request_builder.py` — keep `other_chat` on the copied messages
+- `services/orion-hub/scripts/cortex_request_builder.py` — copy `other_chat` only when `keep_timestamps` is true. Do not add it to `LLMMessage`.
 - `orion/substrate/appraisal/turn_window.py` — copy `other_chat` into the window
 - `orion/schemas/pre_turn_appraisal.py` — the optional field
 - `orion/harness/prefix.py` — the header and the line mark
@@ -110,7 +116,15 @@ A fixture of made-up rows. No model. No live database.
 
 5. The read raises. The block is the tab's own lines. The turn helper does not raise.
 
-6. A null `source` on the laptop session is kept. A row marked unsolicited or room_claude is dropped. An `orion_journal` row inside the age window is kept.
+6. A null `source` on a browser uuid is kept. A row marked unsolicited or room_claude is dropped. `orion_outreach`, `consult-`, and `retro-guest-page-*` are dropped. `orion_journal` is kept only when it is the tab she is typing in.
+
+7. After the blend helper runs, the connection `history` object is unchanged. The phone lines exist only on the list passed into `build_continuity_messages`.
+
+8. A duplicate is removed before the Hub cap. Filling the window with duplicates does not push out a distinct newer line.
+
+9. The legacy chat path's message dicts have no `other_chat` key. Building `LLMMessage` from them succeeds.
+
+10. A line with no timestamp stays after the timed lines. The current message stays last.
 
 Live proof stays UNVERIFIED until the flag is on and a real laptop turn's recent-conversation block contains a newer phone line. This design does not turn the flag on.
 

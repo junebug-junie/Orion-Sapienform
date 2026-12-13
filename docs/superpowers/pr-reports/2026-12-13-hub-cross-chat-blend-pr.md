@@ -31,7 +31,8 @@ It does not build the lookup. It does not add the flag to config. It does not tu
 - Adds `docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md`.
 - The blend runs when she sends a message, on the websocket path and the HTTP path.
 - Connect-time restore stays one browser, because an open tab never re-runs it.
-- Outreach and consult sessions stay out. `orion_journal` stays in. A null source on her laptop session stays in.
+- Browser uuid sessions are kept, plus the tab she is typing in. Named sessions such as outreach, consult, and retro guest pages stay out. A null source on a browser uuid stays in.
+- The blend is a copy for that turn. It is not appended to the tab's list. `other_chat` is copied only on the harness path, because `LLMMessage` rejects unknown fields.
 - The other browser's lines are marked other chat. The header changes only then.
 - The first code patch ships with `HUB_HISTORY_ALL_CHATS_ENABLED` off. This pull request does not add that key.
 
@@ -90,9 +91,9 @@ Not run. No runtime change.
 
 ## Review findings fixed
 
-- Finding: none. No product diff, so no code review was run.
-  - Fix: none
-  - Evidence: the diff is the spec and this report
+- Finding: Orion's first review (PR #5081) asked where the mark survives, whether the blend is written onto the tab, how untimed HTTP lines sort, how the row cap and dedup interact, which sessions are in, and what live proof looks like.
+  - Fix: the spec now answers those. No product code.
+  - Evidence: `docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md`
 
 ## Restart required
 
@@ -108,4 +109,4 @@ No restart required.
 
 ## PR link
 
-Opened with this commit. The number is on the pull request.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5081

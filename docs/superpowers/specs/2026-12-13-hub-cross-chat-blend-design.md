@@ -53,7 +53,7 @@ The turn-time read uses the same table, the same 48 hour window, and the same ro
 
 That is an allowlist of shape, not a list of names to refuse, and not a person boundary. See missing question 4. Live `chat_history_log` for the 30 days ending 2026-12-13: 539 rows on browser uuids, 69 on `orion_outreach`, 9 on `consult-`, and 14 on eight `retro-guest-page-*` sessions (newest 2026-11-30). No `orion_journal`, `orion_curiosity`, or `orion_world_pulse` row in that window. `orion_journal` was her chat in the HTTP-gap incident recorded in `api_routes.py`. Those lines are already on the list when that is the tab she is typing in. They are not pulled in from another screen. The read does not require `source = hub_orion`. In that same window, 394 rows have a null source, and requiring the source would hide them.
 
-One query, not one query per session. It returns the newest `2 * HUB_CONTEXT_TURNS` rows across those other uuids. A row can unpack into two messages, so after the unpack the merged list keeps the newest `2 * HUB_CONTEXT_TURNS` messages, and the harness still cuts that to 8. A statement timeout bounds the query. On timeout the read counts as failed, and the tab keeps its own lines. Today's `fetch_recent_rows` opens an engine for one session. The build must not call that once per uuid.
+One query, not one query per session. It returns the newest `2 * HUB_CONTEXT_TURNS` rows across those other uuids. That is 24 rows in today's setting, newest across the other sessions, not 24 per session. If another uuid has 24 rows newer than the phone line this design exists to show, that phone line is not in the read. The stance cap never sees it. The read stays capped. Fetching every row in the 48 hours and cutting afterward would be the same newest-kept result only for lines inside that 24, and it would drop the bound. A row can unpack into two messages, so after the unpack the merged list keeps the newest `2 * HUB_CONTEXT_TURNS` messages, and the harness still cuts that to 8. A statement timeout bounds the query. On timeout the read counts as failed, and the tab keeps its own lines. Today's `fetch_recent_rows` opens an engine for one session. The build must not call that once per uuid.
 
 The same sentence on the tab and in the table does not share a clock. `created_at` is the row's insert time, one naive UTC time for both halves (`_row_ts`). The tab stamps her line at receive time and Orion's reply at delivery time. A key of time plus text therefore does not match her own lines, and this read does not try. Excluding this session id is what keeps them from appearing twice. A repeated "yes" on the phone is a different line and stays.
 
@@ -85,7 +85,7 @@ The words are in `orion_scope.cockpit_turn_sighting`. For the stance, `stage = '
 
 Connect-time restore stays one session. An open tab does not re-run it. Connect time cannot fix a laptop tab that was already open while she used the phone.
 
-The HTTP path blends too, including when the client already sent a full thread. Putting the blend only inside `_augment_thin_history_from_persisted` would miss that case. The thin-history restore stays for its own job: a socket that died and sent only the current line.
+The Hub page does not send a full thread over HTTP. The socket-down fallback posts one message and no time (`app.js`, `messages: [{role, content}]`). The browser holds no message list. `_augment_thin_history_from_persisted` says so, and it prepends this session's stored rows, which have times. The blend then adds the other uuid sessions. The real HTTP case is that one untimed current line, plus the timed restored lines, plus the timed phone lines. The current line stays last. The phone lines sort with the restored lines by time. A caller that is not the Hub page could still post several untimed lines. The sort rule covers that caller. It is not the page. Putting the blend only inside the thin-history function would still miss a page turn whose list was already restored. The blend runs after that restore.
 
 ## Files likely to touch
 
@@ -139,6 +139,10 @@ A fixture of made-up rows. No model. No live database.
 12. The stance call and the motor call of `format_recent_turns` on the same list both show the mark and the same header. The stance line is trimmed to 400 characters. The motor line is not.
 
 13. The query is one statement, with a row limit and a timeout. It does not open one read per session. A timeout leaves the tab's lines.
+
+14. The Hub HTTP case is one untimed current line, timed rows restored for this session, and timed rows from the phone. The phone lines sort with the restored lines by time. The current line stays last.
+
+15. Another uuid has more than 24 rows newer than the phone line. The phone line is absent from the blend. That is the read cap, not the stance cap of 8.
 
 Live proof stays UNVERIFIED until the flag is on and a real laptop turn's recent-conversation block contains a newer phone line. This design does not turn the flag on.
 

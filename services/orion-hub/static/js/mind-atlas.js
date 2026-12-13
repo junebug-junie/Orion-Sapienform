@@ -80,9 +80,17 @@
       return {
         name: name,
         weight: weight,
-        share: sum ? weight / sum : (names.length ? 1 / names.length : 0),
+        share: sum > 0 ? weight / sum : null,
       };
     });
+  }
+
+  function stepCam(state, dt, auto) {
+    var step = Math.max(0, Number(dt) || 0);
+    var yaw = Number(state && state.yaw) || 0;
+    var clock = Number(state && state.clock) || 0;
+    if (auto) yaw += step * 0.72;
+    return { yaw: yaw, clock: clock + step, dt: step };
   }
 
   function cloudMassUnit() {
@@ -384,6 +392,7 @@
     UNNAMED: UNNAMED,
     keepContact: keepContact,
     memberShares: memberShares,
+    stepCam: stepCam,
     cloudMassUnit: cloudMassUnit,
     stepCaption: stepCaption,
     conceptView: conceptView,
@@ -779,9 +788,14 @@
       }
       if (voyage.stage === "concept") {
         var concept = conceptView(findConcept(row, voyage.conceptId) || { members: {}, level: 0 });
-        memberShares(concept.members).forEach(function (part) {
-          html += '<p><button type="button" data-organ="' + esc(part.name) + '">' + esc(part.name) + "</button> "
-            + esc(pct(part.share)) + " of this group.</p>";
+        var parts = memberShares(concept.members);
+        if (parts.length && parts.every(function (part) { return part.share == null; })) {
+          html += "<p>No member weights stored.</p>";
+        }
+        parts.forEach(function (part) {
+          html += '<p><button type="button" data-organ="' + esc(part.name) + '">' + esc(part.name) + "</button>";
+          if (part.share != null) html += " " + esc(pct(part.share)) + " of this group.";
+          html += "</p>";
         });
         return html;
       }
@@ -981,8 +995,9 @@
           });
           var base = focus || cloud;
           var members = layoutMembers(base, (focus && focus.concept) || cloud.concept);
-          if (members.length) {
-            members.forEach(function (member) {
+          var weighted = members.filter(function (member) { return member.share != null; });
+          if (weighted.length) {
+            weighted.forEach(function (member) {
               groups.push({
                 x: member.x, y: member.y, z: member.z,
                 share: cloud.share * member.share,
@@ -1579,8 +1594,17 @@
       paint();
     }
 
+    function releasePointer(cancelled) {
+      if (pointer && pointer.moved) cam.auto = false;
+      if (!cancelled && pointer && pointer.moved) suppressClick = true;
+      if (cancelled) suppressClick = false;
+      pointer = null;
+      canvas.classList.remove("mind-atlas-drag");
+    }
+
     canvas.addEventListener("pointerdown", function (event) {
       if (mode !== "clouds") return;
+      suppressClick = false;
       pointer = {
         x: event.clientX,
         y: event.clientY,
@@ -1612,14 +1636,8 @@
       if (hoverHit) showTip(cloudTip(hoverHit), x, y);
       else hideTip();
     });
-    canvas.addEventListener("pointerup", function () {
-      if (pointer && pointer.moved) {
-        suppressClick = true;
-        cam.auto = false;
-      }
-      pointer = null;
-      canvas.classList.remove("mind-atlas-drag");
-    });
+    canvas.addEventListener("pointerup", function () { releasePointer(false); });
+    canvas.addEventListener("pointercancel", function () { releasePointer(true); });
     canvas.addEventListener("pointerleave", function () {
       if (!pointer) {
         hoverHit = null;
@@ -1648,33 +1666,46 @@
       paint();
     });
 
+    var looping = false;
+    function cloudsShown() {
+      return mode === "clouds" && !container.classList.contains("hidden");
+    }
     function frameLoop(now) {
+      if (!cloudsShown()) {
+        looping = false;
+        return;
+      }
       fit();
       var dt = 0.016;
       if (typeof now === "number" && lastFrame) dt = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000));
       if (typeof now === "number") lastFrame = now;
-      var shown = mode === "clouds" && !container.classList.contains("hidden");
-      if (shown) {
-        if (!reduceMotion) {
-          if (cam.auto) cam.yaw += dt * 0.72;
-          clock += dt;
-        }
-        cam.dist += (cam.goal - cam.dist) * 0.12;
-        cam.tx += (camLook.x - cam.tx) * 0.08;
-        cam.ty += (camLook.y - cam.ty) * 0.08;
-        cam.tz += (camLook.z - cam.tz) * 0.08;
-        drawStage(current());
+      if (!reduceMotion) {
+        var stepped = stepCam({ yaw: cam.yaw, clock: clock }, dt, cam.auto);
+        cam.yaw = stepped.yaw;
+        clock = stepped.clock;
       }
+      cam.dist += (cam.goal - cam.dist) * 0.12;
+      cam.tx += (camLook.x - cam.tx) * 0.08;
+      cam.ty += (camLook.y - cam.ty) * 0.08;
+      cam.tz += (camLook.z - cam.tz) * 0.08;
+      drawStage(current());
       if (root.requestAnimationFrame) root.requestAnimationFrame(frameLoop);
+      else looping = false;
+    }
+    function kickLoop() {
+      if (looping || !cloudsShown() || !root.requestAnimationFrame) return;
+      looping = true;
+      root.requestAnimationFrame(frameLoop);
+    }
+    if (typeof root.ResizeObserver === "function") {
+      try { new root.ResizeObserver(function () { fit(); }).observe(container); } catch (err) { /* the test has no observer */ }
     }
 
     var started = false;
     function ensure() {
       var first = !started;
-      if (first) {
-        started = true;
-        if (root.requestAnimationFrame) root.requestAnimationFrame(frameLoop);
-      }
+      if (first) started = true;
+      kickLoop();
       if (first || phase === "error") refresh(false);
     }
     bindTabs(function (next) {

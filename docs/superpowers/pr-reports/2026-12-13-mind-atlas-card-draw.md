@@ -99,7 +99,7 @@ Not run. The running Hub serves `services/orion-hub/static` and `templates` from
 cd /mnt/scripts/Orion-Sapienform && git pull --ff-only
 ```
 
-Then reload the Hub page. Do not run that pull until this is merged. The primary checkout is at the merge of PR #5087 (`4cdfa6cbe9`). That is the flat-disk card. This picture is not in that checkout yet.
+Then reload the Hub page. Juniper runs that pull and the reload. Do not run the pull until this is merged. The primary checkout is at the merge of PR #5087 (`4cdfa6cbe9`). The script there is 41,412 bytes. That is the flat-disk card. After the pull, the reloaded page's script tag must carry a new `?v=` value, and the fetched file must not still be 41,412 bytes. If the token did not move, the page is still PR #5087. issue #5085 closes only with that token, the stage size, the loading line, and the newest hour. This picture is not in that checkout yet.
 
 ## Risks / concerns
 

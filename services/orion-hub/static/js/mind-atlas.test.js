@@ -327,8 +327,19 @@ test("a member's share follows its stored weight", () => {
   assert.ok(Math.abs(shares[0].share - 0.9) < 1e-9);
   assert.ok(Math.abs(shares[1].share - 0.1) < 1e-9);
   const quiet = atlas.memberShares({ a: 0, b: 0 });
-  assert.equal(quiet[0].share, 0.5);
-  assert.equal(quiet[1].share, 0.5);
+  assert.equal(quiet[0].share, null);
+  assert.equal(quiet[1].share, null);
+  const once = atlas.stepCam({ yaw: 1, clock: 2 }, 0.5, true);
+  assert.ok(Math.abs(once.yaw - (1 + 0.72 * 0.5)) < 1e-9);
+  assert.ok(Math.abs(once.clock - 2.5) < 1e-9);
+  const again = atlas.stepCam(once, 0.25, true);
+  assert.ok(Math.abs(again.yaw - once.yaw - 0.72 * 0.25) < 1e-9);
+  const held = atlas.stepCam({ yaw: 1, clock: 0 }, 0.5, false);
+  assert.equal(held.yaw, 1);
+  assert.ok(Math.abs(held.clock - 0.5) < 1e-9);
+  const back = atlas.stepCam({ yaw: 1, clock: 1 }, -1, true);
+  assert.equal(back.yaw, 1);
+  assert.equal(back.clock, 1);
 });
 
 test("the dots split by token mass", { skip: !JSDOM }, () => {

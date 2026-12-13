@@ -184,6 +184,8 @@ test("a wait is not a missing window, and the stylesheet is inserted", () => {
   assert.match(style.textContent, /flex-shrink:0/);
   assert.match(style.textContent, /\.mind-atlas-narrow \.mind-atlas-main/);
   assert.match(style.textContent, /min-height:160px/);
+  assert.match(style.textContent, /mind-atlas-tip/);
+  assert.match(style.textContent, /mind-atlas-crow/);
   assert.equal(style.textContent.includes("min-height:320px"), false);
 });
 
@@ -254,7 +256,14 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     assert.equal(slider.value, "1");
     assert.match(win.document.querySelector("[data-foot]").textContent, /2026-12-12T18:00:00Z/);
     assert.match(win.document.querySelector("[data-panel]").textContent, /agent/);
+    assert.match(win.document.querySelector("[data-panel]").textContent, /tokens/);
     assert.ok(win.document.querySelector("[data-cloud='cloud:1']"));
+    assert.ok(win.document.querySelector(".mind-atlas-bar"));
+    assert.ok(win.document.querySelector("[data-tip]"));
+    assert.ok(win.document.querySelector("[data-zoom='in']"));
+    assert.match(win.document.querySelector("[data-hint]").textContent, /tokens/);
+    win.document.querySelector("[data-cloud='cloud:1']").click();
+    assert.match(win.document.querySelector("[data-panel]").textContent, /not a family-tree birth/);
     slider.value = "0";
     slider.dispatchEvent(new win.Event("input"));
     let releaseLens;
@@ -303,6 +312,143 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     assert.ok(win.document.querySelector("[data-load-error='1']"));
     assert.match(win.document.querySelector("[data-foot]").textContent, /The hours did not load/);
     assert.ok(win.document.querySelector("[data-retry]"));
+  } finally {
+    delete require.cache[resolved];
+    if (previousWindow === undefined) delete global.window;
+    else global.window = previousWindow;
+    if (previousDocument === undefined) delete global.document;
+    else global.document = previousDocument;
+  }
+});
+
+test("a member's share follows its stored weight", () => {
+  const shares = atlas.memberShares({ big: 9, small: 1, "http:openai": 5 });
+  assert.deepEqual(shares.map((part) => part.name), ["big", "small"]);
+  assert.ok(Math.abs(shares[0].share - 0.9) < 1e-9);
+  assert.ok(Math.abs(shares[1].share - 0.1) < 1e-9);
+  const quiet = atlas.memberShares({ a: 0, b: 0 });
+  assert.equal(quiet[0].share, null);
+  assert.equal(quiet[1].share, null);
+  const once = atlas.stepCam({ yaw: 1, clock: 2 }, 0.5, true);
+  assert.ok(Math.abs(once.yaw - (1 + 0.72 * 0.5)) < 1e-9);
+  assert.ok(Math.abs(once.clock - 2.5) < 1e-9);
+  const again = atlas.stepCam(once, 0.25, true);
+  assert.ok(Math.abs(again.yaw - once.yaw - 0.72 * 0.25) < 1e-9);
+  const held = atlas.stepCam({ yaw: 1, clock: 0 }, 0.5, false);
+  assert.equal(held.yaw, 1);
+  assert.ok(Math.abs(held.clock - 0.5) < 1e-9);
+  const back = atlas.stepCam({ yaw: 1, clock: 1 }, -1, true);
+  assert.equal(back.yaw, 1);
+  assert.equal(back.clock, 1);
+});
+
+test("the dots split by token mass", { skip: !JSDOM }, () => {
+  const dom = new JSDOM("<!doctype html><body><div id=\"mindAtlas\"></div></body>");
+  const win = dom.window;
+  const counts = {};
+  win.HTMLCanvasElement.prototype.getContext = () => ({
+    fillStyle: "",
+    setTransform() {}, clearRect() {},
+    fillRect() { counts[this.fillStyle] = (counts[this.fillStyle] || 0) + 1; },
+    fillText() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
+  });
+  win.requestAnimationFrame = () => 0;
+  win.matchMedia = () => ({ matches: true });
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  global.window = win;
+  global.document = win.document;
+  const resolved = require.resolve("./mind-atlas.js");
+  delete require.cache[resolved];
+  const fresh = require("./mind-atlas.js");
+  try {
+    fresh.mount(win.document.getElementById("mindAtlas"), {
+      fixture: { windowsBody: { windows: [{
+        gap: false,
+        window_start: "2026-12-12T18:00:00Z",
+        concepts: [
+          { concept_id: "big", level: 1, name: "big", mass: 90, event: "born", members: { big: 9 } },
+          { concept_id: "small", level: 1, name: "small", mass: 10, event: "born", members: { small: 1 } },
+        ],
+        contacts: [],
+      }] } },
+    });
+    const colored = Object.entries(counts).filter(([color]) => color && color !== "#191919");
+    colored.sort((a, b) => b[1] - a[1]);
+    assert.ok(colored.length >= 2, JSON.stringify(counts));
+    const ratio = colored[0][1] / colored[1][1];
+    assert.ok(ratio > 6 && ratio < 12, String(ratio) + " " + JSON.stringify(colored));
+    assert.match(win.document.querySelector("[data-panel]").textContent, /of the token groups/);
+  } finally {
+    delete require.cache[resolved];
+    if (previousWindow === undefined) delete global.window;
+    else global.window = previousWindow;
+    if (previousDocument === undefined) delete global.document;
+    else global.document = previousDocument;
+  }
+});
+
+test("a zero mass is not a share", () => {
+  const none = atlas.massShares([{ mass: 0 }, { mass: 0 }]);
+  assert.deepEqual(none, [null, null]);
+  const split = atlas.massShares([{ mass: 9 }, { mass: 1 }]);
+  assert.ok(Math.abs(split[0] - 0.9) < 1e-9);
+  assert.ok(Math.abs(split[1] - 0.1) < 1e-9);
+  const one = atlas.massShares([{ mass: 0 }, { mass: 4 }]);
+  assert.equal(one[0], 0);
+  assert.ok(Math.abs(one[1] - 1) < 1e-9);
+});
+
+test("a zero mass paints no even split", { skip: !JSDOM }, () => {
+  const dom = new JSDOM("<!doctype html><body><div id=\"mindAtlas\"></div></body>");
+  const win = dom.window;
+  const counts = {};
+  const labels = [];
+  win.HTMLCanvasElement.prototype.getContext = () => ({
+    fillStyle: "",
+    globalCompositeOperation: "source-over",
+    setTransform() {}, clearRect() {},
+    fillRect() {
+      if (this.globalCompositeOperation === "lighter") {
+        counts[this.fillStyle] = (counts[this.fillStyle] || 0) + 1;
+      }
+    },
+    fillText(text) { labels.push(String(text)); },
+    beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
+  });
+  win.requestAnimationFrame = () => 0;
+  win.matchMedia = () => ({ matches: true });
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  global.window = win;
+  global.document = win.document;
+  const resolved = require.resolve("./mind-atlas.js");
+  delete require.cache[resolved];
+  const fresh = require("./mind-atlas.js");
+  try {
+    fresh.mount(win.document.getElementById("mindAtlas"), {
+      fixture: { windowsBody: { windows: [{
+        gap: false,
+        window_start: "2026-12-12T18:00:00Z",
+        concepts: [
+          { concept_id: "c1", level: 1, name: "quiet", mass: 0, event: "born", parent_ids: ["a", "b"], members: {} },
+          { concept_id: "c2", level: 1, name: "still", mass: 0, event: "born", parent_ids: [], members: {} },
+          { concept_id: "a", level: 0, name: "left", mass: 0, event: "born", members: {} },
+          { concept_id: "b", level: 0, name: "right", mass: 0, event: "born", members: {} },
+        ],
+        contacts: [],
+      }] } },
+    });
+    assert.deepEqual(counts, {});
+    assert.ok(labels.length > 0);
+    labels.forEach((text) => assert.equal(text.includes("%"), false, text));
+    const panel = win.document.querySelector("[data-panel]");
+    assert.match(panel.textContent, /No token mass in this window/);
+    assert.equal(panel.textContent.includes("%"), false);
+    panel.querySelector("[data-cloud='c1']").click();
+    assert.deepEqual(counts, {});
+    labels.forEach((text) => assert.equal(text.includes("%"), false, text));
+    assert.match(panel.textContent, /No token mass stored for these groups/);
   } finally {
     delete require.cache[resolved];
     if (previousWindow === undefined) delete global.window;

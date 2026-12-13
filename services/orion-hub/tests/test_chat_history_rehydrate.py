@@ -359,6 +359,7 @@ def test_unified_turn_call_sites_keep_message_times() -> None:
 
 LAPTOP = "9c91d646-cbd0-4977-8cdd-d2c82045c7f9"
 PHONE = "79d91d83-935f-4c50-a2d4-28c0cf5e3ce6"
+THIRD = "11111111-2222-3333-4444-555555555555"
 
 
 def _row(session_id, prompt, response, created_at):
@@ -370,7 +371,13 @@ def _row(session_id, prompt, response, created_at):
     }
 
 
-def _patch_other_rows(monkeypatch, rows) -> dict:
+def _patch_other_rows(monkeypatch, rows, *, apply_limit: bool = False) -> dict:
+    """Stub the other-session read.
+
+    ``apply_limit`` makes the stub honour ``row_limit`` the way the statement's
+    ``ORDER BY created_at DESC LIMIT :lim`` does — newest N of everything it was
+    asked for — so a cap test fails if the limit stops being passed through.
+    """
     seen: dict = {}
 
     def fake_fetch(session_id, *, row_limit, max_age_hours, statement_timeout_ms=3000):
@@ -380,6 +387,11 @@ def _patch_other_rows(monkeypatch, rows) -> dict:
             max_age_hours=max_age_hours,
             statement_timeout_ms=statement_timeout_ms,
         )
+        if apply_limit:
+            newest = sorted(rows, key=lambda r: str(r.get("created_at") or ""), reverse=True)
+            kept_rows = newest[: int(row_limit)]
+            seen["returned_rows"] = kept_rows
+            return kept_rows
         return rows
 
     monkeypatch.setattr(rehydrate_mod, "fetch_other_chat_rows", fake_fetch)
@@ -387,11 +399,11 @@ def _patch_other_rows(monkeypatch, rows) -> dict:
 
 
 def test_blend_flag_off_keeps_the_one_browser_window(monkeypatch) -> None:
-    """Acceptance 1. Off means today's behavior exactly: the phone's hospital
-    thread never enters the laptop turn, and nothing is read at all."""
+    """Acceptance 1. Off means today's behavior exactly: the other browser's
+    thread never enters this tab's turn, and nothing is read at all."""
     calls = _patch_other_rows(
         monkeypatch,
-        [_row(PHONE, "Amanda got discharged", "Glad she's resting", "2026-12-13T10:10:00+00:00")],
+        [_row(PHONE, "the new router is up", "good, faster mesh", "2026-12-13T10:10:00+00:00")],
     )
     history = [
         {"role": "system", "content": "you are orion"},
@@ -407,12 +419,12 @@ def test_blend_flag_off_keeps_the_one_browser_window(monkeypatch) -> None:
 
 
 def test_blend_flag_on_merges_both_threads_in_time_order(monkeypatch) -> None:
-    """Acceptance 2. Both threads fit: order is time order, the hospital comes
-    after the comma, phone lines (her line AND Orion's reply on that row) say
-    other chat, laptop lines do not."""
+    """Acceptance 2. Both threads fit: order is time order, the other chat's
+    line comes after the comma, its lines (her line AND Orion's reply on that
+    row) say other chat, this tab's lines do not."""
     _patch_other_rows(
         monkeypatch,
-        [_row(PHONE, "Amanda got discharged", "Glad she's resting", "2026-12-12T10:10:00+00:00")],
+        [_row(PHONE, "the new router is up", "good, faster mesh", "2026-12-12T10:10:00+00:00")],
     )
     history = [
         {"role": "user", "content": "the comma is a tell", "ts": "2026-12-12T01:00:00+00:00"},
@@ -427,22 +439,36 @@ def test_blend_flag_on_merges_both_threads_in_time_order(monkeypatch) -> None:
     assert [m["content"] for m in out] == [
         "the comma is a tell",
         "noted",
-        "Amanda got discharged",
-        "Glad she's resting",
+        "the new router is up",
+        "good, faster mesh",
         "hia",
     ]
     marked = {m["content"]: bool(m.get("other_chat")) for m in out}
-    assert marked["Amanda got discharged"] and marked["Glad she's resting"]
+    assert marked["the new router is up"] and marked["good, faster mesh"]
     assert not marked["the comma is a tell"] and not marked["hia"]
 
 
 def test_blend_read_cap_is_newest_across_sessions_not_per_session(monkeypatch) -> None:
     """Acceptance 15. One query returns the newest 2 * max_turns rows across
     the other uuids; a phone line older than 24 newer rows from another uuid
-    never reaches the blend. That is the read cap, not the stance cap of 8."""
+    never reaches the blend. That is the read cap, not the stance cap of 8.
+
+    The fake applies ``row_limit`` the way the statement's LIMIT does (newest
+    N of everything it was asked for), so a patch that stops passing the cap
+    or passes it per-session fails here: the old phone line would survive.
+    """
     seen = _patch_other_rows(
         monkeypatch,
-        [_row(PHONE, "old hospital line", "", f"2026-12-12T1{i:02d}:00+00:00") for i in range(24)],
+        # 25 rows total: one old phone line plus 24 newer ones from a third
+        # uuid. A LIMIT of 24 drops the oldest, which is the phone line.
+        [
+            _row(PHONE, "old phone line", "", "2026-12-12T11:59:00+00:00"),
+            *[
+                _row(THIRD, f"newer line {i}", "", f"2026-12-12T12:{i:02d}:00+00:00")
+                for i in range(24)
+            ],
+        ],
+        apply_limit=True,
     )
     history = [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}]
     out = asyncio.run(
@@ -451,9 +477,17 @@ def test_blend_read_cap_is_newest_across_sessions_not_per_session(monkeypatch) -
         )
     )
     assert seen["row_limit"] == 24, "the read must be capped at 2 * HUB_CONTEXT_TURNS rows"
-    kept = [m for m in out if m.get("other_chat")]
-    assert len(kept) == 24
-    assert kept[-1]["content"] == "old hospital line", "newest kept, oldest dropped"
+    # The read half: one bounded statement, and the row older than the cap is
+    # gone before the blend ever sees it.
+    returned = seen["returned_rows"]
+    assert len(returned) == 24, "one query returns at most 2 * HUB_CONTEXT_TURNS rows"
+    assert "old phone line" not in [r["prompt"] for r in returned], (
+        "a row older than the cap must be dropped by the read, not by the blend"
+    )
+    # The blend half: it never reintroduces the dropped row.
+    contents = [m["content"] for m in out]
+    assert "old phone line" not in contents
+    assert contents[-1] == "hia", "her current message stays last"
 
 
 def test_blend_keeps_own_history_object_untouched(monkeypatch) -> None:
@@ -481,7 +515,7 @@ def test_blend_on_a_full_tab_list_still_adds_the_phone(monkeypatch) -> None:
     live turns in it. A blend wired only into empty-list restore or only into
     thin HTTP history fails here."""
     _patch_other_rows(
-        monkeypatch, [_row(PHONE, "hospital lines", "I'm here", "2026-12-13T10:10:00+00:00")]
+        monkeypatch, [_row(PHONE, "the new router is up", "I'm here", "2026-12-13T10:10:00+00:00")]
     )
     history = [
         {"role": "system", "content": "you are orion"},
@@ -496,6 +530,67 @@ def test_blend_on_a_full_tab_list_still_adds_the_phone(monkeypatch) -> None:
         )
     )
     assert any(m.get("other_chat") for m in out)
+
+
+def test_blend_pins_the_system_line_first_and_her_message_last(monkeypatch) -> None:
+    """The websocket list starts with the untimed system priming line, and her
+    just-sent message is timed. Sorting on timestamps alone moves the system
+    line to the end, and turn_orchestrator only strips her message out of the
+    recent-conversation block when it is the LAST item — so a sorted-away
+    system line makes her message render twice and ends the block on the
+    personality summary. Pinned head, current message still last."""
+    _patch_other_rows(
+        monkeypatch,
+        [_row(PHONE, "the new router is up", "good, faster mesh", "2026-12-13T09:00:00+00:00")]
+    )
+    history = [
+        {"role": "system", "content": "you are orion"},
+        {"role": "user", "content": "the comma thread", "ts": "2026-12-12T01:00:00+00:00"},
+        {"role": "assistant", "content": "noted", "ts": "2026-12-12T01:00:30+00:00"},
+        # Hub stamps her message with the time it received it, so it is the
+        # newest line in the window.
+        {"role": "user", "content": "hia", "ts": "2026-12-13T10:30:00+00:00"},
+    ]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    assert out[0] == {"role": "system", "content": "you are orion"}, (
+        "the priming line must stay at index 0, as trim_history_window keeps it"
+    )
+    assert out[-1]["content"] == "hia", (
+        "her current message must stay last: turn_orchestrator drops it from "
+        "the recent-conversation block only when it is the last item"
+    )
+    assert [m["content"] for m in out[1:]] == [
+        "the comma thread",
+        "noted",
+        "the new router is up",
+        "good, faster mesh",
+        "hia",
+    ], "chat lines stay in time order under the pinned head"
+
+
+def test_blend_keeps_an_untimed_current_line_last_under_a_pinned_head(monkeypatch) -> None:
+    """The HTTP fallback posts her message with no ts. It still has to land
+    last, after the timed lines, while the system line stays first."""
+    _patch_other_rows(
+        monkeypatch, [_row(PHONE, "the new router is up", "good, faster mesh", "2026-12-13T10:10:00+00:00")]
+    )
+    history = [
+        {"role": "system", "content": "you are orion"},
+        {"role": "user", "content": "the comma thread", "ts": "2026-12-12T01:00:00+00:00"},
+        {"role": "user", "content": "hia"},
+    ]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    assert out[0]["role"] == "system"
+    assert out[-1]["content"] == "hia"
+    assert not out[-1].get("other_chat")
 
 
 def test_blend_read_failure_keeps_the_tab_lines(monkeypatch) -> None:
@@ -513,6 +608,74 @@ def test_blend_read_failure_keeps_the_tab_lines(monkeypatch) -> None:
         )
     )
     assert out == history
+
+
+def test_blend_malformed_row_costs_the_blend_not_the_turn(monkeypatch) -> None:
+    """Acceptance 5, the other half. The fetch succeeded and a row is corrupt,
+    so the failure lands in the merge (str(), the sort, the cap), not in the
+    read. The docstring promises the turn never pays for a blend failure, so
+    the merge has to be wrapped too — this leaves the tab's own lines."""
+
+    class BadPrompt(str):
+        def __str__(self) -> str:  # a column value that cannot be stringified
+            raise ValueError("corrupt prompt")
+
+    _patch_other_rows(
+        monkeypatch, [_row(PHONE, BadPrompt("x"), "fine", "2026-12-13T10:10:00+00:00")]
+    )
+    history = [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    assert out == history, "a corrupt row must cost the blend, not the turn"
+
+
+def test_blend_enabled_but_empty_logs_that_the_read_ran(monkeypatch, caplog) -> None:
+    """Once the flag is on, "read ran, found nothing" has to be tellable apart
+    from "never ran": POSTGRES_URI unset and an empty result both return []
+    with no rows, so that case logs one line with the correlation id."""
+    _patch_other_rows(monkeypatch, [])
+    history = [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}]
+    with caplog.at_level("INFO", logger="orion-hub.history_rehydrate"):
+        out = asyncio.run(
+            blend_history_with_other_chats(
+                history,
+                session_id=LAPTOP,
+                max_turns=12,
+                max_age_hours=48.0,
+                enabled=True,
+                correlation_id="corr-empty-1",
+            )
+        )
+    assert out == history
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("history_blend_no_rows" in m and "corr-empty-1" in m for m in logged), logged
+
+
+def test_blend_skips_a_non_uuid_session_even_if_the_read_returns_it(monkeypatch) -> None:
+    """The shape allowlist is the contract, not a name list. The SQL filters on
+    it and the blend re-checks it, so a named session (orion_outreach, a
+    consult id) cannot ride in if the query filter changes."""
+    _patch_other_rows(
+        monkeypatch,
+        [
+            _row("orion_outreach", "endogenous outreach line", "", "2026-12-13T10:10:00+00:00"),
+            _row("consult-42", "a consult line", "", "2026-12-13T10:11:00+00:00"),
+            _row(PHONE, "the new router is up", "", "2026-12-13T10:12:00+00:00"),
+        ],
+    )
+    history = [{"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"}]
+    out = asyncio.run(
+        blend_history_with_other_chats(
+            history, session_id=LAPTOP, max_turns=12, max_age_hours=48.0, enabled=True
+        )
+    )
+    contents = [m["content"] for m in out if m.get("other_chat")]
+    assert contents == ["the new router is up"], (
+        "only uuid-shaped sessions blend; named sessions stay out"
+    )
 
 
 def test_blend_never_re_adds_this_session_rows(monkeypatch) -> None:

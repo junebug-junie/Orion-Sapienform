@@ -374,9 +374,14 @@ def insert_by_time(messages: List[Dict[str, Any]], block: Dict[str, Any]) -> Non
 # so nothing re-persists phone rows as laptop rows and a reconnect still
 # restores one browser. Flagged off by default (HUB_HISTORY_ALL_CHATS_ENABLED).
 
-_BROWSER_UUID_RE = re.compile(
+# One pattern, two uses: compiled for the Python-side predicate and passed as
+# the ``~`` operand of the other-session read. Written twice it can drift, and
+# the SQL copy is the one that decides what enters the blend. POSIX ARE and
+# Python agree on this shape (anchored, fixed-length hex groups).
+_BROWSER_UUID_PATTERN = (
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
+_BROWSER_UUID_RE = re.compile(_BROWSER_UUID_PATTERN)
 
 
 def is_browser_session_id(session_id: Any) -> bool:
@@ -406,8 +411,9 @@ def fetch_other_chat_rows(
     session except this tab's own, inside ``max_age_hours``, newest
     ``row_limit`` rows across all of them -- not per session. Same row
     exclusions as ``fetch_recent_rows``: no unsolicited rows, no room_claude
-    rows. No source filter: 394 of the 30-day uuid rows have a null source and
-    requiring one would hide them. A statement timeout bounds the query; on
+    rows. No source filter: in the last 30 days 394 rows have a null source,
+    301 of them inside uuid sessions (of 537 uuid rows total), so requiring a
+    source would hide most of her other browser's lines. A statement timeout bounds the query; on
     timeout (or any failure) this raises and the caller treats the blend as
     failed, so the tab keeps its own lines.
 
@@ -451,10 +457,9 @@ def fetch_other_chat_rows(
                 ),
                 {
                     "sid": str(session_id),
-                    "uuid_pattern": (
-                        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
-                        "-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-                    ),
+                    # Same pattern object the Python predicate uses, so the two
+                    # cannot drift.
+                    "uuid_pattern": _BROWSER_UUID_PATTERN,
                     "max_age_secs": float(max_age_hours) * 3600.0,
                     "lim": int(row_limit),
                 },
@@ -488,20 +493,40 @@ def blend_other_chats(
     match ``created_at``.
 
     Order is by parsed instant, never by timestamp text (``Z`` and ``+00:00``
-    are one instant). A line with no timestamp stays after every timed line,
-    in arrival order — so the message she just sent (the Hub page's HTTP
-    fallback posts it untimed) remains last. After the unpack the merged list
-    keeps the newest ``2 * max_turns`` messages; the harness cap of 8 still
-    cuts that further downstream.
+    are one instant). A leading system line is pinned at index 0 first, the
+    same way ``trim_history_window`` keeps it — it has no ``ts``, so sorting
+    alone would move it to the end. Among the chat lines a line with no
+    timestamp stays after every timed line, in arrival order — so the message
+    she just sent (the Hub page's HTTP fallback posts it untimed) remains
+    last. After the unpack the merged list keeps the newest ``2 * max_turns``
+    chat lines under that pinned head; the harness cap of 8 still cuts that
+    further downstream.
     """
     own = str(session_id or "").strip()
     blended: List[Dict[str, Any]] = [dict(item) for item in history if isinstance(item, dict)]
 
+    # Pin the system priming line before sorting. It carries no ``ts``, so the
+    # untimed bucket would put it after every timed line, and the websocket
+    # list always starts with it. That is not cosmetic: turn_orchestrator
+    # removes her current message from the recent-conversation block only when
+    # the last continuity item IS that message, so a system line landing last
+    # makes her message render twice and ends the block on the personality
+    # summary. Same index-0 rule as trim_history_window's ``head``.
+    head: List[Dict[str, Any]] = []
+    if blended and str(blended[0].get("role") or "") == "system":
+        head = [blended[0]]
+        blended = blended[1:]
+
     for row in rows:
         if not isinstance(row, Mapping):
             continue
-        if str(row.get("session_id") or "").strip() == own:
+        sid = str(row.get("session_id") or "").strip()
+        if sid == own:
             continue  # this tab's own rows are already the live list
+        if not is_browser_session_id(sid):
+            # The read filters on shape; this keeps a named session out even
+            # if the SQL filter ever changes. Only uuid tabs can be blended.
+            continue
         ts = _row_ts(row.get("created_at"))
         extra = {"ts": ts} if ts else {}
         for msg in (
@@ -533,7 +558,7 @@ def blend_other_chats(
     limit = max(0, int(max_turns)) * 2
     if limit and len(blended) > limit:
         blended = blended[-limit:]  # newest kept, same rule as rows_to_history_messages
-    return blended
+    return head + blended
 
 
 async def blend_history_with_other_chats(
@@ -577,9 +602,23 @@ async def blend_history_with_other_chats(
         )
         return history
     if not rows:
+        # Enabled and found nothing must be distinguishable from never having
+        # run: with the flag on, this is the only line that says the read
+        # happened. POSTGRES_URI unset also lands here (the fetch returns []).
+        logger.info("history_blend_no_rows corr=%s session=%s", correlation_id, own)
         return history
 
-    blended = blend_other_chats(list(history), rows, session_id=own, max_turns=max_turns)
+    try:
+        blended = blend_other_chats(list(history), rows, session_id=own, max_turns=max_turns)
+    except Exception as exc:  # noqa: BLE001 -- a malformed row costs the blend, not the turn
+        logger.warning(
+            "history_blend_merge_failed corr=%s session=%s rows=%d err=%s",
+            correlation_id,
+            own,
+            len(rows),
+            exc,
+        )
+        return history
     added = sum(1 for m in blended if isinstance(m, dict) and m.get("other_chat"))
     if not added:
         return history

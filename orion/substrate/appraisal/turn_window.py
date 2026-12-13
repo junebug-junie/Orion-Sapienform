@@ -38,11 +38,13 @@ def build_turn_window(
         if not content:
             continue
         at = _parse_ts(item.get("ts")) if keep_timestamps else None
-        # Cross-chat blend mark: only the harness path (keep_timestamps=True)
-        # carries it, matching build_continuity_messages, which copies
-        # other_chat only when keep_timestamps is true. The appraisal call
-        # site runs with keep_timestamps=False and stays byte-identical.
-        other_chat = True if (keep_timestamps and item.get("other_chat")) else None
+        # Cross-chat blend mark: copied on every path, not just the harness
+        # one. The pre-turn appraisal reads this same window and its output
+        # sets expectations for the turn; another chat's words arriving there
+        # unmarked would read as this tab's own thread. With the blend flag off
+        # no message carries the key, so the appraisal payload stays
+        # byte-identical either way (the serializer omits it when false).
+        other_chat = True if item.get("other_chat") else None
         out.append(
             TurnWindowMessageV1(role=role, content=content, at=at, other_chat=other_chat)
         )  # type: ignore[arg-type]

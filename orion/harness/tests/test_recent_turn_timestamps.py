@@ -171,14 +171,14 @@ def test_other_chat_mark_renders_and_changes_the_header() -> None:
             at=datetime(2026, 12, 12, 1, 0, tzinfo=UTC),
         ),
         TurnWindowMessageV1(
-            role="user", content="Amanda got discharged",
+            role="user", content="the printer finally printed",
             at=datetime(2026, 12, 13, 10, 10, tzinfo=UTC), other_chat=True,
         ),
     ]
     lines = format_recent_turns(turns, now=datetime(2026, 12, 13, 12, 0, tzinfo=UTC))
     assert "across chats" in lines[0]
     assert "this session so far" not in lines[0]
-    marked = [ln for ln in lines if "Amanda got discharged" in ln]
+    marked = [ln for ln in lines if "the printer finally printed" in ln]
     assert marked and "other chat" in marked[0]
     laptop = [ln for ln in lines if "comma is a tell" in ln]
     assert laptop and "other chat" not in laptop[0]
@@ -204,6 +204,10 @@ def test_stance_and_motor_render_the_same_mark() -> None:
             role="assistant", content=long_reply,
             at=datetime(2026, 12, 13, 10, 28, tzinfo=UTC), other_chat=True,
         ),
+        TurnWindowMessageV1(
+            role="user", content="the comma is a tell",
+            at=datetime(2026, 12, 13, 11, 0, tzinfo=UTC),
+        ),
     ]
     stance = format_recent_turns(turns, max_content_chars=400)
     motor = format_recent_turns(turns)
@@ -212,6 +216,22 @@ def test_stance_and_motor_render_the_same_mark() -> None:
     motor_line = next(ln for ln in motor if long_reply[:40] in ln)
     assert "other chat" in stance_line and "other chat" in motor_line
     assert len(stance_line) < len(motor_line), "the stance line is trimmed, the motor line is not"
+
+
+def test_a_tab_with_only_other_chat_lines_says_the_thread_is_elsewhere() -> None:
+    """Review Q8. A fresh tab that blended has no lines of its own; claiming
+    "you are mid-conversation" off another chat alone would borrow a thread it
+    never had, so the header names where the lines actually came from."""
+    turns = [
+        TurnWindowMessageV1(
+            role="user", content="the new router is up",
+            at=datetime(2026, 12, 13, 10, 10, tzinfo=UTC), other_chat=True,
+        ),
+    ]
+    lines = format_recent_turns(turns)
+    assert "all from another chat" in lines[0]
+    assert "mid-conversation" not in lines[0]
+    assert "other chat" in lines[1]
 
 
 def test_other_chat_omitted_from_serialized_window_when_false() -> None:

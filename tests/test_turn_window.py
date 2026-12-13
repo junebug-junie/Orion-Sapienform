@@ -34,18 +34,28 @@ def test_build_turn_window_skips_empty_and_unknown_roles() -> None:
     assert window[1].content == "visible"
 
 
-def test_build_turn_window_carries_other_chat_only_on_the_harness_path() -> None:
-    """The blend mark rides the unified harness path (keep_timestamps=True)
-    only; the appraisal call site keeps its byte-identical window. Acceptance
-    9's window half: the legacy chat dicts never get the key, so building
-    LLMMessage from build_continuity_messages output stays valid."""
+def test_build_turn_window_carries_other_chat_on_every_path() -> None:
+    """The blend mark rides every path, not just the harness one. The pre-turn
+    appraisal reads this same window and its output sets expectations for the
+    turn, so another chat's words must not arrive there unmarked (review Q3).
+
+    Byte-identical is preserved where it matters: with no marked input the
+    serialized window has no other_chat key at all, so every existing
+    extra="forbid" consumer sees today's payload."""
     messages = [
         {"role": "user", "content": "hia", "ts": "2026-12-13T01:24:50+00:00"},
-        {"role": "user", "content": "hospital", "ts": "2026-12-13T10:10:00+00:00", "other_chat": True},
+        {"role": "user", "content": "the new router is up", "ts": "2026-12-13T10:10:00+00:00", "other_chat": True},
     ]
     harness = build_turn_window(messages, max_turns=8, keep_timestamps=True)
     assert [m.other_chat for m in harness] == [None, True]
 
     appraisal = build_turn_window(messages)
-    assert all(m.other_chat is None for m in appraisal)
-    assert "other_chat" not in appraisal[1].model_dump()
+    assert [m.other_chat for m in appraisal] == [None, True], (
+        "the appraisal window keeps provenance: its content is already blended"
+    )
+    assert "other_chat" not in appraisal[0].model_dump(), "unmarked lines serialize as today"
+
+    # Flag off / no marks anywhere: the whole window serializes unchanged.
+    plain = build_turn_window([{"role": "user", "content": "hia"}])
+    assert all(m.other_chat is None for m in plain)
+    assert "other_chat" not in plain[0].model_dump()

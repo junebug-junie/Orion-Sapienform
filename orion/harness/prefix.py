@@ -332,11 +332,23 @@ def format_recent_turns(
     # header claiming another chat with no marked line under it would be a lie.
     has_other_chat = any(getattr(msg, "other_chat", False) for msg in recent_turns)
     if has_other_chat:
-        header = (
-            f"RECENT CONVERSATION (across chats, {len(recent_turns)} prior "
-            "message(s), including another chat -- you are mid-conversation, "
-            "not opening a new one)"
-        )
+        # A brand-new tab has none of its own lines: every rendered line came
+        # from another chat. Claiming "you are mid-conversation" there would be
+        # true of a different window, not this one, so that case says where the
+        # thread actually is.
+        only_other = not any(not getattr(msg, "other_chat", False) for msg in recent_turns)
+        if only_other:
+            header = (
+                f"RECENT CONVERSATION (all from another chat, {len(recent_turns)} "
+                "message(s) -- this chat has no lines of its own yet; the thread "
+                "below is somewhere else)"
+            )
+        else:
+            header = (
+                f"RECENT CONVERSATION (across chats, {len(recent_turns)} prior "
+                "message(s), including another chat -- you are mid-conversation, "
+                "not opening a new one)"
+            )
     else:
         header = (
             f"RECENT CONVERSATION (this session so far, {len(recent_turns)} prior "

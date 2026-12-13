@@ -320,3 +320,59 @@ test("mount inserts the stylesheet and says the hours are loading", { skip: !JSD
     else global.document = previousDocument;
   }
 });
+
+test("a member's share follows its stored weight", () => {
+  const shares = atlas.memberShares({ big: 9, small: 1, "http:openai": 5 });
+  assert.deepEqual(shares.map((part) => part.name), ["big", "small"]);
+  assert.ok(Math.abs(shares[0].share - 0.9) < 1e-9);
+  assert.ok(Math.abs(shares[1].share - 0.1) < 1e-9);
+  const quiet = atlas.memberShares({ a: 0, b: 0 });
+  assert.equal(quiet[0].share, 0.5);
+  assert.equal(quiet[1].share, 0.5);
+});
+
+test("the dots split by token mass", { skip: !JSDOM }, () => {
+  const dom = new JSDOM("<!doctype html><body><div id=\"mindAtlas\"></div></body>");
+  const win = dom.window;
+  const counts = {};
+  win.HTMLCanvasElement.prototype.getContext = () => ({
+    fillStyle: "",
+    setTransform() {}, clearRect() {},
+    fillRect() { counts[this.fillStyle] = (counts[this.fillStyle] || 0) + 1; },
+    fillText() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
+  });
+  win.requestAnimationFrame = () => 0;
+  win.matchMedia = () => ({ matches: true });
+  const previousWindow = global.window;
+  const previousDocument = global.document;
+  global.window = win;
+  global.document = win.document;
+  const resolved = require.resolve("./mind-atlas.js");
+  delete require.cache[resolved];
+  const fresh = require("./mind-atlas.js");
+  try {
+    fresh.mount(win.document.getElementById("mindAtlas"), {
+      fixture: { windowsBody: { windows: [{
+        gap: false,
+        window_start: "2026-12-12T18:00:00Z",
+        concepts: [
+          { concept_id: "big", level: 1, name: "big", mass: 90, event: "born", members: { big: 9 } },
+          { concept_id: "small", level: 1, name: "small", mass: 10, event: "born", members: { small: 1 } },
+        ],
+        contacts: [],
+      }] } },
+    });
+    const colored = Object.entries(counts).filter(([color]) => color && color !== "#191919");
+    colored.sort((a, b) => b[1] - a[1]);
+    assert.ok(colored.length >= 2, JSON.stringify(counts));
+    const ratio = colored[0][1] / colored[1][1];
+    assert.ok(ratio > 6 && ratio < 12, String(ratio) + " " + JSON.stringify(colored));
+    assert.match(win.document.querySelector("[data-panel]").textContent, /of the token groups/);
+  } finally {
+    delete require.cache[resolved];
+    if (previousWindow === undefined) delete global.window;
+    else global.window = previousWindow;
+    if (previousDocument === undefined) delete global.document;
+    else global.document = previousDocument;
+  }
+});

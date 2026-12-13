@@ -70,6 +70,21 @@
     return !!name && !isDoor(name);
   }
 
+  function memberShares(members) {
+    var raw = members || {};
+    var names = Object.keys(raw).filter(keepMember).sort();
+    var sum = 0;
+    names.forEach(function (name) { sum += Math.max(0, Number(raw[name]) || 0); });
+    return names.map(function (name) {
+      var weight = Math.max(0, Number(raw[name]) || 0);
+      return {
+        name: name,
+        weight: weight,
+        share: sum ? weight / sum : (names.length ? 1 / names.length : 0),
+      };
+    });
+  }
+
   function cloudMassUnit() {
     return "tokens";
   }
@@ -368,6 +383,7 @@
     NOT_LOOKED: NOT_LOOKED,
     UNNAMED: UNNAMED,
     keepContact: keepContact,
+    memberShares: memberShares,
     cloudMassUnit: cloudMassUnit,
     stepCaption: stepCaption,
     conceptView: conceptView,
@@ -418,6 +434,7 @@
     var camLook = { x: 0, y: 0, z: 0 };
     var goalKey = "";
     var clock = 0;
+    var lastFrame = 0;
     var hoverHit = null;
     var pointer = null;
     var suppressClick = false;
@@ -557,6 +574,9 @@
       }).then(function (payload) {
         organBody = payload;
         paint();
+      }).catch(function () {
+        organBody = { error: "This organ did not open." };
+        paint();
       });
     }
 
@@ -571,6 +591,9 @@
         return res.json();
       }).then(function (payload) {
         tractBody = payload;
+        paint();
+      }).catch(function () {
+        tractBody = { error: "This tract did not open." };
         paint();
       });
     }
@@ -723,7 +746,10 @@
           if (!biggest || cloud.mass > biggest.mass) biggest = cloud;
         });
         html += "<p>Each cloud is a token group. The name is the heaviest members, not a topic. One dot is a share of those tokens. Click a cloud to go inside.</p>";
-        if (biggest) html += "<p>Biggest cloud: " + esc(displayName(biggest)) + " at " + esc(pct(total ? biggest.mass / total : 0)) + ".</p>";
+        if (biggest) {
+          html += "<p>Biggest cloud: " + esc(displayName(biggest)) + " at " + esc(pct(total ? biggest.mass / total : 0)) + " of the token groups.</p>";
+          html += "<p>Those percents leave out unattributed work. That number is under the list.</p>";
+        }
         if (!clouds.length) html += "<p>No token groups in this window.</p>";
         clouds.forEach(function (cloud) {
           var shareOf = total ? cloud.mass / total : 0;
@@ -753,13 +779,15 @@
       }
       if (voyage.stage === "concept") {
         var concept = conceptView(findConcept(row, voyage.conceptId) || { members: {}, level: 0 });
-        Object.keys(concept.members).forEach(function (name) {
-          html += '<p><button type="button" data-organ="' + esc(name) + '">' + esc(name) + "</button></p>";
+        memberShares(concept.members).forEach(function (part) {
+          html += '<p><button type="button" data-organ="' + esc(part.name) + '">' + esc(part.name) + "</button> "
+            + esc(pct(part.share)) + " of this group.</p>";
         });
         return html;
       }
       if (voyage.stage === "organ") {
         if (!organBody) return html + "<p>Loading this organ.</p>";
+        if (organBody.error) return html + "<p data-organ-error=\"1\">" + esc(organBody.error) + "</p>";
         if (organBody.tracts_capped) html += "<p>This list is cut at 20 paths.</p>";
         if ((organBody.siblings || []).length) {
           html += "<p>Also stored, not this node: " + esc(organBody.siblings.join(", ")) + ".</p>";
@@ -778,13 +806,16 @@
           if (contact.rail !== "cite" || !contact.latency_means) return;
           html += "<p>" + esc(contact.latency_means) + "</p>";
         });
-        if (!(organBody.tracts || []).length && !(organBody.cite_gaps || []).length) {
+        if (!(organBody.tracts || []).length && !(organBody.cite_gaps || []).length && !(organBody.contacts || []).length) {
+          html += "<p data-organ-empty=\"1\">No tract in this window, and no contact row for this name.</p>";
+        } else if (!(organBody.tracts || []).length && !(organBody.cite_gaps || []).length) {
           html += "<p>No tract in this window.</p>";
         }
         return html;
       }
       if (voyage.stage === "tract" || voyage.stage === "row") {
         if (!tractBody) return html + "<p>Loading this tract.</p>";
+        if (tractBody.error) return html + "<p data-tract-error=\"1\">" + esc(tractBody.error) + "</p>";
         html += "<p data-order=\"1\">" + esc(tractBody.order_note || ORDER_NOTE) + "</p>";
         (tractBody.segments || []).forEach(function (segment) {
           var line = attachedNothing(segment);
@@ -916,16 +947,15 @@
     }
 
     function layoutMembers(parent, concept) {
-      var names = Object.keys((concept && concept.members) || {});
-      names.sort();
-      var radius = names.length <= 1 ? 0 : 42;
-      return names.map(function (name, index) {
-        var point = fibPoint(index, names.length, radius);
+      var parts = memberShares(concept && concept.members);
+      var radius = parts.length <= 1 ? 0 : 42;
+      return parts.map(function (part, index) {
+        var point = fibPoint(index, parts.length, radius);
         return {
-          id: name,
-          name: name,
-          mass: concept.members[name],
-          share: names.length ? 1 / names.length : 0,
+          id: part.name,
+          name: part.name,
+          mass: part.weight,
+          share: part.share,
           x: parent.x + point.x,
           y: parent.y + point.y,
           z: parent.z + point.z,
@@ -1479,7 +1509,7 @@
       var best = null;
       hits.forEach(function (hit) {
         var distance = Math.hypot(hit.x - x, hit.y - y);
-        if (distance <= hit.r + 4 && (!best || hit.r < best.hit.r)) best = { hit: hit };
+        if (distance <= hit.r + 4 && (!best || distance < best.distance)) best = { hit: hit, distance: distance };
       });
       return best;
     }
@@ -1488,7 +1518,7 @@
       if (!hit) return "";
       if (hit.type === "cloud") {
         return "<b>" + esc(hit.name) + "</b><br>" + esc(fmt(hit.mass)) + " " + esc(cloudMassUnit())
-          + ", " + esc(pct(hit.share)) + " of this window<br><span>Click to go inside.</span>";
+          + ", " + esc(pct(hit.share)) + " of the token groups<br><span>Click to go inside.</span>";
       }
       if (hit.type === "concept") {
         return "<b>" + esc(hit.name) + "</b><br>" + esc(fmt(hit.mass)) + " " + esc(cloudMassUnit())
@@ -1558,7 +1588,6 @@
         pitch: cam.pitch,
         moved: false,
       };
-      cam.auto = false;
       canvas.classList.add("mind-atlas-drag");
       if (canvas.setPointerCapture && event.pointerId != null) {
         try { canvas.setPointerCapture(event.pointerId); } catch (err) { /* a test canvas has no capture */ }
@@ -1584,7 +1613,10 @@
       else hideTip();
     });
     canvas.addEventListener("pointerup", function () {
-      if (pointer && pointer.moved) suppressClick = true;
+      if (pointer && pointer.moved) {
+        suppressClick = true;
+        cam.auto = false;
+      }
       pointer = null;
       canvas.classList.remove("mind-atlas-drag");
     });
@@ -1616,13 +1648,16 @@
       paint();
     });
 
-    function frameLoop() {
+    function frameLoop(now) {
       fit();
+      var dt = 0.016;
+      if (typeof now === "number" && lastFrame) dt = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000));
+      if (typeof now === "number") lastFrame = now;
       var shown = mode === "clouds" && !container.classList.contains("hidden");
       if (shown) {
         if (!reduceMotion) {
-          if (cam.auto) cam.yaw += 0.012;
-          clock += 0.016;
+          if (cam.auto) cam.yaw += dt * 0.72;
+          clock += dt;
         }
         cam.dist += (cam.goal - cam.dist) * 0.12;
         cam.tx += (camLook.x - cam.tx) * 0.08;

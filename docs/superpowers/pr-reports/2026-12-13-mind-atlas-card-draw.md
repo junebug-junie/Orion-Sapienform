@@ -67,7 +67,7 @@ The Inner Sky card has five tabs. Clouds asks `GET /api/mind-atlas/windows` and 
 
 ```text
 NODE_PATH=/tmp/hub-jsdom/node_modules node --test services/orion-hub/static/js/mind-atlas.test.js
-14 passed (jsdom 25, same package the static gate installs)
+16 passed (jsdom 25, same package the static gate installs)
 ```
 
 Live, on the running Hub, before this fix: `GET /api/mind-atlas/windows?grain=6h&lens=tokens` returned 200 and four windows. The stylesheet tag `mind-atlas-css` was absent. The stage measured 309 by 150. After the same rules were inserted into that open page, the stage measured 121 by 555 and the atlas filled the card (309 by 752). One quiet SQL read of the 6-hour contacts took 16 ms. One Hub response of the same route took 41 seconds while the Hub was busy. The card had already said there was no window.
@@ -111,6 +111,8 @@ Then reload the Hub page. Do not run that pull until this is merged. The primary
 - Concern: the windows route took 41 seconds once, while another query had been running for hours. The picture cannot appear before that response.
 - Mitigation: the card now says it is loading. The SQL itself was 16 ms. This patch does not change the read.
 
+- Opened: issue #5090. The organ page cannot tell an unknown name from a quiet organ. Both return 200 with empty lists.
+
 ## PR link
 
-https://github.com/junebug-junie/Orion-Sapienform/pull/5087
+https://github.com/junebug-junie/Orion-Sapienform/pull/5089

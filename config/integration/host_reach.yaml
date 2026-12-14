@@ -128,12 +128,16 @@ services:
     devices:/dev/snd,/dev/ttyUSB0: {status: decided, why: 'Hermes-only CH340 USB-serial to the ELEGOO Uno (orion-body-uno):
         Docker needs devices: so the container can open ORION_BODY_SERIAL_PORT and run app.cli listen for real
         (decided #4485, 2026-12-06). /dev/snd joins the same reason for explore-talk (spec 2026-12-11): app.cli talk
-        runs arecord/aplay in this container, and slim + a :ro /proc/asound bind cannot capture or play. The container
-        runs as root, so no host audio group is needed. athena/circe stay excluded. Attended-only until E_STOP
-        (issue #4449); this entry is host reach, not unattended drive authority.', ref: '#5092', decided_by: Juniper, decided_on: '2026-12-13'}
+        runs arecord/aplay in this container, and slim + a :ro /proc/asound bind cannot capture or play. The grant is
+        the whole ALSA subsystem, not only the two measured devices: the Pi jack (card 0), HDMI (cards 2/3), the C920
+        mic (card 1) and the Jieli speaker (card 4) are all reachable from this container. Accepted knowingly for an
+        attended-only headless car host; a per-device grant (controlC*/pcmC*D0*) is brittle because card numbers move
+        on replug. The container runs as root, so no host audio group is needed. athena/circe stay excluded.
+        Attended-only until E_STOP (issue #4449); this entry is host reach, not unattended drive authority.', ref: '#5092', decided_by: Juniper, decided_on: '2026-12-13'}
     mount:/proc/asound: {status: decided, why: 'Read-only bind so the runtime can list sound cards and report the C920 mic leaf (Phase 3 D1).
-        Docker hides the container''s own /proc/asound. Nothing records audio; the runtime reads only /proc/asound/cards and
-        card*/stream0. Hermes only.', ref: '#4763', decided_by: Juniper, decided_on: '2026-12-08'}
+        Docker hides the container''s own /proc/asound. This entry covers reads only; since explore-talk (issue #5092)
+        the same container also records and plays through devices:/dev/snd — that grant, not this bind, is the audio
+        I/O authority. Hermes only.', ref: '#4763', decided_by: Juniper, decided_on: '2026-12-08'}
   services/orion-vision-retina/docker-compose.yml:orion-body-retina:
     devices:/dev/video0: {status: decided, why: 'Hermes-only Logitech C920 for the body camera RAM ring (issue #4746 option A).
         Frames stay in memory for 3 s; only the two drive-window frames upload to percept-store.

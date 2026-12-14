@@ -15,6 +15,11 @@ ALLOWED_CLIENT_AUDIO_META_KEYS = frozenset(
         "chunk_count",
         "client_peak_threshold",
         "client_gate",
+        # Which ALSA card captured this clip (PR #5093 review round 3): the
+        # car client stamps the resolved device string so Hub can write a
+        # durable capture_device_reported row. Free text capped by the sender;
+        # Hub stores at most 120 chars of it in one tick row.
+        "capture_device",
     }
 )
 

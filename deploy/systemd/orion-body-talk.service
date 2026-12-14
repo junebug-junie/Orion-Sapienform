@@ -1,0 +1,27 @@
+[Unit]
+# Explore-talk at the car (PR #5093 review round 2): what starts the talk
+# process at boot and restarts it after a Wi-Fi blip. This is the SUPERVISED
+# clock-only lane -- it never records (hold-to-talk needs a TTY and stays
+# hand-run), and it answers Hub's quiet-clock lines so a dead talk process is
+# never invisible while the clock thinks the car is listening.
+# Hermes only (the car host). Install on Hermes:
+#   sudo cp deploy/systemd/orion-body-talk.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now orion-body-talk
+Description=Orion body explore-talk clock-only client (Hermes, inside the body-runtime container)
+Documentation=file:///mnt/scripts/Orion-Sapienform/docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md
+After=docker.service
+Requires=docker.service
+
+[Service]
+# docker exec attaches to the process INSIDE the already-running daemon
+# container (which owns /dev/snd via devices:, decided host_reach #5092). No
+# new compose service: a second service would need its own host_reach decision.
+# SIGTERM to docker exec forwards into the container, so stop is clean; the
+# process exits 0 when the switch or lease goes away only in foreground talk
+# mode -- clock-only idles instead, and Restart=always covers crashes.
+ExecStart=/usr/bin/docker exec -i orion-orion-body-runtime python -m app.cli talk --clock-only
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1390,6 +1390,11 @@ async def startup_event():
 
                 _explore_talk.wire_clock_at_startup()
                 _explore_talk.clock.wire_runner(_run_car_clock_line, _car_turn_running)
+                # Review round 3 (Q2): a Hub crash loses the in-memory per-line
+                # map mid-reply, and the line vanished from the "heard to the
+                # end" denominator. Sweep durable dispatch rows with no verdict
+                # at boot; fail-open like everything else here.
+                _explore_talk.store.sweep_unresolved()
             except Exception as exc:
                 logger.warning("explore_talk_clock_wire_failed error=%s", exc)
 

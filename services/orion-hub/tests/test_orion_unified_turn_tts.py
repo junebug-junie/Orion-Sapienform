@@ -290,8 +290,12 @@ def test_orion_tts_trigger_sits_between_the_affect_post_leg_and_continue():
     # The next `continue` after the TTS trigger is the branch's own exit --
     # confirms the trigger is inside the orion branch, not accidentally
     # placed somewhere it would never run (e.g. after the classic lane's
-    # own logic starts).
-    following = source[tts_idx : tts_idx + 800]
+    # own logic starts). Window 800 -> 950: PR #5093 round 3 added one
+    # kwarg (correlation_id=trace_id) to the note_car_turn_dispatch line in
+    # this region, pushing the branch's continue from ~775 to ~799. The
+    # guarantee is unchanged -- that continue is still the first one after
+    # the trigger, and the classic lane's own logic starts far later.
+    following = source[tts_idx : tts_idx + 950]
     assert "\n                continue" in following
 
 

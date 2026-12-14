@@ -112,6 +112,26 @@ This runs `docker exec … app.cli nudge`. It talks to the daemon over `/run/ori
 
 Status of the running daemon: `docker exec orion-orion-body-runtime python -m app.cli status`.
 
+## Explore-talk at the car (spec 2026-12-11, PRs #5022/#5093)
+
+`python -m app.cli talk` holds-to-talk into Hub `/ws` and plays Orion's reply on the Jieli speaker. Two lanes:
+
+- **Hand-run hold-to-talk** (what the attended test uses): needs a TTY — two Enters start and send one clip. Requires a live session lease and both switches (`ORION_BODY_TALK_ENABLED`, Hub's `HUB_EXPLORE_TALK_ENABLED`). Run it from the laptop: `ssh hermes` then `docker exec -it orion-orion-body-runtime python -m app.cli talk`.
+- **Supervised clock-only** (`talk --clock-only`): never records, idles through switch-off and unarmed sessions, follows the live lease. This is what answers Hub's quiet-clock lines at the car. Started at boot on Hermes by `deploy/systemd/orion-body-talk.service` (`Restart=always`, `docker exec … talk --clock-only`) — install it once: copy the unit, `systemctl daemon-reload && systemctl enable --now orion-body-talk`. If it dies, Hub sees a socket drop: the clock detaches and any in-flight line gets a `playback_line_unresolved` row.
+
+Audio devices are card NUMBERS (`ORION_BODY_AUDIO_CARD` play, `ORION_BODY_AUDIO_MIC` capture), checked against `/host/proc/asound/card*/stream0` at use time; unset or moved numbers refuse rather than play/record on the Pi jack or HDMI. The device that accepted each line rides on Hub's playback rows; the card that captured each clip rides the clip upload and gets its own `capture_device_reported` row in Hub's tick log (the old "the Pi log carries it" was only ever true in the hand-run terminal, and not durably).
+
+**Deploy order on Hermes (matters):** re-apply `services/orion-sql-db/manual_migration_explore_talk_v1.sql` on the DB **before** deploying this Hub build. The live table's decision CHECK is swapped idempotently by that file; if new code runs against the old CHECK, every new decision row is silently dropped (`explore_talk_tick_store_failed`). Hub now also logs `explore_talk_decision_check_stale` at boot when it detects exactly that mismatch, and sweeps dispatched-but-never-resolved lines to `playback_line_unresolved` (reason=hub_restart) at startup.
+
+**`.env` keys changed meaning in this PR:** `ORION_BODY_AUDIO_MIC` is a bare card NUMBER (`1`), not the old `plughw:1,0` string — an old-format value refuses with a message that says so. `ORION_BODY_AUDIO_CARD` must name a plugged-in USB playback card; unset refuses playback outright.
+
+**Acceptance plan (first live run — nothing here has run on Hermes yet; the tick table is empty until then):**
+1. Re-apply the migration (above), then deploy Hub.
+2. Install the unit on Hermes: `sudo cp deploy/systemd/orion-body-talk.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now orion-body-talk`.
+3. Check it is up: `systemctl is-active orion-body-talk` → `active`, and Hub logged `clock_armed` for the live lease.
+4. Arm a session, wait out the quiet gap; expect `spoke` → `playback_line_dispatched` → per-chunk `playback_device_accepted` rows with a `device` stamp → one `playback_line_complete`.
+5. Kill the talk process mid-line (`docker exec … pkill -f "app.cli talk"`): expect `socket_dropped` plus `playback_line_unresolved`; systemd restarts it and the clock re-arms.
+
 ## Readers
 
 orion-hub subscribes to both channels and serves `GET /api/physical-body/state`. That route applies the freshness rule in `orion/embodiment/physical_body_freshness.py`: `never_published` / `live` (≤12 s) / `stale` (≤60 s) / `unreachable`. Old values are kept and never zeroed.

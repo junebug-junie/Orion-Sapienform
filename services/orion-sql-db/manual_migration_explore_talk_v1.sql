@@ -52,12 +52,27 @@ create table if not exists explore_talk_tick_log (
     -- partial means at least one failed. The per-chunk rows stay as the
     -- evidence; these two answer "how many lines did she hear to the end",
     -- which per-chunk rows alone cannot.
+    -- playback_line_unresolved: the line was never accounted for to the end --
+    -- the car socket dropped or Hub restarted mid-reply, or the per-line map
+    -- evicted it. It counts toward the denominator of "lines she heard to the
+    -- end" instead of vanishing; result_json says how many chunks were seen.
+    -- playback_line_dispatched: written when Hub queues a reply's audio to a
+    -- car socket (review round 3: registration at SEND time, so a car that
+    -- dies before reporting even one chunk still gets resolved). It is also
+    -- the sweep's anchor at Hub boot: a dispatched correlation_id with no
+    -- verdict row is a line that died with the process.
+    -- capture_device_reported: which card CAPTURED a held clip, stamped by
+    -- the Pi on the clip upload's client_audio_meta (review round 3: the
+    -- play device rides the playback rows; the mic device used to exist only
+    -- in whoever ran talk's terminal stderr).
     decision text not null check (decision in (
         'spoke', 'empty_line', 'skipped_lease', 'skipped_turn_running',
         'skipped_no_browser_thread', 'skipped_no_runner', 'socket_dropped',
         'quiet_cleared_user_turn', 'session_ended_latch',
         'playback_device_accepted', 'playback_device_failed',
         'playback_line_complete', 'playback_line_partial',
+        'playback_line_unresolved', 'playback_line_dispatched',
+        'capture_device_reported',
         'car_claim_refused', 'clock_armed'
     )),
     reason text,
@@ -72,6 +87,36 @@ create index if not exists idx_explore_talk_tick_log_decided_at
     on explore_talk_tick_log (decided_at desc);
 create index if not exists idx_explore_talk_tick_log_decision
     on explore_talk_tick_log (decision, decided_at desc);
+
+-- Idempotent CHECK swap: if this file was applied before playback_line_unresolved
+-- existed (PR #5093 round 2 added it), the table above is skipped by IF NOT
+-- EXISTS and the old CHECK would reject the new row. Drop any check on the
+-- decision column and re-add the current list, so re-running this file always
+-- converges to the CHECK written above.
+DO $$
+DECLARE
+    con text;
+BEGIN
+    FOR con IN
+        SELECT conname FROM pg_constraint
+        WHERE conrelid = 'explore_talk_tick_log'::regclass
+          AND contype = 'c'
+          AND pg_get_constraintdef(oid) LIKE '%decision%'
+    LOOP
+        EXECUTE format('ALTER TABLE explore_talk_tick_log DROP CONSTRAINT %I', con);
+    END LOOP;
+END $$;
+alter table explore_talk_tick_log add constraint explore_talk_tick_log_decision_check
+    check (decision in (
+        'spoke', 'empty_line', 'skipped_lease', 'skipped_turn_running',
+        'skipped_no_browser_thread', 'skipped_no_runner', 'socket_dropped',
+        'quiet_cleared_user_turn', 'session_ended_latch',
+        'playback_device_accepted', 'playback_device_failed',
+        'playback_line_complete', 'playback_line_partial',
+        'playback_line_unresolved', 'playback_line_dispatched',
+        'capture_device_reported',
+        'car_claim_refused', 'clock_armed'
+    ));
 
 -- turn_origin is stamped by exactly three lanes, so the database says so too:
 -- a free-text column would let a typo ("car-clock") read back as a real lane

@@ -70,6 +70,7 @@ class TalkClient:
         lease_id_provider: Callable[[], Optional[str]],
         capture_fn: Callable[[], Optional[str]],
         play_fn: Optional[Callable[[str], None]] = None,
+        capture_meta_fn: Optional[Callable[[], Optional[dict]]] = None,
         env: Optional[dict] = None,
     ) -> None:
         e = env if env is not None else os.environ
@@ -77,6 +78,11 @@ class TalkClient:
         self._lease_id_provider = lease_id_provider
         self._capture_fn = capture_fn
         self._play_fn = play_fn or _aplay_b64
+        # Review round 3 (Q4): the card that CAPTURED a clip must reach Hub
+        # durably, not just this process's stderr. The resolved device string
+        # from _spawn_arecord rides the clip upload as client_audio_meta, and
+        # Hub writes it as a capture_device_reported tick row.
+        self._capture_meta_fn = capture_meta_fn
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         """Reconnect loop. Exits when ``stop`` is set (session ended / switch
@@ -116,14 +122,22 @@ class TalkClient:
                     if clip is None:
                         await _sleep_or_stop(stop, 0.5)
                         continue
+                    msg: dict = {
+                        "audio": clip,
+                        "audio_format": "wav",
+                        "audio_origin": "car",
+                        "car_lease_id": self._lease_id_provider() or "",
+                        "disable_tts": False,
+                    }
+                    if self._capture_meta_fn is not None:
+                        try:
+                            meta = self._capture_meta_fn()
+                        except Exception:  # noqa: BLE001 -- a stamp must not eat the clip
+                            meta = None
+                        if meta:
+                            msg["client_audio_meta"] = meta
                     async with send_lock:
-                        await ws.send(json.dumps({
-                            "audio": clip,
-                            "audio_format": "wav",
-                            "audio_origin": "car",
-                            "car_lease_id": self._lease_id_provider() or "",
-                            "disable_tts": False,
-                        }))
+                        await ws.send(json.dumps(msg))
                     logger.info("talk_client_clip_sent b64_chars=%d", len(clip))
             finally:
                 recv_task.cancel()
@@ -143,10 +157,16 @@ class TalkClient:
                     # Hub starts the quiet on that report, not on its own send.
                     # Accepted is still not proof she heard it.
                     ok = False
+                    device: Optional[str] = None
                     try:
-                        await asyncio.to_thread(play_fn, audio)
+                        played_on = await asyncio.to_thread(play_fn, audio)
                         ok = True
-                        logger.info("talk_client_playback_submitted b64_chars=%d", len(audio))
+                        if isinstance(played_on, str):
+                            device = played_on
+                        logger.info(
+                            "talk_client_playback_submitted b64_chars=%d device=%s",
+                            len(audio), device or "?",
+                        )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("talk_client_playback_failed err=%s", exc)
                     report = {
@@ -154,6 +174,11 @@ class TalkClient:
                         "audio_origin": "car",
                         "ok": ok,
                     }
+                    # Stamp which ALSA device accepted the bytes: card numbers
+                    # move on replug, so Hub's playback_line_complete row can
+                    # be read against the card that was actually used.
+                    if device:
+                        report["device"] = device
                     corr = msg.get("correlation_id")
                     if corr:
                         report["correlation_id"] = corr
@@ -175,15 +200,61 @@ class TalkClient:
             logger.warning("talk_client_recv_error err=%s", exc)
 
 
-def _aplay_b64(audio_b64: str) -> None:
+def _resolve_play_card(card: str, env: dict) -> str:
+    """Check the configured card number against the host's USB playback cards.
+
+    Card numbers are enumeration order, not identity: a ride and a USB replug
+    can move them (docs/hardware/orion-body-wiring.md). The same /host/proc/
+    asound/card*/stream0 read senses.py uses for the audio leaf is the check —
+    only USB-Audio cards have stream0, and playback cards carry a "Playback:"
+    section there. A number that no longer names a USB playback card raises:
+    playing to ALSA's default (the Pi jack or HDMI) and exiting 0 would write
+    playback_line_complete for sound nobody could hear.
+
+    Returns "cardN (name)" for the report. An unreadable root is not a pass:
+    without the check the number means nothing, so it raises too.
+    """
+    from app.senses import _usb_stream_cards  # same package; no new deps
+    from pathlib import Path
+
+    root = Path(env.get("ORION_BODY_PROC_ASOUND", "/host/proc/asound"))
+    if not root.is_dir():
+        raise RuntimeError(f"cannot verify playback card {card}: {root} unreadable (not a directory)")
+    try:
+        _, playback = _usb_stream_cards(root)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable check is a failure
+        raise RuntimeError(f"cannot verify playback card {card}: {root} unreadable ({exc})") from exc
+    for row in playback:
+        if row.get("card") == f"card{card}":
+            return f"card{card} ({row.get('name', '?')})"
+    seen = ", ".join(f"{r.get('card')}={r.get('name')}" for r in playback) or "none"
+    raise RuntimeError(
+        f"playback card {card} is not a USB playback card under {root}; playback cards seen: {seen}"
+    )
+
+
+def _aplay_b64(audio_b64: str) -> str:
     """Play one base64 wav on the measured USB speaker via aplay. Not proof
     sound came out; UNVERIFIED until Juniper hears it (issue #5031's follow-
-    through, acceptance check 2)."""
+    through, acceptance check 2). Returns the device string it played on, so
+    the playback_done report names what accepted the bytes.
+
+    Review round 2: an unset ORION_BODY_AUDIO_CARD refuses outright. The old
+    fallthrough to ALSA's default (the Pi jack or HDMI) exited 0 and Hub wrote
+    playback_device_accepted plus a line verdict for sound nobody in the car
+    could hear -- the same failure mode _resolve_play_card exists to close,
+    reached by leaving one key out of .env instead of by a moved card number.
+    There is no "alsa-default" device string anymore: every accepted row names
+    a measured USB playback card."""
     env = dict(os.environ)
     card = env.get(ALSA_CARD_ENV, "").strip()
-    args = ["aplay", "-q"]
-    if card:
-        args += ["-D", f"plughw:{card},0"]
+    if not card:
+        raise RuntimeError(
+            f"{ALSA_CARD_ENV} is unset: refusing to play to ALSA's default "
+            "(the Pi jack or HDMI) where nobody in the car can hear it"
+        )
+    device = _resolve_play_card(card, env)
+    args = ["aplay", "-q", "-D", f"plughw:{card},0"]
     proc = subprocess.run(
         args,
         input=base64.b64decode(audio_b64),
@@ -192,6 +263,7 @@ def _aplay_b64(audio_b64: str) -> None:
     )
     if proc.returncode != 0:
         raise RuntimeError(f"aplay exit {proc.returncode}")
+    return device
 
 
 async def _sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:

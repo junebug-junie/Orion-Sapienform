@@ -40,6 +40,17 @@
       return document.getElementById('cabinetSonification');
     }
 
+    // On screen = the element and every ancestor are unhidden. Hub hides sections and
+    // modal roots with the .hidden utility, so this is the contract both this modal and
+    // the poller's own guard use; layout-based checks (getClientRects) never see a hit
+    // under node:test, where there is no renderer.
+    function onScreen(el) {
+      for (let node = el; node; node = node.parentElement) {
+        if (node.hidden || (node.classList && node.classList.contains('hidden'))) return false;
+      }
+      return true;
+    }
+
     function borrowIntoModal() {
       const host = panel();
       if (!host || host.parentElement === modalBody) return;
@@ -78,6 +89,16 @@
       return p;
     }
 
+    // The poller keeps the last good payload on a fetch error, so getLatest() can look
+    // fresh (its age_sec is from fetch time) while its own readings have aged out. Ask
+    // the instrument's own mapping: a payload with no playable voice is sensors dark,
+    // not an audio failure, and must not spend the Listen-attempt budget.
+    function playable(payload) {
+      const sound = root.OrionCabinetSound;
+      if (!sound || !sound.frameFromPayload || !sound.mapFrame) return true;
+      return sound.mapFrame(sound.frameFromPayload(payload)).some((t) => t.enabled);
+    }
+
     function setNotice(text) {
       if (!notice) return;
       notice.textContent = text || '';
@@ -99,7 +120,7 @@
       const tick = () => {
         if (!holding || userTouched) { stopWatch(); return; }
         const payload = freshPayload();
-        if (!payload) { setNotice(NOTICE_STALE); return; }
+        if (!payload || !playable(payload)) { setNotice(NOTICE_STALE); return; }
         if (instrument.armed || instrument.starting) { setNotice(''); return; }
         if (armAttempts >= MAX_ARM_ATTEMPTS) { setNotice(NOTICE_AUDIO); stopWatch(); return; }
         armAttempts += 1;
@@ -152,16 +173,23 @@
       modalRoot.setAttribute('aria-hidden', 'true');
       if (typeof root.syncDebugModalScrollLock === 'function') root.syncDebugModalScrollLock();
       // The Cabinet section's own poller must not go quiet underneath it: only stand
-      // the poller down when that section is not on screen.
-      const section = root.document.getElementById('cabinet');
-      const sectionVisible = !!(section && !section.classList.contains('hidden'));
-      if (!sectionVisible && root.OrionCabinetSensors) root.OrionCabinetSensors.deactivate();
-      // Hand the instrument back the way she had it. Playback resumes only where it can
-      // actually keep running: the panel is back in a hidden Cabinet section otherwise,
-      // and its own visibility observer would stop it again immediately.
-      if (instrument && prior) {
+      // the poller down when that section is not on screen. #cabinet lives inside the
+      // biometrics modal (relocated 2026-09-02), and closing that modal leaves the
+      // section's own class untouched -- so walk the ancestor chain: any hidden
+      // ancestor (the modal root itself) means off screen. Class-based, not layout,
+      // so it behaves the same under node:test as in the browser.
+      const panelEl = panel();
+      const sectionOnScreen = !!(panelEl && onScreen(panelEl));
+      if (!sectionOnScreen && root.OrionCabinetSensors) root.OrionCabinetSensors.deactivate();
+      // Hand the instrument back the way she had it -- but only if she never touched
+      // it in here. A mode she chose inside the modal is her choice and stays; the
+      // restore is for the state the modal itself overrode. Playback resumes only
+      // where it can actually keep running: the panel is back in a hidden Cabinet
+      // section otherwise, and its own visibility observer would stop it again
+      // immediately.
+      if (instrument && prior && !userTouched) {
         if (prior.mode !== instrument.mode) instrument.setMode(prior.mode);
-        const resumable = prior.playing && sectionVisible
+        const resumable = prior.playing && sectionOnScreen
           && (prior.mode === 'history' || freshPayload());
         setNotice('');
         if (resumable) instrument.listen();

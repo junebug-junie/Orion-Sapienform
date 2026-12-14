@@ -172,6 +172,23 @@ describe('closing resumes playback she had running when the section is on screen
   assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 2);
 });
 
+describe('a hidden ancestor (closed biometrics modal) means no resume, poller stands down', async () => {
+  // #cabinet lives inside #biometricsModalRoot; closing that modal leaves the section's
+  // own class untouched, so on-screen must be judged up the ancestor chain.
+  const t = fresh({payload: freshPayload, mode: 'history', playing: true, sectionHidden: false});
+  const rootEl = t.doc.createElement('div');
+  rootEl.id = 'biometricsModalRoot';
+  rootEl.className = 'hidden';
+  // Re-parent #cabinet under the hidden modal root, as the real page has it.
+  const cabinet = t.doc.getElementById('cabinet');
+  t.doc.body.appendChild(rootEl);
+  rootEl.appendChild(cabinet);
+  t.doc.getElementById('sonificationOpenModal').click();
+  t.doc.getElementById('sonificationModalClose').click();
+  assert.equal(t.instrument.armed, false); // no resume into an off-screen panel
+  assert.ok(t.calls.some((c) => c[0] === 'deactivate')); // poller stands down too
+});
+
 describe('a stale payload keeps retrying while the modal stays open', async () => {
   const t = fresh({payload: {ok: true, age_sec: 30, snapshot: {status: 'ok'}}});
   t.doc.getElementById('sonificationOpenModal').click();
@@ -220,6 +237,38 @@ describe('audio that will not start gives up with a reason, not silently', async
   assert.match(t.notice(), /could not start/);
   assert.equal(t.clock.pending(), 0); // watcher stood down
   assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 5);
+});
+
+describe('a payload that looks fresh but has aged-out readings spends no Listen attempts', async () => {
+  const t = fresh({payload: null});
+  // The real instrument's own mapping decides playability; wire the pure functions in.
+  const sound = require('./cabinet-sonification.js');
+  t.win.OrionCabinetSound = sound;
+  const aged = {ok: true, age_sec: 0, snapshot: {status: 'ok'}, sources: {a: {snapshot: {
+    status: 'ok', received_at: new Date(Date.now() - 60000).toISOString(), frame: {
+      magnetic: {magnitude_ut: 40}, lidar: {distance_mm: 0, status: 0}, imu: {accel_x: 0, accel_y: 0, accel_z: 9.80665}}}}}};
+  t.setPayload(aged);
+  t.doc.getElementById('sonificationOpenModal').click();
+  for (let i = 0; i < 8; i++) t.clock.advance(500);
+  // Sensors dark, not audio broken: the stale notice stays and no attempts are spent.
+  assert.match(t.notice(), /not reporting fresh data/);
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 0);
+  assert.ok(t.clock.pending() > 0); // still watching, ready for recovery
+});
+
+describe('a mode she chose inside the modal survives close', async () => {
+  const t = fresh({payload: freshPayload, mode: 'live'});
+  t.doc.getElementById('sonificationOpenModal').click();
+  // She switches to history in the borrowed panel: the change event marks her touch
+  // (the select's own binding lives in cabinet-sonification.js mount(), which this
+  // harness doesn't run), and setMode mirrors what that handler would do.
+  t.instrument.setMode('history');
+  t.doc.getElementById('cabinetSoundMode').dispatchEvent(new t.win.Event('change', {bubbles: true}));
+  assert.equal(t.instrument.mode, 'history');
+  t.doc.getElementById('sonificationModalClose').click();
+  // Only the modal's own switch to live was recorded; nothing switched it back.
+  assert.deepEqual(t.calls.filter((c) => c[0] === 'setMode'), [['setMode', 'live'], ['setMode', 'history']]);
+  assert.equal(t.instrument.mode, 'history');
 });
 
 describe('Escape closes the modal', async () => {

@@ -253,14 +253,17 @@
       host.querySelectorAll('[data-sound-solo]').forEach(b => b.setAttribute('aria-pressed', String(instrument.solo === b.dataset.soundSolo)));
     }});
     root.OrionCabinetSonification = instrument;
-    document.getElementById('cabinetSoundMode').onchange = e => instrument.setMode(e.target.value);
     // The chat-card modal arms the poller without history (activateLatest), so
     // switching to history mode asks for it explicitly; from the Cabinet section it is
-    // already loaded and ensureSensorHistory returns without fetching.
-    document.getElementById('cabinetSoundMode').onchange = e => {
-      if (e.target.value === 'history' && root.OrionCabinetSensors.ensureSensorHistory) root.OrionCabinetSensors.ensureSensorHistory();
-      instrument.setMode(e.target.value);
+    // already loaded and ensureSensorHistory returns without fetching. Read the chosen
+    // mode BEFORE ensuring: historyLoading() fires onChange, which rewrites this very
+    // select back to instrument.mode, so e.target.value can't be trusted afterwards.
+    document.getElementById('cabinetSoundMode').onchange = (e) => {
+      const next = e.target.value;
+      if (next === 'history' && root.OrionCabinetSensors.ensureSensorHistory) root.OrionCabinetSensors.ensureSensorHistory();
+      instrument.setMode(next);
     };
+    document.getElementById('cabinetSoundWindow').onchange = e => root.OrionCabinetSensors.setHistoryWindow(e.target.value);
     document.getElementById('cabinetSoundGap').onchange = e => instrument.setGap(Number(e.target.value));
     document.getElementById('cabinetSoundPause').onclick = () => instrument.pause();
     document.getElementById('cabinetSoundReplay').onclick = () => instrument.replay();

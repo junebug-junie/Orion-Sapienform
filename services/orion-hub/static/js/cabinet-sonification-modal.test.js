@@ -229,6 +229,53 @@ describe('her own Stop sticks: touching the panel ends auto-arming', async () =>
   assert.equal(t.instrument.armed, false);
 });
 
+describe('the Listen budget counts consecutive failures, not every arm in a session', async () => {
+  // Seven transient dropouts, each of which re-arms successfully. A cumulative budget
+  // would run out after five and blame audio ("could not start") on the sixth; a
+  // confirmed arm resets it, so recovery stays alive for the whole session.
+  const t = fresh({payload: freshPayload});
+  t.doc.getElementById('sonificationOpenModal').click();
+  assert.equal(t.instrument.armed, true);
+  for (let dropout = 0; dropout < 7; dropout++) {
+    t.instrument.stop('Fresh poll timed out'); // the instrument disarms itself
+    t.clock.advance(1000); // one tick re-arms, the next sees it and clears the budget
+    assert.equal(t.instrument.armed, true, `dropout ${dropout + 1} re-armed`);
+  }
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 8); // open + 7 recoveries
+  assert.equal(t.notice(), ''); // never fell through to the audio notice
+  assert.ok(t.clock.pending() > 0); // still watching
+});
+
+describe('a stray click on panel text does not end auto-arming for the session', async () => {
+  const t = fresh({payload: freshPayload});
+  t.doc.getElementById('sonificationOpenModal').click();
+  assert.equal(t.instrument.armed, true);
+  // A click that lands on the panel itself (its prose, status line, debug summary) is
+  // not her deciding anything -- only a real control (button/select/input) stands down.
+  t.doc.getElementById('cabinetSonification').click();
+  t.instrument.stop('Fresh poll timed out');
+  t.clock.advance(500);
+  assert.equal(t.instrument.armed, true, 'recovery survived a non-control click');
+});
+
+describe('pressing Listen hands auto-recovery back after her own Stop', async () => {
+  const t = fresh({payload: freshPayload});
+  t.doc.getElementById('sonificationOpenModal').click();
+  assert.equal(t.instrument.armed, true);
+  // She presses Stop (a real control): auto-arming stands down and stays down.
+  t.instrument.stop('Stopped');
+  t.doc.getElementById('cabinetSoundStop').click();
+  t.clock.advance(4000);
+  assert.equal(t.instrument.armed, false);
+  const stops = t.calls.filter((c) => c[0] === 'listen').length;
+  // Then she presses Listen: she wants sound again, so the watcher re-arms on its own.
+  t.doc.getElementById('cabinetSoundListen').click();
+  t.instrument.stop('Fresh poll timed out');
+  t.clock.advance(500);
+  assert.equal(t.instrument.armed, true, 'Listen restored auto-recovery');
+  assert.ok(t.calls.filter((c) => c[0] === 'listen').length > stops);
+});
+
 describe('audio that will not start gives up with a reason, not silently', async () => {
   const t = fresh({payload: freshPayload});
   t.instrument.audioFails = true;

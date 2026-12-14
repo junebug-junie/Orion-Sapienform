@@ -154,9 +154,30 @@ function historyNowAnchored(payload, windowParam) {
     await page.waitForFunction(() => window.OrionCabinetSonification.armed, {timeout: 10000});
     assert.equal(await page.evaluate(() => window.OrionCabinetSonification.mode), 'history', 'her history session is still there in the Cabinet section');
 
+    // 7. The OTHER page state a real session reaches: she used the Cabinet subtab, so
+    //    #cabinet's own class is un-hidden; closing the biometrics modal hides only the
+    //    root and calls onModalClose() -> deactivate(), leaving #cabinet un-hidden while
+    //    off-screen. In that state the poller guard's own class check passes and
+    //    modalHoldsPanel() is never consulted -- a different branch than step 1 forced.
+    //    Opening the chat-card modal from here must still sustain playback.
+    await page.evaluate(() => window.closeBiometricsModal());
+    assert.equal(await page.evaluate(() => document.getElementById('cabinet').classList.contains('hidden')), false, 'the subtab left #cabinet un-hidden');
+    assert.equal(await page.evaluate(() => document.getElementById('biometricsModalRoot').classList.contains('hidden')), true, 'the biometrics modal root is what hides it off-screen');
+    const pollsBeforeState2 = polls;
+    await page.click('#sonificationOpenModal');
+    await page.waitForFunction(() => window.OrionCabinetSonification.armed, {timeout: 5000});
+    await sleep(7000); // > HOLD_MS again, through the un-hidden-class branch of the guard
+    assert.equal(await page.evaluate(() => window.OrionCabinetSonification.armed), true, 'playback sustains with #cabinet un-hidden but off-screen');
+    assert.ok(polls > pollsBeforeState2 + 4, 'the poller keeps feeding through the un-hidden branch');
+    // Closing hands it back: mode restored, and since the section is off-screen the
+    // poller stands down rather than spinning behind a hidden panel.
+    await page.click('#sonificationModalClose');
+    assert.equal(await page.evaluate(() => window.OrionCabinetSonification.armed), false, 'close stops playback in state 2');
+
     console.log(JSON.stringify({passed: true, polls: polls, historyFetches: historyFetches,
       checks: ['chat-card open arms at defaults', 'open fetches no history', 'poller sustains playback past HOLD_MS with the section hidden',
         'dropout re-arms while open', 'deliberate Stop sticks', 'silent open explains itself', 'recovers without a second click',
-        'history mode fetches on demand', 'close keeps her chosen mode', 'one panel only', 'Cabinet section still works after close']}));
+        'history mode fetches on demand', 'close keeps her chosen mode', 'one panel only', 'Cabinet section still works after close',
+        'poller sustains with #cabinet un-hidden but off-screen (both guard branches)']}));
   } finally { await browser.close(); }
 })().catch((e) => { console.error(e); process.exitCode = 1; });

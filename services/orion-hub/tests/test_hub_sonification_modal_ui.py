@@ -75,8 +75,14 @@ def test_modal_reports_why_playback_is_silent_and_restores_prior_state() -> None
     # Closing hands the instrument back the mode (and running playback) it had before.
     assert "prior = {mode: instrument.mode, playing:" in js
     assert "instrument.setMode(prior.mode)" in js
-    # Her own interaction ends auto-arming, so a deliberate Stop sticks.
-    assert "userTouched = true" in js
+    # Her own interaction ends auto-arming, so a deliberate Stop sticks -- but only a
+    # real control counts (a stray click on panel prose must not end recovery for the
+    # session), and Listen is the one control that hands auto-recovery back.
+    assert "closest('button, select, input')" in js
+    assert "el.id === 'cabinetSoundListen'" in js
+    # The arm budget counts consecutive failures, so a confirmed arm clears it rather
+    # than a long session running out and blaming audio after four good recoveries.
+    assert "armAttempts = 0; return;" in js
 
 
 def test_history_mode_from_the_modal_loads_history_on_demand() -> None:

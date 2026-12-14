@@ -5289,6 +5289,25 @@ renders a finite/unclipped offline mix with test-only approval of all three voic
 Its interaction fixtures advance source timestamps; they do not prove live freshness.
 The loopback server starts no Hub workers and accesses no stores.
 
+The chat-card modal has its own live eval — the only check that drives a rendered
+page, native Web Audio, and the real 1 Hz poller together:
+
+```bash
+python services/orion-hub/evals/cabinet_sonification_server.py --port 18097
+# In another shell; PUPPETEER_MODULE can point to an existing Puppeteer install:
+PUPPETEER_MODULE=/path/to/puppeteer node services/orion-hub/evals/cabinet_sonification_modal_browser.cjs http://127.0.0.1:18097
+```
+
+It intercepts every `/api/` route except the two cabinet routes, rewrites the latest
+payload's `age_sec` to 0 and its `received_at` to 100 ms ago, and re-anchors the
+history fixture to now — so "the poller sustains playback" is proven against
+*synthetic* freshness, not a live sensor. It runs both Cabinet-section page states:
+hidden (the chat-card default) and un-hidden-but-off-screen (after she has used the
+Cabinet subtab, where the section's own class keeps polling and only `onModalClose()`
+stands it down). Nothing in CI runs it; treat it as a manual gate whose JSON output
+is the evidence. Because Hub's static JS is baked into the image, a check against the
+*deployed* hub needs an image rebuild plus one real chat-card open.
+
 Manual listening acceptance remains required: capture quiet → controlled LiDAR
 motion → gentle disturbance → quiet with UTC markers and headphones. Inspect
 missingness, clipping, repeated samples and return to the actual measured baseline.

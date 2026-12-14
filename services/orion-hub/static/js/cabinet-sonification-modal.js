@@ -31,7 +31,12 @@
 
     let holding = false;
     let watchTimer = null;
-    let userTouched = false;
+    // Two different facts, kept apart on purpose: auto-arming stands down (Listen can
+    // hand that back), while a real choice she made -- mode, window, Stop -- survives
+    // close untouched. Pressing Listen asks for sound, it does not change any state
+    // the modal manages, so it clears the stand-down but never the choice.
+    let watchOff = false;
+    let sheChose = false;
     let armAttempts = 0;
     // What the instrument was doing before the modal opened, so close() can put it back.
     let prior = null;
@@ -118,10 +123,12 @@
       stopWatch();
       armAttempts = 0;
       const tick = () => {
-        if (!holding || userTouched) { stopWatch(); return; }
+        if (!holding || watchOff) { stopWatch(); return; }
         const payload = freshPayload();
         if (!payload || !playable(payload)) { setNotice(NOTICE_STALE); return; }
-        if (instrument.armed || instrument.starting) { setNotice(''); return; }
+        // A confirmed arm clears the budget: it counts *consecutive* failures, so a
+        // long session with several transient dropouts never runs out and blames audio.
+        if (instrument.armed || instrument.starting) { setNotice(''); armAttempts = 0; return; }
         if (armAttempts >= MAX_ARM_ATTEMPTS) { setNotice(NOTICE_AUDIO); stopWatch(); return; }
         armAttempts += 1;
         setNotice('');
@@ -132,9 +139,31 @@
       watchTimer = root.setInterval(tick, WATCH_MS);
     }
 
-    // Any interaction with the borrowed panel is hers, not ours: no more auto-arming.
-    function onPanelTouch() {
-      userTouched = true;
+    // Touching an instrument control is her taking the wheel: auto-arming stands down,
+    // so a deliberate Stop (or Pause/Seek/mode change) sticks. The borrowed panel is the
+    // modal body's only content, and its controls are exactly button/select/input -- a
+    // stray click on its text, status line, or the debug <summary> is not her deciding
+    // anything, and must not end recovery for the rest of the session. Pressing Listen
+    // hands it back: she wants sound, so auto-recovery resumes with a fresh budget.
+    function onPanelTouch(event) {
+      const el = event && event.target && event.target.closest
+        ? event.target.closest('button, select, input')
+        : null;
+      if (!el) return;
+      if (el.id === 'cabinetSoundListen') {
+        // Listen asks for sound; it changes no state the modal manages, so it is not a
+        // choice close() must preserve -- and auto-recovery comes back with a fresh
+        // budget rather than standing down.
+        watchOff = false;
+        if (holding && watchTimer === null && root.OrionCabinetSonification) {
+          watchInstrument(root.OrionCabinetSonification);
+        }
+        return;
+      }
+      // Any other real control (Stop, Pause, Seek, mode/window/gap selects, mute/solo)
+      // is a choice of hers that close() must not undo.
+      sheChose = true;
+      watchOff = true;
       stopWatch();
     }
 
@@ -144,7 +173,8 @@
       modalRoot.classList.remove('hidden');
       modalRoot.setAttribute('aria-hidden', 'false');
       if (typeof root.syncDebugModalScrollLock === 'function') root.syncDebugModalScrollLock();
-      userTouched = false;
+      watchOff = false;
+      sheChose = false;
       if (notice) { notice.textContent = ''; notice.hidden = true; }
       const sensors = root.OrionCabinetSensors;
       // Latest payload only: the modal plays live at defaults, so it must not pay for
@@ -181,13 +211,14 @@
       const panelEl = panel();
       const sectionOnScreen = !!(panelEl && onScreen(panelEl));
       if (!sectionOnScreen && root.OrionCabinetSensors) root.OrionCabinetSensors.deactivate();
-      // Hand the instrument back the way she had it -- but only if she never touched
-      // it in here. A mode she chose inside the modal is her choice and stays; the
-      // restore is for the state the modal itself overrode. Playback resumes only
-      // where it can actually keep running: the panel is back in a hidden Cabinet
-      // section otherwise, and its own visibility observer would stop it again
-      // immediately.
-      if (instrument && prior && !userTouched) {
+      // Hand the instrument back the way she had it -- but only if she made no real
+      // choice in here (Stop, mode, window, mute...). A state she chose inside the modal
+      // is her choice and stays; the restore is for the state the modal itself overrode.
+      // Pressing Listen is not a state choice, so it does not block the restore.
+      // Playback resumes only where it can actually keep running: the panel is back in a
+      // hidden Cabinet section otherwise, and its own visibility observer would stop it
+      // again immediately.
+      if (instrument && prior && !sheChose) {
         if (prior.mode !== instrument.mode) instrument.setMode(prior.mode);
         const resumable = prior.playing && sectionOnScreen
           && (prior.mode === 'history' || freshPayload());

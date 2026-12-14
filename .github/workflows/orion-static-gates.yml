@@ -454,4 +454,4 @@ jobs:
           node --test $files
 
       - name: Cabinet sonification source provenance parity
-        run: python -m pytest services/orion-hub/tests/test_cabinet_sonification_provenance.py -q -p no:cacheprovider
+        run: python -m pytest services/orion-hub/tests/test_cabinet_sonification_provenance.py services/orion-hub/tests/test_hub_sonification_modal_ui.py -q -p no:cacheprovider

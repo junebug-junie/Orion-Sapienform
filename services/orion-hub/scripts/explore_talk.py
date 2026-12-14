@@ -72,7 +72,8 @@ TICK_DECISIONS = frozenset(
      "quiet_cleared_user_turn", "session_ended_latch",
      "playback_device_accepted", "playback_device_failed",
      "playback_line_complete", "playback_line_partial",
-     "playback_line_unresolved",
+     "playback_line_unresolved", "playback_line_dispatched",
+     "capture_device_reported",
      "car_claim_refused", "clock_armed"}
 )
 
@@ -147,6 +148,109 @@ class ExploreTalkStore:
         from scripts.pg_engine import get_engine
 
         return get_engine()
+
+    def sweep_unresolved(self, *, window_hours: int = 24) -> int:
+        """Close lines that died with a Hub restart (review round 3, Q2).
+
+        The in-memory per-line map is process state: a Hub crash or restart
+        mid-reply loses it, and neither ``playback_line_complete`` nor an
+        unresolved row was ever written for the line. The durable rows say so
+        though -- a ``playback_line_dispatched`` row with no verdict row for
+        its correlation_id is exactly the line that vanished. This writes one
+        ``playback_line_unresolved`` row (reason=hub_restart) for each such
+        correlation_id inside a bounded lookback, so "how many lines did she
+        hear to the end" keeps an honest denominator across a crash too, not
+        just across a clean socket drop.
+
+        Anchored on the dispatch row, not ``spoke``: a spoke whose audio was
+        never queued (no TTS client, empty final text) is not a line that
+        died mid-speak and must not be counted as one.
+
+        Idempotent: the NOT EXISTS excludes any correlation_id that already
+        has a verdict or unresolved row, so re-running after two restarts in
+        a day never double-counts. Fail-open like ``record``: no engine or a
+        missing table is a log line, not an exception at Hub startup.
+
+        Also probes the decision CHECK (review round 3, Q3): if the live
+        table predates these names and the migration has not been re-applied,
+        every new insert would be swallowed by
+        ``explore_talk_tick_store_failed`` -- so say it out loud at boot
+        instead of letting the denominator go silently blind.
+        """
+        try:
+            import sqlalchemy
+
+            engine = self._engine()
+            if engine is None:
+                return 0
+            with engine.begin() as conn:
+                probe = conn.execute(
+                    sqlalchemy.text(
+                        "select pg_get_constraintdef(oid) from pg_constraint "
+                        "where conrelid = 'explore_talk_tick_log'::regclass "
+                        "and contype = 'c' "
+                        "and pg_get_constraintdef(oid) like '%decision%'"
+                    )
+                ).fetchall()
+                if probe and not any(
+                    "playback_line_unresolved" in str(r[0]) for r in probe
+                ):
+                    logger.warning(
+                        "explore_talk_decision_check_stale: the live "
+                        "explore_talk_tick_log CHECK does not allow "
+                        "playback_line_unresolved -- re-apply "
+                        "services/orion-sql-db/"
+                        "manual_migration_explore_talk_v1.sql BEFORE "
+                        "deploying this code, or every new decision row is "
+                        "silently dropped (explore_talk_tick_store_failed)."
+                    )
+                rows = conn.execute(
+                    sqlalchemy.text(
+                        "select t.correlation_id, "
+                        " max(t.lease_id) as lease_id, "
+                        " count(*) filter (where t.decision = "
+                        "   'playback_device_accepted') as accepted, "
+                        " count(*) filter (where t.decision = "
+                        "   'playback_device_failed') as failed "
+                        "from explore_talk_tick_log t "
+                        "where t.correlation_id is not null "
+                        " and t.decided_at >= now() "
+                        "     - make_interval(hours => :hours) "
+                        " and t.decision = 'playback_line_dispatched' "
+                        " and not exists ( "
+                        "   select 1 from explore_talk_tick_log v "
+                        "   where v.correlation_id = t.correlation_id "
+                        "     and v.decision in ('playback_line_complete', "
+                        "       'playback_line_partial', "
+                        "       'playback_line_unresolved')) "
+                        "group by t.correlation_id"
+                    ),
+                    {"hours": int(window_hours)},
+                ).fetchall()
+        except Exception as exc:  # noqa: BLE001 -- startup must not die on this
+            logger.warning("explore_talk_sweep_failed err=%s", exc)
+            return 0
+        written = 0
+        for row in rows:
+            cid = str(row[0] or "").strip()
+            if not cid:
+                continue
+            if self.record(
+                "playback_line_unresolved",
+                reason="hub_restart",
+                lease_id=row[1],
+                correlation_id=cid,
+                extra={
+                    "chunks_total": None,  # unknown after a crash: no report said
+                    "chunks_accepted": int(row[2] or 0),
+                    "chunks_failed": int(row[3] or 0),
+                    "swept_window_hours": int(window_hours),
+                },
+            ):
+                written += 1
+        if written:
+            logger.info("explore_talk_sweep_wrote_unresolved count=%d", written)
+        return written
 
     def record(
         self,
@@ -586,7 +690,9 @@ def note_playback_done(connection_id: str) -> None:
         clock.note_playback_done(connection_id)
 
 
-def note_car_turn_dispatch(connection_id: str, will_tts: bool) -> None:
+def note_car_turn_dispatch(
+    connection_id: str, will_tts: bool, *, correlation_id: Optional[str] = None
+) -> None:
     """A car turn finished; ``will_tts`` is what dispatch_tts_reply decided.
 
     The same dead-clock hole as review round 3's finding 1, on her lane instead
@@ -602,11 +708,21 @@ def note_car_turn_dispatch(connection_id: str, will_tts: bool) -> None:
     and only a dispatch-side timeout would notice. That is a wider change than
     this bridge, so it is named rather than silently left.
 
+    Review round 3 (Q1): when audio WAS dispatched to a car socket, the line
+    is registered in the per-line map at that moment, not when the first
+    report comes back -- so a car that dies before reporting even one chunk
+    still gets its unresolved row at socket drop.
+
     One call site per lane, immediately after dispatch_tts_reply, because
     tests/test_orion_unified_turn_tts.py pins the shape of that region by
     source position."""
-    if not will_tts and connection_id in _car_sockets:
-        clock.note_playback_done(connection_id)
+    if connection_id not in _car_sockets:
+        return
+    if will_tts:
+        entry = _car_sockets.get(connection_id) or {}
+        register_line_at_send(correlation_id or "", lease_id=entry.get("lease_id"))
+        return
+    clock.note_playback_done(connection_id)
 
 
 def note_user_turn(connection_id: str) -> None:
@@ -709,6 +825,73 @@ def note_device_playback(
     )
 
 
+def register_line_at_send(correlation_id: str, *, lease_id: Optional[str]) -> None:
+    """Hub registers the line when it dispatches TTS to a car socket
+    (review round 3, Q1).
+
+    Round 2's unresolved accounting opened the per-line map only when the
+    FIRST chunk report came back from the Pi. If the car process died before
+    reporting even one chunk -- Hub sent the whole reply, zero reports -- the
+    socket drop scanned a map with no entry for that correlation_id and wrote
+    nothing: the line was invisible again exactly when the car died
+    mid-speak, the worst case. So the entry now exists from dispatch time;
+    reports fill it in as before, and any drop / eviction / restart resolves
+    it (chunks_accepted=0) instead of vanishing.
+
+    The chunk count is decided later, inside run_tts_remote, so a
+    send-time entry carries total=None until the first report names it --
+    which also means a zero-report line can never write a false "complete":
+    with no reports there is no total and no verdict, only the unresolved
+    row at drop.
+    """
+    cid = str(correlation_id or "").strip()
+    if not cid:
+        return
+    if len(_playback_lines) >= _PLAYBACK_LINES_MAX and cid not in _playback_lines:
+        _drop_unresolved(next(iter(_playback_lines)), reason="evicted")
+    if cid in _playback_lines:
+        return  # a re-dispatch for one correlation_id would double-register
+    _playback_lines[cid] = {
+        "total": None, "ok": 0, "bad": 0, "decided": 0,
+        "lease_id": lease_id, "device": None,
+    }
+    # The durable half of the send-time registration: a Hub crash loses the
+    # in-memory map, and the sweep needs to tell "this line was dispatched
+    # and died with the process" from "this spoke row never reached audio at
+    # all". Only a dispatched correlation_id is swept as an unresolved LINE.
+    store.record(
+        "playback_line_dispatched", lease_id=lease_id, correlation_id=cid,
+    )
+
+
+def note_capture_device(
+    connection_id: str, *, device: Optional[str], lease_id: Optional[str] = None
+) -> None:
+    """The Pi reported which card captured a held clip (review round 3, Q4).
+
+    The play device rides on the playback rows; until now the capture device
+    only went to the stderr of whoever ran ``app.cli talk`` -- Juniper's
+    terminal in the hand-run lane, and nothing at all in the clock-only lane
+    (which never opens the mic). A clip recorded from a moved card number was
+    untraceable after the fact. The Pi stamps the resolved device string on
+    the clip upload's ``client_audio_meta.capture_device``; Hub writes one
+    durable ``capture_device_reported`` row per car clip so "which mic heard
+    it" is answerable months later, joined to the turn by lease_id/session.
+    """
+    dev = str(device or "").strip()
+    if not dev:
+        return
+    entry = _car_sockets.get(connection_id)
+    if entry is None:
+        return  # only a verified car socket's clips are stamped here
+    store.record(
+        "capture_device_reported",
+        lease_id=lease_id or entry.get("lease_id"),
+        session_id=entry.get("session_id"),
+        extra={"device": dev[:120]},
+    )
+
+
 def _chunk_extra(chunk_index: Optional[int], chunk_total: Optional[int]) -> Dict[str, Any]:
     extra: Dict[str, Any] = {}
     if isinstance(chunk_index, int):
@@ -738,23 +921,38 @@ def _note_line_chunk(
     lease_id: Optional[str],
     device: Optional[str] = None,
 ) -> None:
-    """Accumulate chunk reports and write the line verdict when complete."""
+    """Accumulate chunk reports and write the line verdict when complete.
+
+    Review round 3 (Q1): an entry may already exist from send time with
+    total=None (register_line_at_send). The first report that echoes a
+    position names the real total; a line registered at send but never
+    reported on keeps total=None, so it can only ever end unresolved -- a
+    zero-report line never writes a false "complete"."""
     cid = str(correlation_id or "").strip()
-    if not cid or not isinstance(chunk_total, int) or chunk_total < 1:
-        return  # no position echoed: completeness is unknowable, rows stay per-chunk
-    if len(_playback_lines) >= _PLAYBACK_LINES_MAX and cid not in _playback_lines:
-        _drop_unresolved(next(iter(_playback_lines)), reason="evicted")
-    line = _playback_lines.setdefault(
-        cid,
-        {"total": int(chunk_total), "ok": 0, "bad": 0, "decided": 0,
-         "lease_id": lease_id, "device": None},
-    )
+    if not cid:
+        return
+    has_total = isinstance(chunk_total, int) and chunk_total >= 1
+    line = _playback_lines.get(cid)
+    if line is None:
+        if not has_total:
+            return  # no position echoed and never registered at send: rows stay per-chunk
+        if len(_playback_lines) >= _PLAYBACK_LINES_MAX:
+            _drop_unresolved(next(iter(_playback_lines)), reason="evicted")
+        line = _playback_lines.setdefault(
+            cid,
+            {"total": int(chunk_total), "ok": 0, "bad": 0, "decided": 0,
+             "lease_id": lease_id, "device": None},
+        )
+    elif has_total and line["total"] is None:
+        line["total"] = int(chunk_total)
     if line["decided"]:
         return  # a duplicate report after the verdict must not double-count the line
     line["ok"] += 1 if ok else 0
     line["bad"] += 0 if ok else 1
     if device and not line["device"]:
         line["device"] = str(device)[:120]
+    if line["total"] is None:
+        return  # registered at send, no position echoed yet: completeness unknown
     accounted = line["ok"] + line["bad"]
     if accounted < line["total"]:
         return

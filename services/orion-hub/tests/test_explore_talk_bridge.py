@@ -963,3 +963,226 @@ def test_duplicate_report_after_verdict_does_not_write_a_second_one():
     decisions = [r[0] for r in store.rows]
     assert decisions.count("playback_line_complete") == 1
     assert "playback_line_partial" not in decisions
+
+
+# --------------------------------------------------------------------------
+# review round 3 (PR #5093): send-time registration, the startup sweep, and a
+# durable capture stamp. Round 2's unresolved accounting still missed the
+# worst case -- a car that dies before reporting even ONE chunk left no map
+# entry, so the drop wrote nothing and the line vanished exactly when the
+# car died mid-speak.
+# --------------------------------------------------------------------------
+
+
+def test_zero_report_line_resolves_at_drop():
+    """Hub dispatched the whole reply; the car died before one report. The
+    send-time registration means the socket drop still writes the unresolved
+    row -- chunks_accepted=0, no false verdict."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.register_line_at_send("corr-Z", lease_id="lease-1"),
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert "playback_line_dispatched" in decisions
+    assert "playback_line_complete" not in decisions
+    unresolved = [r for r in store.rows if r[0] == "playback_line_unresolved"]
+    assert len(unresolved) == 1
+    assert unresolved[0][1]["correlation_id"] == "corr-Z"
+    assert unresolved[0][1]["reason"] == "socket_dropped"
+    assert unresolved[0][1]["extra"]["chunks_accepted"] == 0
+
+
+def test_registered_line_still_gets_its_verdict_when_reports_arrive():
+    """Registration at send does not pre-decide anything: normal reports
+    still produce the normal complete verdict, dispatched once."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.register_line_at_send("corr-G", lease_id="lease-1"),
+        *[et.note_device_playback(
+            "car", ok=True, correlation_id="corr-G", chunk_index=i, chunk_total=2,
+        ) for i in range(2)],
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert decisions.count("playback_line_dispatched") == 1
+    assert decisions.count("playback_line_complete") == 1
+    assert "playback_line_unresolved" not in decisions
+
+
+def test_car_turn_dispatch_registers_when_audio_was_queued():
+    """The her-voice lanes register at dispatch too: will_tts=True means bytes
+    were queued to the car socket, so the line is open from that moment."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.note_car_turn_dispatch("car", True, correlation_id="corr-H"),
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert "playback_line_dispatched" in decisions
+    unresolved = [r for r in store.rows if r[0] == "playback_line_unresolved"]
+    assert len(unresolved) == 1
+    assert unresolved[0][1]["correlation_id"] == "corr-H"
+
+
+def test_no_audio_dispatch_registers_nothing():
+    """will_tts=False re-arms the quiet and opens no line: a spoke whose
+    audio was never queued is not a line that died mid-speak."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.note_car_turn_dispatch("car", False, correlation_id="corr-I"),
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert "playback_line_dispatched" not in decisions
+    assert "playback_line_unresolved" not in decisions
+
+
+class _SweepEngine:
+    """Fake engine for sweep_unresolved: records every statement, answers the
+    pg_constraint probe and the sweep SELECT with canned rows."""
+
+    def __init__(self, probe_rows, sweep_rows):
+        self.executed = []
+        self._probe = probe_rows
+        self._sweep = sweep_rows
+
+    def begin(self):
+        return self
+
+    def execute(self, stmt, params=None):
+        sql = str(stmt)
+        self.executed.append((sql, params))
+
+        class _Result:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def fetchall(self):
+                return self._rows
+
+        if "pg_constraint" in sql:
+            return _Result(self._probe)
+        if "insert into" in sql:
+            return _Result([])
+        return _Result(self._sweep)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_sweep_closes_dispatched_lines_with_no_verdict():
+    """A Hub crash loses the in-memory map; at boot the sweep finds the
+    dispatched correlation_id with no verdict and writes ONE unresolved row
+    (reason=hub_restart) naming how many chunk reports did arrive."""
+    engine = _SweepEngine(
+        probe_rows=[("CHECK ((decision = 'spoke' OR decision = "
+                     "'playback_line_unresolved'))",)],
+        sweep_rows=[("corr-crash", "lease-9", 2, 0)],
+    )
+    store = ExploreTalkStore(engine_getter=lambda: engine)
+    assert store.sweep_unresolved(window_hours=12) == 1
+    inserts = [p for _, p in engine.executed if "insert into" in _ and p]
+    assert len(inserts) == 1
+    row = inserts[0]
+    assert row["decision"] == "playback_line_unresolved"
+    assert row["reason"] == "hub_restart"
+    assert row["correlation_id"] == "corr-crash"
+    import json
+    extra = json.loads(row["result_json"])
+    assert extra["chunks_accepted"] == 2
+    assert extra["swept_window_hours"] == 12
+
+
+def test_sweep_anchors_on_the_dispatch_row_and_survives_a_stale_check():
+    """The query anchors on playback_line_dispatched (never bare spoke), so a
+    spoke whose audio was never queued is not counted as a line that died
+    mid-speak; and a live table whose CHECK predates the new names logs
+    explore_talk_decision_check_stale instead of failing silently later."""
+    engine = _SweepEngine(
+        probe_rows=[("CHECK ((decision = 'spoke'))",)],  # old CHECK: no unresolved name
+        sweep_rows=[],
+    )
+    store = ExploreTalkStore(engine_getter=lambda: engine)
+    assert store.sweep_unresolved() == 0
+    selects = [sql for sql, _ in engine.executed if "insert into" not in sql]
+    assert len(selects) == 2
+    sweep_sql = selects[1]
+    assert "playback_line_dispatched" in sweep_sql
+    assert "'spoke'" not in sweep_sql
+    for verdict in ("playback_line_complete", "playback_line_partial",
+                    "playback_line_unresolved"):
+        assert f"'{verdict}'" in sweep_sql
+
+
+def test_sweep_survives_a_missing_table():
+    """Fail-open: no engine, or a table that does not exist yet, is a log
+    line at Hub startup -- never an exception."""
+    store = ExploreTalkStore(engine_getter=lambda: None)
+    assert store.sweep_unresolved() == 0
+
+
+def test_capture_device_report_is_stored_for_a_car_socket():
+    """Round 3 (Q4): the mic device used to exist only in whoever ran talk's
+    terminal stderr. One durable row per car clip, capped like play stamps."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.note_capture_device("car", device="card1 (C920)"),
+        et.note_capture_device("car", device=""),          # nothing to stamp
+        et.note_capture_device("not-a-car", device="card1 (C920)"),  # not a car socket
+    ])
+    rows = [r for r in store.rows if r[0] == "capture_device_reported"]
+    assert len(rows) == 1
+    assert rows[0][1]["extra"]["device"] == "card1 (C920)"
+    assert rows[0][1]["lease_id"] == "lease-1"
+
+
+def test_capture_device_key_is_on_the_stt_meta_allowlist():
+    """The clip upload carries client_audio_meta; sanitize drops unknown keys,
+    so capture_device must be on the allowlist or the stamp never lands."""
+    from scripts.voice_stt_errors import (
+        ALLOWED_CLIENT_AUDIO_META_KEYS,
+        sanitize_client_audio_meta,
+    )
+
+    assert "capture_device" in ALLOWED_CLIENT_AUDIO_META_KEYS
+    got = sanitize_client_audio_meta({"capture_device": "card1 (C920)", "junk": 1})
+    assert got == {"capture_device": "card1 (C920)"}
+
+
+def test_hub_startup_wires_the_sweep():
+    """Static pin: Hub startup calls sweep_unresolved after wiring the clock
+    (the Q2 claim has to be true in the file, not only in the docstring)."""
+    source = (HUB_ROOT / "scripts" / "main.py").read_text(encoding="utf-8")
+    region = source[source.index("wire_clock_at_startup()"):]
+    assert "sweep_unresolved()" in region[:600]
+
+
+def test_clock_line_registers_at_dispatch():
+    """Static pin: the clock lane registers the line when it dispatches TTS,
+    and only when bytes were actually queued."""
+    source = WS_PATH.read_text(encoding="utf-8")
+    runner = source[source.index("async def run_car_clock_line"):]
+    runner = runner[: runner.index("def car_turn_running")]
+    assert "register_line_at_send(correlation_id, lease_id=lease_id)" in runner
+    assert "_clock_will_tts = dispatch_tts_reply(" in runner
+    assert "if _clock_will_tts:" in runner
+
+
+def test_both_car_voice_lanes_pass_the_correlation_id():
+    """Static pin: both car-lane dispatch call sites pass correlation_id, so
+    her-voice lines get registered at send like clock lines."""
+    source = WS_PATH.read_text(encoding="utf-8")
+    assert source.count("note_car_turn_dispatch(") == 2
+    for site in ("_orion_will_tts", "will_tts, correlation_id=trace_id"):
+        assert site in source
+
+
+def test_talk_unit_exists_and_readme_names_the_install():
+    """Round 3 (Q6): the launch story was a manual copy with nothing pinning
+    it. CI cannot check a live systemctl on Hermes, but it can pin that the
+    unit exists, restarts always, runs the clock-only lane inside the daemon
+    container, and that the README carries the exact install + first-run
+    acceptance steps (is-active, then the first clock_armed / playback rows)."""
+    repo = HUB_ROOT.parent.parent
+    unit = (repo / "deploy" / "systemd" / "orion-body-talk.service").read_text()
+    assert "ExecStart=/usr/bin/docker exec -i orion-orion-body-runtime python -m app.cli talk --clock-only" in unit
+    assert "Restart=always" in unit
+    readme = (HUB_ROOT.parent / "orion-body-runtime" / "README.md").read_text()
+    assert "systemctl enable --now orion-body-talk" in readme
+    assert "systemctl is-active orion-body-talk" in readme
+    assert "clock_armed" in readme

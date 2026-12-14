@@ -1206,6 +1206,18 @@ async def websocket_endpoint(websocket: WebSocket):
                 except Exception:
                     audio_byte_len = 0
                 client_audio_meta = sanitize_client_audio_meta(data.get("client_audio_meta"))
+                if (
+                    client_audio_meta
+                    and client_audio_meta.get("capture_device")
+                    and explore_talk.is_car_socket(connection_id)
+                ):
+                    # Review round 3 (Q4): which card captured this clip must
+                    # outlive whoever ran app.cli talk -- one durable row per
+                    # car clip, next to the playback rows that name speakers.
+                    explore_talk.note_capture_device(
+                        connection_id,
+                        device=str(client_audio_meta["capture_device"]),
+                    )
                 if client_audio_meta:
                     logger.info(
                         "voice.ws.audio_received session_id=%s audio_bytes=%d client_meta=%s",
@@ -1717,7 +1729,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         session_id=session_id,
                         lane=client_mode,
                     )
-                    explore_talk.note_car_turn_dispatch(connection_id, _orion_will_tts)
+                    explore_talk.note_car_turn_dispatch(connection_id, _orion_will_tts, correlation_id=trace_id)
                 # Orion's reply joins history (see append_live_assistant_reply).
                 append_live_assistant_reply(history, extract_unified_turn_final_text(orion_turn_frames))
                 trim_history_window(history, turns)
@@ -2474,7 +2486,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 extra_gate=not workflow_metadata_only,
                 log_extra={"workflow_metadata_only": workflow_metadata_only},
             )
-            explore_talk.note_car_turn_dispatch(connection_id, will_tts)
+            explore_talk.note_car_turn_dispatch(
+                connection_id, will_tts, correlation_id=trace_id
+            )
             if not will_tts and not disable_tts and orion_response_text:
                 tts_debug_payload = await _with_biometrics(
                     {
@@ -2635,7 +2649,7 @@ async def run_car_clock_line(
     )
     final_text = extract_unified_turn_final_text(frames) or ""
     if final_text and websocket.client_state == WebSocketState.CONNECTED:
-        dispatch_tts_reply(
+        _clock_will_tts = dispatch_tts_reply(
             text=final_text,
             disable_tts=False,
             tts_client=tts_client,
@@ -2644,6 +2658,14 @@ async def run_car_clock_line(
             session_id=session_id,
             lane="car_clock",
         )
+        # Review round 3 (Q1): register the line the moment it is dispatched.
+        # If the car process dies before reporting even one chunk, the socket
+        # drop still resolves this correlation_id as playback_line_unresolved
+        # instead of the line vanishing from the denominator. Only when bytes
+        # were actually queued: no TTS client means nothing was sent, and a
+        # line nobody sent must not count in anyone's denominator.
+        if _clock_will_tts:
+            explore_talk.register_line_at_send(correlation_id, lease_id=lease_id)
     return final_text
 
 

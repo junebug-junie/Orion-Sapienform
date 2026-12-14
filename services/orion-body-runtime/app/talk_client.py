@@ -70,6 +70,7 @@ class TalkClient:
         lease_id_provider: Callable[[], Optional[str]],
         capture_fn: Callable[[], Optional[str]],
         play_fn: Optional[Callable[[str], None]] = None,
+        capture_meta_fn: Optional[Callable[[], Optional[dict]]] = None,
         env: Optional[dict] = None,
     ) -> None:
         e = env if env is not None else os.environ
@@ -77,6 +78,11 @@ class TalkClient:
         self._lease_id_provider = lease_id_provider
         self._capture_fn = capture_fn
         self._play_fn = play_fn or _aplay_b64
+        # Review round 3 (Q4): the card that CAPTURED a clip must reach Hub
+        # durably, not just this process's stderr. The resolved device string
+        # from _spawn_arecord rides the clip upload as client_audio_meta, and
+        # Hub writes it as a capture_device_reported tick row.
+        self._capture_meta_fn = capture_meta_fn
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         """Reconnect loop. Exits when ``stop`` is set (session ended / switch
@@ -116,14 +122,22 @@ class TalkClient:
                     if clip is None:
                         await _sleep_or_stop(stop, 0.5)
                         continue
+                    msg: dict = {
+                        "audio": clip,
+                        "audio_format": "wav",
+                        "audio_origin": "car",
+                        "car_lease_id": self._lease_id_provider() or "",
+                        "disable_tts": False,
+                    }
+                    if self._capture_meta_fn is not None:
+                        try:
+                            meta = self._capture_meta_fn()
+                        except Exception:  # noqa: BLE001 -- a stamp must not eat the clip
+                            meta = None
+                        if meta:
+                            msg["client_audio_meta"] = meta
                     async with send_lock:
-                        await ws.send(json.dumps({
-                            "audio": clip,
-                            "audio_format": "wav",
-                            "audio_origin": "car",
-                            "car_lease_id": self._lease_id_provider() or "",
-                            "disable_tts": False,
-                        }))
+                        await ws.send(json.dumps(msg))
                     logger.info("talk_client_clip_sent b64_chars=%d", len(clip))
             finally:
                 recv_task.cancel()

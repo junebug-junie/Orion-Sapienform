@@ -359,3 +359,193 @@ def test_aplay_names_the_measured_device_and_refuses_a_moved_card(monkeypatch, t
     assert device.startswith("card4 (Jieli")
     assert ran["args"][:2] == ["aplay", "-q"]
     assert "plughw:4,0" in ran["args"]
+
+
+# --------------------------------------------------------------------------
+# review round 3 (PR #5093) Q4: the card that CAPTURED a clip must reach Hub
+# durably. The resolved device string from _spawn_arecord rides the clip
+# upload as client_audio_meta.capture_device; Hub writes a durable row.
+# --------------------------------------------------------------------------
+
+
+def test_clip_upload_carries_capture_meta(monkeypatch):
+    sent: list[dict] = []
+
+    class _WS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send(self, raw):
+            sent.append(json.loads(raw))
+
+        async def recv(self):
+            await asyncio.sleep(3600)
+
+    def _connect(url, **kw):
+        return _WS()
+
+    import sys, types
+
+    fake = types.ModuleType("websockets")
+    fake.connect = _connect
+    monkeypatch.setitem(sys.modules, "websockets", fake)
+    monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
+
+    captured = {"n": 0}
+
+    def _capture():
+        captured["n"] += 1
+        if captured["n"] == 1:
+            return "AAAA"
+        raise _StopLoop()
+
+    class _StopLoop(Exception):
+        pass
+
+    client = TalkClient(
+        ws_url="ws://hub.invalid/ws",
+        lease_id_provider=lambda: "lease-9",
+        capture_fn=_capture,
+        capture_meta_fn=lambda: {"capture_device": "card1 (C920)"},
+    )
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(client._run_once(stop))
+        await asyncio.sleep(0.2)
+        stop.set()
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except (_StopLoop, asyncio.TimeoutError):
+            pass
+
+    asyncio.run(_main())
+    clip = sent[1]
+    assert clip["client_audio_meta"] == {"capture_device": "card1 (C920)"}
+
+
+def test_clip_upload_without_meta_fn_is_unchanged(monkeypatch):
+    """A client with no capture_meta_fn (the clock-only lane never records):
+    the upload shape is exactly as before -- no empty meta key."""
+    sent: list[dict] = []
+
+    class _WS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send(self, raw):
+            sent.append(json.loads(raw))
+
+        async def recv(self):
+            await asyncio.sleep(3600)
+
+    def _connect(url, **kw):
+        return _WS()
+
+    import sys, types
+
+    fake = types.ModuleType("websockets")
+    fake.connect = _connect
+    monkeypatch.setitem(sys.modules, "websockets", fake)
+    monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
+
+    captured = {"n": 0}
+
+    def _capture():
+        captured["n"] += 1
+        if captured["n"] == 1:
+            return "AAAA"
+        raise _StopLoop()
+
+    class _StopLoop(Exception):
+        pass
+
+    client = TalkClient(
+        ws_url="ws://hub.invalid/ws",
+        lease_id_provider=lambda: "lease-9",
+        capture_fn=_capture,
+    )
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(client._run_once(stop))
+        await asyncio.sleep(0.2)
+        stop.set()
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except (_StopLoop, asyncio.TimeoutError):
+            pass
+
+    asyncio.run(_main())
+    clip = sent[1]
+    assert "client_audio_meta" not in clip
+
+
+def test_capture_meta_fn_failure_does_not_eat_the_clip(monkeypatch):
+    """A stamping bug must never cost Juniper her clip."""
+    sent: list[dict] = []
+
+    class _WS:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send(self, raw):
+            sent.append(json.loads(raw))
+
+        async def recv(self):
+            await asyncio.sleep(3600)
+
+    def _connect(url, **kw):
+        return _WS()
+
+    import sys, types
+
+    fake = types.ModuleType("websockets")
+    fake.connect = _connect
+    monkeypatch.setitem(sys.modules, "websockets", fake)
+    monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
+
+    captured = {"n": 0}
+
+    def _capture():
+        captured["n"] += 1
+        if captured["n"] == 1:
+            return "AAAA"
+        raise _StopLoop()
+
+    class _StopLoop(Exception):
+        pass
+
+    def _boom():
+        raise RuntimeError("stamper exploded")
+
+    client = TalkClient(
+        ws_url="ws://hub.invalid/ws",
+        lease_id_provider=lambda: "lease-9",
+        capture_fn=_capture,
+        capture_meta_fn=_boom,
+    )
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(client._run_once(stop))
+        await asyncio.sleep(0.2)
+        stop.set()
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except (_StopLoop, asyncio.TimeoutError):
+            pass
+
+    asyncio.run(_main())
+    clip = sent[1]
+    assert clip["audio"] == "AAAA"
+    assert "client_audio_meta" not in clip

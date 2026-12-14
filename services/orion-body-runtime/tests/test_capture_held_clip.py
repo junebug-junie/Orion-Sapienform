@@ -165,3 +165,51 @@ def test_spawn_arecord_stamps_the_device_it_opens(monkeypatch, tmp_path, capsys)
     assert "plughw:1,0" in opened["args"]
     err = capsys.readouterr().err
     assert "capture device: card1 (C920" in err
+
+
+# --------------------------------------------------------------------------
+# review round 3 (PR #5093) Q5: the value FORMAT of ORION_BODY_AUDIO_MIC
+# changed meaning this PR (plughw string -> bare card number). A Hermes .env
+# that still carries the old format must fail with a message that names the
+# fix, not one that reads like a moved card.
+# --------------------------------------------------------------------------
+
+
+def test_old_plughw_format_names_the_fix_in_the_error(tmp_path):
+    from app.cli import _resolve_capture_card
+
+    root = _fake_asound_capture(tmp_path)
+    for bad in ("plughw:1,0", "hw:1,0"):
+        try:
+            _resolve_capture_card(bad, {"ORION_BODY_PROC_ASOUND": str(root)})
+            assert False, f"{bad!r} must refuse"
+        except RuntimeError as exc:
+            msg = str(exc)
+            assert "CARD NUMBER" in msg, msg
+            assert "not a plughw string" in msg, msg
+
+
+def test_spawn_arecord_stashes_the_device_for_the_upload(monkeypatch, tmp_path):
+    """Round 3 (Q4): the resolved string must survive _spawn_arecord's stderr
+    so the clip upload can carry it to Hub."""
+    import app.cli as cli
+    from app.cli import _spawn_arecord
+
+    root = _fake_asound_capture(tmp_path)
+    monkeypatch.setenv("ORION_BODY_PROC_ASOUND", str(root))
+    monkeypatch.setenv("ORION_BODY_AUDIO_MIC", "1")
+    monkeypatch.setattr("subprocess.Popen", lambda args, **kw: object())
+
+    cli.LAST_CAPTURE_DEVICE = None
+    _spawn_arecord()
+    assert cli.LAST_CAPTURE_DEVICE is not None
+    assert cli.LAST_CAPTURE_DEVICE.startswith("card1 (C920")
+    assert cli._capture_meta() == {"capture_device": cli.LAST_CAPTURE_DEVICE}
+
+
+def test_capture_meta_is_none_before_any_capture():
+    """No capture has run: no meta, so the upload keeps its old shape."""
+    import app.cli as cli
+
+    cli.LAST_CAPTURE_DEVICE = None
+    assert cli._capture_meta() is None

@@ -56,13 +56,23 @@ create table if not exists explore_talk_tick_log (
     -- the car socket dropped or Hub restarted mid-reply, or the per-line map
     -- evicted it. It counts toward the denominator of "lines she heard to the
     -- end" instead of vanishing; result_json says how many chunks were seen.
+    -- playback_line_dispatched: written when Hub queues a reply's audio to a
+    -- car socket (review round 3: registration at SEND time, so a car that
+    -- dies before reporting even one chunk still gets resolved). It is also
+    -- the sweep's anchor at Hub boot: a dispatched correlation_id with no
+    -- verdict row is a line that died with the process.
+    -- capture_device_reported: which card CAPTURED a held clip, stamped by
+    -- the Pi on the clip upload's client_audio_meta (review round 3: the
+    -- play device rides the playback rows; the mic device used to exist only
+    -- in whoever ran talk's terminal stderr).
     decision text not null check (decision in (
         'spoke', 'empty_line', 'skipped_lease', 'skipped_turn_running',
         'skipped_no_browser_thread', 'skipped_no_runner', 'socket_dropped',
         'quiet_cleared_user_turn', 'session_ended_latch',
         'playback_device_accepted', 'playback_device_failed',
         'playback_line_complete', 'playback_line_partial',
-        'playback_line_unresolved',
+        'playback_line_unresolved', 'playback_line_dispatched',
+        'capture_device_reported',
         'car_claim_refused', 'clock_armed'
     )),
     reason text,
@@ -103,7 +113,8 @@ alter table explore_talk_tick_log add constraint explore_talk_tick_log_decision_
         'quiet_cleared_user_turn', 'session_ended_latch',
         'playback_device_accepted', 'playback_device_failed',
         'playback_line_complete', 'playback_line_partial',
-        'playback_line_unresolved',
+        'playback_line_unresolved', 'playback_line_dispatched',
+        'capture_device_reported',
         'car_claim_refused', 'clock_armed'
     ));
 

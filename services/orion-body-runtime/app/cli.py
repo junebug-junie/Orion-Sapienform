@@ -439,9 +439,36 @@ def _resolve_capture_card(card: str, env: dict) -> str:
         if row.get("card") == f"card{card}":
             return f"card{card} ({row.get('name', '?')})"
     seen = ", ".join(f"{r.get('card')}={r.get('name')}" for r in capture) or "none"
+    # Review round 3 (Q5): the value format of ORION_BODY_AUDIO_MIC changed
+    # meaning. Before this PR the code defaulted it to a plughw STRING; a
+    # Hermes .env that still carries "plughw:1,0" now reads as a card number
+    # and fails with a message that does not say why. Name the fix in the
+    # error so the deploy step is self-explanatory on an old .env.
+    if ":" in card or card.startswith(("plughw", "hw:", "hw,")):
+        raise RuntimeError(
+            f"ORION_BODY_AUDIO_MIC={card!r} looks like an ALSA device string: "
+            "this key now takes the bare CARD NUMBER (e.g. 1 for the C920), "
+            f"not a plughw string; capture cards seen under {root}: {seen}"
+        )
     raise RuntimeError(
         f"mic card {card} is not a USB capture card under {root}; capture cards seen: {seen}"
     )
+
+
+# The device string resolved by the most recent _spawn_arecord (None until a
+# capture starts). Process-local by design: one talk process, one mic path.
+LAST_CAPTURE_DEVICE: str | None = None
+
+
+def _capture_meta() -> dict | None:
+    """client_audio_meta for a clip upload: which card captured it.
+
+    Hub allowlists meta keys (voice_stt_errors.ALLOWED_CLIENT_AUDIO_META_KEYS)
+    -- capture_device is on the list -- and writes one durable
+    capture_device_reported tick row per car clip (review round 3, Q4)."""
+    if not LAST_CAPTURE_DEVICE:
+        return None
+    return {"capture_device": LAST_CAPTURE_DEVICE}
 
 
 def _spawn_arecord():
@@ -462,6 +489,13 @@ def _spawn_arecord():
             "default, which may be a device with no microphone"
         )
     device = _resolve_capture_card(mic, dict(os.environ))
+    # Review round 3 (Q4): the stamp must survive this process's stderr. The
+    # resolved string is kept so the clip upload can carry it to Hub as
+    # client_audio_meta.capture_device; Hub writes a capture_device_reported
+    # row. (The clock-only lane never opens the mic, so the README's old
+    # "the Pi log carries it" only ever held in the hand-run terminal.)
+    global LAST_CAPTURE_DEVICE
+    LAST_CAPTURE_DEVICE = device
     print(f"capture device: {device}", file=sys.stderr)
     return subprocess.Popen(
         ["arecord", "-q", "-t", "wav", "-D", f"plughw:{mic},0"],
@@ -601,6 +635,7 @@ def cmd_talk(args: argparse.Namespace) -> int:
         client = TalkClient(
             lease_id_provider=lease_provider,
             capture_fn=lambda: capture_held_clip(stop_check=capture_stop.is_set),
+            capture_meta_fn=_capture_meta,
         )
         run_task = asyncio.create_task(client.run_forever(stop))
         # Ending the session stops the mic and the speaker path: poll the

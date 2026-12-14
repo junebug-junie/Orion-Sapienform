@@ -49,7 +49,7 @@ function fresh({payload = null, payloadCanRefresh = false, sectionHidden = true,
       <div id="cabinetSonification"><button id="cabinetSoundListen"></button><button id="cabinetSoundStop"></button><select id="cabinetSoundMode"></select></div>
     </section>
     <div id="sonificationPill">
-      <button id="sonificationPlay" aria-pressed="false"><svg id="sonificationIconPlay"></svg><svg id="sonificationIconStop" hidden></svg><span id="sonificationPlayLabel">Play</span></button>
+      <button id="sonificationPlay" aria-pressed="false"><svg id="sonificationIconPlay"></svg><svg id="sonificationIconStop" class="hidden"></svg><span id="sonificationPlayLabel">Play</span></button>
       <button id="sonificationOpenModal">Options</button>
     </div>
     <div id="sonificationModalRoot" class="hidden" aria-hidden="true">
@@ -130,6 +130,30 @@ describe('Play arms live at the instrument\'s settings without opening anything'
   assert.equal(t.ariaPressed(), 'true');
   assert.equal(t.playLabel(), 'Stop');
   assert.match(t.playClass(), /text-emerald-200/);
+  // The icon swap rides the .hidden utility class, not the hidden attribute: SVG
+  // elements do not implement `hidden`, so an attribute/expando there never paints.
+  const iconPlay = t.doc.getElementById('sonificationIconPlay');
+  const iconStop = t.doc.getElementById('sonificationIconStop');
+  assert.equal(iconPlay.classList.contains('hidden'), true);
+  assert.equal(iconStop.classList.contains('hidden'), false);
+});
+
+describe('the play icon returns when stopped, and the swap never uses the hidden attribute', async () => {
+  const t = fresh({payload: freshPayload});
+  const play = t.doc.getElementById('sonificationPlay');
+  const iconPlay = t.doc.getElementById('sonificationIconPlay');
+  const iconStop = t.doc.getElementById('sonificationIconStop');
+  assert.equal(iconPlay.classList.contains('hidden'), false);
+  assert.equal(iconStop.classList.contains('hidden'), true);
+  play.click();
+  assert.equal(iconPlay.classList.contains('hidden'), true);
+  assert.equal(iconStop.classList.contains('hidden'), false);
+  // Nothing wrote a hidden attribute/property onto the SVGs themselves.
+  assert.equal(iconPlay.hasAttribute('hidden'), false);
+  assert.equal(iconStop.hasAttribute('hidden'), false);
+  play.click();
+  assert.equal(iconPlay.classList.contains('hidden'), false);
+  assert.equal(iconStop.classList.contains('hidden'), true);
 });
 
 describe('the modal is a view: opening neither starts nor stops playback', async () => {

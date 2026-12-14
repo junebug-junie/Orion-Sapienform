@@ -125,10 +125,14 @@
       playButton.setAttribute('aria-pressed', String(wanted));
       const label = document.getElementById('sonificationPlayLabel');
       if (label) label.textContent = wanted ? 'Stop' : 'Play';
+      // The swap rides the .hidden utility class, not the hidden attribute: `hidden`
+      // is an HTMLElement property that SVG elements do not implement, so setting it
+      // on an <svg> is a JS expando that never touches the DOM (caught by the live
+      // browser eval -- the stop square stayed invisible with the attribute "off").
       const iconPlay = document.getElementById('sonificationIconPlay');
       const iconStop = document.getElementById('sonificationIconStop');
-      if (iconPlay) iconPlay.hidden = wanted;
-      if (iconStop) iconStop.hidden = !wanted;
+      if (iconPlay) iconPlay.classList.toggle('hidden', wanted);
+      if (iconStop) iconStop.classList.toggle('hidden', !wanted);
       playButton.classList.remove(...IDLE_CLASSES, ...WAITING_CLASSES, ...PLAYING_CLASSES);
       playButton.classList.add(...(playing ? PLAYING_CLASSES : wanted ? WAITING_CLASSES : IDLE_CLASSES));
       playButton.title = playing

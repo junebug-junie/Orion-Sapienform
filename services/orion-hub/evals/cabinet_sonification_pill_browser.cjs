@@ -93,6 +93,14 @@ function historyNowAnchored(payload, windowParam) {
     assert.equal(historyFetches, historyBeforePlay, 'pill play fetches no history');
     let st = await pillState();
     assert.deepEqual({pressed: st.pressed, label: st.label, emerald: st.emerald}, {pressed: 'true', label: 'Stop', emerald: true}, 'the button reads as playing');
+    // The icon swap must be visible in painted reality, not just in classes: `hidden`
+    // is an HTMLElement property SVG elements do not implement, so the only hiding
+    // that works on these icons is the .hidden utility class Tailwind applies.
+    const icons = await page.evaluate(() => ({
+      playDisplay: getComputedStyle(document.getElementById('sonificationIconPlay')).display,
+      stopDisplay: getComputedStyle(document.getElementById('sonificationIconStop')).display}));
+    assert.equal(icons.playDisplay, 'none', 'the play triangle is hidden while playing');
+    assert.notEqual(icons.stopDisplay, 'none', 'the stop square is painted while playing');
     const pollsAtArm = polls;
     await sleep(7000); // > HOLD_MS: proves the poller kept running with nothing open.
     assert.equal(await page.evaluate(() => window.OrionCabinetSonification.armed), true, 'playback sustains past the freshness timeout with the modal closed');

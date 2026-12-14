@@ -50,6 +50,12 @@ EXPECTED_ORIGIN = {
     # run_unified_turn hardcodes "juniper" (above): every caller of it inherits Juniper's mark.
     # juniper, except a guest on the game page (scripts/retro_commentary.py prepare_retro_turn)
     ("services/orion-hub/scripts/websocket_handler.py", "websocket_endpoint", "run_unified_turn"): ["if:juniper|else:None"],
+    # The explore-talk quiet clock (issue #5034): Orion's unprompted line at the car.
+    # None, not "orion" — same reasoning as outreach above: "orion" switches on the
+    # curiosity role-teach splice and the self-authored-subject stance note, neither
+    # of which belongs to a spoken clock question. Memory still credits the line to
+    # Orion through turn_origin=car_clock (sql-writer _memory_turn_initiator).
+    ("services/orion-hub/scripts/websocket_handler.py", "run_car_clock_line", "run_unified_turn"): [None],
     ("services/orion-hub/scripts/websocket_handler.py", "websocket_endpoint", "build_chat_request"): ["if:juniper|else:None"],
     ("services/orion-hub/scripts/curiosity_investigation.py", "_generate", "execute_unified_turn"): ["orion"],
     ("services/orion-hub/scripts/reading_turn_listener.py", "_execute", "execute_unified_turn"): [None],

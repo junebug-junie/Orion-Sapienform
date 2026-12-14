@@ -1380,6 +1380,19 @@ async def startup_event():
             except Exception as exc:
                 logger.warning("physical_body_presence_start_failed error=%s", exc)
 
+            # Explore-talk bridge (spec 2026-12-11, issues #5034/#5035): wire
+            # the quiet clock's getters and runner. The switch itself stays
+            # off; wiring it here changes no behavior while off -- every entry
+            # point re-reads HUB_EXPLORE_TALK_ENABLED per call. Fail-open.
+            try:
+                from scripts import explore_talk as _explore_talk
+                from scripts.websocket_handler import car_turn_running as _car_turn_running, run_car_clock_line as _run_car_clock_line
+
+                _explore_talk.wire_clock_at_startup()
+                _explore_talk.clock.wire_runner(_run_car_clock_line, _car_turn_running)
+            except Exception as exc:
+                logger.warning("explore_talk_clock_wire_failed error=%s", exc)
+
             if settings.HUB_GPU_POOL_ENABLED:
                 try:
                     await gpu_pool_feed.start(bus)

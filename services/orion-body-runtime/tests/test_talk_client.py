@@ -1,0 +1,215 @@
+"""Explore-talk Pi client tests (spec 2026-12-11). No network, no ALSA.
+
+The rules these pin: the switch gates everything; the claim carries the lease
+as a separate field and NO session_id; audio_response frames go to the play
+path and nothing else does; playback success is reported as "submitted", and
+this module never claims sound was heard (issue #5031's UNVERIFIED line).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+
+from app.talk_client import TalkClient, talk_enabled
+
+
+def test_switch_off_by_default(monkeypatch):
+    monkeypatch.delenv("ORION_BODY_TALK_ENABLED", raising=False)
+    assert talk_enabled() is False
+    monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
+    assert talk_enabled() is True
+
+
+def test_run_forever_never_connects_while_off(monkeypatch):
+    monkeypatch.delenv("ORION_BODY_TALK_ENABLED", raising=False)
+    monkeypatch.setenv("ORION_BODY_HUB_WS_URL", "ws://hub.invalid/ws")
+    attempts = []
+
+    def _capture():
+        attempts.append(1)
+        return None
+
+    client = TalkClient(lease_id_provider=lambda: "lease-1", capture_fn=_capture)
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(client.run_forever(stop))
+        await asyncio.sleep(0.2)
+        stop.set()
+        await asyncio.wait_for(task, timeout=2.0)
+
+    asyncio.run(_main())
+    assert attempts == []   # mic never opened while off
+
+
+def test_hello_claim_carries_lease_and_no_session_id(monkeypatch):
+    """The Pi sends no session_id: Hub fills her open browser thread and the
+    lease id is a separate field, never the chat thread."""
+    sent: list[dict] = []
+
+    class _WS:
+        # websockets.connect(...) is awaited AND used as an async context
+        # manager; the fake supports both shapes like the real object.
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send(self, raw):
+            sent.append(json.loads(raw))
+
+        async def recv(self):
+            await asyncio.sleep(3600)
+
+    ws = _WS()
+
+    def _connect(url, **kw):
+        return ws
+
+    import sys, types
+
+    fake = types.ModuleType("websockets")
+    fake.connect = _connect
+    monkeypatch.setitem(sys.modules, "websockets", fake)
+    monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
+
+    captured = {"n": 0}
+
+    def _capture():
+        captured["n"] += 1
+        if captured["n"] == 1:
+            return "AAAA"   # one clip, then stop the loop
+        raise _StopLoop()
+
+    class _StopLoop(Exception):
+        pass
+
+    client = TalkClient(
+        ws_url="ws://hub.invalid/ws",
+        lease_id_provider=lambda: "lease-9",
+        capture_fn=_capture,
+    )
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(client._run_once(stop))
+        await asyncio.sleep(0.2)
+        stop.set()
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except (_StopLoop, asyncio.TimeoutError):
+            pass
+
+    asyncio.run(_main())
+    hello = sent[0]
+    assert hello["audio_origin"] == "car"
+    assert hello["car_lease_id"] == "lease-9"
+    assert "session_id" not in hello
+    clip = sent[1]
+    assert clip["audio"] == "AAAA"
+    assert clip["audio_origin"] == "car"
+    assert "session_id" not in clip
+
+
+def test_audio_response_plays_and_other_frames_do_not():
+    played: list[str] = []
+
+    class _WS:
+        def __init__(self, frames):
+            self._frames = list(frames)
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+        async def recv(self):
+            if not self._frames:
+                await asyncio.sleep(3600)
+            return json.dumps(self._frames.pop(0))
+
+    ws = _WS([
+        {"state": "processing"},
+        {"audio_response": "QUFB", "tts_source_text": "hi"},
+        {"llm_response": "hi"},
+    ])
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            TalkClient._pump_replies(ws, lambda b64: played.append(b64), stop)
+        )
+        await asyncio.sleep(0.2)
+        stop.set()
+        task.cancel()
+
+    asyncio.run(_main())
+    assert played == ["QUFB"]   # only the audio frame reached the speaker path
+    assert ws.sent == [{"type": "playback_done", "audio_origin": "car", "ok": True}]
+
+
+def test_playback_report_echoes_chunk_position():
+    """Hub decides "did she hear the whole line" from per-chunk reports, so
+    the report must say WHICH chunk it covers. Hub puts chunk_index /
+    chunk_total on the audio frame; the client echoes both back."""
+
+    class _WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+        async def recv(self):
+            return json.dumps({
+                "audio_response": "QUFB", "correlation_id": "corr-9",
+                "chunk_index": 1, "chunk_total": 3,
+            })
+
+    ws = _WS()
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(
+            TalkClient._pump_replies(ws, lambda b64: None, stop)
+        )
+        await asyncio.sleep(0.2)
+        stop.set()
+        task.cancel()
+
+    asyncio.run(_main())
+    assert ws.sent[0] == {
+        "type": "playback_done", "audio_origin": "car", "ok": True,
+        "correlation_id": "corr-9", "chunk_index": 1, "chunk_total": 3,
+    }
+
+
+def test_playback_failure_is_logged_not_raised():
+    class _WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+        async def recv(self):
+            if self.sent:
+                await asyncio.sleep(3600)
+            return json.dumps({"audio_response": "QUFB", "correlation_id": "corr-1"})
+
+    def _boom(_b64):
+        raise RuntimeError("aplay exit 1")
+
+    ws = _WS()
+
+    async def _main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(TalkClient._pump_replies(ws, _boom, stop))
+        await asyncio.sleep(0.2)
+        stop.set()
+        task.cancel()
+
+    asyncio.run(_main())   # must not raise; the outer loop keeps the socket
+    assert ws.sent == [{
+        "type": "playback_done", "audio_origin": "car", "ok": False, "correlation_id": "corr-1",
+    }]

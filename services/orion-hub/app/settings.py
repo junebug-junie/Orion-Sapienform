@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Live-queried 2026-08-19 against this deployment's pinned hdbscan==0.8.41 /
@@ -1922,6 +1922,60 @@ class Settings(BaseSettings):
     )
     # Hard cap to avoid runaway prompts when users paste long text
     HUB_CONTEXT_MAX_CHARS: int = Field(default=12000, alias="HUB_CONTEXT_MAX_CHARS")
+
+    # --- Body car explore-talk bridge (spec docs/superpowers/specs/
+    # 2026-12-11-body-car-explore-talk-spec.md; PR #5022 design) ---
+    # One switch, default OFF. Off: the car socket is refused for audio and
+    # the quiet clock never runs, so the car records nothing and the speaker
+    # stays quiet even with a speaker plugged in (acceptance check 1). It is
+    # in .env_example now, still off -- the spec's "not added until the later
+    # patch" condition is satisfied by this patch being that later patch.
+    HUB_EXPLORE_TALK_ENABLED: bool = Field(
+        default=False, alias="HUB_EXPLORE_TALK_ENABLED"
+    )
+    # The quiet gap between hearing a reply and the next clock line. She
+    # locked 300 (2026-12-11) and rejected 180: a slow turn can take five
+    # minutes, so a shorter gap fires before the line exists. 0 means he
+    # only answers her (no clock). Values between 0 and 300 exclusive are
+    # rejected at startup, not clamped -- the spec names no clamp to
+    # IDLE_S_CAP; the lease check is the guard instead.
+    HUB_EXPLORE_TALK_QUIET_SEC: float = Field(
+        default=300.0, alias="HUB_EXPLORE_TALK_QUIET_SEC"
+    )
+    # Issue #5035: `audio_origin=car` is a client claim on a socket /ws
+    # accepts with no credential check. This is the host check that claim
+    # was missing: comma-separated client IPs allowed to speak as the car.
+    # Empty (the default) refuses every car-claiming socket -- fail closed.
+    # Production sets this to the Hermes Pi's address.
+    HUB_EXPLORE_TALK_CAR_IPS: str = Field(
+        default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
+    )
+
+    @model_validator(mode="after")
+    def _validate_explore_talk_quiet(self) -> "Settings":
+        """Range-check the quiet gap only while the lane is enabled.
+
+        Hub is one uvicorn process holding chat, outreach, notifications and
+        the room relay (services/orion-hub/Dockerfile, no --workers). A
+        field_validator here made one bad number for a *disabled* lane abort
+        settings construction, so a typo in an env file for a switch that is
+        off could stop all of Hub. While the lane is off the value is inert:
+        the clock checks the switch before it ever reads the gap
+        (ExploreTalkClock.note_playback_done / _tick both bail on
+        ``not self._enabled()``). The moment HUB_EXPLORE_TALK_ENABLED is
+        true the same number must fail loudly -- a 180s gap firing before the
+        previous line exists is exactly what Juniper rejected on 2026-12-11.
+        """
+        value = float(self.HUB_EXPLORE_TALK_QUIET_SEC)
+        if self.HUB_EXPLORE_TALK_ENABLED and (value < 0.0 or 0.0 < value < 300.0):
+            raise ValueError(
+                "HUB_EXPLORE_TALK_QUIET_SEC must be 0 (answer-only) or at "
+                f"least 300 seconds -- got {value}. Juniper rejected a 180s "
+                "gap on 2026-12-11: a slow turn can take five minutes, so a "
+                "shorter gap fires the next line before the previous one "
+                "exists."
+            )
+        return self
 
     # --- Recall eval → mutation telemetry (manual operator ingest; default off) ---
     HUB_RECALL_EVAL_RECORDING_ENABLED: bool = Field(default=False, alias="HUB_RECALL_EVAL_RECORDING_ENABLED")

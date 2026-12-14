@@ -5,6 +5,7 @@ Orion session at the car), listen (debug)."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import fcntl
 import json
 import os
@@ -320,6 +321,193 @@ def cmd_session(args: argparse.Namespace) -> int:
     return 1
 
 
+def _session_from_daemon() -> dict:
+    """The daemon's current orion_session dict ({} if none)."""
+    try:
+        return (control_call({"op": "status"}).get("state") or {}).get("orion_session") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def read_talk_key(stdin, *, stop_check, timeout: float = 0.2) -> str | None:
+    """One key, or None on timeout. "" means stop or EOF.
+
+    A terminal does not report key-up, so Enter is a press, not a hold.
+    select returns on the timeout so a session end is not stuck in read(1).
+    """
+    if stop_check():
+        return ""
+    readable, _, _ = select.select([stdin], [], [], timeout)
+    if stop_check():
+        return ""
+    if not readable:
+        return None
+    chunk = stdin.read(1)
+    return chunk if chunk else ""
+
+
+def finish_arecord(proc) -> str | None:
+    """Stop arecord and return base64 wav, or None when the bytes are not a wav.
+
+    stderr is kept. "no soundcards found" is printed. A terminate that still
+    leaves a RIFF header of at least 100 bytes is a clip. Anything else is not.
+    """
+    import base64
+    import subprocess
+
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+    try:
+        stdout, stderr = proc.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        stdout, stderr = proc.communicate(timeout=2)
+    err = (stderr or b"").decode("utf-8", errors="replace").strip()
+    if not stdout or not stdout.startswith(b"RIFF") or len(stdout) < 100:
+        if err:
+            print(err, file=sys.stderr)
+        elif proc.returncode not in (0, None, -15):
+            print(f"arecord exit {proc.returncode}", file=sys.stderr)
+        return None
+    return base64.b64encode(stdout).decode("ascii")
+
+
+def capture_held_clip(
+    max_sec: float = 30.0,
+    *,
+    stop_check=None,
+    read_key=None,
+    spawn=None,
+    clock=None,
+) -> str | None:
+    """Press Enter to start, press Enter again to send.
+
+    The mic stays closed until the first Enter. A terminal cannot see a key
+    release, so this is two presses, not a hold. stop_check ends the wait
+    without a clip. arecord's stderr is printed when the clip is not a wav.
+    """
+    stop_check = stop_check or (lambda: False)
+    clock = clock or time.monotonic
+    spawn = spawn or _spawn_arecord
+    if read_key is None:
+        print("Press ENTER to talk, ENTER again to send. Ctrl-C ends talk.", file=sys.stderr)
+        try:
+            tty = __import__("tty")
+            with tty.setcbreak(sys.stdin.fileno()):
+                return _capture_loop(
+                    max_sec,
+                    stop_check=stop_check,
+                    read_key=lambda: read_talk_key(sys.stdin, stop_check=stop_check),
+                    spawn=spawn,
+                    clock=clock,
+                )
+        except Exception as exc:  # noqa: BLE001
+            print(f"capture aborted: {exc}", file=sys.stderr)
+            return None
+    return _capture_loop(
+        max_sec, stop_check=stop_check, read_key=read_key, spawn=spawn, clock=clock,
+    )
+
+
+def _spawn_arecord():
+    import subprocess
+
+    mic = os.environ.get("ORION_BODY_AUDIO_MIC", "plughw:1,0")
+    return subprocess.Popen(
+        ["arecord", "-q", "-t", "wav", "-D", mic],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+
+def _capture_loop(max_sec, *, stop_check, read_key, spawn, clock) -> str | None:
+    while True:
+        key = read_key()
+        if key == "":
+            return None
+        if key == "\n":
+            break
+    try:
+        proc = spawn()
+    except OSError as exc:
+        print(f"capture failed to start: {exc}", file=sys.stderr)
+        return None
+    start = clock()
+    try:
+        while clock() - start < max_sec:
+            key = read_key()
+            if key == "" or key == "\n":
+                break
+    except Exception as exc:  # noqa: BLE001
+        print(f"capture aborted: {exc}", file=sys.stderr)
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return None
+    return finish_arecord(proc)
+
+
+def cmd_talk(args: argparse.Namespace) -> int:
+    """Explore-talk at the car (spec 2026-12-11): hold-to-talk into Hub /ws,
+    hear Orion from the car speaker. Requires the live session lease and BOTH
+    switches on (ORION_BODY_TALK_ENABLED here, HUB_EXPLORE_TALK_ENABLED on
+    Hub). Ending the session stops this: the loop exits when the lease is no
+    longer live. Speech never moves the car and never keeps the lease alive
+    -- Hub refreshes neither last_activity_mono nor last_rc_mono."""
+    from app.talk_client import TalkClient, talk_enabled
+
+    if not talk_enabled():
+        print("refusing: set ORION_BODY_TALK_ENABLED=true (Hub's "
+              "HUB_EXPLORE_TALK_ENABLED must be on too)", file=sys.stderr)
+        return 2
+    sess = _session_from_daemon()
+    if sess.get("status") != "live":
+        print("refusing: no live Orion session at the car (arm it first)", file=sys.stderr)
+        return 2
+    lease_id = sess.get("lease_id")
+
+    async def _main() -> int:
+        stop = asyncio.Event()
+        capture_stop = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def _stop_all() -> None:
+            capture_stop.set()
+            stop.set()
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, _stop_all)
+            except NotImplementedError:
+                pass
+
+        def lease_provider() -> str | None:
+            return lease_id
+
+        client = TalkClient(
+            lease_id_provider=lease_provider,
+            capture_fn=lambda: capture_held_clip(stop_check=capture_stop.is_set),
+        )
+        run_task = asyncio.create_task(client.run_forever(stop))
+        # Ending the session stops the mic and the speaker path: poll the
+        # daemon, and stop when this lease is no longer live.
+        while not stop.is_set():
+            await asyncio.sleep(2.0)
+            current = _session_from_daemon()
+            if current.get("lease_id") != lease_id or current.get("status") != "live":
+                print("session ended: talk stopped", file=sys.stderr)
+                capture_stop.set()
+                stop.set()
+        capture_stop.set()
+        run_task.cancel()
+        return 0
+
+    return asyncio.run(_main())
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     sock_path = os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET)
     try:
@@ -386,6 +574,13 @@ def main(argv: list[str] | None = None) -> int:
     p_sess.add_argument("--no-wait", action="store_true", help="Arm and return; do not wait for the RC proof.")
     p_sess.add_argument("--poll-s", type=float, default=0.5, help=argparse.SUPPRESS)
 
+    p_talk = sub.add_parser(
+        "talk",
+        help="Explore-talk at the car (spec 2026-12-11): hold-to-talk into Hub /ws, "
+             "hear Orion on the car speaker. Needs a live session and both switches on.",
+    )
+    del p_talk  # no options yet; env carries the URLs and devices
+
     args = ap.parse_args(argv)
     if args.cmd == "listen":
         return cmd_listen(args)
@@ -397,6 +592,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_nudge(args)
     if args.cmd == "session":
         return cmd_session(args)
+    if args.cmd == "talk":
+        return cmd_talk(args)
     return 2
 
 

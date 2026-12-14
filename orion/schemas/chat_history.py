@@ -148,6 +148,17 @@ class ChatHistoryTurnV1(BaseModel):
     memory_tier: Optional[MemoryTier] = None
     memory_reason: Optional[str] = None
     client_meta: Optional[Dict[str, Any]] = None
+    # Issue #5034 (explore-talk spec): on a car-session turn row, how the
+    # spoken line entered -- the quiet clock (car_clock), Juniper's voice at
+    # the car (car_voice), or text she typed (typed). None = a lane that does
+    # not stamp (a browser-mic turn, the HTTP fallback, a retro guest) or any
+    # row written before this column existed. This is the durable half of "a
+    # Hub log line is not storage": without it a car turn is indistinguishable
+    # from a laptop turn after the fact.
+    turn_origin: Optional[str] = Field(
+        default=None,
+        description="car_clock | car_voice | typed; None when the lane does not stamp",
+    )
 
 
 class ChatHistoryTurnEnvelope(Envelope[ChatHistoryTurnV1]):

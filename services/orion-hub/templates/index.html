@@ -441,6 +441,16 @@
         </div>
 
         <div class="flex items-center justify-end gap-2 -mb-1">
+          <!-- Sonification modal: opens the cabinet instrument (the same one as in the
+               biometrics Cabinet section -- borrowed, never cloned) and starts live playback
+               at defaults. static/js/cabinet-sonification-modal.js -->
+          <button
+            id="sonificationOpenModal"
+            type="button"
+            class="rounded-md border border-gray-700 bg-gray-900/70 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white hover:border-gray-500"
+            title="Open the cabinet sonification modal and start live playback"
+            aria-haspopup="dialog"
+          >Sonification</button>
           <!-- Live cabinet mic (host reader PCM ring -> GET /api/cabinet/ambient/live),
                drawn on the same waveform as Orion's voice. static/js/cabinet-live-audio.js -->
           <button
@@ -4311,6 +4321,31 @@
     </div>
   </div>
 
+  <!-- Sonification modal: borrows #cabinetSonification (the biometrics Cabinet section's
+       instrument panel) into its body and gives it back on close -- one instrument, one set of
+       control ids, same borrow pattern as #recallModeControls above. static/js/cabinet-sonification-modal.js -->
+  <div id="sonificationModalRoot" class="hidden fixed inset-0 z-[120] pointer-events-auto" style="position: fixed; inset: 0; z-index: 2147483646;" aria-hidden="true">
+    <div id="sonificationModalBackdrop" class="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm" style="position: fixed; inset: 0; z-index: 2147483646;"></div>
+    <div id="sonificationModalDialog" class="fixed left-1/2 top-1/2 z-[121] flex w-[min(52rem,94vw)] max-h-[85vh] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-gray-700 bg-gray-950 shadow-2xl" style="position: fixed; z-index: 2147483647;" role="dialog" aria-modal="true" aria-labelledby="sonificationModalTitle">
+      <div class="flex items-center justify-between border-b border-gray-800 px-5 py-4">
+        <div>
+          <div id="sonificationModalTitle" class="text-xs uppercase tracking-[0.24em] text-gray-300">Sonification</div>
+          <div class="mt-1 text-[11px] text-gray-400">The cabinet instrument, live at its defaults. Same controls as the biometrics Cabinet section; closing stops playback.</div>
+        </div>
+        <button
+          id="sonificationModalClose"
+          class="rounded-lg border border-gray-700 bg-gray-900 px-3 py-1 text-xs text-gray-200 hover:bg-gray-800"
+          type="button"
+        >
+          Close
+        </button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div id="sonificationModalBody"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="autonomyDebugModalRoot" class="hidden fixed inset-0 z-[120] pointer-events-auto" style="position: fixed; inset: 0; z-index: 2147483646;" aria-hidden="true">
     <div id="autonomyDebugModalBackdrop" class="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm" style="position: fixed; inset: 0; z-index: 2147483646;"></div>
     <div id="autonomyDebugModalDialog" class="fixed left-1/2 top-1/2 z-[121] flex w-[75vw] h-[75vh] max-w-none -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-gray-700 bg-gray-950 shadow-2xl" style="position: fixed; z-index: 2147483647;">
@@ -5017,6 +5052,7 @@
   <script src="/static/js/field-attention.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification-history.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/cabinet-sonification-modal.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chart-hover.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sensors.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/office-env.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

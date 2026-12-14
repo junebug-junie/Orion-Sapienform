@@ -288,6 +288,7 @@ let chatTurnTimer = null;
   const recallModeModalBody = document.getElementById('recallModeModalBody');
   const cabinetAudioButton = document.getElementById('cabinetAudioButton');
   const cabinetAudioStatus = document.getElementById('cabinetAudioStatus');
+  const sonificationModalRoot = document.getElementById('sonificationModalRoot');
   const debugPanelOpenModal = document.getElementById('debugPanelOpenModal');
   const debugPanelModalRoot = document.getElementById('debugPanelModalRoot');
   const debugPanelModalBackdrop = document.getElementById('debugPanelModalBackdrop');
@@ -3588,6 +3589,7 @@ let chatTurnTimer = null;
       || isModalVisible(autonomyReadinessModalRoot)
       || isModalVisible(debugPanelModalRoot)
       || isModalVisible(recallModeModalRoot)
+      || isModalVisible(sonificationModalRoot)
       || isModalVisible(biometricsModalRoot)
       || isModalVisible(agentTraceModal)
       || isModalVisible(cockpitHudRoot);

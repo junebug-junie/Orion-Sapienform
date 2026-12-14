@@ -1082,6 +1082,14 @@
     }
   }
 
+  // True while the sonification modal has borrowed #cabinetSonification into its
+  // body: the panel is on screen (in the modal) even though the Cabinet section is
+  // hidden, so the poller must not self-deactivate underneath it.
+  function modalHoldsPanel() {
+    var modal = window.OrionCabinetSonificationModal;
+    return !!(modal && typeof modal.holdsPanel === "function" && modal.holdsPanel());
+  }
+
   function stopTimer() {
     if (state.timer !== null) {
       clearInterval(state.timer);
@@ -1098,8 +1106,10 @@
       // directly and preventDefault()s its own click, so app.js's
       // setActiveTab (the only caller of deactivate()) never runs on that
       // path. Checking the DOM here holds the contract against that case,
-      // same guard field-attention.js uses.
-      if (!els.panel || els.panel.classList.contains("hidden")) {
+      // same guard field-attention.js uses. While the sonification modal
+      // holds #cabinetSonification, its panel is on screen even though the
+      // Cabinet section itself is hidden, so polling must keep running.
+      if (!els.panel || (els.panel.classList.contains("hidden") && !modalHoldsPanel())) {
         deactivate();
         return;
       }
@@ -1196,6 +1206,11 @@
       fetchAmbientHistory();
       fetchCoolingHistory();
       fetchSensorHistory();
+    },
+    // Last sensors payload the poller fetched, for consumers that need to arm
+    // playback without waiting a whole poll cycle (cabinet-sonification-modal.js).
+    getLatest: function () {
+      return state.lastPayload;
     },
   };
 

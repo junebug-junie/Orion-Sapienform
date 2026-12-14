@@ -72,6 +72,7 @@ TICK_DECISIONS = frozenset(
      "quiet_cleared_user_turn", "session_ended_latch",
      "playback_device_accepted", "playback_device_failed",
      "playback_line_complete", "playback_line_partial",
+     "playback_line_unresolved",
      "car_claim_refused", "clock_armed"}
 )
 
@@ -667,6 +668,13 @@ def note_device_playback(
     chunk: each one restarts the same gap, so the quiet effectively counts from
     the LAST chunk played, and a lost report still leaves an earlier arm
     standing rather than killing the clock (same hole as finding 1).
+
+    Review round 2: a line that never completes -- the socket drops mid-reply,
+    Hub restarts, or the bounded map evicts it -- gets a
+    ``playback_line_unresolved`` row naming how far it got, so the denominator
+    of "lines she heard to the end" stays honest after every blip instead of
+    quietly reading low. The verdict and unresolved rows carry the device
+    string when the Pi reported one.
     """
     entry = _car_sockets.get(connection_id)
     if entry is None:
@@ -697,7 +705,7 @@ def note_device_playback(
         )
     _note_line_chunk(
         correlation_id, ok=ok, chunk_index=chunk_index, chunk_total=chunk_total,
-        lease_id=lease_id,
+        lease_id=lease_id, device=device,
     )
 
 
@@ -711,10 +719,13 @@ def _chunk_extra(chunk_index: Optional[int], chunk_total: Optional[int]) -> Dict
 
 
 # Per-line playback accounting: correlation_id -> {"total": int, "ok": int,
-# "bad": int}. Written once per line when every chunk is accounted for, then
-# dropped. Bounded by _PLAYBACK_LINES_MAX so a client that never completes a
-# line cannot grow it; the oldest entries go first.
-_playback_lines: Dict[str, Dict[str, int]] = {}
+# "bad": int, "decided": int, "lease_id": str|None, "device": str|None}.
+# Written once per line when every chunk is accounted for, then dropped.
+# Bounded by _PLAYBACK_LINES_MAX so a client that never completes a line
+# cannot grow it; the oldest entries go first -- and an eviction writes a
+# playback_line_unresolved row (review round 2: an unresolved line must not
+# vanish from "how many clock lines did she hear to the end").
+_playback_lines: Dict[str, Dict[str, Any]] = {}
 _PLAYBACK_LINES_MAX = 64
 
 
@@ -725,36 +736,86 @@ def _note_line_chunk(
     chunk_index: Optional[int],
     chunk_total: Optional[int],
     lease_id: Optional[str],
+    device: Optional[str] = None,
 ) -> None:
     """Accumulate chunk reports and write the line verdict when complete."""
     cid = str(correlation_id or "").strip()
     if not cid or not isinstance(chunk_total, int) or chunk_total < 1:
         return  # no position echoed: completeness is unknowable, rows stay per-chunk
     if len(_playback_lines) >= _PLAYBACK_LINES_MAX and cid not in _playback_lines:
-        _playback_lines.pop(next(iter(_playback_lines)), None)
-    line = _playback_lines.setdefault(cid, {"total": int(chunk_total), "ok": 0, "bad": 0, "decided": 0})
+        _drop_unresolved(next(iter(_playback_lines)), reason="evicted")
+    line = _playback_lines.setdefault(
+        cid,
+        {"total": int(chunk_total), "ok": 0, "bad": 0, "decided": 0,
+         "lease_id": lease_id, "device": None},
+    )
     if line["decided"]:
         return  # a duplicate report after the verdict must not double-count the line
     line["ok"] += 1 if ok else 0
     line["bad"] += 0 if ok else 1
+    if device and not line["device"]:
+        line["device"] = str(device)[:120]
     accounted = line["ok"] + line["bad"]
     if accounted < line["total"]:
         return
     decision = "playback_line_complete" if line["bad"] == 0 else "playback_line_partial"
+    extra = {
+        "chunks_total": line["total"],
+        "chunks_accepted": line["ok"],
+        "chunks_failed": line["bad"],
+    }
+    # The verdict row names the speaker too (review round 2): the count query
+    # this row exists for ("did she hear the whole line") is read months later,
+    # and a verdict that never says which device accepted the bytes forces a
+    # join to per-chunk rows to answer it. First device seen wins; a line that
+    # played on two devices would be its own bug, and the per-chunk rows show it.
+    if line["device"]:
+        extra["device"] = line["device"]
     store.record(
         decision,
         reason=None if line["bad"] == 0 else f"{line['bad']}_of_{line['total']}_chunks_failed",
-        lease_id=lease_id,
+        lease_id=line["lease_id"] or lease_id,
+        correlation_id=cid,
+        extra=extra,
+    )
+    line["decided"] = 1
+
+
+def _drop_unresolved(cid: str, *, reason: str) -> None:
+    """Write the unresolved verdict for a line that will never complete.
+
+    Review round 2: a socket drop or Hub restart mid-reply left the per-line
+    map cleared with no row at all, so the denominator of "lines she heard to
+    the end" read low after every blip. The chunks that WERE reported stay as
+    evidence rows; this row says the line ended unresolved and how far it got.
+    """
+    line = _playback_lines.pop(cid, None)
+    if line is None or line["decided"]:
+        return
+    store.record(
+        "playback_line_unresolved",
+        reason=reason,
+        lease_id=line.get("lease_id"),
         correlation_id=cid,
         extra={
             "chunks_total": line["total"],
             "chunks_accepted": line["ok"],
             "chunks_failed": line["bad"],
+            **({"device": line["device"]} if line.get("device") else {}),
         },
     )
-    line["decided"] = 1
 
 
-def clear_playback_line_state() -> None:
-    """Drop per-line accounting (socket drop / session end / tests)."""
+def clear_playback_line_state(*, record_unresolved: bool = True) -> None:
+    """Drop per-line accounting (socket drop / session end / tests).
+
+    Review round 2: a line that was mid-reply when the socket died used to
+    vanish -- neither complete nor partial -- so the count of lines she heard
+    to the end read low after every blip. With ``record_unresolved`` (the
+    default, what drop_car_socket uses), each undecided line gets a
+    ``playback_line_unresolved`` row first, naming how far it got. Tests pass
+    False when they only want the map cleared against a throwaway store."""
+    if record_unresolved:
+        for cid in list(_playback_lines):
+            _drop_unresolved(cid, reason="socket_dropped")
     _playback_lines.clear()

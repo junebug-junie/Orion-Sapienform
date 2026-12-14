@@ -851,10 +851,13 @@ def _playback_scenario(body):
 
 def test_all_chunks_accepted_writes_one_complete_row():
     """A six-chunk reply leaves six evidence rows AND one line verdict -- so
-    "how many clock lines did she hear to the end" is a count of verdicts."""
+    "how many clock lines did she hear to the end" is a count of verdicts.
+    Round 2: the verdict row carries the device too, so the count query can be
+    read against the speaker without joining back to the per-chunk rows."""
     store = _playback_scenario(lambda et, store, clock: [
         et.note_device_playback(
-            "car", ok=True, correlation_id="corr-A", chunk_index=i, chunk_total=3
+            "car", ok=True, correlation_id="corr-A", chunk_index=i, chunk_total=3,
+            device="card4 (Jieli USB Audio)",
         ) for i in range(3)
     ])
     decisions = [r[0] for r in store.rows]
@@ -863,6 +866,7 @@ def test_all_chunks_accepted_writes_one_complete_row():
     verdict = [r for r in store.rows if r[0] == "playback_line_complete"][0]
     assert verdict[1]["extra"]["chunks_accepted"] == 3
     assert verdict[1]["extra"]["chunks_failed"] == 0
+    assert verdict[1]["extra"]["device"] == "card4 (Jieli USB Audio)"
 
 
 def test_last_chunk_failure_writes_partial_not_both_readings():
@@ -882,13 +886,59 @@ def test_last_chunk_failure_writes_partial_not_both_readings():
 
 def test_incomplete_chunk_set_writes_no_verdict():
     """A lost report must not invent a verdict: completeness is unknown, so
-    only the per-chunk evidence rows exist."""
+    only the per-chunk evidence rows exist -- until the socket drops, which
+    closes the line as unresolved (round 2: an invisible line reads low in the
+    "heard to the end" count after every blip)."""
     store = _playback_scenario(lambda et, store, clock: [
         et.note_device_playback("car", ok=True, correlation_id="corr-C", chunk_index=0, chunk_total=4),
     ])
     decisions = [r[0] for r in store.rows]
     assert "playback_line_complete" not in decisions
     assert "playback_line_partial" not in decisions
+    # The scenario teardown drops the socket: corr-C was mid-reply, so it must
+    # end accounted, not vanished.
+    unresolved = [r for r in store.rows if r[0] == "playback_line_unresolved"]
+    assert len(unresolved) == 1
+    assert unresolved[0][1]["correlation_id"] == "corr-C"
+    assert unresolved[0][1]["reason"] == "socket_dropped"
+    assert unresolved[0][1]["extra"]["chunks_total"] == 4
+    assert unresolved[0][1]["extra"]["chunks_accepted"] == 1
+
+
+def test_decided_line_is_not_also_unresolved_on_drop():
+    """A line that already got its verdict must not get a second row when the
+    socket drops -- the denominator counts each line once."""
+    store = _playback_scenario(lambda et, store, clock: [
+        et.note_device_playback("car", ok=True, correlation_id="corr-F", chunk_index=0, chunk_total=1),
+    ])
+    decisions = [r[0] for r in store.rows]
+    assert decisions.count("playback_line_complete") == 1
+    assert "playback_line_unresolved" not in decisions
+
+
+def test_eviction_writes_unresolved_for_the_oldest_line():
+    """The bounded map evicting the oldest line must account for it too:
+    _PLAYBACK_LINES_MAX lines in flight means the first one never completed."""
+    store = _RecordingStore()
+    real_store = et.store
+    et.store = store
+    et.clear_playback_line_state(record_unresolved=False)
+    try:
+        et.register_car_socket("car", lease_id="lease-1")
+        for i in range(et._PLAYBACK_LINES_MAX + 1):
+            et.note_device_playback(
+                "car", ok=True, correlation_id=f"corr-{i}", chunk_index=0, chunk_total=9,
+            )
+    finally:
+        # Clear the map BEFORE dropping the socket, or the drop would write an
+        # unresolved row for every still-pending line and bury the eviction.
+        et.clear_playback_line_state(record_unresolved=False)
+        et.drop_car_socket("car")
+        et.store = real_store
+    unresolved = [r for r in store.rows if r[0] == "playback_line_unresolved"]
+    assert len(unresolved) == 1
+    assert unresolved[0][1]["correlation_id"] == "corr-0"
+    assert unresolved[0][1]["reason"] == "evicted"
 
 
 def test_client_without_chunk_position_gets_no_verdict():

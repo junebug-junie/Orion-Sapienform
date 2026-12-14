@@ -223,14 +223,24 @@ def _aplay_b64(audio_b64: str) -> str:
     """Play one base64 wav on the measured USB speaker via aplay. Not proof
     sound came out; UNVERIFIED until Juniper hears it (issue #5031's follow-
     through, acceptance check 2). Returns the device string it played on, so
-    the playback_done report names what accepted the bytes."""
+    the playback_done report names what accepted the bytes.
+
+    Review round 2: an unset ORION_BODY_AUDIO_CARD refuses outright. The old
+    fallthrough to ALSA's default (the Pi jack or HDMI) exited 0 and Hub wrote
+    playback_device_accepted plus a line verdict for sound nobody in the car
+    could hear -- the same failure mode _resolve_play_card exists to close,
+    reached by leaving one key out of .env instead of by a moved card number.
+    There is no "alsa-default" device string anymore: every accepted row names
+    a measured USB playback card."""
     env = dict(os.environ)
     card = env.get(ALSA_CARD_ENV, "").strip()
-    args = ["aplay", "-q"]
-    device = "alsa-default"
-    if card:
-        device = _resolve_play_card(card, env)
-        args += ["-D", f"plughw:{card},0"]
+    if not card:
+        raise RuntimeError(
+            f"{ALSA_CARD_ENV} is unset: refusing to play to ALSA's default "
+            "(the Pi jack or HDMI) where nobody in the car can hear it"
+        )
+    device = _resolve_play_card(card, env)
+    args = ["aplay", "-q", "-D", f"plughw:{card},0"]
     proc = subprocess.run(
         args,
         input=base64.b64decode(audio_b64),

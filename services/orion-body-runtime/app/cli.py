@@ -411,12 +411,60 @@ def capture_held_clip(
     )
 
 
+def _resolve_capture_card(card: str, env: dict) -> str:
+    """Check the configured mic card number against the host's USB capture cards.
+
+    Review round 2 (PR #5093): the play path refuses a moved card number but
+    the mic path trusted a bare enumeration default (plughw:1,0), and nothing
+    stamped what captured. Same rule both ways now: ORION_BODY_AUDIO_MIC is a
+    card number, checked against the same /host/proc/asound/card*/stream0 read
+    senses.py uses; only USB-Audio cards have stream0, capture cards carry a
+    "Capture:" section there. Unset, absent, or a number that names the Pi
+    jack / HDMI (which cannot capture) raises before arecord starts -- a turn
+    against a dead mic is a failed turn, not silence.
+
+    Returns "cardN (name)" so the log stamps what captured.
+    """
+    from app.senses import _usb_stream_cards  # same package; no new deps
+    from pathlib import Path
+
+    root = Path(env.get("ORION_BODY_PROC_ASOUND", "/host/proc/asound"))
+    if not root.is_dir():
+        raise RuntimeError(f"cannot verify mic card {card}: {root} unreadable (not a directory)")
+    try:
+        capture, _ = _usb_stream_cards(root)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable check is a failure
+        raise RuntimeError(f"cannot verify mic card {card}: {root} unreadable ({exc})") from exc
+    for row in capture:
+        if row.get("card") == f"card{card}":
+            return f"card{card} ({row.get('name', '?')})"
+    seen = ", ".join(f"{r.get('card')}={r.get('name')}" for r in capture) or "none"
+    raise RuntimeError(
+        f"mic card {card} is not a USB capture card under {root}; capture cards seen: {seen}"
+    )
+
+
 def _spawn_arecord():
+    """Start arecord on the measured USB mic, refusing a moved card number.
+
+    ORION_BODY_AUDIO_MIC names a CARD NUMBER (not a plughw string): a ride and
+    a USB replug move enumeration order (docs/hardware/orion-body-wiring.md),
+    and the old hardcoded plughw:1,0 default would happily record from a jack
+    or an HDMI device that has no microphone. The resolved device string is
+    logged once per spawn so every clip's origin is stamped in the Pi log.
+    """
     import subprocess
 
-    mic = os.environ.get("ORION_BODY_AUDIO_MIC", "plughw:1,0")
+    mic = os.environ.get("ORION_BODY_AUDIO_MIC", "").strip()
+    if not mic:
+        raise RuntimeError(
+            "ORION_BODY_AUDIO_MIC is unset: refusing to record from ALSA's "
+            "default, which may be a device with no microphone"
+        )
+    device = _resolve_capture_card(mic, dict(os.environ))
+    print(f"capture device: {device}", file=sys.stderr)
     return subprocess.Popen(
-        ["arecord", "-q", "-t", "wav", "-D", mic],
+        ["arecord", "-q", "-t", "wav", "-D", f"plughw:{mic},0"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -450,24 +498,52 @@ def _capture_loop(max_sec, *, stop_check, read_key, spawn, clock) -> str | None:
     return finish_arecord(proc)
 
 
+def _live_lease_id(sess: dict) -> str | None:
+    """The lease id to claim with, or None when no session is live.
+
+    Review round 2 (PR #5093): supervised clock-only mode must follow the
+    lease across sessions -- Hub registers the car socket's lease at hello, so
+    a process that started before the session armed would stamp every playback
+    row with a stale or empty lease. None means "re-hello": the caller
+    reconnects and sends the current lease."""
+    if sess.get("status") == "live" and sess.get("lease_id"):
+        return str(sess["lease_id"])
+    return None
+
+
 def cmd_talk(args: argparse.Namespace) -> int:
     """Explore-talk at the car (spec 2026-12-11): hold-to-talk into Hub /ws,
     hear Orion from the car speaker. Requires the live session lease and BOTH
     switches on (ORION_BODY_TALK_ENABLED here, HUB_EXPLORE_TALK_ENABLED on
     Hub). Ending the session stops this: the loop exits when the lease is no
     longer live. Speech never moves the car and never keeps the lease alive
-    -- Hub refreshes neither last_activity_mono nor last_rc_mono."""
+    -- Hub refreshes neither last_activity_mono nor last_rc_mono.
+
+    Review round 2 (PR #5093): ``--clock-only`` is the supervised launch story.
+    Hold-to-talk needs a TTY (two Enters), so it stays hand-run; but Hub's
+    quiet clock can arm a line at the car on its own, and with nothing behind
+    the socket that meant a dead talk process while the clock still thought
+    the car was listening. ``--clock-only`` never records (no mic, no TTY),
+    idles through switch-off and unarmed sessions, and re-hellos when the live
+    lease changes -- so one boot-started process under systemd
+    (deploy/systemd/orion-body-talk.service, Restart=always) is what answers
+    the clock. A dead process is visible from Hub's side as a socket drop:
+    the clock detaches, and every in-flight line gets a
+    playback_line_unresolved row."""
     from app.talk_client import TalkClient, talk_enabled
 
+    clock_only = bool(getattr(args, "clock_only", False))
     if not talk_enabled():
-        print("refusing: set ORION_BODY_TALK_ENABLED=true (Hub's "
-              "HUB_EXPLORE_TALK_ENABLED must be on too)", file=sys.stderr)
-        return 2
-    sess = _session_from_daemon()
-    if sess.get("status") != "live":
-        print("refusing: no live Orion session at the car (arm it first)", file=sys.stderr)
-        return 2
-    lease_id = sess.get("lease_id")
+        if not clock_only:
+            print("refusing: set ORION_BODY_TALK_ENABLED=true (Hub's "
+                  "HUB_EXPLORE_TALK_ENABLED must be on too)", file=sys.stderr)
+            return 2
+        # Supervised: the switch may come on later; run_forever idles until it does.
+    if not clock_only:
+        sess = _session_from_daemon()
+        if sess.get("status") != "live":
+            print("refusing: no live Orion session at the car (arm it first)", file=sys.stderr)
+            return 2
 
     async def _main() -> int:
         stop = asyncio.Event()
@@ -483,6 +559,41 @@ def cmd_talk(args: argparse.Namespace) -> int:
                 loop.add_signal_handler(sig, _stop_all)
             except NotImplementedError:
                 pass
+
+        if clock_only:
+            # Never record; follow the live lease. Hub arms its quiet clock on
+            # the hello's lease, so a lease change re-hellos (reconnect).
+            claimed = {"lease": None}
+
+            def lease_provider() -> str | None:
+                lid = _live_lease_id(_session_from_daemon())
+                claimed["lease"] = lid
+                return lid
+
+            client = TalkClient(
+                lease_id_provider=lease_provider,
+                capture_fn=lambda: None,  # clock-only: the mic never opens
+            )
+            run_task = asyncio.create_task(client.run_forever(stop))
+            while not stop.is_set():
+                await asyncio.sleep(2.0)
+                if _live_lease_id(_session_from_daemon()) != claimed["lease"]:
+                    # Lease armed, ended, or swapped: reconnect so Hub's car
+                    # socket carries the current lease (or none).
+                    run_task.cancel()
+                    try:
+                        await run_task
+                    except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                        pass
+                    if stop.is_set():
+                        break
+                    run_task = asyncio.create_task(client.run_forever(stop))
+            capture_stop.set()
+            run_task.cancel()
+            return 0
+
+        sess = _session_from_daemon()
+        lease_id = sess.get("lease_id")
 
         def lease_provider() -> str | None:
             return lease_id
@@ -579,7 +690,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Explore-talk at the car (spec 2026-12-11): hold-to-talk into Hub /ws, "
              "hear Orion on the car speaker. Needs a live session and both switches on.",
     )
-    del p_talk  # no options yet; env carries the URLs and devices
+    p_talk.add_argument(
+        "--clock-only",
+        action="store_true",
+        help="Supervised mode for boot (deploy/systemd/orion-body-talk.service): "
+             "wait through switch-off and unarmed sessions, speak only the quiet-clock "
+             "lines, never record (hold-to-talk needs a TTY and stays hand-run).",
+    )
 
     args = ap.parse_args(argv)
     if args.cmd == "listen":

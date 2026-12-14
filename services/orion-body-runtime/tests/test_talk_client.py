@@ -307,3 +307,55 @@ def test_playback_report_stamps_the_device_used():
         "type": "playback_done", "audio_origin": "car", "ok": True,
         "correlation_id": "corr-7", "device": "card4 (Jieli USB Audio)",
     }
+
+
+# --------------------------------------------------------------------------
+# review round 2 (PR #5093): an unset card key must refuse outright (no
+# alsa-default fallthrough) -- the key lives only in .env, env_file is
+# optional, and the old empty-value path played to ALSA's default, exited 0,
+# and let Hub write accepted rows for sound nobody in the car can hear.
+# --------------------------------------------------------------------------
+
+
+def test_aplay_refuses_an_unset_card_key(monkeypatch, tmp_path):
+    from app.talk_client import _aplay_b64
+
+    monkeypatch.delenv("ORION_BODY_AUDIO_CARD", raising=False)
+    monkeypatch.setenv("ORION_BODY_PROC_ASOUND", str(tmp_path))
+    try:
+        _aplay_b64("QUFB")
+        assert False, "an unset card must refuse, not play to the default"
+    except RuntimeError as exc:
+        assert "unset" in str(exc)
+
+
+def test_aplay_names_the_measured_device_and_refuses_a_moved_card(monkeypatch, tmp_path):
+    """Set + valid: returns the device string aplay ran on. Set + moved:
+    raises (the round-1 check still bites through the new code path)."""
+    from app.talk_client import _aplay_b64
+
+    root = _fake_asound(tmp_path)
+    monkeypatch.setenv("ORION_BODY_PROC_ASOUND", str(root))
+    monkeypatch.setenv("ORION_BODY_AUDIO_CARD", "9")  # absent after a replug
+    try:
+        _aplay_b64("QUFB")
+        assert False, "a moved card number must raise"
+    except RuntimeError as exc:
+        assert "not a USB playback card" in str(exc)
+
+    monkeypatch.setenv("ORION_BODY_AUDIO_CARD", "4")
+    ran = {}
+
+    def _fake_run(args, **kw):
+        ran["args"] = list(args)
+
+        class _P:
+            returncode = 0
+
+        return _P()
+
+    monkeypatch.setattr("app.talk_client.subprocess.run", _fake_run)
+    device = _aplay_b64("QUFB")
+    assert device.startswith("card4 (Jieli")
+    assert ran["args"][:2] == ["aplay", "-q"]
+    assert "plughw:4,0" in ran["args"]

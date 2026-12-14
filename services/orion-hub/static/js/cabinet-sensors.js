@@ -1082,6 +1082,14 @@
     }
   }
 
+  // True while the sonification modal has borrowed #cabinetSonification into its
+  // body: the panel is on screen (in the modal) even though the Cabinet section is
+  // hidden, so the poller must not self-deactivate underneath it.
+  function modalHoldsPanel() {
+    var modal = window.OrionCabinetSonificationModal;
+    return !!(modal && typeof modal.holdsPanel === "function" && modal.holdsPanel());
+  }
+
   function stopTimer() {
     if (state.timer !== null) {
       clearInterval(state.timer);
@@ -1098,8 +1106,10 @@
       // directly and preventDefault()s its own click, so app.js's
       // setActiveTab (the only caller of deactivate()) never runs on that
       // path. Checking the DOM here holds the contract against that case,
-      // same guard field-attention.js uses.
-      if (!els.panel || els.panel.classList.contains("hidden")) {
+      // same guard field-attention.js uses. While the sonification modal
+      // holds #cabinetSonification, its panel is on screen even though the
+      // Cabinet section itself is hidden, so polling must keep running.
+      if (!els.panel || (els.panel.classList.contains("hidden") && !modalHoldsPanel())) {
         deactivate();
         return;
       }
@@ -1118,6 +1128,18 @@
     fetchAmbientHistory();
     fetchCoolingHistory();
     fetchSensorHistory();
+    startTimer();
+  }
+
+  // Poll without the history fetches, for a consumer that only plays live (the
+  // chat-card sonification modal). History still loads on demand: the instrument's
+  // window select goes through setHistoryWindow -> fetchSensorHistory below.
+  function activateLatest() {
+    if (!els.panel && !bindElements()) return;
+    state.active = true;
+    poll();
+    pollAmbientLatest();
+    pollCoolingLatest();
     startTimer();
   }
 
@@ -1182,7 +1204,15 @@
 
   var api = {
     activate: activate,
+    activateLatest: activateLatest,
     deactivate: deactivate,
+    // Fetch sensor history only when it has never loaded or the window select names a
+    // different window than the one on screen -- the case after activateLatest() armed
+    // the poller without any history. Cheap no-op from the Cabinet section.
+    ensureSensorHistory: function () {
+      if (state.sensorHistory && state.sensorWindow === state.sensorHistory.window) return;
+      fetchSensorHistory();
+    },
     setHistoryWindow: function (nextWindow) {
       if (["24h", "3d", "7d"].indexOf(nextWindow) < 0 || nextWindow === state.sensorWindow) return;
       state.sensorWindow = nextWindow;
@@ -1196,6 +1226,11 @@
       fetchAmbientHistory();
       fetchCoolingHistory();
       fetchSensorHistory();
+    },
+    // Last sensors payload the poller fetched, for consumers that need to arm
+    // playback without waiting a whole poll cycle (cabinet-sonification-modal.js).
+    getLatest: function () {
+      return state.lastPayload;
     },
   };
 

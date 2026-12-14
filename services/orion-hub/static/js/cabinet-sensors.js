@@ -1131,6 +1131,18 @@
     startTimer();
   }
 
+  // Poll without the history fetches, for a consumer that only plays live (the
+  // chat-card sonification modal). History still loads on demand: the instrument's
+  // window select goes through setHistoryWindow -> fetchSensorHistory below.
+  function activateLatest() {
+    if (!els.panel && !bindElements()) return;
+    state.active = true;
+    poll();
+    pollAmbientLatest();
+    pollCoolingLatest();
+    startTimer();
+  }
+
   function deactivate() {
     if (window.OrionCabinetSonification) window.OrionCabinetSonification.stop("Cabinet hidden");
     state.active = false;
@@ -1192,7 +1204,15 @@
 
   var api = {
     activate: activate,
+    activateLatest: activateLatest,
     deactivate: deactivate,
+    // Fetch sensor history only when it has never loaded or the window select names a
+    // different window than the one on screen -- the case after activateLatest() armed
+    // the poller without any history. Cheap no-op from the Cabinet section.
+    ensureSensorHistory: function () {
+      if (state.sensorHistory && state.sensorWindow === state.sensorHistory.window) return;
+      fetchSensorHistory();
+    },
     setHistoryWindow: function (nextWindow) {
       if (["24h", "3d", "7d"].indexOf(nextWindow) < 0 || nextWindow === state.sensorWindow) return;
       state.sensorWindow = nextWindow;

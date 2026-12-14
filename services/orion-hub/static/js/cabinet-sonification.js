@@ -254,7 +254,13 @@
     }});
     root.OrionCabinetSonification = instrument;
     document.getElementById('cabinetSoundMode').onchange = e => instrument.setMode(e.target.value);
-    document.getElementById('cabinetSoundWindow').onchange = e => root.OrionCabinetSensors.setHistoryWindow(e.target.value);
+    // The chat-card modal arms the poller without history (activateLatest), so
+    // switching to history mode asks for it explicitly; from the Cabinet section it is
+    // already loaded and ensureSensorHistory returns without fetching.
+    document.getElementById('cabinetSoundMode').onchange = e => {
+      if (e.target.value === 'history' && root.OrionCabinetSensors.ensureSensorHistory) root.OrionCabinetSensors.ensureSensorHistory();
+      instrument.setMode(e.target.value);
+    };
     document.getElementById('cabinetSoundGap').onchange = e => instrument.setGap(Number(e.target.value));
     document.getElementById('cabinetSoundPause').onclick = () => instrument.pause();
     document.getElementById('cabinetSoundReplay').onclick = () => instrument.replay();

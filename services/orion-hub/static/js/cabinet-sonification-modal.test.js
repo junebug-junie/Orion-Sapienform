@@ -10,34 +10,82 @@ try {
 
 const describe = JSDOM ? test : test.skip;
 
-function fresh({payload = null, sectionHidden = true} = {}) {
+// Deterministic clock: the modal's arming watcher runs on setInterval, so the tests
+// drive it by hand instead of sleeping.
+function fakeClock(win) {
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map();
+  win.setInterval = (fn, ms) => {
+    const id = nextId++;
+    timers.set(id, {fn, ms, at: now + ms});
+    return id;
+  };
+  win.clearInterval = (id) => timers.delete(id);
+  return {
+    advance(ms) {
+      const target = now + ms;
+      for (;;) {
+        const due = [...timers.entries()]
+          .filter(([, t]) => t.at <= target)
+          .sort((a, b) => a[1].at - b[1].at);
+        if (!due.length) break;
+        const [id, t] = due[0];
+        now = t.at;
+        if (!timers.has(id)) continue;
+        t.fn();
+        if (!timers.has(id)) continue;
+        t.at = now + t.ms;
+      }
+      now = target;
+    },
+    pending: () => timers.size,
+  };
+}
+
+function fresh({payload = null, payloadCanRefresh = false, sectionHidden = true, mode = 'live', playing = false} = {}) {
   const dom = new JSDOM(`<!doctype html><html><body>
     <section id="cabinet" class="${sectionHidden ? 'hidden' : ''}">
-      <div id="cabinetSonification"><button id="cabinetSoundListen"></button></div>
+      <div id="cabinetSonification"><button id="cabinetSoundListen"></button><button id="cabinetSoundStop"></button><select id="cabinetSoundMode"></select></div>
     </section>
     <button id="sonificationOpenModal">Sonification</button>
     <div id="sonificationModalRoot" class="hidden" aria-hidden="true">
       <div id="sonificationModalBackdrop"></div>
       <div id="sonificationModalDialog"><button id="sonificationModalClose">Close</button></div>
+      <div id="sonificationModalNotice" role="status" hidden></div>
       <div id="sonificationModalBody"></div>
     </div>
   </body></html>`, { url: 'http://localhost/' });
   global.window = dom.window;
   global.document = dom.window.document;
+  const clock = fakeClock(dom.window);
 
   const calls = [];
   let lastReceived = null, armedPayload = null;
-  dom.window.OrionCabinetSonification = {
-    mode: 'history',
-    setMode(mode) { calls.push(['setMode', mode]); },
+  let currentPayload = payload;
+  const instrument = {
+    mode,
+    armed: playing,
+    starting: false,
+    // Mirrors the real Instrument: a mode change disarms (cabinet-sonification.js
+    // setMode -> stop('Mode changed — press Listen')).
+    setMode(next) { calls.push(['setMode', next]); this.armed = false; this.mode = next; },
     receive(payload) { calls.push(['receive', payload]); lastReceived = payload; },
-    listen() { calls.push(['listen']); armedPayload = lastReceived; },
-    stop(reason) { calls.push(['stop', reason]); },
+    listen() {
+      calls.push(['listen']);
+      armedPayload = lastReceived;
+      // A real Listen arms only if audio allows it; the tests decide per case.
+      if (!instrument.audioFails) instrument.armed = true;
+    },
+    stop(reason) { calls.push(['stop', reason]); this.armed = false; },
     fail() { calls.push(['fail']); },
+    audioFails: false,
   };
+  dom.window.OrionCabinetSonification = instrument;
   dom.window.OrionCabinetSensors = {
-    getLatest: () => payload,
+    getLatest: () => currentPayload,
     activate() { calls.push(['activate']); },
+    activateLatest() { calls.push(['activateLatest']); if (payloadCanRefresh) currentPayload = freshPayload; },
     deactivate() { calls.push(['deactivate']); },
   };
   dom.window.syncDebugModalScrollLock = () => calls.push(['scrollLock']);
@@ -46,7 +94,12 @@ function fresh({payload = null, sectionHidden = true} = {}) {
   const mod = require('./cabinet-sonification-modal.js');
   // jsdom never fires DOMContentLoaded without runScripts, so mount explicitly.
   const api = mod.mount();
-  return {dom, doc: dom.window.document, win: dom.window, calls, api, armed: () => armedPayload};
+  const notice = () => {
+    const el = dom.window.document.getElementById('sonificationModalNotice');
+    return el.hidden ? '' : el.textContent;
+  };
+  return {dom, doc: dom.window.document, win: dom.window, calls, api, clock, instrument, notice,
+    armed: () => armedPayload, setPayload: (p) => { currentPayload = p; }};
 }
 
 const freshPayload = {ok: true, age_sec: 1, snapshot: {status: 'ok'}};
@@ -64,6 +117,14 @@ describe('the Sonification button borrows the one instrument panel into the moda
   // A fresh last payload arms playback immediately, at defaults.
   assert.ok(t.calls.some((c) => c[0] === 'listen'));
   assert.equal(t.armed(), freshPayload);
+  assert.equal(t.notice(), '');
+});
+
+describe('opening the modal polls latest only, never the three history fetches', async () => {
+  const t = fresh({payload: freshPayload});
+  t.doc.getElementById('sonificationOpenModal').click();
+  assert.ok(t.calls.some((c) => c[0] === 'activateLatest'));
+  assert.equal(t.calls.filter((c) => c[0] === 'activate').length, 0);
 });
 
 describe('closing gives the panel back and stops playback', async () => {
@@ -89,6 +150,78 @@ describe('closing keeps the poller when the Cabinet section is on screen', async
   assert.equal(t.calls.filter((c) => c[0] === 'deactivate').length, 0);
 });
 
+describe('closing puts the instrument back in the mode it was in', async () => {
+  const t = fresh({payload: freshPayload, mode: 'history'});
+  t.doc.getElementById('sonificationOpenModal').click();
+  assert.equal(t.instrument.mode, 'live');
+  t.doc.getElementById('sonificationModalClose').click();
+  assert.deepEqual(t.calls.filter((c) => c[0] === 'setMode'), [['setMode', 'live'], ['setMode', 'history']]);
+  // The Cabinet section is hidden, so history playback is not resumed into a panel
+  // its own visibility observer would stop a beat later.
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 1);
+});
+
+describe('closing resumes playback she had running when the section is on screen', async () => {
+  const t = fresh({payload: freshPayload, mode: 'history', playing: true, sectionHidden: false});
+  t.doc.getElementById('sonificationOpenModal').click();
+  t.doc.getElementById('sonificationModalClose').click();
+  assert.equal(t.instrument.mode, 'history');
+  // Stop on close, then a resumed Listen -- she hears what she had before.
+  assert.ok(t.calls.some((c) => c[0] === 'stop' && c[1] === 'Modal closed'));
+  assert.equal(t.instrument.armed, true);
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 2);
+});
+
+describe('a stale payload keeps retrying while the modal stays open', async () => {
+  const t = fresh({payload: {ok: true, age_sec: 30, snapshot: {status: 'ok'}}});
+  t.doc.getElementById('sonificationOpenModal').click();
+  assert.equal(t.calls.some((c) => c[0] === 'listen'), false);
+  assert.ok(t.calls.some((c) => c[0] === 'activateLatest'));
+  assert.equal(t.api.isOpen(), true);
+  assert.match(t.notice(), /not reporting fresh data/);
+  // The poller lands a fresh payload; the watcher arms without another click.
+  t.clock.advance(500);
+  assert.equal(t.calls.some((c) => c[0] === 'listen'), false);
+  t.setPayload(freshPayload);
+  t.clock.advance(500);
+  assert.ok(t.calls.some((c) => c[0] === 'listen'));
+  assert.equal(t.notice(), '');
+});
+
+describe('a sensor dropout mid-playback re-arms on its own', async () => {
+  const t = fresh({payload: freshPayload});
+  t.doc.getElementById('sonificationOpenModal').click();
+  assert.equal(t.instrument.armed, true);
+  // Poll failure path: the instrument disarms itself and says why.
+  t.instrument.stop('Fresh poll timed out');
+  t.clock.advance(500);
+  assert.equal(t.instrument.armed, true);
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 2);
+});
+
+describe('her own Stop sticks: touching the panel ends auto-arming', async () => {
+  const t = fresh({payload: freshPayload});
+  t.doc.getElementById('sonificationOpenModal').click();
+  assert.equal(t.instrument.armed, true);
+  // She presses Stop in the borrowed panel (the click is what the modal watches), and
+  // the instrument disarms.
+  t.instrument.stop('Stopped');
+  t.doc.getElementById('cabinetSoundStop').click();
+  t.clock.advance(4000);
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 1); // only the open-time arm
+  assert.equal(t.instrument.armed, false);
+});
+
+describe('audio that will not start gives up with a reason, not silently', async () => {
+  const t = fresh({payload: freshPayload});
+  t.instrument.audioFails = true;
+  t.doc.getElementById('sonificationOpenModal').click();
+  for (let i = 0; i < 8; i++) t.clock.advance(500);
+  assert.match(t.notice(), /could not start/);
+  assert.equal(t.clock.pending(), 0); // watcher stood down
+  assert.equal(t.calls.filter((c) => c[0] === 'listen').length, 5);
+});
+
 describe('Escape closes the modal', async () => {
   const t = fresh({payload: freshPayload});
   t.doc.getElementById('sonificationOpenModal').click();
@@ -97,10 +230,12 @@ describe('Escape closes the modal', async () => {
   assert.equal(t.doc.getElementById('cabinetSonification').parentElement.id, 'cabinet');
 });
 
-describe('a stale or missing payload does not arm playback', async () => {
+describe('closing clears the watcher so nothing re-arms behind a closed modal', async () => {
   const t = fresh({payload: {ok: true, age_sec: 30, snapshot: {status: 'ok'}}});
   t.doc.getElementById('sonificationOpenModal').click();
+  t.doc.getElementById('sonificationModalClose').click();
+  t.setPayload(freshPayload);
+  t.clock.advance(5000);
   assert.equal(t.calls.some((c) => c[0] === 'listen'), false);
-  assert.ok(t.calls.some((c) => c[0] === 'activate'));
-  assert.equal(t.api.isOpen(), true);
+  assert.equal(t.clock.pending(), 0);
 });

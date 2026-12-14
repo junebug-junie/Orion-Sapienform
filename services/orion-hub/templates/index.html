@@ -4341,6 +4341,9 @@
         </button>
       </div>
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <!-- Playback state the borrowed panel's own status line can't show: why the modal
+             opened silent, or why arming gave up. Hidden unless the modal sets it. -->
+        <div id="sonificationModalNotice" class="mb-3 rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200" role="status" aria-live="polite" hidden></div>
         <div id="sonificationModalBody"></div>
       </div>
     </div>

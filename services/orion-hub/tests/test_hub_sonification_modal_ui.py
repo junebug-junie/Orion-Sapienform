@@ -8,6 +8,7 @@ HUB = Path(__file__).resolve().parents[1]
 INDEX = HUB / "templates" / "index.html"
 APP_JS = HUB / "static" / "js" / "app.js"
 MODAL_JS = HUB / "static" / "js" / "cabinet-sonification-modal.js"
+INSTRUMENT_JS = HUB / "static" / "js" / "cabinet-sonification.js"
 SENSORS_JS = HUB / "static" / "js" / "cabinet-sensors.js"
 
 
@@ -49,15 +50,41 @@ def test_sonification_modal_borrows_the_one_instrument_panel_never_clones_it() -
 def test_opening_the_modal_starts_live_playback_at_defaults() -> None:
     js = MODAL_JS.read_text(encoding="utf8")
     sensors = SENSORS_JS.read_text(encoding="utf8")
-    # Opening activates the poller and arms Listen once a fresh payload lands.
-    assert "sensors.activate()" in js
+    # Opening arms the poller latest-only (no history fetches) and arms Listen once a
+    # fresh payload lands, retrying for as long as the modal stays open.
+    assert "activateLatest" in js
     assert "instrument.setMode('live')" in js
     assert "instrument.listen()" in js
-    assert 'if (sensors) sensors.activate();' in js
-    # The sensors module exposes the last payload and keeps polling while the modal
-    # holds the panel, so a chat-card open arms without waiting on the tab.
+    assert "watchInstrument(instrument)" in js
+    # The sensors module exposes the last payload, a history-free arm, and keeps polling
+    # while the modal holds the panel, so a chat-card open arms without waiting on the tab.
     assert "getLatest: function ()" in sensors
+    assert "activateLatest: activateLatest," in sensors
+    assert "ensureSensorHistory: function ()" in sensors
     assert "modalHoldsPanel()" in sensors
+
+
+def test_modal_reports_why_playback_is_silent_and_restores_prior_state() -> None:
+    html = _html()
+    js = MODAL_JS.read_text(encoding="utf8")
+    # The modal has its own status line for the cases the borrowed panel's own status
+    # can't show: sensors dark, or Listen never armed.
+    assert 'id="sonificationModalNotice"' in html
+    assert 'aria-live="polite"' in html.split('id="sonificationModalNotice"', 1)[1].split(">", 1)[0]
+    assert "NOTICE_STALE" in js and "NOTICE_AUDIO" in js
+    # Closing hands the instrument back the mode (and running playback) it had before.
+    assert "prior = {mode: instrument.mode, playing:" in js
+    assert "instrument.setMode(prior.mode)" in js
+    # Her own interaction ends auto-arming, so a deliberate Stop sticks.
+    assert "userTouched = true" in js
+
+
+def test_history_mode_from_the_modal_loads_history_on_demand() -> None:
+    instr = INSTRUMENT_JS.read_text(encoding="utf8")
+    # The modal arms without history, so switching the mode select to history asks for
+    # it explicitly instead of opening on an empty buffer.
+    assert "ensureSensorHistory()" in instr
+    assert "cabinetSoundMode').onchange" in instr
 
 
 def test_modal_script_loads_after_the_instrument_it_wraps() -> None:

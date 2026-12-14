@@ -47,6 +47,13 @@ services:
       ORION_BODY_SESSION_MAX_MOVES: ${ORION_BODY_SESSION_MAX_MOVES:-20}
       ORION_BODY_SESSION_IDLE_S: ${ORION_BODY_SESSION_IDLE_S:-600}
       ORION_BODY_RC_FRESH_S: ${ORION_BODY_RC_FRESH_S:-600}
+      # Explore-talk (spec 2026-12-11): pinned fail-closed, like the serial port's
+      # literal. The switch stays off unless .env sets it true, and Hub's
+      # HUB_EXPLORE_TALK_ENABLED must be on too (acceptance check 1). The two
+      # measured audio values are deliberately NOT here: card numbers move on a
+      # replug, so they stay per-host in .env (see host_reach #5092 why text).
+      ORION_BODY_TALK_ENABLED: ${ORION_BODY_TALK_ENABLED:-false}
+      ORION_BODY_HUB_WS_URL: ${ORION_BODY_HUB_WS_URL:-}
     volumes:
       - orion-body-data:/data
       - /proc/asound:/host/proc/asound:ro

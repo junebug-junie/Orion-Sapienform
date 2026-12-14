@@ -143,10 +143,16 @@ class TalkClient:
                     # Hub starts the quiet on that report, not on its own send.
                     # Accepted is still not proof she heard it.
                     ok = False
+                    device: Optional[str] = None
                     try:
-                        await asyncio.to_thread(play_fn, audio)
+                        played_on = await asyncio.to_thread(play_fn, audio)
                         ok = True
-                        logger.info("talk_client_playback_submitted b64_chars=%d", len(audio))
+                        if isinstance(played_on, str):
+                            device = played_on
+                        logger.info(
+                            "talk_client_playback_submitted b64_chars=%d device=%s",
+                            len(audio), device or "?",
+                        )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("talk_client_playback_failed err=%s", exc)
                     report = {
@@ -154,6 +160,11 @@ class TalkClient:
                         "audio_origin": "car",
                         "ok": ok,
                     }
+                    # Stamp which ALSA device accepted the bytes: card numbers
+                    # move on replug, so Hub's playback_line_complete row can
+                    # be read against the card that was actually used.
+                    if device:
+                        report["device"] = device
                     corr = msg.get("correlation_id")
                     if corr:
                         report["correlation_id"] = corr
@@ -175,14 +186,50 @@ class TalkClient:
             logger.warning("talk_client_recv_error err=%s", exc)
 
 
-def _aplay_b64(audio_b64: str) -> None:
+def _resolve_play_card(card: str, env: dict) -> str:
+    """Check the configured card number against the host's USB playback cards.
+
+    Card numbers are enumeration order, not identity: a ride and a USB replug
+    can move them (docs/hardware/orion-body-wiring.md). The same /host/proc/
+    asound/card*/stream0 read senses.py uses for the audio leaf is the check —
+    only USB-Audio cards have stream0, and playback cards carry a "Playback:"
+    section there. A number that no longer names a USB playback card raises:
+    playing to ALSA's default (the Pi jack or HDMI) and exiting 0 would write
+    playback_line_complete for sound nobody could hear.
+
+    Returns "cardN (name)" for the report. An unreadable root is not a pass:
+    without the check the number means nothing, so it raises too.
+    """
+    from app.senses import _usb_stream_cards  # same package; no new deps
+    from pathlib import Path
+
+    root = Path(env.get("ORION_BODY_PROC_ASOUND", "/host/proc/asound"))
+    if not root.is_dir():
+        raise RuntimeError(f"cannot verify playback card {card}: {root} unreadable (not a directory)")
+    try:
+        _, playback = _usb_stream_cards(root)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable check is a failure
+        raise RuntimeError(f"cannot verify playback card {card}: {root} unreadable ({exc})") from exc
+    for row in playback:
+        if row.get("card") == f"card{card}":
+            return f"card{card} ({row.get('name', '?')})"
+    seen = ", ".join(f"{r.get('card')}={r.get('name')}" for r in playback) or "none"
+    raise RuntimeError(
+        f"playback card {card} is not a USB playback card under {root}; playback cards seen: {seen}"
+    )
+
+
+def _aplay_b64(audio_b64: str) -> str:
     """Play one base64 wav on the measured USB speaker via aplay. Not proof
     sound came out; UNVERIFIED until Juniper hears it (issue #5031's follow-
-    through, acceptance check 2)."""
+    through, acceptance check 2). Returns the device string it played on, so
+    the playback_done report names what accepted the bytes."""
     env = dict(os.environ)
     card = env.get(ALSA_CARD_ENV, "").strip()
     args = ["aplay", "-q"]
+    device = "alsa-default"
     if card:
+        device = _resolve_play_card(card, env)
         args += ["-D", f"plughw:{card},0"]
     proc = subprocess.run(
         args,
@@ -192,6 +239,7 @@ def _aplay_b64(audio_b64: str) -> None:
     )
     if proc.returncode != 0:
         raise RuntimeError(f"aplay exit {proc.returncode}")
+    return device
 
 
 async def _sleep_or_stop(stop: asyncio.Event, seconds: float) -> None:

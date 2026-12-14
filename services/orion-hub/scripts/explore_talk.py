@@ -643,6 +643,7 @@ def note_device_playback(
     correlation_id: Optional[str] = None,
     chunk_index: Optional[int] = None,
     chunk_total: Optional[int] = None,
+    device: Optional[str] = None,
 ) -> None:
     """The Pi reported aplay's result. Quiet starts only when the device
     accepted the bytes. Hub finishing the send is not the speaker finishing.
@@ -671,12 +672,19 @@ def note_device_playback(
     if entry is None:
         return
     lease_id = entry.get("lease_id")
+    extra = _chunk_extra(chunk_index, chunk_total)
+    # The Pi stamps the ALSA device that accepted the bytes (card numbers move
+    # on replug), so a playback_line_complete row can be read against the card
+    # actually used — "she heard the whole line" only means something if we
+    # know which speaker heard it.
+    if device:
+        extra["device"] = str(device)[:120]
     if ok:
         store.record(
             "playback_device_accepted",
             lease_id=lease_id,
             correlation_id=correlation_id,
-            extra=_chunk_extra(chunk_index, chunk_total),
+            extra=extra,
         )
         clock.note_playback_done(connection_id)
     else:
@@ -685,7 +693,7 @@ def note_device_playback(
             reason="aplay_failed",
             lease_id=lease_id,
             correlation_id=correlation_id,
-            extra=_chunk_extra(chunk_index, chunk_total),
+            extra=extra,
         )
     _note_line_chunk(
         correlation_id, ok=ok, chunk_index=chunk_index, chunk_total=chunk_total,

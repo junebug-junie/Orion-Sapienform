@@ -1033,6 +1033,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             correlation_id=str(data.get("correlation_id") or "").strip() or None,
                             chunk_index=_chunk_int("chunk_index"),
                             chunk_total=_chunk_int("chunk_total"),
+                            device=str(data.get("device") or "").strip() or None,
                         )
                     continue
                 if not bool(getattr(settings, "HUB_EXPLORE_TALK_ENABLED", False)):

@@ -20,6 +20,9 @@ def test_decided_serial_path_pinned_three_ways():
     assert "- /dev/snd:/dev/snd" in compose_text
     assert "ORION_BODY_SERIAL_PORT: /dev/ttyUSB0" in compose_text
     assert "${ORION_BODY_SERIAL_PORT" not in compose_text
+    # Explore-talk switch is pinned fail-closed in compose; the measured audio
+    # values stay per-host (.env only) because card numbers move on replug.
+    assert "ORION_BODY_TALK_ENABLED: ${ORION_BODY_TALK_ENABLED:-false}" in compose_text
 
     reach = HOST_REACH.read_text()
     assert KEY in reach

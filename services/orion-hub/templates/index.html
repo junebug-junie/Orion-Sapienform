@@ -441,16 +441,32 @@
         </div>
 
         <div class="flex items-center justify-end gap-2 -mb-1">
-          <!-- Sonification modal: opens the cabinet instrument (the same one as in the
-               biometrics Cabinet section -- borrowed, never cloned) and starts live playback
-               at defaults. static/js/cabinet-sonification-modal.js -->
-          <button
-            id="sonificationOpenModal"
-            type="button"
-            class="rounded-md border border-gray-700 bg-gray-900/70 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white hover:border-gray-500"
-            title="Open the cabinet sonification modal and start live playback"
-            aria-haspopup="dialog"
-          >Sonification</button>
+          <!-- Sonification pill: two actions, kept apart. Play starts/stops the cabinet
+               instrument live at its current settings without opening anything; Options
+               opens the modal, which borrows the same panel the biometrics Cabinet section
+               uses (borrowed, never cloned) so she can change every option while sound
+               keeps playing. static/js/cabinet-sonification-pill.js -->
+          <div
+            id="sonificationPill"
+            class="flex items-stretch overflow-hidden rounded-md border border-gray-700 bg-gray-900/70 hover:border-gray-500"
+          >
+            <button
+              id="sonificationPlay"
+              type="button"
+              class="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white hover:bg-gray-800"
+              title="Play the cabinet instrument live, at its current settings"
+              aria-pressed="false"
+            ><svg id="sonificationIconPlay" class="h-2.5 w-2.5 shrink-0" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" focusable="false"><path d="M8 5v14l11-7z"/></svg><svg id="sonificationIconStop" class="h-2.5 w-2.5 shrink-0" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" focusable="false" hidden><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg><span id="sonificationPlayLabel">Play</span></button>
+            <span class="w-px shrink-0 bg-gray-700" aria-hidden="true"></span>
+            <button
+              id="sonificationOpenModal"
+              type="button"
+              class="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white hover:bg-gray-800"
+              title="Open the cabinet sonification options"
+              aria-haspopup="dialog"
+              aria-expanded="false"
+            >Options</button>
+          </div>
           <!-- Live cabinet mic (host reader PCM ring -> GET /api/cabinet/ambient/live),
                drawn on the same waveform as Orion's voice. static/js/cabinet-live-audio.js -->
           <button
@@ -4323,7 +4339,7 @@
 
   <!-- Sonification modal: borrows #cabinetSonification (the biometrics Cabinet section's
        instrument panel) into its body and gives it back on close -- one instrument, one set of
-       control ids, same borrow pattern as #recallModeControls above. static/js/cabinet-sonification-modal.js -->
+       control ids, same borrow pattern as #recallModeControls above. static/js/cabinet-sonification-pill.js -->
   <div id="sonificationModalRoot" class="hidden fixed inset-0 z-[120] pointer-events-auto" style="position: fixed; inset: 0; z-index: 2147483646;" aria-hidden="true">
     <div id="sonificationModalBackdrop" class="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm" style="position: fixed; inset: 0; z-index: 2147483646;"></div>
     <div id="sonificationModalDialog" class="fixed left-1/2 top-1/2 z-[121] flex w-[min(52rem,94vw)] max-h-[85vh] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-gray-700 bg-gray-950 shadow-2xl" style="position: fixed; z-index: 2147483647;" role="dialog" aria-modal="true" aria-labelledby="sonificationModalTitle">
@@ -5055,7 +5071,7 @@
   <script src="/static/js/field-attention.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification-history.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
-  <script src="/static/js/cabinet-sonification-modal.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/cabinet-sonification-pill.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chart-hover.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sensors.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/office-env.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

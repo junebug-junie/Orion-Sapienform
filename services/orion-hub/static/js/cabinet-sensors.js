@@ -1086,8 +1086,16 @@
   // body: the panel is on screen (in the modal) even though the Cabinet section is
   // hidden, so the poller must not self-deactivate underneath it.
   function modalHoldsPanel() {
-    var modal = window.OrionCabinetSonificationModal;
-    return !!(modal && typeof modal.holdsPanel === "function" && modal.holdsPanel());
+    var pill = window.OrionCabinetSonificationPill;
+    return !!(pill && typeof pill.holdsPanel === "function" && pill.holdsPanel());
+  }
+
+  // True while the chat-card pill wants sound. Playback now runs with the Cabinet
+  // section hidden and nothing open, and live playback dies without a 1 Hz feed
+  // (Instrument.tick -> 'Fresh poll timed out'), so the poller must keep running.
+  function pillWantsPlayback() {
+    var pill = window.OrionCabinetSonificationPill;
+    return !!(pill && typeof pill.wantsPlayback === "function" && pill.wantsPlayback());
   }
 
   function stopTimer() {
@@ -1106,10 +1114,12 @@
       // directly and preventDefault()s its own click, so app.js's
       // setActiveTab (the only caller of deactivate()) never runs on that
       // path. Checking the DOM here holds the contract against that case,
-      // same guard field-attention.js uses. While the sonification modal
-      // holds #cabinetSonification, its panel is on screen even though the
-      // Cabinet section itself is hidden, so polling must keep running.
-      if (!els.panel || (els.panel.classList.contains("hidden") && !modalHoldsPanel())) {
+      // same guard field-attention.js uses. Two exemptions: while the
+      // sonification modal holds #cabinetSonification, its panel is on screen
+      // even though the Cabinet section itself is hidden; and while the chat-
+      // card pill wants playback, live sound needs this feed even with both
+      // off screen.
+      if (!els.panel || (els.panel.classList.contains("hidden") && !modalHoldsPanel() && !pillWantsPlayback())) {
         deactivate();
         return;
       }
@@ -1144,6 +1154,11 @@
   }
 
   function deactivate() {
+    // The chat-card pill owns playback now. Standing down while it wants sound (or
+    // while the modal holds the panel) would starve live playback -- the instrument
+    // stops a beat after its feed goes quiet -- so leave the poller running; the
+    // startTimer guard keeps deciding from the DOM every tick.
+    if (pillWantsPlayback() || modalHoldsPanel()) return;
     if (window.OrionCabinetSonification) window.OrionCabinetSonification.stop("Cabinet hidden");
     state.active = false;
     stopTimer();
@@ -1228,7 +1243,7 @@
       fetchSensorHistory();
     },
     // Last sensors payload the poller fetched, for consumers that need to arm
-    // playback without waiting a whole poll cycle (cabinet-sonification-modal.js).
+    // playback without waiting a whole poll cycle (cabinet-sonification-pill.js).
     getLatest: function () {
       return state.lastPayload;
     },

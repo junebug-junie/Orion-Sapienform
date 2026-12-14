@@ -283,7 +283,13 @@
     root.addEventListener('pagehide', () => instrument.stop('Page hidden'));
     // Ancestor modal can be hidden without calling cabinet.deactivate().
     const visible = () => !document.hidden && host.getClientRects().length > 0 && getComputedStyle(host).visibility !== 'hidden';
-    const observer = new MutationObserver(() => { if ((instrument.armed || instrument.starting) && !visible()) instrument.stop('Cabinet hidden'); });
+    // The chat-card pill plays with this panel deliberately off screen (hidden Cabinet
+    // section, nothing open), so "not visible" is not a reason to stop while the pill
+    // wants sound -- that guard belongs to the pill and the poller, not here.
+    const pillWants = () => !!(root.OrionCabinetSonificationPill
+      && typeof root.OrionCabinetSonificationPill.wantsPlayback === 'function'
+      && root.OrionCabinetSonificationPill.wantsPlayback());
+    const observer = new MutationObserver(() => { if ((instrument.armed || instrument.starting) && !visible() && !pillWants()) instrument.stop('Cabinet hidden'); });
     for (let parent = host; parent; parent = parent.parentElement) observer.observe(parent, {attributes: true, attributeFilter: ['class', 'style', 'hidden']});
     instrument.onChange();
   }

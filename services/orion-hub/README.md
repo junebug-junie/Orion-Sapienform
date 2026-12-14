@@ -5289,13 +5289,24 @@ renders a finite/unclipped offline mix with test-only approval of all three voic
 Its interaction fixtures advance source timestamps; they do not prove live freshness.
 The loopback server starts no Hub workers and accesses no stores.
 
-The chat-card modal has its own live eval — the only check that drives a rendered
+The chat card under the Oríon + Juniper header carries a **Sonification** pill with
+two actions kept apart: **Play** starts/stops live playback at the instrument's
+current settings without opening anything (the button reads gray Play → amber Stop
+while waiting for sound → emerald Stop while playing, and its tooltip says why
+playback is silent), and **Options** opens a modal that borrows the same Cabinet
+panel — never a second copy — so every option is editable while sound keeps playing.
+Opening or closing the modal never changes playback; only the pill's Play/Stop, the
+panel's own Listen/Stop, or a sensor dropout do. While the pill wants sound the 1 Hz
+poller keeps feeding it even with the Cabinet section hidden — live playback dies
+without that feed, so both the poller guard and `deactivate()` ask the pill first.
+
+The chat-card pill has its own live eval — the only check that drives a rendered
 page, native Web Audio, and the real 1 Hz poller together:
 
 ```bash
 python services/orion-hub/evals/cabinet_sonification_server.py --port 18097
 # In another shell; PUPPETEER_MODULE can point to an existing Puppeteer install:
-PUPPETEER_MODULE=/path/to/puppeteer node services/orion-hub/evals/cabinet_sonification_modal_browser.cjs http://127.0.0.1:18097
+PUPPETEER_MODULE=/path/to/puppeteer node services/orion-hub/evals/cabinet_sonification_pill_browser.cjs http://127.0.0.1:18097
 ```
 
 It intercepts every `/api/` route except the two cabinet routes, rewrites the latest

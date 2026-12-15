@@ -19,6 +19,7 @@ from .chat_turn_metacog_gate import (
     build_chat_turn_metacog_trigger,
     evaluate_chat_turn_gate_conditions,
     is_chat_turn_evidence_terminal,
+    only_lane_failures,
 )
 from .transport_metacog_gate import (
     build_transport_metacog_trigger_from_grammar_atom,
@@ -62,6 +63,9 @@ from orion.schemas.telemetry.system_health import EquilibriumServiceState, Equil
 from orion.schemas.telemetry.spark_signal import SparkSignalV1
 from orion.core.bus.codec import OrionCodec
 
+from orion.rest_mode import state as rest_state
+from orion.rest_mode import store as rest_store
+
 from .settings import settings
 
 logger = logging.getLogger("orion-equilibrium")
@@ -98,6 +102,11 @@ def _parse_ts(value: Any) -> float | None:
     return dt.timestamp()
 
 
+def _parse_dt(value: Any) -> datetime | None:
+    ts = _parse_ts(value)
+    return None if ts is None else datetime.fromtimestamp(ts, tz=timezone.utc)
+
+
 # Housekeeping cadence for the timeout-owner grace expiry and the hourly flush.
 _TRANSPORT_HOUSEKEEPING_SEC: float = 10.0
 # Unpublished hourly rows kept for retry after a bus publish failure.
@@ -131,6 +140,10 @@ class EquilibriumService(BaseChassis):
         self._last_trigger_ts_by_kind: Dict[str, float] = {}
         self._chat_turn_correlator: ChatTurnCorrelator | None = None
         self._downtime_tracker = DowntimeTransitionTracker()
+        # Rest mode (orion/rest_mode): hosts powered down on purpose. Refreshed once per publish tick.
+        self._rest = rest_store.RestReader()
+        self._resting: frozenset[str] = frozenset()
+        self._rest_fold_skips: int = 0
         self._attention_self_model_reader: AttentionSelfModelReader | None = None
         # De-dupe key for the generative insight gate.
         #
@@ -392,6 +405,7 @@ class EquilibriumService(BaseChassis):
             history=cache.history,
             node_ids=node_ids,
             history_start=history_start,
+            rested=lambda start, end: rest_state.rested_during(self._rest.state, rest_state.LLM_HOST, start, end),
         )
         if result.skipped:
             if result.skipped != "nothing_due":
@@ -486,6 +500,13 @@ class EquilibriumService(BaseChassis):
         dropped). The pooled "legacy" timeout branch that also lived here was
         retired 2026-09-29: it was a coarser copy of the atom.
         """
+        if self._llm_resting():
+            # Nearly every hop ends at a model. With that host resting, these timings are not a baseline to learn
+            # and not a fault to report. The per-call timeout atom still covers the hops that need no model.
+            self._rest_fold_skips += 1
+            if self._rest_fold_skips % 120 == 1:
+                logger.info("transport_baseline_paused reason=lane_resting skipped=%d", self._rest_fold_skips)
+            return
         zen_state = "zen" if zen > 0.5 else "not_zen"
         emit = settings.transport_baseline_emit_effective()
         gate = self._transport_baseline_gate
@@ -553,6 +574,10 @@ class EquilibriumService(BaseChassis):
         budget is the mesh-wide-outage cap, and an atom fallback would defeat it.
         """
         correlation_id = str(payload_dict.get("correlation_id") or "")
+        if self._llm_resting() and rest_state.needs_llm_host(atom.get("text_value")):
+            logger.info("transport_timeout_skipped reason=lane_resting channel=%s corr=%s",
+                        atom.get("text_value"), correlation_id)
+            return
         zen_state = "zen" if zen > 0.5 else "not_zen"
         owner = self._timeout_owner
         if owner is not None:
@@ -736,7 +761,7 @@ class EquilibriumService(BaseChassis):
         delta_ms = (now - last_seen).total_seconds() * 1000.0
         status = record.get("status", "ok")
         if delta_ms > grace * 1000.0:
-            status = "down"
+            status = "resting" if self._is_resting(record.get("node")) else "down"
         uptime_pct = {str(w): self._compute_uptime(last_seen, interval, now, w) for w in settings.windows_sec}
         down_for_ms = max(0, int(delta_ms - grace * 1000.0))
 
@@ -752,6 +777,38 @@ class EquilibriumService(BaseChassis):
             version=record.get("version"),
             instance=record.get("instance"),
             details=record.get("details") or {},
+        )
+
+    def _is_resting(self, node: Any) -> bool:
+        return rest_state.host_of(node) in self._resting
+
+    def _llm_resting(self) -> bool:
+        return rest_state.LLM_HOST in self._resting
+
+    async def _refresh_rest(self) -> None:
+        """Read which hosts are resting, and fold their heartbeats into that record: this service is the one that
+        hears them, so it is the one that notices a host came back (or never went). Never raises."""
+        self._resting = await self._rest.refresh(lambda: self.bus.redis)
+        state = self._rest.state
+        if state is None or all(e.status == "awake" for e in state.hosts.values()):
+            return
+        heard = rest_state.newest_heartbeats(
+            (rec.get("node"), _parse_dt(rec.get("last_seen_ts"))) for rec in list(self._state.values())
+        )
+        now = _utcnow()
+        if rest_state.observe_heartbeats(state, heard, now=now) is state:
+            return
+        try:
+            after = await rest_store.update(
+                self.bus.redis, lambda s: rest_state.observe_heartbeats(s, heard, now=now)
+            )
+        except Exception as e:
+            logger.warning("rest_mode_observe_failed error=%s", e)
+            return
+        self._resting = rest_state.resting_hosts(after, now)
+        logger.info(
+            "rest_mode_observed %s",
+            " ".join(f"{h}={e.status}(by={e.by},quiet={e.quiet_at is not None})" for h, e in after.hosts.items()),
         )
 
     def _calculate_metrics(self) -> Tuple[float, float, List[EquilibriumServiceState]]:
@@ -774,7 +831,9 @@ class EquilibriumService(BaseChassis):
                          last_seen = now
 
                 delta_sec = (now - last_seen).total_seconds()
-                if delta_sec > retention:
+                # A resting host's services are kept: forgetting them would turn an expected one into "down, never
+                # seen" below, an hour into the rest.
+                if delta_sec > retention and not self._is_resting(rec.get("node")):
                     keys_to_purge.append(key)
                     continue
 
@@ -809,7 +868,9 @@ class EquilibriumService(BaseChassis):
         # Use the smallest window (usually 60s) for immediate distress
         smallest_window = str(min(settings.windows_sec)) if settings.windows_sec else "60"
 
-        distress_components = [1.0 - s.uptime_pct.get(smallest_window, 1.0) for s in states] or [0.0]
+        distress_components = [
+            1.0 - s.uptime_pct.get(smallest_window, 1.0) for s in states if s.status != "resting"
+        ] or [0.0]
         distress_score = float(sum(distress_components) / len(distress_components)) if distress_components else 0.0
         zen_score = max(0.0, 1.0 - distress_score)
 
@@ -859,6 +920,7 @@ class EquilibriumService(BaseChassis):
                 logger.error("Failed to publish equilibrium service transition: %s", e)
 
     async def _publish_snapshot(self) -> None:
+        await self._refresh_rest()
         now = _utcnow()
 
         # Use shared calculation
@@ -1144,6 +1206,10 @@ class EquilibriumService(BaseChassis):
             recall_enabled=settings.metacog_recall_enabled,
             surprise_threshold=settings.metacog_chat_turn_surprise_threshold,
         )
+        if trigger is not None and self._llm_resting() and only_lane_failures(fired_conditions):
+            logger.info("chat_turn_gate_skipped reason=lane_resting corr_id=%s fired_conditions=%s",
+                        correlation_id, fired_conditions)
+            return
         if trigger is not None:
             await self._publish_metacog_trigger(trigger)
 

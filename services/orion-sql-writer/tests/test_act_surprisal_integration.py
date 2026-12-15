@@ -136,6 +136,43 @@ def test_expired_close_is_graded_but_keeps_its_kl(session):
     assert out is not None and out["surprise_kind"] == "kl"
 
 
+@pytest.mark.parametrize("resting", [True, False])
+def test_an_act_nobody_closed_while_the_model_host_rested_is_void(session, resting, monkeypatch):
+    t0 = datetime.now(timezone.utc) - timedelta(seconds=HORIZON + EXPIRY_GRACE_SEC + 60)
+    act = build_act(actor="thought.painting", verb="make", key=f"rest-{resting}", signal_id="artifact_produced",
+                    horizon_sec=float(HORIZON), basis="deadline")
+    apply_grammar_trace_batch(session, [act_opened_event(act, source_service="orion-thought", source_component="t",
+                                                         at=t0)])
+    asked = []
+    monkeypatch.setattr(act_ledger, "_REST_LOOKUP",
+                        lambda start, end: bool(asked.append((start, end))) or resting)
+    summary = resolve_due_acts(session)
+    assert (asked[0][1] - asked[0][0]).total_seconds() == HORIZON
+    assert summary.closed_resting_void == int(resting)
+    assert (_outcome(session, act.act_id) is None) is resting
+
+
+@pytest.mark.parametrize("value,resting,graded", [(0.0, True, False), (1.0, True, True), (0.0, False, True)])
+def test_a_producer_that_made_nothing_while_the_model_host_rested_is_not_graded(session, monkeypatch, value, resting,
+                                                                             graded):
+    """The dream, a run and a step all say "nothing made" through this one close. A made thing still counts."""
+    monkeypatch.setattr(act_ledger, "_REST_LOOKUP", lambda start, end: resting)
+    act = _open_make(session, f"rest-close-{value}-{resting}", predicted=0.9)
+    _close(session, act, value)
+    assert (_outcome(session, act.act_id) is not None) is graded
+    row = _row(session, act.act_id)
+    assert row["closed_at"] is not None and ("void:host_resting" in (row["outcome_note"] or "")) is not graded
+
+
+def test_a_rest_lookup_that_fails_grades_as_before(session, monkeypatch):
+    def broken(start, end):
+        raise RuntimeError("redis")
+    monkeypatch.setattr(act_ledger, "_REST_LOOKUP", broken)
+    act = _open_make(session, "rest-broken", predicted=0.9)
+    _close(session, act, 0.0)
+    assert _outcome(session, act.act_id) is not None
+
+
 def test_void_close_gets_no_surprise(session):
     act = _open_make(session, "void", predicted=0.95)
     _close(session, act, 0.0, source="expired", note=VOID_NOTE)

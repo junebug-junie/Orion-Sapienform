@@ -12,6 +12,8 @@ from orion.bus.census import load_channel_catalog_names
 from orion.core.bus.async_service import OrionBusAsync
 from orion.gpu_pool import actuator_probe
 from orion.gpu_pool.config import load_pool_config
+from orion.rest_mode.state import host_of
+from orion.rest_mode.store import RestReader
 from orion.schemas.gpu_pool import GPU_POOL_EVENT_CHANNEL
 
 from .attention import AttentionPublisher
@@ -65,6 +67,11 @@ class MeshGuardianService:
         self._gpu_targets: dict[str, RoleTarget] = {}
         self._gpu_cycles = 0
         self._gpu_config_failed_at: float | None = None
+        self._rest = RestReader()
+
+    async def _resting(self) -> frozenset[str]:
+        """Hosts powered down on purpose (orion/rest_mode): their silence raises no card."""
+        return await self._rest.refresh(lambda: self.bus.redis)
 
     async def start(self) -> None:
         if not self.settings.enabled:
@@ -374,7 +381,11 @@ class MeshGuardianService:
             return []
         alerts: list[StabilityAlert] = []
         summary: dict[str, str] = {}
+        resting = await self._resting()
         for role, target in self._gpu_targets.items():
+            if host_of(target.host) in resting:
+                summary[role] = "resting"
+                continue
             for check in GPU_WATCH_CHECKS:
                 try:
                     verdict = await actuator_probe.probe(
@@ -416,6 +427,9 @@ class MeshGuardianService:
         failed = self._gpu_config_failed_at
         if not self._gpu_targets and (failed is None or now - failed >= self.settings.gpu_probe_interval_sec):
             await self._load_gpu_config(now)  # host names for the card; alerts still fire without
+        target = self._gpu_targets.get(str(payload.get("role") or ""))
+        if target is not None and host_of(target.host) in await self._resting():
+            return []  # its controller is off with its host; the pool asking is not a broken controller
         alerts = self._gpu_refusals.observe(payload, now, self._gpu_targets)
         await self._publish_alerts(alerts, now, heartbeat_name="gpu_watch")
         return alerts
@@ -439,9 +453,10 @@ class MeshGuardianService:
         alerts: list[StabilityAlert] = []
         if self.settings.remote_container_watch_enabled:
             snapshot = self.latest_snapshot
+            resting = await self._resting()
             census = remote_restart_counts(
                 snapshot.services if snapshot is not None else [],
-                expected_hosts=self.settings.remote_container_host_list(),
+                expected_hosts=[h for h in self.settings.remote_container_host_list() if host_of(h) not in resting],
                 local_node=local,
                 now=now,
                 watching_since=self._stability_started_at,

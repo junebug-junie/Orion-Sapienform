@@ -303,7 +303,7 @@ def test_a_turn_stopped_from_outside_is_not_a_turn_run_bet():
                  "status": status, "void_reason": void_reason} for _ in range(6)]
 
     out = {r["correlation_id"]: r for r in _turn_run_rows(
-        rows("stopped", "interrupted") + rows("crashed", "failed_to_execute") + rows("ran", None, "happened"))}
+        rows("stopped", "interrupted") + rows("rested", "host_resting") + rows("crashed", "failed_to_execute") + rows("ran", None, "happened"))}
     assert set(out) == {"crashed", "ran"}
     assert out["crashed"]["failed"] == 1 and out["ran"]["failed"] == 0
 

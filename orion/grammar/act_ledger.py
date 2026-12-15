@@ -52,7 +52,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import text
 
@@ -153,6 +153,28 @@ def act_surprise_nats(predicted: float, value: float, kl_nats: float, source: st
 # producer before the resolver records it as not produced. Covers bus + writer
 # lag only (grammar batches flush in seconds); it is not a second horizon.
 EXPIRY_GRACE_SEC = 120.0
+
+RESTING_VOID_NOTE = "void:host_resting Orion's model host was resting in this window (censored, not graded)"
+
+# (start, end) -> was Orion's model host powered down on purpose in that span (orion/rest_mode)? Set once by the process
+# that owns the ledger (orion-sql-writer). Unset: rest is not consulted.
+_REST_LOOKUP: Callable[[datetime, datetime], bool] | None = None
+
+
+def set_rest_lookup(lookup: Callable[[datetime, datetime], bool] | None) -> None:
+    global _REST_LOOKUP
+    _REST_LOOKUP = lookup
+
+
+def _rested(start: datetime | None, end: datetime) -> bool:
+    """False when nobody can say: the act is then graded as it always was."""
+    if _REST_LOOKUP is None:
+        return False
+    try:
+        return bool(_REST_LOOKUP(_aware(start) if start is not None else end, end))
+    except Exception:  # noqa: BLE001 - a rest read must never cost a close
+        logger.warning("act_ledger_rest_lookup_failed", exc_info=True)
+        return False
 
 
 # --- rung 3: bind an act to the workspace winner it answers, and close that loop ----------
@@ -782,6 +804,10 @@ def close_act(
 
     value = float(outcome.value)
     observed_at = _aware(outcome.observed_at)
+    if value == 0.0 and outcome.source == "producer" and _rested(opened_at_row, observed_at):
+        # "Nothing made" while the body that makes it was powered down on purpose: censored, not a miss. This is the
+        # one place every producer's close passes, so no organ has to know about rest to be graded fairly.
+        outcome = outcome.model_copy(update={"note": f"{RESTING_VOID_NOTE}: {outcome.note or ''}"[:500]})
     note = outcome.note or ""
     if signal_at_open == OUTPUT_USED_SIGNAL and outcome.source == "producer":
         # The producer can only say the output exists. Whether another organ used it is the resolver's
@@ -1177,6 +1203,8 @@ class ResolveSummary:
     # Body car traverse acts (orion/grammar/body_acts.py): graded from embodied_action / censored (void, not graded).
     closed_body_graded: int = 0
     closed_body_void: int = 0
+    # Nobody closed it, and Orion's model host was resting in its window (void, not graded).
+    closed_resting_void: int = 0
 
 
 def _body_outcome(conn: Any, row: Any, now: datetime, opened_at: datetime, horizon_at: datetime) -> ActOutcomeV1 | None:
@@ -1442,6 +1470,8 @@ def resolve_due_acts(
 ) -> ResolveSummary:
     """Close acts whose outcome is now known from the world or from the clock.
 
+    An act no producer closed because the model host was resting closes void (``set_rest_lookup``).
+
     ``commit`` (the session's commit) is called after every act, so the resolver
     never holds act or posterior row locks across a whole tick: a long transaction
     here would deadlock against grammar lanes closing acts on the same posterior.
@@ -1452,7 +1482,7 @@ def resolve_due_acts(
     ).mappings().all()
     replied = not_replied = expired = recovered = asks_graded = asks_withdrawn = 0
     promises_expired = promises_void = 0
-    body_graded = body_void = 0
+    body_graded = body_void = resting_void = 0
     void_kinds: dict[str, int] = {}
     unread: dict[str, int] = {}
     for row in rows:
@@ -1550,9 +1580,13 @@ def resolve_due_acts(
                     promises_expired += 1
                 _one_close(conn, commit, None, act, outcome, f"resolver:{act.act_id}")
                 continue
-            outcome = ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired",
-                                   note=f"no producer close within horizon + {EXPIRY_GRACE_SEC:.0f}s grace")
-            expired += 1
+            if _rested(opened_at, horizon_at):
+                note = RESTING_VOID_NOTE
+                resting_void += 1
+            else:
+                note = f"no producer close within horizon + {EXPIRY_GRACE_SEC:.0f}s grace"
+                expired += 1
+            outcome = ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired", note=note)
         _one_close(conn, commit, None, act, outcome, f"resolver:{act.act_id}")
     used_counts = _resolve_output_used(conn, now=now, limit=limit, commit=commit)
     return ResolveSummary(len(rows) + used_counts["examined"], replied, not_replied, expired, recovered, asks_graded, asks_withdrawn,
@@ -1568,7 +1602,8 @@ def resolve_due_acts(
                           closed_output_chat_quiet=used_counts["chat_quiet"],
                           closed_output_no_output=used_counts["no_output"],
                           output_used_registry_unread=used_counts["registry_unread"],
-                          closed_body_graded=body_graded, closed_body_void=body_void)
+                          closed_body_graded=body_graded, closed_body_void=body_void,
+                          closed_resting_void=resting_void)
 
 
 # --- late cost fill (attention patch 3a, "reading's real cost") ------------------------------------

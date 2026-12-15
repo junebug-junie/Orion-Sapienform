@@ -324,6 +324,12 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'hub_browse' AND source_table = 'hub'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # Rest mode: the rows app/rest_transitions.py wrote itself.
+    SourceQuery("rest_transition", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'rest_transition' AND source_table = 'rest_mode'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # Strain loop part 1: the regulation step's own rows in the event table (the chronicle's
     # copies of other kinds share the table; only regulation writes this kind).
     SourceQuery("arousal_transition", """

@@ -297,6 +297,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "metacog_observation": lambda p: f"metacog trigger {p.get('trigger_kind')}",
     "presence_transition": lambda p: f"room presence {p.get('from_state')} -> {p.get('to_state')}",
     "room_arrival": lambda p: f"room arrival on {p.get('stream_id') or 'cam0'}",
+    "rest_transition": lambda p: f"{p.get('host')} {p.get('from')} -> {p.get('to')}",
     "hub_browse": lambda p: (f"Hub browse ({p['path']})" if p.get("path") else "Hub browse"),
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",

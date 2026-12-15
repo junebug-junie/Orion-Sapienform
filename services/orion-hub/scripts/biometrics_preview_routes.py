@@ -34,6 +34,7 @@ from orion.substrate.metacog_trend_signals import latest_biometrics_induction_by
 from . import biometrics_node_client, gpu_pool_routes
 from .biometrics_node_client import BiometricsNodeClientError, LIVE_NODES
 from .cabinet_ambient_routes import downsample_points, parse_window
+from .rest_mode_routes import hosts_at_rest
 from .settings import settings
 
 logger = logging.getLogger("orion-hub.biometrics-preview")
@@ -210,6 +211,13 @@ def pool_lane_map(node: str, now: Optional[datetime] = None) -> tuple[Dict[str, 
     return lane_map_from_pool_state(node, gpu_pool_routes.feed.snapshot().get("state"), now=now)
 
 
+async def _why_silent(node: str) -> Dict[str, Any]:
+    """A node Juniper powered down on purpose is resting, not unreachable (rest_mode_routes.py)."""
+    if node in await hosts_at_rest():
+        return {"error": "node_resting", "status": "RESTING"}
+    return {"error": "node_unreachable"}
+
+
 @router.get("/snapshot")
 async def api_biometrics_preview_snapshot(node: str = Query(...)) -> Dict[str, Any]:
     nid = _validate_node(node)
@@ -217,7 +225,7 @@ async def api_biometrics_preview_snapshot(node: str = Query(...)) -> Dict[str, A
         payload = await biometrics_node_client.fetch_snapshot(nid)
     except BiometricsNodeClientError as exc:
         logger.warning("biometrics preview snapshot unavailable for %s: %s", nid, exc)
-        return {"ok": False, "node": nid, "error": "node_unreachable"}
+        return {"ok": False, "node": nid, **await _why_silent(nid)}
     node_payload = (payload.get("nodes") or {}).get(nid, {}) if isinstance(payload, dict) else {}
     cluster_payload = payload.get("cluster") if isinstance(payload, dict) else None
     return {
@@ -667,7 +675,7 @@ async def api_biometrics_preview_gpu(node: str = Query(...), limit: int = Query(
         payload = await biometrics_node_client.fetch_raw_recent(nid, limit=limit)
     except BiometricsNodeClientError as exc:
         logger.warning("biometrics preview gpu unavailable for %s: %s", nid, exc)
-        return {"ok": False, "node": nid, "gpus": [], "error": "node_unreachable"}
+        return {"ok": False, "node": nid, "gpus": [], **await _why_silent(nid)}
 
     lane_map, lane_default = pool_lane_map(nid)
     cards = gpu_cards_from_raw_recent(payload, lane_map, lane_default)

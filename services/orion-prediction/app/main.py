@@ -23,6 +23,7 @@ from psycopg.errors import QueryCanceled
 from pydantic import AwareDatetime, BaseModel, Field
 
 from orion.core.bus.async_service import OrionBusAsync
+from orion.rest_mode.store import RestReader
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 
@@ -330,7 +331,8 @@ async def lifespan(app: FastAPI):
     effects = Effects(engine)
     action_bets = ActionBets(_store, shadow=(WorldModelShadow(_settings.world_model_weights)
                                              if _settings.world_model_shadow_enabled else None))
-    turn_self_bets = TurnSelfBets(_store, surprise_events_enabled=_settings.turn_surprise_events_enabled)
+    turn_self_bets = TurnSelfBets(_store, surprise_events_enabled=_settings.turn_surprise_events_enabled,
+                                  rested=RestReader(_settings.orion_bus_url).llm_rested)
     finding_bets = FindingBets(_store)
     reachable = Reachable(_store)
     act_chain = ActChain(_store)

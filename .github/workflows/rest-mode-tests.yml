@@ -1,0 +1,36 @@
+# Rest mode (docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md): a host powered down on purpose is not a
+# failure anywhere. Each half replays a silent circe with and without the rest record.
+name: Rest mode
+on:
+  pull_request:
+    paths:
+      - 'orion/rest_mode/**'
+      - 'orion/schemas/rest_mode.py'
+      - 'orion/schemas/telemetry/system_health.py'
+      - 'orion/biometrics/node_catalog.py'
+      - 'orion/substrate/biometrics_loop/**'
+      - 'config/gpu_pool.yaml'
+      - 'services/orion-equilibrium-service/**'
+      - '.github/workflows/rest-mode-tests.yml'
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            requirements-dev.txt
+      - run: pip install -r services/orion-equilibrium-service/requirements.txt -r requirements-dev.txt pytest-asyncio
+      - name: The record, its readers and the biometrics loop
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/rest_mode/tests
+      - name: A resting circe through the health service
+        working-directory: services/orion-equilibrium-service
+        run: |
+          PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
+            tests/test_rest_mode.py tests/test_self_signal_outcome_rollup.py

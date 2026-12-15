@@ -39,6 +39,7 @@ from orion.gpu_pool.scheduler import (
     BACKGROUND_MAX_HOLD,
     Abort, Backlog, CardLive, DeadLetter, Expire, Grant, LeaseView, Recall, Requeue, RoleLive,
     Reordered, Serialized, Shed, SwapBlocked, SwapLoad, SwapUnload, Unavailable, hold_cap, queue_position, schedule,
+    waits_on_rest,
 )
 from orion.gpu_pool.value_order import ValueOrderConfig, is_operator_class
 from orion.gpu_pool.short_system_cap import below_system_hold_floor, refuse_system_hold
@@ -51,6 +52,7 @@ from orion.schemas.hardware_watch import HardwareWatchIncidentV1, HardwareWatchR
 from orion.gpu_pool.config import SWAP_GUARDS
 from orion.gpu_pool.controller_health import ControllerHealth
 from orion.gpu_pool.perception_load import PerceptionLoad
+from orion.rest_mode.store import RestReader
 from orion.schemas.gpu_pool import (
     GPU_ACTUATE_KIND, GPU_POOL_ACTUATE_REQUEST_CHANNEL, GPU_POOL_EVENT_CHANNEL, GPU_POOL_EVENT_KIND,
     GPU_POOL_STATE_CHANNEL, GPU_POOL_STATE_KIND,
@@ -191,6 +193,9 @@ class PoolRuntime:
         # this sink. Pub/sub alone lost the events published while sql-writer restarted. None: off.
         self.event_stream = event_stream
         self.prober, self.now, self.mode = prober, now, mode
+        # Rest mode (orion/rest_mode): hosts powered down on purpose, re-read once per tick.
+        self._rest = RestReader()
+        self.resting_hosts: frozenset[str] = frozenset()
         # Attention patch 3b: the background class is served by value (None: arrival order).
         self.value_order = value_order
         # Leased evals (2026-11-12): operator-class background leases queue behind all of Orion's own.
@@ -415,12 +420,26 @@ class PoolRuntime:
                         c.loaded_at = None
                     c.swapped_in.discard(role)
 
+    def _answers(self, role: str) -> bool:
+        probe = self.probes.get(role)
+        return bool(probe and probe.ok)
+
+    def _resting_roles(self) -> frozenset[str]:
+        """Roles on a resting host that no longer answer. One that still does keeps serving until it is shut down."""
+        return frozenset(r for r in self.cfg.roles
+                         if self.cfg.role_host(r) in self.resting_hosts and not self._answers(r))
+
+    def _resting_classes(self) -> list[str]:
+        """Work classes nothing can serve until a host wakes (sql-writer and the Hub read this off the state)."""
+        resting = self._resting_roles()
+        return sorted(n for n in self.cfg.classes if waits_on_rest(self.cfg, n, resting, self.cards))
+
     def _resolve(self) -> None:
         self._observe_swap_seats()
         before = {d.role: d.status for d in self.discovered}
         self.discovered, self.roles, self.unclaimed = resolve_roles(
             self.cfg, self.profiles, self.announcements, self.probes, self.cards, self.now(),
-            self.announce_stale_sec)
+            self.announce_stale_sec, resting_hosts=self.resting_hosts)
         # Remember each role's last-seen context size. A role that is restarting reports none;
         # forgetting it would make its class look smaller and wrongly refuse big prompts
         # ("min_ctx_exceeds_class") while the one role that fits them is briefly away.
@@ -759,6 +778,8 @@ class PoolRuntime:
                 t = time.monotonic()
                 await self._probe_all()
                 self._phase("probe", t)
+            if self.bus is not None:
+                self.resting_hosts = await self._rest.refresh(lambda: self.bus.redis)
             t = time.monotonic()
             self._resolve()
             self._phase("resolve", t)
@@ -801,7 +822,8 @@ class PoolRuntime:
         decisions = schedule(self.cfg, self.roles, self.cards, [self._view(r) for r in rows], self.now(),
                              seen_ctx=self._ctx_seen, guards=self.guard_states, shed=shed.blocked,
                              frozen=(self.actuated if self.paused is not None else frozenset()) | set(self._reconciling),
-                             value=self.value_order, operator_last=self.operator_last)
+                             value=self.value_order, operator_last=self.operator_last,
+                             resting=self._resting_roles())
         self._phase("schedule", t)
         self._phases["decisions"] = self._phases.get("decisions", 0) + len(decisions)
         swaps: set[tuple] = set()
@@ -1333,6 +1355,9 @@ class PoolRuntime:
         """Called every tick after _clear_faults: alert on a card stuck in fault (see __init__)."""
         now = self.now()
         for name, card in self.cards.items():
+            if self.cfg.card_host(name) in self.resting_hosts:
+                self._fault_since.pop(name, None)   # powered down on purpose: the clock starts again on wake
+                continue
             if card.swap_state in ("loading", "unloading") and name in self._fault_since:
                 # An operator clear_fault (or anything else) is reconciling a faulted card: not
                 # recovered until it settles idle. If it faults again the clock keeps running.
@@ -1450,6 +1475,10 @@ class PoolRuntime:
                 logger.warning("gpu_pool_reconcile_unanswered seat=%s action_id=%s why=%s -- keeping the "
                                "persisted card state", seat, rec["action_id"], rec["why"])
         for seat, act in self._pending_actions().items():
+            if self.cfg.role_host(seat) in self.resting_hosts and not self._answers(seat):
+                await self._finish(seat, state="idle", loaded=None, outcome="host_resting", event=None,
+                                   reason="host_resting")
+                continue
             sent0 = _ts(act.get("sent_at"))
             if sent0 and (now - sent0).total_seconds() >= MAX_ACTION_TIMEOUTS * self._action_timeout(seat):
                 await self._finish(seat, state="fault", loaded=None, outcome="stuck", event="swap_failed",
@@ -1920,7 +1949,8 @@ class PoolRuntime:
             queue_depth=queue, backlog_depth=backlog, swap_guards=dict(self.guard_states),
             actuation_paused=self._paused_detail() if self.paused is not None else None,
             shed={**self.shed_board.view(self.now(), self.shed_enabled).as_dict(),
-                  "orion_self_shed": self.orion_shed.health()},
+                  "orion_self_shed": self.orion_shed.health(),
+                  "resting_classes": self._resting_classes()},
             config=self.cfg.model_dump(mode="json", by_alias=True, exclude={"digest"}) if include_config else None,
             config_yaml=self.cfg.source_text if include_config else None,
             history_lease_id=history_for,

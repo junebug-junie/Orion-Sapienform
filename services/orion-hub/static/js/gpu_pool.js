@@ -142,10 +142,15 @@
       const m = e.role && model[e.role];
       if (!m) return;
       if (e.event === "granted") { m.grants += 1; m.waits.push(e.waited_ms); }
-      if (["aborted", "expired", "dead_lettered", "unavailable"].includes(e.event)) m.failures += 1;
+      if (isFailure(e)) m.failures += 1;
       if (e.event === "recalled") m.recalls += 1;
     });
     return Object.values(model).map((m) => ({ ...m, wait_p50_ms: pct(m.waits, 0.5), wait_p95_ms: pct(m.waits, 0.95) }));
+  }
+
+  /** A refusal because the host is resting (powered down on purpose) is not a failure. */
+  function isFailure(e) {
+    return ["aborted", "expired", "dead_lettered", "unavailable"].includes(e.event) && e.reason !== "shed:host_resting";
   }
 
   /** Live per class/holder/priority from the event buffer (same columns as the SQL view). */
@@ -157,7 +162,7 @@
       const g = groups[key] || (groups[key] = { work_class: e.work_class, holder: e.holder, priority: e.priority,
                                                 grants: 0, failures: 0, recalls: 0, backlogged: 0, waits: [] });
       if (e.event === "granted") { g.grants += 1; g.waits.push(e.waited_ms); }
-      if (["aborted", "expired", "dead_lettered", "unavailable"].includes(e.event)) g.failures += 1;
+      if (isFailure(e)) g.failures += 1;
       if (e.event === "recalled") g.recalls += 1;
       if (e.event === "backlogged") g.backlogged += 1;
     });

@@ -42,6 +42,8 @@ from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequ
 from orion.schemas.telemetry.dream import DreamInternalTriggerV1, DreamTriggerPayload
 from orion.metacog.self_signal_episode import trigger_wants_prose
 from orion.schemas.telemetry.metacog_trigger import MetacogTriggerV1
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 
 from orion.cognition.output_mode_classifier import classify_output_mode
 from orion.cognition.delivery_grounding import build_delivery_grounding_context
@@ -54,6 +56,9 @@ logger = logging.getLogger("orion.cortex.orch")
 # orion-equilibrium-service's transport gate excludes keys carrying this label
 # (EQUILIBRIUM_TRANSPORT_EXCLUDE_LABELS) so metacog's load cannot fire transport metacog.
 METACOG_HEALTH_LABEL = "log_orion_metacognition"
+
+
+_rest = RestReader()
 
 
 def _record_verb_hop(
@@ -897,6 +902,16 @@ async def dispatch_metacog_trigger(
     if not trigger_wants_prose(trigger.trigger_kind, trigger.upstream):
         logger.info(
             "Metacog trigger recorded without prose kind=%s phase=close trace_id=%s",
+            trigger.trigger_kind,
+            trace_id,
+        )
+        return
+
+    # The draft needs a model. While the host that serves it rests (orion/rest_mode) a dispatch could only time out
+    # and store an error note about a planned power-down. The trigger itself is already kept by orion-sql-writer.
+    if LLM_HOST in await _rest.refresh(lambda: bus.redis):
+        logger.info(
+            "Metacog trigger recorded without prose reason=lane_resting kind=%s trace_id=%s",
             trigger.trigger_kind,
             trace_id,
         )

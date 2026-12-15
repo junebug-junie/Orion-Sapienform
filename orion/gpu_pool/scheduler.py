@@ -104,6 +104,13 @@ Stage 5 (docs/superpowers/specs/2026-09-29-gpu-pool-stage5-world-diffusion-gener
      there and the partner drains. A lease a free role would otherwise
      take is reported as Serialized(reason="serialized:<role>"), never silent
 
+Rest mode (docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md):
+  R1 ``resting``: roles whose host is powered down on purpose and that do not answer. A lease whose class has no other
+     role is shed with reason ``shed:host_resting``, whatever its priority (U4's rules: a one-shot request is refused
+     at once, work someone comes back for keeps its place). It does not age out or miss a deadline in the backlog: the
+     wait was a decision. No seat on a resting host is loaded or unloaded. A resting host's role that still answers is
+     not in ``resting`` and serves as before
+
 Warm standby (2026-10-14, Juniper: "gpu2 should not sit idle while agent work exists"):
   W1 a swap seat with ``swap.standby: warm`` loads with no demand (SwapLoad reason="standby") once
      every role it evicts has no lease, none waiting, and none held for standby_after_idle_sec
@@ -126,6 +133,8 @@ from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD as BACKGROUND_MAX_HOLD
 from orion.schemas.gpu_pool import URGENT_PREEMPT as PREEMPT
 
 ACTIVE = ("granted", "recalling")
+# The shed reason of a lease only a resting host could serve (rule R1). Readers know "shed:" as "not a failure".
+HOST_RESTING = "host_resting"
 URGENT = "urgent"
 # H5 recall reason: a hold recalled from a seat that drains only for background owner demand.
 BACKGROUND_DRAIN = "draining_background"
@@ -553,6 +562,15 @@ def queue_position(cfg: PoolConfig, leases: Iterable[LeaseView], lease_id: str, 
     return 0
 
 
+def waits_on_rest(cfg: PoolConfig, work_class: str, resting: Collection[str], cards: Mapping[str, CardLive]) -> bool:
+    """R1: can only a resting host serve this class? A role on an awake host counts when the class owns it or its
+    cards are lent; a borrower cannot use an unlent card, so that one offers nothing."""
+    roles = cfg.classes[work_class].roles
+    return any(r in resting for r in roles) and all(
+        r in resting or not (cfg.owns(work_class, r) or all(cards[c].lent for c in cfg.lendable_cards(r)))
+        for r in roles)
+
+
 def schedule(
     cfg: PoolConfig,
     roles: dict[str, RoleLive],
@@ -565,6 +583,7 @@ def schedule(
     frozen: Collection[str] | None = None,
     value: ValueOrderConfig | None = None,
     operator_last: bool = True,
+    resting: Collection[str] | None = None,
 ) -> list[Decision]:
     """``seen_ctx``: each role's last-seen per-slot context, kept by the caller across restarts of
     the role. Used ONLY to decide "too big for this class" -- a briefly-down big role must not make
@@ -595,6 +614,12 @@ def schedule(
     shed_of = {l.lease_id: shed[l.priority] for l in leases
                if shed and l.hold_lease_id is None and l.priority in shed
                and l.status in ("queued", "backlogged", "retry_wait")}
+    # R1: nothing else can serve these until a host wakes.
+    resting = frozenset(resting or ())
+    resting_held = {l.lease_id for l in leases
+                    if resting and l.hold_lease_id is None and l.status in ("queued", "backlogged", "retry_wait")
+                    and waits_on_rest(cfg, l.work_class, resting, cards)}
+    shed_of.update({lease_id: HOST_RESTING for lease_id in resting_held})
     if d.urgent_max_concurrent <= 0:
         # Rollback switch: urgent behaves exactly like background (no pause, no stacking).
         leases = [replace(l, priority="background") if l.priority == URGENT else l for l in leases]
@@ -643,7 +668,8 @@ def schedule(
         if lease.status == "queued":
             too_big = _exceeds_class(cfg, roles, lease, seen_ctx or {})
             if lease.deadline_at is not None and lease.deadline_at <= now:
-                out.append(Unavailable(lease.lease_id, "deadline"))
+                out.append(Unavailable(lease.lease_id, f"shed:{HOST_RESTING}" if lease.lease_id in resting_held
+                                       else "deadline"))
             elif too_big is not None:
                 # No card this class can use has a slot that big: say so now, naming the biggest,
                 # instead of queueing until the deadline for a placement that can never happen.
@@ -653,7 +679,8 @@ def schedule(
         elif lease.status == "backlogged":
             # U4: a shed lease still ages out here -- deadlines apply under shed by design (plan
             # 2026-09-29 "Deadlines still apply"); only a very long cooling incident reaches it.
-            if (now - lease.created_at).total_seconds() >= d.backlog_max_age_sec:
+            if lease.lease_id not in resting_held \
+                    and (now - lease.created_at).total_seconds() >= d.backlog_max_age_sec:
                 out.append(DeadLetter(lease.lease_id, "backlog_max_age"))
             else:
                 backlogged.append(lease)
@@ -1098,7 +1125,7 @@ def schedule(
     for seat in swap_roles:
         spec = cfg.roles[seat]
         seat_cards = [cards[c] for c in spec.cards]
-        if any(c.swap_state != "idle" for c in seat_cards):
+        if seat in resting or any(c.swap_state != "idle" for c in seat_cards):
             continue
         evicted = cfg.evicted_by(seat)
         if ctx.loaded(seat):

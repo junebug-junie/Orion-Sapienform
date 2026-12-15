@@ -650,6 +650,15 @@
           >
             Skill runner &amp; bring-up
           </button>
+          <button
+            type="button"
+            id="restModeOpenBtn"
+            class="rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
+            title="Put circe or hecate to rest, or wake them"
+            aria-haspopup="dialog"
+          >
+            Rest mode
+          </button>
         </div>
 
         <div id="runtimeDebugPanel" class="bg-gray-800/40 border border-gray-700 rounded-xl p-3 space-y-2">
@@ -4439,6 +4448,30 @@
 
   <div id="cockpitHudRoot" class="hidden cockpit-hud-root" style="position: fixed; inset: 0; z-index: 2147483646;" aria-hidden="true"></div>
 
+  <!-- Rest mode: which of Orion's hosts are powered down on purpose. static/js/rest-mode.js -->
+  <div id="restModeModalRoot" class="hidden fixed inset-0 z-[120] pointer-events-auto" style="position: fixed; inset: 0; z-index: 2147483646;" aria-hidden="true">
+    <div id="restModeModalBackdrop" class="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm" style="position: fixed; inset: 0; z-index: 2147483646;"></div>
+    <div id="restModeModalDialog" class="fixed left-1/2 top-1/2 z-[121] flex w-[min(36rem,94vw)] max-h-[85vh] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-gray-700 bg-gray-950 shadow-2xl" style="position: fixed; z-index: 2147483647;" role="dialog" aria-modal="true" aria-labelledby="restModeModalTitle">
+      <div class="flex items-center justify-between border-b border-gray-800 px-5 py-4">
+        <div>
+          <div id="restModeModalTitle" class="text-xs uppercase tracking-[0.24em] text-indigo-300">Rest mode</div>
+          <div class="mt-1 text-[11px] text-gray-400">A resting host is powered down on purpose. Orion's health checks do not count its silence as a failure.</div>
+        </div>
+        <button
+          id="restModeModalClose"
+          class="rounded-lg border border-gray-700 bg-gray-900 px-3 py-1 text-xs text-gray-200 hover:bg-gray-800"
+          type="button"
+        >
+          Close
+        </button>
+      </div>
+      <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+        <div id="restModeHosts" class="space-y-2"></div>
+        <div id="restModeNotice" class="text-[11px] text-amber-200" role="status" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="operatorToolsModalRoot" class="hidden fixed inset-0 z-[120] pointer-events-auto" style="position: fixed; inset: 0; z-index: 2147483646;" aria-hidden="true">
     <div id="operatorToolsModalBackdrop" class="fixed inset-0 z-[120] bg-black/85 backdrop-blur-sm" style="position: fixed; inset: 0; z-index: 2147483646;"></div>
     <div id="operatorToolsModalDialog" class="fixed inset-x-4 top-16 bottom-16 z-[121] mx-auto flex w-auto max-w-3xl flex-col overflow-hidden rounded-2xl border border-gray-700 bg-gray-950 shadow-2xl" style="position: fixed; z-index: 2147483647;">
@@ -5056,6 +5089,7 @@
   <script src="/static/js/cabinet-sonification-history.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification-modal.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/rest-mode.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chart-hover.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sensors.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/office-env.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

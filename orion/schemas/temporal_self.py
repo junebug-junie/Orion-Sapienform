@@ -196,6 +196,11 @@ TemporalSourceKind = Literal[
     # only (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
     # orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first orion_want event.
     "orion_want",
+    # Rest mode (docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md), organ body: one host of Orion's went to
+    # rest, started waking, or is awake again. Written from the rest record by orion-durable-runs app/rest_transitions.py.
+    # Experience only (no arc folds it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers
+    # (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first one.
+    "rest_transition",
 ]
 
 ArcKind = Literal[

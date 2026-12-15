@@ -1268,6 +1268,11 @@ async def lifespan(app: FastAPI):
     from orion.grammar.reply_base_rate import configure_reply_base_rate
 
     configure_reply_base_rate(bool(getattr(settings, "sql_writer_act_reply_base_rate_enabled", True)))
+    from orion.grammar.act_ledger import set_rest_lookup
+    from orion.rest_mode.store import RestReader
+
+    # Rest mode (orion/rest_mode): an act that made nothing while Orion's model host was powered down on purpose is void.
+    set_rest_lookup(RestReader(settings.orion_bus_url).llm_rested)
     act_resolver_task: asyncio.Task | None = None
     if bool(getattr(settings, "sql_writer_act_ledger_enabled", True)) and float(
             getattr(settings, "sql_writer_act_resolver_interval_sec", 0.0) or 0.0) > 0:

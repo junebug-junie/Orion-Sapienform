@@ -63,6 +63,7 @@ No mesh-wide mode existed. Each service judged silence by itself, and every one 
 - `orion/grammar/act_ledger.py`: when rest excuses an act
 - `services/orion-hub/scripts/rest_mode_routes.py`, `static/js/rest-mode.js`: the window
 - one small check and one test in each other service; see the diff
+- `tests/test_report_promise_ledger.py`: not rest mode. The test used a fixed date that passed 28 days old on 2026-12-15, so it fails on main too and turns the Promise ledger check red. It now asks for a wider window
 
 ## Schema / bus / API changes
 

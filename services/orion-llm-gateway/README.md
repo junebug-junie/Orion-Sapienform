@@ -498,6 +498,12 @@ OpenAI passthrough preserves streaming, tool payloads and the existing lease
 lifecycle. Anthropic passthrough refuses a vLLM grant with HTTP 400
 `unsupported_backend_protocol` and releases it. The pinned fork has an
 Anthropic endpoint, but Orion's integration with it has not been validated.
+The verified deep worker (`deep.thinker.v1`) is the exception: it accepts Anthropic Messages.
+
+The deep worker's chat template accepts only `low`, `medium` and `xhigh` thinking effort and
+returns HTTP 400 for anything else. Claude Code sends `high`, so for any vLLM grant the HTTP
+passthrough rewrites `high` and `max` to `xhigh` (`app/vllm_effort.py`).
+
 The model-list backend is `mixed` when a route can be granted different backend
 types; it is not a promise that every role supports Anthropic.
 

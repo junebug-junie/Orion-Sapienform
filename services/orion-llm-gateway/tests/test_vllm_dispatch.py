@@ -151,3 +151,53 @@ def test_deep_anthropic_uses_verified_worker_and_releases(vllm_pool):
     assert seen[0][0].endswith('/v1/messages')
     assert seen[0][1]['model'] == 'deep.thinker.v1'
     assert vllm_pool.active == 0
+
+
+@pytest.mark.parametrize('sent,forwarded', [
+    ('high', 'xhigh'), ('max', 'xhigh'), ('xhigh', 'xhigh'), ('medium', 'medium'), ('low', 'low')])
+def test_deep_anthropic_sends_only_efforts_the_template_accepts(vllm_pool, sent, forwarded):
+    """Claude Code sends effort=high; hecate's template 400s on it, so every FCC agent turn failed."""
+    pool_placement.pool_config().classes["agent-deep"].roles = ["agent"]
+    old = vllm_pool.grant
+    vllm_pool.grant = lambda role, n: old(role, n).model_copy(update={
+        'model_file': 'deep.thinker.v1', 'profile_name': 'deep.thinker.v1',
+        'ctx_per_slot': 262144, 'cards': ['hecate-gpu0', 'hecate-gpu1']})
+    seen = []
+    async def post(self, url, **kwargs):
+        seen.append(kwargs['json'])
+        return httpx.Response(200, json={'type': 'message', 'content': [{'type': 'text', 'text': 'ready'}]})
+    with patch('httpx.AsyncClient.post', post):
+        response = TestClient(main.app).post('/v1/messages', json={
+            'model': 'deep.thinker.v1', 'max_tokens': 64,
+            'output_config': {'effort': sent, 'format': {'type': 'text'}},
+            'messages': [{'role': 'user', 'content': 'hi'}]})
+    assert response.status_code == 200
+    assert seen[0]['output_config'] == {'effort': forwarded, 'format': {'type': 'text'}}
+
+
+def test_openai_effort_is_translated_for_vllm(vllm_pool):
+    seen = []
+    async def post(self, url, **kwargs):
+        seen.append(kwargs['json'])
+        return httpx.Response(200, json={'model': 'glm-5.3-flash', 'choices': [{'message': {'content': 'ok'}}]})
+    with patch('httpx.AsyncClient.post', post):
+        response = TestClient(main.app).post('/v1/chat/completions', json={
+            'model': 'agent', 'messages': [{'role': 'user', 'content': 'hi'}], 'reasoning_effort': 'high',
+            'chat_template_kwargs': {'enable_thinking': True, 'reasoning_effort': 'high'}})
+    assert response.status_code == 200
+    assert seen[0]['reasoning_effort'] == 'xhigh'
+    assert seen[0]['chat_template_kwargs'] == {'enable_thinking': True, 'reasoning_effort': 'xhigh'}
+
+
+def test_llamacpp_grant_keeps_the_callers_effort(fake_pool):
+    """Only the vLLM worker needs the translation; Strata and llama.cpp get what was sent."""
+    seen = []
+    async def post(self, url, **kwargs):
+        seen.append(kwargs['json'])
+        return httpx.Response(200, json={'type': 'message', 'content': [{'type': 'text', 'text': 'ok'}]})
+    with patch('httpx.AsyncClient.post', post):
+        response = TestClient(main.app).post('/v1/messages', json={
+            'model': 'agent', 'max_tokens': 32, 'output_config': {'effort': 'high'},
+            'messages': [{'role': 'user', 'content': 'hi'}]})
+    assert response.status_code == 200
+    assert seen[0]['output_config'] == {'effort': 'high'}

@@ -68,6 +68,15 @@ Skipped, because each already has its own path to an act: chat, reading, and gam
 forecast missed and by how much, what page is open. If it finds no such row, it makes no offer and counts the miss.
 It never offers the bare label.
 
+Two sources need a particular row, not their newest one:
+
+- **Joint forecasts** (`node:prediction.body_joint`, `node:prediction.room_joint`): the scored
+  `prediction_joint_surprise` row with the largest `excess` in the 30 minutes before the win. Its `top_shares`
+  names the readings that missed, for example office humidity and CO2.
+- **Strain news** (`node:substrate.strain`): its own row holds only the number 1. The cause is in
+  `temporal_self_event`, kind `arousal_transition`. Use the row that opened the strained episode (same `since`),
+  because later rows in an episode can say only "still holding".
+
 **Step 3: flip a coin.** The arm comes from a hash of the win's id, so a restart gives the same answer.
 
 - **Offered:** post one event want (`orion/physiology/event_wants.py`), salience = the winner's own percentile.
@@ -144,8 +153,9 @@ All three answered by Juniper, 2026-12-15:
 3. **Hide about 3 wins a day from Orion for 28 days?** No preference, so the default stands: run the coin flip, and
    tell Orion the test exists without saying which wins were hidden.
 
-Not known yet, to settle in patch 1: whether every winning source has a row that says what happened (UNVERIFIED for
-the two joint-forecast sources and "Strain news").
+Settled 2026-12-15, 04:31Z, over the last 7 days: the sources that were in doubt do have a stored record. All 30
+joint-forecast wins (17 body, 13 room) had a scored row naming the readings that missed. All 10 strain wins had a
+strained `arousal_transition` row before them. Step 2 says which row to read.
 
 ## Proposed schema / API changes
 

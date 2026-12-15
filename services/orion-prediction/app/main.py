@@ -23,6 +23,7 @@ from psycopg.errors import QueryCanceled
 from pydantic import AwareDatetime, BaseModel, Field
 
 from orion.core.bus.async_service import OrionBusAsync
+from orion.rest_mode.store import RestReader
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 
@@ -40,6 +41,7 @@ from app.event_pair import MIN_A_EVENTS, EventPairRefused
 from app.heat_balance import HeatBalanceRefused
 from app import learning_progress as lp
 from app.experiment_runner import ExperimentRunner, RouterProbe, RunnerRefused, recover as recover_experiments
+from app.family_a import GROUPS
 from app.family_a_live import FamilyALive
 from app.family_c import EffectTable
 from app.series import load_registry
@@ -47,6 +49,7 @@ from app.town_hold import EmbodimentProbe, TownHoldConfig, TownHoldRefused, Town
 from app.settings import get_settings
 from app.store import PostgresStore
 from orion.energy.tariff import load_tariff
+from orion.rest_mode.state import RESTABLE_HOSTS
 from orion.schemas.prediction import ActionBetPlaceV1, ActionBetQuoteRequestV1, ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1
 
 _settings = get_settings()
@@ -78,6 +81,7 @@ town_hold: TownHoldRunner | None = None   # Family C Experiment 1 (app/town_hold
 _runner_redis: Any = None
 _store: PostgresStore | None = None
 _bus: OrionBusAsync | None = None
+_rest: RestReader | None = None   # rest mode (orion/rest_mode): hosts powered down on purpose
 _tasks: list[asyncio.Task] = []
 _chassis: list[Any] = []
 _stop = asyncio.Event()
@@ -116,6 +120,17 @@ async def _publish_joint_surprise() -> int:
     """Publish the family A joint-group events queued by the last tick (app/family_a_live.py). Never raises;
     a failed publish drops that event (the stored row is the record) and keeps going."""
     pending = family_a.take_pending_events()
+    if _rest is not None and pending:
+        # Shutting a machine down on purpose, or waking it, misses every forecast of its watts and heat at once. The
+        # scored row stays the record; only the surprise is not told. A group with no reading of such a machine (room)
+        # still tells, and so does a forecast made and met inside a settled rest.
+        untouched = {g for g in GROUPS if not any(
+            i.group == g and i.source.node in RESTABLE_HOSTS for i in family_a.cfg.inputs)}
+        kept = [r for r in pending if r["group"] in untouched
+                or not await asyncio.to_thread(_rest.rest_changed, r["origin_ts"], r["target_ts"])]
+        family_a.state.counts["events_dropped_host_resting"] = (
+            family_a.state.counts.get("events_dropped_host_resting", 0) + len(pending) - len(kept))
+        pending = kept
     if not pending:
         return 0
     if _bus is None or not _settings.publish_enabled:
@@ -296,7 +311,7 @@ async def _tick_forever() -> None:
 async def lifespan(app: FastAPI):
     global street_rhythm
     global finding_bets
-    global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus
+    global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus, _rest
     heartbeat = HeartbeatOnly(ChassisConfig(
         service_name=_settings.service_name, service_version=_settings.service_version,
         node_name=_settings.node_name, bus_url=_settings.orion_bus_url, bus_enabled=_settings.orion_bus_enabled,
@@ -314,6 +329,7 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(_store.require_login_role, "orion_prediction")
     _bus = OrionBusAsync(url=_settings.orion_bus_url, enabled=_settings.orion_bus_enabled)
     await _bus.connect()
+    _rest = RestReader(_settings.orion_bus_url)
     engine = Engine(registry, _store, backtest_windows=_settings.backtest_windows,
                     backtest_step_min=_settings.backtest_step_min,
                     select_interval_sec=_settings.select_interval_sec, settle_sec=_settings.settle_sec,
@@ -330,7 +346,8 @@ async def lifespan(app: FastAPI):
     effects = Effects(engine)
     action_bets = ActionBets(_store, shadow=(WorldModelShadow(_settings.world_model_weights)
                                              if _settings.world_model_shadow_enabled else None))
-    turn_self_bets = TurnSelfBets(_store, surprise_events_enabled=_settings.turn_surprise_events_enabled)
+    turn_self_bets = TurnSelfBets(_store, surprise_events_enabled=_settings.turn_surprise_events_enabled,
+                                  rested=_rest.llm_rested)
     finding_bets = FindingBets(_store)
     reachable = Reachable(_store)
     act_chain = ActChain(_store)

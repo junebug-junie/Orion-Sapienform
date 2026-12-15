@@ -1287,7 +1287,8 @@ Producers publish `act_opened` / `act_closed` grammar events (`ActV1` on `Gramma
   being off for more than 24 h, since the live loop only looks back 24 h).
 
 Producers today: orion-thought paintings (`make`), hub chat reply (`say`), hub outreach
-(`say`/`ask`), hub world-pulse reading Stage 1 (`look`). Debug surface: `GET /act/ledger?days=7`.
+(`say`/`ask`), hub world-pulse reading Stage 1 (`look`). Debug surface: `GET /act/ledger?days=7`;
+`resting_void` there counts acts set aside because Orion's model host was resting (`days=1` for one day).
 Kill switch: `SQL_WRITER_ACT_LEDGER_ENABLED=false` (events still land in `grammar_events`).
 Eval: `python evals/act_ledger_calibration.py [--live]`.
 

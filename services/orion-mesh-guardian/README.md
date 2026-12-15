@@ -131,3 +131,7 @@ restart `no`, not flagged.
 PYTHONPATH=.:services/orion-mesh-guardian ../../venv/bin/python -m pytest services/orion-mesh-guardian/tests/ -q
 ./scripts/smoke_mesh_guardian.sh
 ```
+
+## Rest mode
+
+Crash-loop, GPU-controller and refusal checks skip a machine that is resting (powered down on purpose). The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

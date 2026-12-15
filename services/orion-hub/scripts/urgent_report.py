@@ -25,6 +25,8 @@ import logging
 import time
 from typing import Any, Awaitable, Callable, Literal, Optional
 
+from orion.rest_mode.state import LLM_HOST
+from orion.rest_mode.store import RestReader
 from orion.schemas.notify import NotificationRequest
 
 from .curiosity_investigation import URGENT_INCIDENTS_KEY
@@ -265,6 +267,7 @@ class UrgentReporter:
     ) -> None:
         self._notify = notify
         self._redis = redis
+        self._rest = RestReader()
         self._reader = run_state_reader
         self._release_open_key = release_open_key
         self._sleep = sleep
@@ -437,6 +440,9 @@ class UrgentReporter:
             return
         else:
             reason = f"still waiting for a GPU after {self.grant_wait_sec:.0f} s"
+        # Still critical and still emailed: the incident is real, and only a person can look at it now.
+        if LLM_HOST in await self._rest.refresh(lambda: self._redis):
+            reason = f"Orion is resting ({LLM_HOST} is powered down on purpose)"
         if run_id in self._terminal:
             return
         await self.deliver(incident, compose_urgent_report(incident, kind="no_gpu", reason=reason), kind="no_gpu")
@@ -484,4 +490,6 @@ class UrgentReporter:
             reason = f"{reason}; no run record found"
         if run_id in self._terminal:
             return
+        if LLM_HOST in await self._rest.refresh(lambda: self._redis):
+            reason = f"{reason}; Orion is resting ({LLM_HOST} is powered down on purpose)"
         await self.deliver(incident, compose_urgent_report(incident, kind="timeout", reason=reason), kind="timeout")

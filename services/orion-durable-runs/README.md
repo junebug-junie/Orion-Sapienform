@@ -2148,3 +2148,7 @@ Why two: until 2026-12-09 claims used the shared pool of 8. On 2026-12-08 13:00-
 When the claim pool is full, a claim waits `DURABLE_RUNS_CLAIM_LOCK_WAIT_SEC` (default 5), then skips the run for this tick (log `durable_claim_lock_pool_exhausted`). The next reconcile tick drives it. Nothing fails.
 
 A `PoolTimeout` inside a step is parked and replayed (`pool_wait:N/M` in `last_error`, case `pool_timeout` on `run.listener_wait`), but only in a workflow that declares its step duplicate-safe (`in_flight_resends`, today `reading.turn` and `session_roundup`), under that same cap. Other workflows spend an attempt as before.
+
+## Rest mode
+
+Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

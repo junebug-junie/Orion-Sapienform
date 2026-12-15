@@ -132,6 +132,17 @@ def evaluate_chat_turn_gate_conditions(
     return fired
 
 
+# Conditions that say the turn did not get its model. Every other condition is about what the turn said.
+_LANE_FAILURE_PREFIXES = ("timeout=", "reflection_failed=", "compliance_verdict=", "exit_code=",
+                          "finalize_degraded_reason=")
+
+
+def only_lane_failures(fired_conditions: list[str]) -> bool:
+    """True when a missing model explains every fired condition. While that model's host is resting
+    (orion/rest_mode) such a turn is not worth an error note; one that also said something odd still is."""
+    return bool(fired_conditions) and all(c.startswith(_LANE_FAILURE_PREFIXES) for c in fired_conditions)
+
+
 _GROUNDING_DIGEST_FIELD_CHAR_CAP = 300
 _GROUNDING_DIGEST_FIELDS = ("continuity_digest", "belief_digest", "memory_digest")
 

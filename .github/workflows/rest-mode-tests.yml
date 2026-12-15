@@ -1,0 +1,98 @@
+# Rest mode (docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md): a host powered down on purpose is not a
+# failure anywhere. Each half replays a silent circe with and without the rest record.
+name: Rest mode
+on:
+  pull_request:
+    paths:
+      - 'orion/rest_mode/**'
+      - 'orion/schemas/rest_mode.py'
+      - 'orion/schemas/telemetry/system_health.py'
+      - 'orion/biometrics/node_catalog.py'
+      - 'orion/substrate/biometrics_loop/**'
+      - 'config/gpu_pool.yaml'
+      - 'orion/gpu_pool/**'
+      - 'orion/grammar/act_ledger.py'
+      - 'services/orion-equilibrium-service/**'
+      - 'services/orion-actions/**'
+      - 'services/orion-cortex-orch/app/workflow_runtime.py'
+      - 'services/orion-cortex-orch/tests/test_rest_mode_workflow_notify.py'
+      - 'services/orion-graph-compression/**'
+      - 'services/orion-memory-consolidation/**'
+      - 'services/orion-thought/app/visual_chain_health_monitor.py'
+      - 'services/orion-thought/tests/test_rest_mode.py'
+      - 'services/orion-sql-writer/app/main.py'
+      - '.github/workflows/rest-mode-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            requirements-dev.txt
+      - run: pip install -r services/orion-equilibrium-service/requirements.txt -r requirements-dev.txt pytest-asyncio
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-equilibrium-service/requirements.txt
+            requirements-dev.txt
+      - name: The record, its readers and the biometrics loop
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/rest_mode/tests orion/gpu_pool/tests/test_rest_mode.py
+      - name: A resting circe through the health service
+        working-directory: services/orion-equilibrium-service
+        run: |
+          PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
+            tests/test_rest_mode.py tests/test_self_signal_outcome_rollup.py
+  # The readers whose rest tests no other workflow runs. One venv each: their pins differ.
+  readers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: orion-actions
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-actions
+          /tmp/orion-actions/bin/python -m pip install -r services/orion-actions/requirements.txt pytest pytest-asyncio
+          cd services/orion-actions
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-actions/bin/python -m pytest -q -p no:cacheprovider tests/test_rest_mode.py
+      - name: orion-cortex-orch
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-cortex-orch
+          /tmp/orion-cortex-orch/bin/python -m pip install -r services/orion-cortex-orch/requirements.txt pytest pytest-asyncio
+          cd services/orion-cortex-orch
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-cortex-orch/bin/python -m pytest -q -p no:cacheprovider tests/test_rest_mode_workflow_notify.py
+      - name: orion-graph-compression
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-graph-compression
+          /tmp/orion-graph-compression/bin/python -m pip install -r services/orion-graph-compression/requirements.txt pytest pytest-asyncio
+          cd services/orion-graph-compression
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-graph-compression/bin/python -m pytest -q -p no:cacheprovider tests/test_worker_degraded.py
+      - name: orion-memory-consolidation
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-memory-consolidation
+          /tmp/orion-memory-consolidation/bin/python -m pip install -r services/orion-memory-consolidation/requirements.txt pytest pytest-asyncio
+          cd services/orion-memory-consolidation
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-memory-consolidation/bin/python -m pytest -q -p no:cacheprovider tests/test_retry_failed_windows.py
+      - name: orion-thought
+        if: ${{ !cancelled() }}
+        run: |
+          python -m venv /tmp/orion-thought
+          /tmp/orion-thought/bin/python -m pip install -r services/orion-thought/requirements.txt pytest pytest-asyncio
+          cd services/orion-thought
+          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-thought/bin/python -m pytest -q -p no:cacheprovider tests/test_rest_mode.py

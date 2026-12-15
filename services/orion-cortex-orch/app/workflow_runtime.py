@@ -38,6 +38,7 @@ from orion.cognition.github_compactor.digest import (
     build_quiet_day_digest,
     stable_github_compactor_journal_entry_id,
 )
+from orion.gpu_pool.shed import HOST_RESTING, shed_reason_from_error
 from orion.schemas.compactor_digest_run import (
     COMPACTOR_DIGEST_WORKFLOW,
     DURABLE_DIGEST_KEY,
@@ -387,6 +388,7 @@ async def _emit_workflow_notify(
     notify_on: str,
     recipient_group: str,
     execution_source: str,
+    error: str = "",
 ) -> None:
     """Notify on workflow completion via orion-notify's HTTP /notify endpoint.
 
@@ -408,15 +410,20 @@ async def _emit_workflow_notify(
     if not _should_notify(notify_on=notify_on, ok=ok):
         return
     status = "completed" if ok else "failed"
-    event_kind = "orion.workflow.completed" if ok else "orion.workflow.failed"
-    title = f"Workflow {workflow_name} {status}"
-    body = f"{workflow_name} {status}.\n\n{final_text}".strip()
+    if not ok and shed_reason_from_error(error or final_text) == HOST_RESTING:
+        # The pool refused its model call because the host is powered down on purpose: it did not run, it did not break.
+        # Any other failure stays a failure, also during a rest.
+        status = "resting"
+    event_kind = f"orion.workflow.{status}"
+    outcome = "did not run: Orion is resting" if status == "resting" else status
+    title = f"Workflow {workflow_name} {outcome}"
+    body = f"{workflow_name} {outcome}.\n\n{final_text}".strip()
     preview = body[:280]
     try:
         notification = NotificationRequest(
             source_service=source.name or "orion-cortex-orch",
             event_kind=event_kind,
-            severity="info" if ok else "warning",
+            severity="warning" if status == "failed" else "info",
             title=title,
             body_text=body,
             body_md=final_text,
@@ -3162,7 +3169,7 @@ async def execute_chat_workflow(
             )
         else:
             raise WorkflowExecutionError(f"unimplemented_workflow:{workflow_id}")
-    except Exception:
+    except Exception as exc:
         logger.exception("workflow_failed corr=%s workflow_id=%s", correlation_id, workflow_id)
         finalize_retry = DURABLE_DIGEST_KEY in request
         logger.info(
@@ -3195,6 +3202,7 @@ async def execute_chat_workflow(
             notify_on=policy.notify_on,
             recipient_group=policy.recipient_group,
             execution_source="immediate",
+            error=str(exc),
         )
         raise
     submitted = ((result.metadata or {}).get("workflow") or {}).get("durable_run") if isinstance(result.metadata, dict) else None

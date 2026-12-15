@@ -119,7 +119,9 @@ organs:
     # Integration patch 7b looked and kept this exempt: no camera model step should cite other organs' experiences.
     exempt_read: "no model step of its own that could cite: a look (orion.look, orion.look_check) is a dig command inside a chat or curiosity turn that copies a frame or files a check, so its read of the now is that turn's organ's; vision.council and perception describe frames, and mixing other organs' experiences into perception would corrupt it; camera asks (vision.ask) are opened by rules in sql-writer. A cite here would be another organ's cite under the camera's name (#3429)"
   body:
-    temporal_sources: [body_binding, gpu_wait, arousal_transition]
+    # rest_transition (rest mode, 2026-12-15): a host of Orion's went to rest, is waking, or is awake again. No
+    # magnitude: a change of state has no size.
+    temporal_sources: [body_binding, gpu_wait, arousal_transition, rest_transition]
     salience_magnitude:
       gpu_wait: waited_ms
     families: [self_regulate.shed]

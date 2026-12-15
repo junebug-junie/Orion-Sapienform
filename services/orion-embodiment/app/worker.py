@@ -22,6 +22,8 @@ from orion.core.bus.codec import OrionCodec
 from orion.core.bus.resilience import publish_with_reconnect, run_subscription
 from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 from orion.embodiment import aitown_client
+from orion.rest_mode.state import AITOWN_HOST
+from orion.rest_mode.store import RestReader
 from orion.embodiment.arbiter import ArbiterState, decide
 from orion.embodiment.intents import build_intent
 from orion.embodiment.worldmap import walkable_tiles
@@ -160,6 +162,7 @@ class EmbodimentWorker:
         self._accept_sent_ms: dict[str, float] = {}
         # Engine state from the last perception tick; None until first read.
         self._world_running: Optional[bool] = None
+        self._rest = RestReader()   # refreshed by the perception tick
         self._salience = SalienceState()
         # Conversation-completion tracking for the journal gate (perception delta).
         self._active_conversation_id: Optional[str] = None
@@ -269,6 +272,12 @@ class EmbodimentWorker:
         try:
             players = aitown_client.list_players(world_id=self._world_id or None) or []
         except aitown_client.AitownClientError as exc:
+            if AITOWN_HOST in self._rest.resting():   # like a frozen town: shut on purpose, not broken
+                return EmbodimentOutcomeV1(
+                    intent_correlation_id=intent.correlation_id, source=intent.source,
+                    status="denied", reason=f"the town is resting ({AITOWN_HOST} is powered down on purpose)",
+                    player_id=player_id,
+                )
             return EmbodimentOutcomeV1(
                 intent_correlation_id=intent.correlation_id, source=intent.source,
                 status="error", reason=f"list_players failed: {exc}", player_id=player_id,
@@ -793,6 +802,8 @@ class EmbodimentWorker:
                 aitown_client.list_players, world_id=self._world_id or None
             )
         except Exception:
+            if AITOWN_HOST in await self._rest.refresh(lambda: self._bus.redis):
+                return None
             logger.exception("embodiment_perception_list_players_failed")
             return None
         # Hub's Freeze button stops the engine. Anything sent while it is stopped

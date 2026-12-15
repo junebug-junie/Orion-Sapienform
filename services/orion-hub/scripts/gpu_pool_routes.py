@@ -216,7 +216,8 @@ def _filters(work_class: Optional[str], holder: Optional[str], lease_id: Optiona
 _AGG = """
     count(*) FILTER (WHERE event = 'granted') AS grants,
     count(*) FILTER (WHERE event = 'released' AND reason = 'ok') AS released_ok,
-    count(*) FILTER (WHERE event IN ('aborted','expired','dead_lettered','unavailable')) AS failures,
+    count(*) FILTER (WHERE event IN ('aborted','expired','dead_lettered','unavailable')
+                     AND reason IS DISTINCT FROM 'shed:host_resting') AS failures,
     count(*) FILTER (WHERE event = 'recalled') AS recalls,
     count(*) FILTER (WHERE event = 'backlogged') AS backlogged,
     percentile_cont(0.5) WITHIN GROUP (ORDER BY waited_ms) FILTER (WHERE event = 'granted') AS wait_p50_ms,

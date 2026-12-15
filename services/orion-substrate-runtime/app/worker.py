@@ -16,6 +16,7 @@ from uuid import uuid4
 import requests
 
 from orion.biometrics.node_catalog import NodeCatalog
+from orion.rest_mode.store import RestReader
 from orion.grammar.publish import publish_grammar_event
 from orion.core.bus.resilience import run_subscription
 from orion.core.schemas.drives import DriveStateV1
@@ -562,11 +563,13 @@ class BiometricsSubstrateWorker:
     _substrate_graph_store_warm_lock = threading.Lock()
     _substrate_graph_store_warming = False
     _substrate_graph_store: Any = None
+    _rest: RestReader | None = None
 
     def __init__(self) -> None:
         self._settings = get_settings()
         self._store = BiometricsSubstrateStore(self._settings.postgres_uri)
         self._catalog = NodeCatalog.load(self._settings.node_catalog_path)
+        self._rest = RestReader(self._settings.orion_bus_url)
         self._health_monitor = HealthMonitor(self._store, self._settings)
         self._stop = asyncio.Event()
         self._bus = None
@@ -1273,6 +1276,11 @@ class BiometricsSubstrateWorker:
         )
         return event.event_id
 
+    def _live_catalog(self) -> NodeCatalog:
+        """The node catalog with resting hosts (orion/rest_mode) expected offline, so a planned power-down is
+        suppressed instead of raising an availability concern. Blocking read: call it from the tick's thread."""
+        return self._catalog if self._rest is None else self._catalog.with_resting(self._rest.refresh_sync())
+
     def _absence_sweep(self, now: datetime) -> list[GrammarEventV1]:
         """Evaluate nodes that are sending nothing.
 
@@ -1306,9 +1314,10 @@ class BiometricsSubstrateWorker:
             self._store.load_active_pressure(ACTIVE_NODE_PRESSURE_PROJECTION_ID)
             or _empty_pressure(now)
         )
+        catalog = self._live_catalog()
         absent = sweep_absent_nodes(
             node_bio=node_bio,
-            catalog=self._catalog,
+            catalog=catalog,
             stale_after_sec=self._settings.biometrics_node_stale_after_sec,
             now=now,
         )
@@ -1318,7 +1327,7 @@ class BiometricsSubstrateWorker:
         suppressible = sweep_suppressible_nodes(
             node_bio=node_bio,
             active_pressure=pressure_now,
-            catalog=self._catalog,
+            catalog=catalog,
             stale_after_sec=self._settings.biometrics_node_stale_after_sec,
             now=now,
         )
@@ -1342,7 +1351,7 @@ class BiometricsSubstrateWorker:
         try:
             process_biometrics_grammar_events(
                 events=[build_absence_trigger_event(n, now=now) for n in targets],
-                catalog=self._catalog,
+                catalog=catalog,
                 load_node_bio=lambda: node_bio,
                 save_node_bio=lambda _p: None,
                 load_pressure=lambda: (
@@ -1375,6 +1384,7 @@ class BiometricsSubstrateWorker:
         )
         now = datetime.now(timezone.utc)
         absence_published = self._absence_sweep(now)
+        catalog = self._live_catalog()
 
         if not events:
             return None, absence_published
@@ -1394,7 +1404,7 @@ class BiometricsSubstrateWorker:
         def process_batch(batch: list[GrammarEventV1]) -> None:
             process_biometrics_grammar_events(
                 events=batch,
-                catalog=self._catalog,
+                catalog=catalog,
                 load_node_bio=load_node_bio,
                 save_node_bio=self._store.save_node_biometrics,
                 load_pressure=load_pressure,

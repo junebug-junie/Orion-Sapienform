@@ -364,7 +364,10 @@ def _build_temporal_self(saver: Any):
 
     import dataclasses
 
+    from zoneinfo import ZoneInfo
+
     from app import regulation_store
+    from app.rest_transitions import RestTransitionCopier
     from app.temporal_self_driver import TemporalSelfDriver
     from app.temporal_self_graph import TemporalSelfDeps
     from orion.regulation.rest_drive import rest_drive_view
@@ -437,6 +440,8 @@ def _build_temporal_self(saver: Any):
         record_transition=record_transition, now=lambda: datetime.now(timezone.utc),
         record_cause=record_cause if s.temporal_self_strain_arcs_enabled else None,
         chronicle=chronicle.step if chronicle is not None else None,
+        copy_rest_transitions=RestTransitionCopier(
+            lambda: _checkpointer_cm, lambda: rpc_bus.redis, ZoneInfo(s.orion_situation_timezone)).step,
         read_immune_series=read_immune_series if s.temporal_self_immune_enabled else None,
         record_immune=record_immune,
         immune_interval_sec=s.temporal_self_immune_interval_sec,

@@ -137,6 +137,8 @@ class TemporalSelfDeps:
     # and every statement has a 30 s timeout; this catches anything else (review finding: a hung
     # read would otherwise hold every queued tick and chat turn, and the regulate checkpoint).
     chronicle_timeout_sec: float = 120.0
+    # Rest mode: copy new rest transitions into temporal_self_event, before the chronicle reads it. Never raises.
+    copy_rest_transitions: Optional[Callable[[], Awaitable[int]]] = None
     # R4 immune sweep. read: now -> {(node, channel): samples} and {(node, channel): semantics};
     # record: (findings, day_id, now) -> written ok. None = TEMPORAL_SELF_IMMUNE_ENABLED off.
     read_immune_series: Optional[Callable[[datetime], Awaitable[tuple[dict, dict]]]] = None
@@ -555,6 +557,8 @@ def build_temporal_self_graph(deps: TemporalSelfDeps, checkpointer: Any):
                 "warnings": warnings + problems}
 
     async def chronicle(state: TemporalSelfGraphState) -> dict:
+        if deps.copy_rest_transitions is not None:
+            await deps.copy_rest_transitions()
         if deps.chronicle is None:
             return {"chronicle": None}
         try:

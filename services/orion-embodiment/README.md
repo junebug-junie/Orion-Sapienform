@@ -159,3 +159,7 @@ cp -n .env_example .env
 docker compose --env-file ../../.env --env-file .env up -d --build
 curl -fsS http://localhost:8130/health
 ```
+
+## Rest mode
+
+AI Town runs on circe. While circe rests, a town start is refused with `host_resting` (a hold, not an error) and an intent is `denied`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

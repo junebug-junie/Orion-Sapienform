@@ -370,3 +370,7 @@ Future stub: equilibrium should print on startup:
 - Publishing to a channel not registered in Titanium channel catalog (enforcer error)
 - Expected services list out of sync with actual compose deploy
 - Window/grace tuning too aggressive → false missing
+
+## Rest mode
+
+A service on a machine Juniper marked as resting reads `resting`, not `down`, and is left out of distress. This service also ends a rest by itself when the machine's heartbeats keep coming. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

@@ -244,6 +244,18 @@ def test_quiet_window_voids_observable_unused_when_ingress_exists(session):
     assert _outcomes(session) == 0  # censored, not graded
 
 
+def test_an_output_nobody_could_use_because_its_readers_rested_is_void(session, monkeypatch):
+    from orion.grammar import act_ledger
+
+    monkeypatch.setattr(act_ledger, "_REST_LOOKUP", lambda start, end: 0.9)
+    t0 = datetime.now(timezone.utc) - timedelta(seconds=HORIZON + EXPIRY_GRACE_SEC + 60)
+    act = _open(session, "rested", at=t0, corr="c-rested")
+    _experience(session, "c-rested")
+    summary = resolve_due_acts(session)
+    assert (summary.closed_output_unused, summary.closed_resting_void) == (0, 1)
+    assert _row(session, act.act_id)["outcome_note"] == act_ledger.RESTING_VOID_NOTE and _outcomes(session) == 0
+
+
 def test_output_used_acts_never_reach_the_generic_expiry(session):
     # The main due list excludes output_used, so an unobservable act is voided, never "no producer close".
     t0 = datetime.now(timezone.utc) - timedelta(seconds=HORIZON + EXPIRY_GRACE_SEC + 60)

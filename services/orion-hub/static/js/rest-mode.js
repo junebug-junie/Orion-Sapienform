@@ -1,0 +1,160 @@
+// Rest mode modal (Operator tools): which of Orion's hosts are powered down on purpose.
+// Reads GET /api/rest-mode/state, writes POST /api/rest-mode/mark (scripts/rest_mode_routes.py).
+(function (root) {
+  'use strict';
+  const REFRESH_MS = 5000;
+  // What Orion loses while the host rests. Shown before she confirms.
+  const LOSES = {
+    circe: 'Orion has no model to think or chat with while circe rests (there is no small model on athena yet).',
+    hecate: 'Deep thinking (agent-deep) is unavailable while hecate rests.',
+  };
+
+  function ago(iso, nowMs) {
+    const sec = Math.max(0, Math.round((nowMs - Date.parse(iso)) / 1000));
+    if (!Number.isFinite(sec)) return '';
+    if (sec < 90) return `${sec} s`;
+    if (sec < 5400) return `${Math.round(sec / 60)} min`;
+    if (sec < 172800) return `${Math.round(sec / 3600)} h`;
+    return `${Math.round(sec / 86400)} days`;
+  }
+
+  // One host row: the words under its name and the one button it can have now.
+  function describeHost(h, nowMs) {
+    const since = h.since ? ago(h.since, nowMs) : '';
+    if (h.status === 'resting') {
+      return {
+        tone: 'resting',
+        text: `Resting for ${since}. ${h.heartbeats_stopped
+          ? 'Its services are quiet, and nothing counts that as a failure.'
+          : 'Its services are still running: it has not shut down yet.'}`,
+        action: 'wake',
+        button: `wake-${h.host}`,
+      };
+    }
+    if (h.status === 'waking') {
+      return {tone: 'waking', text: `Waking for ${since}. Waiting for its first heartbeat.`, action: null, button: null};
+    }
+    const settling = h.alarms_held ? ' Its services are still starting.' : '';
+    const why = h.by === 'timeout' ? ` It did not answer the last wake (${h.reason}).` : '';
+    return {
+      tone: 'awake', text: `Awake${since ? ` for ${since}` : ''}.${settling}${why}`,
+      action: 'rest', button: `Mark ${h.host} as resting`,
+    };
+  }
+
+  function confirmText(host, action, powerControl) {
+    const power = powerControl ? '' : action === 'rest'
+      ? `\n\nThis does not power it off. Shut ${host} down yourself within 30 minutes, or the mark lapses.`
+      : `\n\nThis does not power it on. Run wake-${host} on the laptop as well.`;
+    return action === 'rest'
+      ? `Mark ${host} as resting?\n\n${LOSES[host] || ''}${power}`
+      : `Mark ${host} as waking?${power}`;
+  }
+
+  function mount() {
+    const doc = root.document;
+    const el = (id) => doc.getElementById(id);
+    const openButton = el('restModeOpenBtn');
+    const modal = el('restModeModalRoot');
+    const list = el('restModeHosts');
+    const notice = el('restModeNotice');
+    if (!openButton || !modal || !list || !notice) return null;
+    let timer = null;
+    let busy = false;
+
+    function render(state) {
+      list.textContent = '';
+      (state.hosts || []).forEach((h) => {
+        const d = describeHost(h, Date.now());
+        const row = doc.createElement('div');
+        row.className = 'flex items-center justify-between gap-3 rounded-lg border border-gray-700 bg-gray-900/60 px-3 py-2';
+        row.dataset.host = h.host;
+        row.dataset.tone = d.tone;
+        const words = doc.createElement('div');
+        const name = doc.createElement('div');
+        name.className = 'text-sm font-semibold text-gray-100';
+        name.textContent = h.host;
+        const text = doc.createElement('div');
+        text.className = 'text-[11px] text-gray-400';
+        text.textContent = d.text;
+        words.append(name, text);
+        row.append(words);
+        if (d.action) {
+          const button = doc.createElement('button');
+          button.type = 'button';
+          button.className = 'shrink-0 rounded-lg border border-indigo-500/50 bg-indigo-600/80 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-500';
+          button.textContent = d.button;
+          button.addEventListener('click', () => mark(h.host, d.action, state.power_control));
+          row.append(button);
+        }
+        list.append(row);
+      });
+    }
+
+    async function call(url, options) {
+      const resp = await root.fetch(url, options);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+      return data;
+    }
+
+    async function refresh() {
+      if (busy) return;
+      try {
+        const state = await call('/api/rest-mode/state', {cache: 'no-store'});
+        if (busy) return;
+        render(state);
+        notice.textContent = '';
+      } catch (err) {
+        // An unknown state must not keep showing the last known one.
+        list.textContent = '';
+        notice.textContent = `Cannot read the rest record (${err.message}). While it is unreadable every host counts as awake.`;
+      }
+    }
+
+    async function mark(host, action, powerControl) {
+      if (busy || !root.confirm(confirmText(host, action, powerControl))) return;
+      busy = true;
+      try {
+        render(await call('/api/rest-mode/mark', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-Requested-With': 'orion-hub'},
+          body: JSON.stringify({host, action}),
+        }));
+        notice.textContent = '';
+      } catch (err) {
+        notice.textContent = `Nothing changed: ${err.message}`;
+      } finally {
+        busy = false;
+      }
+    }
+
+    function open() {
+      if (modal.parentElement !== doc.body) doc.body.appendChild(modal);
+      modal.classList.remove('hidden');
+      modal.setAttribute('aria-hidden', 'false');
+      if (timer === null) timer = root.setInterval(refresh, REFRESH_MS);
+      return refresh();
+    }
+
+    function close() {
+      modal.classList.add('hidden');
+      modal.setAttribute('aria-hidden', 'true');
+      if (timer !== null) { root.clearInterval(timer); timer = null; }
+    }
+
+    openButton.addEventListener('click', open);
+    el('restModeModalClose').addEventListener('click', close);
+    el('restModeModalBackdrop').addEventListener('click', close);
+    doc.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !modal.classList.contains('hidden')) close();
+    });
+    return {open, close, refresh, mark};
+  }
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once: true});
+    else mount();
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = {describeHost, confirmText, ago, mount};
+})(typeof window === 'undefined' ? globalThis : window);

@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Collection
 
 import yaml
 
@@ -58,6 +58,7 @@ def resolve_roles(
     cards: dict[str, CardLive],
     now: datetime,
     announce_stale_sec: float = 120.0,
+    resting_hosts: Collection[str] = (),
 ) -> tuple[list[DiscoveredRoleV1], dict[str, RoleLive], list[str]]:
     from orion.gpu_pool.scheduler import _Ctx  # evicted/loaded logic lives with the scheduler
 
@@ -70,6 +71,12 @@ def resolve_roles(
         probe = probes.get(role)
         base = dict(role=role, kind=spec.kind, cards=list(spec.cards), url=url,
                     checked_at=probe.checked_at if probe else None)
+
+        if cfg.role_host(role) in resting_hosts and not (probe and probe.ok):
+            discovered.append(DiscoveredRoleV1(**base, status="resting",
+                                               detail=f"{cfg.role_host(role)} is powered down on purpose"))
+            live[role] = RoleLive(role, False)
+            continue
 
         if not view.loaded(role):
             status = "evicted" if view.evicted(role) else "unloaded"

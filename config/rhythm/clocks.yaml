@@ -936,6 +936,7 @@ exemptions:
   temporal_kind:retro_look: "play note that held, event-driven, not a period loop"
   temporal_kind:street_event: "outside walkway or doorbell event, event-driven, not a period loop"
   temporal_kind:room_arrival: "someone entered the room (cam0); event-driven, not a period loop"
+  temporal_kind:rest_transition: "a host powered down or woken on purpose; event-driven, not a period loop"
   temporal_kind:hub_browse: "Hub page browse ping; event-driven, not a period loop"
   temporal_kind:faculty_status_changed: "status change inside the hourly self-monitor; the clock is the history row"
   temporal_kind:office_session: "office visit close, event-driven, not a period loop"

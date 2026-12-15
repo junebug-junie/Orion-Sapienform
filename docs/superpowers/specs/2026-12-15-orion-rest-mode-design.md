@@ -45,6 +45,18 @@ No planned-downtime concept exists anywhere. Closest: static expected_online, re
 - circe has `orion-circe-power-guard` with a root shutdown SSH key (`/etc/orion/power-guard/ssh_key`); no bus command triggers it today. `scripts/outage_power.sh` documents why a host poweroff (not `docker stop`) is right: unless-stopped containers come back on boot.
 - hecate ssh timed out 2026-12-15 03:07Z (it is off now).
 
+
+### Power control and Hub findings (research agent 3, 2026-12-15)
+- No code anywhere POSTs Redfish `ComputerSystem.Reset`; orion-biometrics `app/ilo.py` is GET-only and its README asks for a read-only BMC account. Power actions need a BMC account that may reset (Juniper).
+- **circe's BMC 192.168.1.150 is described as unreachable because circe's LAN card is dead** (`services/orion-biometrics/app/pdu.py:105-115`); circe reaches the bus over Tailscale only. So WoL from athena and Redfish to circe's BMC are both UNVERIFIED. Test the carbon alias MAC `e0:d5:5e:aa:82:11` from athena first (`wakeonlan` / python magic packet on 192.168.1.255). If neither works, wake-circe needs a switched PDU outlet or the DYDTech PSU board.
+- biometrics README still says hecate BMC `https://192.168.1.75`; live is 192.168.1.25 (memory, 2026-12-02). Fix the README in the same patch.
+- orion-power-guard has no command channel and only reaches its own host. Shutdown of circe from athena: add a bus listener to circe's power-guard (it already holds the root shutdown key) for a signed/validated `power.guard.shutdown_requested` from Hub. hecate: Redfish/IPMI soft-off via its BMC (port 623 open).
+- `orion-gpu-cluster-power` (athena, host network) is the only bus-commanded power actuator (`orion:power:psu:command`, DYDTech PSU board at PSU_BASE_URL); `config/integration/host_reach.yaml:92` already names it for "wake-on-LAN broadcast and power control of the GPU hosts" but no WoL code exists. It is the natural home for WoL + BMC power verbs. Which machine its PSU board feeds is unknown (ask Juniper).
+- Hub has the docker socket but deliberately no ssh (`services/orion-hub/docker-compose.yml:112-125`, `tests/test_orion_own_github_identity.py`). So Hub publishes commands; it never powers hosts itself.
+- Operator Tools modal: `services/orion-hub/templates/index.html:641-654` (bar), `:4442-4571` (modal; Container bring-up section is the one to copy), JS `static/js/app.js:3731-3745` (open/close), `:10349-10362` (listeners), `:10541-10570` (bring-up handler: confirm -> POST), `:3585` (isModalVisible). Pure-logic JS pattern `static/js/container-bringup-ui.js` + `node --test`. Routes: `APIRouter(prefix="/api/...")` modules registered in `services/orion-hub/scripts/main.py:2378-2430`; control example `gpu_pool_routes.py:280`. Tests: `tests/test_hub_ui_layout_pass.py:59-84`, `test_container_bringup_api.py`.
+- Lanes are started/stopped by `services/orion-gpu-lane-controller` (docker socket, `app/actuator_bus.py`); pool `pause_actuation` is in Postgres. Rest-mode drain should use pause_actuation, and the athena-small lane could be an actuator role on a new athena lane controller instead of a hand-started container.
+- No mesh-wide mode key exists; all kill switches are per-service env. Rest mode is the first live mesh flag, so the helper's fail-open rule and its cache are the whole safety story.
+
 ## Proposed design
 
 ### One live fact

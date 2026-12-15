@@ -603,7 +603,7 @@ Each rule answers one numbered question from Orion's review of PR #4204.
   06:00 to 19:00 Denver; per band per day: bands 0-1 100, band 2 250, band 3 150, bands 4-5 100.
   Lanes: agent work class; circe gpu0/`chat` only while that card is lent.
   *Note (PR #5100, 2026-12-14 Denver):* the presence and mesh design counts two more uses inside this same
-  ceiling, explorer calls and investigation calls. No number here changes. Their share is 0 until Juniper sets it,
+  ceiling, explorer calls and investigation calls. No number here changes. Their share is 120 a day (Juniper, issue #5108), switched off for now,
   and unused replicant calls never pass to them. Prime, curiosity runs, today's curiosity replica and chat turns
   stay outside, as before. See `2026-12-15-prime-presence-mesh-design.md`, "Model calls: what the 600 covers".
 - **R17. The organ is the `organs.yaml` organ (Q6).** The 17 organs in `config/integration/organs.yaml` are the

@@ -102,23 +102,59 @@ score(region) = expected_surprise(region, now) * reach(region) / read_seconds(re
 
 ### How a finding reaches Prime
 
-There are two roads, and which one a finding takes depends on who wrote the region.
+A `changed` look always becomes a finding. Every finding may go on the parent's work agenda. Some findings may also start a hunger wake. These are two questions, and two parts answer them:
 
-**Road 1: a region Orion did not write.** Body readings, service health, and the chronicle kinds whose rows come from a sensor or another party. Rule 2.1 of the motive design (PR #4603) says a need starts only from a gap on something Orion did not write. The test is who writes the rows, not who does the counting. Finding bets already work this way: `temporal_self_event`, `grammar_acts` and the curiosity tables are in their self-grading deny set (`orion/curiosity/finding_bet.py:63-84`), so a bet on an organ's chronicle count is void today. A scout must not be looser than that.
+- **The sentinel forecasts and grades.** It also records where the measurement came from.
+- **The motive system decides** whether the graded result may become a need. That decision is in `orion/prime/hunger.py`, and nowhere else.
 
-So each source kind gets a road of its own. `config/integration/organs.yaml` gains `world_written`, a list of kinds per organ. A kind is listed only when its patch names the code that writes the row and shows that no choice or model output of Orion's decides whether the row exists. A kind that is not listed is Road 2. Candidates to trace first: `vision_percept`, `presence_transition`, `street_event`, `office_session`. Everything Orion's lanes write, such as `reading_turn`, `attention_row`, `curiosity_run`, `action_outcome` and `personality_choice`, is Road 2. This leaves Road 1 small for organs. That is the cost of keeping the rule. Missing question 1 asks Juniper to confirm it.
+**The rule is the motive design's** (`2026-12-07-motive-from-the-mesh-design.md`, revision 2.1, PR #4603). This document adds nothing to it. The line is drawn by prediction, and never by the name of an event kind or an organ. Being about Orion does not disqualify a measurement. What disqualifies a result is that the process being graded wrote the inputs after its forecast, or that the result is a consequence of Orion's own act which the forecast did not account for. A standing deficit is the other legal start of a need. Sentinels do not measure deficits.
 
-Two guards still apply on Road 1. The organs `prime` and `exploration` are never regions. A window that overlaps an act of Prime's on that organ, or a regulation open on one of its families, is `inconclusive` with reason `prime_act` (see "What breaks the loop"). A `changed` look becomes one finding, and that finding gets one chronicle episode of kind `exploration_finding`, with `payload.surprise_kind = 'surprisal'` and `surprise_nats`. Hunger's surprise need already reads such rows (`hunger.py:270-275`). At ln 10 or more, it can wake Prime under the existing budget of 24 and the 300 s refractory. No new need is added.
+Versions 1 to 3.1 of this text sorted source kinds into "Road 1" and "Road 2" with a `world_written` list. That was the kind-list filter that PR #4603 had already dropped. Juniper's correction (issue #5108, 2026-12-15) removes it.
 
-**Road 2: a region Orion wrote.** Most organ counts (above). The substrate graph is written by Orion's own consolidation (`services/orion-memory-consolidation/app/referent_projector.py:311`). Memories and reminiscences are Orion's own. A change there is real and may be worth knowing, but by Rule 2.1 it cannot start a need. A `changed` look becomes a finding, and its episode carries `payload.surprise_kind = 'self_written'`. Hunger ignores it. The December 11 catch-up shows it to the next thought as a beat, in time order. It also goes on the parent's work agenda, where it can support a thread. A thread can wake Prime on the agenda's own budget, never through hunger.
+**The grading record.** Each look that gets a surprise also stores these five answers, for that look and that window. They are never stored for an organ as a whole.
 
-**What breaks the loop.** The danger is: finding, Prime wakes, Prime asks curiosity, an organ's count rises, new finding. Three things stop it, in this order.
+| Question | What is stored |
+|---|---|
+| What was forecast? | The observable, its window, and the forecast, all stored before the read |
+| What made the measurement? | One entry per input: the source kind, the source table behind it (`services/orion-durable-runs/app/temporal_self_sources.py`), that table's writer (`config/integration/postgres_table_writers.yaml`), how many rows, and whether the sentinel or its own findings produced any of them. Where the writer is orion-sql-writer, also the service that published the row. The chronicle itself only copies rows, so its own writer says nothing |
+| Could Orion's own acts have moved those inputs? | The particular acts that overlap the window and could have, by id, and how each was tied: a row that names the act, or only the same target and time |
+| Was that effect already in the forecast? | For each act, the effect the forecast expected from it, or `none` |
+| Is what remains an independent prediction error? | `independent`: true, false or unknown, with the reason |
 
-1. **The road.** `curiosity_run` and every other kind a curiosity act writes are Road 2. Their counts can never wake Prime. This is the guard that breaks the loop.
-2. **The overlap rule**, for a Road 1 region that an act of Prime's can still move, such as a camera look. Skipping a region only while the act runs is not enough, because a finished act stays inside the 6 h window for up to 6 h. So any window that overlaps the act, from its start to its close, is `inconclusive`.
+`independent` is true only when all of these hold:
+
+1. No input inside the graded window came from the sentinel or its own findings. A sentinel looks back over a window, so the motive design's "after the bet was placed" means here "after the history the forecast used". The graded window starts where that history ends.
+2. Every particular act that could have moved an input has an expected effect in the forecast, stated before the read.
+3. The first two could be checked. If the writer or the acts cannot be traced, the answer is unknown.
+
+Orion's ordinary habits are already in the forecast, because it is fitted on 28 days of them. Being on the act ledger is not enough to make a separate cause, because routine runs are there too: 376 `hub.world_pulse_read` acts in the last 7 days. An act is a separate cause when a particular decision started it outside the organ's usual schedule, such as a regulation, a look Prime asked for, or a run Prime asked for. The look stores which record showed that. If a run cannot be told apart from routine, the answer is unknown.
+
+**What this version cannot do yet.** I found nothing in Orion that estimates how many rows an act adds to an organ's count. `best_effect` in orion-prediction (`services/orion-prediction/app/effects.py`) answers that question for sensor series only. So at first an organ look that overlaps such an act is not independent. Its rows are not subtracted from the count, because that would also hide an effect nobody expected.
+
+**Four cases.**
+
+| Case | Result |
+|---|---|
+| A sensor reports unexpected heat in Orion's own body | Can be news. `surprise.py` owns this forecast, not a sentinel |
+| A sensor reports the rise that an act was expected to cause | Not a surprise: the forecast already holds it. Whether `surprise.py` accounts for each of Orion's acts today is UNVERIFIED, and this design does not change it |
+| A curiosity process writes records, then predicts how many it wrote | Invalid. The process graded its own writing |
+| A forecast about an internal organ misses, and no act explains it | Can be news, although the subject is Orion. Example: `reading` goes quiet when its history says it should not |
+
+**What hunger reads.** The finding's episode carries `surprise_kind = 'surprisal'`, `surprise_nats` and `independent`. For an `exploration_finding` episode, hunger's surprise need counts the row only when `independent` is true. False, unknown and missing all fail. The bar of ln 10, the budget of 24, the 300 s refractory, the self-monitor and the body bid apply unchanged. No new need is added.
+
+**When the result is not independent,** the look stays `changed` and keeps its number and its reason. It becomes a finding and goes on the agenda. It can support a thread, unless its grading record names an act of Prime's. The December 11 catch-up shows it in time order. It cannot start a hunger wake.
+
+**Finding bets keep their own rule.** A curiosity run may not bet on `temporal_self_event` (`orion/curiosity/finding_bet.py`, `SELF_GRADING_TABLES`), because a settled bet becomes a row there, so the bet would read its own result. A sentinel is a different process, and apart from its own findings it writes none of the rows it counts. Other forecasters in the same service do produce some, such as `prediction_surprise`. They are separate processes, the grading record names them, and the sentinel never sets how often they run. So that list is not copied here. The test is the same: who is being graded, and did they write the answer?
+
+**What breaks the loop.** The danger is: finding, Prime wakes, Prime asks curiosity, an organ's count rises, new finding. Three things stop it.
+
+1. **The act is known.** The run Prime asked for has a record that names Prime's request, and it overlaps the window. Its effect on the count has no forecast, so the result is not independent and cannot wake Prime through hunger. A finished act stays in the 6 h window, so the check covers the act from its start to its close, for as long as the window overlaps it.
+2. **The agenda's own guard.** A sentinel finding whose grading record names an act of Prime's adds no support to a thread, the same as a finding from a chain Prime started.
 3. **One finding per episode.** After a `changed` look, a region cannot make a second finding until it has had a `stable` look.
 
-Refitting the forecast on the region's own history is not a loop guard. It is slow, and it would learn the loop as normal. A loop through two different regions is not ruled out by rule 3. The budget of 24 limits it, and the acceptance test covers the one-region case from end to end.
+No organ is left out by name. A count of `exploration` episodes fails the first condition, because sentinel findings are among its rows.
+
+Refitting the forecast on the region's own history is not a loop guard. It is slow, and it would learn the loop as normal. A loop can still pass through an effect that nobody tied to its act. The budget of 24 limits that. Shadow mode measures how often acts can be tied at all.
 
 **Adding small findings (the chorus).** The proposal's best idea is that several small findings can together be worth waking for. Adding their nats is only correct when they are independent. Connected regions are not: if one organ feeds another, both go quiet for one reason, and a plain sum counts that reason twice. So the chorus is measured before it is trusted. Each 6 h window, the scout sums the surprises of linked regions and ranks that sum against the same sum in past windows. The chorus's surprise is `-ln` of that rank. Dependence between the regions is already inside the history, so it is not double counted. With 28 days of 6 h windows there are 112 past sums, so the largest surprise it can state is about 4.7 nats before the charge for looking often. The chorus is computed and stored in shadow only. The parent's threads are the road for findings that matter together.
 
@@ -138,17 +174,17 @@ It does not skip the refractory, the budget, the act gate, or the body bid. The 
 
 One runtime. The organ sentinel is built first. The graph sentinel is optional. Chronicle work belongs to the December 11 catch-up and is listed so that no one builds it twice.
 
-| Scout | Regions | Road | Forecast | What is new |
-|---|---|---|---|---|
-| Chronicle | The catch-up's unread count | — | — | Nothing. This is the December 11 catch-up and its stretch need. It is listed so no one builds it again |
-| Organ | Each organ's chronicle rate over 6 h, one region per source kind with enough rows, grouped by its organ in `config/integration/organs.yaml` | 1 or 2, by source kind | Negative binomial count from the last 28 days, by time of day | The forecast, the ledger, the census line. Unlike `dig organs`, a failed read is `unavailable`, and silence where rows were expected is a `changed` finding, not quiet |
-| Graph | A rotating sample of one-hop concept neighborhoods. Reach: see "Graph regions and reach" | 2 | The edge set from the last look, read from `substrate_graph_journal` revisions | A diff reader over the journal; a bounded `read_neighborhood` call per look |
+| Scout | Regions | Forecast | What is new |
+|---|---|---|---|
+| Chronicle | The catch-up's unread count | — | Nothing. This is the December 11 catch-up and its stretch need. It is listed so no one builds it again |
+| Organ | Each organ's chronicle rate over 6 h, one region per source kind with enough rows, grouped by its organ in `config/integration/organs.yaml` | Negative binomial count from the last 28 days, by time of day | The forecast, the ledger, the census line. Unlike `dig organs`, a failed read is `unavailable`, and silence where rows were expected is a `changed` finding, not quiet |
+| Graph | A rotating sample of one-hop concept neighborhoods. Reach: see "Graph regions and reach" | The edge set from the last look, read from `substrate_graph_journal` revisions | A diff reader over the journal; a bounded `read_neighborhood` call per look |
 
 The body does not get a sentinel. Sensor series already have conformal forecasts in `surprise.py`. A body sentinel would duplicate them. The parent's body explorer covers the rest. The body's gap is the stable report, and the census line covers that by counting `prediction_surprise` calm and missing rows in the same window.
 
 **Why not a simple Poisson count.** A Poisson forecast assumes the spread of a count equals its average. Live, over 28 days of 6 h windows, the spread is far larger for most kinds: 8.9 times the average for `reading_turn`, 13.8 for `attention_row`, 52.4 for `hub_browse`. Some of that is time of day. A Poisson forecast would call ordinary bursts surprising all day long. The negative binomial carries the extra spread as its own number.
 
-**What the organ scout cannot see.** For many kinds an empty 6 h window is normal: `hub_browse` has none in 79% of windows, `attention_loop_verdict` in 49%, `personality_choice` in 38%. Silence there can never be surprising, so a dead producer would read `stable`. Each region therefore carries `sees_silence`: yes only if zero rows would cross the bar. The census counts regions that cannot see silence separately and never as healthy. `prediction_surprise`, `attention_row`, `faculty_status_changed` and `vision_percept` had no empty window in 28 days, so they are the best first regions to grade. Of these only `vision_percept` is a candidate for Road 1.
+**What the organ scout cannot see.** For many kinds an empty 6 h window is normal: `hub_browse` has none in 79% of windows, `attention_loop_verdict` in 49%, `personality_choice` in 38%. Silence there can never be surprising, so a dead producer would read `stable`. Each region therefore carries `sees_silence`: yes only if zero rows would cross the bar. The census counts regions that cannot see silence separately and never as healthy. `prediction_surprise`, `attention_row`, `faculty_status_changed` and `vision_percept` had no empty window in 28 days, so they are the best first regions to grade.
 
 **Graph regions and reach.** A Prime concern stores no graph node id (`orion/prime/state.py:118-158`), and no chronicle row in the last 14 days carried one in `related_refs`. Memories and 48% of chat turns do reach a node in two steps, through `episode_memory_referent` (see the parent). Until the parent's links are live, graph regions are picked by expected surprise alone.
 
@@ -160,7 +196,7 @@ In orion-prediction. Forecasts and their grading already live there (prediction 
 
 ## Missing questions
 
-1. **Which organ counts may wake Prime through hunger?** Only kinds listed as `world_written`, so the list starts small. Organ changes outside it still reach Prime as findings on the agenda. *Recommendation:* accept this.
+None. Version 3.1 asked which organ counts may wake Prime through hunger. The motive design had already answered that.
 
 ## Proposed schema / API changes
 
@@ -176,8 +212,7 @@ CREATE TABLE IF NOT EXISTS scout_look (
   upstream       text NOT NULL,          -- the source two regions would share
   sees_silence   boolean,                -- organ scout only
   window_start   timestamptz,
-  road           smallint NOT NULL,      -- 1 not self-written, 2 self-written
-  forecast_json  jsonb NOT NULL,         -- stored before the read
+  forecast_json  jsonb NOT NULL,         -- stored before the read, with the effect expected of each known act
   forecast_at    timestamptz NOT NULL,
   read_at        timestamptz,
   status         text NOT NULL,          -- stable | changed | unavailable | inconclusive
@@ -186,6 +221,8 @@ CREATE TABLE IF NOT EXISTS scout_look (
   reach          double precision NOT NULL,
   picked_by      text NOT NULL,          -- reach | explore
   opened_json    jsonb NOT NULL,         -- refs to rows, nodes, edges this look read
+  grading_json   jsonb,                  -- inputs, their writers, acts in the window, effects forecast; null when no surprise
+  independent    boolean,                -- null = unknown or not graded; only true may reach hunger
   reason         text                    -- why unavailable or inconclusive
 );
 ```
@@ -197,18 +234,18 @@ Orion should be able to read their own scouts. `picked_by` is an evaluation arm,
 **Access.** Checked live on 2026-12-15. The Postgres role is `orion_prediction`.
 
 - Organ scout: reads `orion_scope.temporal_self_event` through `SET LOCAL ROLE orion_readonly`, the way the finding-bet grader does (`services/orion-prediction/app/store.py:860`). `orion_readonly` can read that view, which hides the blinded experiment arms. No new grant. The base table stays closed to it.
-- Graph scout (optional), Postgres: neither `orion_prediction` nor `orion_readonly` can read `substrate_graph_journal` today. It needs one new grant, `SELECT` on that table to `orion_prediction` only. `orion_readonly` is not widened.
+- Graph scout (optional), Postgres: neither `orion_prediction` nor `orion_readonly` can read `substrate_graph_journal` today. Juniper has said Orion may read it (issue #5108, 2026-12-15), so `orion_readonly` gets `SELECT` on that table, after a check against the blind list. The scout then reads through `orion_readonly`, like the organ scout, and `orion_prediction` needs no grant of its own. The grant is not applied yet.
 - Graph scout (optional), FalkorDB: orion-prediction has no connection today. The server has two users, `default` and `orion_curiosity`. It needs a third, `orion_scout_ro`, allowed only `GRAPH.RO_QUERY` on the key `orion_substrate`. The client's read-only flag is not an access control (`orion/graph/falkor_client.py:84-91`), so the user is required.
 
-Both graph grants wait for Juniper's yes in their patch. Each is checked live as the role before the scout is switched on.
+The FalkorDB user and the `scout_look` view for `orion_readonly` still wait for Juniper's yes in their patch. All are checked live as the role before the scout is switched on.
 
 **Schema** `orion/schemas/scout.py`: `ScoutLookV1`, the ledger row. Registered in `orion/schemas/registry.py`.
 
 **Bus** orion-prediction consumes `orion:prime:presence` from orion-mind, once step 2 exists. New: `orion:temporal_self:surprise` in `orion/bus/channels.yaml`, producer orion-durable-runs, consumer orion-mind. Payload `TemporalSurpriseV1`: one commit's list of rows, each with event id, source kind, nats and occurred_at.
 
-**Chronicle** new `TemporalSourceKind` `exploration_finding`, one adapter in `orion/temporal_self/sources.py`, one `SourceQuery` in `services/orion-durable-runs/app/temporal_self_sources.py` over the parent's `exploration_finding` table. The episode carries the finding's id, plus `surprise_kind` and `surprise_nats`, because hunger reads those two fields there. It carries no evidence. In the catch-up's lists it is a beat. A new organ `exploration` in `config/integration/organs.yaml` owns it. orion-explorer emits for it, reads the now and records uses. The organ is registered with orion-explorer in step 5, so the sentinels in step 4 need no entry and no exemption.
+**Chronicle** new `TemporalSourceKind` `exploration_finding`, one adapter in `orion/temporal_self/sources.py`, one `SourceQuery` in `services/orion-durable-runs/app/temporal_self_sources.py` over the parent's `exploration_finding` table. The episode carries the finding's id, plus `surprise_kind`, `surprise_nats` and `independent`, because hunger reads those three fields there. It carries no evidence. In the catch-up's lists it is a beat. A new organ `exploration` in `config/integration/organs.yaml` owns it. orion-explorer emits for it, reads the now and records uses. The organ is registered with orion-explorer in step 5, so the sentinels in step 4 need no entry and no exemption.
 
-**Hunger** (`orion/prime/hunger.py`): `surprise_kind = 'self_written'` is never an outcome surprisal. **Prime** (`prime_loop.py`): subscribe to `orion:temporal_self:surprise`, read hunger, call `wake()`. **Block** (`orion/prime/block.py`): the census line.
+**Hunger** (`orion/prime/hunger.py`): an `exploration_finding` row counts only when its `independent` is true. The same condition goes into both queries that repeat hunger's filter: `HUNGER_SURPRISES_SQL` in `services/orion-durable-runs/app/temporal_self_store.py` and `SURPRISE_SQL` in `relief_store.py` beside it. One test holds all three together. **Prime** (`prime_loop.py`): subscribe to `orion:temporal_self:surprise`, read hunger, call `wake()`. **Block** (`orion/prime/block.py`): the census line.
 
 **Routes** on orion-prediction: `GET /scouts/census?hours=6` (counts by status and scout) and `GET /scouts/regions` (each region, last look, status, next score).
 
@@ -224,9 +261,8 @@ Three new signals. Each gets the full gate in its patch's PR. What is known now:
 
 ## Files likely to touch
 
-- The `world_written` list in `config/integration/organs.yaml`.
 - `services/orion-prediction/app/scouts/`, the `scout_look` migration and its read view, `orion/schemas/scout.py` and the registry, settings, `.env_example`, compose, README, the two routes, and `services/orion-prediction/evals/`.
-- For the hunger road: `orion/schemas/temporal_self.py`, `orion/temporal_self/sources.py`, `services/orion-durable-runs/app/temporal_self_sources.py`, `orion/prime/hunger.py`.
+- For the hunger road: `orion/schemas/temporal_self.py`, `orion/temporal_self/sources.py`, `services/orion-durable-runs/app/temporal_self_sources.py`, `temporal_self_store.py` and `relief_store.py`, `orion/prime/hunger.py`.
 
 ## Non-goals
 
@@ -243,15 +279,22 @@ Three new signals. Each gets the full gate in its patch's PR. What is known now:
 - A replay of 1,000 windows drawn from the forecast itself crosses Prime's bar no more often than the charge for looking often predicts.
 - Every region is looked at within 24 h. Over 1,000 scored picks, the explore share is between 15% and 25%.
 - Two looks with overlapping windows make one finding, and the second look leaves it unedited.
-- Loop test, end to end: a Road 1 finding wakes Prime, Prime's act raises the same organ's count, and no second finding is made while the act or its rows are in the window. The same test with a `curiosity_run` region shows the finding stored as Road 2 and no wake.
-- A kind missing from `world_written` is Road 2. A test asserts that an unknown kind never reaches the surprise need.
+- Loop test, end to end: a finding wakes Prime, Prime's act raises the same organ's count, and the next look on that organ stores `independent = false`, names the act, and causes no hunger wake.
+- The same source kind can be independent in one window and not in another. A test uses one kind for both.
+- An internal organ that goes quiet with no act to explain it can reach the surprise need.
+- An act whose expected effect was in the forecast, and which had that effect, makes no `changed` look.
+- A look whose inputs or acts cannot be traced stores unknown, and never reaches the surprise need.
+- An input inside the graded window that came from the sentinel or its own findings makes `independent` false.
+- A routine run inside the window, with no particular decision behind it, does not by itself make `independent` false.
+- A finding whose grading record names an act of Prime's adds no support to a thread.
+- No code in this design reads a list of source kinds or organs to decide whether hunger may count a row.
 - Two qualifying rows in one commit send one `orion:temporal_self:surprise` message.
 - `orion_readonly` cannot read `picked_by`.
-- A `self_written` finding never reaches the surprise need, and does appear in the catch-up.
+- A finding that is not independent never reaches the surprise need, and does appear in the catch-up and on the agenda.
 - With `SCOUTS_SHADOW=true`, no finding and no episode is made from a sentinel look.
 - A lost `orion:temporal_self:surprise` message is still found by the next 300 s hunger read.
 - With the hunger road on, `scripts/check_integration_seam.py` passes with the `exploration` organ, and its `reads_now` module records cites.
-- **Live, shadow, 7 days:** at least 90% of readable looks in each region are `stable`; the share of `unavailable` looks is reported by region; the replay says how many Prime wakes the scouts would have caused. More than 2 a day means the forecast is wrong, and it is fixed before shadow ends.
+- **Live, shadow, 7 days:** at least 90% of readable looks in each region are `stable`; the share of `unavailable` looks is reported by region; so is the share of `changed` looks that were independent, not independent and unknown, with reasons; the replay says how many Prime wakes the scouts would have caused. More than 2 a day means the forecast is wrong, and it is fixed before shadow ends.
 - **Live, after the hunger road is on:** one `prime_thought` whose woke line names an `exploration_finding`. Until that row exists, the road is UNVERIFIED.
 - **Evaluation, shadow.** Compare reach picks with explore picks: findings per read-second, and findings that vanish on the next separate window. Nothing reaches Prime in shadow, so usefulness to Prime cannot be measured there.
 - **Evaluation, live.** After the hunger road is on, 20% of qualifying findings are stored but not delivered, the same holdback curiosity asks already use. Compare what Prime does about delivered and held-back findings. Reach, and then the road itself, stay only if the difference passes a significance test.

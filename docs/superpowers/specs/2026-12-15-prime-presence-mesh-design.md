@@ -1,6 +1,6 @@
 # Orion's persistent presence and mesh cognition
 
-Status: DESIGN, version 3.1. Nothing here is built.
+Status: DESIGN, version 3.2. Nothing here is built.
 
 - **Accepted:** the architectural direction.
 - **Recorded:** the five design choices below, with their qualifications.
@@ -37,15 +37,15 @@ Version 1 never connected to the December 2 design. That was a real miss. It alr
 
 ## Juniper's five decisions (2026-12-14, Denver)
 
-These settle design choices. None of them approves a build step, a grant or a number of model calls. They replace every earlier answer on this design.
+These settle design choices. None of them approves a build step, a grant or a number of model calls. They replace every earlier answer on this design. The number of calls in decision 4 was set later, in issue #5108 (2026-12-15 05:13 UTC).
 
-1. **Meaningful findings get their own road to Prime:** up to 8 agenda wakes a day. That is a ceiling, not a target. Hunger stays for things Orion did not write, and keeps its own 24. An ordinary memory or a lone connection does not wake Prime.
+1. **Meaningful findings get their own road to Prime:** up to 8 agenda wakes a day. That is a ceiling, not a target. Hunger stays for independent prediction errors and standing deficits, as the motive design defines them, and keeps its own 24. An ordinary memory or a lone connection does not wake Prime.
 2. **Stored links are the authority. Vectors may propose a link.** An explorer checks the candidate, and only a confirmed one becomes a link with evidence. A subject with no links must still be reachable.
 3. **Explorers get their own service,** `orion-explorer`, with a narrow job.
-4. **One ceiling on model calls.** Explorer and investigation calls count inside the December 2 ceiling of 600, under a named share. That share is 0 until Juniper sets it: see "Missing questions".
+4. **One ceiling on model calls.** Explorer and investigation calls count inside the December 2 ceiling of 600, under a named share of 120 a day. Setting the number does not switch anything on: see "Model calls".
 5. **The eight build steps stand,** with their dependencies written out.
 
-Also decided: `thought_episode` stays for real ignition episodes. Wandering is not the December 2 wild hop. A finding has one record that the other stores point to. No model-assisted exploration until cortex is shown to preserve GPU holds and Juniper has set the share. The activation formula and the mode shares are hypotheses.
+Also decided: `thought_episode` stays for real ignition episodes. Wandering is not the December 2 wild hop. A finding has one record that the other stores point to. No model-assisted exploration until cortex is shown to preserve GPU holds and the calls are counted. The activation formula and the mode shares are hypotheses.
 
 ## What happened to each thing in the proposal
 
@@ -69,7 +69,7 @@ Also decided: `thought_episode` stays for real ignition episodes. Wandering is n
 | 14 | The seven-term priority sum | P | **Changed** | Every term survives, but they are not added together. They have different units. See "How a look is chosen" |
 | 15 | Sentinels: forecast, read, grade | C | Kept whole | Own document |
 | 16 | Explorers that use digs, graph, memory, and cross domains | P, C | Kept | Multi-step, with a budget |
-| 17 | Explorers may use a small local model to pick the next step | C | Kept, **switched on later** | From a menu that code builds. Off until cortex is shown to preserve GPU holds, calls are counted, and Juniper sets the share |
+| 17 | Explorers may use a small local model to pick the next step | C | Kept, **switched on later** | From a menu that code builds. Off until cortex is shown to preserve GPU holds and calls are counted |
 | 18 | Investigators: multi-step synthesis | P, C | Kept | Durable runs that Prime commissions |
 | 19 | Replicants review findings | P, C | Kept, **switched on later** | The request and the answer are in the design. Switch-on waits for evidence that a replica can disagree (issue #5099) |
 | 20 | Bounded follow-up work, with parent ids, depth, cooldown, no repeats | P, C | Kept | The coordinator admits it |
@@ -304,7 +304,7 @@ Shares, context-led / coverage / wandering: RESTING 40/40/20. AROUSED 70/15/15. 
 
 The next step follows the strongest option per second of read time. That is information scent (Pirolli and Card 1999). Before the context has passed its replay, the next step takes the least-visited option instead.
 
-**Model help comes later.** When two options are close, a small local model may choose from at most 8 options that code lists, or stop. It cannot write a query. This stays off until the three conditions in "Model calls" are met.
+**Model help comes later.** When two options are close, a small local model may choose from at most 8 options that code lists, or stop. It cannot write a query. This stays off until the two conditions in "Model calls" are met.
 
 An explorer may cross domains. A memory about power use can lead to the body economy's energy records. That crossing is the point.
 
@@ -345,7 +345,7 @@ Surprise decides only the first. The others have their own tests. They are never
 
 A steady look is not a finding. It goes in the ledger, and Prime sees the count.
 
-**One finding, one record.** The table `exploration_finding` is the only place a finding's content and evidence live: its id, kind, the things it touches, evidence refs, its own measure, the upstream source, and the chain that made it. The Temporal Self episode and the agenda item each hold the finding's id. The finding names the look or the piece of work that made it. Nothing copies the content. The episode's one-line label is written from the finding and is not evidence. One exception: a `deviation` episode also carries `surprise_kind` and `surprise_nats`, because hunger reads those two fields there. A finding is never edited. New evidence makes a new finding that names the one it replaces. orion-explorer is its only writer.
+**One finding, one record.** The table `exploration_finding` is the only place a finding's content and evidence live: its id, kind, the things it touches, evidence refs, its own measure, the upstream source, and the chain that made it. The Temporal Self episode and the agenda item each hold the finding's id. The finding names the look or the piece of work that made it. Nothing copies the content. The episode's one-line label is written from the finding and is not evidence. One exception: a `deviation` episode also carries `surprise_kind`, `surprise_nats` and `independent`, because hunger reads those three fields there. A finding is never edited. New evidence makes a new finding that names the one it replaces. orion-explorer is its only writer.
 
 **Three kinds of provenance, never mixed.**
 
@@ -366,8 +366,8 @@ Sentinels are not admitted here. They pick and time their own looks in orion-pre
 | Request | Who admits it | Limits |
 |---|---|---|
 | A model-free look | The coordinator, by itself | Depth 3 from the first; 2 children each; 12 per chain |
-| An explorer step that asks a model | The coordinator, if the body economy funds it | Off. The exploration share is 0 |
-| An investigation | Prime commissions it; the body economy funds it | Off while the share is 0. Then 1 at a time, at most 4 a day, inside the share |
+| An explorer step that asks a model | The coordinator, if the body economy funds it | Off until the two conditions in "Model calls" are met. Then inside the share |
+| An investigation | Prime commissions it; the body economy funds it | Off until the same two conditions are met. Then 1 at a time, at most 4 a day, inside the share |
 | A replicant review | Prime | 1 open per thread |
 | Anything that acts on the world | The existing act gates | Unchanged |
 
@@ -388,8 +388,8 @@ Version 3 called it a ceiling on all model calls. That was too wide. Decision 4 
 | Work | Inside the 600? | What limits it |
 |---|---|---|
 | The December 2 replicants, with their wild hops (not built) | Yes. This is what R16 was written for | R16 |
-| Explorer model picks (not built) | Yes, by decision 4 | Share: 0 |
-| Investigation calls (not built) | Yes, by decision 4 | Share: 0 |
+| Explorer model picks (not built) | Yes, by decision 4 | Share: 120 a day, together with investigations. Off for now |
+| Investigation calls (not built) | Yes, by decision 4 | The same 120. Off for now |
 | Prime's thoughts | No | 24 hunger wakes, 8 agenda wakes, 300 s spacing, the body bid |
 | Curiosity runs | No | Their own run admission and body bid |
 | Today's curiosity replica | No. It is not one of the December 2 replicants, and it runs on Prime's route | At most 3 answers a day, and one plan per replica-arm run. Its successor will count |
@@ -419,7 +419,7 @@ Version 3 called it a ceiling on all model calls. That was too wide. Decision 4 
 - cortex-exec does not forward a caller's own seat wait (`gateway_pool_wait_sec`), which is how long a call may wait for a card.
 - Whether a hold survives the whole path on a live call is UNVERIFIED.
 
-So model-assisted exploration stays off until all three are true: a live call shows the hold and the seat wait preserved from caller to gateway, the counter exists, and Juniper has set a share above 0.
+So model-assisted exploration stays off until two conditions are met: a live call shows the hold and the seat wait preserved from caller to gateway, and the counter exists. The third, a share above 0, was met on 2026-12-15, when Juniper set 120. Until the other two are met, the running value is 0.
 
 ### 7. Three stores
 
@@ -448,7 +448,7 @@ An investigation runs in orion-durable-runs. It sends each step to orion-explore
 
 A sentinel look becomes a finding when orion-explorer reads a `changed` row and writes the finding, naming that look. A follow-up from it starts a `work_chain` whose root is the look.
 
-A finding becomes one Temporal Self episode when it joins the agenda. A sentinel surprise about the world is written at once, because hunger reads it there. Thirty looks, of which 27 are stable and 2 unavailable, leave 30 ledger rows and one episode. An item nobody touches for 72 h expires with that reason stored. The 72 h is the life of a promise today, and a setting.
+A finding becomes one Temporal Self episode when it joins the agenda. A sentinel surprise that is an independent prediction error is written at once, because hunger reads it there. Thirty looks, of which 27 are stable and 2 unavailable, leave 30 ledger rows and one episode. An item nobody touches for 72 h expires with that reason stored. The 72 h is the life of a promise today, and a setting.
 
 ### 8. How findings reach Prime
 
@@ -464,10 +464,10 @@ A ripe thread raises AROUSED and can wake Prime. One unsupported finding does ne
 
 **Two roads, and they stay separate.**
 
-- **Hunger** keeps Juniper's rule from PR #4603: a need starts only from something Orion did not write. Sentinel surprises about the world use it. Nothing changes there.
+- **Hunger** keeps the motive design's rule (PR #4603, revision 2.1): a need starts from an independent prediction error or a standing deficit. The rule looks at each prediction and what made its inputs, and not at the organ or the kind of event. A surprise about Orion's own organs can qualify. The expected result of Orion's own act cannot. The sentinel records the facts, and hunger decides. The sentinels document has the details. The bar, the budget and the other gates do not change.
 - **The agenda** is for meaning. A memory, a graph link or Orion's own work may ripen a thread. It has its own ceiling of 8 wakes a day, beside the 24. The 300 s spacing, Juniper's turns first, the self-monitor, the act gates and the body bid all still apply. It cannot raise a hunger need or spend the hunger budget.
 
-**The loop to avoid** is Prime asks for work, the work finds something, and that wakes Prime to ask again. So a finding from a chain that Prime started adds no support to a thread. It comes back as the answer Prime was waiting for. When a commissioned investigation closes, its thread is ripe, and that can wake Prime once. A commissioned look that finds nothing more waits for the next thought.
+**The loop to avoid** is Prime asks for work, the work finds something, and that wakes Prime to ask again. So a finding from a chain that Prime started adds no support to a thread. It comes back as the answer Prime was waiting for. A sentinel finding whose grading record names an act of Prime's adds no support either. When a commissioned investigation closes, its thread is ripe, and that can wake Prime once. A commissioned look that finds nothing more waits for the next thought.
 
 ### 9. The relationship
 
@@ -504,7 +504,7 @@ This is an illustration, not a record of something that happened.
 2. On Sunday the body explorer starts from the charger, because it is warm. It opens two failed docks. Both were at night. It stores a connection and asks for a look at what else runs at night.
 3. The coordinator admits that look: model-free, depth 1. It finds the dream runs.
 4. The memory explorer, also led by the charger, finds a memory from three weeks ago: Juniper moved the dock. That is a connection from another source. The thread now has two independent supports. The thread is ripe, so activation goes to AROUSED.
-5. Prime wakes. The frame shows the thread and the work under way. Prime keeps it and opens an investigation. DEEP WORK. (This step needs a model share above 0.)
+5. Prime wakes. The frame shows the thread and the work under way. Prime keeps it and opens an investigation. DEEP WORK. (This step needs model-assisted exploration switched on.)
 6. The investigation looks for what would make "it is the dream runs" false. One dock failed on a night with no dream run. It returns: the move fits all the records, the dream runs do not.
 7. Prime sets the dream idea aside and takes the dock position to Juniper, or asks curiosity to test it. The dream link has been answered, so it stops pulling.
 
@@ -543,9 +543,9 @@ A measure that Prime controls can be gamed by Prime keeping everything. So "kept
 
 ## Missing questions
 
-One number is open. It is a recommendation, not a decision.
+None is open for Juniper in this document. Build approvals are listed at the end of this section.
 
-**How many of the 600 calls may exploration use?** Today: 0.
+**Answered: how many of the 600 calls may exploration use?** 120 a day (Juniper, issue #5108, 2026-12-15 05:13 UTC). The running value stays 0 until the two conditions in "Model calls" are met. The measurements behind the number:
 
 Measured over 7 days, to 04:47 UTC on 2026-12-15 for the lane waits and 04:34 UTC for the rest:
 
@@ -557,7 +557,7 @@ Measured over 7 days, to 04:47 UTC on 2026-12-15 for the lane waits and 04:34 UT
 
 Version 3 printed 120 and 86 for the first row. That count left out work classes that R33 includes.
 
-*Recommendation:* 120 a day, one fifth of the ceiling.
+120 is one fifth of the ceiling. A proposed split:
 
 | Use | Calls a day | Band it would count in | Rough card time a day |
 |---|---|---|---|
@@ -576,7 +576,9 @@ With it: at most 3 of the 15 daytime calls an hour, so a 10-call investigation t
 - R16 says "a day" and does not say whether that is a Denver calendar day or any 24 hours. *Recommendation:* any 24 hours, the way hunger counts.
 - R16's shed order names "roll-up reads". It does not say whether those are model calls. This design does not guess.
 
-**What still needs Juniper's yes:** each build step, this share, the body-economy tier of the two new families, the band for `exploration`, each database grant, and any change to how the memory resolver decides identity.
+**Answered: may Orion read the graph change log?** Yes (Juniper, issue #5108). `orion_readonly` gets `SELECT` on `substrate_graph_journal`, after a check against the list of blinded columns. Not applied yet.
+
+**What still needs Juniper's yes:** each build step, the body-economy tier of the two new families, the band for `exploration`, every other database grant, and any change to how the memory resolver decides identity.
 
 ## Proposed schema / API changes
 
@@ -617,7 +619,7 @@ Every message is a nudge about a stored row. A lost one costs time, not work.
 | orion-durable-runs | Investigations, and Temporal Self |
 | Cortex | Every model call |
 
-**Cortex gate.** Two verbs: `explore_next_step` and `investigate_thread`. Both go through cortex, with no bypass entry. Both stay off until the three conditions in "Model calls" are met.
+**Cortex gate.** Two verbs: `explore_next_step` and `investigate_thread`. Both go through cortex, with no bypass entry. Both stay off until the two conditions in "Model calls" are met.
 
 **Body economy.** Two new want families, `explore.step` and `explore.investigation`, both tier 2, background priority. A new family's tier is Juniper's call. Their producers must be on the binding list. Model-free looks do not bid, because the economy prices GPU lanes. Their database budget is the limit.
 
@@ -667,8 +669,8 @@ Each step needs Juniper's yes.
 | 3 | Edge table, link writers, working context | December 2 layer A2 is this step's first half | Stored links connect experiences, and the context beats recency alone on held-out reads |
 | 4 | Sentinels: organ first, in shadow | Its own table and read access | Regions are forecast, read and graded. Stable and unavailable are distinct |
 | 5 | Coordinator and explorers: memory, graph, body, organ, intention. In shadow, no model | Step 2. The organ explorer also needs step 4, because it starts from a sentinel's change. Context-led mode also needs step 3 to pass; until then explorers cover and wander | Explorers do bounded multi-step work across domains |
-| 6 | Agenda, threads, Prime's frame section, the answers back. Findings first reach Prime here, by either road | Steps 1, 3 and 5. Sentinel findings also need step 4 to pass its shadow checks | **The loop closes** (below) |
-| 7 | Investigators, then replicant review | Step 6. Investigators: the three conditions in "Model calls". Review: issue #5099 | Investigations test claims against counterevidence. A replicant has shown it can disagree |
+| 6 | Agenda, threads, Prime's frame section, the answers back. Findings first reach Prime here, by the agenda or by hunger | Steps 1, 3 and 5. Sentinel findings also need step 4 to pass its shadow checks | **The loop closes** (below) |
+| 7 | Investigators, then replicant review | Step 6. Investigators: the two conditions in "Model calls". Review: issue #5099 | Investigations test claims against counterevidence. A replicant has shown it can disagree |
 | 8 | Longer work across several processes and organs | Step 7 | Prime sustains it, and presence holds throughout |
 
 **Side by side:** step 4 does not wait for steps 2 and 3, and must not delay step 3. The replay in step 3 starts when the first links exist.
@@ -687,7 +689,7 @@ Each step needs Juniper's yes.
 - No second graph of experience and no second replicant system beside December 2's.
 - No change to what `thought_episode` or the wild hop mean.
 - No second resource market, no second budget of model calls, and no change to the 600, the band limits or the hourly limit.
-- No change to hunger, its budget of 24, or the 300 s spacing.
+- No change to hunger's rule, its bar, its budget of 24, or the 300 s spacing. The one code change is a check that a sentinel finding is independent before it counts.
 - No second sensor forecast for the body.
 
 ## Acceptance checks
@@ -714,7 +716,7 @@ Each step needs Juniper's yes.
 
 **Processes**
 - An explorer crosses at least two domains in a live chain.
-- An explorer's model pick outside the listed options is refused. With the share at 0, no explorer calls a model.
+- An explorer's model pick outside the listed options is refused. While the running share is 0, no explorer calls a model.
 - `orion_explorer` cannot write to the graph or to any table it does not own. Checked live, as that user.
 - No worker starts the dig command line.
 - A failed read is `unavailable`, never `stable`, for every process.
@@ -731,6 +733,7 @@ Each step needs Juniper's yes.
 - A finding from a chain Prime started adds no support to a thread.
 - Two findings from one upstream source count as one support.
 - A thread of Orion's own memories can wake Prime through the agenda, and never raises a hunger need.
+- A sentinel finding that is not an independent prediction error never raises a hunger need. It can support a thread, unless its grading record names an act of Prime's.
 - An item nobody touches expires at 72 h with a reason.
 
 **Relationship**

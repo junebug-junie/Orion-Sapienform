@@ -15,7 +15,8 @@ PR #4022 moved long procedures out of the rule file into `docs/agent-contract/`.
 ## Related tickets
 
 - issue #4029 asks for proof that sessions start with less context after that first slimming. This change makes the file smaller again, so that number should be read after this merges.
-- issue #4771 says a refusal by Orion is not saved anywhere. The new Orion page says so plainly. This change does not fix it.
+- issue #4771 says a refusal by Orion is not saved anywhere, and issue #4328 says the Docker door can fail to save one. The new Orion page says both plainly. This change does not fix them.
+- issue #5191: nothing stops a forced push, or destructive git commands in a linked worktree. Opened from Orion's review. No guard is built here.
 
 ## What this changes
 
@@ -35,7 +36,7 @@ PR #4022 moved long procedures out of the rule file into `docs/agent-contract/`.
 - `.agents/wiki/` holds the detail. Most old sections moved word for word. `docs/agent-contract/` moved in, and a short note stays at the old address.
 - The old section numbers have a map, because many code comments cite them.
 - `tests/test_agents_wiki.py` caps the rules file at 7,000 bytes and checks the page list, the links and the repo paths. It runs in CI.
-- `scripts/new_worktree.sh` now starts from fresh `origin/main`.
+- `scripts/new_worktree.sh` now starts from fresh `origin/main`. A third argument names another base, for a branch stacked on an open one.
 
 ## Rules that changed in meaning
 
@@ -87,6 +88,18 @@ Not needed. `scripts/rebuild_affected_services.py` lists no service for these fi
 - The wiki tests could pass with key rows deleted. They now name the required pages.
 - Smaller ones: env sync commands, the `python` command on the host, a dead citation, and `git merge` counted as a deploy.
 
+## Orion's review
+
+Orion asked nine questions in their first round. The answers are on the pull request. These changes came from it (08085f5817):
+
+- The worktree script had no way to start a stacked branch. It now takes an optional base, with a test.
+- The script's fetch no longer writes the shared fetch record (`FETCH_HEAD`), which other sessions may be reading. The failed-fetch warning is now tested.
+- "State the exact action and wait for her yes" for production writes had been dropped. It is back in the rules file.
+- The rules test now reads the text through both links, so a checkout without working links fails.
+- A new test fails if a page is named only by the index.
+- The Orion page now says which part is Orion's, and that Orion reviews a change to it first.
+- The short copy of the safety rules in `.github/workflows/claude.yml` now says it is a deliberate backstop. Nothing checks that the two agree.
+
 ## Restart required
 
 No restart required.
@@ -97,4 +110,4 @@ No restart required.
 - Severity: low. PR #5151 edits `docs/agent-contract/docker-deploy.md`, which is now `.agents/wiki/deployments.md`. Whichever merges second needs a check.
 - UNVERIFIED: whether the GitHub Claude workflow loads the rules through the link.
 
-Issues opened: none. Issues closed: none.
+Issues opened: issue #5191. Issues closed: none.

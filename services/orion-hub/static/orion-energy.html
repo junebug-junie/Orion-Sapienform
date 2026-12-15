@@ -29,11 +29,13 @@
     }
     body { font-family: Inter, system-ui, sans-serif; }
     #oeTooltip {
-      position: fixed; pointer-events: none; z-index: 20; min-width: 15rem;
+      position: fixed; pointer-events: none; z-index: 20; min-width: min(19rem, calc(100vw - 16px)); max-width: min(24rem, calc(100vw - 16px));
       font-size: 11px; line-height: 1.5; background: #0d0d0d; border: 1px solid var(--axis);
       border-radius: 6px; padding: 8px 10px; color: var(--ink-2);
     }
-    [data-grain][aria-pressed="true"] { background: #374151; color: #fff; }
+    /* !important: the Tailwind CDN injects hover:bg-gray-800 after this sheet, which made the
+       button you just clicked look only hovered. */
+    [data-grain][aria-pressed="true"] { background: #4b5563 !important; color: #fff; font-weight: 600; }
   </style>
 </head>
 <body class="bg-gray-950 text-gray-200 min-h-screen viz">
@@ -49,10 +51,12 @@
       </div>
       <span id="oeStatus" class="text-xs text-amber-400"></span>
     </div>
+    <p id="oePeriod" class="text-xs text-gray-200 -mt-2"></p>
+    <p id="oeSoFar" class="text-xs text-gray-400 -mt-3"></p>
 
     <div class="grid grid-cols-2 md:grid-cols-5 gap-2">
       <div class="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wide text-gray-500">Orion used (share hours)</div>
+        <div class="text-[10px] uppercase tracking-wide text-gray-500">Orion used</div>
         <div id="oeOrionKwh" class="mt-1 font-mono text-lg text-white">unknown</div>
         <div id="oeOrionKwhNote" class="text-[10px] text-gray-500"></div>
       </div>
@@ -68,9 +72,10 @@
       <div class="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
         <div class="text-[10px] uppercase tracking-wide text-gray-500">Orion cost (est.)</div>
         <div id="oeOrionUsd" class="mt-1 font-mono text-lg text-white">unknown</div>
+        <div id="oeOrionUsdNote" class="text-[10px] text-gray-500"></div>
       </div>
       <div class="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
-        <div class="text-[10px] uppercase tracking-wide text-gray-500">House cost</div>
+        <div class="text-[10px] uppercase tracking-wide text-gray-500">House energy charges</div>
         <div id="oeHouseUsd" class="mt-1 font-mono text-lg text-white">unknown</div>
         <div id="oeHouseUsdNote" class="text-[10px] text-gray-500"></div>
       </div>
@@ -78,9 +83,16 @@
 
     <section class="rounded-xl border border-gray-800 p-3" style="background:var(--surface)">
       <h3 class="text-sm font-semibold text-gray-100">Orion's electricity by source, against the whole house</h3>
-      <p class="text-[11px] text-gray-500 mt-0.5">Bars: what each machine and the cabinet AC drew at the wall. Line: the house meter. Hover a period for details.</p>
+      <p class="text-[11px] text-gray-500 mt-0.5">Bars: what each machine and the cabinet AC drew at the wall. Line: the house meter. Hover a period for kWh and $ side by side.</p>
       <div id="oeLegend" class="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[11px] text-gray-300"></div>
       <div id="oeKwhChart" class="mt-2 w-full"></div>
+    </section>
+
+    <section class="rounded-xl border border-gray-800 p-3" style="background:var(--surface)">
+      <h3 class="text-sm font-semibold text-gray-100">The same in RMP dollars: Orion's electricity cost by source, against the house's energy charges</h3>
+      <p class="text-[11px] text-gray-500 mt-0.5">Bars: each source's kWh at the Rocky Mountain Power next-kWh rate for that hour, which is what it adds to the bill. Line: RMP's charges for all the kWh the house used, without its fixed monthly charge (about $12). Hours RMP has not sent yet have no price, so recent bars can be short. Bars count every hour RMP has priced; the tiles count only hours both meters have, so a bar can be higher than its tile. Before tax. Hover for kWh and $ side by side.</p>
+      <div id="oeUsdLegend" class="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[11px] text-gray-300"></div>
+      <div id="oeUsdChart" class="mt-2 w-full"></div>
     </section>
 
     <section class="rounded-xl border border-gray-800 p-3" style="background:var(--surface)">
@@ -100,12 +112,14 @@
       <summary class="text-sm font-semibold text-gray-200 cursor-pointer">What these numbers do and don't include</summary>
       <ul class="mt-2 list-disc pl-5 space-y-1">
         <li>athena: its server management chip (iLO) reading at the power supply. circe and hecate: the smart power strip (PDU) at the wall. Hecate draws power even when it is "off".</li>
-        <li>Cabinet cooling: the portable AC on the Shelly Z-Wave plug.</li>
-        <li><strong>Not measured:</strong> prometheus, the network switch, the UPS's own losses, monitors. Orion's real share is somewhat higher than shown.</li>
-        <li>Per-machine history starts 2026-09-22 and cooling 2026-09-26; nothing older was kept.</li>
-        <li>RMP data arrives about a day late and has a hole from mid-August to mid-September. A dashed house line means that period's RMP data is incomplete.</li>
+        <li>Cabinet cooling: the portable AC on the Shelly Z-Wave plug. It reads near zero in winter, when the AC is off.</li>
+        <li><strong>Not measured:</strong> the network switch, the UPS's own losses, monitors. Orion's real share is somewhat higher than shown.</li>
+        <li>History starts 2026-09-22 for athena and circe, 2026-09-26 for cooling and 2026-10-03 for hecate; nothing older was kept. Hours before a machine's first reading count without it.</li>
+        <li>RMP data arrives about a day late and has a hole from August 7 to September 17. A dashed house line means that period's RMP data is incomplete.</li>
         <li>RMP reports each hour as a whole number of kWh. Rounding mostly cancels out over a day (about ±1.5%), but not within an hour.</li>
-        <li>Orion cost prices each Orion hour at the house's next-kWh rate that hour. Under block pricing, that is what Orion adds to the bill. Costs are before tax.</li>
+        <li>The tiles show one period of the chosen time frame, named above them: the last finished one that both Orion's meters and the RMP meter cover for at least 90% of its hours. When there is none yet, the one they cover for the most hours. The line below gives the period still running.</li>
+        <li>"≥" before a number: some hours of that period are missing (a meter lost them, or RMP has not sent or priced them), so the real figure is higher.</li>
+        <li>Orion cost prices each Orion hour at the house's next-kWh rate that hour. Under block pricing, that is what Orion adds to the bill. Costs are before tax and leave out RMP's fixed monthly charge (about $12), so the house figure is lower than the printed bill.</li>
       </ul>
     </details>
   </div>

@@ -287,10 +287,11 @@ Gate smoke runs deterministic unit tests (greeting skip + substantive propose). 
 
 ## Missed turns
 
-The bus does not resend. A chat turn published while this service is down or restarting never arrives. Every `MEMORY_CLASSIFY_RETRY_INTERVAL_SEC`, `app/missed_turns.py` finds saved turns that no episode holds, between 10 minutes and 72 hours old, and places them:
+The bus does not resend. A chat turn published while this service is down or restarting never arrives. Every `MEMORY_CLASSIFY_RETRY_INTERVAL_SEC`, `app/missed_turns.py` finds saved turns that no episode holds, between 10 minutes and 72 hours old. One that is still missing on the next pass is placed:
 
-- in the open episode, in time order, when they fall inside it or after it;
-- in their own closed episode (`close_reason = late:missed_turn`) when the episode beside them has already closed. It is published and distilled like any other. Its memories carry the date they were written, not the date of the chat.
+- in the open episode, in time order, by the same boundary rule as a live turn. If the rule says the turn starts something new, the episode is split at it;
+- at the front of the open episode, when Orion's message was missed and Juniper's reply to it was not;
+- otherwise, when the episode beside it has already closed, in its own closed episode (`close_reason = late:missed_turn`). It is published and distilled like any other, but orion-durable-runs skips the supersede check for it: distilled late, its memories would look newer than things said since. They carry the date they were written, not the date of the chat.
 
 Orion's own messages are included. It uses no model, so it also runs while circe rests. Each find logs a `memory_turns_missed_live` warning with the turn ids. Switch: `MEMORY_EPISODE_SHADOW_ENABLED`. The legacy consolidation windows do not get these turns. Older turns: `scripts/restore_missed_turns.py`.
 

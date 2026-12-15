@@ -51,13 +51,25 @@ def test_rule_matches_the_live_publisher(prompt, meta, origin):
 
 def _row(**over):
     return {"correlation_id": "c1", "prompt": "hi", "response": "hey", "spark_meta": "{}", "client_meta": None,
-            "turn_origin": None, "session_id": "s", "created_at": datetime(2026, 12, 14, 3, 57), **over}
+            "turn_origin": None, "session_id": "s", "created_at": datetime(2026, 12, 14, 3, 57), "prior_prompt_at": None, **over}
 
 
 def test_orions_own_message_is_a_turn_and_a_claude_room_row_is_not():
     turn, _ = missed.turn_from_row(_row(prompt=None, client_meta='{"unsolicited": true}'))
     assert (turn.initiated_by, turn.prompt) == ("orion", "")
     assert missed.turn_from_row(_row(client_meta='{"room_claude": {"prompt": "x"}}')) is None
+
+
+def test_phase_is_recomputed_from_junipers_previous_message_unless_it_was_saved():
+    turn, _ = missed.turn_from_row(_row(prior_prompt_at=datetime(2026, 12, 13, 20, 0)))
+    assert turn.spark_meta["conversation_phase"]["phase_change"] == "long_gap"
+    stamped = json.dumps({"conversation_phase": {"phase_change": "same_breath"}})
+    turn, _ = missed.turn_from_row(_row(spark_meta=stamped, prior_prompt_at=datetime(2026, 12, 13, 20, 0)))
+    assert turn.spark_meta["conversation_phase"]["phase_change"] == "same_breath"
+
+
+def test_a_blank_reply_is_not_a_turn():
+    assert missed.turn_from_row(_row(response="\n")) is None
 
 
 def test_discarded_platforms_stay_out():

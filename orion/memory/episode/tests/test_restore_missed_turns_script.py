@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -25,6 +27,16 @@ def test_the_two_pairs_become_two_episodes_closed_by_no_turn():
     assert {(e["episode_status"], e["close_reason"], e["closing_turn_id"]) for e in eps} == {
         ("closed", "late:missed_turn", None)}
     assert eps[0]["last_turn_at"].startswith("2026-12-04T06:47")   # memories are dated from this
+
+
+def test_run_refuses_a_turn_the_service_already_placed(monkeypatch):
+    async def fetch(_pool, _sql, _params=None):
+        return [{"episode_id": "theirs", "cid": "a"}, {"episode_id": "mine", "cid": "b"}]
+
+    monkeypatch.setattr(R.B, "_load_plan", lambda: {"episodes": [{"episode_id": "mine", "turn_ids": ["a", "b"]}]})
+    monkeypatch.setattr(R.B, "_fetch", fetch)
+    with pytest.raises(SystemExit, match="theirs"):
+        asyncio.run(R.refuse_if_held_elsewhere(argparse.Namespace(dsn="x")))
 
 
 def test_a_row_the_live_path_would_not_send_is_refused():

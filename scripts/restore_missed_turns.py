@@ -72,6 +72,17 @@ def build_episodes(rows: list[dict[str, Any]], clock_rows: list[dict[str, Any]],
     return episodes
 
 
+async def refuse_if_held_elsewhere(args: argparse.Namespace) -> None:
+    """The running service places missed turns too. If it got to one first, writing the plan would
+    remember that turn twice."""
+    episodes = B._load_plan()["episodes"]
+    mine = {e["episode_id"] for e in episodes}
+    held = await B._fetch(B.OneShotPool(args.dsn), HELD_SQL, {"ids": [t for e in episodes for t in e["turn_ids"]]})
+    held = [h for h in held if h["episode_id"] not in mine]
+    if held:
+        raise SystemExit(f"already in another episode, re-plan without them: {held}")
+
+
 async def cmd_plan(args: argparse.Namespace) -> int:
     pool = B.OneShotPool(args.dsn)
     ids = list(dict.fromkeys(args.turn_ids))
@@ -116,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "dry-run":
         args.episodes, args.exchanges = 10**6, 0  # every planned episode
         return B.cmd_dry_run(args)
+    asyncio.run(refuse_if_held_elsewhere(args))
     args.limit, args.confirmation_asks = 0, False
     return B.cmd_run(args)
 

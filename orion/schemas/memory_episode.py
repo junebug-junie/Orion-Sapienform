@@ -21,6 +21,11 @@ MEMORY_EPISODE_CLOSED_KIND = "memory.episode.closed.v1"
 
 EpisodeStatus = Literal["closed", "skipped"]
 
+# close_reason of an episode made of turns found after the conversation around them was already
+# closed (issue #5194). It is distilled late, so its memories must not count as newer than, and
+# retire, memories of things said since: the distiller skips the supersede check for it.
+CLOSE_MISSED_TURN = "late:missed_turn"
+
 
 class MemoryEpisodeClosedV1(BaseModel):
     """One shadow episode closed under boundary Rule 3.

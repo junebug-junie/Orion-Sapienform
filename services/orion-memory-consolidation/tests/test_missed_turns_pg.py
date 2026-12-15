@@ -64,6 +64,7 @@ def world():
             self.pool, self.bus = pool, _Bus()
             self.store = EpisodeShadowStore(pool, missed.settings)
             self.now = datetime.now(timezone.utc)
+            missed._seen_missing.clear()
 
         async def save(self, corr, hours_ago, *, orion=False, spark_meta=None):
             """A row in the chat log, as orion-sql-writer leaves it (naive UTC)."""
@@ -74,14 +75,20 @@ def world():
                 json.dumps({"unsolicited": True}) if orion else None, at.replace(tzinfo=None))
             return at
 
-        async def live(self, corr, hours_ago, *, orion=False):
+        async def live(self, corr, hours_ago, *, orion=False, phase=None):
             """Saved, and also seen live."""
             at = await self.save(corr, hours_ago, orion=orion)
+            meta = {"conversation_phase": {"phase_change": phase}} if phase else {}
             turn = MemoryTurnPersistedV1(correlation_id=corr, prompt="" if orion else "hello", response="reply",
-                                         created_at=at, initiated_by="orion" if orion else "juniper")
+                                         created_at=at, spark_meta=meta, initiated_by="orion" if orion else "juniper")
             await self.store.observe_turn(turn, {}, legacy_close_reason=None)
 
         async def run(self):
+            """Two passes: a turn is placed only once it was already missing on the pass before."""
+            await self.one_pass()
+            return await self.one_pass()
+
+        async def one_pass(self):
             return await missed.place_missed_turns(pool=self.pool, bus=self.bus, episode_store=self.store)
 
         async def episodes(self):
@@ -139,6 +146,61 @@ def test_missed_turn_after_a_long_silence_closes_the_stale_episode(world):
         await w.run()
         assert await w.episodes() == [("closed", ["a"]), ("open", ["b"])]
         assert [e["turn_ids"] for e in w.bus.closed] == [["a"]]
+        # Closed when found, so the daily report and the distill reconciler still see it.
+        assert (datetime.now(timezone.utc) - datetime.fromisoformat(w.bus.closed[0]["closed_at"])).total_seconds() < 60
+    world(t)
+
+
+def test_a_missed_first_message_of_the_day_splits_the_episode_it_falls_inside(world):
+    """Yesterday's episode has no timer. Today's opener is lost, the next turn joins yesterday."""
+    async def t(w):
+        await w.live("yesterday", 20.0)
+        await w.save("opener", 1.0)
+        await w.live("followup", 0.95, phase="same_breath")
+        assert await w.episodes() == [("open", ["yesterday", "followup"])]
+        await w.run()
+        assert await w.episodes() == [("closed", ["yesterday"]), ("open", ["opener", "followup"])]
+        assert [e["turn_ids"] for e in w.bus.closed] == [["yesterday"]]
+    world(t)
+
+
+def test_orions_missed_message_joins_the_reply_that_was_seen_live(world):
+    async def t(w):
+        await w.live("old", 20.0)
+        await w.save("orion", 1.2, orion=True)
+        await w.live("reply", 1.0, phase="long_gap")
+        await w.run()
+        assert await w.episodes() == [("closed", ["old"]), ("open", ["orion", "reply"])]
+        assert [e["turn_ids"] for e in w.bus.closed] == [["old"]]   # no Orion-only episode
+    world(t)
+
+
+def test_a_turn_still_on_its_way_is_not_placed_on_the_first_sighting(world):
+    async def t(w):
+        await w.live("a", 1.0)
+        await w.save("slow", 0.5)
+        assert await w.one_pass() == 0
+        assert await w.episodes() == [("open", ["a"])]
+        assert await w.one_pass() == 1
+        assert await w.episodes() == [("open", ["a", "slow"])]
+    world(t)
+
+
+def test_one_bad_row_does_not_hold_up_the_others(world, monkeypatch):
+    async def t(w):
+        await w.live("a", 2.0)
+        await w.save("bad", 1.8)
+        await w.save("good", 1.5)
+        real = w.store._observe
+
+        async def observe(conn, shadow, *a, **k):
+            if shadow.correlation_id == "bad":
+                raise RuntimeError("boom")
+            return await real(conn, shadow, *a, **k)
+
+        monkeypatch.setattr(w.store, "_observe", observe)
+        await w.run()
+        assert await w.episodes() == [("open", ["a", "good"])]
     world(t)
 
 
@@ -149,7 +211,7 @@ def test_orions_message_and_the_reply_to_it_get_their_own_episode_once_theirs_ha
         await w.save("orion", 21.0, orion=True)
         await w.save("reply", 20.8)
         await w.live("b", 20.6)
-        await w.live("c", 1.0)      # next day: closes [a, b]
+        await w.live("c", 1.0)      # the next evening: closes [a, b]
         assert await w.run() == 2
         assert sorted(await w.episodes()) == [("closed", ["a", "b"]), ("closed", ["orion", "reply"]), ("open", ["c"])]
         late = next(e for e in w.bus.closed if e["turn_ids"] == ["orion", "reply"])

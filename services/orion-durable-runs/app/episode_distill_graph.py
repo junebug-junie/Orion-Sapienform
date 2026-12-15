@@ -45,7 +45,7 @@ from orion.memory.episode.distill import (
 )
 from orion.memory.episode.validate import coverage, validate_distillation
 from orion.schemas.gpu_pool import GpuLeaseRefV1
-from orion.schemas.memory_episode import EpisodeDistillBriefV1
+from orion.schemas.memory_episode import CLOSE_MISSED_TURN, EpisodeDistillBriefV1
 
 LoadFn = Callable[[EpisodeDistillBriefV1], Awaitable[dict[str, Any]]]
 """brief -> {"turns": [turn state dicts], "candidate_referents": [keys]}."""
@@ -252,6 +252,8 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
             return {}
         from orion.memory.episode.supersede import skipped_supersede_plan
 
+        if (state.get("brief") or {}).get("close_reason") == CLOSE_MISSED_TURN:
+            return {"supersede": skipped_supersede_plan("late_missed_turn")}
         try:
             return await admission.execute(
                 {**dict(state),

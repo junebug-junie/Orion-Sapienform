@@ -39,11 +39,12 @@ def when(stamp: str | None) -> float:
     return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else 0.0
 
 
-def commands_in(block: dict) -> list[str]:
-    """A Bash call's command, or the shell strings written inside a REPL script."""
+def commands_in(block: dict, hook) -> list[str]:
+    """What a tool call runs, or the shell strings written inside a REPL script."""
     given = block.get("input") or {}
-    if block.get("name") in {"Bash", "Monitor"}:
-        return [str(given.get("command") or "")]
+    name = str(block.get("name") or "")
+    if name in {"Bash", "Monitor"} or "ctx_" in name and "execute" in name:
+        return [hook.command_text({"tool_name": name, "tool_input": given})]
     if block.get("name") == "REPL":
         code = str(given.get("code") or "")
         return [a or b or c for a, b, c in re.findall(
@@ -51,7 +52,7 @@ def commands_in(block: dict) -> list[str]:
     return []
 
 
-def transcripts(root: Path, since: float):
+def transcripts(root: Path, since: float, hook):
     """(session id, time, cwd, command) for every shell command in the window, subagents included."""
     for path in root.glob("-mnt-scripts-Orion*/**/*.jsonl"):
         if path.stat().st_mtime < since:
@@ -70,7 +71,7 @@ def transcripts(root: Path, since: float):
                     continue
                 for block in content:
                     if isinstance(block, dict) and block.get("type") == "tool_use":
-                        for command in commands_in(block):
+                        for command in commands_in(block, hook):
                             yield row.get("sessionId"), at, row.get("cwd") or "/", command
 
 
@@ -101,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
 
     seen, flagged, sessions, slowest = 0, [], set(), 0.0
     verdicts: dict[tuple[str, str], list[str]] = {}
-    for session, at, cwd, command in transcripts(args.projects, since):
+    for session, at, cwd, command in transcripts(args.projects, since, hook):
         seen += 1
         sessions.add(session)
         if (command, cwd) not in verdicts:

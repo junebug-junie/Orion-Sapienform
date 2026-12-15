@@ -40,6 +40,8 @@ When a Claude session tries to deploy, restart or stop a live service, Juniper g
 - In `bypassPermissions` mode the hook refuses, because a prompt is not certain there.
 - Every decision leaves one line in `~/.orion/deploy_permission.jsonl`: refused, asked, or ran. "Ran" after "asked" is Juniper's yes.
 - The prompt for one service names the running containers it can stop, read from docker.
+- The hook also reads commands run through the context-mode MCP tools, which do not use Bash.
+- At session start, `scripts/check_rebuild_log.py` reports a Claude session that deployed with no recorded yes.
 - `scripts/install_deploy_permission_gate.py` installs the hook in the user settings, so sessions in old worktrees are covered. A session-start check reports a missing or stale copy.
 
 ## Outcome moved
@@ -58,11 +60,11 @@ Claude Code user settings, two deploy scripts, the repo's session-start hooks.
 
 - `scripts/hooks/deploy_permission_gate.py`: the hook
 - `scripts/install_deploy_permission_gate.py`: install, check, remove
-- `scripts/check_rebuild_log.py`: reports the new PERMISSION_HOOK step when it fails twice
+- `scripts/check_rebuild_log.py`: reports the new PERMISSION_HOOK step when it fails twice, and a deploy with no recorded yes
 - `scripts/replay_deploy_permission_gate.py`: replays past sessions and counts missed deploys
 - `scripts/safe_docker_build.sh`, `scripts/rebuild_services_from_git_diff.sh`: refuse an unasked Claude session
 - `.claude/settings.json`: session-start check that the installed hook is current
-- `.github/workflows/orion-static-gates.yml`, `tests/conftest.py`, `tests/scripts/test_deploy_permission_gate.py`: tests
+- `.github/workflows/orion-static-gates.yml`, `tests/conftest.py`, `tests/scripts/test_deploy_permission_gate.py`, and three other test files in `tests/scripts/`: tests
 - `CLAUDE.md`, `docs/agent-contract/docker-deploy.md`: the rule and how it works
 
 ## Schema / bus / API changes
@@ -139,6 +141,13 @@ file that does not exist was refused by the hook; an ordinary command ran.
   - Fix: the test uses its own home folder. The two rows are still in the log.
   - Evidence: the log did not grow during the full run.
 
+- Finding (Orion, round 3): commands run through the context-mode MCP tools never reached the hook.
+  - Fix: the matcher and the reader cover ctx_batch_execute, ctx_execute and ctx_execute_file.
+  - Evidence: test_commands_run_through_the_context_mode_tools_are_read_too. No such call exists in 21 days of transcripts on athena.
+- Finding (Orion, round 3): an installed hook that a session did not load was silent.
+  - Fix: the session-start check compares the agent board with the decision log. A preflight no longer writes a board line.
+  - Evidence: test_a_deploy_with_no_recorded_yes_is_reported, test_a_preflight_writes_no_board_line.
+
 ## Restart required
 
 ```text
@@ -148,10 +157,10 @@ No restart required. The deploy-script refusals take effect when main is pulled 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: no prompt has been answered yet. The prompt was seen on athena in auto mode at 10:15Z and was still waiting at 10:57Z; the command had not run. What a yes and a no do is UNVERIFIED (issue #5145).
+- Concern: no prompt has been answered yet. The prompt was seen on athena in auto mode at 10:15Z. It closed at 12:15Z with no answer, and the command never ran. What a yes and a no do is UNVERIFIED (issue #5145).
 - Mitigation: an unanswered prompt does not run the command.
 - Severity: medium
-- Concern: the copy installed on athena is the first version, without the decision log and the container list. circe has no hook (issue #5144).
+- Concern: the copy installed on athena is from commit 353214c969, before the round 3 fixes, so it does not read the context-mode tools. circe has no hook (issue #5144).
 - Mitigation: the first deploy run after the merge refreshes it on each host. UNVERIFIED live until a PERMISSION_HOOK line appears in `~/.orion/post_pull_rebuild.log`.
 - Severity: low
 - Concern: Claude's sentence only has to have four words. Nothing checks that it is true.

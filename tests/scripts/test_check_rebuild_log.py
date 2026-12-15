@@ -7,6 +7,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("check_rebuild_log", ROOT / "scripts" / "check_rebuild_log.py")
 crl = importlib.util.module_from_spec(_spec)
@@ -23,6 +25,13 @@ INCIDENT = """\
 2026-10-29T07:21:40Z pid=3250904 head=b79bbb519 START orion-harness-governor up -d --build
 """.splitlines(keepends=True)
 NOW = datetime(2026, 10, 29, 17, 0, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.fixture(autouse=True)
+def _own_files(tmp_path, monkeypatch):
+    """Never read this host's real agent board or permission log."""
+    monkeypatch.setenv("ORION_AGENT_BOARD_PATH", str(tmp_path / "board"))
+    monkeypatch.setenv("ORION_DEPLOY_PERMISSION_LOG", str(tmp_path / "permission"))
 
 
 def _dead(_pid):
@@ -200,3 +209,54 @@ def test_two_same_blind_gate_failures_are_reported() -> None:
     out = crl.stuck_steps([_step("2026-12-02T09:00:00Z", f), _step("2026-12-02T10:00:00Z", f)])
     assert len(out) == 1 and "BLIND_GATE" in out[0] and "reason=arm_key" in out[0]
     assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", f), _step("2026-12-02T10:00:00Z", "BLIND_GATE ok unswept=0")]) == []
+
+
+# --- a Claude session that deployed with no recorded yes (Orion's review of PR #5140, round 3) ---
+
+def _board(at: str, session: str | None, service: str = "orion-hub", verb: str = "up -d") -> str:
+    payload = {"session_id": session, "thread_summary": f"docker compose {verb} for services/{service}/docker-compose.yml"}
+    return json.dumps({"at": f"2026-12-16T{at}:00.5+00:00", "type": "presence_upserted",
+                       "payload": payload if session else {k: v for k, v in payload.items() if k != "session_id"}}) + "\n"
+
+
+def _perm(at: str, event: str, session: str = "s1") -> str:
+    return json.dumps({"at": f"2026-12-16T{at}:00Z", "event": event, "session_id": session}) + "\n"
+
+
+AT_20 = datetime(2026, 12, 16, 20, 0, tzinfo=timezone.utc).timestamp()
+FIRST = _perm("01:00", "refused", "other")      # the log exists from 01:00
+
+
+@pytest.mark.parametrize("board,log,said", [
+    ([_board("10:00", "s1")], [FIRST], "shows Juniper was not asked"),                                     # hook not loaded
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "refused")], "shows Juniper was not asked"),
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked")], "asked but no yes is recorded"),           # a no, then a deploy
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked"), _perm("10:02", "ran")], None),              # yes; ran is written at the end
+    ([_board("10:00", "s1")], [FIRST, _perm("09:59", "asked", "s2"), _perm("10:02", "ran", "s2")], "not asked"),   # another session's yes
+    ([_board("19:59", "s1")], [FIRST, _perm("19:58", "asked")], None),                                     # still running
+    ([_board("10:00", None)], [FIRST], None),                                                              # not a Claude session
+    ([_board("10:00", "s1", verb="build")], [FIRST], None),
+    ([_board("00:30", "s1")], [FIRST], None),                                                              # before the hook existed
+    ([_board("10:00", "s1")], [], None),                                                                   # no log on this host
+    (["not json docker compose \"session_id\"\n"], [FIRST, "broken\n"], None),
+])
+def test_a_deploy_with_no_recorded_yes_is_reported(board, log, said) -> None:
+    out = crl.unasked_deploys(board, log, now=AT_20)
+    assert len(out) == (1 if said else 0)
+    if said:
+        assert said in out[0] and "s1 deployed orion-hub" in out[0] and "Tell Juniper" in out[0]
+
+
+def test_one_session_is_one_report_and_old_ones_stop() -> None:
+    board = [_board("10:00", "s1"), _board("10:05", "s1", "orion-thought")]
+    [text] = crl.unasked_deploys(board, [FIRST], now=AT_20)
+    assert "deployed orion-hub, orion-thought (last 2026-12-16T10:05:00Z)" in text
+    assert crl.unasked_deploys(board, [FIRST], now=AT_20 + 80 * 3600) == []
+
+
+def test_the_session_start_report_carries_it_without_a_rebuild_log(tmp_path, capsys, monkeypatch) -> None:
+    (tmp_path / "board").write_text(_board("10:00", "s1"))
+    (tmp_path / "permission").write_text(FIRST)
+    monkeypatch.setattr(crl.time, "time", lambda: AT_20)
+    crl.main(["--log", str(tmp_path / "missing"), "--session-start"])
+    assert "s1 deployed orion-hub" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]

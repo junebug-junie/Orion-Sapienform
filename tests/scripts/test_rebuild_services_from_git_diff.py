@@ -174,6 +174,7 @@ def _run(
     env["FAKE_MIGRATIONS"] = migrations
     # Never append to the operator's real ~/.orion/post_pull_rebuild.log.
     env["ORION_REBUILD_LOG"] = str(tmp_path / "post_pull_rebuild.log")
+    env["ORION_DEPLOY_PERMISSION_LOG"] = str(tmp_path / "deploy_permission.jsonl")
     env.pop("ORION_POST_MERGE_REBUILD", None)
     env.pop("ORION_POST_PULL_SANDBOX_SYNC", None)
     env.pop("ORION_POST_PULL_READONLY_VIEW", None)

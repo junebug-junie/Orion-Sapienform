@@ -199,8 +199,10 @@ fi
 # path or from a subdirectory, and cwd is not guaranteed to be the repo root
 # even in normal use. `$0`'s directory is always this repo's scripts/, where
 # agent_board.py lives as a sibling file.
+# A preflight changes nothing, so it announces nothing: a board "up" line means a real one
+# (scripts/check_rebuild_log.py compares those lines with Juniper's recorded yes).
 _SCRIPT_DIR_FOR_BOARD=$(cd "$(dirname "$0")" && pwd)
-if [ -f "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" ] && command -v python3 >/dev/null 2>&1; then
+if [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" != "1" ] && [ -f "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" ] && command -v python3 >/dev/null 2>&1; then
     if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
         python3 "$_SCRIPT_DIR_FOR_BOARD/agent_board.py" heartbeat \
             --summary "docker compose $* for services/$SERVICE/$COMPOSE_FILE_NAME" \

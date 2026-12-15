@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pty
+import re
 import subprocess
 import sys
 import time
@@ -249,6 +250,36 @@ def test_with_the_reason_juniper_is_asked_and_never_auto_allowed(live, command):
 ])
 def test_a_reason_that_does_not_cover_the_deploy_is_refused(live, command):
     assert _hook(live, command)[0] == "deny"
+
+
+CTX = "mcp__plugin_context-mode_context-mode__ctx_"
+
+
+@pytest.mark.parametrize("tool,given,expected", [
+    ("batch_execute", {"commands": [{"label": "a", "command": "ls"}, {"label": "b", "command": "git pull"}]}, "deny"),
+    ("batch_execute", {"commands": json.dumps([{"label": "a", "command": "git pull"}])}, "deny"),
+    ("batch_execute", {"commands": [{"label": "a", "command": f"{ASK} git pull"}]}, "ask"),
+    ("batch_execute", {"commands": [{"label": "a", "command": "cd {wt}"}, {"label": "b", "command": "git pull"}]}, "deny"),
+    ("batch_execute", {"commands": [{"label": "a", "command": "cd {wt} && git pull"}, {"label": "b", "command": "git log"}]}, None),
+    ("execute", {"language": "shell", "code": "docker restart orion-athena-hub"}, "deny"),
+    ("execute", {"language": "python", "code": "import subprocess\nsubprocess.run(['git', 'pull'])"}, "deny"),
+    ("execute", {"language": "python", "code": "print('git pull')"}, None),
+    ("execute_file", {"path": "x", "language": "python", "code": "import os\nos.system('docker restart orion-athena-hub')"}, "deny"),
+    ("search", {"queries": ["git pull"]}, None),
+])
+def test_commands_run_through_the_context_mode_tools_are_read_too(live, tool, given, expected):
+    given = json.loads(json.dumps(given).replace("{wt}", str(live["wt"])))
+    out = _event(live, "PreToolUse", "", "call-1", tool_name=CTX + tool, tool_input=given)
+    assert (json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else None) == expected
+
+
+def test_the_registered_matcher_covers_the_tools_that_run_commands():
+    spec = importlib.util.spec_from_file_location("installer", INSTALLER)
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    covered = ["Bash", "Monitor", CTX + "execute", CTX + "batch_execute", CTX + "execute_file", "mcp__context-mode__ctx_execute"]
+    assert all(re.search(installer.MATCHER, name) for name in covered)
+    assert not any(re.search(installer.MATCHER, name) for name in ["BashOutput", "Read", CTX + "search", "mcp__x__execute"])
 
 
 def test_a_deploy_inside_a_script_file_is_found(live):
@@ -548,4 +579,4 @@ def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     hooks = json.loads(settings.read_text())["hooks"]
     assert set(hooks) == {"PreToolUse", "SessionStart"}
     left = hooks["PreToolUse"]
-    assert left == [{"matcher": "Bash|Monitor", "hooks": [mine]}, other]
+    assert [g["hooks"] for g in left] == [[mine], other["hooks"]]

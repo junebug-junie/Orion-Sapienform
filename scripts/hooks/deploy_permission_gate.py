@@ -24,6 +24,10 @@ Every decision is one line in ~/.orion/deploy_permission.jsonl (see record()).
 Install: python3 scripts/install_deploy_permission_gate.py (copies this file to ~/.claude/hooks and
 registers it in the USER settings, so sessions in old worktrees are covered too).
 
+It covers Bash, Monitor and the context-mode MCP tools that run commands. Another MCP server that runs
+commands needs its tool added to MATCHER in the installer and to command_text() here.
+check_rebuild_log.py reports, at session start, a deploy by a Claude session that has no yes in this log.
+
 Known gaps, disclosed:
   - It reads command text. Raw docker or ssh calls built inside a program it does not read get past.
     This stops a session that deploys without thinking, not one that sets out to evade it.
@@ -841,8 +845,9 @@ def log_path() -> str:
 
 
 def record(event: str, payload: dict, **fields) -> None:
-    """One line per decision: refused, asked, ran. "ran" after "asked" is Juniper's yes. "asked" with no
-    "ran" is a no, or a prompt nobody answered: Claude Code reports neither, so this cannot tell which.
+    """One line per decision: refused, asked, ran. "ran" after "asked" is Juniper's yes. This log never
+    holds a no: "asked" with no "ran" is a no or a prompt nobody answered, and Claude Code tells hooks neither.
+    The session's transcript can tell: a no leaves a tool result "The user doesn't want to proceed".
     The command itself is left out, because it can hold a secret; tool_use_id finds it in the transcript.
     Never breaks the decision."""
     try:
@@ -876,6 +881,27 @@ def record_ran(payload: dict, command: str) -> None:
             record("ran", payload, asked_at=row["at"], matched_by=by, what=row.get("what"),
                    failed=payload.get("hook_event_name") == "PostToolUseFailure")
             return
+
+
+def command_text(payload: dict) -> str:
+    """What this tool call runs, as shell text. The context-mode MCP tools run commands without Bash:
+    ctx_batch_execute takes a list, ctx_execute and ctx_execute_file take code in a language."""
+    tool, given = str(payload.get("tool_name") or ""), payload.get("tool_input") or {}
+    if tool.endswith("ctx_batch_execute"):
+        items = given.get("commands") or []
+        if isinstance(items, str):
+            try:
+                items = json.loads(items)
+            except ValueError:
+                items = [items]
+        texts = [str(i.get("command") or "") if isinstance(i, dict) else str(i) for i in items]
+        return "\n".join(f"(\n{t}\n)" for t in texts if t.strip())       # one command's cd does not reach the next
+    if tool.endswith(("ctx_execute", "ctx_execute_file")):
+        code = str(given.get("code") or "")
+        if tool.endswith("ctx_execute") and (given.get("language") or "shell") in SHELLS | {"shell"}:
+            return code
+        return f"python3 - <<'ORION_PROGRAM_END'\n{code}\nORION_PROGRAM_END" if code.strip() else ""
+    return str(given.get("command") or "")
 
 
 def decide(command: str, cwd: str, facts: dict | None = None) -> tuple[str, str] | None:
@@ -923,7 +949,7 @@ def decide(command: str, cwd: str, facts: dict | None = None) -> tuple[str, str]
 def main() -> None:
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
-        command = str((payload.get("tool_input") or {}).get("command") or "")
+        command = command_text(payload)
         cwd = str(payload.get("cwd") or os.getcwd())
     except Exception:
         return

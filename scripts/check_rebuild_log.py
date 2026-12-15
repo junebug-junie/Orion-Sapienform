@@ -45,6 +45,8 @@ CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
 STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM|PERMISSION_HOOK) (?:retry )?(?P<verdict>\S+)"
                   r"(?: reason=(?P<reason>\S+))?")
 STUCK_RUNS = 2
+BOARD_UP = re.compile(r"docker compose (?:\S+ )*?up\b")
+YES_WINDOW_S = 6 * 3600   # a yes to one git pull covers every service that pull deploys, over a long run
 STUCK_VERDICTS = ("failed", "skipped")
 # Skips that are the intended state, not a step gone quiet: an operator's kill switch (reason=disabled), a host with
 # no sql-db (circe), a sandbox retry that is already queued. no_sql_db_container is the pre-round-2 wording of the circe
@@ -208,22 +210,78 @@ def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_
     return out
 
 
+def unasked_deploys(board_lines, permission_lines, *, now: float, max_age_hours: float = 72.0) -> list[str]:
+    """One text per Claude session that deployed with no yes from Juniper in the permission log.
+    The wrapper writes a board line with the session id for every "up", without the permission hook, so this
+    catches a hook that is installed but was not loaded by that session. Only deploys after the log's first
+    line count: before it, there was no hook to ask."""
+    rows = []
+    for raw in permission_lines:
+        try:
+            row = json.loads(raw)
+            rows.append((_when(row["at"]), row["event"], row.get("session_id")))
+        except (ValueError, KeyError, TypeError):
+            continue
+    if not rows:
+        return []
+    start = min(at for at, _, _ in rows)
+    found: dict[str, tuple[str, set[str], bool]] = {}
+    for raw in board_lines:
+        if '"session_id"' not in raw or "docker compose" not in raw:
+            continue
+        try:
+            row = json.loads(raw)
+            at, body = _when(row["at"]), row["payload"]
+            session, summary = body["session_id"], str(body.get("thread_summary") or "")
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not session or at < start or now - at > max_age_hours * 3600 or not BOARD_UP.match(summary):
+            continue
+        before = {e for t, e, s in rows if s == session and at - YES_WINDOW_S <= t <= at + 60}
+        # A yes is written when the command ends, and one pull can deploy for hours.
+        after = any(e == "ran" and s == session and t >= at for t, e, s in rows)
+        if "asked" in before and ("ran" in before or after or now - at < YES_WINDOW_S):
+            continue
+        _, services, asked = found.get(session, ("", set(), False))
+        found[session] = (row["at"][:19] + "Z", services | {summary.rsplit("services/", 1)[-1].split("/")[0]},
+                          asked or "asked" in before)
+    return [
+        f"Claude session {session} deployed {', '.join(sorted(services))} (last {at}), and "
+        + ("Juniper was asked but no yes is recorded. " if asked else "the permission log shows Juniper was not asked. ")
+        + "Tell Juniper. Either that session had not loaded the deploy permission hook, or Juniper typed the command in a "
+          "terminal that session started. Evidence: ~/.orion/agent-board.jsonl and ~/.orion/deploy_permission.jsonl."
+        for session, (at, services, asked) in found.items()]
+
+
+def _when(stamp: str) -> float:
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+def _lines(path: str) -> list[str]:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.readlines()
+    except OSError:
+        return []
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     default_log = os.environ.get("ORION_REBUILD_LOG") or str(Path.home() / ".orion" / "post_pull_rebuild.log")
     parser.add_argument("--log", default=default_log)
+    parser.add_argument("--board", default=os.environ.get("ORION_AGENT_BOARD_PATH")
+                        or str(Path.home() / ".orion" / "agent-board.jsonl"))
+    parser.add_argument("--permission-log", default=os.environ.get("ORION_DEPLOY_PERMISSION_LOG")
+                        or str(Path.home() / ".orion" / "deploy_permission.jsonl"))
     parser.add_argument("--max-age-hours", type=float, default=72.0)
     parser.add_argument("--mark", action="store_true")
     parser.add_argument("--session-start", action="store_true")
     args = parser.parse_args(argv)
-    try:
-        with open(args.log, encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-    except OSError:
-        return 0
+    lines = _lines(args.log)
     now = time.time()
     died = died_runs(lines, now=now, max_age_hours=args.max_age_hours)
     texts = [report(r) for r in died] + stuck_steps(lines, now=now, max_age_hours=args.max_age_hours)
+    texts += unasked_deploys(_lines(args.board), _lines(args.permission_log), now=now, max_age_hours=args.max_age_hours)
     if not texts:
         return 0
     if args.session_start:

@@ -63,7 +63,7 @@ tests/scripts/test_new_worktree.py, tests/scripts/test_pull_request_brief_gate.p
 orion/fcc/tests/test_claude_spawn.py: pass
 
 Whole tests/scripts folder: 1371 passed, 2 failed (test_eval_vision_organ_replay.py, a pydantic error).
-Both pass when run alone.
+Both pass when run alone, and both fail the same way in the full run on main.
 ```
 
 `test_claude_spawn.py` had one failure on main already (it looked for an old sentence in the agent file). Fixed here.

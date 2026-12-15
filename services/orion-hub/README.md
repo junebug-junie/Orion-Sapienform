@@ -5299,6 +5299,16 @@ Opening or closing the modal never changes playback; only the pill's Play/Stop, 
 panel's own Listen/Stop, or a sensor dropout do. While the pill wants sound the 1 Hz
 poller keeps feeding it even with the Cabinet section hidden — live playback dies
 without that feed, so both the poller guard and `deactivate()` ask the pill first.
+They ask two questions: `wantsPlayback()` ("don't silence my sound") blocks any stop,
+and `needsLiveFeed()` ("don't starve my fetches") is mode-aware — a wanted *history*
+session plays from its buffer, so the 1 Hz poll stands down and the pill's watcher
+brings it back when she switches to live. The button mirrors the instrument, not just
+the pill's own intent: sound started anywhere (Listen in the Cabinet subtab) repaints
+it to Stop, and emerald certifies `Instrument.audible` — a running AudioContext with
+at least one unmuted voice — not merely `armed`. A want that cannot play is bounded:
+five consecutive audio failures or two minutes of stale sensors ends it loudly —
+watcher off, poller stood down, notice and tooltip name the reason, and one Play
+press tries again.
 
 The chat-card pill has its own live eval — the only check that drives a rendered
 page, native Web Audio, and the real 1 Hz poller together:
@@ -5315,7 +5325,9 @@ history fixture to now — so "the poller sustains playback" is proven against
 *synthetic* freshness, not a live sensor. It runs both Cabinet-section page states:
 hidden (the chat-card default) and un-hidden-but-off-screen (after she has used the
 Cabinet subtab, where the section's own class keeps polling and only `onModalClose()`
-stands it down). Nothing in CI runs it; treat it as a manual gate whose JSON output
+stands it down). It also proves the give-up path live (broken Web Audio → label/title
+read Play, polls stop rising, one press restarts) and that a backgrounded tab does not
+stop a wanted pill. Nothing in CI runs it; treat it as a manual gate whose JSON output
 is the evidence. Because Hub's static JS is baked into the image, a check against the
 *deployed* hub needs an image rebuild plus one real chat-card open.
 

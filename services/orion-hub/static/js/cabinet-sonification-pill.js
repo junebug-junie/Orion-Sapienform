@@ -15,7 +15,16 @@
   const WATCH_MS = 500;
   // Consecutive Listen attempts that had fresh data but never armed (audio blocked).
   const MAX_ARM_ATTEMPTS = 5;
+  // How long playback may stay wanted with sensors dark before the pill gives up out
+  // loud: watcher off, wanted cleared, poller stood down, notice + tooltip say why.
+  // Without this a sensor lane going dark for a day keeps poll + ambient + cooling
+  // running at 1 Hz forever with no consumer (review Q4).
+  const GIVE_UP_MS = 120000;
   const NOTICE_STALE = 'Cabinet sensors are not reporting fresh data — playback stays silent until they do.';
+  const NOTICE_GAVE_UP = 'Playback gave up — the cabinet sensors have not reported fresh data for two minutes. Press Play to try again.';
+  // Give-up clears `wanted`, so in this state the button reads "Play" and its title is
+  // the play title: one press restarts, and NOTICE_AUDIO's "press Play again" matches
+  // what she actually sees (review Q7).
   const NOTICE_AUDIO = 'Playback could not start — press Play again, or Listen in the panel.';
 
   function mount() {
@@ -38,6 +47,10 @@
     // Why playback is silent right now, for the button's tooltip: the row has no room
     // for a sentence, and the modal notice only exists while the modal is open.
     let silenceReason = '';
+    // Set when the watcher gave up (sensors dark / audio refused): the want is cleared,
+    // so without this the tooltip would lose the reason exactly when she most wants to
+    // know it -- a give-up must be visible, not something to hunt for (review Q4).
+    let gaveUpReason = '';
 
     function panel() {
       return document.getElementById('cabinetSonification');
@@ -121,29 +134,65 @@
     const PLAYING_CLASSES = ['text-emerald-200', 'bg-emerald-500/10'];
     function renderPlay() {
       const instrument = root.OrionCabinetSonification;
-      const playing = !!(instrument && (instrument.armed || instrument.starting));
-      playButton.setAttribute('aria-pressed', String(wanted));
+      // Emerald certifies audible, not armed: a running AudioContext with at least one
+      // unmuted voice (Instrument.audible). Stubs without the getter fall back to
+      // armed||starting. Wanted-but-silent (muted everything, suspended context) stays
+      // amber and says so -- "playing" over silence would be a lie (review Q6).
+      const playing = !!(instrument && (typeof instrument.audible === 'boolean'
+        ? instrument.audible
+        : (instrument.armed || instrument.starting)));
+      // The button reflects the instrument even when sound started without it --
+      // Listen in the Cabinet subtab, or a watcher arm -- so it never reads "Play"
+      // while my cabinet is audible; pressing it then stops rather than re-plays
+      // (review Q2).
+      const on = wanted || playing;
+      playButton.setAttribute('aria-pressed', String(on));
       const label = document.getElementById('sonificationPlayLabel');
-      if (label) label.textContent = wanted ? 'Stop' : 'Play';
+      if (label) label.textContent = on ? 'Stop' : 'Play';
       // The swap rides the .hidden utility class, not the hidden attribute: `hidden`
       // is an HTMLElement property that SVG elements do not implement, so setting it
       // on an <svg> is a JS expando that never touches the DOM (caught by the live
       // browser eval -- the stop square stayed invisible with the attribute "off").
       const iconPlay = document.getElementById('sonificationIconPlay');
       const iconStop = document.getElementById('sonificationIconStop');
-      if (iconPlay) iconPlay.classList.toggle('hidden', wanted);
-      if (iconStop) iconStop.classList.toggle('hidden', !wanted);
+      if (iconPlay) iconPlay.classList.toggle('hidden', on);
+      if (iconStop) iconStop.classList.toggle('hidden', !on);
       playButton.classList.remove(...IDLE_CLASSES, ...WAITING_CLASSES, ...PLAYING_CLASSES);
-      playButton.classList.add(...(playing ? PLAYING_CLASSES : wanted ? WAITING_CLASSES : IDLE_CLASSES));
+      playButton.classList.add(...(playing ? PLAYING_CLASSES : on ? WAITING_CLASSES : IDLE_CLASSES));
       playButton.title = playing
         ? 'Cabinet sonification is playing — press to stop'
-        : wanted
+        : on
           ? `Wanted, not playing${silenceReason ? ': ' + silenceReason : ''} — press to stop`
-          : 'Play the cabinet instrument live, at its current settings';
+          : gaveUpReason
+            ? `Playback gave up (${gaveUpReason}) — press Play to try again`
+            : 'Play the cabinet instrument live, at its current settings';
     }
 
     function stopWatch() {
       if (watchTimer !== null) { root.clearInterval(watchTimer); watchTimer = null; }
+    }
+
+    // Give up out loud instead of waiting forever: clear the want, end the watcher,
+    // stand the poller down when nothing else consumes it, and say why in the notice
+    // and the tooltip. The button falls back to "Play", so "press Play again" is one
+    // press, not two (reviews Q4/Q7).
+    function giveUp(full, short) {
+      wanted = false;
+      stopWatch();
+      gaveUpReason = short;
+      const instrument = root.OrionCabinetSonification;
+      if (instrument) instrument.stop(short === 'sensors dark' ? 'Sensors dark too long' : 'Playback could not start');
+      standDownPollerIfUnused();
+      setNotice(full, short);
+    }
+
+    // With nothing wanting sound and the Cabinet section off screen, the poller has
+    // no consumer left -- stand it down. Used by Stop, close, and every give-up.
+    function standDownPollerIfUnused() {
+      const panelEl = panel();
+      if (!holding && !(panelEl && onScreen(panelEl)) && root.OrionCabinetSensors) {
+        root.OrionCabinetSensors.deactivate();
+      }
     }
 
     // Pressing Listen needs a fresh payload or tick() stops within one beat, so arm
@@ -151,10 +200,14 @@
     // as playback is wanted -- modal open or not: it retries the first arm instead of
     // giving up after a few seconds, and re-arms if a sensor dropout stops playback
     // underneath her. Her Stop clears `wanted`, which ends the watcher, so a
-    // deliberate stop sticks wherever she pressed it.
+    // deliberate stop sticks wherever she pressed it. The retry is bounded: sensors
+    // dark for GIVE_UP_MS (counted in ticks, not wall time, so it behaves the same
+    // under faked timers) gives up loudly -- notice, tooltip, poller stood down --
+    // rather than polling forever with no consumer (review Q4).
     function watchInstrument(instrument) {
       stopWatch();
       armAttempts = 0;
+      let staleTicks = 0;
       let historyRequested = !!instrument.history;
       const tick = () => {
         if (!wanted) { stopWatch(); return; }
@@ -167,29 +220,35 @@
             const sensors = root.OrionCabinetSensors;
             if (sensors && sensors.ensureSensorHistory) sensors.ensureSensorHistory();
           }
+          // A buffer that ran to its end is a natural finish, not a dropout: re-arming
+          // would replay it forever under a still-wanted pill. Stand down instead.
+          if (instrument.finished) { setNotice('Historical playback finished — press Replay in Options to hear it again.', 'historical playback finished'); stopWatch(); return; }
           if (instrument.armed || instrument.starting) { setNotice('', ''); armAttempts = 0; return; }
-          if (armAttempts >= MAX_ARM_ATTEMPTS) {
-            setNotice(NOTICE_AUDIO, 'audio would not start');
-            stopWatch();
-            return;
-          }
+          if (armAttempts >= MAX_ARM_ATTEMPTS) { giveUp(NOTICE_AUDIO, 'audio would not start'); return; }
           armAttempts += 1;
           setNotice('', '');
           instrument.listen();
           renderPlay(); // listen() sets `starting` synchronously; show it right away
           return;
         }
+        // Live mode needs the feed: switching back from history (where the poller
+        // stood down as unused) re-arms it here rather than waiting out a stale give-
+        // up. isActive() keeps this from hammering the API every 500 ms.
+        const sensors = root.OrionCabinetSensors;
+        if (sensors && sensors.isActive && !sensors.isActive()) ensurePoller();
         const payload = freshPayload();
-        if (!payload || !playable(payload)) { setNotice(NOTICE_STALE, 'sensors are not reporting fresh data'); return; }
+        if (!payload || !playable(payload)) {
+          staleTicks += 1;
+          if (staleTicks >= GIVE_UP_MS / WATCH_MS) { giveUp(NOTICE_GAVE_UP, 'sensors dark'); return; }
+          setNotice(NOTICE_STALE, 'sensors are not reporting fresh data');
+          return;
+        }
         // A confirmed arm clears the budget: it counts *consecutive* failures, so a
         // long session with several transient dropouts never runs out and blames audio.
         if (instrument.armed || instrument.starting) { setNotice('', ''); armAttempts = 0; return; }
-        if (armAttempts >= MAX_ARM_ATTEMPTS) {
-          setNotice(NOTICE_AUDIO, 'audio would not start');
-          stopWatch();
-          return;
-        }
+        if (armAttempts >= MAX_ARM_ATTEMPTS) { giveUp(NOTICE_AUDIO, 'audio would not start'); return; }
         armAttempts += 1;
+        staleTicks = 0;
         setNotice('', '');
         instrument.receive(payload);
         instrument.listen();
@@ -203,6 +262,17 @@
     // is wanted or the modal holds the panel, it must keep running even with the
     // Cabinet section hidden -- that is what lets sound play from a closed chat card.
     function wantsPlayback() { return wanted; }
+
+    // But a wanted session only needs THIS feed while it runs live: a history session
+    // plays from its buffer, so keeping 1 Hz latest+ambient+cooling fetches alive for
+    // it is waste with no consumer (review Q5). cabinet-sensors.js asks this before
+    // deciding whether an off-screen panel stands the poller down; wantsPlayback still
+    // guards "don't stop my sound" separately.
+    function needsLiveFeed() {
+      if (!wanted) return false;
+      const instrument = root.OrionCabinetSonification;
+      return !instrument || instrument.mode !== 'history';
+    }
 
     function ensurePoller() {
       const sensors = root.OrionCabinetSensors;
@@ -219,6 +289,7 @@
       const instrument = root.OrionCabinetSonification;
       if (!instrument || wanted) return;
       wanted = true;
+      gaveUpReason = '';
       setNotice('', '');
       ensurePoller();
       watchInstrument(instrument);
@@ -226,15 +297,11 @@
 
     function stop(reason) {
       wanted = false;
+      gaveUpReason = ''; // her deliberate stop is not a give-up: no stale reason in the tooltip
       stopWatch();
       const instrument = root.OrionCabinetSonification;
       if (instrument) instrument.stop(reason);
-      // With nothing wanting sound and the Cabinet section off screen, the poller has
-      // no consumer left -- stand it down.
-      const panelEl = panel();
-      if (!holding && !(panelEl && onScreen(panelEl)) && root.OrionCabinetSensors) {
-        root.OrionCabinetSensors.deactivate();
-      }
+      standDownPollerIfUnused();
       setNotice('', '');
     }
 
@@ -250,6 +317,7 @@
       if (el.id === 'cabinetSoundListen') {
         if (!wanted) {
           wanted = true;
+          gaveUpReason = '';
           setNotice('', '');
           ensurePoller();
           if (root.OrionCabinetSonification) watchInstrument(root.OrionCabinetSonification);
@@ -311,7 +379,15 @@
     }
 
     playButton.addEventListener('click', () => {
-      if (wanted) stop('Stopped from pill');
+      // The button reads Stop whenever sound is running OR wanted -- so pressing it
+      // in either state stops. Sound that started without the pill (Listen in the
+      // Cabinet subtab) still stops from here, which is what the label promises
+      // (review Q2).
+      const instrument = root.OrionCabinetSonification;
+      const playing = !!(instrument && (typeof instrument.audible === 'boolean'
+        ? instrument.audible
+        : (instrument.armed || instrument.starting)));
+      if (wanted || playing) stop('Stopped from pill');
       else play();
     });
     openButton.addEventListener('click', open);
@@ -327,8 +403,10 @@
       holdsPanel: () => holding,
       isOpen: () => !modalRoot.classList.contains('hidden'),
       isWanted: () => wanted,
-      // cabinet-sensors.js asks this before self-deactivating its 1 Hz poller.
+      // cabinet-sensors.js asks these before self-deactivating its 1 Hz poller:
+      // wantsPlayback = "don't silence my sound", needsLiveFeed = "don't starve my feed".
       wantsPlayback,
+      needsLiveFeed,
       play,
       stop,
       open,

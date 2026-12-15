@@ -70,8 +70,12 @@ def test_play_starts_live_without_the_modal_and_the_modal_never_touches_playback
     assert "instrument.listen()" in js
     assert "watchInstrument(instrument)" in js
     # The watcher belongs to `wanted`, not the modal: close() must not stop sound.
+    # Quote-blind on purpose (review Q10): a substring pin on one spelling of the old
+    # call passes vacuously if it is ever rewritten with double quotes or a new reason.
+    # Pin the whole close() body instead: no instrument stop, under any spelling.
     assert "if (!wanted) stopWatch();" in js
-    assert "instrument.stop('Modal closed')" not in js
+    close_body = js.split("function close()", 1)[1].split("\n    }", 1)[0]
+    assert ".stop(" not in close_body, "close() must never touch playback, quote style aside"
     # The sensors module exposes the last payload, a history-free arm, and keeps polling
     # while the modal holds the panel or the pill wants sound.
     assert "getLatest: function ()" in sensors
@@ -82,14 +86,48 @@ def test_play_starts_live_without_the_modal_and_the_modal_never_touches_playback
 
 
 def test_playback_survives_the_guards_that_stop_an_off_screen_panel() -> None:
-    # Two guards stop playback when the panel is not visible; pill playback runs with
-    # the Cabinet section hidden and nothing open, so both need the pill exemption.
+    # Every off-screen guard needs the pill exemption; pill playback runs with the
+    # Cabinet section hidden and nothing open, and switching Hub tabs is the likeliest
+    # way she'd use "sound keeps playing" -- so visibilitychange asks pillWants() too.
     instr = INSTRUMENT_JS.read_text(encoding="utf8")
     assert "pillWants()" in instr
     assert "!visible() && !pillWants()" in instr
+    assert "if (document.hidden && !pillWants()) instrument.stop('Page hidden');" in instr
+    # pagehide keeps NO exemption: the document is going away and its audio with it.
+    assert "root.addEventListener('pagehide', () => instrument.stop('Page hidden'));" in instr
     sensors = SENSORS_JS.read_text(encoding="utf8")
-    # deactivate() must not starve a wanted pill (live sound dies a beat after its feed).
-    assert 'if (pillWantsPlayback() || modalHoldsPanel()) return;' in sensors
+    # deactivate() splits into two questions (review Q5): never silence a wanted pill,
+    # and stand the feed down only when nothing consumes it (a wanted history session
+    # plays from its buffer, so 1 Hz fetches stop; the pill's watcher brings them back).
+    assert 'if (!pillWantsPlayback() && !modalHoldsPanel() && window.OrionCabinetSonification)' in sensors
+    assert "if (pillNeedsLiveFeed() || modalHoldsPanel()) return;" in sensors
+    # History delivery must not be gated on the 1 Hz feed being active: a wanted
+    # history session stands that feed down, and its buffer arrives via ensureSensorHistory.
+    assert "if ((state.active || pillWantsPlayback()) && window.OrionCabinetSonification) window.OrionCabinetSonification.receiveHistory" in sensors
+
+
+def test_the_pill_tells_the_truth_about_sound_and_gives_up_loudly() -> None:
+    """Review round-2 pins: the button mirrors the instrument, and a give-up is visible."""
+    instr = INSTRUMENT_JS.read_text(encoding="utf8")
+    js = PILL_JS.read_text(encoding="utf8")
+    sensors = SENSORS_JS.read_text(encoding="utf8")
+    # Emerald certifies audible (running AudioContext + an unmuted voice), not armed.
+    assert "get audible()" in instr
+    assert "this.context.state === 'running'" in instr
+    assert "instrument.audible" in js
+    # Sound that starts without the pill repaints it: onChange renders the pill, looked
+    # up lazily because this script loads before the pill's.
+    assert "typeof pill.render === 'function') pill.render();" in instr
+    # A history buffer that finishes is a natural stop, not a dropout to re-arm forever.
+    assert "this.finished = true;" in instr
+    assert "if (instrument.finished)" in js
+    # Sensors dark gets a deadline, and the reason survives the cleared want so the
+    # tooltip still says why (review Q4).
+    assert "GIVE_UP_MS" in js
+    assert "gaveUpReason" in js
+    assert "NOTICE_GAVE_UP" in js
+    # The live-feed exemption is mode-aware: history wants sound, not this feed.
+    assert "needsLiveFeed" in js and "pillNeedsLiveFeed()" in sensors
 
 
 def test_pill_reports_why_playback_is_silent_and_stops_are_respected_everywhere() -> None:

@@ -14,7 +14,8 @@ This belongs to the plan to give each service its own limited database login ins
 
 ## Related tickets
 
-- Closed chat windows stopped becoming memories because the login could not read or write the memory tables: issue #5152. This PR does not close it, because a newly closed chat window has not been seen going through yet.
+- Closed chat windows stopped becoming memories because the login could not read or write the memory tables: issue #5152. This PR closes it. Fixes #5152. The 15 windows that consolidated after the live grants used the same code a newly closed window uses.
+- A window that fails three times is given up until the next restart, and 20 of those block newer ones: issue #5213. Found in Orion's review and not fixed here, because it changes the service.
 - The check that compares a service's SQL with its permissions cannot see SQL in shared code: issue #5056. That blind spot let this bug through. This PR covers one service by hand and leaves the ticket open.
 
 ## What this changes
@@ -130,7 +131,7 @@ No restart required.
 - Severity: low
 - Concern: the list of shared files is kept by hand.
 - Mitigation: issue #5056 tracks the general fix.
-- Issues opened: issue #5152, issue #5205. Issues closed: none.
+- Issues opened: issue #5152, issue #5205, issue #5213. Issues closed on merge: issue #5152.
 
 ## PR link
 

@@ -18,6 +18,7 @@ Epic issue #5159: give Orion a persistent presence and a mind that thinks across
 - Build the whole presence design in four stages: issue #5159.
 - The memory resolver can treat two different things with the same name as one: issue #5113. Not fixed here. It is why a name match never becomes a link.
 - A finished reminiscence leaves no row in the diary: issue #5049. Not in this stage, so reminiscences get no links yet.
+- A new release of a forecasting helper breaks Orion's forecasts on any fresh install. Opened and fixed here. Fixes #5201
 - The checks on Orion's read-only database login cannot log in since the postgres change: issue #5102. Not fixed here. It is why one test fails on this machine.
 
 ## What this changes
@@ -185,7 +186,11 @@ The first pass writes about 7,800 links from old records, plus the reading links
 - Concern: until the second grant is applied, the post-pull blind check reports it as missing.
 - Mitigation: apply it in the same session.
 
-Issues opened: none. Issues closed: none. Issue #5155 closes with the live proofs.
+- Severity: low
+- Concern: one commit here is not part of Stage A. It pins `cmdstanpy==1.3.2` for orion-prediction, because version 2.0.0 came out on 2026-12-15 and breaks every forecast on a fresh install (issue #5201). The CI check cannot pass without it.
+- Mitigation: the pin is the version already running live. Merging rebuilds orion-prediction if the post-pull rebuild picks it up.
+
+Issues opened: issue #5201. Issues closed: issue #5201. Issue #5155 closes with the live proofs.
 
 ## PR link
 

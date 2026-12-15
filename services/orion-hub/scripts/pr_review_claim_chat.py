@@ -82,7 +82,7 @@ async def handle_pr_review_claim_chat(
         result.get("outcome"),
         result.get("ok"),
         correlation_id,
-        " ".join(prompt.split()),  # "already_reading" stores no row, so this line is its only record
+        " ".join(prompt.split()),  # the only record when Hub has no thread for the PR, or its write failed
     )
     return {
         "ok": bool(result.get("ok")),

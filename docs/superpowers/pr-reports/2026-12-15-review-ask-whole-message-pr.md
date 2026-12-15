@@ -113,6 +113,9 @@ Not run. No Docker, dependency or boot config changed.
 - Finding: the first independent review (commit 6ee246641a) raised four findings.
   - Fix: commit eb3d9ce0d9.
   - Evidence: cases in `tests/test_pr_review_claim_workflow.py`.
+- Finding: the round 3 review (commit 37765060ed) found one stale comment and no behaviour bugs.
+  - Fix: the comment in pr_review_claim_chat.py is corrected.
+  - Evidence: next commit.
 - Finding: the second independent review (commit eb3d9ce0d9) found nothing blocking, and one medium finding: some natural asks no longer match.
   - Fix: not fixed, on purpose. Juniper's rule is not to patch misses by growing a word list. A missed ask still reaches Orion. A false match swallows her message and starts a review.
   - Evidence: the missed phrasings are listed under "What this does not do".

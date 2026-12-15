@@ -116,7 +116,7 @@ def test_the_real_registry_lists_the_16_retired_tables() -> None:
 
     reg = yaml.safe_load((REPO / drift.REGISTRY).read_text(encoding="utf-8"))
     dropped = drift.dropped_tables(reg)
-    assert len(dropped) == 16
+    assert len(dropped) == 17
     assert all(by.startswith("services/orion-sql-db/manual_migration_") for by in dropped.values())
     unattributed = {e["table"] for e in reg["unattributed"]}
     assert set(dropped) <= unattributed

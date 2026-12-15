@@ -1,6 +1,6 @@
 ## Why this exists
 
-Orion stopped turning finished chats into memories from December 12 to December 15. The service that does it, orion-memory-consolidation, had moved to its own limited database login, and that login was missing ten tables it needs. The access was restored on the live database on December 15 with Juniper's yes. The repo's setup file still left it out, so building that login again on a fresh database would have brought the bug back.
+One of the two ways Orion turns finished chats into memories stopped working from December 12 to December 15. This is the older way: a closed chat window becomes a row in `memory_crystallizations`. The newer way, which writes `episode_memory`, kept working. The service behind the older way, orion-memory-consolidation, had moved to its own limited database login, and that login was missing ten tables it needs. The access was restored on the live database on December 15 with Juniper's yes. The repo's setup file still left it out, so building that login again on a fresh database would have brought the bug back.
 
 ## The broader arc
 
@@ -14,7 +14,7 @@ This belongs to the plan to give each service its own limited database login ins
 
 ## Related tickets
 
-- Finished chats stopped becoming memories because the login could not read or write the memory tables: issue #5152. This PR does not close it, because a newly closed chat window has not been seen going through yet.
+- Closed chat windows stopped becoming memories because the login could not read or write the memory tables: issue #5152. This PR does not close it, because a newly closed chat window has not been seen going through yet.
 - The check that compares a service's SQL with its permissions cannot see SQL in shared code: issue #5056. That blind spot let this bug through. This PR covers one service by hand and leaves the ticket open.
 
 ## What this changes
@@ -25,17 +25,19 @@ Building this login from the repo now gives it everything it needs to save memor
 
 - It does not change the live database. The access is already there.
 - It does not fix the blind spot for every service. The new test uses a list kept by hand, so a newly imported shared module can still be missed.
-- It does not restore the daily memory reports for December 11, 12 and 13, which were never written.
+- It adds no alarm. Nothing told anyone during the three days, and nothing would next time: issue #5205.
 
 ## Summary
 
 - Added ten tables for `orion-memory-consolidation` to the table registry: two read-only, eight written.
 - Re-rendered the role file from the registry with `orion/postgres/role_sql.py`.
 - Added a test that reads the SQL in the seven shared files this service runs and compares it with the role's grants.
+- Added that test file to the static checks on GitHub. It had never run there since it was created on December 11.
+- Listed `substrate_prediction_raw_reading` as dropped on purpose, so the live drift check passes again.
 
 ## Outcome moved
 
-On December 15 at 17:57Z, after the live grants, the 16 windows still stuck all finished: 15 consolidated, 1 skipped. They made 13 memories. The first grant alone had let 5 earlier windows finish as skipped at 17:27Z.
+On December 15 at 17:57Z, after the live grants, the 16 windows still stuck all finished: 15 consolidated, 1 skipped. They made 13 rows in `memory_crystallizations` (7 active, 6 proposed). The first grant alone had let 5 earlier windows finish as skipped at 17:27Z.
 
 ## Current architecture
 
@@ -43,13 +45,15 @@ The registry lists which service uses which table. A role file is rendered from 
 
 ## Architecture touched
 
-The Postgres table registry, one role file and one test file. No service code.
+The Postgres table registry, one role file, two test files and one GitHub workflow line. No service code.
 
 ## Files changed
 
 - `config/integration/postgres_table_writers.yaml`: records the ten tables
 - `scripts/sql/2026-12-11_create_role_orion_memory_consolidation.sql`: re-rendered
 - `tests/test_d1_swing1_role_sql.py`: the regression test
+- `.github/workflows/orion-static-gates.yml`: runs that test on every pull request
+- `tests/test_check_postgres_live_drift.py`: the dropped-table count is now 17
 - `docs/superpowers/pr-reports/2026-12-15-memory-consolidation-grants-pr.md`: this report
 
 ## Schema / bus / API changes
@@ -72,8 +76,8 @@ The Postgres table registry, one role file and one test file. No service code.
 ## Tests run
 
 ```text
-pytest -q tests/test_d1_swing1_role_sql.py tests/test_d1_exo_role_sql.py tests/test_check_postgres_live_drift.py tests/test_check_postgres_table_writers.py
-71 passed
+pytest -q tests/test_check_postgres_table_writers.py tests/test_check_postgres_live_drift.py tests/test_d1_exo_role_sql.py tests/test_d1_swing1_role_sql.py tests/test_pg_scram_verifier.py
+78 passed
 
 The first version of the new test against main's registry: 1 failed (it listed the missing grants)
 Every new privilege (17) is required by the test's scan: 17 guarded, 0 unguarded
@@ -91,7 +95,7 @@ None. This is a permissions list; there is no model behavior to measure.
 ```text
 scripts/check_postgres_live_drift.py (read-only, from this branch):
   missing grants: none; extra grants: none
-  overall FAIL for one table this PR does not touch: public.substrate_prediction_raw_reading is in the registry, not live
+  overall ok
 scripts/rebuild_affected_services.py --plan: no services to rebuild
 ```
 
@@ -105,7 +109,15 @@ scripts/rebuild_affected_services.py --plan: no services to rebuild
   - Evidence: SELECT on `memory_concept_relation_decisions` is now guarded.
 - Finding: three shared files were left out of the list.
   - Fix: added.
-  - Evidence: 71 tests pass.
+  - Evidence: 78 tests pass.
+- Finding (Orion): the regression test was in no GitHub check.
+  - Fix: added to the Postgres table-writer gate.
+  - Evidence: `.github/workflows/orion-static-gates.yml`.
+- Finding (Orion): the live drift check was already red for an unrelated table.
+  - Fix: the table was dropped on purpose (issue #3505), so it is now listed that way.
+  - Evidence: `check_postgres_live_drift: ok`.
+- Finding (Orion): the report said 13 memories without naming the table.
+  - Fix: it now says `memory_crystallizations`, and says the `episode_memory` path kept working.
 
 ## Restart required
 
@@ -118,8 +130,8 @@ No restart required.
 - Severity: low
 - Concern: the list of shared files is kept by hand.
 - Mitigation: issue #5056 tracks the general fix.
-- Issues opened: issue #5152. Issues closed: none.
+- Issues opened: issue #5152, issue #5205. Issues closed: none.
 
 ## PR link
 
-See the pull request for branch fix/memory-consolidation-grants.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5182

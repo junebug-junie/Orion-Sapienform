@@ -31,7 +31,7 @@ def _aggregate():
     keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and not n.decorator_list)
             or (isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                 and n.targets[0].id in {"_DEFAULT_PERIODS", "_SOURCE_ORDER", "_COOLING", "_SHARE_MIN_COVERED_SEC",
-                                       "_RETIRED_AFTER"})]
+                                       "_RETIRED_FROM"})]
     future = ast.parse("from __future__ import annotations").body
     space = {"date": date, "datetime": datetime, "timedelta": timedelta, "timezone": timezone, "ZoneInfo": ZoneInfo,
              "Any": Any, "Iterable": Iterable, "Mapping": Mapping, "Optional": Optional}
@@ -52,7 +52,7 @@ def _payload(space, grain: str) -> dict:
     return space["aggregate_orion_energy"](
         orion_rows=orion_rows, house_rows=house_rows, price_rows=price_rows, grain=grain,
         periods=space["_DEFAULT_PERIODS"][grain], tz=ZoneInfo("America/Denver"), now=NOW,
-        source_spans=[{"source": s, "first_hour": ORION_START, "last_hour": NOW.replace(minute=0)}
+        source_spans=[{"source": s, "first_hour": ORION_START}
                       for s in ("athena", "circe", "cooling")])
 
 

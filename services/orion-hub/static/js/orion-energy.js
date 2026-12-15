@@ -72,7 +72,18 @@
   function short(part, whole) {
     return whole > 0 && (part || 0) < 0.995 * whole;
   }
+  // Orion's meters missed hours of this period: what was recorded is a floor. The running hour is
+  // not finished, and the hourly rows are up to 10 minutes behind, so a running period gets 1 h of slack.
+  function unmeasured(b, hoursMeasured) {
+    return short(hoursMeasured, Math.floor(b.hours_elapsed) - (b.complete ? 0 : 1));
+  }
+  function orionKwhPartial(b) {
+    return b.orion_kwh !== null && unmeasured(b, b.measured_hours);
+  }
   function orionUsdPartial(b) {
+    return orionKwhPartial(b) || orionPricePartial(b);
+  }
+  function orionPricePartial(b) {
     return b.orion_kwh !== null && short(b.orion_priced_kwh, b.orion_kwh);
   }
   function sourceUsdPartial(b, s) {
@@ -90,7 +101,7 @@
   function tooltipRows(b, sources) {
     var rows = [];
     var usdBy = b.usd_by_source || {};
-    var oPart = orionUsdPartial(b), hPart = houseUsdPartial(b);
+    var oPart = orionPricePartial(b), mPart = orionKwhPartial(b), hPart = houseUsdPartial(b);
     sources.forEach(function (s) {
       var kwh = b.kwh_by_source[s];
       var covered = b.covered_hours_by_source[s];
@@ -100,14 +111,16 @@
           ? Math.min(100, Math.round((covered / b.hours_elapsed) * 100)) + "% of the time measured"
           : "";
       }
+      var lost = unmeasured(b, covered);
       rows.push({ swatch: colorFor(s, sources), name: sourceName(s),
-                  kwh: kwh === undefined ? "unknown" : fmtKwh(kwh),
-                  usd: kwh === undefined ? "unknown" : atLeast(fmtUsd(usdBy[s]), sourceUsdPartial(b, s)), note: note });
+                  kwh: kwh === undefined ? "unknown" : atLeast(fmtKwh(kwh), lost),
+                  usd: kwh === undefined ? "unknown" : atLeast(fmtUsd(usdBy[s]), lost || sourceUsdPartial(b, s)), note: note });
     });
     rows.push({
-      name: "Orion total", kwh: fmtKwh(b.orion_kwh), usd: atLeast(fmtUsd(b.orion_usd), oPart), strong: true,
+      name: "Orion total", kwh: atLeast(fmtKwh(b.orion_kwh), mPart), usd: atLeast(fmtUsd(b.orion_usd), mPart || oPart), strong: true,
       note: b.orion_kwh === null ? "no Orion data" : b.orion_usd === null ? "no RMP price for these hours yet"
         : oPart ? "≥: $ covers " + fmtKwh(b.orion_priced_kwh) + "; the rest has no RMP price"
+        : mPart ? "≥: every machine was measured in " + hours(b.measured_hours) + " of " + hours(b.hours_elapsed) + " h"
         : "$ at the next-kWh rate, pre-tax",
     });
     rows.push({
@@ -147,7 +160,8 @@
       if (best < 0 || b.overlap_hours > buckets[best].overlap_hours) best = i;
     }
     if (!buckets.length) return null;
-    return best < 0 ? { bucket: buckets[buckets.length - 1], why: "none" } : { bucket: buckets[best], why: "some" };
+    var lostFeed = buckets.some(function (x) { return x.house_hours && x.partial_hours; });
+    return best < 0 ? { bucket: buckets[buckets.length - 1], why: "none", lostFeed: lostFeed } : { bucket: buckets[best], why: "some" };
   }
 
   // The days the share's hours fall in: "Oct 1 to Dec 13".
@@ -170,7 +184,9 @@
     if (!pick) return "";
     var b = pick.bucket;
     var name = "Tiles show " + b.label;
-    if (pick.why === "none") return name + (b.complete ? "" : ", so far") + ". RMP has sent no hour here that Orion's meters also cover, so the house, share and $ are unknown.";
+    if (pick.why === "none") return name + (b.complete ? "" : ", so far") + ". " + (pick.lostFeed
+      ? "RMP has sent hours in this view, but one of Orion's meters is missing in all of them"
+      : "RMP has sent no hour here that Orion's meters also cover") + ", so the house, share and $ are unknown.";
     if (pick.why === "full") return name + ", the last full " + grain + " both meters cover. Hover a bar for any other period.";
     var long = grain !== "hour" && grain !== "day";
     return name + ", not a full " + grain + ": both meters cover only " +
@@ -179,18 +195,20 @@
 
   // The period still running, when the tiles show an earlier one. Orion's $ prices the hours RMP
   // has not priced yet at its latest rate, like the body-economy money figure, so the two agree.
-  // Only Month gets a projection, and only after 3 priced days: each meter's average hour so far,
-  // times the hours in the month.
+  // Only Month gets a projection, and only after 3 measured and priced days: each meter's average
+  // fully measured hour so far, times the hours in the month, so a lost feed does not pull it down.
   function soFarText(buckets, pick, grain) {
     var b = buckets[buckets.length - 1];
     if (!pick || !b || b === pick.bucket || b.complete || grain === "hour" || grain === "day") return "";
     if (b.orion_usd_carried === null || b.orion_usd_carried === undefined) return "";
-    var text = b.label + " so far: Orion " + fmtUsd(b.orion_usd_carried) +
-      (b.carried_hours ? " (" + hours(b.carried_hours) + " h RMP has not priced yet are at its latest rate)" : "") + ". " +
+    var lost = orionKwhPartial(b);
+    var text = b.label + " so far: Orion " + atLeast(fmtUsd(b.orion_usd_carried), lost) +
+      (b.carried_hours ? " (" + hours(b.carried_hours) + " h RMP has not priced yet are at its latest rate)" : "") +
+      (lost ? ", missing a machine's reading in " + hours(Math.floor(b.hours_elapsed) - (b.measured_hours || 0)) + " h" : "") + ". " +
       (b.house_priced_hours ? "House " + fmtUsd(b.house_usd) + " for the " + hours(b.house_priced_hours) + " h RMP has priced." : "RMP has priced no house hours yet.");
-    if (grain === "month" && b.house_priced_hours >= 72 && b.hours_elapsed > 0) {
+    if (grain === "month" && b.house_priced_hours >= 72 && b.measured_hours >= 72) {
       var total = (Date.parse(b.end) - Date.parse(b.start)) / 3600000;
-      text += " At this pace the whole month comes to about $" + Math.round(b.orion_usd_carried * total / b.hours_elapsed) +
+      text += " At this pace the whole month comes to about $" + Math.round(b.orion_usd_measured * total / b.measured_hours) +
         " for Orion and $" + Math.round(b.house_usd * total / b.house_priced_hours) +
         " for the house. It can end lower: each RMP billing cycle starts with cheaper kWh.";
     }
@@ -425,7 +443,7 @@
     var rows = data.buckets.slice().reverse().map(function (b) {
       var cells = [b.label + (b.complete ? "" : " (so far)")]
         .concat(data.sources.map(function (s) { return fmtKwh(b.kwh_by_source[s] === undefined ? null : b.kwh_by_source[s]); }))
-        .concat([fmtKwh(b.orion_kwh), atLeast(fmtKwh(b.house_kwh), houseKwhPartial(b)), fmtPct(b.orion_share),
+        .concat([atLeast(fmtKwh(b.orion_kwh), orionKwhPartial(b)), atLeast(fmtKwh(b.house_kwh), houseKwhPartial(b)), fmtPct(b.orion_share),
           atLeast(fmtUsd(b.orion_usd), orionUsdPartial(b)), atLeast(fmtUsd(b.house_usd), houseUsdPartial(b))]);
       return "<tr>" + cells.map(function (c, i) {
         return '<td class="px-2 py-1 ' + (i ? "text-right font-mono" : "") + '">' + esc(c) + "</td>";

@@ -169,30 +169,44 @@ def test_overlap_dollars_cover_the_share_hours_only() -> None:
     assert b["overlap_first_day"] and b["overlap_first_day"] == b["overlap_last_day"]
 
 
-def span(source, first, last):
-    return {"source": source, "first_hour": first, "last_hour": last}
+def span(source, first):
+    return {"source": source, "first_hour": first}
 
 
 def test_machine_with_no_row_is_unmeasured_not_zero() -> None:
     h1, h2 = utc(2026, 10, 22, 14), utc(2026, 10, 22, 15)
-    rows = dict(
-        orion_rows=[orion(h1, "athena", 0.5), orion(h1, "circe", 0.9), orion(h2, "athena", 0.5)],  # h2: no circe row
-        house_rows=[{"hour_start": h1, "kwh": 4.0}, {"hour_start": h2, "kwh": 4.0}], periods=1)
     started = utc(2026, 9, 22)
-    b = agg(**rows, source_spans=[span("athena", started, h2), span("circe", started, h1)])["buckets"][0]
-    assert (b["overlap_hours"], b["partial_hours"]) == (1, 1)
+    b = agg(orion_rows=[orion(h1, "athena", 0.5), orion(h1, "circe", 0.9), orion(h2, "athena", 0.5)],  # h2: no circe row
+            house_rows=[{"hour_start": h1, "kwh": 4.0}, {"hour_start": h2, "kwh": 4.0}], periods=1,
+            price_rows=[{"hour_start": h1, "usd": 0.4, "marginal_usd_per_kwh": 0.10}],
+            source_spans=[span("athena", started), span("circe", started)])["buckets"][0]
+    assert (b["overlap_hours"], b["partial_hours"], b["measured_hours"]) == (1, 1, 1)
     assert b["orion_share"] == pytest.approx(0.35)  # 1.4 of 4.0, never 1.9 of 8.0
+    assert b["orion_usd_carried"] == pytest.approx(0.19)
+    assert b["orion_usd_measured"] == pytest.approx(0.14)  # the average hour comes from whole hours only
 
 
-def test_source_is_expected_only_between_its_first_reading_and_its_retirement() -> None:
+@pytest.mark.parametrize("silent_days", [5, 9, 40])
+def test_a_long_silent_machine_never_becomes_zero(silent_days) -> None:
+    now = utc(2026, 12, 14)
+    hours = [now - timedelta(hours=n) for n in range(1, 24 * 12)]
+    cut = now - timedelta(days=silent_days)
+    rows = [orion(h, "athena", 0.5) for h in hours] + [orion(h, "circe", 1.0) for h in hours if h < cut]
+    b = agg(orion_rows=rows, house_rows=[{"hour_start": h, "kwh": 3.0} for h in hours], grain="month", periods=1, now=now,
+            source_spans=[span("athena", utc(2026, 9, 22)), span("circe", utc(2026, 9, 22))])["buckets"][0]
+    assert b["partial_hours"] == min(silent_days * 24, len(hours))
+    assert b["orion_share"] == (pytest.approx(0.5) if silent_days < 12 else None)
+
+
+def test_source_is_expected_from_its_first_reading_until_it_is_retired(monkeypatch) -> None:
     h = utc(2026, 10, 22, 14)
     rows = dict(orion_rows=[orion(h, "athena", 1.0)], house_rows=[{"hour_start": h, "kwh": 4.0}], periods=1)
-    athena = span("athena", utc(2026, 9, 22), h)
-    not_yet = span("hecate", utc(2026, 10, 22, 15), utc(2026, 10, 22, 16))
-    retired = span("prometheus", utc(2026, 9, 22), utc(2026, 10, 10))
-    assert agg(**rows, source_spans=[athena, not_yet, retired])["buckets"][0]["overlap_hours"] == 1
-    silent = span("circe", utc(2026, 9, 22), utc(2026, 10, 18))  # 4 days: a lost feed, not a retirement
-    assert agg(**rows, source_spans=[athena, silent])["buckets"][0]["partial_hours"] == 1
+    athena = span("athena", utc(2026, 9, 22))
+    assert agg(**rows, source_spans=[athena, span("hecate", utc(2026, 10, 22, 15))])["buckets"][0]["overlap_hours"] == 1
+    gone = span("atlas", utc(2026, 9, 22))
+    assert agg(**rows, source_spans=[athena, gone])["buckets"][0]["overlap_hours"] == 0
+    monkeypatch.setattr(energy_routes, "_RETIRED_FROM", {"atlas": utc(2026, 10, 10)})
+    assert agg(**rows, source_spans=[athena, gone])["buckets"][0]["overlap_hours"] == 1
 
 
 def test_carried_dollars_match_the_body_economy_rule() -> None:

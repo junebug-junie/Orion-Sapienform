@@ -3654,8 +3654,8 @@ Monday). Rules:
 - The share counts only hours where both Orion's meters and the RMP meter have data, so RMP's
   ~24 h lag never reads as Orion using the whole house -- and only hours where every expected
   source was measured for 90% of the hour (`partial_hours` counts the ones left out). A source is
-  expected from its first reading on, so a machine with no row is unmeasured, not zero; one silent
-  for over 7 days is retired as of its last reading. The two
+  expected from its first reading on, so a machine with no row is unmeasured, not zero; for a
+  machine that leaves the mesh, add the first hour it is gone to `_RETIRED_FROM` in `scripts/energy_routes.py`. The two
   kWh tiles cover those same hours.
 - Orion cost prices each Orion hour at that hour's next-kWh rate -- what Orion adds to the
   bill under block pricing. Pre-tax. `orion_priced_kwh` says how much of Orion's kWh had a price.

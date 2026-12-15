@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const tab = require("./orion-energy.js");
 
 function bucket(over) {
-  return Object.assign({
+  return Object.assign({ measured_hours: over.hours_elapsed === undefined ? 24 : over.hours_elapsed,
     label: "Wed Oct 21", complete: true, hours_elapsed: 24, kwh_by_source: {}, covered_hours_by_source: {},
     orion_kwh: null, house_kwh: null, house_hours: 0, overlap_hours: 0, orion_kwh_overlap: null,
     house_kwh_overlap: null, orion_share: null, orion_usd: null, orion_priced_kwh: 0, house_usd: null,
@@ -36,12 +36,12 @@ test("niceMax and label spacing", () => {
 
 test("tooltip names a missing source as no data and explains the share", () => {
   const b = bucket({
-    kwh_by_source: { athena: 7.2 }, covered_hours_by_source: { athena: 23.8 }, orion_kwh: 7.2,
+    kwh_by_source: { athena: 7.2 }, covered_hours_by_source: { athena: 23.9 }, orion_kwh: 7.2,
     house_kwh: 60, house_hours: 20, overlap_hours: 20, orion_share: 0.12, orion_usd: 1.1, orion_priced_kwh: 6,
     usd_by_source: { athena: 0.9 }, priced_kwh_by_source: { athena: 6 }, house_usd: 7.5, house_priced_hours: 20,
   });
   const rows = tab.tooltipRows(b, ["athena", "cooling"]);
-  assert.deepEqual(rows[0], { swatch: "var(--series-1)", name: "athena", kwh: "7.20 kWh", usd: "≥$0.90", note: "99% of the time measured" });
+  assert.deepEqual(rows[0], { swatch: "var(--series-1)", name: "athena", kwh: "7.20 kWh", usd: "≥$0.90", note: "100% of the time measured" });
   assert.equal(rows[1].name, "cabinet cooling");
   assert.equal(rows[1].kwh, "unknown");
   assert.equal(rows[1].usd, "unknown");
@@ -62,7 +62,7 @@ test("tooltip names a missing source as no data and explains the share", () => {
 test("tiles show the last full period, never the first days of this one", () => {
   const nov = bucket({ label: "Nov 2026", hours_elapsed: 721, overlap_hours: 717 });
   const dec = bucket({ label: "Dec 2026", complete: false, hours_elapsed: 333.5, overlap_hours: 290,
-    orion_usd_carried: 69.44, carried_hours: 43, house_usd: 132.98, house_priced_hours: 290,
+    orion_usd_carried: 69.44, orion_usd_measured: 69.35, measured_hours: 333, carried_hours: 43, house_usd: 132.98, house_priced_hours: 290,
     start: "2026-12-01T07:00:00Z", end: "2027-01-01T07:00:00Z" });
   const pick = tab.tileBucket([nov, dec]);
   assert.equal(pick.bucket.label, "Nov 2026"); // Juniper's bug: half of December read as "a month"
@@ -94,6 +94,23 @@ test("with no full period the tiles name the days they cover", () => {
   assert.match(tab.periodText(tab.tileBucket([now]), "month"), /RMP has sent no hour here/);
   assert.equal(tab.tileBucket([]), null);
   assert.equal(tab.tileBucket([now]).bucket.label, "Dec 2026"); // nothing to compare: still name the period
+});
+
+test("a lost machine feed marks Orion's numbers as a floor and does not pull the projection down", () => {
+  const nov = bucket({ label: "Nov 2026", hours_elapsed: 721, overlap_hours: 721 });
+  const dec = bucket({ label: "Dec 2026", complete: false, hours_elapsed: 333.5, overlap_hours: 213, measured_hours: 213, orion_kwh: 432,
+    orion_priced_kwh: 432, orion_usd: 54.24, orion_usd_carried: 54.24, orion_usd_measured: 44.4, carried_hours: 0, house_usd: 132.98,
+    house_priced_hours: 290, kwh_by_source: { circe: 222 }, covered_hours_by_source: { circe: 213 },
+    start: "2026-12-01T07:00:00Z", end: "2027-01-01T07:00:00Z" });
+  assert.match(tab.soFarText([nov, dec], tab.tileBucket([nov, dec]), "month"),
+    /^Dec 2026 so far: Orion ≥\$54\.24, missing a machine's reading in 120 h\..* about \$155 for Orion/);
+  const rows = tab.tooltipRows(dec, ["circe"]);
+  assert.equal(rows[0].kwh, "≥222 kWh");
+  const total = rows.find((r) => r.name === "Orion total");
+  assert.deepEqual([total.kwh, total.usd, total.note], ["≥432 kWh", "≥$54.24", "≥: every machine was measured in 213 of 334 h"]);
+  // RMP did send these hours: do not blame it
+  const hour = bucket({ label: "Dec 13 1am", hours_elapsed: 1, house_hours: 1, house_kwh: 3, partial_hours: 1, orion_kwh: 1, measured_hours: 0 });
+  assert.match(tab.periodText(tab.tileBucket([hour]), "hour"), /one of Orion's meters is missing in all of them/);
 });
 
 test("new year: the Year tiles keep last year's readings, the first days of January go on the line below", () => {

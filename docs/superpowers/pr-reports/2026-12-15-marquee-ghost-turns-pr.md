@@ -18,7 +18,7 @@ No broader arc found. I searched `docs/superpowers/specs/` for "marquee" and "ac
 
 ## What this changes
 
-A turn that was running when Hub restarted leaves the "unknown lane" row when it ends. If it failed, it reads as failed. If Hub misses the ending, the turn is dropped after 30 minutes of silence.
+A turn that was running when Hub restarted leaves the "unknown lane" row when it ends. If it failed, it reads as failed. If Hub misses the ending, the turn is dropped after 30 minutes of silence. Its time now reads "seen for", because Hub did not see it start.
 
 ## What this does not do
 
@@ -30,8 +30,10 @@ A turn that was running when Hub restarted leaves the "unknown lane" row when it
 
 - A turn Hub did not start is marked as an orphan.
 - An orphan ends on its own `result` step, with success or failure read from that step.
-- Any later real step (such as a turn-end review) reopens it. A `context_pressure` note does not.
+- Only model or tool steps after that (`assistant`, `user`, `tool_progress`) reopen it. Hooks, task notes, `context_pressure` and cockpit markers do not.
 - An orphan with no step for 30 minutes is dropped. A later step brings it back.
+- Hub logs each orphan when first seen and when dropped.
+- The snapshot has a new `seen_only` flag, and the page shows "seen for".
 - Turns Hub did start behave as before.
 
 ## Outcome moved
@@ -44,21 +46,22 @@ Failure mode removed, in tests: finished turns no longer stay "running" after a 
 
 ## Architecture touched
 
-Hub's in-memory activity tracker only.
+Hub's in-memory activity tracker and the marquee page script.
 
 ## Files changed
 
 - `orion/hub/runtime_activity.py`: ends or drops orphan turns
 - `orion/hub/tests/test_runtime_activity.py`: regression tests
+- `services/orion-hub/static/js/runtime-activity.js` and its test: "seen for" wording
 - `services/orion-hub/README.md`: describes the new rule
 - `docs/superpowers/pr-reports/2026-12-15-marquee-ghost-turns-pr.md`: this report
 
 ## Schema / bus / API changes
 
-- Added: none
+- Added: `seen_only` (true or false) on each turn in `GET /api/runtime-activity`
 - Removed: none
 - Renamed: none
-- Behavior changed: `GET /api/runtime-activity` now moves orphan turns from `running` to `recent`. The shape is the same.
+- Behavior changed: `GET /api/runtime-activity` now moves orphan turns from `running` to `recent`.
 - Compatibility notes: none
 
 ## Env/config changes
@@ -69,14 +72,17 @@ None. No `.env_example` change, so no env sync was needed.
 
 ```text
 pytest -p no:langsmith_plugin orion/hub/tests/test_runtime_activity.py + the Hub test files that mention runtime activity
-53 passed, 17 warnings in 29.06s
+58 passed
+
+node --test services/orion-hub/static/js/runtime-activity.test.js
+16 passed
 ```
 
 The two tests for the bug failed without the fix.
 
 ## Evals run
 
-None. This display has no eval harness; the rule is fixed logic and is covered by the tests.
+No eval harness exists for this display. As a one-off check I replayed 7 days of real steps from `orion_turn_step` (79,060 steps, 1,882 turns) through the new rule, treating every turn as an orphan and adding the working-notes marker last. 1,601 ended as finished. 281 stayed open: 277 have no `result` step, and 4 did more work after their last result. No turn was dropped while still working.
 
 ## Docker/build/smoke checks
 
@@ -89,9 +95,15 @@ Live evidence for the bug, read-only, on 2026-12-15: Hub restarted at 14:52:07Z.
 - Finding: a `context_pressure` note after the result reopened the turn.
   - Fix: that note no longer changes an orphan's state.
   - Evidence: `test_context_pressure_after_the_result_does_not_reopen_an_orphan`
-- Finding: an upstream error sent as a normal answer read as success.
-  - Fix: the result text is checked for a provider error.
-  - Evidence: `test_orphan_result_that_is_an_upstream_error_reads_as_failed`
+- Finding (Orion, round 1): the working-notes marker and other trailing notes reopened a finished turn.
+  - Fix: only model or tool steps reopen it.
+  - Evidence: `test_a_trailing_note_after_the_result_does_not_reopen_an_orphan` and the replay above
+- Finding (Orion, round 1): dropped turns left no trace, and the time shown was not the real running time.
+  - Fix: two log lines, and "seen for" wording.
+  - Evidence: `test_silent_orphan_turn_ages_out_but_a_requested_one_stays` and the page script test
+- Finding (Orion, round 1): the provider-error text check had no live case.
+  - Fix: removed. The CLI's own `is_error` flag decides.
+  - Evidence: a local 503 test against the CLI gave `is_error: true`; the step store has no result that opens with that text
 
 ## Restart required
 

@@ -114,7 +114,7 @@
       const parts = [];
       running.forEach(function (t) {
         const asked = turnSeat(t).asked;
-        parts.push((t.label || t.source || 'chat') + ' running ' + formatDuration(liveTurnElapsed(t, at, nowMs)) + (asked ? ' (asked ' + asked + ')' : ''));
+        parts.push((t.label || t.source || 'chat') + (t.seen_only ? ' running, seen for ' : ' running ') + formatDuration(liveTurnElapsed(t, at, nowMs)) + (asked ? ' (asked ' + asked + ')' : ''));
       });
       if (queued.length) parts.push(queued.length + ' queued');
       items.push({ kind: 'lane', key: 'lane:' + lane, tone: queued.length ? 'warn' : 'live', text: lane + ' lane · ' + parts.join(' · ') });
@@ -151,7 +151,8 @@
     if (!turns || !turns.length) return '<div class="ra-empty">none</div>';
     return turns.map(function (t) {
       const seat = turnSeat(t);
-      const elapsed = formatDuration(liveTurnElapsed(t, snapshotAtMs, nowMs));
+      // seen_only: Hub missed the start, so this counts from the first step it saw.
+      const elapsed = (t.seen_only ? 'seen for ' : '') + formatDuration(liveTurnElapsed(t, snapshotAtMs, nowMs));
       const steps = t.recent_steps && t.recent_steps.length ? t.recent_steps.slice(-3).join(' → ') : '';
       // Plain text here; escaped exactly once where it is printed below.
       const outcome = t.phase === 'finished'

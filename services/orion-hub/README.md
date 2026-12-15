@@ -2555,8 +2555,10 @@ Honesty rules baked in: a turn is "running" only once a step arrived; a run's
 error next to the last good read instead of blanking; after a Hub restart the
 still-active runs are re-adopted from `substrate_durable_run_state` and
 marked as backfilled. A turn Hub was not told about (Hub restarted mid-turn) sits
-on the `unknown` lane until its own `result` step ends it; with no step for 30
-minutes it is dropped. Prompt text never reaches this surface (the motor-boot
+on the `unknown` lane until its own `result` step ends it. Only model or tool
+steps after that reopen it. With no step for 30 minutes it is dropped. Its time
+reads "seen for", because Hub missed the start (`seen_only` in the snapshot). Hub
+logs `runtime_activity_orphan_turn_seen` and `runtime_activity_orphan_turn_dropped`. Prompt text never reaches this surface (the motor-boot
 step carries the whole prompt and is reduced to the label "motor boot").
 
 ### Cockpit (Soft HUD)

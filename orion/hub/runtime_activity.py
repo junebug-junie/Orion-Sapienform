@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -44,9 +45,10 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from orion.cockpit.markers import COCKPIT_WORKING_NOTES_MARKER
-from orion.fcc.context_budget import is_provider_error_envelope
 from orion.harness.step_summary import _extract_tool_name, summarize_harness_step
 from orion.llm.routes import is_agent_route_model_label
+
+logger = logging.getLogger("orion-hub.runtime_activity")
 
 ACTIVE_RUN_STATUSES = frozenset({"running", "resumed"})
 TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "abandoned"})
@@ -55,6 +57,10 @@ GOVERNOR_LANES = ("chat", "agent")
 # The motor-boot marker step (orion/harness/runner.py publishes step_index=-1
 # with this key) carries the whole prompt. Never keep it; only note it fired.
 _COCKPIT_MARKER_KEY = "_cockpit"
+
+# Step types that prove the model or a tool is still working. Anything else (hooks, task
+# notes, context_pressure, _cockpit markers) can trail the result of a turn that is over.
+_WORK_STEP_TYPES = frozenset({"assistant", "user", "tool_progress"})
 
 _MAX_TRANSITIONS_PER_RUN = 40
 _RECENT_STEP_SUMMARIES = 5
@@ -157,8 +163,8 @@ class TurnRecord:
     # so a recalled, expired or moved hold does not leave a stale seat on the turn.
     pool_role: str | None = None
     pool_hold_id: str | None = None
-    # True: this Hub process never handed the turn over (it restarted mid-turn), it only
-    # saw steps. turn_finished never comes for it, so its own steps must end it.
+    # True: this Hub process never handed the turn over (usually it restarted mid-turn), it
+    # only saw steps. turn_finished never comes for it, so its own steps must end it.
     orphan: bool = False
 
     @property
@@ -379,6 +385,7 @@ class RuntimeActivity:
                 orphan=True,
             )
             self._turns[cid] = rec
+            logger.info("runtime_activity_orphan_turn_seen corr=%s", cid)
         now = self._now()
         if rec.first_step_at is None:
             rec.first_step_at = now
@@ -394,16 +401,14 @@ class RuntimeActivity:
         if len(rec.recent_steps) > _RECENT_STEP_SUMMARIES:
             del rec.recent_steps[: len(rec.recent_steps) - _RECENT_STEP_SUMMARIES]
         raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
-        # context_pressure is the motor's own note; it can follow the result and changes nothing here.
-        if rec.orphan and raw.get("subtype") != "context_pressure":
-            # The CLI's "result" event ends the turn. A step after it (turn-end review)
-            # means the turn went on, so any other step reopens it.
-            ended = raw.get("type") == "result"
-            # An upstream failure can arrive as a normal answer with is_error false.
-            failed = ended and (bool(raw.get("is_error")) or is_provider_error_envelope(str(raw.get("result") or "")))
-            rec.finished_at = now if ended else None
-            rec.ok = (not failed) if ended else None
+        if rec.orphan and raw.get("type") == "result":
+            # The CLI's "result" event ends the turn.
+            failed = bool(raw.get("is_error"))
+            rec.finished_at, rec.ok = now, not failed
             rec.error = str(raw.get("result") or "error")[:300] if failed else None
+        elif rec.orphan and raw.get("type") in _WORK_STEP_TYPES:
+            # Work after a result (turn-end review, a background task) means the turn went on.
+            rec.finished_at = rec.ok = rec.error = None
         self._turns.move_to_end(cid)
         self._bump()
 
@@ -522,6 +527,8 @@ class RuntimeActivity:
         for cid, t in list(self._turns.items()):
             if t.orphan and t.finished_at is None and (now - (t.last_step_at or t.requested_at)) > self._orphan_stale_sec:
                 self._turns.pop(cid, None)
+                logger.info("runtime_activity_orphan_turn_dropped corr=%s steps=%s silent_sec=%.0f",
+                            cid, t.step_count, now - (t.last_step_at or t.requested_at))
         finished = [t for t in self._turns.values() if t.finished_at is not None]
         finished.sort(key=lambda t: t.finished_at or 0.0)
         stale = [t for t in finished if (now - (t.finished_at or 0.0)) > self._finished_ttl_sec]
@@ -588,6 +595,9 @@ class RuntimeActivity:
             "finished_at": _iso(t.finished_at),
             "queued_sec": round(max(0.0, (t.first_step_at or end) - t.requested_at), 1),
             "elapsed_sec": round(max(0.0, end - t.requested_at), 1),
+            # True: Hub did not see this turn start, so requested_at and elapsed_sec count
+            # from the first step Hub saw, not from the real start.
+            "seen_only": t.orphan,
             "step_count": t.step_count,
             "recent_steps": list(t.recent_steps),
             "ok": t.ok,

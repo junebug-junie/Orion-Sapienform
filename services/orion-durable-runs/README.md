@@ -1277,7 +1277,9 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   fails on an unsorted kind). Without `run_ref` it only looks (`shown_id` null). With it, one `experience_shown` row under
   reader key `prime_catchup` (not an organ; its cites are stored as `prime`) holds the listed ids, and closing it through
   the route below marks exactly those ids read. It never moves the `prime` cursor. A row rewritten since it was read
-  is offered again. The first call ever writes `prime_catchup_floor`: nothing stored before it is offered.
+  is offered again. The first call ever writes `prime_catchup_floor`: nothing stored before it is offered. An episode
+  not shown within 30 days is never offered again. `scripts/analysis/prime_catchup_backlog.sql` counts those, and what
+  still waits, from stored rows; Orion's read login can run it.
 - `GET /working-context[?at=<time>&limit=<1-50>]` -> `WorkingContextV1`: what is within reach of Orion at that moment,
   strongest first, with what fed each. Read-only. Any past moment is rebuilt from records stored by then. See below.
 - `POST /temporal-self/now/use` (`ExperienceCitesV1`: `shown_id`, `citing_ref`, `cites`) ->
@@ -1351,7 +1353,9 @@ one of them back: an older prompt promises an order a shuffled read does not hav
 
 The tables need `scripts/sql/2026-12-15_grant_orion_durable_runs_experience_graph.sql` (after the migration, before the
 deploy). Without it the loop reports its error in `/health` and no read is shuffled. `scripts/replay_working_context.py`
-counts usable reads; its one grading run is refused before 300 reads over 21 days, and refused a second time.
+counts usable reads; its one grading run is refused before 300 reads over 21 days, and refused a second time. The result
+also says how much rests on backfilled links, and how it looks without the largest organ. A pass is about the pooled
+organs. Prime and reverie are not among them, so it does not allow the context to choose what goes in Prime's thought.
 Eval: `evals/experience_now_live_read.py` (read-only live read: new-source rows, salience distributions
 per kind, Prime's now, the metric's baseline).
 

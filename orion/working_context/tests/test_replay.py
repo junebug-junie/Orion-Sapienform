@@ -56,6 +56,20 @@ def test_reverie_prime_and_shuffled_reads_never_carry_the_result():
     assert out["per_organ"]["prime"]["reads"] == 320
 
 
+def test_the_grade_says_what_it_rests_on_and_the_verdict_does_not_change():
+    from dataclasses import replace
+    plain = reads(320)
+    mixed = [replace(r, reached=3, reached_earned=2 if i < 100 else 0, organ="dream" if i < 80 else r.organ)
+             for i, r in enumerate(plain)]
+    out = grade(mixed)
+    assert out["links"]["shown_reached"] == 960 and out["links"]["reached_only_by_backfill"] == 760
+    assert out["links"]["reads_reached_by_earned"]["reads"] == 100
+    big = out["without_the_largest_organ"]
+    assert (big["organ"], big["its_share"], big["reads"]) == ("curiosity", 0.75, 80)
+    assert out["verdict"] == grade(plain)["verdict"] == "passed" and out["beats"] == grade(plain)["beats"]
+    assert grade([])["without_the_largest_organ"]["organ"] is None
+
+
 def test_whole_days_are_flipped_not_reads():
     # 200 reads that all agree but came on two days are two observations: no small p.
     two_days = [(D0 + timedelta(days=i % 2), 1.0) for i in range(200)]

@@ -218,10 +218,12 @@ async def write_links(pool: Any, now: datetime) -> dict[str, dict[str, int]]:
 # --- the context at one moment -----------------------------------------------------------------------------------------
 
 
-async def load_links(conn: Any, at: datetime) -> list[Link]:
+async def load_links(conn: Any, at: datetime, *, earned_only: bool = False) -> list[Link]:
+    """``earned_only``: leave out the links the first pass made from old records (rule R26 counts the two apart)."""
     return [Link(r["from_ref"], r["to_ref"], r["weight"], r["observed_at"]) for r in await _rows(conn, """
 SELECT from_ref, to_ref, weight, observed_at FROM experience_edge WHERE observed_at > %(lo)s AND observed_at <= %(at)s
-""", lo=at - HISTORY, at=at)]
+  AND (NOT %(earned_only)s OR origin = %(earned)s)
+""", lo=at - HISTORY, at=at, earned_only=earned_only, earned=ORIGIN_EARNED)]
 
 
 async def load_stored(conn: Any, refs: Sequence[str], at: datetime) -> dict[str, datetime]:

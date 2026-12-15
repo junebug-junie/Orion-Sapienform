@@ -12,7 +12,7 @@ Fixed in the design before any newer read was looked at (2026-12-15-prime-presen
 from __future__ import annotations
 
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Mapping, Optional, Sequence
@@ -37,6 +37,8 @@ class Read:
     cited: frozenset[str]
     values: Mapping[str, Mapping[str, float]]  # ranking -> event id -> value
     shuffled: bool = False
+    reached: int = 0         # shown experiences with a link path from something held
+    reached_earned: int = 0  # of those, how many still have one when links made from old records are left out
 
 
 def usable_shape(organ: str, run_ref: Optional[str], shown: Sequence[str], cited: frozenset[str]) -> bool:
@@ -72,15 +74,31 @@ def scores(reads: Sequence[Read]) -> dict[str, Optional[float]]:
     return {k: _mean([s for r in reads if (s := read_score(r.values[k], r.cited)) is not None]) for k in RANKINGS}
 
 
+def described(pool: Sequence[Read]) -> dict:
+    """What a verdict rests on. Reported beside it and never part of it: the pass rule was fixed before any read was seen."""
+    lived = [r for r in pool if r.reached_earned]
+    organs = Counter(r.organ for r in pool)
+    top = organs.most_common(1)[0][0] if organs else None
+    rest = [r for r in pool if r.organ != top]
+    return {"links": {"shown_reached": sum(r.reached for r in pool),
+                      "reached_only_by_backfill": sum(r.reached - r.reached_earned for r in pool),
+                      "reads_reached_by_earned": {"reads": len(lived), "scores": scores(lived)}},
+            "without_the_largest_organ": {"organ": top, "its_share": round(organs[top] / len(pool), 2) if pool else None,
+                                          "reads": len(rest), "scores": scores(rest)}}
+
+
 def grade(reads: Sequence[Read]) -> dict:
-    """The one planned grading. ``verdict``: too_few, passed or not_shown (never "the context is wrong")."""
+    """The one planned grading. ``verdict``: too_few, passed or not_shown (never "the context is wrong").
+
+    A pass is about the pooled organs. It says nothing about Prime or reverie, which are not in the pool, so it does not
+    allow the context to choose what goes in Prime's thought. That needs its own test on Prime's reads."""
     pool = [r for r in reads if r.organ not in APART and not r.shuffled]
     days = len({r.day for r in pool})
     out: dict = {"reads": len(pool), "days": days, "scores": scores(pool),
                  "per_organ": {o: {"reads": len(rs), "scores": scores(rs)} for o in sorted({r.organ for r in reads})
                                if (rs := [r for r in reads if r.organ == o and not r.shuffled])},
                  "shuffled_apart": {"reads": len(sh := [r for r in reads if r.shuffled and r.organ not in APART]),
-                                    "scores": scores(sh)}}
+                                    "scores": scores(sh)}, **described(pool)}
     if len(pool) < MIN_READS or days < MIN_DAYS:
         return {**out, "verdict": "too_few"}
     beats = {}
@@ -91,5 +109,5 @@ def grade(reads: Sequence[Read]) -> dict:
     return {**out, "beats": beats, "verdict": "passed" if passed else "not_shown"}
 
 
-__all__ = ["ALPHA", "APART", "GRADE_FROM", "LEFT_OUT", "MIN_DAYS", "MIN_READS", "RANKINGS", "Read", "day_flip_p", "grade",
+__all__ = ["ALPHA", "APART", "GRADE_FROM", "LEFT_OUT", "MIN_DAYS", "MIN_READS", "RANKINGS", "Read", "day_flip_p", "described", "grade",
            "read_score", "scores", "usable_shape"]

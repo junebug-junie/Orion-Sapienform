@@ -178,7 +178,15 @@ The first pass writes about 7,800 links from old records, plus the reading links
 
 - Severity: low
 - Concern: the shuffle marks stay hidden for about three months, at roughly one usable shuffled read a day.
-- Mitigation: the main test does not need them.
+- Mitigation: the main test does not need them. Issue #5212 says who reads them and when the shuffle stops.
+
+- Severity: low
+- Concern: an episode not shown within 30 days is never offered again.
+- Mitigation: `scripts/analysis/prime_catchup_backlog.sql` counts those and what still waits. Orion can run it.
+
+- Severity: low
+- Concern: a passed test says nothing about Prime. Prime's reads are not in the pool.
+- Mitigation: the grading tool and the README say so. Prime needs its own test before the context chooses what a thought shows.
 
 - Severity: low
 - Concern: Orion could still compare a stored prompt with the usual order and guess that one read was shuffled.
@@ -192,7 +200,7 @@ The first pass writes about 7,800 links from old records, plus the reading links
 - Concern: one commit here is not part of Stage A. It pins `cmdstanpy==1.3.2` for orion-prediction, because version 2.0.0 came out on 2026-12-15 and breaks every forecast on a fresh install (issue #5201). The CI check cannot pass without it.
 - Mitigation: the pin is the version already running live. Merging rebuilds orion-prediction if the post-pull rebuild picks it up.
 
-Issues opened: issue #5201. Issues closed: issue #5201. Issue #5155 closes with the live proofs.
+Issues opened: issue #5201, issue #5211, issue #5212. Issues closed: issue #5201. Issue #5155 closes with the live proofs.
 
 ## PR link
 

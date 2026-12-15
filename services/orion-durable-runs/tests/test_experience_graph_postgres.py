@@ -316,12 +316,52 @@ def test_the_replay_counts_by_default_and_refuses_to_grade_early_or_twice(monkey
         counts = json.loads(capsys.readouterr().out)
         assert (counts["usable_reads"], counts["cited_one_and_left_one"]) == (1, 2) and "scores" not in counts
         assert await replay.main(["--grade"]) == 2 and "Nothing was scored" in capsys.readouterr().out
+        async with pool.connection() as conn:
+            for origin, earned in (("backfill:memory", 0), ("earned", 1)):
+                await conn.execute("UPDATE experience_edge SET origin = %s", (origin,))
+                _, _, (read,) = await replay.collect(conn, NOW - timedelta(days=1), NOW + timedelta(days=1), score=True)
+                assert (read.reached, read.reached_earned) == (1, earned)
         await run_sql(pool, "DELETE FROM experience_edge")
         assert await replay.main([]) == 2 and "has not started" in capsys.readouterr().out
         monkeypatch.setattr(replay, "RESULT", tmp_path / "graded.json")
         replay.RESULT.write_text("{}")
         assert await replay.main(["--grade"]) == 2 and "already graded" in capsys.readouterr().out
         assert await replay.main(["--older"]) == 0 and json.loads(capsys.readouterr().out)["older_reads"] == 0
+    with_db(go)
+
+
+def test_the_backlog_query_counts_what_the_catch_up_counts_and_what_it_will_never_offer():
+    from app.temporal_self_store import ExperienceStore
+    from orion.temporal_self.catchup import EPISODE_KINDS, plan_stretch
+
+    sql = (REPO_ROOT / "scripts/analysis/prime_catchup_backlog.sql").read_text()
+    listed = re.search(r"source_kind IN \(([^)]*)\)", sql).group(1)
+    assert set(re.findall(r"'(\w+)'", listed)) == set(EPISODE_KINDS)
+
+    async def go(pool):
+        now = datetime.now(timezone.utc)
+        await run_sql(pool, ("INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at, closed_at)"
+                             " VALUES ('floor', 'prime_catchup', '{}', %s, %s, now())", (now, now - timedelta(days=60))))
+        for eid, days, extra in (
+            ("dream_day:before_the_start", 70, {}), ("dream_day:lost", 40, {}), ("reading_turn:read_then", 40, {}),
+            ("dream_day:waits", 2, {}), ("reading_turn:read", 2, {}), ("curiosity_run:moved", 2, {"n_moved": 1}),
+            ("curiosity_run:nothing", 2, {"n_moved": 0}),
+            ("body_change_review:a1", 3, {"pr_number": 7, "round_index": 1}),
+            ("body_change_review:a2", 2, {"pr_number": 7, "round_index": 2}),
+            ("body_change_review:b1", 3, {"pr_number": 8, "round_index": 1}),
+            ("body_change_review:b2", 2, {"pr_number": 8, "round_index": 2})):
+            await event(pool, eid, now - timedelta(days=days), **extra)
+        shown = "{reading_turn:read_then,reading_turn:read,body_change_review:b2}"
+        await run_sql(pool, ("INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at, closed_at)"
+                             " VALUES ('s', 'prime_catchup', %s, %s, %s, now())", (shown, now, now - timedelta(days=1))),
+                      ("INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at)"
+                       " VALUES ('open', 'prime_catchup', '{dream_day:waits}', %s, %s)", (now, now)))
+        async with pool.connection() as conn:
+            rows = {r["source_kind"]: (r["waiting"], r["never_shown"]) for r in await (await conn.execute(sql)).fetchall()}
+        assert rows == {"dream_day": (1, 1), "curiosity_run": (1, 0), "body_change_review": (1, 0)}
+        got, lived = await ExperienceStore(pool).catchup_rows(lo=now - timedelta(days=30), as_of=now, kinds=EPISODE_KINDS)
+        plan = plan_stretch(got, lived_shown=lived)
+        assert len(plan.frame) + plan.remaining == sum(w for w, _ in rows.values())
     with_db(go)
 
 

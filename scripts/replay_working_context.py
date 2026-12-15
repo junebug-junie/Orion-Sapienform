@@ -74,9 +74,12 @@ async def rebuild(conn, row: dict, clock_kinds: dict[str, str], *, score: bool) 
         conn, "SELECT event_id, occurred_at FROM temporal_self_event WHERE event_id = ANY(%(e)s::text[])", e=shown)}
     own = {e: (own_strength(uses_of(e, graph, stored), at, periods)[0]) for e in shown}
     own = {e: -math.inf if v is None else v for e, v in own.items()}
+    earned = context_strengths(Graph(await load_links(conn, at, earned_only=True)), held)
+    reached = [e for e in shown if warm.get(e, (0.0,))[0] > 0]
     return True, Read(
         shown_id=row["shown_id"], organ=row["organ"], day=at.astimezone(DENVER).date(), cited=frozenset(row["cited"]),
-        shuffled=row["shuffled"],
+        shuffled=row["shuffled"], reached=len(reached),
+        reached_earned=sum(1 for e in reached if earned.get(e, (0.0,))[0] > 0),
         values={"shown_order": {e: -float(i) for i, e in enumerate(shown)},
                 "recency": {e: lived.get(e, -math.inf) for e in shown}, "own_strength": own,
                 "full": {e: own[e] + warm.get(e, (0.0,))[0] for e in shown}})

@@ -77,6 +77,7 @@ services/orion-memory-consolidation/tests: 382 passed, 3 skipped (they need a Fa
 with its evals and orion/memory/episode/tests: 936 passed, 4 skipped, 1 failed; the failure was a wrong
   assertion in a new test, fixed, and it passes in the 382 above
 services/orion-durable-runs episode distill tests: 22 passed, 1 skipped
+test_restore_missed_turns_pg.py and test_restore_missed_turns_script.py: 8 passed
 Postgres-backed tests ran on a throwaway Postgres 16.
 ```
 
@@ -105,7 +106,7 @@ branch's code mounted read-only: it loads. The query was run read-only on the li
   - Fix: no supersede check for late episodes.
   - Evidence: `test_an_episode_of_missed_turns_is_never_checked_for_supersede`
 - Finding: the restore script and the service could both place the same turn.
-  - Fix: `run` refuses a turn held by another episode. The check and the write share one transaction under the service's own lock.
+  - Fix: `run` refuses a turn held by another episode. The check and the write share one transaction under the service's own lock, and give up after 5 seconds. Tested on a real Postgres with the script's own driver (`test_claim_waits_on_the_services_lock_and_gives_up`).
   - Evidence: `test_run_refuses_a_turn_the_service_already_placed`
 - Finding (CI): the new code imported `orion.situational.context`, which needs sqlalchemy. The service's image does not have it, so the service would not have started.
   - Fix: the clock function moved, unchanged, to `orion/situational/conversation_clock.py`.

@@ -82,6 +82,22 @@ for arg in "$@"; do
     fi
 done
 
+# --- 2.0. A Claude session needs Juniper's yes ------------------------------
+# scripts/hooks/deploy_permission_gate.py shows Juniper the yes/no prompt; it
+# requires ORION_DEPLOY_ASK in front of the command. If that is missing here,
+# the deploy was started from somewhere the hook could not read, so nobody asked.
+# Juniper's own terminal, Hub and cortex do not set CLAUDECODE and are not affected.
+if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ "${ORION_SAFE_BUILD_PREFLIGHT_ONLY:-}" != "1" ]; then
+    for arg in "$@"; do
+        case "$arg" in
+            up|restart|start|stop|down|kill|rm|create|pause|unpause|scale|watch)
+                echo "safe_docker_build.sh: REFUSING '$arg' for $SERVICE: this is a Claude session and Juniper was not asked." >&2
+                echo "Claude: tell Juniper what this interrupts, then run it directly with ORION_DEPLOY_ASK=\"<that>\" in front. Juniper gets a yes/no prompt." >&2
+                exit 1 ;;
+        esac
+    done
+fi
+
 if [ "$IS_DEPLOY" = "1" ]; then
     if [ "$IS_SHARED_CHECKOUT" != "1" ]; then
         PRIMARY_ROOT=$(git worktree list --porcelain 2>/dev/null | awk '

@@ -122,6 +122,17 @@ rebuild_log() {
 }
 
 
+# A Claude session needs Juniper's yes (scripts/hooks/deploy_permission_gate.py shows the prompt and
+# requires ORION_DEPLOY_ASK). Missing here = nobody asked. Nothing is lost: the deploy state file
+# still holds the last deployed head, so the next permitted run includes these commits.
+if [ -n "${CLAUDECODE:-}" ] && [ -z "${ORION_DEPLOY_ASK:-}" ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+    rebuild_log "REFUSED reason=claude_session_without_permission session=${CLAUDE_CODE_SESSION_ID:-unknown}"
+    echo "rebuild_services_from_git_diff.sh: REFUSING to rebuild: this is a Claude session and Juniper was not asked. No service was touched." >&2
+    echo "Claude: tell Juniper what this restarts, then run it directly:" >&2
+    echo "  ORION_DEPLOY_ASK=\"<which services, what stops, how long>\" $REPO_ROOT/scripts/rebuild_services_from_git_diff.sh" >&2
+    exit 1
+fi
+
 # Judge every `up` of this run against the commit the run started on, not
 # against an origin/main that a PR merge moves mid-run (2026-10-20: one merge
 # refused 55 remaining services). safe_docker_build.sh still refuses a main
